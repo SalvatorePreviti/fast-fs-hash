@@ -17,22 +17,21 @@ namespace fast_fs_hash {
 
   /**
    * The caller of a walk and at most `HELPERS` pool threads, on one queue: `walk.visit(item, thread)` (0: the caller's)
-   * does the newest item and pushes those it finds. A thread waits only for one at work, never for a helper the pool
-   * has not started, which touches nothing of a walk that is over; the last to leave frees the crew.
+   * does the newest item and pushes those it finds. A helper has its pool thread only while items wait; the caller
+   * alone waits, for those at work and not for a helper still to start, which touches nothing of a walk that is over.
    */
   template <typename Walk, typename Item, int HELPERS>
   class WalkCrew : NonCopyable {
    public:
     static constexpr int THREADS = HELPERS + 1;
 
-    /** `alone`: the caller does it all, in the queue's order. */
-    WalkCrew(ThreadPool & pool, Walk & walk, bool alone = false) noexcept :
-      pool_(pool),
-      walk_(walk),
-      most_(alone ? 0 : std::min(HELPERS, static_cast<int>(ThreadPool::hardware_concurrency()) - 1)) {
-      for (int i = 0; i < HELPERS; ++i) {
+    /** With `most` of 0 the caller does it all, in the queue's order. */
+    WalkCrew(ThreadPool & pool, Walk & walk, int most = HELPERS) noexcept : pool_(pool), walk_(walk) {
+      most = std::min({most, HELPERS, static_cast<int>(ThreadPool::hardware_concurrency()) - 1});
+      for (int i = 0; i < most; ++i) {
         this->helpers_[i].crew = this;
         this->helpers_[i].thread = i + 1;
+        this->free_[this->freeCount_++] = &this->helpers_[i];
       }
     }
 
@@ -42,20 +41,23 @@ namespace fast_fs_hash {
       this->work_(0);
     }
 
-    /** Queues `items`, moved from. From `startAt` waiting on, a helper joins for each but the one the caller takes. */
+    /** Queues `items`, moved from. Once `startAt` have waited, a helper is given to the pool for each that waits but
+     *  the one this thread takes next: a visit that found none pushes none, for those that waited before it. */
     void push(std::span<Item> items, size_t startAt = 2) noexcept {
       AddonTask * joining[HELPERS];
       int count = 0;
       {
         const std::scoped_lock lock(this->mu_);
         std::ranges::move(items, std::back_inserter(this->queue_));
-        for (int wake = std::min(this->waiting_, static_cast<int>(items.size())); wake > 0; --wake) {
-          this->changed_.notify_one();
+        const size_t waiting = this->queue_.size();
+        if (waiting != 0) {
+          this->wake_caller_();
         }
-        if (this->joined_ < this->most_ && this->queue_.size() >= startAt && !this->pool_.is_shutdown()) [[unlikely]] {
-          const int wanted = static_cast<int>(std::min<size_t>(this->most_, this->queue_.size() - 1));
-          while (this->joined_ < wanted) {
-            joining[count++] = &this->helpers_[this->joined_++];
+        this->started_ |= waiting >= startAt;
+        if (this->started_ && !this->pool_.is_shutdown()) {
+          while (this->freeCount_ != 0 && static_cast<size_t>(this->coming_) + 1 < waiting) {
+            joining[count++] = this->free_[--this->freeCount_];
+            ++this->coming_;
           }
           this->present_ += count;
         }
@@ -72,8 +74,18 @@ namespace fast_fs_hash {
       void run() noexcept override { this->crew->work_(this->thread); }
     };
 
+    /** Wakes the caller, if it waits, to take an item or to leave. */
+    void wake_caller_() noexcept {
+      if (this->callerWaits_) {
+        this->callerWaits_ = false;
+        ++this->coming_;
+        this->changed_.notify_one();
+      }
+    }
+
     void work_(int thread) noexcept {
       std::unique_lock lock(this->mu_);
+      this->coming_ -= thread == 0 ? 0 : 1;
       for (;;) {
         if (!this->queue_.empty()) [[likely]] {
           Item item = std::move(this->queue_.back());
@@ -83,15 +95,22 @@ namespace fast_fs_hash {
           this->walk_.visit(item, thread);
           lock.lock();
           --this->active_;
-        } else if (this->active_ != 0) {
-          ++this->waiting_;
-          this->changed_.wait(lock);
-          --this->waiting_;
+        } else if (thread == 0 && this->active_ != 0) {
+          this->callerWaits_ = true;
+          this->changed_.wait(lock, [this] {
+            return !this->callerWaits_;
+          });
+          --this->coming_;
         } else {
           break;
         }
       }
-      this->changed_.notify_all();
+      if (thread != 0) {
+        this->free_[this->freeCount_++] = &this->helpers_[thread - 1];
+        if (this->active_ == 0) {
+          this->wake_caller_();
+        }
+      }
       const bool last = --this->present_ == 0;
       lock.unlock();
       if (last) {
@@ -101,17 +120,19 @@ namespace fast_fs_hash {
 
     ThreadPool & pool_;
     Walk & walk_;
-    const int most_;
     Helper helpers_[HELPERS];
 
     std::mutex mu_;
-    std::condition_variable changed_;  // items queued, or the walk's end
+    std::condition_variable changed_;  // the caller's: items queued, or the walk's end
     // Under mu_.
     std::vector<Item> queue_;
+    Helper * free_[HELPERS];
+    int freeCount_ = 0;  // helpers the pool does not have
+    int coming_ = 0;  // threads woken or given to the pool for an item, not yet there
     int active_ = 0;  // items in hand
-    int waiting_ = 0;  // threads waiting for one
-    int joined_ = 0;  // helpers given to the pool
-    int present_ = 1;  // the caller, and the helpers not yet gone
+    int present_ = 1;  // the caller, and the helpers the pool has
+    bool started_ = false;  // enough has waited once for helpers to be worth it
+    bool callerWaits_ = false;
   };
 
 }  // namespace fast_fs_hash

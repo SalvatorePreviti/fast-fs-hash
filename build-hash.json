@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "6849210e08f1681498fbda7eaf5af6bd9e3889c7b46a0f48ffb31eb4833c4223",
+      "sha256": "b15ddf11a3f1e20f060baa8cc41daa5679b95a15f3f2c33eaf2c8906a7ed7a80",
       "bytes": 91468,
       "lines": 2631
     },
@@ -24,7 +24,7 @@
   },
   "source": {
     "_description": "Source files by category. Discovered via glob, sorted alphabetically.",
-    "files": 128,
+    "files": 129,
     "ts": {
       "FileHashCache.ts": {
         "sha256": "b7806f180515305999c46c862c2e08d9d2737c9902756381b26ba38ac78d81a5",
@@ -124,9 +124,9 @@
         "lines": 69
       },
       "clone-tree-core.h": {
-        "sha256": "bd09ee07620153b8913c784ff3ca5539bfd354e5f24ccac12968c35a8cdf800b",
-        "bytes": 56758,
-        "lines": 1416
+        "sha256": "08fd66439f2495cb5d89803448171e1c10460a09b2c81b9c492d06891404860d",
+        "bytes": 56415,
+        "lines": 1374
       },
       "core/AddonData.h": {
         "sha256": "af585f333f9e079bd03a387b4c4d709e337cdfade4897b9e7bc8711ff32b2e76",
@@ -193,6 +193,11 @@
         "bytes": 22850,
         "lines": 639
       },
+      "core/WalkCrew.h": {
+        "sha256": "bf4c753cb903ae920720a89ed033067608cfc5954afa833b3d60511d1ba34199",
+        "bytes": 3861,
+        "lines": 120
+      },
       "count-files-binding.h": {
         "sha256": "88f31df464743bd8d235c1d125f64e38d33d79dc525c9cda7dc7930a38c75460",
         "bytes": 6487,
@@ -214,9 +219,9 @@
         "lines": 238
       },
       "dir-stats-walk.h": {
-        "sha256": "16d33cb00ae1b2384a5044c6ad02456e702f8ebc8e842e17348c5a139254df9c",
-        "bytes": 17126,
-        "lines": 470
+        "sha256": "efdc01562ab32ecce32e4b4f920920bdcb5fe158403f798285ac7c781aa083d6",
+        "bytes": 13960,
+        "lines": 367
       },
       "file-hash-cache/ParsedPayloads.h": {
         "sha256": "d6c4b4cf9ca3f0db2f07e5e4fac6ee9c5be1c41d4c2af13cde93e04bc5deff2b",
@@ -419,9 +424,9 @@
         "lines": 99
       },
       "prune-files-core.h": {
-        "sha256": "924044756cb0a4de20ecb0f3b11ba910a1ce08dde2dfdf8206047b5f173048ec",
-        "bytes": 70438,
-        "lines": 1722
+        "sha256": "e215229d2a7d3792e2bc1b89d856b8ae243637e42f1b76a59f9e46a0e21add72",
+        "bytes": 71682,
+        "lines": 1754
       },
       "stream-functions.h": {
         "sha256": "e2b2be9dafa8b01365c3f08435ffabd18d81ff6d5541a5e16ca4ab9a13adeeb3",

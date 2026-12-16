@@ -42,7 +42,7 @@ namespace fast_fs_hash {
 
     void run(ThreadPool & pool, std::vector<CountQueued> roots, DirStatsResult & res) noexcept {
       // Which entries `max` leaves out is the order's: one thread keeps it.
-      this->crew_ = new Crew(pool, *this, this->opts_.max != 0);
+      this->crew_ = new Crew(pool, *this, this->opts_.max == 0 ? MAX_HELPERS : 0);
       this->crew_->run(std::move(roots));
       for (const Own & own : this->own_) {
         res.add(own.res);
@@ -56,7 +56,7 @@ namespace fast_fs_hash {
       auto & [res, found] = this->own_[thread];
       if (!this->list_(folder, res, found)) [[unlikely]] {
         this->full_ = true;
-      } else if (!found.empty()) {
+      } else {
         this->crew_->push(found, res.count >= START_ENTRIES ? 2 : START_FOLDERS);
       }
       found.clear();

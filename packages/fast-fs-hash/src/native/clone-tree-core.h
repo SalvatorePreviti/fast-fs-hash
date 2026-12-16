@@ -93,8 +93,8 @@ namespace fast_fs_hash {
   struct CloneFolder;
   class CloneWalk;
 
-  /** 7 of the pool's 32 threads, as its other calls keep theirs. 20,000 files of APFS by their bytes, on 16 CPUs: 6.2 s
-   *  with none, 3.3 with 3, 3.1 with 7 or 11; cloned, 3.3 and 2.2 to 2.3 with any. Linux, 4 CPUs: 3 times as fast. */
+  /** At most 7: 20,000 files of APFS by their bytes, on 16 CPUs: 6.2 s with none, 3.3 with 3, 3.1 with 7 or 11; cloned,
+   *  3.3 and 2.2 to 2.3 with any. */
   using CloneCrew = WalkCrew<CloneWalk, CloneFolder *, 7>;
 
   /** What the walks of both platforms share. */
@@ -896,17 +896,14 @@ namespace fast_fs_hash {
 
   /** A handle closed with its scope. */
   struct CloneHandle : NonCopyable {
-    HANDLE h;
+    const HANDLE h;
     explicit CloneHandle(HANDLE opened) noexcept : h(opened) {}
     ~CloneHandle() {
       const DWORD error = ::GetLastError();
-      this->close();
+      if (this->h != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(this->h);
+      }
       ::SetLastError(error);
-    }
-    /** False for what a write could not report before, as a network's. */
-    bool close() noexcept {
-      const HANDLE was = std::exchange(this->h, INVALID_HANDLE_VALUE);
-      return was == INVALID_HANDLE_VALUE || ::CloseHandle(was);
     }
   };
 
@@ -960,12 +957,12 @@ namespace fast_fs_hash {
       CloneTreeResult & outcome,
       std::wstring fromPath,
       std::wstring toPath,
-      bool sharesBlocks
+      bool byHandle
     ) noexcept :
       CloneState{.options = request, .result = outcome, .crew = nullptr},
       from_(std::move(fromPath)),
       to_(std::move(toPath)),
-      sharesBlocks_(sharesBlocks) {}
+      byHandle_(byHandle) {}
 
     /** Copies `from`, of these attributes and reparse tag, to the new path. */
     void run(DWORD attributes, DWORD tag, ThreadPool & pool) noexcept {
@@ -1103,7 +1100,7 @@ namespace fast_fs_hash {
     bool is_plain_(DWORD attributes, DWORD eas) const noexcept {
       constexpr DWORD PLAIN = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM |
         FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
-      return !this->sharesBlocks_ && eas == 0 && (attributes & ~PLAIN) == 0;
+      return this->byHandle_ && eas == 0 && (attributes & ~PLAIN) == 0;
     }
 
     bool copy_file_(const std::wstring & src, const std::wstring & dst, bool inTree, bool plain) noexcept {
@@ -1153,7 +1150,7 @@ namespace fast_fs_hash {
     /** By one handle on each file: CopyFileExW, which opens both by name again and asks more of them, took 1.2 to 2.8
      *  times as long on 2,000 files of 2 kB, one thread or four. */
     static bool copy_plain_(HANDLE src, const std::wstring & dst, const FILE_BASIC_INFO & info) noexcept {
-      CloneHandle made(
+      const CloneHandle made(
         ::CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)
       );
       if (made.h == INVALID_HANDLE_VALUE) [[unlikely]] {
@@ -1165,7 +1162,7 @@ namespace fast_fs_hash {
           return false;
         }
         if (got == 0) {
-          return settle_(made.h, info) && made.close();
+          return settle_(made.h, info);
         }
         DWORD put = 0;
         if (!::WriteFile(made.h, buf, got, &put, nullptr)) [[unlikely]] {
@@ -1241,13 +1238,14 @@ namespace fast_fs_hash {
         FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
       FILE_BASIC_INFO info = source;
       info.ChangeTime.QuadPart = 0;  // 0: left as it is
-      info.FileAttributes = source.FileAttributes & KEPT;
+      const DWORD kept = source.FileAttributes & KEPT;
+      info.FileAttributes = kept != 0 ? kept : FILE_ATTRIBUTE_NORMAL;  // 0 would leave the archive bit a new file has
       return ::SetFileInformationByHandle(made, FileBasicInfo, &info, sizeof(info));
     }
 
     const std::wstring from_;
     const std::wstring to_;
-    const bool sharesBlocks_;  // by CopyFileExW alone
+    const bool byHandle_;  // copy_plain_ may stand in for CopyFileExW on the copy's volume
     std::mutex linkedMu_;
     std::map<std::pair<DWORD, uint64_t>, std::wstring> linked_;  // files of several names: the first one's copy
   };
@@ -1321,13 +1319,18 @@ namespace fast_fs_hash {
       result.fail(ERROR_NOT_SUPPORTED, from);
       return;
     }
+    // A share may refuse bytes it took, a full disk for one, after the write returned: the system's copy has its say.
+    char real[FSH_MAX_PATH];
+    bool parentIsDir;
+    const bool remote =
+      find_project_root_detail::resolve_tolerant(parentPath.c_str(), real, parentIsDir) == 0 || real[0] == '\\';
     std::string copy;
     for (int tries = 0; tries < 8; ++tries) {
       char name[32];
       snprintf(name, sizeof(name), ".fsh-%016llx.tmp", static_cast<unsigned long long>(fsh_temp_id()));
       copy = parentPath + name;
       result.error = 0;
-      CloneWalk(options, result, fromPath, fsh_win_file_path(copy, 0), sharesBlocks)
+      CloneWalk(options, result, fromPath, fsh_win_file_path(copy, 0), !sharesBlocks && !remote)
         .run(source.FileAttributes, tag.ReparseTag, pool);
       // EEXIST on `from` itself: an entry of that name was there, and is not this call's to remove.
       if (result.error != UV_EEXIST || result.path != from) [[likely]] {

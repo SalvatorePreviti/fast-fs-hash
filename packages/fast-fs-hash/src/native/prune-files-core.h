@@ -1310,10 +1310,13 @@ namespace fast_fs_hash {
     ::uv_fs_req_cleanup(&request);
     bool isDir;
     if (!to.empty() && !find_project_root_detail::is_absolute_input(to.c_str())) {
-      // From the link's real folder, or the root of its drive.
-      const size_t folder =
+      // From the link's real folder, or the root of its drive or share.
+      size_t folder =
         find_project_root_detail::resolve_tolerant(path.substr(0, path.rfind('\\') + 1).c_str(), buf, isDir);
-      to = std::string(buf, to[0] == '\\' ? 2 : folder) + '\\' + to;
+      while (to[0] == '\\' && folder != 0 && !find_project_root_detail::is_fs_root(buf, folder)) {
+        folder = find_project_root_detail::trim_to_parent(buf, folder);
+      }
+      to = std::string(buf, folder) + '\\' + to;
     }
     return std::string(buf, to.empty() ? 0 : find_project_root_detail::make_absolute(to.c_str(), buf));
 #else
@@ -1342,17 +1345,15 @@ namespace fast_fs_hash {
     }
 #ifdef _WIN32
     constexpr char SEPARATOR = '\\';
-    constexpr size_t ROOT = 3;  // `X:\`
 #else
     constexpr char SEPARATOR = '/';
-    constexpr size_t ROOT = 1;
 #endif
     std::vector<std::string> paths{given};
     for (size_t i = 0; i < paths.size(); ++i) {
       size_t g = paths[i].copy(given, sizeof(given) - 1);
       given[g] = '\0';
       for (; g != 0; g = up(given, g)) {
-        while (g > ROOT && given[g - 1] == SEPARATOR) {
+        while (given[g - 1] == SEPARATOR && !find_project_root_detail::is_fs_root(given, g)) {
           given[--g] = '\0';  // `link/` is what the link leads to
         }
         std::string to = paths.size() < PRUNE_MAX_LINKS ? prune_link_target_(given) : std::string();
