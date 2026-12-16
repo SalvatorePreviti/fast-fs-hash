@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { lutimesSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { chmodSync, lutimesSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 
@@ -340,6 +341,129 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     const batch = await getWatchEventsSince(dir, snap);
     expect(has(batch, join(dir, "only.txt"), "create")).toBe(true);
   });
+
+  describe.each([false, true])("a tree of many folders (followSymlinks: %s)", (followSymlinks) => {
+    /** The paths below `dir` a scan lists, each a `create` since no snapshot. */
+    async function listed(dir: string): Promise<string[]> {
+      const batch = await getWatchEventsSince(dir, join(TMP_DIR, "none.snap"), { followSymlinks });
+      return batch.events.map((e) => toPosix(relative(dir, e.path))).sort();
+    }
+
+    it("judges each folder's files by the .gitignore files down to it and by its own repository's", async () => {
+      const dir = freshDir();
+      mkdirSync(join(dir, ".git"));
+      writeFileSync(join(dir, ".gitignore"), "*.log\nout/\n");
+      const expected = [".gitignore"];
+      for (let i = 0; i < 24; ++i) {
+        const at = `p${i}`;
+        mkdirSync(join(dir, at, "out"), { recursive: true });
+        for (const name of ["a.ts", "a.log", "a.tmp", "out/b.ts"]) {
+          writeFileSync(join(dir, at, name), "x");
+        }
+        expected.push(`${at}/a.ts`);
+        if (i % 3 === 0) {
+          writeFileSync(join(dir, at, ".gitignore"), "*.tmp\n!a.log\n");
+          expected.push(`${at}/.gitignore`, `${at}/a.log`);
+        } else {
+          expected.push(`${at}/a.tmp`);
+        }
+        if (i % 3 === 1) {
+          mkdirSync(join(dir, at, ".git"));
+          expected.push(`${at}/a.log`, `${at}/out/b.ts`);
+        }
+      }
+
+      expect(await listed(dir)).toEqual(expected.sort());
+    });
+
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "lists every folder but one that cannot be read",
+      async () => {
+        const dir = freshDir();
+        const expected: string[] = [];
+        for (let i = 0; i < 24; ++i) {
+          mkdirSync(join(dir, `p${i}`));
+          writeFileSync(join(dir, `p${i}`, "a.ts"), "x");
+          if (i !== 12) {
+            expected.push(`p${i}/a.ts`);
+          }
+        }
+        chmodSync(join(dir, "p12"), 0);
+        try {
+          expect(await listed(dir)).toEqual(expected.sort());
+        } finally {
+          chmodSync(join(dir, "p12"), 0o755);
+        }
+      },
+    );
+
+    it("lists what links lead to under each link when following, never a cycle, else the links themselves", async () => {
+      const dir = freshDir();
+      const elsewhere = freshDir();
+      mkdirSync(join(elsewhere, "in"));
+      writeFileSync(join(elsewhere, "in", "e.ts"), "x");
+      const expected: string[] = [];
+      for (let i = 0; i < 24; ++i) {
+        const at = `p${i}`;
+        mkdirSync(join(dir, at));
+        writeFileSync(join(dir, at, "a.ts"), "x");
+        for (const link of ["one", "two"]) {
+          symlinkSync(elsewhere, join(dir, at, link), "junction");
+          expected.push(followSymlinks ? `${at}/${link}/in/e.ts` : `${at}/${link}`);
+        }
+        symlinkSync(dir, join(dir, at, "up"), "junction");
+        expected.push(`${at}/a.ts`, ...(followSymlinks ? [] : [`${at}/up`]));
+      }
+
+      expect(await listed(dir)).toEqual(expected.sort());
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "never lists the files behind a link that replaces a folder while the tree is scanned",
+    async () => {
+      const dir = freshDir();
+      const elsewhere = freshDir();
+      writeFileSync(join(elsewhere, "outside.ts"), "x");
+      for (let i = 0; i < 24; ++i) {
+        mkdirSync(join(dir, `p${i}`));
+        writeFileSync(join(dir, `p${i}`, "a.ts"), "x");
+        symlinkSync(elsewhere, join(elsewhere, `link${i}`));
+      }
+      const stop = new Int32Array(new SharedArrayBuffer(4));
+      const swapper = new Worker(
+        `const { workerData: { dir, elsewhere, stop }, parentPort } = require("node:worker_threads");
+        const { renameSync } = require("node:fs");
+        for (let i = 0; Atomics.load(stop, 0) === 0; i = (i + 1) % 24) {
+          const at = dir + "/p" + i, link = elsewhere + "/link" + i, kept = elsewhere + "/kept" + i;
+          renameSync(at, kept);
+          renameSync(link, at);
+          if (i === 0) parentPort.postMessage("swapping");
+          renameSync(at, link);
+          renameSync(kept, at);
+        }`,
+        { eval: true, workerData: { dir, elsewhere, stop } },
+      );
+      const ended = once(swapper, "exit");
+      const outside = new Set<string>();
+      try {
+        await once(swapper, "message");
+        for (let scan = 0; scan < 400; ++scan) {
+          const batch = await getWatchEventsSince(dir, join(TMP_DIR, "none.snap"));
+          for (const { path } of batch.events) {
+            if (path.endsWith("/outside.ts")) {
+              outside.add(toPosix(relative(dir, path)));
+            }
+          }
+        }
+      } finally {
+        Atomics.store(stop, 0, 1);
+        await ended;
+      }
+
+      expect([...outside]).toEqual([]);
+    },
+  );
 
   it("keeps a consumer's change to one no-change result out of the next", async () => {
     const dir = freshDir();

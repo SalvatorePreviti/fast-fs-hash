@@ -152,7 +152,7 @@ namespace fast_fs_hash {
       std::vector<uint32_t> bases;
       std::vector<GitFrame> git;
     };
-    std::vector<Set> sets;
+    std::deque<Set> sets;  // each stays where it is, unchanged, as helper threads judge by it
     const std::vector<std::string> * roots = nullptr;  // null: no root below the start to stack or note
     bool stack = false;  // a root below the start moves the verdicts under it
     std::vector<char> * reached = nullptr;
@@ -208,11 +208,18 @@ namespace fast_fs_hash {
       return static_cast<uint32_t>(this->sets.size() - 1);
     }
 
+    /** Whether the `.git` or `.gitignore` listed in a folder stacked with `set` may judge its entries. */
+    static FSH_FORCE_INLINE bool ownRules(
+      const GitIgnoreCache * git, const Set & set, bool hasGit, bool hasGitignore
+    ) noexcept {
+      return git != nullptr && (hasGit || (hasGitignore && !set.git.empty()));
+    }
+
     /** The set judging `folder`'s entries, stacked with `set`, once its listing showed `.git` or `.gitignore` in it
      *  (a `.gitignore` outside every work tree is not git's). A `.gitignore` that set ignores is noted to the cache:
      *  git reads it, and no event reports it. */
     uint32_t listed(uint32_t set, const std::string & folder, bool hasGit, bool hasGitignore) {
-      if ((this->git == nullptr) || (!hasGit && (!hasGitignore || this->sets[set].git.empty()))) [[likely]] {
+      if (!ownRules(this->git, this->sets[set], hasGit, hasGitignore)) [[likely]] {
         return set;
       }
       Set next;
@@ -593,7 +600,7 @@ namespace fast_fs_hash {
 
   inline void PollBulkListing::list() { poll_bulk_list_(this->rel, this->abs, false, *this); }
 
-  using PollListAhead = ListAhead<PollBulkListing>;
+  using PollBulkAhead = ListAhead<PollBulkListing>;
 
 #  endif
 
@@ -740,6 +747,171 @@ namespace fast_fs_hash {
 
 #endif  // _WIN32
 
+#ifndef _WIN32
+  using PollFolderRef = int;  // what a folder's entries are read through: its descriptor
+
+  /** The names in the folder open at `fd`, which the returned stream closes: null when it cannot be listed. */
+  inline DIR * poll_read_names_(int fd, std::vector<PollDirEntry> & names, bool & hasGit, bool & hasGitignore) {
+    names.clear();
+    hasGit = false;
+    hasGitignore = false;
+    DIR * dir = ::fdopendir(fd);
+    if (dir == nullptr) [[unlikely]] {
+      ::close(fd);
+      return nullptr;
+    }
+    for (struct dirent * entry; (entry = ::readdir(dir)) != nullptr;) {
+      const char * name = entry->d_name;
+      if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
+        continue;  // skip "." and ".."
+      }
+      hasGit = hasGit || std::strcmp(name, ".git") == 0;
+      hasGitignore = hasGitignore || std::strcmp(name, ".gitignore") == 0;
+      names.push_back(PollDirEntry{.name = name, .dType = entry->d_type});
+    }
+    return dir;
+  }
+#else
+  using PollFolderRef = uint64_t;  // what a folder's entries are read with: its volume serial
+#endif
+
+  /** What a walk judges and reads the entries of all its folders by: its helper threads read it too. */
+  struct PollEntryRules {
+    const IgnoreSet & ign;
+    const std::string & below;  // each entry's path is below + its relative path
+    bool follow;
+    bool links;  // whether each link is to be told from its target
+
+    /** Whether `set` ignores `abs`, `isDir` its kind; asked with -1 (not known), -1 when its kind decides. */
+    FSH_FORCE_INLINE int ignored(const PollWalkBases::Set & set, const std::string & abs, int isDir) const noexcept {
+      if (this->ign.empty()) {
+        return 0;
+      }
+      const char * path = abs.c_str();
+      const uint32_t * bases = set.bases.data();
+      const size_t count = set.bases.size();
+      return isDir < 0 ? this->ign.entryIgnoredAnyKind(path, abs.size(), bases, count, set.git.data(), set.git.size())
+                       : static_cast<int>(this->ign.entryIgnored(
+                           path, abs.size(), bases, count, set.git.data(), set.git.size(), isDir != 0
+                         ));
+    }
+
+    /** `names` of folder `rel`, each judged by `set`, then read unless ignored: onListed(childRel, childAbs, listed,
+     *  skip) per one kept, and, when `whole`, per one ignored (`skip`). */
+    template <typename Cb>
+    FSH_FORCE_INLINE void each(
+      const PollWalkBases::Set & set,
+      const std::string & rel,
+      const std::vector<PollDirEntry> & names,
+      PollFolderRef folder,
+      bool whole,
+      Cb && onListed
+    ) const {
+      for (const PollDirEntry & entry : names) {
+        std::string childRel = rel.empty() ? entry.name : rel + "/" + entry.name;
+        const std::string childAbs = this->below + childRel;
+        const int ignoredAnyKind = this->ignored(set, childAbs, -1);
+        bool skip = ignoredAnyKind > 0;
+        if (skip && !whole) {
+          continue;
+        }
+        PollListed listed;
+#ifndef _WIN32
+        const char * name = entry.name.c_str();
+        struct stat st;
+        if (::fstatat(folder, name, &st, this->follow ? 0 : AT_SYMLINK_NOFOLLOW) == 0) {
+          poll_listed_from_stat_(st, listed);
+        }
+        // Following, a folder's link flag decides whether its listing is kept; otherwise only `links` asks.
+        if (entry.dType == DT_LNK) {
+          listed.isLink = true;
+        } else if (
+          entry.dType == DT_UNKNOWN && (this->links || (this->follow && listed.kind == PollListed::Kind::DIRECTORY))
+        ) {
+          struct stat lst;
+          listed.isLink = ::fstatat(folder, name, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode);
+        }
+#else
+        poll_listed_from_entry_(entry, childAbs, this->follow, folder, listed);
+#endif
+        if (ignoredAnyKind < 0) [[unlikely]] {
+          skip = this->ignored(set, childAbs, listed.kind == PollListed::Kind::DIRECTORY) > 0;
+        }
+        if (!skip || whole) {
+          onListed(std::move(childRel), childAbs, listed, skip);
+        }
+      }
+    }
+  };
+
+  /** One folder read ahead of the walk: the entries its parent's set keeps, each named by its path below the walk's
+   *  root. `judged` false: a `.git` or `.gitignore` in it may judge them, which only the walk reads. */
+  struct PollFolderListing : ListAheadSlot {
+    const PollEntryRules * rules = nullptr;
+    const PollWalkBases::Set * set = nullptr;
+    uint64_t dev = 0;  // on Windows, the folder's volume serial
+    std::string rel;
+    std::vector<PollListed> entries;
+    bool opened = false;
+    bool judged = false;
+
+    void list() {
+      this->entries.clear();
+      this->judged = false;
+      const std::string abs = this->rules->below + this->rel;
+      bool hasGit = false;
+      bool hasGitignore = false;
+#ifndef _WIN32
+      const int fd = ::open(abs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+      DIR * const dir = fd < 0 ? nullptr : poll_read_names_(fd, this->names_, hasGit, hasGitignore);
+      this->opened = dir != nullptr;
+#else
+      std::vector<uint64_t> buf;  // one per thread listing, not one per listing held
+      this->opened = poll_list_dir_(abs, false, buf, this->names_, hasGit, hasGitignore);
+#endif
+      if (!this->opened) {
+        return;
+      }
+      this->judged = !PollWalkBases::ownRules(this->rules->ign.git.get(), *this->set, hasGit, hasGitignore);
+#ifndef _WIN32
+      const PollFolderRef folder = ::dirfd(dir);
+#else
+      const PollFolderRef folder = this->dev;
+#endif
+      if (this->judged) {
+        this->rules->each(
+          *this->set,
+          this->rel,
+          this->names_,
+          folder,
+          false,
+          [this](std::string && childRel, const std::string &, PollListed & listed, bool) {
+            listed.name = std::move(childRel);
+            this->entries.push_back(std::move(listed));
+          }
+        );
+      }
+#ifndef _WIN32
+      ::closedir(dir);
+#endif
+    }
+
+   private:
+    std::vector<PollDirEntry> names_;
+  };
+
+  using PollFolderAhead = ListAhead<PollFolderListing, true>;
+
+  /** A folder a walk is to read, `rel` below its root: the set judging its entries and its listing made ahead. */
+  struct PollStacked {
+    std::string rel;
+    uint32_t bases;
+    PollFolderListing * listing = nullptr;
+#ifdef __APPLE__
+    PollBulkListing * bulk = nullptr;
+#endif
+  };
+
   /** Iterative walk under `root`; onEntry(absPath, relPath, FileMeta) per regular file, per folder too when `dirs`;
    *  `shallow`: `root`'s direct entries only. Following: `links` gets each link followed or dangling; `start` (its
    *  folders moved from) seeds the cycle guard. */
@@ -758,11 +930,11 @@ namespace fast_fs_hash {
     PollWalkStart * start = nullptr,  // given when following
     bool startFollows = false  // `root` is a link to follow, else it is listed only while it is no link
   ) {
-    std::vector<std::string> stack;
-    stack.emplace_back();  // "" = the root directory itself
+    std::vector<PollStacked> stack;
+    stack.push_back(PollStacked{.rel = {}, .bases = 0});  // "" = the root directory itself, set 0 its own
     const std::string below = watch_below_prefix(root);  // each entry's path is below + its relative path
     PollWalkBases bases(ign, scope, root);
-    std::vector<uint32_t> stackBases{0};  // each stacked folder's set in `bases`
+    const PollEntryRules rules{.ign = ign, .below = below, .follow = follow, .links = links != nullptr};
 
     // Following, a folder is skipped only when on its own path (a cycle), so one two links reach is walked under each:
     // `above` from the outermost root to `root`, `path` from `root` to the folder listed, `frames` each stacked one's.
@@ -777,26 +949,22 @@ namespace fast_fs_hash {
       );  // its dev is its plain entries' on Windows
     }
 
+    // On a pool thread, the next folders the walk reads are listed ahead by other pool threads (null: listed here).
+    ThreadPool * const pool = shallow || ThreadPool::hardware_concurrency() < 2 ? nullptr : ThreadPool::current();
 #ifdef __APPLE__
     // The bulk listing of a folder the walk lists itself; cleared, not destroyed, between folders, so steady-state
     // staging is allocation-free.
     PollBulkListing inlineListing;
-    // On a pool thread, the next folders queued are listed ahead by other pool threads (`stackListings`, null: listed
-    // here).
-    ThreadPool * const pool =
-      follow || shallow || ThreadPool::hardware_concurrency() < 2 ? nullptr : ThreadPool::current();
-    std::unique_ptr<PollListAhead, PollListAhead::Close> ahead;  // created once two folders wait in `found`
-    std::vector<PollBulkListing *> stackListings{nullptr};
-    struct PollFound {
-      std::string rel;
-      uint32_t bases;
-      PollBulkListing * listing;
-    };
+    std::unique_ptr<PollBulkAhead, PollBulkAhead::Close> bulkAhead;  // created once two folders wait in `found`
     // The folders the bulk listings found, walked in the order found, so the helpers list them in the order the walk
-    // reads them; the first `offeredFound` are offered to the helpers, at most PollListAhead::WINDOW.
-    std::deque<PollFound> found;
+    // reads them; the first `offeredFound` are offered to the helpers, at most PollBulkAhead::WINDOW.
+    std::deque<PollStacked> found;
     size_t offeredFound = 0;
+    ThreadPool * const stackPool = follow ? pool : nullptr;  // not following, only a refused bulk listing stacks any
+#else
+    ThreadPool * const stackPool = pool;
 #endif
+    std::unique_ptr<PollFolderAhead, PollFolderAhead::Close> ahead;  // created once two folders wait in `stack`
     // A root that is a symlink is followed, by its own walk: never one of this walk's files.
     const auto rootLink = [&scope](const std::string & abs) {
       return scope.roots != nullptr && std::ranges::binary_search(*scope.roots, abs);
@@ -809,10 +977,7 @@ namespace fast_fs_hash {
     for (;;) {
 #ifdef __APPLE__
       if (stack.empty() && !found.empty()) {
-        PollFound & next = found.front();
-        stack.push_back(std::move(next.rel));
-        stackBases.push_back(next.bases);
-        stackListings.push_back(next.listing);
+        stack.push_back(std::move(found.front()));
         found.pop_front();
         offeredFound -= offeredFound > 0 ? 1 : 0;
       }
@@ -823,14 +988,10 @@ namespace fast_fs_hash {
       if (scope.stop != nullptr && scope.stop->load(std::memory_order_relaxed)) [[unlikely]] {
         return;  // the watcher is closing (cancelWalks): what it gathered is never delivered
       }
-      const std::string rel = std::move(stack.back());
+      const PollStacked folder = std::move(stack.back());
       stack.pop_back();
-      uint32_t dirBases = stackBases.back();  // the set stacked with it, then its entries' once its listing is read
-      stackBases.pop_back();
-#ifdef __APPLE__
-      PollBulkListing * const offered = stackListings.back();
-      stackListings.pop_back();
-#endif
+      const std::string & rel = folder.rel;
+      uint32_t dirBases = folder.bases;  // the set stacked with it, then its entries' once its listing is read
       const std::string dirAbs = rel.empty() ? root : below + rel;
       std::pair<uint64_t, uint64_t> dirId{0, 0};
       bool belowLink = false;
@@ -853,15 +1014,15 @@ namespace fast_fs_hash {
       // Entries stage locally so an unsupported volume can fall back cleanly
       // without having already emitted half the directory through `onEntry`.
       if (!follow) {
-        PollBulkListing & listing = offered != nullptr ? *offered : inlineListing;
-        if (offered != nullptr) {
-          ahead->take(listing);
+        PollBulkListing & listing = folder.bulk != nullptr ? *folder.bulk : inlineListing;
+        if (folder.bulk != nullptr) {
+          bulkAhead->take(listing);
         } else {
           poll_bulk_list_(rel, dirAbs, openFollows, listing);
         }
         if (!listing.opened) {
-          if (offered != nullptr) {
-            ahead->done(listing);
+          if (folder.bulk != nullptr) {
+            bulkAhead->done(listing);
           }
           continue;
         }
@@ -870,58 +1031,69 @@ namespace fast_fs_hash {
           for (const auto & entry : listing.staged) {
             const std::string & childRel = entry.first;
             const std::string childAbs = below + childRel;
-            if (!ign.empty()) {
-              const PollWalkBases::Set & baseSet = bases.sets[dirBases];
-              if (
-                ign.entryIgnored(
-                  childAbs.c_str(),
-                  childAbs.size(),
-                  baseSet.bases.data(),
-                  baseSet.bases.size(),
-                  baseSet.git.data(),
-                  baseSet.git.size(),
-                  entry.second.isDir
-                )
-              ) {
-                continue;
-              }
+            if (rules.ignored(bases.sets[dirBases], childAbs, entry.second.isDir ? 1 : 0) != 0) {
+              continue;
             }
             if (entry.second.isDir) {
               if (dirs) {
                 onEntry(childAbs, childRel, entry.second);
               }
               if (!shallow) {
-                found.push_back(
-                  PollFound{.rel = childRel, .bases = bases.enter(dirBases, childAbs), .listing = nullptr}
-                );
+                found.push_back(PollStacked{.rel = childRel, .bases = bases.enter(dirBases, childAbs)});
               }
             } else if (!entry.second.link || !rootLink(childAbs)) [[likely]] {
               onEntry(childAbs, childRel, entry.second);
             }
           }
-          if (offered != nullptr) {
-            ahead->done(listing);
+          if (folder.bulk != nullptr) {
+            bulkAhead->done(listing);
           }
           if (pool != nullptr && found.size() > 1) {
-            if (ahead == nullptr) {
-              ahead.reset(PollListAhead::create(*pool));
+            if (bulkAhead == nullptr) {
+              bulkAhead.reset(PollBulkAhead::create(*pool));
             }
-            for (; offeredFound < found.size() && offeredFound < PollListAhead::WINDOW; ++offeredFound) {
-              PollFound & next = found[offeredFound];
-              next.listing = &ahead->slot();
-              next.listing->rel = next.rel;
-              next.listing->abs = below + next.rel;
-              ahead->offer(*next.listing);
+            for (; offeredFound < found.size() && offeredFound < PollBulkAhead::WINDOW; ++offeredFound) {
+              PollStacked & next = found[offeredFound];
+              next.bulk = &bulkAhead->slot();
+              next.bulk->rel = next.rel;
+              next.bulk->abs = below + next.rel;
+              bulkAhead->offer(*next.bulk);
             }
-            ahead->kick();
+            bulkAhead->kick();
           }
           continue;
         }
-        if (offered != nullptr) {
-          ahead->done(listing);  // read again below, as a volume refusing bulk reads is
+        if (folder.bulk != nullptr) {
+          bulkAhead->done(listing);  // read again below, as a volume refusing bulk reads is
         }
       }
 #endif
+
+      if (stackPool != nullptr && stack.size() > 1) {
+        // The next folders this walk reads, but those below a followed link: their listings may be kept ones.
+        size_t i = stack.size() > PollFolderAhead::WINDOW ? stack.size() - PollFolderAhead::WINDOW : 0;
+        bool offered = false;
+        for (; i < stack.size(); ++i) {
+          PollStacked & next = stack[i];
+          if (next.listing != nullptr || (follow && frames[i].belowLink)) {
+            continue;
+          }
+          if (ahead == nullptr) {
+            ahead.reset(PollFolderAhead::create(*stackPool));
+          }
+          PollFolderListing & listing = ahead->slot();
+          listing.rules = &rules;
+          listing.set = &bases.sets[next.bases];
+          listing.dev = follow ? frames[i].id.first : 0;
+          listing.rel = next.rel;
+          next.listing = &listing;
+          ahead->offer(listing);
+          offered = true;
+        }
+        if (offered) {
+          ahead->kick();
+        }
+      }
 
       // Following: a folder on its own path (a link back to it, a cycle), above the start, or the one no walk enters.
       const auto skippedFolder = [&](const std::pair<uint64_t, uint64_t> & id) {
@@ -947,11 +1119,7 @@ namespace fast_fs_hash {
             onEntry(childAbs, childRel, listed.meta);
           }
           if (!shallow) {
-            stack.push_back(std::move(childRel));
-            stackBases.push_back(bases.enter(dirBases, childAbs));
-#ifdef __APPLE__
-            stackListings.push_back(nullptr);
-#endif
+            stack.push_back(PollStacked{.rel = std::move(childRel), .bases = bases.enter(dirBases, childAbs)});
             if (follow) {
               frames.push_back(
                 PollFrame{
@@ -974,30 +1142,23 @@ namespace fast_fs_hash {
         }
         // Other special files are skipped.
       };
-      const auto ignored = [&](const std::string & childAbs, int isDir) {
-        if (ign.empty()) {
-          return 0;
+
+      if (folder.listing != nullptr) {
+        PollFolderListing & listing = *folder.listing;
+        ahead->take(listing);
+        const bool opened = listing.opened;
+        const bool judged = listing.judged;
+        if (opened && judged) {
+          for (PollListed & listed : listing.entries) {
+            const std::string childAbs = below + listed.name;
+            visit(std::move(listed.name), childAbs, listed);
+          }
         }
-        const PollWalkBases::Set & baseSet = bases.sets[dirBases];
-        const char * absPtr = childAbs.c_str();
-        return isDir < 0 ? ign.entryIgnoredAnyKind(
-                             absPtr,
-                             childAbs.size(),
-                             baseSet.bases.data(),
-                             baseSet.bases.size(),
-                             baseSet.git.data(),
-                             baseSet.git.size()
-                           )
-                         : static_cast<int>(ign.entryIgnored(
-                             absPtr,
-                             childAbs.size(),
-                             baseSet.bases.data(),
-                             baseSet.bases.size(),
-                             baseSet.git.data(),
-                             baseSet.git.size(),
-                             isDir != 0
-                           ));
-      };
+        ahead->done(listing);
+        if (!opened || judged) {
+          continue;
+        }
+      }
 
       // A folder below a followed link may be reached again by another path: its listing is kept, ignored entries
       // too (a glob skipping one on this path may not on another), and replayed then with no syscall.
@@ -1014,7 +1175,7 @@ namespace fast_fs_hash {
         for (const PollListed & listed : kept->second) {
           std::string childRel = rel.empty() ? listed.name : rel + "/" + listed.name;
           const std::string childAbs = below + childRel;
-          if (!ignored(childAbs, listed.kind == PollListed::Kind::DIRECTORY)) {
+          if (rules.ignored(bases.sets[dirBases], childAbs, listed.kind == PollListed::Kind::DIRECTORY ? 1 : 0) == 0) {
             visit(std::move(childRel), childAbs, listed);
           }
         }
@@ -1049,66 +1210,36 @@ namespace fast_fs_hash {
           path.back() = opened;
         }
       }
-      DIR * dir = ::fdopendir(openFd);
-      if (!dir) [[unlikely]] {
-        ::close(openFd);
+      DIR * const dir = poll_read_names_(openFd, names, hasGit, hasGitignore);
+      if (dir == nullptr) [[unlikely]] {
         continue;
       }
-      const int dfd = ::dirfd(dir);
-      names.clear();
-      for (struct dirent * entry; (entry = ::readdir(dir)) != nullptr;) {
-        const char * name = entry->d_name;
-        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
-          continue;  // skip "." and ".."
-        }
-        hasGit = hasGit || std::strcmp(name, ".git") == 0;
-        hasGitignore = hasGitignore || std::strcmp(name, ".gitignore") == 0;
-        names.push_back(PollDirEntry{.name = name, .dType = entry->d_type});
-      }
+      const PollFolderRef dirRef = ::dirfd(dir);
 #else
       if (!poll_list_dir_(dirAbs, openFollows, listBuf, names, hasGit, hasGitignore)) {
         continue;
       }
+      const PollFolderRef dirRef = dirId.first;
 #endif
       std::vector<PollListed> * listing = keep ? &listings[dirId] : nullptr;
       dirBases = bases.listed(dirBases, dirAbs, hasGit, hasGitignore);
-      for (const PollDirEntry & listed : names) {
-        std::string childRel = rel.empty() ? listed.name : rel + "/" + listed.name;
-        const std::string childAbs = below + childRel;
-        const int ignoredAnyKind = ignored(childAbs, -1);
-        bool skip = ignoredAnyKind > 0;
-        if (skip && !listing) {
-          continue;
+      size_t nth = 0;
+      rules.each(
+        bases.sets[dirBases],
+        rel,
+        names,
+        dirRef,
+        keep,
+        [&](std::string && childRel, const std::string & childAbs, PollListed & listed, bool skip) {
+          if (!skip) {
+            visit(std::move(childRel), childAbs, listed);
+          }
+          if (listing) {
+            listed.name = names[nth++].name;  // none is left out of a whole listing
+            listing->push_back(std::move(listed));
+          }
         }
-
-        PollListed entryInfo;
-#ifndef _WIN32
-        const char * name = listed.name.c_str();
-        struct stat st;
-        if (::fstatat(dfd, name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) == 0) {
-          poll_listed_from_stat_(st, entryInfo);
-        }
-        // Following, a folder's link flag decides whether its listing is kept; otherwise only `links` asks.
-        if (listed.dType == DT_LNK) {
-          entryInfo.isLink = true;
-        } else if (listed.dType == DT_UNKNOWN && (links || (follow && entryInfo.kind == PollListed::Kind::DIRECTORY))) {
-          struct stat lst;
-          entryInfo.isLink = ::fstatat(dfd, name, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode);
-        }
-#else
-        poll_listed_from_entry_(listed, childAbs, follow, dirId.first, entryInfo);
-#endif
-        if (ignoredAnyKind < 0) [[unlikely]] {
-          skip = ignored(childAbs, entryInfo.kind == PollListed::Kind::DIRECTORY) > 0;
-        }
-        if (!skip) {
-          visit(std::move(childRel), childAbs, entryInfo);
-        }
-        if (listing) {
-          entryInfo.name = listed.name;
-          listing->push_back(std::move(entryInfo));
-        }
-      }
+      );
 #ifndef _WIN32
       ::closedir(dir);
 #endif

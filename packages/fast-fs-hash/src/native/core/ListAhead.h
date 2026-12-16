@@ -8,6 +8,7 @@
 #include "ThreadPool.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -26,18 +27,20 @@ namespace fast_fs_hash {
   };
 
   /**
-   * The next folders a walk will read, listed ahead of it by pool threads in the order it reads them: each once
-   * (`Listing::list`), by whoever claims it first, the walk when it reaches one no helper has. Every judgment stays the
-   * walk's. Freed by the last of the walk and its queued helpers, so an ending walk waits on none not started.
+   * The next folders a walk will read, listed ahead of it (`Listing::list`) by pool threads in the order it reads them,
+   * the last offered first when `DEPTH_FIRST`, each once, by the walk when it reaches one no helper has. An ending walk
+   * waits only for the listings being made: list() may read what the walk owns.
    */
-  template <typename Listing>
+  template <typename Listing, bool DEPTH_FIRST = false>
   class ListAhead : NonCopyable {
    public:
     // A large work tree's walk on 16 cores at load 5, against one thread: 2 helpers 1.8x faster, 3 2.5x, 4 2.1x.
     static constexpr int MAX_HELPERS = 3;
-    static constexpr int TAKE_SPINS = 256;  // a listing in progress mostly ends within these: no sleep and wake
-    // The folders offered at once, so at most these listings are held ahead of the walk: there 8 lists as fast as
-    // 16 to 64.
+    // How long a thread stays awake for the other side, a sleep and its wake costing more than listing a folder: on
+    // Linux a warm walk of 20,000 entries is 1.2x slower than on one thread with none, 2x faster with this.
+    static constexpr std::chrono::microseconds AWAKE{50};
+    // The folders offered at once, so at most these listings are held ahead of the walk, depth first per folder on its
+    // path: there 8 lists as fast as 16 to 64.
     static constexpr size_t WINDOW = 8;
 
     static ListAhead * create(ThreadPool & pool) {
@@ -55,14 +58,13 @@ namespace fast_fs_hash {
       return listing;
     }
 
-    /** `listing` (a filled slot) offered to the helpers; it is read through take(). */
+    /** `listing` (a filled slot) offered to the helpers at the next kick(); it is read through take(). */
     void offer(Listing & listing) {
       listing.state.store(ListAheadSlot::OFFERED, std::memory_order_release);  // publishes the folder to a claim
-      const std::scoped_lock lock(this->mu_);
-      this->offered_.push_back(&listing);
+      this->pending_.push_back(&listing);
     }
 
-    /** Start helpers for the folders offered beyond the one the walk lists next. */
+    /** Hand the helpers what was offered, and start more for the folders beyond the one the walk lists next. */
     void kick() {
       if (this->pool_.is_shutdown()) [[unlikely]] {
         return;
@@ -71,6 +73,8 @@ namespace fast_fs_hash {
       int count = 0;
       {
         const std::scoped_lock lock(this->mu_);
+        this->offered_.insert(this->offered_.end(), this->pending_.begin(), this->pending_.end());
+        this->kicks_.fetch_add(1, std::memory_order_release);
         const size_t ahead = this->offered_.size() - this->head_;
         for (int i = 0; i < this->helpers_ && static_cast<size_t>(this->running_) + 1 < ahead; ++i) {
           Helper & helper = this->tasks_[i];
@@ -81,6 +85,7 @@ namespace fast_fs_hash {
           }
         }
       }
+      this->pending_.clear();
       if (count > 0) {
         this->refs_.fetch_add(count, std::memory_order_relaxed);
         this->pool_.enqueue_beside(started, count);
@@ -89,23 +94,12 @@ namespace fast_fs_hash {
 
     /** `listing` listed, by the walk now unless a helper claimed it, then once that helper is done. */
     void take(Listing & listing) {
-      uint8_t state = ListAheadSlot::OFFERED;
-      if (listing.state.compare_exchange_strong(state, ListAheadSlot::CLAIMED, std::memory_order_acquire)) [[likely]] {
+      if (claim_(listing)) [[likely]] {
         listing.list();
+        listing.state.store(ListAheadSlot::LISTED, std::memory_order_relaxed);  // the walk's alone: close() passes it
         return;
       }
-      for (int spin = 0; spin < TAKE_SPINS; ++spin) {
-        if (listing.state.load(std::memory_order_acquire) == ListAheadSlot::LISTED) {
-          return;
-        }
-        cpu_pause();
-      }
-      // Paired with the helper's store of LISTED then load of waitingFor_: one of the two sees the other's store.
-      this->waitingFor_.store(&listing, std::memory_order_seq_cst);
-      while (listing.state.load(std::memory_order_seq_cst) != ListAheadSlot::LISTED) {
-        this->listed_.wait_for_ms(1000);
-      }
-      this->waitingFor_.store(nullptr, std::memory_order_relaxed);
+      this->wait_(listing);
     }
 
     /** `listing` read: its storage is reused for a later folder. */
@@ -116,11 +110,18 @@ namespace fast_fs_hash {
       void operator()(ListAhead * ahead) const noexcept { ahead->close(); }
     };
 
-    /** The walk ends: helpers stop at their next claim. */
+    /** The walk ends: helpers stop at their next claim, each listing one is at done, as it may read what the walk
+     *  owns. */
     void close() noexcept {
       {
         const std::scoped_lock lock(this->mu_);
         this->closed_ = true;
+        this->kicks_.fetch_add(1, std::memory_order_release);
+      }
+      for (Listing & listing : this->slots_) {
+        if (!claim_(listing)) {
+          this->wait_(listing);
+        }
       }
       this->unref_();
     }
@@ -138,35 +139,94 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Whether `listing` is now the caller's to list: no other thread was first. */
+    static FSH_FORCE_INLINE bool claim_(Listing & listing) noexcept {
+      uint8_t state = ListAheadSlot::OFFERED;
+      return listing.state.compare_exchange_strong(state, ListAheadSlot::CLAIMED, std::memory_order_acquire);
+    }
+
+    /** Until a listing a helper claimed is listed. */
+    void wait_(Listing & listing) noexcept {
+      if (awake_([&] {
+            return listing.state.load(std::memory_order_acquire) == ListAheadSlot::LISTED;
+          })) [[likely]] {
+        return;
+      }
+      // Paired with the helper's store of LISTED then load of waitingFor_: one of the two sees the other's store.
+      this->waitingFor_.store(&listing, std::memory_order_seq_cst);
+      while (listing.state.load(std::memory_order_seq_cst) != ListAheadSlot::LISTED) {
+        this->listed_.wait_for_ms(1000);
+      }
+      this->waitingFor_.store(nullptr, std::memory_order_relaxed);
+    }
+
+    /** Whether `ready` came true within AWAKE. */
+    template <typename Ready>
+    static bool awake_(const Ready & ready) noexcept {
+      if (ready()) {
+        return true;
+      }
+      const auto end = std::chrono::steady_clock::now() + AWAKE;
+      while (std::chrono::steady_clock::now() < end) {
+        for (int i = 0; i < 16; ++i) {
+          cpu_pause();
+        }
+        if (ready()) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /** The next folder offered that nobody claimed, null when none is left. Under mu_. */
+    Listing * next_() noexcept {
+      Listing * next = nullptr;
+      while (next == nullptr && this->head_ < this->offered_.size()) {
+        if constexpr (DEPTH_FIRST) {
+          next = this->offered_.back();
+          this->offered_.pop_back();
+        } else {
+          next = this->offered_[this->head_++];
+        }
+        if (next->state.load(std::memory_order_relaxed) != ListAheadSlot::OFFERED) {
+          next = nullptr;
+        }
+      }
+      if (this->head_ == this->offered_.size()) {
+        this->offered_.clear();
+        this->head_ = 0;
+      }
+      return next;
+    }
+
     void help_(Helper & self) noexcept {
+      bool idle = false;  // nothing came in all of AWAKE
       for (;;) {
         Listing * listing = nullptr;
+        bool leave = false;
+        uint32_t kicks = 0;
         {
           const std::scoped_lock lock(this->mu_);
-          if (!this->closed_) [[likely]] {
-            while (this->head_ < this->offered_.size()) {
-              Listing * next = this->offered_[this->head_++];
-              if (next->state.load(std::memory_order_relaxed) == ListAheadSlot::OFFERED) {
-                listing = next;
-                break;
-              }
-            }
-            if (this->head_ == this->offered_.size()) {
-              this->offered_.clear();
-              this->head_ = 0;
-            }
-          }
-          if (listing == nullptr) {
+          listing = this->closed_ ? nullptr : this->next_();
+          leave = listing == nullptr && (idle || this->closed_);
+          kicks = this->kicks_.load(std::memory_order_relaxed);
+          if (leave) {
             self.busy = false;  // `self` may be queued again from here on: touched no more
             --this->running_;
           }
         }
-        if (listing == nullptr) {
+        if (leave) {
           this->unref_();
           return;
         }
-        uint8_t state = ListAheadSlot::OFFERED;
-        if (!listing->state.compare_exchange_strong(state, ListAheadSlot::CLAIMED, std::memory_order_acquire)) {
+        if (listing == nullptr) {
+          idle = !awake_([&] {
+            return this->kicks_.load(std::memory_order_acquire) != kicks;
+          });
+          continue;
+        }
+        idle = false;
+        if (!claim_(*listing)) {
           continue;  // the walk took it first
         }
         listing->list();
@@ -187,11 +247,13 @@ namespace fast_fs_hash {
     const int helpers_;
     std::deque<Listing> slots_;  // the walk's: stable addresses
     std::vector<Listing *> free_;  // the walk's: slots read, to reuse
+    std::vector<Listing *> pending_;  // the walk's: offered since the last kick()
     std::mutex mu_;
     std::vector<Listing *> offered_;  // under mu_, from head_ not yet looked at by a helper
     size_t head_ = 0;
     int running_ = 0;
     bool closed_ = false;
+    std::atomic<uint32_t> kicks_{0};  // written under mu_: moved by each kick() and by close()
     Helper tasks_[MAX_HELPERS];
     std::atomic<int> refs_{1};
     std::atomic<Listing *> waitingFor_{nullptr};
