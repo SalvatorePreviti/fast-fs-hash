@@ -6,6 +6,7 @@
 
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -190,6 +191,33 @@ describe("pruneFiles moveTo", () => {
       names.map((n) => (moved[n] === "1" ? [n, "1", undefined, "2"] : [n, "2", "1", undefined])),
     );
   });
+
+  it("a file two sweeps move to two folders at once arrives in one", async () => {
+    const names = Array.from({ length: 200 }, (_, i) => `f${i}`);
+    const dir = files(freshDir(), Object.fromEntries(names.map((n) => [n, n])));
+    const targets = [freshDir(), freshDir()];
+    const sweeps = targets.map((moveTo) => pruneFiles(dir, { maxAgeMs: 1, keepNewest: false, moveTo }));
+    const [r1, r2] = await Promise.all(sweeps);
+
+    expect([r1!.deleted + r2!.deleted, r1!.errors, r2!.errors, tree(dir)]).toEqual([200, 0, 0, {}]);
+    const arrived = targets.flatMap((moveTo) => Object.entries(tree(moveTo)));
+    expect(arrived.sort()).toEqual(names.map((n) => [n, n]).sort());
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a folder that lets nothing go keeps its files, and leaves nothing in the target",
+    async () => {
+      const dir = files(freshDir(), { a: "1" });
+      const moveTo = freshDir();
+      chmodSync(dir, 0o555);
+      try {
+        const { deleted, errors } = await pruneFiles(dir, { maxAgeMs: 1, keepNewest: false, moveTo });
+        expect([deleted, errors, tree(dir), tree(moveTo)]).toEqual([0, 1, { a: "1" }, {}]);
+      } finally {
+        chmodSync(dir, 0o755);
+      }
+    },
+  );
 
   it("an entry taken by someone else since the listing counts in neither deleted nor errors", async () => {
     const names = Array.from({ length: 200 }, (_, i) => `f${i}`);

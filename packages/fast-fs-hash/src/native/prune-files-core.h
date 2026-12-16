@@ -302,8 +302,8 @@ namespace fast_fs_hash {
     }
   };
 
-  /** Renames, never over an entry there; false with errno. */
-  inline bool prune_rename_new_(int fromDir, const char * from, int toDir, const char * to) noexcept {
+  /** Renames where the system refuses a taken name: 1 done, 0 failed with errno, -1 no such call or file system. */
+  inline int prune_rename_excl_(int fromDir, const char * from, int toDir, const char * to) noexcept {
 #  if defined(__APPLE__)
     const bool moved = ::renameatx_np(fromDir, from, toDir, to, RENAME_EXCL) == 0;
 #  elif defined(__linux__) && defined(SYS_renameat2)
@@ -313,24 +313,26 @@ namespace fast_fs_hash {
     const bool moved = false;
     errno = ENOSYS;
 #  endif
-    // Else no such call (FreeBSD, an old kernel, a seccomp filter's EPERM), or a file system without it (FAT, NFS).
-    if (moved || (errno != ENOSYS && errno != EINVAL && errno != ENOTSUP && errno != EPERM)) [[likely]] {
-      return moved;
+    if (moved) [[likely]] {
+      return 1;
     }
-    // A second name is never made over an entry there; then the first one goes.
-    if (::linkat(fromDir, from, toDir, to, 0) == 0) {
-      if (::unlinkat(fromDir, from, 0) == 0 || errno == ENOENT) [[likely]] {
-        return true;
-      }
-      const int error = errno;
-      ::unlinkat(toDir, to, 0);
-      errno = error;
+    // FreeBSD, an old kernel, a seccomp filter's EPERM; FAT, NFS.
+    return errno == ENOSYS || errno == EINVAL || errno == ENOTSUP || errno == EPERM ? -1 : 0;
+  }
+
+  /** Gives a finished copy under a name of the caller's own its last one, never over a file there; false with errno. */
+  inline bool prune_rename_new_(int fromDir, const char * from, int toDir, const char * to) noexcept {
+    if (const int done = prune_rename_excl_(fromDir, from, toDir, to); done >= 0) [[likely]] {
+      return done == 1;
+    }
+    if (::linkat(fromDir, from, toDir, to, 0) == 0) {  // complete at once, as a name made first would not be
+      ::unlinkat(fromDir, from, 0);
+      return true;
+    }
+    if (errno == EEXIST) {
       return false;
     }
-    if (errno == EEXIST || errno == ENOENT) {
-      return false;
-    }
-    // A folder, or no hard links (FAT): a look, then a plain rename, which replaces a file put there between the two.
+    // A folder, or no hard links (FAT): a look, then a plain rename, which replaces what is put there between the two.
     struct stat st;
     if (::fstatat(toDir, to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
       errno = EEXIST;
@@ -339,10 +341,36 @@ namespace fast_fs_hash {
     return errno == ENOENT && ::renameat(fromDir, from, toDir, to) == 0;
   }
 
+  /** Renames over an empty entry made there first, so never over another's, and in one step for who saves or moves
+   *  `from` meanwhile; false with errno. */
+  inline bool prune_rename_claimed_(int fromDir, const char * from, int toDir, const char * to) noexcept {
+    struct stat st;
+    if (::fstatat(fromDir, from, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      return false;
+    }
+    const bool folder = S_ISDIR(st.st_mode);
+    const int made =
+      folder ? ::mkdirat(toDir, to, 0700) : ::openat(toDir, to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (made < 0) {
+      return false;
+    }
+    if (!folder) {
+      ::close(made);
+    }
+    if (::renameat(fromDir, from, toDir, to) == 0) [[likely]] {
+      return true;
+    }
+    const int error = errno;
+    ::unlinkat(toDir, to, folder ? AT_REMOVEDIR : 0);
+    errno = error;
+    return false;
+  }
+
   /** Renames the entry into `target` under its own name, never over one there: 1 moved, 0 already gone, -1 failed. */
   inline int prune_move_(const PruneEntry & entry, const PruneTarget & target) noexcept {
     const char * const name = entry.path.c_str() + entry.nameOff;
-    if (prune_rename_new_(entry.dirFd, name, target.fd, name)) [[likely]] {
+    const int done = prune_rename_excl_(entry.dirFd, name, target.fd, name);
+    if (done == 1 || (done < 0 && prune_rename_claimed_(entry.dirFd, name, target.fd, name))) [[likely]] {
       return 1;
     }
     return prune_entry_gone_(entry) ? 0
