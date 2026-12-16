@@ -70,6 +70,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **React to file changes**                     | [`watch`, `Watcher`, `WatchError`](#file-watcher)                                                                      |
 | **Git status of files, no git process**       | [`gitStatus`](#git-status-of-named-files)                                                                              |
 | **A git attribute of files, no git process**  | [`gitAttribute`](#git-attributes-of-named-files)                                                                       |
+| **Tracked files, no git process**             | [`gitTracked`](#git-tracked-files)                                                                                     |
 | **Untracked files, no git process**           | [`gitUntracked`](#git-untracked-files)                                                                                 |
 | **Git's config, no git process**              | [`gitConfigEntries`](#git-config-entries)                                                                              |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
@@ -94,7 +95,7 @@ Every export, grouped by the job it does. Each links to its section.
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `cloneTreeSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
-`gitAttributeSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
+`gitAttributeSync`, `gitTrackedSync`, `gitUntrackedSync`, `gitConfigEntriesSync`).
 
 ---
 
@@ -655,7 +656,8 @@ rules.isIgnored("/repo/out", true); // judged as a folder, no stat
 rules.clear(); // after a .gitignore, info/exclude, core.excludesFile or git's config changes: all read again
 ```
 
-A symlink is judged as itself, as git does. Git's index is not read here: a tracked file under an ignored folder is ignored
+Where `GIT_CEILING_DIRECTORIES` in `env` keeps git started in `root` from the work tree above it, that one's rules do
+not apply (a watcher does not follow the variable). A symlink is judged as itself, as git does. Git's index is not read here: a tracked file under an ignored folder is ignored
 (a watcher with `gitTracked` watches it).
 
 ### Git status of named files
@@ -684,8 +686,8 @@ const [state] = gitStatusSync(["/repo/src/a.ts"], { root: "/repo" });
 | `"tracked"`   | anything but a file (a folder, a symlink, a FIFO or socket) or a path gone, with index entries below it, as `git ls-files` lists them (under `core.ignoreCase` names fold, as for a file); a file there answers as a file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `"unknown"`   | ask git: outside the work tree, in or at a submodule or a nested repository, in a `.git` folder, not in the index and behind a symlinked folder, a folder with no entry below, on neither disk nor index, an unreadable index or file, a FIFO or socket with no entry below, a non-ASCII name not in the index under `core.precomposeUnicode`, or a changed-looking file whose own attributes may have git convert it first: a named `filter`, its driver configured or not, `ident`, a `working-tree-encoding` but UTF-8, or a CR under `text`, `eol`, `crlf` or `core.autocrlf` (every such file where only git can read the attributes: `attr.tree`, a `core.attributesFile` under `~user/` or `%(prefix)/`, a `.gitattributes` in the index and not on disk). A filter line for other files leaves a file its answer |
 
-`options.root` names the work tree (the innermost folder holding a `.git` at or above it; default the working
-directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows the stat is compared as git
+`options.root` names the work tree (the innermost folder holding a `.git` at or above it, as far up as
+`GIT_CEILING_DIRECTORIES` lets git look; default the working directory); `options.env` is the environment git's config is found by, as the watcher's. On Windows the stat is compared as git
 for Windows records it (the creation time as ctime, no inode, owner or exec bit); a tracked symlink still a symlink there
 answers `"unknown"`.
 
@@ -734,6 +736,41 @@ The answer is `null` where only git can tell:
 - `attr.tree` is set, or `core.attributesFile` starts with `~user/` or `%(prefix)/`;
 - git computes the attribute (`builtin_…`).
 
+### Git tracked files
+
+`gitTracked(options?)` lists the files in a work tree's index, byte for byte as `git ls-files -z` prints them at its
+top, without running git: one read of the index, again at each call.
+
+```ts
+import { gitTracked, gitTrackedSync } from "fast-fs-hash";
+
+const list = await gitTracked({ root: "/repo" });
+const names = list?.toString().split("\0").slice(0, -1); // e.g. ["package.json", "src/index.ts"]
+const staged = gitTrackedSync({ root: "/repo", stage: true, folders: ["src"] }); // "100644 <id> 0\tsrc/index.ts\0"
+```
+
+The answer is a `Buffer`: names from the top in byte order, each ended by a NUL, an unmerged file once per stage, a
+submodule as one name. It is empty when the index holds nothing, or there is none yet.
+
+| Option      | Default               | Meaning                                                                                                                                                  |
+| ----------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`      | the working directory | a folder in the work tree, symlinks followed                                                                                                             |
+| `env`       | `process.env`         | the environment git's config is found by; its `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` are not read                                               |
+| `indexFile` | the work tree's own   | the index to read, as `GIT_INDEX_FILE` names one                                                                                                         |
+| `folders`   | everything            | literal names from the top, as the index spells them: only entries at or under one are listed; one ending in `/` is a folder's alone; `[]` lists nothing |
+| `stage`     | `false`               | `-s`: each name after its entry's mode, object id and stage                                                                                              |
+
+It is `null` where git would fail or only git can tell:
+
+- no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere, or `root` lies in the
+  `.git` folder or a bare repository;
+- the index cannot be read, is split or sparse, or is of a version or holds an extension this library does not know;
+- git's config is one [`gitConfigEntries`](#git-config-entries) answers `null` for because of its files or the
+  repository's format;
+- `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
+  `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+- a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
+
 ### Git untracked files
 
 `gitUntracked(options?)` lists a work tree's untracked entries, byte for byte as `git ls-files -z --others
@@ -763,7 +800,8 @@ The answer is a `Buffer`: names from the top in byte order, each ended by a NUL;
 
 The answer is `null`, never a guess, where only git can tell:
 
-- no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere;
+- no work tree holds `root` (its real path; `GIT_CEILING_DIRECTORIES` bounds the search as git's), or it is bare, or
+  `core.worktree` puts it elsewhere;
 - the index cannot be read, is split or sparse, marks a `.gitignore` skip-worktree, or under `core.ignoreCase` holds
   two names that differ only in case;
 - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
@@ -795,17 +833,20 @@ const own = gitConfigEntriesSync({ root: "/repo", local: true });
   the last one is the one git takes for a single value.
 - A key has its section and its name in lower case and its subsection as written. The value is unquoted, and `null` for a
   key written with no `=`, which git takes for true.
-- The options are `gitStatus`'s `root` and `env`, and `local`: only the repository's own file and what it includes, as
-  `git config --local --includes --list`. `root` is taken by its real path, as git does: below a link, the work tree is
+- The options are `gitStatus`'s `root` and `env`, and `local`: `true`, only the repository's own file and what it
+  includes, as `git config --local --includes --list`, the fastest; `"worktree"`, then those of the work tree's `config.worktree`
+  too, where git reads it. `root` is taken by its real path, as git does: below a link, the work tree is
   the one the link leads into.
 
 The answer is `null`, never a part of the list, where git would fail or only git can tell:
 
 - git cannot parse a file, or cannot read one (it skips one of the user's own that it may not read), includes nest past
-  git's limit of 10, or a file holds a NUL character: any of the files, with `local` too, as for git;
+  git's limit of 10, or a file holds a NUL character; with `local`, only the repository's files are read: git fails on
+  the user's and the system's too;
 - a key or a value is not valid UTF-8, which a string cannot hold;
-- `root` is no folder, no work tree holds its real path, or that lies in a bare repository, in the `.git` folder or
-  below a `.git` that is no valid git directory; with `local`, the repository has no config file;
+- `root` is no folder, no work tree holds its real path (`GIT_CEILING_DIRECTORIES` bounds the search as git's), or that
+  lies in a bare repository, in the `.git` folder or below a `.git` that is no valid git directory; with `local`, the
+  repository has no config file;
 - the work tree's top is on another file system than `root` (but on Windows) and `GIT_DISCOVERY_ACROSS_FILESYSTEM` is
   not true;
 - the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder (git
@@ -821,9 +862,8 @@ The answer is `null`, never a part of the list, where git would fail or only git
   or holds no object id;
 - a remote's `url` has no value, or stands in a file an `includeIf` includes, where a `hasconfig:` condition asks for
   the URLs;
-- `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`, `GIT_CEILING_DIRECTORIES` or `GIT_CONFIG` is
-  set, `GIT_CONFIG_PARAMETERS` (what `git -c` sets for the processes it starts) is not empty, or `GIT_CONFIG_NOSYSTEM`
-  is no boolean;
+- `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY` or `GIT_CONFIG` is set, `GIT_CONFIG_PARAMETERS`
+  (what `git -c` sets for the processes it starts) is not empty, or `GIT_CONFIG_NOSYSTEM` is no boolean;
 - a `GIT_CONFIG_COUNT` entry is one git refuses, includes a file or sets a remote's URL, or the environment names a home
   or a config file by a relative path;
 - the system's file is not known, unless `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM` or `local` is set: no `git` is on
@@ -1618,8 +1658,8 @@ On APFS a folder is cloned in one system call: 20,000 small files took 0.34 s, a
 locked entry or an access control list, or copied into one whose list is inherited, it is copied entry by entry on
 several threads: 2.1 s on the same files, 3.6 s by their bytes.
 
-Where the file system cannot rename without replacing (FreeBSD, FAT, NFS), a file made at `to` at the very moment the copy
-is put there can still be replaced.
+Where the file system cannot rename without replacing (FreeBSD, FAT, NFS), an empty folder made at `to` at the very moment
+a copied folder is put there can still be replaced, and where it has no hard links either (FAT) a file.
 
 ---
 
@@ -2148,9 +2188,7 @@ moved. `keep`, `minAgeMs`, `keepNewest`, `maxDeletes`, `leaseMs` and `minInterva
 - The folder is made, with its parents, when the first entry moves; a dry run makes nothing.
 - Nothing in it is replaced: an entry whose name is taken there stays in place and counts in `errors`, as does the
   second of one name from two pruned directories. A `group` unit with one name taken stays whole, each of its files
-  counted in `errors`. A dry run does not look for taken names. On FreeBSD, FAT and NFS a
-  file created there at the very moment of the move can still be replaced.
-- It may lie inside a pruned directory: neither it nor a folder it is in is then a candidate.
+  counted in `errors`. A dry run does not look for taken names.- It may lie inside a pruned directory: neither it nor a folder it is in is then a candidate.
 - The call fails with nothing moved when the folder is on another volume than a pruned directory, is one itself, is a
   file or cannot be made, and throws a `TypeError` for an empty path, a value that is not a string, or together with `minFreeBytes`, as a move
   frees no space.

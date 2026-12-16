@@ -157,6 +157,16 @@ namespace fast_fs_hash {
 #endif
   };
 
+  /** A folder asked for, its trailing `/` dropped, as git would match it; false when it is no name from the top. */
+  inline bool git_folder_name_(std::string & folder, GitNameComposer & composer) {
+    while (folder.ends_with('/') && folder.size() > 1) {
+      folder.pop_back();
+    }
+    const std::string framed = "/" + folder + "/";
+    return folder.find('\0') == std::string::npos && framed.find("//") == std::string::npos &&
+      framed.find("/./") == std::string::npos && framed.find("/../") == std::string::npos && composer.compose(folder);
+  }
+
   /** One folder's entries, as ListAhead's threads read them. */
   struct GitUntrackedListing : ListAheadSlot {
 #ifdef __linux__
@@ -491,15 +501,7 @@ namespace fast_fs_hash {
       GitNameComposer composer(this->precompose_);
       for (std::string folder : this->options_.folders) {
         const bool slashed = folder.ends_with('/');
-        while (folder.ends_with('/') && folder.size() > 1) {
-          folder.pop_back();
-        }
-        const std::string framed = "/" + folder + "/";
-        if (
-          folder.find('\0') != std::string::npos || framed.find("//") != std::string::npos ||
-          framed.find("/./") != std::string::npos || framed.find("/../") != std::string::npos ||
-          !composer.compose(folder)
-        ) {
+        if (!git_folder_name_(folder, composer)) {
           return false;
         }
         if (slashed) {
@@ -891,7 +893,7 @@ namespace fast_fs_hash {
   };
 
   /** options' answer into `out`; false where only git can tell. */
-  inline bool git_untracked_run(const GitUntrackedOptions & options, ThreadPool * pool, std::string & out) {
+  inline bool git_list_run(const GitUntrackedOptions & options, ThreadPool * pool, std::string & out) {
     return GitUntrackedWalk(options, pool).run(out);
   }
 

@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import type { GitUntrackedOptions } from "fast-fs-hash";
@@ -332,6 +341,17 @@ describe("gitUntracked", () => {
       },
     ],
     ["a .gitignore read from the index", update("--skip-worktree", "a/.gitignore")],
+    [
+      "an index extension git must not skip",
+      (top) => {
+        const index = readFileSync(join(top, ".git", "index"));
+        const extension = Buffer.from("zzzz\0\0\0\x02ab");
+        writeFileSync(
+          join(top, ".git", "index"),
+          Buffer.concat([index.subarray(0, -20), extension, index.subarray(-20)]),
+        );
+      },
+    ],
     ["an index that is none", (top) => writeFileSync(join(top, ".git", "index"), "DIRC, or not")],
     ["no git directory", (top) => rmSync(join(top, ".git", "HEAD"))],
     ["a work tree elsewhere", configure("[core]\n\tworktree = ../a\n")],

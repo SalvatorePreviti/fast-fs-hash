@@ -97,6 +97,17 @@ export interface WatchNativeConfig {
 /** One gitStatus call's arguments, positional: `root` and the paths absolute, `/`-separated. */
 export type NativeGitStatusArgs = [root: string, paths: readonly string[], env: WatchNativeGitEnv, ignored: boolean];
 
+/** One gitTracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
+export type NativeGitTrackedArgs = [
+  root: string,
+  env: WatchNativeGitEnv,
+  /** `undefined` = the work tree's own. */
+  indexFile: string | undefined,
+  /** `undefined` = every folder. */
+  folders: readonly string[] | undefined,
+  stage: boolean,
+];
+
 /** One gitUntracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
 export type NativeGitUntrackedArgs = [
   root: string,
@@ -422,6 +433,8 @@ export interface BindingExportNative {
     name: string,
     env: WatchNativeGitEnv,
   ): (string | null)[];
+  gitTracked(this: void, ...args: NativeGitTrackedArgs): Promise<Buffer | null>;
+  gitTrackedSync(this: void, ...args: NativeGitTrackedArgs): Buffer | null;
   gitUntracked(this: void, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
   gitUntrackedSync(this: void, ...args: NativeGitUntrackedArgs): Buffer | null;
   /** Git's config entries for the work tree holding `root`, null where git fails or only git can tell. */

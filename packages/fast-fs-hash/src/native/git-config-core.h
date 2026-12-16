@@ -94,26 +94,34 @@ namespace fast_fs_hash {
     return true;
   }
 
+  /** The repository git opens for the folder `asked` (absolute, `/`-separated), the innermost work tree at or above its
+   *  real path, into `tree` and its config into `entries`: false where git fails or only git can tell. */
+  inline bool git_open_tree_(
+    const std::string & asked, const GitEnv & env, GitQueryTree & tree, GitConfigEntries & entries
+  ) {
+    for (const std::string * path : {&env.home, &env.xdgConfigHome, &env.configGlobal, &env.configSystemFile}) {
+      if (!path->empty() && !git_absolute_(*path)) {
+        return false;  // relative to the folder git runs in
+      }
+    }
+    const std::string root = git_real_folder_(asked);
+    if (root.empty()) {
+      return false;
+    }
+    entries.asked = asked;
+    entries.root = root;
+    return tree.read(root, env, &entries) && !entries.failed && entries.opens(tree.config.versioned) &&
+      git_is_directory_(tree.gitDir, tree.commonDir) && git_climbs_to_(root, tree.top, env.acrossFilesystem);
+  }
+
   /** The config entries of the innermost work tree at or above the folder `asked` leads to (absolute, `/`-separated) in
    *  the order git reads them: those of the files `of` names. None where git fails or only git can tell. */
   inline std::optional<std::vector<GitConfigEntry>> git_config_run(
     const std::string & asked, GitConfigFiles of, const GitEnv & env
   ) {
-    for (const std::string * path : {&env.home, &env.xdgConfigHome, &env.configGlobal, &env.configSystemFile}) {
-      if (!path->empty() && !git_absolute_(*path)) {
-        return std::nullopt;  // relative to the folder git runs in
-      }
-    }
-    const std::string root = git_real_folder_(asked);
-    if (root.empty()) {
-      return std::nullopt;
-    }
-    GitConfigEntries entries{.asked = asked, .root = root, .of = of};
+    GitConfigEntries entries{.of = of};
     GitQueryTree tree;
-    if (
-      !tree.read(root, env, &entries) || entries.failed || !entries.opens(tree.config.versioned) ||
-      !git_is_directory_(tree.gitDir, tree.commonDir) || !git_climbs_to_(root, tree.top, env.acrossFilesystem)
-    ) {
+    if (!git_open_tree_(asked, env, tree, entries)) {
       return std::nullopt;
     }
     if (
