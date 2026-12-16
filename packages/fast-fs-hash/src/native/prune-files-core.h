@@ -313,11 +313,24 @@ namespace fast_fs_hash {
     const bool moved = false;
     errno = ENOSYS;
 #  endif
-    // No such call (an old kernel, a seccomp filter's EPERM), or a file system without it (FAT, NFS): a look, then a
-    // plain rename, which replaces a file put there between the two.
+    // Else no such call (FreeBSD, an old kernel, a seccomp filter's EPERM), or a file system without it (FAT, NFS).
     if (moved || (errno != ENOSYS && errno != EINVAL && errno != ENOTSUP && errno != EPERM)) [[likely]] {
       return moved;
     }
+    // A second name is never made over an entry there; then the first one goes.
+    if (::linkat(fromDir, from, toDir, to, 0) == 0) {
+      if (::unlinkat(fromDir, from, 0) == 0 || errno == ENOENT) [[likely]] {
+        return true;
+      }
+      const int error = errno;
+      ::unlinkat(toDir, to, 0);
+      errno = error;
+      return false;
+    }
+    if (errno == EEXIST || errno == ENOENT) {
+      return false;
+    }
+    // A folder, or no hard links (FAT): a look, then a plain rename, which replaces a file put there between the two.
     struct stat st;
     if (::fstatat(toDir, to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
       errno = EEXIST;

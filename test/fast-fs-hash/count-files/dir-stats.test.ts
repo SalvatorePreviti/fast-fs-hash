@@ -325,7 +325,9 @@ describe("dirStats", () => {
 
         const du = spawnSync("du", ["-sk", ...roots], { encoding: "utf8" }).stdout;
         const kilobytes = du.split("\n").reduce((sum, line) => sum + Number.parseInt(line || "0", 10), 0);
-        expect([r.diskBytes, r.unreadable]).toEqual([BigInt(kilobytes) * 1024n, isRoot ? 0 : 1]);
+        // FreeBSD's du leaves out the folder it cannot read
+        const left = process.platform === "freebsd" && !isRoot ? blocks(shut) : 0n;
+        expect([r.diskBytes, r.unreadable]).toEqual([BigInt(kilobytes) * 1024n + left, isRoot ? 0 : 1]);
         expect(Number(r.diskBytes)).toBeGreaterThan(50_000 + 20_000 + 30_000);
         expect(Number(r.diskBytes)).toBeLessThan(2 * 50_000 + 20_000 + 30_000); // neither link again, nor the hole
       } finally {

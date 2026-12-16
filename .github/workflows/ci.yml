@@ -331,10 +331,12 @@ jobs:
           sudo env IGNORE_OSVERSION=yes pkg install -y cmake node22 npm-node22 git
           npm ci
           # vite-plus has no FreeBSD binary, so the rolldown bundled in it loads rolldown's own: give it its version.
-          version=$(sed -nE 's/.*version = "([0-9.]+)".*/\1/p' node_modules/vite/dist/rolldown/shared/binding-*.mjs | head -1)
-          binding=@rolldown/binding-freebsd-${{ matrix.arch }}
-          mkdir -p node_modules/vite/node_modules/$binding
-          tar -xzf "/tmp/$(npm pack --silent --pack-destination /tmp "$binding@$version")" --strip-components=1 -C node_modules/vite/node_modules/$binding
+          if [ "${{ matrix.can-test }}" = true ]; then
+            version=$(sed -nE 's/.*version = "([0-9.]+)".*/\1/p' node_modules/vite/dist/rolldown/shared/binding-*.mjs | head -1)
+            binding=@rolldown/binding-freebsd-${{ matrix.arch }}
+            mkdir -p node_modules/vite/node_modules/$binding
+            tar -xzf "/tmp/$(npm pack --silent --pack-destination /tmp "$binding@$version")" --strip-components=1 -C node_modules/vite/node_modules/$binding
+          fi
           npm run build:native
           ls -lh packages/fast-fs-hash/build/Release/fast_fs_hash.node
           ${{ matrix.can-test && 'npm run build:ts fast-fs-hash && export FAST_FS_HASH_NO_NATIVE=fatal && npm run test:ffh -- --reporter=verbose && npm run bench:ffh:ci' || 'echo "Cross-build only — skipping tests"' }}

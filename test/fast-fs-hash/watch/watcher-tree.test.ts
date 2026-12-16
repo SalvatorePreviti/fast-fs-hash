@@ -437,10 +437,10 @@ for (const backend of WATCH_BACKENDS) {
       writeFileSync(join(dir, "t1.ts"), "one");
       writeFileSync(join(dir, "t2.ts"), "two");
       symlinkSync("t1.ts", join(dir, "ln"));
-      // A whole second lutimes sets exactly, the old link's and the new one's; not on Linux, where such a re-point
-      // keeps size and mtime and ext4 may reuse its inode, a gap no field closes yet.
+      // A whole second lutimes sets exactly, the old link's and the new one's; not on Linux and FreeBSD, where such a
+      // re-point keeps size and mtime and ext4 or UFS may reuse its inode, a gap no field closes yet.
       const at = new Date(2001, 0, 1);
-      const pin = (path: string) => process.platform !== "linux" && lutimesSync(path, at, at);
+      const pin = (path: string) => !["linux", "freebsd"].includes(process.platform) && lutimesSync(path, at, at);
       pin(join(dir, "ln"));
       // poll scans only at flush(): an interval scan before the new link is pinned would report it twice.
       const batches = await startCollect(opts({ paths: dir, followSymlinks: false, pollIntervalMs: 60_000 }));

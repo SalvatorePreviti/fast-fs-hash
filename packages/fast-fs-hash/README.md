@@ -1588,8 +1588,8 @@ On APFS a folder is cloned in one system call: 20,000 small files took 0.34 s, a
 locked entry or an access control list, or copied into one whose list is inherited, it is copied entry by entry on
 several threads: 2.1 s on the same files, 3.6 s by their bytes.
 
-Where the file system cannot rename without replacing (FreeBSD, FAT, NFS), a file made at `to` at the very moment the copy
-is put there can still be replaced.
+On a volume with neither a rename that never replaces nor hard links (FAT), a file made at `to` at the very moment the
+copy is put there can still be replaced.
 
 ---
 
@@ -2118,8 +2118,9 @@ moved. `keep`, `minAgeMs`, `keepNewest`, `maxDeletes`, `leaseMs` and `minInterva
 - The folder is made, with its parents, when the first entry moves; a dry run makes nothing.
 - Nothing in it is replaced: an entry whose name is taken there stays in place and counts in `errors`, as does the
   second of one name from two pruned directories. A `group` unit with one name taken stays whole, each of its files
-  counted in `errors`. A dry run does not look for taken names. On FreeBSD, FAT and NFS a
-  file created there at the very moment of the move can still be replaced.
+  counted in `errors`. A dry run does not look for taken names. On a volume with neither
+  a rename that never replaces nor hard links (FAT), a file created there at the very moment of the move can still be
+  replaced.
 - It may lie inside a pruned directory: neither it nor a folder it is in is then a candidate.
 - The call fails with nothing moved when the folder is on another volume than a pruned directory, is one itself, is a
   file or cannot be made, and throws a `TypeError` for an empty path, a value that is not a string, or together with `minFreeBytes`, as a move
