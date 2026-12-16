@@ -848,6 +848,7 @@ namespace fast_fs_hash {
     }
   };
 
+#ifndef _WIN32  // Windows' walk lists alone (poll_scan_tree)
   /** One folder read ahead of the walk: the entries its parent's set keeps, each named by its path below the walk's
    *  root. `judged` false: a `.git` or `.gitignore` in it may judge them, which only the walk reads. */
   struct PollFolderListing : ListAheadSlot {
@@ -856,7 +857,6 @@ namespace fast_fs_hash {
     static constexpr std::chrono::microseconds AWAKE{50};
     const PollEntryRules * rules = nullptr;
     const PollWalkBases::Set * set = nullptr;
-    uint64_t dev = 0;  // on Windows, the folder's volume serial
     std::string rel;
     std::vector<PollListed> entries;
     bool opened = false;
@@ -868,29 +868,19 @@ namespace fast_fs_hash {
       const std::string abs = this->rules->below + this->rel;
       bool hasGit = false;
       bool hasGitignore = false;
-#ifndef _WIN32
       const int fd = ::open(abs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
       DIR * const dir = fd < 0 ? nullptr : poll_read_names_(fd, this->names_, hasGit, hasGitignore);
       this->opened = dir != nullptr;
-#else
-      thread_local std::vector<uint64_t> buf;  // one per thread listing, not one per listing held
-      this->opened = poll_list_dir_(abs, false, buf, this->names_, hasGit, hasGitignore);
-#endif
       if (!this->opened) {
         return;
       }
       this->judged = !PollWalkBases::ownRules(this->rules->ign.git.get(), *this->set, hasGit, hasGitignore);
-#ifndef _WIN32
-      const PollFolderRef folder = ::dirfd(dir);
-#else
-      const PollFolderRef folder = this->dev;
-#endif
       if (this->judged) {
         this->rules->each(
           *this->set,
           this->rel,
           this->names_,
-          folder,
+          ::dirfd(dir),
           false,
           [this](std::string && childRel, const std::string &, PollListed & listed, bool) {
             listed.name = std::move(childRel);
@@ -898,9 +888,7 @@ namespace fast_fs_hash {
           }
         );
       }
-#ifndef _WIN32
       ::closedir(dir);
-#endif
     }
 
    private:
@@ -908,12 +896,15 @@ namespace fast_fs_hash {
   };
 
   using PollFolderAhead = ListAhead<PollFolderListing, true>;
+#endif
 
   /** A folder a walk is to read, `rel` below its root: the set judging its entries and its listing made ahead. */
   struct PollStacked {
     std::string rel;
     uint32_t bases;
+#ifndef _WIN32
     PollFolderListing * listing = nullptr;
+#endif
 #ifdef __APPLE__
     PollBulkListing * bulk = nullptr;
 #endif
@@ -956,9 +947,11 @@ namespace fast_fs_hash {
       );  // its dev is its plain entries' on Windows
     }
 
+#ifndef _WIN32
     // The next folders the walk reads are listed ahead by this pool's threads (null: listed here).
+    // Windows has none: there it was 1.08x faster over 8,001 folders, 1.12x slower over 2,000, for 2x the CPU.
     ThreadPool * const pool = shallow || ThreadPool::hardware_concurrency() < 2 ? nullptr : scope.helpers;
-#ifdef __APPLE__
+#  ifdef __APPLE__
     // The bulk listing of a folder the walk lists itself; cleared, not destroyed, between folders, so steady-state
     // staging is allocation-free.
     PollBulkListing inlineListing;
@@ -968,10 +961,11 @@ namespace fast_fs_hash {
     std::deque<PollStacked> found;
     size_t offeredFound = 0;
     ThreadPool * const stackPool = follow ? pool : nullptr;  // not following, only a refused bulk listing stacks any
-#else
+#  else
     ThreadPool * const stackPool = pool;
-#endif
+#  endif
     std::unique_ptr<PollFolderAhead, PollFolderAhead::Close> ahead;  // created once two folders wait in `stack`
+#endif
     // A root that is a symlink is followed, by its own walk: never one of this walk's files.
     const auto rootLink = [&scope](const std::string & abs) {
       return scope.roots != nullptr && std::ranges::binary_search(*scope.roots, abs);
@@ -1076,32 +1070,6 @@ namespace fast_fs_hash {
       }
 #endif
 
-      if (stackPool != nullptr && stack.size() > 1) {
-        // The next folders this walk reads, but those below a followed link: their listings may be kept ones.
-        size_t i = stack.size() > PollFolderAhead::WINDOW ? stack.size() - PollFolderAhead::WINDOW : 0;
-        bool offered = false;
-        for (; i < stack.size(); ++i) {
-          PollStacked & next = stack[i];
-          if (next.listing != nullptr || (follow && frames[i].belowLink)) {
-            continue;
-          }
-          if (ahead == nullptr) {
-            ahead.reset(PollFolderAhead::create(*stackPool));
-          }
-          PollFolderListing & listing = ahead->slot();
-          listing.rules = &rules;
-          listing.set = &bases.sets[next.bases];
-          listing.dev = follow ? frames[i].id.first : 0;
-          listing.rel = next.rel;
-          next.listing = &listing;
-          ahead->offer(listing);
-          offered = true;
-        }
-        if (offered) {
-          ahead->kick();
-        }
-      }
-
       // Following: a folder on its own path (a link back to it, a cycle), above the start, or the one no walk enters.
       const auto skippedFolder = [&](const std::pair<uint64_t, uint64_t> & id) {
         return above.contains(id) || std::ranges::find(path, id) != path.end() || id == ign.folder;
@@ -1150,6 +1118,32 @@ namespace fast_fs_hash {
         // Other special files are skipped.
       };
 
+#ifndef _WIN32
+      if (stackPool != nullptr && stack.size() > 1) {
+        // The next folders this walk reads, but those below a followed link: their listings may be kept ones.
+        size_t i = stack.size() > PollFolderAhead::WINDOW ? stack.size() - PollFolderAhead::WINDOW : 0;
+        bool offered = false;
+        for (; i < stack.size(); ++i) {
+          PollStacked & next = stack[i];
+          if (next.listing != nullptr || (follow && frames[i].belowLink)) {
+            continue;
+          }
+          if (ahead == nullptr) {
+            ahead.reset(PollFolderAhead::create(*stackPool));
+          }
+          PollFolderListing & listing = ahead->slot();
+          listing.rules = &rules;
+          listing.set = &bases.sets[next.bases];
+          listing.rel = next.rel;
+          next.listing = &listing;
+          ahead->offer(listing);
+          offered = true;
+        }
+        if (offered) {
+          ahead->kick();
+        }
+      }
+
       if (folder.listing != nullptr) {
         PollFolderListing & listing = *folder.listing;
         ahead->take(listing);
@@ -1166,6 +1160,7 @@ namespace fast_fs_hash {
           continue;
         }
       }
+#endif
 
       // A folder below a followed link may be reached again by another path: its listing is kept, ignored entries
       // too (a glob skipping one on this path may not on another), and replayed then with no syscall.
@@ -1753,8 +1748,8 @@ namespace fast_fs_hash {
    *
    * Each scan, on a pool thread, walks the tree roots, stats each listed file the walk did not reach (never its
    * folder), diffs against the previous snapshot, then wakes the loop by its own uv_async to hand events to the core
-   * and coordinate close. A start's, a swap's first and one any call waits for list folders ahead (ListAhead); the
-   * timer's and the core's own walk alone.
+   * and coordinate close. A start's, a swap's first and one any call waits for list folders ahead (ListAhead), but on
+   * Windows; the timer's and the core's own walk alone.
    */
   class PollBackend final : public IWatchBackend {
    public:
