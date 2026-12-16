@@ -1,8 +1,8 @@
 #ifndef _FAST_FS_HASH_THREAD_POOL_H
 #define _FAST_FS_HASH_THREAD_POOL_H
 
-#include "ForkJob.h"  // IWYU pragma: export
-#include "FshSemaphore.h"
+#include "core/ForkJob.h"  // IWYU pragma: export
+#include "core/FshSemaphore.h"
 
 #ifdef _WIN32
 #  include <process.h>

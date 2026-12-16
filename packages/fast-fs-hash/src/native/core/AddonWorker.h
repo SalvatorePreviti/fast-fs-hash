@@ -1,7 +1,7 @@
 #ifndef _FAST_FS_HASH_ADDON_WORKER_H
 #define _FAST_FS_HASH_ADDON_WORKER_H
 
-#include "AddonData.h"
+#include "core/AddonData.h"
 
 namespace fast_fs_hash {
 

@@ -1,9 +1,9 @@
 #ifndef _FAST_FS_HASH_WATCH_GIT_STATE_H
 #define _FAST_FS_HASH_WATCH_GIT_STATE_H
 
-#include "../git-packed-refs-core.h"
-#include "../io/FfshFile.h"
-#include "WatchGitIgnore.h"
+#include "git/git-packed-refs-core.h"
+#include "io/FfshFile.h"
+#include "watch/WatchGitIgnore.h"
 
 #include <algorithm>
 #include <cctype>
@@ -23,13 +23,18 @@ namespace fast_fs_hash {
     return text;
   }
 
-  /** Reads a file through one fixed buffer: `need(n)` makes the next `n` bytes contiguous at `at()`. */
+  /** Reads a file through one fixed buffer, or bytes in memory: `need(n)` makes the next `n` contiguous at `at()`. */
   class GitIndexReader : NonCopyable {
    public:
     static constexpr size_t CAPACITY = 64 * 1024;
 
     explicit GitIndexReader(const std::string & path) :
-      file_(path.c_str()), buf_(new uint8_t[CAPACITY]), size_(this->file_ ? this->file_.fsize() : -1) {}
+      file_(path.c_str()),
+      buf_(new uint8_t[CAPACITY]),
+      from_(this->buf_.get()),
+      size_(this->file_ ? this->file_.fsize() : -1) {}
+
+    GitIndexReader(const uint8_t * bytes, size_t size) : from_(bytes), size_(static_cast<int64_t>(size)), len_(size) {}
 
     /** The file's size, -1 when it cannot be opened. */
     int64_t size() const noexcept { return this->size_; }
@@ -41,7 +46,7 @@ namespace fast_fs_hash {
       if (this->len_ - this->pos_ >= n) [[likely]] {
         return true;
       }
-      if (n > CAPACITY) [[unlikely]] {
+      if (n > CAPACITY || !this->buf_) [[unlikely]] {
         return false;
       }
       std::memmove(this->buf_.get(), this->buf_.get() + this->pos_, this->len_ - this->pos_);
@@ -57,7 +62,7 @@ namespace fast_fs_hash {
       return true;
     }
 
-    const uint8_t * at() const noexcept { return this->buf_.get() + this->pos_; }
+    const uint8_t * at() const noexcept { return this->from_ + this->pos_; }
 
     /** The bytes buffered from `at()` on. */
     size_t available() const noexcept { return this->len_ - this->pos_; }
@@ -70,6 +75,7 @@ namespace fast_fs_hash {
    private:
     FfshFile file_;
     std::unique_ptr<uint8_t[]> buf_;
+    const uint8_t * from_;
     int64_t size_;
     size_t len_ = 0;
     size_t pos_ = 0;
@@ -313,6 +319,28 @@ namespace fast_fs_hash {
     return true;
   }
 
+  /** The `link` extension whose `left` bytes `reader` is at into `link`, `left` then those not read; false when
+   *  malformed. */
+  inline bool git_read_link_(GitIndexReader & reader, uint64_t & left, size_t oidSize, GitIndexLink & link) {
+    if (left < oidSize || !reader.need(oidSize)) [[unlikely]] {
+      return false;
+    }
+    unsigned named = 0;
+    for (size_t i = 0; i < oidSize; ++i) {
+      const unsigned byte = reader.at()[i];
+      named |= byte;
+      for (const unsigned nibble : {byte >> 4U, byte & 15U}) {
+        link.shared += static_cast<char>(nibble < 10 ? '0' + nibble : 'a' + (nibble - 10));
+      }
+    }
+    if (named == 0) [[unlikely]] {
+      link.shared.clear();  // all zeros: the index needs no shared index
+    }
+    reader.advance(oidSize);
+    left -= oidSize;
+    return left == 0 || (git_read_ewah_(reader, left, link.deleted) && git_read_ewah_(reader, left, link.replaced));
+  }
+
   /** The extensions after the last entry of `entries` read for a `link` one into `link`: false when malformed;
    *  `link.shared` empty when the index is not split. False too for one git may not skip that this does not know. */
   inline bool git_index_link_(GitIndexEntries & entries, size_t oidSize, GitIndexLink & link) {
@@ -330,27 +358,8 @@ namespace fast_fs_hash {
       }
       uint64_t left = git_be32_(reader.at() + 4);
       reader.advance(8);
-      if (isLink) [[unlikely]] {
-        if (left < oidSize || !reader.need(oidSize)) [[unlikely]] {
-          return false;
-        }
-        unsigned named = 0;
-        for (size_t i = 0; i < oidSize; ++i) {
-          const unsigned byte = reader.at()[i];
-          named |= byte;
-          for (const unsigned nibble : {byte >> 4U, byte & 15U}) {
-            link.shared += static_cast<char>(nibble < 10 ? '0' + nibble : 'a' + (nibble - 10));
-          }
-        }
-        if (named == 0) [[unlikely]] {
-          link.shared.clear();  // all zeros: the index needs no shared index
-        }
-        reader.advance(oidSize);
-        left -= oidSize;
-        if (left != 0 && !(git_read_ewah_(reader, left, link.deleted) && git_read_ewah_(reader, left, link.replaced)))
-          [[unlikely]] {
-          return false;
-        }
+      if (isLink && !git_read_link_(reader, left, oidSize, link)) [[unlikely]] {
+        return false;
       }
       while (left != 0) {
         if (!reader.need(1)) [[unlikely]] {

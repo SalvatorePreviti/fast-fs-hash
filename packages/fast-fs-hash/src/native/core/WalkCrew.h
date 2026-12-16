@@ -9,9 +9,9 @@
 #include <utility>
 #include <vector>
 
-#include "AddonTask.h"
-#include "NonCopyable.h"
-#include "ThreadPool.h"
+#include "core/AddonTask.h"
+#include "core/NonCopyable.h"
+#include "core/ThreadPool.h"
 
 namespace fast_fs_hash {
 

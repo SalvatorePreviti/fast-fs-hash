@@ -199,7 +199,7 @@ export async function writeBuildHash() {
     findFiles(DIST_DIR, "*.{cjs,mjs,d.ts,d.cts,wasm}"),
     findFiles(SRC_DIR, "**/*.{ts,wasm}").then((ps) => ps.filter((p) => !p.startsWith("native/"))),
     findFiles(NATIVE_DIR, "**/*.{cpp,h}"),
-    findFiles(DEPS_DIR, "*/*.{c,h}"),
+    findFiles(DEPS_DIR, "*/{*,lib/**/*}.{c,h}"),
     findFiles(ROOT_DIR, "CMakeLists.txt"),
   ]);
 

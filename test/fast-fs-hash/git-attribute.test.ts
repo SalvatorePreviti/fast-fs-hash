@@ -395,6 +395,25 @@ describe("gitAttribute", () => {
     expect(gitStatusSync([join(dir, "a.txt")], options)).toEqual(["unknown"]);
   });
 
+  it("answers null where the environment's own config can decide, and not for other config", () => {
+    const dir = tree({ more: "*.txt x\n" });
+    const set = (key: string, value: string) => ({
+      ...envOf(dir),
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: key,
+      GIT_CONFIG_VALUE_0: value,
+    });
+    const env = set("core.attributesFile", join(dir, "more"));
+    const told = execFileSync("git", ["check-attr", "x", "a.txt"], { cwd: dir, env, encoding: "utf8" });
+
+    expect(told).toBe("a.txt: x: set\n");
+    expect(ask(dir, ["a.txt"], "x", env)).toEqual([null]);
+    expect(ask(dir, ["a.txt"], "x", set("attr.tree", "HEAD"))).toEqual([null]);
+    expect(ask(dir, ["a.txt"], "x", { ...envOf(dir), GIT_ATTR_SOURCE: "HEAD" })).toEqual([null]);
+    expect(ask(dir, ["a.txt"], "x", { ...envOf(dir), GIT_CONFIG_PARAMETERS: "'attr.tree'='HEAD'" })).toEqual([null]);
+    expect(ask(dir, ["a.txt"], "x", set("user.name", "n"))).toEqual(["unspecified"]);
+  });
+
   it.skipIf(isWindows)("does not follow a .gitattributes that is a symlink, tracked or not, nor does gitStatus", () => {
     const dir = tree({ rules: "* x filter=y\n", "a.txt": "one\n" });
     symlinkSync("rules", join(dir, ".gitattributes"));

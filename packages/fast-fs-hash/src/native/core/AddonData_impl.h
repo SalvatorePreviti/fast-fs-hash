@@ -5,8 +5,8 @@
 #ifndef _FAST_FS_HASH_ADDON_DATA_IMPL_H
 #define _FAST_FS_HASH_ADDON_DATA_IMPL_H
 
-#include "AddonWorker.h"
-#include "../watch/Watcher.h"
+#include "core/AddonWorker.h"
+#include "watch/Watcher.h"
 
 #include <vector>
 

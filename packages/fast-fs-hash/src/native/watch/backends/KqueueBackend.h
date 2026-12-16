@@ -23,7 +23,7 @@
 // (not `void *`), which the EV_SET below would not accept — it routes to poll.
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
 
-#  include "LoopFdBackend.h"  // known_, diffKept_; poll_stat_file / poll_meta_from_stat_ via PollBackend
+#  include "watch/backends/LoopFdBackend.h"  // known_, diffKept_; poll_stat_file / poll_meta_from_stat_ via PollBackend
 
 #  include <sys/event.h>
 #  include <sys/stat.h>

@@ -13,9 +13,9 @@
  */
 
 #ifdef _WIN32
-#  include "FfshFileWin32.h"  // IWYU pragma: export
+#  include "io/FfshFileWin32.h"  // IWYU pragma: export
 #else
-#  include "FfshFilePosix.h"  // IWYU pragma: export
+#  include "io/FfshFilePosix.h"  // IWYU pragma: export
 #endif
 
 #endif

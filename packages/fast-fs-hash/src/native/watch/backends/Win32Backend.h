@@ -33,7 +33,7 @@
 
 #ifdef _WIN32
 
-#  include "SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_scan_roots via PollBackend
+#  include "watch/backends/SnapshotBackendBase.h"  // known_ + classifyFile_ (base); poll_* / watch_scan_roots via PollBackend
 
 #  include <process.h>
 #  include <winioctl.h>  // FSCTL_REQUEST_OPLOCK

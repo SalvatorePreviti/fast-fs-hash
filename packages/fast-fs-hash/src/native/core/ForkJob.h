@@ -1,7 +1,7 @@
 #ifndef _FAST_FS_HASH_FORK_JOB_H
 #define _FAST_FS_HASH_FORK_JOB_H
 
-#include "AddonTask.h"
+#include "core/AddonTask.h"
 
 namespace fast_fs_hash {
 

@@ -21,7 +21,7 @@
 
 #ifdef __linux__
 
-#  include "LoopFdBackend.h"  // known_ + classifyFile_ (base); poll_* / watch_classify_dir / watch_diff via PollBackend
+#  include "watch/backends/LoopFdBackend.h"  // known_ + classifyFile_ (base); poll_* / watch_classify_dir / watch_diff via PollBackend
 
 #  include <sys/inotify.h>
 #  include <dirent.h>

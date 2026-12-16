@@ -1,29 +1,30 @@
 #include <napi.h>
 
-#include "AddonData.h"
-#include "digest-functions.h"
-#include "file-hash-cache-format.h"
-#include "stream-functions.h"
-#include "lz4-functions.h"
-#include "files-equal-binding.h"
-#include "write-file-atomic-binding.h"
-#include "find-project-root-binding.h"
-#include "find-nearest-file-binding.h"
-#include "find-nearest-project-files-binding.h"
-#include "count-files-binding.h"
-#include "clone-tree-binding.h"
-#include "git-attribute-binding.h"
-#include "git-config-binding.h"
-#include "git-list-binding.h"
-#include "git-refs-binding.h"
-#include "git-status-binding.h"
-#include "normalize-paths-binding.h"
-#include "prune-files-binding.h"
-#include "InstanceHashWorker_impl.h"  // IWYU pragma: keep
-#include "file-cache-binding.h"
-#include "watch-binding.h"
-#include "lease-binding.h"
-#include "AddonData_impl.h"  // IWYU pragma: keep
+#include "core/AddonData.h"
+#include "hash/digest-functions.h"
+#include "file-hash-cache/file-hash-cache-format.h"
+#include "hash/stream-functions.h"
+#include "lz4/lz4-functions.h"
+#include "hash/files-equal-binding.h"
+#include "io/write-file-atomic-binding.h"
+#include "project/find-project-root-binding.h"
+#include "project/find-nearest-file-binding.h"
+#include "project/find-nearest-project-files-binding.h"
+#include "tree/count-files-binding.h"
+#include "tree/clone-tree-binding.h"
+#include "git/git-attribute-binding.h"
+#include "git/git-config-binding.h"
+#include "git/git-diff-binding.h"
+#include "git/git-list-binding.h"
+#include "git/git-refs-binding.h"
+#include "git/git-status-binding.h"
+#include "io/normalize-paths-binding.h"
+#include "tree/prune-files-binding.h"
+#include "hash/InstanceHashWorker_impl.h"  // IWYU pragma: keep
+#include "file-hash-cache/file-cache-binding.h"
+#include "watch/watch-binding.h"
+#include "lease/lease-binding.h"
+#include "core/AddonData_impl.h"  // IWYU pragma: keep
 
 #if __has_include("fsh_build_id.h")
 #  include "fsh_build_id.h"  // IWYU pragma: keep (FSH_BUILD_ID)
@@ -32,7 +33,7 @@
 #endif
 
 #if defined(__x86_64__) || defined(_M_X64)
-#  include "cpu-isa.h"
+#  include "core/cpu-isa.h"
 #endif
 
 namespace {
@@ -158,6 +159,25 @@ namespace {
     );
     exports.Set(
       "gitUntrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitListSync<fast_fs_hash::git_untracked_options_>)
+    );
+
+    // What changed between two trees, or a tree and the index, and an object id made short, no git process
+    using fast_fs_hash::GitDiffOptions;
+    using fast_fs_hash::GitShortIdOptions;
+    exports.Set(
+      "gitDiffTrees", Napi::Function::New(env, fast_fs_hash::bindGitObjects<GitDiffOptions, fast_fs_hash::git_diff_run>)
+    );
+    exports.Set(
+      "gitDiffTreesSync",
+      Napi::Function::New(env, fast_fs_hash::bindGitObjectsSync<GitDiffOptions, fast_fs_hash::git_diff_run>)
+    );
+    exports.Set(
+      "gitShortId",
+      Napi::Function::New(env, fast_fs_hash::bindGitObjects<GitShortIdOptions, fast_fs_hash::git_short_id_run>)
+    );
+    exports.Set(
+      "gitShortIdSync",
+      Napi::Function::New(env, fast_fs_hash::bindGitObjectsSync<GitShortIdOptions, fast_fs_hash::git_short_id_run>)
     );
 
     // Git's config, every entry, no git process

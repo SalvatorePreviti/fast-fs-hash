@@ -1,8 +1,8 @@
 #ifndef _FAST_FS_HASH_ADDON_DATA_H
 #define _FAST_FS_HASH_ADDON_DATA_H
 
-#include "ThreadPool.h"
-#include "../io/FfshFile.h"
+#include "core/ThreadPool.h"
+#include "io/FfshFile.h"
 #include <uv.h>
 #include <unordered_map>
 #include <utility>

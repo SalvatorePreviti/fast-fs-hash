@@ -55,6 +55,21 @@ include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/lz4")
 set(WILDMATCH_SRC "${CMAKE_CURRENT_SOURCE_DIR}/deps/wildmatch/wildmatch.c")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/wildmatch")
 
+# - libdeflate (v1.25, the zlib decompressor alone, from deps/libdeflate)
+#
+# Inflates git's objects. It picks its SIMD paths at run time. MIT licensed.
+
+set(LIBDEFLATE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/libdeflate")
+set(LIBDEFLATE_SRC
+    "${LIBDEFLATE_DIR}/lib/adler32.c"
+    "${LIBDEFLATE_DIR}/lib/arm/cpu_features.c"
+    "${LIBDEFLATE_DIR}/lib/deflate_decompress.c"
+    "${LIBDEFLATE_DIR}/lib/utils.c"
+    "${LIBDEFLATE_DIR}/lib/x86/cpu_features.c"
+    "${LIBDEFLATE_DIR}/lib/zlib_decompress.c"
+)
+include_directories("${LIBDEFLATE_DIR}")
+
 # Determine actual TARGET architecture
 #
 # CMAKE_SYSTEM_PROCESSOR reports the HOST architecture on Windows when
@@ -100,13 +115,6 @@ include_directories(${NODE_ADDON_API_DIR})
 include_directories(${NATIVE_SRC_DIR})
 # fsh_build_id.h: the native sources' hash scripts/build-native.js writes, checked against the dist's at load.
 include_directories("${CMAKE_BINARY_DIR}/generated")
-include_directories(${NATIVE_SRC_DIR}/core)
-include_directories(${NATIVE_SRC_DIR}/io)
-include_directories(${NATIVE_SRC_DIR}/workers)
-include_directories(${NATIVE_SRC_DIR}/file-hash-cache)
-include_directories(${NATIVE_SRC_DIR}/file-hash-cache/workers)
-include_directories(${NATIVE_SRC_DIR}/watch)
-include_directories(${NATIVE_SRC_DIR}/watch/backends)
 
 # Addon build function
 # Creates a .node shared library target with the given suffix and arch flags.
@@ -119,6 +127,7 @@ function(fsh_add_addon SUFFIX ARCH_FLAGS)
         ${NATIVE_SRC_DIR}/binding.cpp
         ${LZ4_SRC}
         ${WILDMATCH_SRC}
+        ${LIBDEFLATE_SRC}
         ${CMAKE_JS_SRC}
     )
 

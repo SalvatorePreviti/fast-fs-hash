@@ -135,8 +135,8 @@ function worktreesOf(text: string | null): GitWorktree[] | null {
  *
  * The whole answer is `null` where git would fail or only git can tell:
  * - `root` is no folder or in no repository, its `.git` file leads to none, or `GIT_DIR` names none;
- * - the repository's format, one of its extensions or its way to store refs is one only a later git may know, its own
- *   config file cannot be parsed, or `GIT_REFERENCE_BACKEND` is set;
+ * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
+ *   `refStorage` with a path), its own config file cannot be parsed, or `GIT_REFERENCE_BACKEND` is set;
  * - `packed-refs` or a reftable is damaged, or a file cannot be read;
  * - a name is not valid UTF-8, which a string cannot hold.
  *

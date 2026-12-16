@@ -483,19 +483,33 @@ describe("gitConfigEntries", () => {
     expect(ask(join(away, "linked"), envOf(away))).toEqual(gitSays(join(away, "linked"), envOf(away)));
   });
 
-  it.skipIf(!asOurs)("answers null for a repository format or an extension only some versions of git open", () => {
+  it.skipIf(!asOurs)("answers null for a repository format or an extension it does not know, or git fails on", () => {
     const format = (version: string, ...lines: string[]): string =>
       ["[core]", `repositoryformatversion = ${version}`, "[extensions]", ...lines, ""].join("\n");
     const opened = [
       format("0", "partialClone = origin", "noop", "preciousObjects = no"),
       format("1", "objectFormat = sha1", "refStorage = files", "worktreeConfig"),
+      format("0", "later = 1"),
+    ];
+    const openedByLaterGit = [
+      format("1", "relativeWorktrees = true", "noop-v1"), // git 2.48
+      format("1", "submodulePathConfig = true"),
+      format("1", "objectStorage = files"),
+    ];
+    const refusedByVersion0 = [
+      "relativeWorktrees = true",
+      "noop-v1",
+      "submodulePathConfig = true",
+      "objectStorage = files",
     ];
     const left = [
       format("2"),
       format("x"),
       format("0", "objectFormat = sha1"),
       format("0", "refStorage = files"),
+      format("0", "compatObjectFormat = sha256"),
       format("1", "objectFormat = files"),
+      format("1", "objectStorage = other"),
       format("1", "later = 1"),
       format("0", "worktreeConfig = maybe"),
       "[core]\nbare = maybe\n",
@@ -503,8 +517,17 @@ describe("gitConfigEntries", () => {
 
     for (const text of opened) {
       const dir = tree(text);
-      expect(gitSays(dir)?.length, text).toBeGreaterThan(2);
+      expect(gitSays(dir)?.length, text).toBeGreaterThan(1);
       expect(ask(dir), text).toEqual(gitSays(dir));
+    }
+    for (const text of openedByLaterGit) {
+      const dir = tree(text);
+      const entries = ask(dir);
+      expect(entries?.length, text).toBeGreaterThan(1);
+      expect([entries, []], text).toContainEqual(gitSays(dir)); // an older git reads no repository
+    }
+    for (const extension of refusedByVersion0) {
+      expect(ask(tree(format("0", extension))), extension).toBeNull(); // a git not knowing it yet opens it
     }
     for (const text of left) {
       const dir = tree(text, { "home/.gitconfig": "[g]\nh = 1\n" });

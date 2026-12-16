@@ -1,11 +1,11 @@
 #ifndef _FAST_FS_HASH_CACHE_HELPERS_H
 #define _FAST_FS_HASH_CACHE_HELPERS_H
 
-#include "file-hash-cache-format.h"
-#include "OwnedBuf.h"
-#include "ParsedPayloads.h"
-#include "cache-constants.h"
-#include "FfshFile.h"
+#include "file-hash-cache/file-hash-cache-format.h"
+#include "core/OwnedBuf.h"
+#include "file-hash-cache/ParsedPayloads.h"
+#include "file-hash-cache/cache-constants.h"
+#include "io/FfshFile.h"
 
 #include <algorithm>
 #include <chrono>

@@ -1,7 +1,7 @@
 #ifndef _FAST_FS_HASH_HASH128_H
 #define _FAST_FS_HASH_HASH128_H
 
-#include "includes.h"
+#include "core/includes.h"
 
 namespace fast_fs_hash {
 

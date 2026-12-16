@@ -74,6 +74,8 @@ Every export, grouped by the job it does. Each links to its section.
 | **Untracked files, no git process**           | [`gitUntracked`](#git-untracked-files)                                                                                 |
 | **Git's config, no git process**              | [`gitConfigEntries`](#git-config-entries)                                                                              |
 | **Refs and work trees, no git process**       | [`gitRefs`, `gitRefList`, `gitWorktrees`](#git-refs-and-work-trees)                                                    |
+| **What changed between two commits**          | [`gitDiffTrees`](#git-changes-between-two-trees)                                                                       |
+| **A git object's short id**                   | [`gitShortId`](#git-short-object-ids)                                                                                  |
 | **Detect changes while you were not running** | [`writeSnapshot` + `snapshot`, `writeWatchSnapshot`, `getWatchEventsSince`](#snapshot--since-offline-change-detection) |
 | **Hash a buffer or string**                   | [`digestBuffer`, `digestBufferRange`, `digestString`](#hash-buffers-and-strings)                                       |
 | **Hash files**                                | [`digestFile`, `digestFilesParallel`, `digestFilesSequential`](#hash-files)                                            |
@@ -97,7 +99,7 @@ Most functions have a `…Sync` counterpart where a synchronous version makes se
 (`findProjectRootSync`, `countFilesSync`, `dirStatsSync`, `cloneTreeSync`, `pruneFilesSync`, `removeFilesSync`,
 `pruneNodeCompileCacheSync`, `findNearestFileSync`, `findNearestProjectFilesSync`, `gitStatusSync`,
 `gitAttributeSync`, `gitTrackedSync`, `gitUntrackedSync`, `gitConfigEntriesSync`, `gitRefsSync`, `gitRefListSync`,
-`gitWorktreesSync`).
+`gitWorktreesSync`, `gitDiffTreesSync`, `gitShortIdSync`).
 
 ---
 
@@ -712,8 +714,8 @@ file answers `"unknown"` where only git can tell its rules:
   `core.ignoreCase` or `GIT_CONFIG_NOSYSTEM` is no boolean;
 - an include or an `includeIf` condition in git's config is one only git can tell, as
   [`gitConfigEntries`](#git-config-entries) lists them;
-- git would not open the repository with its work tree there: it is bare, `core.worktree` puts it elsewhere, or not every
-  git knows its format or an extension.
+- git would not open the repository with its work tree there: it is bare, `core.worktree` puts it elsewhere, or it has
+  a format or an extension this library does not read.
 
 ### Git attributes of named files
 
@@ -741,6 +743,8 @@ The answer is `null` where only git can tell:
 - on Windows, no line nearer than the system attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not
   looked for there;
 - `attr.tree` is set, or `core.attributesFile` starts with `~user/` or `%(prefix)/`;
+- the environment sets `GIT_ATTR_SOURCE`, `GIT_CONFIG_PARAMETERS`, or an `attr`, `core`, `extensions` or `include` key by
+  `GIT_CONFIG_COUNT`;
 - git computes the attribute (`builtin_…`).
 
 ### Git tracked files
@@ -777,7 +781,8 @@ It is `null` where git would fail or only git can tell:
 - the index cannot be read, is split or sparse, or is of a version or holds an extension this library does not know;
 - a config file cannot be read or parsed, or has an include only git can follow
   ([`gitConfigEntries`](#git-config-entries) names them);
-- only some versions of git know the repository's format or one of its extensions;
+- the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
+  `refStorage` with a path);
 - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/` or, where `env` has no
   home, with `~/`;
 - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
@@ -827,7 +832,8 @@ The answer is `null`, never a guess, where only git can tell:
   Windows) on another file system than the top, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true;
 - a config file cannot be read or parsed, or has an include only git can follow
   ([`gitConfigEntries`](#git-config-entries) names them), or `env` names a home or a config file by a relative path;
-- only some versions of git know the repository's format or one of its extensions;
+- the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
+  `refStorage` with a path);
 - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/`, with `~/` where `env` has
   no home or, with `excludeStandard`, with `%(prefix)/`;
 - `ignored` without `excludeStandard`, which git refuses;
@@ -877,9 +883,9 @@ The answer is `null`, never a part of the list, where git would fail or only git
   not true;
 - the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder (git
   itself takes an absolute one whose last folder alone is missing);
-- only some versions of git know the repository's format, one of its extensions (even where no
-  `core.repositoryformatversion` makes git read them) or an `includeIf` condition; or a number in one of these has a
-  unit or another base;
+- the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
+  `refStorage` with a path), or only some versions of git know an `includeIf` condition; or a number in one of these
+  has a unit or another base;
 - an include path or a `gitdir:` condition starts with `~user/` or `%(prefix)/`, or such a condition starts from a home
   that does not resolve;
 - a `gitdir:` condition matches only the spelling `root` or a linked `.git` gives the git directory, not its real path:
@@ -897,6 +903,78 @@ The answer is `null`, never a part of the list, where git would fail or only git
 
 The repository's files are read even where git refuses them for their owner (`safe.directory`). A git built with another
 `sysconfdir` than its prefix tells needs `GIT_CONFIG_SYSTEM`.
+
+### Git changes between two trees
+
+`gitDiffTrees(options)` lists the files that differ between two commits, or between a commit and the index, byte for byte
+as `git diff --raw --no-abbrev -z --no-renames --ignore-submodules=none <from> <to>` prints them, without running git.
+Two commits cost what their change costs, not the repository: a folder equal on both sides is not read. The index is read
+whole.
+
+```ts
+import { gitDiffTrees, gitDiffTreesSync } from "fast-fs-hash";
+
+const names = await gitDiffTrees({ root: "/repo", from: before, to: after, format: "name-only" });
+if (names === null) {
+  // Ask git: `git diff --name-only -z --no-renames --ignore-submodules=none <before> <after>`
+}
+const changed = names?.toString().split("\0").slice(0, -1);
+
+// As `git diff --name-status -z -M -l0 --ignore-submodules=none --diff-filter=d --cached <head> -- packages/a`
+const staged = gitDiffTreesSync({
+  root: "/repo",
+  from: head,
+  format: "name-status",
+  renames: true,
+  filter: "d",
+  folders: ["packages/a"],
+});
+```
+
+| Option    | Default       | Meaning                                                                       |
+| --------- | ------------- | ----------------------------------------------------------------------------- |
+| `root`    | `"."`         | A folder in the repository                                                    |
+| `env`     | `process.env` | The environment git's files are found by                                      |
+| `from`    |               | The old side: the full id of a commit, a tag or a tree                        |
+| `to`      | the index     | The new side, as `from`                                                       |
+| `format`  | `"raw"`       | `"raw"`, `"name-only"` or `"name-status"`                                     |
+| `filter`  | all           | `--diff-filter`: the status letters to list, in lower case those to leave out |
+| `renames` | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score  |
+| `folders` | everything    | Files and folders, literal names from the work tree's top; `[]` lists nothing |
+
+Git's `diff.*` config is not read. Scores are those of git 2.44 and later: an older one counts less of a file whose last
+line has no end.
+
+The answer is `null`, never a part of the list, where only git can tell:
+
+- no repository holds `root`, or its format or an extension it uses is not known;
+- `from` or `to` is no full object id (a branch's name, a short id), or names no commit, tag or tree;
+- an object is missing, as in a partial clone, or damaged, or one to be read, or the list itself, is over 512 MB;
+- `git replace` replaced an object, unless `GIT_NO_REPLACE_OBJECTS` is set;
+- `env` points git elsewhere: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` and the like, or
+  `GIT_OBJECT_DIRECTORY` is a relative path;
+- `filter` mixes letters of both cases, which git's versions read apart;
+- a name in `folders` is empty, absolute, or holds `.`, `..` or `//`; on macOS, also one whose letters are apart from
+  their accents, as git joins them;
+- for the index: the repository is bare, or the index cannot be read;
+- with `renames`, a file with CRLF line ends whose `diff` attribute names a driver or cannot be told.
+
+Repositories are read even where git refuses them for their owner (`safe.directory`).
+
+### Git short object ids
+
+`gitShortId(id, options?)` shortens a full object id as `git rev-parse --short` does: to as many digits as `core.abbrev`
+or `length` asks, and more while another object of the repository starts with them.
+
+```ts
+import { gitShortId, gitShortIdSync } from "fast-fs-hash";
+
+const short = await gitShortId(commit, { root: "/repo" }); // e.g. "c83326b1"
+const longer = gitShortIdSync(commit, { root: "/repo", length: 12 });
+```
+
+With no `core.abbrev`, git counts the repository's objects to choose a length, and so does this. The answer is `null`
+where only git can tell, as for `gitDiffTrees`, and where git's versions count the objects apart.
 
 ### Git refs and work trees
 
@@ -927,8 +1005,8 @@ const trees = await gitWorktrees({ root: "/repo" });
 The whole answer is `null`, never a guess, where git would fail or only git can tell:
 
 - `root` is in no repository, its `.git` file leads to none, or `GIT_DIR` names none;
-- the repository has a format, an extension or a ref storage only a later git may know, its own config file cannot be
-  parsed, or `GIT_REFERENCE_BACKEND` is set;
+- the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
+  `refStorage` with a path), its own config file cannot be parsed, or `GIT_REFERENCE_BACKEND` is set;
 - `packed-refs` or a reftable is damaged, a file cannot be read, or a name is not valid UTF-8;
 - for `gitWorktrees`, two paths whose order hangs on `core.ignoreCase` where the environment may set it.
 
@@ -2555,6 +2633,8 @@ The native C++ backend uses:
 - [wildmatch](https://github.com/davvid/wildmatch) by David Aguilar (OpenBSD `fnmatch` lineage) —
   git/rsync-style glob matching for the file watcher's `ignore` rules
   ([BSD 3-Clause License](https://github.com/davvid/wildmatch/blob/main/LICENSE))
+- [libdeflate](https://github.com/ebiggers/libdeflate) by Eric Biggers — zlib decompression of git's objects
+  ([MIT License](https://github.com/ebiggers/libdeflate/blob/master/COPYING))
 
 See [NOTICES.md](NOTICES.md) for full license texts.
 

@@ -16,14 +16,14 @@
  * GetFileInformationByHandleEx (Win32), no coupling to the cache's CacheEntry layout.
  */
 
-#include "../../core/ListAhead.h"
-#include "../../io/FfshFile.h"
-#include "../../io/bulk-dir-scan.h"
-#include "../WatchGitIgnore.h"
-#include "../WatchGlob.h"
-#include "../WatchSnapshotFormat.h"
-#include "../WatchTypes.h"
-#include "../Watcher.h"
+#include "core/ListAhead.h"
+#include "io/FfshFile.h"
+#include "io/bulk-dir-scan.h"
+#include "watch/WatchGitIgnore.h"
+#include "watch/WatchGlob.h"
+#include "watch/WatchSnapshotFormat.h"
+#include "watch/WatchTypes.h"
+#include "watch/Watcher.h"
 
 #include <algorithm>
 #include <atomic>

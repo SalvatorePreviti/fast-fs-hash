@@ -6,8 +6,8 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../file-stamp.h"
-#include "FfshFile.h"
+#include "io/file-stamp.h"
+#include "io/FfshFile.h"
 
 #ifdef _WIN32
 #  include <process.h>
