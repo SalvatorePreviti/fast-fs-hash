@@ -1418,10 +1418,18 @@ export function gitAttributeSync(paths: readonly string[], name: string, options
   return nativeGitAttributeSync(rootOf(options), paths.map(toAbsPosix), name, gitEnv(options?.env ?? process.env));
 }
 
+/** A git boolean, but for a number with a unit or in another base; git fails on no boolean. */
+const GIT_BOOLEAN = /^(?:|true|yes|on|false|no|off|0|[1-9]\d{0,8})$/i;
+
 /** Whether env hands git config that can change which entries it lists, or that git refuses: it is not read. */
 function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
   const count = Number(env.GIT_CONFIG_COUNT || 0);
-  if (env.GIT_CONFIG_PARAMETERS || !Number.isInteger(count) || count < 0) {
+  if (
+    env.GIT_CONFIG_PARAMETERS ||
+    !GIT_BOOLEAN.test(env.GIT_CONFIG_NOSYSTEM ?? "") ||
+    !Number.isInteger(count) ||
+    count < 0
+  ) {
     return true;
   }
   for (let i = 0; i < count; ++i) {
@@ -1433,9 +1441,21 @@ function envConfigDecides(env: Readonly<Record<string, string | undefined>>): bo
   return false;
 }
 
+/** `options.folders`: a wrong type would silently stand for every folder. */
+function foldersOf(
+  options: { readonly folders?: readonly string[] | undefined } | undefined,
+): readonly string[] | undefined {
+  const folders = options?.folders;
+  if (folders !== undefined && !Array.isArray(folders)) {
+    throw new TypeError("expected folders to be an array of names");
+  }
+  return folders;
+}
+
 /** The native call's arguments; null when env's own config decides. */
 function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs | null {
   const root = rootOf(options);
+  const folders = foldersOf(options);
   const env = options?.env ?? process.env;
   if (envConfigDecides(env)) {
     return null;
@@ -1448,7 +1468,7 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
     options?.excludeStandard ?? true,
     options?.ignored ?? false,
     options?.directory ?? false,
-    options?.folders,
+    folders,
   ];
 }
 
@@ -1459,11 +1479,12 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
  * Reads the index, the rules and the folders again at each call. Runs on the native thread pool.
  *
  * `null` where only git can tell:
- * - no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere;
- * - the index cannot be read, is split or sparse, marks a `.gitignore` skip-worktree, or under `core.ignoreCase` holds
- *   two names that differ only in case;
+ * - no work tree holds `root` (its real path; `GIT_CEILING_DIRECTORIES` bounds the search as git's), or it is bare, or
+ *   `core.worktree` is empty or puts it elsewhere;
+ * - the index cannot be read, is split or sparse, is of a version or holds an extension this does not know, marks a
+ *   `.gitignore` skip-worktree, or under `core.ignoreCase` holds two names that differ only in case;
  * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
- *   `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+ *   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean;
  * - `ignored` without `excludeStandard`, which git refuses;
  * - a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
  * - a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled
@@ -1480,6 +1501,7 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
  * const names = list?.toString().split("\0").slice(0, -1);
  * ```
  * @returns The list, empty when nothing is untracked, or `null` where only git can tell.
+ * @throws TypeError when `folders` is no array, or a path is given in place of the options.
  */
 export async function gitUntracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
   const args = gitUntrackedArgs(options);
@@ -1489,6 +1511,7 @@ export async function gitUntracked(options?: GitUntrackedOptions): Promise<Buffe
 /**
  * Synchronous variant of {@link gitUntracked}: blocks the JS thread for the walk.
  * @returns The list, or `null` where only git can tell.
+ * @throws TypeError when `folders` is no array, or a path is given in place of the options.
  */
 export function gitUntrackedSync(options?: GitUntrackedOptions): Buffer | null {
   const args = gitUntrackedArgs(options);
@@ -1498,6 +1521,7 @@ export function gitUntrackedSync(options?: GitUntrackedOptions): Buffer | null {
 /** The native call's arguments; null when env's own config decides. */
 function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs | null {
   const root = rootOf(options);
+  const folders = foldersOf(options);
   const env = options?.env ?? process.env;
   if (envConfigDecides(env)) {
     return null;
@@ -1507,7 +1531,7 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
     root,
     gitEnv(env),
     indexFile === undefined ? undefined : toAbsPosix(indexFile),
-    options?.folders,
+    folders,
     options?.stage ?? false,
   ];
 }
@@ -1519,15 +1543,21 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
  * Runs on the native thread pool.
  *
  * `null` where git would fail or only git can tell:
- * - no work tree holds `root` (its real path), or it is bare, or `core.worktree` puts it elsewhere, or `root` lies in
- *   the `.git` folder or a bare repository;
+ * - no work tree holds `root` (its real path; `GIT_CEILING_DIRECTORIES` bounds the search as git's), or it is bare, or
+ *   `core.worktree` is empty or puts it elsewhere;
+ * - `root` lies in the `.git` folder, in a bare repository or below a `.git` that is no valid git directory, or (but on
+ *   Windows) on another file system than the top, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true;
  * - the index cannot be read, is split or sparse, or is of a version or holds an extension this does not know;
- * - git's config is one {@link gitConfigEntries} answers `null` for because of its files or the repository's format;
+ * - a config file cannot be read or parsed, or has an include only git can follow ({@link gitConfigEntries} names
+ *   them);
+ * - only some versions of git know the repository's format or one of its extensions;
  * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
- *   `include` key by `GIT_CONFIG_COUNT`: that config is not read;
+ *   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean, or it
+ *   names a home or a config file by a relative path;
  * - a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
  *
- * `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` in `env` are not read: `root` and `indexFile` name what to list.
+ * `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` in `env` are not read: `root` and `indexFile` name
+ * what to list. The files are listed even where git refuses the repository for its owner (`safe.directory`).
  *
  * @example
  * ```ts
@@ -1538,6 +1568,7 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
  * const names = list?.toString().split("\0").slice(0, -1);
  * ```
  * @returns The list, empty when the index holds nothing or there is none yet, or `null`.
+ * @throws TypeError when `folders` is no array, or a path is given in place of the options.
  */
 export async function gitTracked(options?: GitTrackedOptions): Promise<Buffer | null> {
   const args = gitTrackedArgs(options);
@@ -1547,6 +1578,7 @@ export async function gitTracked(options?: GitTrackedOptions): Promise<Buffer | 
 /**
  * Synchronous variant of {@link gitTracked}: blocks the JS thread for the read.
  * @returns The list, or `null` where git would fail or only git can tell.
+ * @throws TypeError when `folders` is no array, or a path is given in place of the options.
  */
 export function gitTrackedSync(options?: GitTrackedOptions): Buffer | null {
   const args = gitTrackedArgs(options);
@@ -1555,9 +1587,6 @@ export function gitTrackedSync(options?: GitTrackedOptions): Buffer | null {
 
 /** Variables that make git read another repository or file than the ones found here. */
 const GIT_CONFIG_ELSEWHERE = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_CONFIG"];
-
-/** A git boolean, but for a number with a unit or in another base; git fails on no boolean. */
-const GIT_BOOLEAN = /^(?:|true|yes|on|false|no|off|0|[1-9]\d{0,8})$/i;
 
 /** The entries of GIT_CONFIG_COUNT, which git lists last; null where git fails or only git can tell: one may include a
  *  file, or be a URL a file's `hasconfig:` condition asks for. */

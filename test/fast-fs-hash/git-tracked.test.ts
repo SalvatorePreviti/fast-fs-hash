@@ -2,8 +2,11 @@ import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
+  constants,
   cpSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -13,8 +16,9 @@ import { join } from "node:path";
 
 import type { GitTrackedOptions } from "fast-fs-hash";
 import { gitTracked, gitTrackedSync } from "fast-fs-hash";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
+import { addIndexExtension } from "./_git-index";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-tracked");
@@ -45,7 +49,7 @@ function git(cwd: string, args: string[], input = "", env = ENV): Buffer {
 /** What git lists for the same options in `cwd`, a byte a character. */
 function listed(cwd: string, options: GitTrackedOptions = {}): string {
   const args = ["--literal-pathspecs", "ls-files", "-z", ...(options.stage ? ["-s"] : [])];
-  return git(cwd, [...args, "--", ...(options.folders ?? [])]).toString("latin1");
+  return git(cwd, [...args, "--", ...(options.folders ?? [])], "", { ...ENV, ...options.env }).toString("latin1");
 }
 
 function answered(root: string, options: GitTrackedOptions = {}): string | null {
@@ -175,6 +179,7 @@ describe("gitTracked", () => {
 
     const module = join(top, "module");
     git(top, ["init", "-q", "--separate-git-dir", join(top, ".git", "module"), "module"]);
+    git(module, ["config", "core.worktree", "../../module"]); // as git submodule add writes it
     git(module, ["update-index", "-z", "--index-info"], entry("100644", 0, "within"));
     expect(answered(module)).toBe("within\0");
     if (!isWindows) {
@@ -202,16 +207,11 @@ describe("gitTracked", () => {
     const index = join(top, ".git", "index");
     writeFileSync(index, change(readFileSync(index)));
   };
-  /** An extension of no known git added before the index's checksum, which git does not check. */
-  const extend = (signature: string) =>
-    alter((index) =>
-      Buffer.concat([index.subarray(0, -20), Buffer.from(`${signature}\0\0\0\x02ab`), index.subarray(-20)]),
-    );
   const configure = (text: string) => (top: string) => appendFileSync(join(top, ".git", "config"), text);
 
   it("lists past an index extension git may skip", () => {
     const top = copy();
-    extend("ZZZZ")(top);
+    addIndexExtension(join(top, ".git", "index"), "ZZZZ");
     expect(answered(top)).toBe(listed(top));
   });
 
@@ -224,7 +224,11 @@ describe("gitTracked", () => {
         return index;
       }),
     ],
-    ["an index extension it must not skip", extend("zzzz")],
+    ["an index extension it must not skip", (top) => addIndexExtension(join(top, ".git", "index"), "zzzz")],
+    [
+      "an index of no entry shorter than its header and checksum",
+      alter((index) => Buffer.concat([index.subarray(0, 8), Buffer.alloc(16)])),
+    ],
     [
       "entry flags of a later version",
       (top) => {
@@ -242,6 +246,8 @@ describe("gitTracked", () => {
       configure("[core]\n\trepositoryformatversion = 1\n[extensions]\n\tlater = x\n"),
     ],
     ["config it cannot parse", configure("[core\n")],
+    ["an empty core.worktree", configure("[core]\n\tworktree =\n")],
+    ["a GIT_CONFIG_NOSYSTEM that is no boolean", () => {}, { env: { ...ENV, GIT_CONFIG_NOSYSTEM: "maybe" } }],
     ["no git directory", (top) => rmSync(join(top, ".git", "HEAD"))],
     ["an empty folder name", () => {}, { folders: [""] }],
     ["a folder outside", () => {}, { folders: ["../gone"] }],
@@ -273,6 +279,7 @@ describe("gitTracked", () => {
       { env: { ...ENV, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.bare", GIT_CONFIG_VALUE_0: "false" } },
     ],
     ["config git -c hands on", () => {}, { env: { ...ENV, GIT_CONFIG_PARAMETERS: "'core.ignorecase'='true'" } }],
+    ["a home named by a relative path", () => {}, { env: { ...ENV, HOME: "home" } }],
     ["an absolute folder", () => {}, { folders: ["/n"] }],
     ["a folder through ..", () => {}, { folders: ["n/../a"] }],
     ["a folder through .", () => {}, { folders: ["./n"] }],
@@ -292,12 +299,27 @@ describe("gitTracked", () => {
     expect(await gitTracked({ env: ENV, root: top, ...set })).toBeNull();
   });
 
-  it("answers null without a repository, in the .git folder and in a bare repository", () => {
+  it.skipIf(isWindows)("answers null for a FIFO as the index, never waiting for its writer", async () => {
+    const indexFile = join(TMP_DIR, "fifo");
+    execFileSync("mkfifo", [indexFile]);
+    onTestFinished(() => {
+      try {
+        closeSync(openSync(indexFile, constants.O_WRONLY | constants.O_NONBLOCK)); // ends a read still waiting
+      } catch {
+        // none waits
+      }
+    });
+    expect(await gitTracked({ root: copy(), env: ENV, indexFile })).toBeNull();
+  });
+
+  it("answers null without a repository, in the .git folder, in a bare repository and below a .git that is none", () => {
     const top = copy();
     git(top, ["init", "-q", "--bare", "bare"]);
     expect(answered(join(TMP_DIR, "home"))).toBeNull();
     expect(answered(join(top, "gone"))).toBeNull();
     expect(answered(join(top, ".git"))).toBeNull();
     expect(answered(join(top, "bare", "refs"))).toBeNull();
+    mkdirSync(join(top, "a", ".git")); // no git directory: git looks further up
+    expect(answered(join(top, "a"))).toBeNull();
   });
 });

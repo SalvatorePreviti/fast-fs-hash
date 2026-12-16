@@ -7,6 +7,7 @@ import {
   gitConfigEntriesSync,
   GitIgnore,
   gitStatusSync,
+  gitTrackedSync,
   gitUntrackedSync,
   Watcher,
 } from "fast-fs-hash";
@@ -82,6 +83,7 @@ function answers(root: string, ceilings: string | undefined, top = TOP): unknown
     local: gitConfigEntriesSync({ root, env, local: true }),
     attribute: gitAttributeSync([file], "diff", { root, env }),
     status: gitStatusSync([file], { root, env }),
+    tracked: gitTrackedSync({ root, env })?.toString() ?? null,
     untracked: gitUntrackedSync({ root, env })?.toString() ?? null,
     ignored: new GitIgnore({ root, env }).isIgnored(`${root}/x.log`),
   };
@@ -92,10 +94,19 @@ const FOUND = {
   local: [["a.b", "1"]],
   attribute: ["set"],
   status: ["untracked"],
+  tracked: "", // no index yet
   untracked: [".gitattributes", ".gitignore", "a.txt", ""].join("\0"),
   ignored: true,
 };
-const NONE = { entries: null, local: null, attribute: [null], status: ["unknown"], untracked: null, ignored: false };
+const NONE = {
+  entries: null,
+  local: null,
+  attribute: [null],
+  status: ["unknown"],
+  tracked: null,
+  untracked: null,
+  ignored: false,
+};
 
 type Row = [name: string, root: string, ceilings: string | undefined, found: boolean];
 

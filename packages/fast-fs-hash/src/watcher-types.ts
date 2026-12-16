@@ -52,7 +52,8 @@ export interface GitStatusOptions extends GitTreeOptions {
    * skip-worktree; `core.excludesFile` starts with `~user/` or `%(prefix)/`; `env` sets `GIT_CONFIG_PARAMETERS`, or a
    * `core.`, `extensions.` or `include` key by `GIT_CONFIG_COUNT`; its name is not ASCII under
    * `core.precomposeUnicode`; git cannot parse or read a config file, `core.excludesFile` has no value or lies in the
-   * home while `env` names none, or `core.ignoreCase` is no boolean; an include or an `includeIf` condition is one only
+   * home while `env` names none, or `core.ignoreCase` or `GIT_CONFIG_NOSYSTEM` is no boolean; an include or an
+   * `includeIf` condition is one only
    * git can tell ({@link gitConfigEntries} lists them); or git would not open the repository with its work tree there
    * (bare, `core.worktree` elsewhere, a format or extension not every git knows).
    */

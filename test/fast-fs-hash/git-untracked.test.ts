@@ -1,20 +1,12 @@
 import { execFileSync } from "node:child_process";
-import {
-  appendFileSync,
-  chmodSync,
-  cpSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { GitUntrackedOptions } from "fast-fs-hash";
 import { gitUntracked, gitUntrackedSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { addIndexExtension } from "./_git-index";
 import { emptyTree, fillTree, numbers } from "./_git-untracked-tree";
 import { tmpRoot } from "./_tmp-root";
 
@@ -270,6 +262,16 @@ describe("gitUntracked", () => {
     expect(split(gitUntrackedSync({ root: join(top, "b"), env: ENV }))).toEqual(["a/new.txt", "b/new.log", ""]);
   });
 
+  it("lists in a submodule, whose own config names its work tree", () => {
+    const top = copy("commit");
+    const module = join(top, "module");
+    git(top, ["init", "-q", "--separate-git-dir", join(top, ".git", "module"), "module"]);
+    git(module, ["config", "core.worktree", "../../module"]);
+    writeFileSync(join(module, "within"), "");
+    expect(split(gitUntrackedSync({ root: module, env: ENV }))).toEqual(["within", ""]);
+    expect(listed(module)).toEqual(["within", ""]);
+  });
+
   it("answers for the work tree root leads to through a symlink, null for one that leads nowhere", () => {
     const top = copy("commit");
     const other = copy("commit");
@@ -341,20 +343,12 @@ describe("gitUntracked", () => {
       },
     ],
     ["a .gitignore read from the index", update("--skip-worktree", "a/.gitignore")],
-    [
-      "an index extension git must not skip",
-      (top) => {
-        const index = readFileSync(join(top, ".git", "index"));
-        const extension = Buffer.from("zzzz\0\0\0\x02ab");
-        writeFileSync(
-          join(top, ".git", "index"),
-          Buffer.concat([index.subarray(0, -20), extension, index.subarray(-20)]),
-        );
-      },
-    ],
+    ["an index extension git must not skip", (top) => addIndexExtension(join(top, ".git", "index"), "zzzz")],
     ["an index that is none", (top) => writeFileSync(join(top, ".git", "index"), "DIRC, or not")],
     ["no git directory", (top) => rmSync(join(top, ".git", "HEAD"))],
     ["a work tree elsewhere", configure("[core]\n\tworktree = ../a\n")],
+    ["an empty core.worktree", configure("[core]\n\tworktree =\n")],
+    ["a GIT_CONFIG_NOSYSTEM that is no boolean", () => {}, { env: { ...ENV, GIT_CONFIG_NOSYSTEM: "maybe" } }],
     ["a bare repository", configure("[core]\n\tbare = true\n")],
     ["ignored entries with no rules", () => {}, { ignored: true, excludeStandard: false }],
     [

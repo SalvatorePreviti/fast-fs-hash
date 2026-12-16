@@ -21,6 +21,7 @@ import type { GitStatusOptions } from "fast-fs-hash";
 import { gitAttributeSync, gitStatus, gitStatusSync } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { addIndexExtension } from "./_git-index";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-status");
@@ -876,6 +877,12 @@ describe("gitStatus", () => {
       noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
       absolute: attributedAs(attributes, GIT_ENV),
     }).toEqual({ home: "unknown", noHome: "modified", absolute: "unknown" });
+  });
+
+  it("answers unknown for an index holding an extension git must not skip", () => {
+    const later = repo({ "a.txt": "one\n" });
+    addIndexExtension(join(later, ".git", "index"), "zzzz");
+    expect(statuses(later, ["a.txt"])).toEqual({ "a.txt": "unknown" });
   });
 
   it("answers unknown for an index it cannot read", () => {

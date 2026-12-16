@@ -1,6 +1,6 @@
 /**
- * GitListWorker: gitTracked or gitUntracked, as Options' git_list_run tells, on a pool thread, which other pool threads
- * list ahead of. Resolves with the list, or null where only git can tell.
+ * GitListWorker: gitTracked or gitUntracked, as Options' git_list_run tells, on a pool thread; other pool threads list
+ * ahead of gitUntracked's walk. Resolves with the list, or null where only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_LIST_WORKER_H

@@ -15,6 +15,7 @@ import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/Watcher";
+import { addIndexExtension } from "../_git-index";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 import { renameSync, writeWhole } from "./_fs-steps";
@@ -722,6 +723,14 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     const c = await started(cut, { backend, paths: cut, gitTracked: true });
     writeFileSync(join(cut, "gen", "t.ts"), "2");
     expect(await c.events()).toEqual([]);
+  });
+
+  it("reads no tracked file from an index holding an extension git must not skip", async () => {
+    const later = ignoringRepo();
+    addIndexExtension(join(later, ".git", "index"), "zzzz");
+    const l = await started(later, { backend, paths: later, gitTracked: true });
+    writeFileSync(join(later, "gen", "t.ts"), "2");
+    expect(await l.events()).toEqual([]);
   });
 
   it("reads an index whose link extension names no shared index as itself, and nothing through a bitmap longer than its bits", async () => {
