@@ -526,19 +526,14 @@ namespace fast_fs_hash {
     bool failed = false;
     bool version1 = false;  // core.repositoryformatversion is 1
     bool needsVersion1 = false;  // an extension git takes under version 1 only
-    bool needsLaterGit = false;  // an extension only some versions of git know
     bool unknown = false;  // an extension no version of git known here knows
     bool reftable = false;  // extensions.refStorage is reftable
     bool formatOnly = false;  // asked for the repository's format alone: no entry kept, no include followed
     std::optional<bool> bare;  // core.bare in the files git opens the repository by
 
-    /** Whether every git opens a repository of this format (`versioned`: it names one). */
+    /** Whether git opens a repository of this format (`versioned`: it names one): false for an extension only a later
+     *  git may know. One an older git refuses is opened. */
     bool opens(bool versioned) const noexcept {
-      return !versioned || (!this->needsLaterGit && (this->version1 || !this->needsVersion1));
-    }
-
-    /** Whether git reads the refs of a repository of this format: what a later git may know is left to it. */
-    bool opensRefs(bool versioned) const noexcept {
       return !versioned || (this->version1 ? !this->unknown : !this->needsVersion1);
     }
 
@@ -574,14 +569,17 @@ namespace fast_fs_hash {
       }
       const bool noop = key == "extensions.noop-v1";
       if (noop || key == "extensions.relativeworktrees" || key == "extensions.submodulepathconfig") {
-        this->needsVersion1 = this->needsLaterGit = true;
+        this->needsVersion1 = true;
         return noop || git_config_is_bool_(value);
+      }
+      if (key == "extensions.objectstorage") {
+        this->needsVersion1 = true;
+        return isOneOf({"files"});  // git's development branch: today's layout, its only one
       }
       if (key == "extensions.partialclone") {
         return value.has_value();
       }
       this->unknown = this->unknown || (key.starts_with("extensions.") && key != "extensions.noop");
-      this->needsLaterGit = this->needsLaterGit || this->unknown;
       return true;
     }
   };

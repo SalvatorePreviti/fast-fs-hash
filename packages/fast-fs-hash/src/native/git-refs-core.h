@@ -68,7 +68,7 @@ namespace fast_fs_hash {
       GitConfigEntries entries{.formatOnly = true};
       GitConfigScope scope{.home = noHome, .gitDir = this->gitDir, .commonDir = this->commonDir, .entries = &entries};
       git_config_read_(this->commonDir + "/config", this->config, this->files, scope, GitConfigRole::REPOSITORY);
-      if (entries.failed || !entries.opensRefs(this->config.versioned)) {
+      if (entries.failed || !entries.opens(this->config.versioned)) {
         return false;
       }
       if (this->config.worktreeConfig) {

@@ -1490,7 +1490,7 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
  *   Windows) on another file system than the top, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true;
  * - a config file cannot be read or parsed, or has an include only git can follow ({@link gitConfigEntries} names
  *   them), or `env` names a home or a config file by a relative path;
- * - only some versions of git know the repository's format or one of its extensions;
+ * - the repository's format or one of its extensions is one only a later git may know;
  * - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/`, with `~/` where `env`
  *   has no home or, with `excludeStandard`, with `%(prefix)/`;
  * - `ignored` without `excludeStandard`, which git refuses;
@@ -1558,7 +1558,7 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
  * - the index cannot be read, is split or sparse, or is of a version or holds an extension this does not know;
  * - a config file cannot be read or parsed, or has an include only git can follow ({@link gitConfigEntries} names
  *   them);
- * - only some versions of git know the repository's format or one of its extensions;
+ * - the repository's format or one of its extensions is one only a later git may know;
  * - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/` or, where `env` has no
  *   home, with `~/`;
  * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
@@ -1654,9 +1654,8 @@ function gitConfigFiles(options: GitConfigOptions | undefined): NativeGitConfigF
  *   not true;
  * - the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder
  *   (git itself takes an absolute one whose last folder alone is missing);
- * - only some versions of git know the repository's format, one of its extensions (even where no
- *   `core.repositoryformatversion` makes git read them) or an `includeIf` condition; or a number in one of these has a
- *   unit or another base;
+ * - only a later git may know the repository's format or one of its extensions, or only some versions of git know an
+ *   `includeIf` condition; or a number in one of these has a unit or another base;
  * - an include path or a `gitdir:` condition starts with `~user/` or `%(prefix)/`, or such a condition starts from a
  *   home that does not resolve;
  * - a `gitdir:` condition matches only the spelling `root` or a linked `.git` gives the git directory, not its real

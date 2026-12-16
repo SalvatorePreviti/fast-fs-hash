@@ -700,8 +700,8 @@ file answers `"unknown"` where only git can tell its rules:
   `core.ignoreCase` or `GIT_CONFIG_NOSYSTEM` is no boolean;
 - an include or an `includeIf` condition in git's config is one only git can tell, as
   [`gitConfigEntries`](#git-config-entries) lists them;
-- git would not open the repository with its work tree there: it is bare, `core.worktree` puts it elsewhere, or not every
-  git knows its format or an extension.
+- git would not open the repository with its work tree there: it is bare, `core.worktree` puts it elsewhere, or only a
+  later git may know its format or an extension.
 
 ### Git attributes of named files
 
@@ -764,7 +764,7 @@ It is `null` where git would fail or only git can tell:
 - the index cannot be read, is split or sparse, or is of a version or holds an extension this library does not know;
 - a config file cannot be read or parsed, or has an include only git can follow
   ([`gitConfigEntries`](#git-config-entries) names them);
-- only some versions of git know the repository's format or one of its extensions;
+- the repository's format or one of its extensions is one only a later git may know;
 - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/` or, where `env` has no
   home, with `~/`;
 - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
@@ -814,7 +814,7 @@ The answer is `null`, never a guess, where only git can tell:
   Windows) on another file system than the top, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true;
 - a config file cannot be read or parsed, or has an include only git can follow
   ([`gitConfigEntries`](#git-config-entries) names them), or `env` names a home or a config file by a relative path;
-- only some versions of git know the repository's format or one of its extensions;
+- the repository's format or one of its extensions is one only a later git may know;
 - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/`, with `~/` where `env` has
   no home or, with `excludeStandard`, with `%(prefix)/`;
 - `ignored` without `excludeStandard`, which git refuses;
@@ -864,9 +864,8 @@ The answer is `null`, never a part of the list, where git would fail or only git
   not true;
 - the `core.bare` git opens the repository by is no boolean, or its `core.worktree` is empty or leads to no folder (git
   itself takes an absolute one whose last folder alone is missing);
-- only some versions of git know the repository's format, one of its extensions (even where no
-  `core.repositoryformatversion` makes git read them) or an `includeIf` condition; or a number in one of these has a
-  unit or another base;
+- only a later git may know the repository's format or one of its extensions, or only some versions of git know an
+  `includeIf` condition; or a number in one of these has a unit or another base;
 - an include path or a `gitdir:` condition starts with `~user/` or `%(prefix)/`, or such a condition starts from a home
   that does not resolve;
 - a `gitdir:` condition matches only the spelling `root` or a linked `.git` gives the git directory, not its real path:
