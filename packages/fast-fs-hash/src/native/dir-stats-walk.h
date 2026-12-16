@@ -234,7 +234,8 @@ namespace fast_fs_hash {
     /** Where `id` is in `given_`, its size when it is not there. */
     FSH_FORCE_INLINE size_t givenAt_(const FileId & id) const noexcept {
       const auto it = std::ranges::lower_bound(this->given_, id);
-      return it != this->given_.end() && *it == id ? static_cast<size_t>(it - this->given_.begin()) : this->given_.size();
+      return it != this->given_.end() && *it == id ? static_cast<size_t>(it - this->given_.begin())
+                                                   : this->given_.size();
     }
 
     /** False for a folder given that another walk already measures: its own, or that of a root it lies in. */

@@ -229,7 +229,8 @@ if (args.mode === "watch-limit-racy") {
   const baselineAt = Date.now();
   await sleep(closedS * 1000 + 3100 - Date.now());
   for (let i = 0; i < args.past; ++i) {
-    writeFileSync(join(args.dir, `n${i}.txt`), "1"); // past the limit: the swap
+    // Past the limit: the swap. Empty, so made in one step: a scan between a creation and its write tells an update.
+    writeFileSync(join(args.dir, `n${i}.txt`), "");
   }
   await w.flush(); // the poll's first scan, reading the rewrites after them or before
   await w.flush(); // a scan after them

@@ -619,13 +619,22 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
     };
     const last = listedLast(from);
     const inner = join(last, listedLast(join(from, last)));
-    const copying = cloneTree(from, join(dir, "to"));
-    half(dir, ".");
-    put(from, join(inner, "late"));
-    await copying;
+    // On a busy machine an entry can come after that check, and is then rightly missing: a round more.
+    let caught = false;
+    for (let round = 0; round < 20 && !caught; ++round) {
+      const to = join(dir, "to");
+      const before = read(from);
+      const copying = cloneTree(from, to);
+      half(dir, ".");
+      put(from, join(inner, `late${round}`));
+      await copying;
 
-    expect(read(join(dir, "to"))).toEqual(read(from));
-    expect(beside(dir)).toEqual(["from", "to"]);
+      caught = existsSync(join(to, inner, `late${round}`));
+      expect(read(to)).toEqual(caught ? read(from) : before);
+      expect(beside(dir)).toEqual(["from", "to"]);
+      rmSync(to, { recursive: true });
+    }
+    expect(caught).toBe(true);
   });
 });
 
