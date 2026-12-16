@@ -148,7 +148,7 @@ function refusePath(options: object | undefined, key: string): void {
 }
 
 /** `options.root`, else the working directory. */
-function rootOf(options: { readonly root?: string | undefined } | undefined): string {
+export function rootOf(options: { readonly root?: string | undefined } | undefined): string {
   refusePath(options, "root");
   return toAbsPosix(options?.root ?? ".");
 }
@@ -277,7 +277,7 @@ function nativeIgnore(options: GitIgnoreOptions | undefined): WatchNativeIgnore 
 /** What git finds its config by in env: HOME (on Windows else USERPROFILE), XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL,
  *  GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM, PATH and DEVELOPER_DIR for the git it runs; and what
  *  bounds its search for the work tree: GIT_DISCOVERY_ACROSS_FILESYSTEM, GIT_CEILING_DIRECTORIES. */
-function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeGitEnv {
+export function gitEnv(env: Readonly<Record<string, string | undefined>>): WatchNativeGitEnv {
   return {
     home: env.HOME || (isWindows ? env.USERPROFILE : undefined) || "",
     xdgConfigHome: env.XDG_CONFIG_HOME ?? "",
@@ -1272,7 +1272,8 @@ export async function getWatchEventsSince(
  * Queries what a tree watcher on `root` ignores, without watching: the same rules and git files, each git file read
  * once, as a query first needs it, and kept until {@link GitIgnore.clear}. Where `GIT_CEILING_DIRECTORIES` in
  * `options.env` keeps git started in `root` from the work tree above it, that one's rules do not apply (a watcher does
- * not follow the variable).
+ * not follow the variable). A `core.excludesFile` that starts with `~user/` or `%(prefix)/`, a path only git resolves,
+ * gives no rules, as in a watcher.
  *
  * @example
  * ```ts
@@ -1422,7 +1423,7 @@ export function gitAttributeSync(paths: readonly string[], name: string, options
 const GIT_BOOLEAN = /^(?:|true|yes|on|false|no|off|0|[1-9]\d{0,8})$/i;
 
 /** Whether env hands git config that can change which entries it lists, or that git refuses: it is not read. */
-function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
+export function envConfigDecides(env: Readonly<Record<string, string | undefined>>): boolean {
   const count = Number(env.GIT_CONFIG_COUNT || 0);
   if (
     env.GIT_CONFIG_PARAMETERS ||
@@ -1485,6 +1486,13 @@ function gitUntrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUn
  *   `.gitignore` skip-worktree, or under `core.ignoreCase` holds two names that differ only in case;
  * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
  *   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean;
+ * - `root` lies in the `.git` folder, in a bare repository or below a `.git` that is no valid git directory, or (but on
+ *   Windows) on another file system than the top, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is true;
+ * - a config file cannot be read or parsed, or has an include only git can follow ({@link gitConfigEntries} names
+ *   them), or `env` names a home or a config file by a relative path;
+ * - only some versions of git know the repository's format or one of its extensions;
+ * - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/`, with `~/` where `env`
+ *   has no home or, with `excludeStandard`, with `%(prefix)/`;
  * - `ignored` without `excludeStandard`, which git refuses;
  * - a folder the walk enters cannot be read or, on Windows, is a junction, or a link there cannot be read;
  * - a name in `folders` is empty, absolute, holds `.` or `..`, is a symlink, lies in a submodule, or is spelled
@@ -1533,13 +1541,14 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
     indexFile === undefined ? undefined : toAbsPosix(indexFile),
     folders,
     options?.stage ?? false,
+    options?.unchecked ?? false,
   ];
 }
 
 /**
  * The files in the index of the work tree holding `options.root`, byte for byte as `git ls-files -z` (with `stage`,
  * `git ls-files -s -z`) prints them at its top, without a git process: names from the top in byte order, each ended by
- * a NUL, an unmerged one once per stage, a submodule as one name. Reads the index again at each call, never the files.
+ * a NUL, an unmerged one once per stage, a submodule as one name. Reads the index again at each call, never a file.
  * Runs on the native thread pool.
  *
  * `null` where git would fail or only git can tell:
@@ -1551,6 +1560,8 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
  * - a config file cannot be read or parsed, or has an include only git can follow ({@link gitConfigEntries} names
  *   them);
  * - only some versions of git know the repository's format or one of its extensions;
+ * - `core.ignoreCase` is no boolean, or `core.excludesFile` has no value, starts with `~user/` or, where `env` has no
+ *   home, with `~/`;
  * - `env` sets `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), or a `core.`, `extensions.` or
  *   `include` key by `GIT_CONFIG_COUNT`: that config is not read; or its `GIT_CONFIG_NOSYSTEM` is no boolean, or it
  *   names a home or a config file by a relative path;
@@ -1567,7 +1578,7 @@ function gitTrackedArgs(options: GitTrackedOptions | undefined): NativeGitTracke
  * }
  * const names = list?.toString().split("\0").slice(0, -1);
  * ```
- * @returns The list, empty when the index holds nothing or there is none yet, or `null`.
+ * @returns The list, empty when no entry is one asked for or there is no index yet, or `null`.
  * @throws TypeError when `folders` is no array, or a path is given in place of the options.
  */
 export async function gitTracked(options?: GitTrackedOptions): Promise<Buffer | null> {

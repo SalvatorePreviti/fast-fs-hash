@@ -1308,6 +1308,26 @@ describe("gitStatus", () => {
     expect(answers).toEqual({ ...statuses(dir, names), ...says });
   });
 
+  it("compares in a sparse checkout a file on disk outside it, unless git is told to expect files there", () => {
+    const names = ["in/f.txt", "out/changed.txt", "out/same.txt", "out/gone.txt", "far/gone.txt"];
+    const dir = repo(Object.fromEntries(names.map((name) => [name, "one\n"])));
+    git(dir, "sparse-checkout", "set", "--cone", "--no-sparse-index", "in");
+    mkdirSync(join(dir, "out"));
+    writeFileSync(join(dir, "out", "changed.txt"), "two\n");
+    writeFileSync(join(dir, "out", "same.txt"), "one\n");
+    const clean = Object.fromEntries(names.map((name) => [name, "clean"]));
+
+    // Without optional locks git does not save the marks it drops.
+    const gitSays = (): string => git(dir, "--no-optional-locks", "status", "--porcelain");
+
+    expect(gitSays()).toBe("M out/changed.txt");
+    expect(statuses(dir, names)).toEqual({ ...clean, "out/changed.txt": "modified" });
+
+    git(dir, "config", "sparse.expectFilesOutsideOfPatterns", "true");
+    expect(gitSays()).toBe("");
+    expect(statuses(dir, names)).toEqual(clean);
+  });
+
   it("tells ignored from untracked as git does over a split index and one of version 4", () => {
     const dir = repo({ "kept.txt": "1" });
     const names = layRules(dir);

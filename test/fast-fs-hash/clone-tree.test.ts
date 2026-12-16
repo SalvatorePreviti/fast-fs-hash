@@ -324,15 +324,16 @@ describe.each(WAYS)("cloneTree %s", (_way, options) => {
   it("keeps access times", async () => {
     const dir = freshDir();
     put(dir, "from/folder/file");
+    // Later than the other times: a read by another program, as an indexer's, then leaves it.
     for (const path of ["from/folder/file", "from/folder", "from"]) {
-      lutimesSync(join(dir, path), 1_111_111_111, 1_222_222_222);
+      lutimesSync(join(dir, path), 2_000_000_000, 1_222_222_222);
     }
 
     await cloneTree(join(dir, "from"), join(dir, "to"), options);
 
     for (const path of ["to", "to/folder", "to/folder/file"]) {
       const { atimeMs, mtimeMs } = lstatSync(join(dir, path));
-      expect([path, atimeMs, mtimeMs]).toEqual([path, 1_111_111_111_000, 1_222_222_222_000]);
+      expect([path, atimeMs, mtimeMs]).toEqual([path, 2_000_000_000_000, 1_222_222_222_000]);
     }
   });
 

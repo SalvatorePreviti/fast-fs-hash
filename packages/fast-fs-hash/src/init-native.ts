@@ -106,6 +106,7 @@ export type NativeGitTrackedArgs = [
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
   stage: boolean,
+  unchecked: boolean,
 ];
 
 /** One gitUntracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
@@ -119,6 +120,16 @@ export type NativeGitUntrackedArgs = [
   directory: boolean,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
+];
+
+/** What gitRefs, gitRefList and gitWorktrees start with: `root` absolute and `/`-separated, then the variables of their
+ *  names, `undefined` when not set. */
+export type NativeGitRepositoryArgs = [
+  root: string,
+  gitDir: string | undefined,
+  gitCommonDir: string | undefined,
+  gitCeilingDirectories: string | undefined,
+  gitDiscoveryAcrossFilesystem: string | undefined,
 ];
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
@@ -450,6 +461,22 @@ export interface BindingExportNative {
     of: NativeGitConfigFiles,
     env: WatchNativeGitEnv,
   ): [key: string, value: string | null][] | null;
+  /** A line per name: empty, or the ref as gitRefList's, its object id empty where its symbolic refs end nowhere. */
+  gitRefs(this: void, ...args: [...NativeGitRepositoryArgs, names: readonly string[]]): Promise<string | null>;
+  gitRefsSync(this: void, ...args: [...NativeGitRepositoryArgs, names: readonly string[]]): string | null;
+  /** A line per ref: its object id, its name and, of a symbolic one, the ref it ends at, parted by a space. */
+  gitRefList(this: void, ...args: [...NativeGitRepositoryArgs, prefix: string]): Promise<string | null>;
+  gitRefListSync(this: void, ...args: [...NativeGitRepositoryArgs, prefix: string]): string | null;
+  /** Per work tree its path, head, branch, marks (b: bare, d: detached, p: prunable, l: locked) and lock reason, each
+   *  ended by NUL. */
+  gitWorktrees(
+    this: void,
+    ...args: [...NativeGitRepositoryArgs, env: WatchNativeGitEnv, envDecides: boolean]
+  ): Promise<string | null>;
+  gitWorktreesSync(
+    this: void,
+    ...args: [...NativeGitRepositoryArgs, env: WatchNativeGitEnv, envDecides: boolean]
+  ): string | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;
