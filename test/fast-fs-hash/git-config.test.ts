@@ -496,14 +496,20 @@ describe("gitConfigEntries", () => {
       format("1", "submodulePathConfig = true"),
       format("1", "objectStorage = files"),
     ];
+    const refusedByVersion0 = [
+      "relativeWorktrees = true",
+      "noop-v1",
+      "submodulePathConfig = true",
+      "objectStorage = files",
+    ];
     const left = [
       format("2"),
       format("x"),
       format("0", "objectFormat = sha1"),
       format("0", "refStorage = files"),
+      format("0", "compatObjectFormat = sha256"),
       format("1", "objectFormat = files"),
       format("1", "objectStorage = other"),
-      format("0", "relativeWorktrees = true"),
       format("1", "later = 1"),
       format("0", "worktreeConfig = maybe"),
       "[core]\nbare = maybe\n",
@@ -519,6 +525,9 @@ describe("gitConfigEntries", () => {
       const entries = ask(dir);
       expect(entries?.length, text).toBeGreaterThan(1);
       expect([entries, []], text).toContainEqual(gitSays(dir)); // an older git reads no repository
+    }
+    for (const extension of refusedByVersion0) {
+      expect(ask(tree(format("0", extension))), extension).toBeNull(); // a git not knowing it yet opens it
     }
     for (const text of left) {
       const dir = tree(text, { "home/.gitconfig": "[g]\nh = 1\n" });

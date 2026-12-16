@@ -528,13 +528,13 @@ namespace fast_fs_hash {
     bool failed = false;
     bool version1 = false;  // core.repositoryformatversion is 1
     bool needsVersion1 = false;  // an extension git takes under version 1 only
-    bool unknown = false;  // an extension no version of git known here knows
+    bool unknown = false;  // an extension not read here
     bool reftable = false;  // extensions.refStorage is reftable
     bool formatOnly = false;  // asked for the repository's format alone: no entry kept, no include followed
     std::optional<bool> bare;  // core.bare in the files git opens the repository by
 
-    /** Whether git opens a repository of this format (`versioned`: it names one): false for an extension only a later
-     *  git may know. One an older git refuses is opened. */
+    /** Whether git opens a repository of this format (`versioned`: it names one), as the latest git known here does:
+     *  false for an extension not read here. */
     bool opens(bool versioned) const noexcept {
       return !versioned || (this->version1 ? !this->unknown : !this->needsVersion1);
     }
@@ -577,6 +577,11 @@ namespace fast_fs_hash {
       if (key == "extensions.objectstorage") {
         this->needsVersion1 = true;
         return isOneOf({"files"});  // git's development branch: today's layout, its only one
+      }
+      if (key == "extensions.compatobjectformat") {
+        this->needsVersion1 = true;
+        this->unknown = true;  // some gits read it under version 1, others fail
+        return true;
       }
       if (key == "extensions.partialclone") {
         return value.has_value();
