@@ -172,7 +172,9 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     const dir = cases.init(...init);
     const id = cases.blob(dir, "x\n");
     const names = [1, 4094, 4095, 4096, 4097, 9000].map((length) => `${"n".repeat(length - 1)}a`);
-    const lines = names.flatMap((name) => [name, `${name.slice(0, -1)}b`]).map((name) => `100644 ${id}\t${name}\n`);
+    // Version 4 writes how much of the name before to drop: the last ones drop more than a byte counts
+    const all = [...names.flatMap((name) => [name, `${name.slice(0, -1)}b`]), `${"n".repeat(200)}z`, "nz"];
+    const lines = all.map((name) => `100644 ${id}\t${name}\n`);
     cases.gitIn(dir, lines.join(""), "update-index", "--index-info");
     const from = cases.gitIn(dir, "", "mktree");
     for (const [version, mark] of [
@@ -183,7 +185,7 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
       cases.git(dir, "update-index", "--index-version", version);
       cases.git(dir, "update-index", mark, names[1]!, names[3]!);
       const [tracked] = await Promise.all([cases.expectTracked(dir), cases.expectDiff(dir, { from })]);
-      expect(tracked).toHaveLength(12);
+      expect(tracked).toHaveLength(14);
       expect(readFileSync(`${dir}/.git/index`)[7]).toBe(mark === "--skip-worktree" ? 3 : Number(version));
     }
   });
@@ -239,12 +241,15 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
   it("a split index whose shared entries were changed, removed, put back and added beside", async () => {
     const dir = cases.repo({ a: "1\n", b: "1\n", "d/c": "1\n", e: "1\n" }, ...init);
     const from = cases.git(dir, "rev-parse", "HEAD");
+    cases.git(dir, "config", "splitIndex.maxPercentChange", "100"); // else git writes so few entries whole again
     cases.git(dir, "update-index", "--split-index");
+    const shared = cases.git(dir, "rev-parse", "--shared-index-path");
     cases.puts(dir, { b: "2\n", n: "3\n" });
     cases.git(dir, "add", "b", "n");
     cases.git(dir, "rm", "-q", "--cached", "a");
     cases.puts(dir, { e: "four\n", u: "" });
-    expect(cases.git(dir, "rev-parse", "--shared-index-path")).toMatch(/sharedindex\.[0-9a-f]+$/);
+    expect(shared).toMatch(/sharedindex\.[0-9a-f]+$/);
+    expect(cases.git(dir, "rev-parse", "--shared-index-path")).toBe(shared);
     const states = { a: "untracked", b: "clean", "d/c": "clean", e: "modified", n: "clean", u: "untracked" } as const;
     await cases.expectStates(dir, states);
     expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("D\0a\0M\0b\0A\0n\0");
@@ -292,6 +297,28 @@ describe("GitRepository.status where git has to look twice", () => {
       cases.git(dir, "add", ".");
       cases.puts(dir, all(`xy${round}\n`));
       await cases.expectStates(dir, Object.fromEntries(names.map((name) => [name, "modified"])));
+    }
+  });
+
+  it("trusts a file's time only where the index was written in a later second", async () => {
+    const dir = cases.init();
+    cases.git(dir, "config", "core.checkStat", "minimal");
+    cases.git(dir, "config", "core.trustctime", "false");
+    cases.puts(dir, { f: "one\n" });
+    utimesSync(`${dir}/f`, PAST, PAST);
+    cases.git(dir, "add", ".");
+    cases.puts(dir, { f: "two\n" });
+    utimesSync(`${dir}/f`, PAST, PAST);
+    const index = readFileSync(`${dir}/.git/index`);
+    for (const [later, f] of [
+      [-1, "modified"],
+      [0, "modified"],
+      [1, "clean"],
+    ] as const) {
+      writeFileSync(`${dir}/.git/index`, index);
+      const written = new Date(PAST.getTime() + later * 1000);
+      utimesSync(`${dir}/.git/index`, written, written);
+      await cases.expectStates(dir, { f });
     }
   });
 
