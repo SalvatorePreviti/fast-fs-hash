@@ -7,7 +7,7 @@
 import type {
   NativeGitChangesArgs,
   NativeGitConfigFiles,
-  NativeGitDiffTreesArgs,
+  NativeGitDiffArgs,
   NativeGitHistoryArgs,
   NativeGitInfo,
   NativeGitLog,
@@ -28,7 +28,7 @@ import type {
   GitConfigEntry,
   GitConfigOptions,
   GitDiffFormat,
-  GitDiffTreesOptions,
+  GitDiffOptions,
   GitFileStatus,
   GitLogOptions,
   GitObject,
@@ -55,8 +55,8 @@ const {
   gitChangesSync,
   gitConfig,
   gitConfigSync,
-  gitDiffTrees,
-  gitDiffTreesSync,
+  gitDiff,
+  gitDiffSync,
   gitIgnored,
   gitIgnoredSync,
   gitInfo,
@@ -252,13 +252,33 @@ function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFi
 /** The statuses a `--diff-filter` lists, empty for all; null where git's versions read it apart. */
 function diffFilter(filter: string): string | null {
   if (!/^[ABCDMRTUX*]*$/i.test(filter)) {
-    throw new TypeError(`diffTrees: no such filter: ${filter}`);
+    throw new TypeError(`diff: no such filter: ${filter}`);
   }
   if (!/[a-z]/.test(filter)) {
     return filter;
   }
   return /[A-Z*]/.test(filter) ? null : "ABCDMRTUX".replace(new RegExp(`[${filter}]`, "gi"), "") || null;
 }
+
+const NATIVE_WORK_TREE = 0;
+const NATIVE_INDEX = 1;
+const NATIVE_REVISION = 2;
+
+/** The new side of a diff by its native number. */
+function diffSide(to: GitDiffOptions["to"] | null): number {
+  if (typeof to === "string") {
+    return NATIVE_REVISION;
+  }
+  if (to === undefined || to === null) {
+    return NATIVE_WORK_TREE;
+  }
+  if (to.index !== true) {
+    throw new TypeError("diff: to must be a revision or { index: true }");
+  }
+  return NATIVE_INDEX;
+}
+
+const isFullId = (revision: string | undefined): boolean => /^(?:[\da-f]{40}|[\da-f]{64})$/i.test(revision ?? "");
 
 /**
  * The git repository a folder is in, read without a git process: each method answers as the git command it names,
@@ -555,13 +575,20 @@ export class GitRepository {
   }
 
   /**
-   * The files that differ between two trees, or between a tree and the index, byte for byte as
-   * `git diff --raw --no-abbrev -z --no-renames --ignore-submodules=none <from> <to>` (`--cached <from>` for the index)
-   * prints them at the top, in the order of their names; empty when nothing differs. Two trees cost what their change
-   * costs, as folders equal on both sides are not read; the index is read whole. Git's `diff.*` config is not read.
+   * The files that differ between a tree and the work tree, the index or another tree, byte for byte as `git diff`
+   * prints them at the top, in the order of their names; empty when nothing differs:
+   * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
+   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees. Git's `diff.*` config is
+   * not read. Two trees cost what their change costs, as folders equal on both sides are not read; the index is read
+   * whole, and against the work tree each file it has is asked for its stat.
+   *
+   * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
+   * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
+   * one on disk; a submodule is changed by another commit checked out, or by changes in it but for untracked files.
    *
    * `null` also where
-   * - `from` or `to` is not a full object id (a branch's name, a short id), or names no commit, tag or tree;
+   * - a revision is none {@link resolve} tells, or leads to no tree;
+   * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`, or that
    *   sets `GIT_REPLACE_REF_BASE`, `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative `GIT_OBJECT_DIRECTORY`;
@@ -572,23 +599,30 @@ export class GitRepository {
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or names a
    *   driver. The scores are those of git 2.44 and later.
    *
+   * Against the work tree, `null` as {@link changes} too, whatever is configured of submodules, and where
+   * - `HEAD` has no commit yet;
+   * - a filter, an encoding or a CRLF line end converts a file whose content is needed: one whose stat is not the
+   *   index's or that `from` has otherwise than the index, or with `renames` any added one where another is deleted;
+   * - a submodule is unmerged, or a file changes while it is read.
+   *
    * @example
    * ```ts
-   * const list = await repository.diffTrees({ from: before, to: after, format: "name-only" });
+   * const list = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
    * const changed = list?.toString().split("\0").slice(0, -1);
+   * const staged = await repository.diff({ to: { index: true } });
    * ```
-   * @throws TypeError when `format` or a letter of `filter` is none git knows, `to` is no string, or `folders` is no
-   *  array.
+   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one
+   *  nor `{ index: true }`, or `folders` no array.
    */
-  public async diffTrees(options: GitDiffTreesOptions): Promise<Buffer | null> {
-    const args = this.#diffTreesArgs(options);
-    return args && gitDiffTrees(this.#native, ...args);
+  public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
+    const args = this.#diffArgs(options);
+    return args && gitDiff(this.#native, ...args);
   }
 
-  /** {@link diffTrees} on the JS thread. */
-  public diffTreesSync(options: GitDiffTreesOptions): Buffer | null {
-    const args = this.#diffTreesArgs(options);
-    return args && gitDiffTreesSync(this.#native, ...args);
+  /** {@link diff} on the JS thread. */
+  public diffSync(options?: GitDiffOptions): Buffer | null {
+    const args = this.#diffArgs(options);
+    return args && gitDiffSync(this.#native, ...args);
   }
 
   /**
@@ -789,21 +823,32 @@ export class GitRepository {
     return refsElsewhere || objectsElsewhere ? null : [untracked, folders, replaced];
   }
 
-  #diffTreesArgs(options: GitDiffTreesOptions): NativeGitDiffTreesArgs | null {
+  #diffArgs(options: GitDiffOptions = {}): NativeGitDiffArgs | null {
+    const folders = foldersOf(options);
+    const { from, to, mergeBase = false, untracked = false, renames = false } = options;
     const format = GIT_DIFF_FORMATS.indexOf(options.format ?? "raw");
     if (format < 0) {
-      throw new TypeError(`diffTrees: no such format: ${options.format}`);
+      throw new TypeError(`diff: no such format: ${options.format}`);
     }
-    if (typeof (options.to ?? "") !== "string") {
-      throw new TypeError("diffTrees: to must be a string");
+    if (typeof (from ?? "") !== "string") {
+      throw new TypeError("diff: from must be a string");
     }
+    const side = diffSide(to);
     const filter = diffFilter(options.filter ?? "");
-    const folders = foldersOf(options);
-    const { objectsElsewhere, replaced } = this.#env;
-    if (objectsElsewhere || filter === null) {
+    const { refsElsewhere, historyElsewhere, objectsElsewhere, replaced } = this.#env;
+    // Two full ids need neither a ref nor a parent
+    const named = mergeBase || !isFullId(from) || (typeof to === "string" && !isFullId(to));
+    if (
+      objectsElsewhere ||
+      (named && historyElsewhere) ||
+      (side === NATIVE_WORK_TREE && refsElsewhere) || // a submodule's HEAD
+      filter === null ||
+      from === ""
+    ) {
       return null;
     }
-    return [options.from, options.to ?? undefined, format, filter, options.renames ?? false, folders, replaced];
+    const revision = typeof to === "string" ? to : undefined;
+    return [from ?? undefined, side, revision, mergeBase, untracked, format, filter, renames, folders, replaced];
   }
 
   #shortIdArgs(id: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs | null {

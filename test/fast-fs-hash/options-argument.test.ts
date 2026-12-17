@@ -53,11 +53,10 @@ describe("a call whose options name the path", () => {
     await expect(repository.untracked({ folders })).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     expect(() => repository.treeSync("HEAD", { folders })).toThrow(TypeError);
-    const from = "0".repeat(40);
     // @ts-expect-error deliberate wrong type
-    expect(() => repository.diffTreesSync({ from, folders })).toThrow(TypeError);
+    expect(() => repository.diffSync({ folders })).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
-    await expect(repository.diffTrees({ from, folders })).rejects.toThrow(TypeError);
+    await expect(repository.diff({ folders })).rejects.toThrow(TypeError);
   });
 
   it.each(["HEAD", null])("throws a TypeError for names that is %j, never finding nothing", async (names) => {

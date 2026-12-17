@@ -647,29 +647,29 @@ await repository.status(["/repo/src/a.ts", "/repo/notes.txt"]); // ["modified", 
 const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: "5f1c…", target: "refs/heads/main" }
 ```
 
-| Method                     | As                                                       | Answer                                                  |
-| -------------------------- | -------------------------------------------------------- | ------------------------------------------------------- |
-| `info()`                   | `git rev-parse`                                          | where the repository is, `bare`, its `objectFormat`     |
-| `status(paths, options?)`  | `git diff`, `git ls-files --others`                      | [a state](#git-status-of-named-files) per path          |
-| `attribute(paths, name)`   | `git check-attr`                                         | `"set"`, `"unset"`, `"unspecified"` or a value, each    |
-| `isIgnored(paths)`         | `git check-ignore --no-index`                            | a boolean per path, by git's rules alone                |
-| `tracked(options?)`        | `git ls-files -z`                                        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
-| `untracked(options?)`      | `git ls-files -z --others --exclude-standard`            | a `Buffer` of [names](#git-tracked-and-untracked-files) |
-| `changes(options?)`        | `git status --porcelain -z --no-renames`                 | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
-| `config({ local }?)`       | `git config --list`                                      | `[key, value]` pairs in git's order                     |
-| `refs(names)`              | `git rev-parse`                                          | `{ name, oid, target }` or `null` per name              |
-| `refList({ prefix }?)`     | `git for-each-ref`                                       | the refs at and below `prefix`                          |
-| `worktrees()`              | `git worktree list --porcelain`                          | the main work tree, then the linked ones                |
-| `diffTrees(options)`       | `git diff --raw --no-abbrev -z --no-renames <from> <to>` | a `Buffer` of [changes](#git-changes-between-two-trees) |
-| `shortId(id, { length }?)` | `git rev-parse --short`                                  | the id's first digits                                   |
-| `resolve(revisions)`       | `git rev-parse --verify`                                 | an id, `null` (none) or `undefined` (ask git), each     |
-| `read(revisions)`          | `git cat-file --batch`                                   | `{ id, type, data }`, or as `resolve`, each             |
-| `tree(revision, options?)` | `git ls-tree --full-tree -z`                             | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
-| `mergeBases(left, right)`  | `git merge-base --all`                                   | the ids of the best common ancestors                    |
-| `isAncestor(a, b)`         | `git merge-base --is-ancestor`                           | whether `b` descends from `a`, or is it                 |
-| `aheadBehind(left, right)` | `git rev-list --left-right --count <left>...<right>`     | `{ ahead, behind }`                                     |
-| `log(options?)`            | `git log --format=%H`                                    | the commits' ids                                        |
-| `mergedInto(revision)`     | `git for-each-ref --merged`                              | the refs whose commit the revision leads to             |
+| Method                     | As                                                   | Answer                                                  |
+| -------------------------- | ---------------------------------------------------- | ------------------------------------------------------- |
+| `info()`                   | `git rev-parse`                                      | where the repository is, `bare`, its `objectFormat`     |
+| `status(paths, options?)`  | `git diff`, `git ls-files --others`                  | [a state](#git-status-of-named-files) per path          |
+| `attribute(paths, name)`   | `git check-attr`                                     | `"set"`, `"unset"`, `"unspecified"` or a value, each    |
+| `isIgnored(paths)`         | `git check-ignore --no-index`                        | a boolean per path, by git's rules alone                |
+| `tracked(options?)`        | `git ls-files -z`                                    | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `untracked(options?)`      | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `changes(options?)`        | `git status --porcelain -z --no-renames`             | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
+| `config({ local }?)`       | `git config --list`                                  | `[key, value]` pairs in git's order                     |
+| `refs(names)`              | `git rev-parse`                                      | `{ name, oid, target }` or `null` per name              |
+| `refList({ prefix }?)`     | `git for-each-ref`                                   | the refs at and below `prefix`                          |
+| `worktrees()`              | `git worktree list --porcelain`                      | the main work tree, then the linked ones                |
+| `diff(options?)`           | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
+| `shortId(id, { length }?)` | `git rev-parse --short`                              | the id's first digits                                   |
+| `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
+| `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
+| `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
+| `mergeBases(left, right)`  | `git merge-base --all`                               | the ids of the best common ancestors                    |
+| `isAncestor(a, b)`         | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
+| `aheadBehind(left, right)` | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
+| `log(options?)`            | `git log --format=%H`                                | the commits' ids                                        |
+| `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
 
 Make one object per repository and keep it: the first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
@@ -752,33 +752,35 @@ const dirty = changes && changes.length > 0; // null: ask git
 | `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"` |
 | `folders`   | everything | only these files and folders, literal names from the work tree's top                        |
 
-#### Git changes between two trees
+#### Git differences of a tree
 
-Two commits cost what their change costs, not the repository: a folder equal on both sides is not read. The index is
-read whole.
+`diff()` compares a commit or a tree with the work tree, the index or another one. Against the work tree it reads the
+index once, then at the same time compares the tree with it and asks the disk for each file it has, and reads only files
+that changed. Two commits cost what their change costs, not the repository: a folder equal on both sides is not read.
 
 ```ts
-const names = await repository.diffTrees({ from: before, to: after, format: "name-only" });
-const changed = names?.toString().split("\0").slice(0, -1);
-const staged = await repository.diffTrees({
-  from: head,
-  format: "name-status",
-  renames: true,
-  folders: ["packages/a"],
-});
+const branch = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
+const changed = branch?.toString().split("\0").slice(0, -1);
+const staged = await repository.diff({ to: { index: true }, format: "name-status", renames: true });
+const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
-| Option    | Default    | Meaning                                                                       |
-| --------- | ---------- | ----------------------------------------------------------------------------- |
-| `from`    |            | the old side: the full id of a commit, a tag or a tree                        |
-| `to`      | the index  | the new side, as `from`                                                       |
-| `format`  | `"raw"`    | `"raw"`, `"name-only"` or `"name-status"`                                     |
-| `filter`  | all        | `--diff-filter`: the status letters to list, in lower case those to leave out |
-| `renames` | `false`    | `-M -l0`: pair deleted and added files at least half alike, with git's score  |
-| `folders` | everything | files and folders, literal names from the top; `[]` lists nothing             |
+| Option      | Default       | Meaning                                                                                        |
+| ----------- | ------------- | ---------------------------------------------------------------------------------------------- |
+| `from`      | `"HEAD"`      | the old side, a revision                                                                       |
+| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`           |
+| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                              |
+| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N` |
+| `format`    | `"raw"`       | `"raw"`, `"name-only"` or `"name-status"`                                                      |
+| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                  |
+| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                   |
+| `folders`   | everything    | files and folders, literal names from the top; `[]` lists nothing                              |
 
-It is `null` where an id names no object there is (a partial clone, a branch's name), where `git replace` replaced one
-unless `GIT_NO_REPLACE_OBJECTS` is set, and where `filter` mixes letters of both cases.
+A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
+whose stat alone moved is left out. The answer is `null` where a revision names no object there is (a partial clone),
+where `git replace` replaced one unless `GIT_NO_REPLACE_OBJECTS` is set, where there is no merge base or more than one,
+where `filter` mixes letters of both cases, and against the work tree where `changes()` is, or where the content of a
+file that a filter, an encoding or a CRLF rule converts would decide.
 
 ### Dispose
 

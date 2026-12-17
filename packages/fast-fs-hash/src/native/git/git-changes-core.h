@@ -48,9 +48,13 @@ namespace fast_fs_hash {
     bool replaced = true;  // git reads refs/replace
   };
 
-  /** One call's answer. */
+  /** One call's answer. Or what one of git diff against the work tree is made from (GitWorkDiff): then a tree stands in
+   *  HEAD's place, what the index changes of it is kept as records, and the letters are those below too. */
   class GitChanges : NonCopyable {
    public:
+    static constexpr char TOUCHED = 't';  // the index's content under another stat
+    static constexpr char INSIDE = 'm';  // a submodule at the index's commit, with changes of its own
+
     /** What one thread does at a time. */
     struct Task {
       enum Kind : uint8_t { START, HEAD, UNTRACKED, FOLDERS, FILES };
@@ -60,17 +64,25 @@ namespace fast_fs_hash {
       uint32_t high = 0;
     };
 
-    GitChanges(GitRepository & repository, const GitChangesOptions & options, ThreadPool & pool) :
+    /** `tree`: git diff's options, for one against the work tree. */
+    GitChanges(
+      GitRepository & repository, const GitChangesOptions & options, ThreadPool & pool,
+      const GitDiffOptions * tree = nullptr
+    ) :
       repository_(repository),
       options_(options),
       pool_(pool),
-      diff_{
-        .toIndex = true,
-        .format = GIT_DIFF_NAME_STATUS,
-        .everything = options.everything,
-        .folders = options.folders,
-        .replaced = options.replaced,
-      },
+      forDiff_(tree != nullptr),
+      diff_(
+        tree != nullptr ? *tree
+                        : GitDiffOptions{
+                            .side = GitDiffSide::INDEX,
+                            .format = GIT_DIFF_NAME_STATUS,
+                            .everything = options.everything,
+                            .folders = options.folders,
+                            .replaced = options.replaced,
+                          }
+      ),
       others_{
         .directory = options.untracked == GIT_UNTRACKED_NORMAL,
         .empty = false,
@@ -81,6 +93,15 @@ namespace fast_fs_hash {
 
     /** The answer into `out`; false where only git can tell. */
     bool run(std::string & out) {
+      if (!this->gather()) {
+        return false;
+      }
+      this->write_(out);
+      return true;
+    }
+
+    /** All the answer is made from; false where only git can tell. */
+    bool gather() {
       if (!this->read_()) {
         return false;
       }
@@ -95,12 +116,21 @@ namespace fast_fs_hash {
           return false;
         }
       }
-      this->write_(out);
       return true;
     }
 
     /** HEAD's commit in hex, once run; empty before its first one. */
     const std::string & head() const noexcept { return this->diff_.from; }
+
+    // Once gathered.
+    GitRepositoryObjects & objects() noexcept { return this->objects_; }
+    /** The index's entries asked for, and the letter of each. */
+    const std::vector<uint32_t> & asked() const noexcept { return this->asked_; }
+    const std::vector<char> & letters() const noexcept { return this->letters_; }
+    const GitDiffRecords & staged() const noexcept { return this->records_; }
+    std::string_view untracked() const noexcept { return this->untracked_; }
+    /** For one thread of a crew, and one crew at a time. */
+    GitEntryJudge & judge(int thread) { return this->judge_(thread); }
 
     /** The crew's. */
     void visit(const Task & task, int thread) noexcept {
@@ -110,7 +140,7 @@ namespace fast_fs_hash {
       bool told = true;
       switch (task.kind) {
         case Task::START: this->start_(); break;
-        case Task::HEAD: told = GitTreeDiff(this->repository_, this->objects_, this->diff_).run(this->staged_); break;
+        case Task::HEAD: told = this->head_(); break;
         case Task::UNTRACKED: told = this->walk_.list(nullptr, this->untracked_); break;
         case Task::FOLDERS: this->full_->ask(this->settings_().top, task.low, task.high); break;
         case Task::FILES: told = this->files_(this->judge_(thread), task.low, task.high); break;
@@ -129,6 +159,11 @@ namespace fast_fs_hash {
     using Crew = WalkCrew<GitChanges, Task, 5>;
 
     const GitSettings & settings_() const noexcept { return *this->objects_.settings; }
+
+    bool head_() {
+      GitTreeDiff tree(this->repository_, this->objects_, this->diff_);
+      return this->forDiff_ ? tree.collect(this->records_) : tree.run(this->staged_);
+    }
 
     GitEntryJudge & judge_(int thread) {
       std::optional<GitEntryJudge> & judge = this->judges_[static_cast<size_t>(thread)];
@@ -156,13 +191,11 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      GitRefStore refs(*settings);
-      GitResolvedRef head = refs.resolve("HEAD");
-      if (refs.failed() || head.kind == GitRefValue::Kind::ABSENT) {
+      if (!(this->forDiff_ ? git_diff_resolve_(this->objects_, this->diff_) : git_head_(*settings, this->diff_.from))) {
         return false;
       }
-      this->diff_.fromNothing = head.kind != GitRefValue::Kind::OID;
-      this->diff_.from = this->diff_.fromNothing ? std::string() : std::move(head.oid);
+      this->diff_.fromNothing = this->diff_.from.empty();
+      this->diff_.side = GitDiffSide::INDEX;
       if (this->options_.untracked != GIT_UNTRACKED_NO) {
         if (!this->walk_.take(settings, index)) {
           return false;
@@ -239,6 +272,9 @@ namespace fast_fs_hash {
         const GitIndexTable::Entry & entry = index.entries()[this->asked_[i]];
         if (entry.stage != 0) {
           this->open_(this->asked_[i]);
+          if (this->forDiff_ && !this->unmerged_(judge, path, base, i)) {
+            return false;
+          }
           continue;
         }
         if ((entry.mode >> 12) == GIT_MODE_TYPE_GITLINK) {
@@ -260,12 +296,32 @@ namespace fast_fs_hash {
             : code == GIT_STATUS_ADDED                   ? 'A'
             : code == GIT_STATUS_RETYPED                 ? 'T'
                                                          : 'M';
+        } else if (this->forDiff_ && judge.touched) {
+          this->letters_[i] = TOUCHED;
         }
         if (code == GIT_STATUS_DELETED || !git_is_ascii_(entry.text().substr(name.rfind('/') + 1))) {
           this->open_(this->asked_[i]);
         }
       }
       return true;
+    }
+
+    /** The letter of the unmerged path whose entry is asked_'s `i`th, at its first one: A for a file there, D for none.
+     *  `path`: the top's in its first `base` bytes. */
+    bool unmerged_(GitEntryJudge & judge, std::string & path, size_t base, uint32_t i) {
+      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
+      const GitIndexTable::Entry & entry = entries[this->asked_[i]];
+      if ((entry.mode >> 12) == GIT_MODE_TYPE_GITLINK) {
+        return false;
+      }
+      if (i != 0 && entries[this->asked_[i - 1]].text() == entry.text()) {
+        return true;
+      }
+      path.replace(base, std::string::npos, entry.text());
+      GitWorkStat st;
+      const uint8_t code = git_status_lstat_(path, judge.folders, st);
+      this->letters_[i] = code == GIT_STATUS_DELETED ? 'D' : 'A';
+      return code != GIT_STATUS_UNKNOWN;
     }
 
     bool submodules_() {
@@ -309,8 +365,9 @@ namespace fast_fs_hash {
       env.objects.reset();
       env.alternates.clear();
       GitRepository repository(path, std::move(env), true);
-      GitChangesOptions options{.untracked = this->options_.untracked};
-      if (!this->compared_() || !untrackedIn_(repository, options.untracked)) {
+      // git diff's default, --ignore-submodules=untracked, asked for by name: then no config has a say
+      GitChangesOptions options{.untracked = this->forDiff_ ? GIT_UNTRACKED_NO : this->options_.untracked};
+      if (!this->forDiff_ && (!this->compared_() || !untrackedIn_(repository, options.untracked))) {
         return false;
       }
       const auto changes = std::make_unique<GitChanges>(repository, options, this->pool_);
@@ -320,8 +377,10 @@ namespace fast_fs_hash {
       }
       std::string commit;
       git_append_hex_(commit, oid, this->objects_.oidSize);
-      if (!inside.empty() || commit != changes->head()) {
+      if (commit != changes->head()) {
         letter = 'M';
+      } else if (!inside.empty()) {
+        letter = this->forDiff_ ? INSIDE : 'M';
       }
       return true;
     }
@@ -433,6 +492,7 @@ namespace fast_fs_hash {
     GitRepository & repository_;
     const GitChangesOptions & options_;
     ThreadPool & pool_;
+    const bool forDiff_;
     GitDiffOptions diff_;
     const GitUntrackedOptions others_;
     GitRepositoryObjects objects_;
@@ -445,7 +505,8 @@ namespace fast_fs_hash {
     Crew * crew_ = nullptr;
     std::optional<GitEntryJudge> judges_[Crew::THREADS];
     std::atomic<bool> failed_{false};
-    std::string staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it
+    std::string staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it, or
+    GitDiffRecords records_;
     std::string untracked_;
   };
 

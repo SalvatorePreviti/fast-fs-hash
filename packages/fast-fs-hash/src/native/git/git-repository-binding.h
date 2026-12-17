@@ -20,6 +20,7 @@
 #include "git/git-status-core.h"
 #include "git/git-tracked-core.h"
 #include "git/git-untracked-core.h"
+#include "git/git-work-diff-core.h"
 #include "git/git-worktrees-core.h"
 
 #include <algorithm>
@@ -256,17 +257,19 @@ namespace fast_fs_hash {
     options.replaced = info[3].ToBoolean();
   }
 
-  /** (handle, from, to, format, filter, renames, folders, refs/replace read) */
+  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, refs/replace read) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
     options.from = git_text_(info[1]);
-    options.to = git_text_(info[2]);
-    options.toIndex = !info[2].IsString();
-    options.format = static_cast<uint8_t>(info[3].ToNumber().Uint32Value());
-    options.filter = git_text_(info[4]);
-    options.renames = info[5].ToBoolean();
-    options.everything = !info[6].IsArray();
-    options.folders = git_texts_(info[6]);
-    options.replaced = info[7].ToBoolean();
+    options.side = static_cast<GitDiffSide>(info[2].ToNumber().Uint32Value());
+    options.to = git_text_(info[3]);
+    options.mergeBase = info[4].ToBoolean();
+    options.untracked = info[5].ToBoolean();
+    options.format = static_cast<uint8_t>(info[6].ToNumber().Uint32Value());
+    options.filter = git_text_(info[7]);
+    options.renames = info[8].ToBoolean();
+    options.everything = !info[9].IsArray();
+    options.folders = git_texts_(info[9]);
+    options.replaced = info[10].ToBoolean();
   }
 
   /** (handle, id, length) */
@@ -306,8 +309,12 @@ namespace fast_fs_hash {
   using GitTrackedCall = GitBytesCall<GitTrackedOptions, git_tracked_run, true>;
   using GitUntrackedCall = GitBytesCall<GitUntrackedOptions, git_untracked_run, true>;
   using GitChangesCall = GitBytesCall<GitChangesOptions, git_changes_run, true>;
-  using GitDiffTreesCall = GitBytesCall<GitDiffOptions, git_diff_run, false>;
   using GitShortIdCall = GitBytesCall<GitShortIdOptions, git_short_id_run, false>;
+  struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false> {
+    using GitBytesCall::GitBytesCall;
+
+    static const char * refusal(const Napi::CallbackInfo & /*info*/) { return nullptr; }
+  };
 
   /** gitRepositoryCreate(root, env, revalidate) → the handle, which a worker shares; reads no file */
   static Napi::Value bindGitRepositoryCreate(const Napi::CallbackInfo & info) {
@@ -376,7 +383,7 @@ namespace fast_fs_hash {
     git_export_<GitTrackedCall>(exports, "gitTracked");
     git_export_<GitUntrackedCall>(exports, "gitUntracked");
     git_export_<GitChangesCall>(exports, "gitChanges");
-    git_export_<GitDiffTreesCall>(exports, "gitDiffTrees");
+    git_export_<GitDiffCall>(exports, "gitDiff");
     git_export_<GitShortIdCall>(exports, "gitShortId");
     git_export_<GitConfigCall>(exports, "gitConfig");
     git_export_<GitRefsCall>(exports, "gitRefs");

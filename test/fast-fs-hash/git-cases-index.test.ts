@@ -15,7 +15,7 @@ import {
 import type { GitFileStatus } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { FORMATS, GitCases, INDEX } from "./_git-cases";
 import { setFirstIndexedSize } from "./_git-index";
 
 const cases = new GitCases("git-cases-index");
@@ -31,7 +31,7 @@ async function expectIndex(dir: string): Promise<void> {
     cases.expectTracked(dir),
     cases.expectUnchecked(dir),
     cases.expectUntracked(dir),
-    cases.expectDiff(dir, { from: cases.git(dir, "rev-parse", "HEAD") }),
+    cases.expectDiff(dir, { from: cases.git(dir, "rev-parse", "HEAD"), to: INDEX }),
   ]);
 }
 
@@ -105,25 +105,25 @@ describe.each([
     cases.puts(dir, { "out/new": "9\n" });
     cases.git(dir, "add", "--sparse", "out/new");
     await cases.expectStates(dir, { "out/new": "clean", "out/a": "clean", "in/a": "clean" });
-    expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("A\0out/new\0");
+    expect(await cases.expectDiff(dir, { from, to: INDEX, format: "name-status" })).toBe("A\0out/new\0");
 
     cases.git(dir, "reset", "-q");
     cases.git(dir, "add", "--sparse", "-N", "out/new");
     await cases.expectStates(dir, { "out/new": "added", "out/a": "clean" });
     unlinkSync(`${dir}/out/new`);
     await cases.expectStates(dir, { "out/new": "deleted" });
-    expect(await cases.expectDiff(dir, { from })).toBe("");
+    expect(await cases.expectDiff(dir, { from, to: INDEX })).toBe("");
 
     cases.git(dir, "reset", "-q");
     const other = cases.blob(dir, "o\n");
     const stages = [1, 2].map((stage) => `100644 ${other} ${stage}\tfar/z\n`).join("");
     cases.gitIn(dir, `0 ${"0".repeat(40)}\tfar/z\n${stages}`, "update-index", "--index-info");
     await cases.expectStates(dir, { "far/z": "unmerged" });
-    expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("U\0far/z\0");
+    expect(await cases.expectDiff(dir, { from, to: INDEX, format: "name-status" })).toBe("U\0far/z\0");
 
     cases.git(dir, "read-tree", "HEAD");
     cases.git(dir, "rm", "-q", "--sparse", "--cached", "out/s/b");
-    expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("D\0out/s/b\0");
+    expect(await cases.expectDiff(dir, { from, to: INDEX, format: "name-status" })).toBe("D\0out/s/b\0");
   });
 
   it("compares the index with trees that changed on both sides of the cone, in folders too", async () => {
@@ -136,9 +136,11 @@ describe.each([
     cases.git(dir, "commit", "-q", "-m", "2");
     const folders = [undefined, ["out"], ["out/s/"], ["in"], ["far", "out/a"], ["out/s/t/c"]];
     const lists = await Promise.all(
-      folders.map((asked) => cases.expectDiff(dir, { from: old, folders: asked, format: "name-status" })),
+      folders.map((asked) => cases.expectDiff(dir, { from: old, to: INDEX, folders: asked, format: "name-status" })),
     );
-    await Promise.all(folders.map((asked) => cases.expectDiff(dir, { from: old, folders: asked, renames: true })));
+    await Promise.all(
+      folders.map((asked) => cases.expectDiff(dir, { from: old, to: INDEX, folders: asked, renames: true })),
+    );
     expect(lists).toEqual([
       "D\0in/a\0A\0in/moved\0M\0out/a\0",
       "M\0out/a\0",
@@ -184,7 +186,7 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     ] as const) {
       cases.git(dir, "update-index", "--index-version", version);
       cases.git(dir, "update-index", mark, names[1]!, names[3]!);
-      const [tracked] = await Promise.all([cases.expectTracked(dir), cases.expectDiff(dir, { from })]);
+      const [tracked] = await Promise.all([cases.expectTracked(dir), cases.expectDiff(dir, { from, to: INDEX })]);
       expect(tracked).toHaveLength(14);
       expect(readFileSync(`${dir}/.git/index`)[7]).toBe(mark === "--skip-worktree" ? 3 : Number(version));
     }
@@ -252,14 +254,14 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     expect(cases.git(dir, "rev-parse", "--shared-index-path")).toBe(shared);
     const states = { a: "untracked", b: "clean", "d/c": "clean", e: "modified", n: "clean", u: "untracked" } as const;
     await cases.expectStates(dir, states);
-    expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("D\0a\0M\0b\0A\0n\0");
+    expect(await cases.expectDiff(dir, { from, to: INDEX, format: "name-status" })).toBe("D\0a\0M\0b\0A\0n\0");
     expect([cases.repository(dir).trackedSync(), cases.repository(dir).untrackedSync()]).toEqual([null, null]);
 
     cases.git(dir, "add", "a");
     cases.git(dir, "update-index", "--assume-unchanged", "e");
     cases.git(dir, "update-index", "--index-version", "4");
     await cases.expectStates(dir, { ...states, a: "clean", e: "clean" });
-    expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("M\0b\0A\0n\0");
+    expect(await cases.expectDiff(dir, { from, to: INDEX, format: "name-status" })).toBe("M\0b\0A\0n\0");
 
     cases.git(dir, "update-index", "--no-split-index");
     await cases.expectStates(dir, { ...states, a: "clean", e: "clean" });
@@ -275,7 +277,7 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     cases.git(linked, "add", "c");
     const from = cases.git(dir, "rev-parse", "HEAD");
     await cases.expectStates(linked, { a: "clean", b: "modified", c: "clean" });
-    expect(await cases.expectDiff(linked, { from, format: "name-status" })).toBe("A\0c\0");
+    expect(await cases.expectDiff(linked, { from, to: INDEX, format: "name-status" })).toBe("A\0c\0");
 
     const gitDir = cases.git(linked, "rev-parse", "--absolute-git-dir");
     for (const name of readdirSync(gitDir).filter((each) => each.startsWith("sharedindex."))) {
@@ -283,7 +285,7 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     }
     expect(await cases.states(linked, ["a"])).toBe(null);
     expect(cases.repository(linked).statusSync([`${linked}/a`])).toEqual(["unknown"]);
-    expect(await cases.expectDiff(linked, { from })).toBe(null);
+    expect(await cases.expectDiff(linked, { from, to: INDEX })).toBe(null);
   });
 });
 
@@ -440,7 +442,7 @@ it("GitRepository tells what a repository with no commit has staged, changed, un
   const states = { a: "modified", b: "untracked", r: "deleted", n: "added", empty: "added" } as const;
   await cases.expectStates(dir, states);
   const from = cases.gitIn(dir, "", "mktree");
-  expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("A\0a\0A\0r\0");
+  expect(await cases.expectDiff(dir, { from, to: INDEX, format: "name-status" })).toBe("A\0a\0A\0r\0");
   expect(await cases.expectTracked(dir)).toEqual(["a", "empty", "n", "r"]);
 
   unlinkSync(`${dir}/n`);
@@ -471,7 +473,8 @@ it.each(FORMATS)("GitRepository tells every kind of conflict one merge leaves: %
   await cases.expectStates(dir, { ...conflicts, kept: "clean", "swap/in": "clean" });
   await expectIndex(dir);
   for (const options of [{ from: theirs }, { from, filter: "U" }, { from, filter: "u" }, { from, renames: true }]) {
-    expect(await cases.expectDiff(dir, options)).not.toBe(options.filter === "u" ? null : "");
+    await cases.expectDiff(dir, options);
+    expect(await cases.expectDiff(dir, { ...options, to: INDEX })).not.toBe(options.filter === "u" ? null : "");
   }
 
   // Settled, the index keeps the sides it had beside its entries

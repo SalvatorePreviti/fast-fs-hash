@@ -1,0 +1,390 @@
+/**
+ * git-work-diff-core.h — what changed between a tree and the work tree, as git diff lists it, without a git process:
+ * what the index changes of the tree and what the disk changes of the index, put together by name, and only the files
+ * of that list read. No answer, never a guess, where only git can tell.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_WORK_DIFF_CORE_H
+#define _FAST_FS_HASH_GIT_WORK_DIFF_CORE_H
+
+#include "core/NonCopyable.h"
+#include "core/Sha.h"
+#include "core/ThreadPool.h"
+#include "core/WalkCrew.h"
+#include "git/GitRepository.h"
+#include "git/git-changes-core.h"
+#include "git/git-config-files.h"
+#include "git/git-diff-core.h"
+#include "git/git-index-core.h"
+#include "git/git-objects-core.h"
+#include "git/git-rename-core.h"
+#include "git/git-repository-core.h"
+#include "git/git-status-core.h"
+#include "io/FfshFile.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace fast_fs_hash {
+
+  /** The mode git gives the file of stat `st`; `indexed`: its index entry's, 0 for none. */
+  inline uint32_t git_work_mode_(const GitWorkStat & st, uint32_t indexed, const GitConfig & config) noexcept {
+    const uint32_t type = indexed >> 12;
+    if (st.link) {
+      return GIT_MODE_LINK;
+    }
+    if (type == GIT_MODE_TYPE_LINK && !config.symlinks) {
+      return indexed;
+    }
+    if (!config.fileMode) {
+      return type == GIT_MODE_TYPE_FILE ? indexed : 0100644;
+    }
+    return st.exec ? 0100755 : 0100644;
+  }
+
+  class GitWorkDiff : NonCopyable {
+   public:
+    /** Some of files_. */
+    struct Task {
+      uint32_t low = 0;
+      uint32_t high = 0;
+    };
+
+    GitWorkDiff(GitRepository & repository, const GitDiffOptions & options, ThreadPool & pool) :
+      repository_(repository),
+      options_(options),
+      pool_(pool),
+      asked_{
+        .untracked = options.untracked ? GIT_UNTRACKED_ALL : GIT_UNTRACKED_NO,
+        .everything = options.everything,
+        .folders = options.folders,
+        .replaced = options.replaced,
+      },
+      work_(repository, asked_, pool, &options) {}
+
+    /** The answer into `out`; false where only git can tell. */
+    bool run(std::string & out) {
+      if (!this->work_.gather()) {
+        return false;
+      }
+      this->list_();
+      if (!this->readFiles_()) {
+        return false;
+      }
+      this->settle_();
+      const auto disk = [this](const GitDiffRecord & record, GitObject & blob) {
+        return this->readBlob_(record, blob);
+      };
+      return git_diff_write_(this->repository_, this->work_.objects(), this->options_, this->changes_, disk, out);
+    }
+
+    /** The crew's. */
+    void visit(const Task & task, int thread) noexcept {
+      if (task.high - task.low > FILES_AT_ONCE) {
+        std::vector<Task> tasks;
+        for (uint32_t low = task.low; low < task.high; low += FILES_AT_ONCE) {
+          tasks.push_back({.low = low, .high = std::min(low + FILES_AT_ONCE, task.high)});
+        }
+        this->crew_->push(tasks);
+        return;
+      }
+      GitEntryJudge & judge = this->work_.judge(thread);
+      for (uint32_t i = task.low; i < task.high && !this->failed_.load(std::memory_order_relaxed); ++i) {
+        if (!this->readFile_(judge, this->files_[i])) {
+          this->failed_.store(true, std::memory_order_relaxed);
+        }
+      }
+    }
+
+   private:
+    static constexpr uint32_t FILES_AT_ONCE = 16;
+
+    using Crew = WalkCrew<GitWorkDiff, Task, 5>;
+
+    /** A change whose new side is a file on disk. */
+    struct File {
+      uint32_t record;
+      uint32_t mode;  // its index entry's, 0 for none
+      bool compared;  // the tree's content may be its own: then it is no change
+    };
+
+    const GitSettings & settings_() { return *this->work_.objects().settings; }
+
+    std::string pathOf_(const GitDiffRecord & record) {
+      return this->settings_().top + "/" + std::string(this->changes_.nameOf(record));
+    }
+
+    /** A change of `name`, its old side that of `staged`, or (null) of `entry`, or (null) nothing. */
+    GitDiffRecord & add_(std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry) {
+      GitDiffRecord & record = this->changes_.add(name);
+      if (staged != nullptr) {
+        record.fromMode = staged->fromMode;
+        std::memcpy(record.from, staged->from, GIT_OID_MAX);
+      } else if (entry != nullptr) {
+        record.fromMode = entry->mode;
+        std::memcpy(record.from, entry->oid, this->work_.objects().oidSize);
+      }
+      this->adds_ = this->adds_ || record.fromMode == 0;
+      return record;
+    }
+
+    void addFile_(
+      std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry, uint32_t mode
+    ) {
+      this->add_(name, staged, entry);
+      this->files_.push_back(
+        {.record = static_cast<uint32_t>(this->changes_.list.size() - 1), .mode = mode, .compared = staged != nullptr}
+      );
+    }
+
+    void addGone_(std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry) {
+      if (staged == nullptr ? entry != nullptr : staged->fromMode != 0) {
+        this->add_(name, staged, entry).status = 'D';
+        this->deletes_ = true;
+      }
+    }
+
+    /** One whose new side git shows with no id, but for an added one once it looks for renames: then `oid`. */
+    void addUnnamed_(
+      std::string_view name,
+      const GitDiffRecord * staged,
+      const GitIndexTable::Entry * entry,
+      uint32_t mode,
+      const uint8_t * oid
+    ) {
+      GitDiffRecord & record = this->add_(name, staged, entry);
+      record.toMode = mode;
+      record.status = git_diff_status_(record.fromMode, mode);
+      std::memcpy(record.to, oid, this->work_.objects().oidSize);
+      this->unnamed_.push_back(static_cast<uint32_t>(this->changes_.list.size() - 1));
+    }
+
+    /** A submodule at another commit than the index's: git hashes the text it would print of it, of no commit. */
+    void addMoved_(std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry) {
+      const size_t oidSize = this->work_.objects().oidSize;
+      const std::string text = "Subproject commit " + std::string(oidSize * 2, '0') + "\n";
+      const std::string header = "blob " + std::to_string(text.size());
+      Sha sha(oidSize == GIT_OID_MAX);
+      sha.update(header.data(), header.size() + 1);
+      sha.update(text.data(), text.size());
+      uint8_t oid[GIT_OID_MAX];
+      sha.final(oid);
+      this->addUnnamed_(name, staged, entry, GIT_MODE_GITLINK, oid);
+    }
+
+    /** What the index has and the disk changes, or the index changes itself (`staged`). */
+    void addTracked_(const GitIndexTable::Entry & entry, char letter, const GitDiffRecord * staged) {
+      const std::string_view name = entry.text();
+      const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
+      // One git add --intent-to-add made, or unmerged, stands for the file on disk alone
+      const bool alone = entry.intended() || entry.stage != 0;
+      const GitIndexTable::Entry * const old = alone ? nullptr : &entry;
+      if (letter == 'D') {
+        this->addGone_(name, staged, old);
+      } else if (link && letter != 'T') {
+        if (letter == 'M' || alone) {
+          this->addMoved_(name, staged, old);
+        } else if (staged != nullptr || letter == GitChanges::INSIDE) {
+          GitDiffRecord & record = this->add_(name, staged, old);
+          record.toMode = entry.mode;
+          record.status = git_diff_status_(record.fromMode, record.toMode);
+          std::memcpy(record.to, entry.oid, this->work_.objects().oidSize);
+        }
+      } else if (letter == GitChanges::TOUCHED) {
+        if (staged != nullptr) {
+          this->addUnnamed_(name, staged, old, entry.mode, entry.oid);
+        }
+      } else if (letter != ' ') {
+        this->addFile_(name, staged, old, entry.mode);
+      } else if (staged != nullptr) {
+        this->addStaged_(*staged);
+      }
+    }
+
+    void addStaged_(const GitDiffRecord & staged) {
+      GitDiffRecord & record = this->add_(this->work_.staged().nameOf(staged), &staged, nullptr);
+      record.toMode = staged.toMode;
+      record.status = staged.status;
+      std::memcpy(record.to, staged.to, GIT_OID_MAX);
+      this->deletes_ = this->deletes_ || staged.toMode == 0;
+    }
+
+    /** The changes in order, of which files_ are still to be read. */
+    void list_() {
+      const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
+      const std::vector<uint32_t> & asked = this->work_.asked();
+      const std::vector<char> & letters = this->work_.letters();
+      const GitDiffRecords & staged = this->work_.staged();
+      auto nextStaged = staged.list.begin();
+      const auto isStaged = [&](std::string_view name) {
+        return nextStaged != staged.list.end() && staged.nameOf(*nextStaged) == name;
+      };
+
+      std::vector<std::string_view> untracked;
+      for (std::string_view left = this->work_.untracked(); !left.empty();) {
+        untracked.push_back(left.substr(0, left.find('\0')));
+        left.remove_prefix(untracked.back().size() + 1);
+      }
+      // Listed as a folder is, its name ending in `/`; a submodule's has none
+      const auto nameOf = [](std::string_view name) {
+        return name.substr(0, name.size() - (name.ends_with('/') ? 1 : 0));
+      };
+      std::ranges::sort(untracked, {}, nameOf);
+      auto nextUntracked = untracked.begin();
+
+      // Those the index does not have, up to `name`, or (null) all.
+      const auto others = [&](const std::string_view * name) {
+        for (;;) {
+          const bool anyStaged = nextStaged != staged.list.end();
+          const bool anyUntracked = nextUntracked != untracked.end();
+          if (!anyStaged && !anyUntracked) {
+            return;
+          }
+          const std::string_view first = anyStaged ? staged.nameOf(*nextStaged) : std::string_view();
+          const std::string_view second = anyUntracked ? nameOf(*nextUntracked) : std::string_view();
+          const bool takesStaged = anyStaged && (!anyUntracked || first <= second);
+          const std::string_view next = takesStaged ? first : second;
+          if (name != nullptr && next >= *name) {
+            return;
+          }
+          const GitDiffRecord * const old = takesStaged ? &*nextStaged++ : nullptr;
+          if (!anyUntracked || second != next) {
+            this->addStaged_(*old);
+          } else if ((nextUntracked++)->ends_with('/')) {
+            this->addMoved_(next, old, nullptr);
+          } else {
+            this->addFile_(next, old, nullptr, 0);
+          }
+        }
+      };
+      for (size_t i = 0; i < asked.size();) {
+        const GitIndexTable::Entry & entry = entries[asked[i]];
+        const char letter = letters[i];
+        const std::string_view name = entry.text();
+        others(&name);
+        const bool both = isStaged(name);
+        if (both || letter != ' ') {
+          this->addTracked_(entry, letter, both ? &*nextStaged : nullptr);
+        }
+        nextStaged += both ? 1 : 0;
+        for (++i; entry.stage != 0 && i < asked.size() && entries[asked[i]].text() == name;) {
+          ++i;
+        }
+      }
+      others(nullptr);
+    }
+
+    /** files_ from the disk, over the crew. */
+    bool readFiles_() {
+      if (this->files_.empty()) {
+        return true;
+      }
+      this->crew_ = new Crew(this->pool_, *this);  // gone with its last thread
+      this->crew_->run({Task{.low = 0, .high = static_cast<uint32_t>(this->files_.size())}});
+      return !this->failed_.load(std::memory_order_relaxed);
+    }
+
+    /** Whether git, to find renames, hashes every file added. */
+    bool pairs_() const noexcept { return this->options_.renames && this->adds_ && this->deletes_; }
+
+    /** The new side of `file`'s record; its status is left 0 where it is the old one. */
+    bool readFile_(GitEntryJudge & judge, const File & file) {
+      GitDiffRecord & record = this->changes_.list[file.record];
+      const std::string path = this->pathOf_(record);
+      GitWorkStat st;
+      if (git_status_lstat_(path, judge.folders, st) != GIT_STATUS_CLEAN) {
+        return false;  // gone, or another kind, since it was listed
+      }
+      record.toMode = git_work_mode_(st, file.mode, this->settings_().config);
+      record.size = st.size;
+      record.disk = true;
+      const bool compared = file.compared && record.fromMode == record.toMode;
+      const bool named = record.fromMode == 0 && this->pairs_();
+      if (compared || named) {
+        uint8_t oid[GIT_OID_MAX];
+        const size_t oidSize = this->work_.objects().oidSize;
+        if (!judge.blob(path, st, oid)) {
+          return false;
+        }
+        if (compared && std::memcmp(oid, record.from, oidSize) == 0) {
+          return true;
+        }
+        if (named) {
+          std::memcpy(record.to, oid, oidSize);
+        }
+      }
+      record.status = git_diff_status_(record.fromMode, record.toMode);
+      return true;
+    }
+
+    void settle_() {
+      for (const uint32_t i : this->unnamed_) {
+        GitDiffRecord & record = this->changes_.list[i];
+        if (record.fromMode != 0 || !this->pairs_()) {
+          std::memset(record.to, 0, GIT_OID_MAX);
+        }
+      }
+      std::erase_if(this->changes_.list, [](const GitDiffRecord & record) noexcept {
+        return record.status == 0;
+      });
+    }
+
+    /** The file of `record`, still of the id it was given. */
+    bool readBlob_(const GitDiffRecord & record, GitObject & blob) {
+      FfshFile file(this->pathOf_(record).c_str());
+      if (!file || record.size > GIT_OBJECT_MAX) {
+        return false;
+      }
+      const auto size = static_cast<size_t>(record.size);
+      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);
+      if (!bytes || file.read_at_most(bytes.get(), size + 1) != static_cast<int64_t>(size)) {
+        return false;
+      }
+      const size_t oidSize = this->work_.objects().oidSize;
+      const std::string header = "blob " + std::to_string(size);
+      Sha sha(oidSize == GIT_OID_MAX);
+      sha.update(header.data(), header.size() + 1);
+      sha.update(bytes.get(), size);
+      uint8_t oid[GIT_OID_MAX];
+      sha.final(oid);
+      blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
+      return std::memcmp(oid, record.to, oidSize) == 0;
+    }
+
+    GitRepository & repository_;
+    const GitDiffOptions & options_;
+    ThreadPool & pool_;
+    const GitChangesOptions asked_;
+    GitChanges work_;
+    GitDiffRecords changes_;
+    std::vector<File> files_;
+    Crew * crew_ = nullptr;
+    std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
+    bool adds_ = false;
+    bool deletes_ = false;
+    std::atomic<bool> failed_{false};
+  };
+
+  /** options' answer into `out`; false where only git can tell. */
+  inline bool git_diff_run(
+    GitRepository & repository, const GitDiffOptions & options, ThreadPool * pool, std::string & out
+  ) {
+    if (options.side == GitDiffSide::WORK_TREE) {
+      ThreadPool::long_task();
+      return pool != nullptr && GitWorkDiff(repository, options, *pool).run(out);
+    }
+    GitRepositoryObjects objects;
+    GitDiffOptions named = options;
+    return objects.open(repository, repository.open(GitConfigFiles::WORKTREE), options.replaced) &&
+      git_diff_resolve_(objects, named) && GitTreeDiff(repository, objects, named).run(out);
+  }
+
+}  // namespace fast_fs_hash
+
+#endif

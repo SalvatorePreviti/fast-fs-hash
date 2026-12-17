@@ -147,11 +147,15 @@ export type NativeGitChangesArgs = [
   replaced: boolean,
 ];
 
-/** One gitDiffTrees call's, `folders` names from the top. */
-export type NativeGitDiffTreesArgs = [
-  from: string,
-  /** `undefined` = the index. */
+/** One gitDiff call's, `folders` names from the top. */
+export type NativeGitDiffArgs = [
+  /** `undefined` = HEAD. */
+  from: string | undefined,
+  /** 0 = the work tree, 1 = the index, 2 = `to`. */
+  side: number,
   to: string | undefined,
+  mergeBase: boolean,
+  untracked: boolean,
   /** An index into GIT_DIFF_FORMATS. */
   format: number,
   /** Status letters and `*`, empty for every status. */
@@ -525,8 +529,8 @@ export interface BindingExportNative {
   gitChanges(this: void, repository: NativeGitRepository, ...args: NativeGitChangesArgs): Promise<Buffer | null>;
   gitChangesSync(this: void, repository: NativeGitRepository, ...args: NativeGitChangesArgs): Buffer | null;
   /** What git diff -z prints. */
-  gitDiffTrees(this: void, repository: NativeGitRepository, ...args: NativeGitDiffTreesArgs): Promise<Buffer | null>;
-  gitDiffTreesSync(this: void, repository: NativeGitRepository, ...args: NativeGitDiffTreesArgs): Buffer | null;
+  gitDiff(this: void, repository: NativeGitRepository, ...args: NativeGitDiffArgs): Promise<Buffer | null>;
+  gitDiffSync(this: void, repository: NativeGitRepository, ...args: NativeGitDiffArgs): Buffer | null;
   /** The id's first digits. */
   gitShortId(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Promise<Buffer | null>;
   gitShortIdSync(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Buffer | null;

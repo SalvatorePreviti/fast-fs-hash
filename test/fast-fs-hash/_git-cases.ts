@@ -1,11 +1,11 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type {
   GitConfigEntry,
   GitConfigOptions,
-  GitDiffTreesOptions,
+  GitDiffOptions,
   GitFileStatus,
   GitRef,
   GitTrackedOptions,
@@ -33,6 +33,9 @@ export const FORMATS: readonly [name: string, init: readonly string[]][] = gitIs
       ["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]],
     ]
   : [["git 2's formats", []]];
+
+/** {@link GitDiffOptions.to} for the index. */
+export const INDEX = { index: true } as const;
 
 /** The states a letter of `git diff --name-status` stands for. */
 const DIFF_STATES: Readonly<Record<string, GitFileStatus>> = {
@@ -265,12 +268,40 @@ export class GitCases {
     return says.map((said) => (said === null ? [] : namesOf(said)));
   }
 
-  /** Expects git's list of the changes between two trees, or a tree and the index, and gives git's. */
-  public async expectDiff(dir: string, options: GitDiffTreesOptions, asked: Asked = {}): Promise<string | null> {
+  /** What git diff prints for the options, the untracked files put in a copy of the index where they ask for them. */
+  public async diff(dir: string, options: GitDiffOptions, asked: Asked = {}): Promise<string | null> {
     const { root = dir, env = this.env } = asked;
-    const said = await this.ask(root, diffArgs(options), env);
-    const text = said?.toString("latin1") ?? null;
-    const ours = this.repository(root, env).diffTreesSync(options)?.toString("latin1") ?? null;
+    // From a copy of the index: git diff rewrites it where only a file's stat moved, GIT_OPTIONAL_LOCKS=0 or not
+    const own = options.to === undefined ? await this.#copied(dir, env, options.untracked === true) : env;
+    const said = await this.ask(root, diffArgs(options), own);
+    return said?.toString("latin1") ?? null;
+  }
+
+  /** `env` with a copy of the index of `dir`, its `untracked` files in it by `git add --intent-to-add`. */
+  async #copied(dir: string, env: Env, untracked: boolean): Promise<Env> {
+    const copy = `${this.dir}/index-${this.#made++}`;
+    const index = `${this.git(dir, "rev-parse", "--absolute-git-dir")}/index`;
+    if (existsSync(index)) {
+      cpSync(index, copy, { preserveTimestamps: true }); // the files as new as the index are told by its time
+    }
+    const own = { ...env, GIT_INDEX_FILE: copy };
+    if (!untracked) {
+      return own;
+    }
+    const names = (await this.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], own))!.toString();
+    if (names !== "") {
+      const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add"];
+      const added = await this.ask(dir, [...add, "--pathspec-from-file=-", "--pathspec-file-nul"], own, names);
+      expect(added, "git add --intent-to-add").not.toBeNull();
+    }
+    return own;
+  }
+
+  /** Expects git's list of the changes the options ask for, and gives git's. */
+  public async expectDiff(dir: string, options: GitDiffOptions, asked: Asked = {}): Promise<string | null> {
+    const { root = dir, env = this.env } = asked;
+    const text = await this.diff(dir, options, asked);
+    const ours = this.repository(root, env).diffSync(options)?.toString("latin1") ?? null;
     expect(ours, JSON.stringify(options)).toEqual(text);
     return text;
   }
@@ -392,13 +423,19 @@ function untrackedArgs(form: GitUntrackedOptions, folders: readonly string[] | u
   return args.concat(pathspecs(folders));
 }
 
-function diffArgs({ from, to, format = "raw", filter, renames, folders }: GitDiffTreesOptions): string[] {
-  const args = ["diff", format === "raw" ? "--raw" : `--${format}`, "--no-abbrev", "-z", "--ignore-submodules=none"];
+export function diffArgs(options: GitDiffOptions): string[] {
+  const { from = "HEAD", mergeBase, to, format = "raw", filter, renames, folders } = options;
+  const args = ["diff", format === "raw" ? "--raw" : `--${format}`, "--no-abbrev", "-z"];
+  args.push("--no-ext-diff", "--no-textconv", "--ignore-submodules=untracked");
+  args.push(...(mergeBase ? ["--merge-base"] : []));
   args.push(...(renames ? ["-M", "-l0"] : ["--no-renames"]));
   if (filter !== undefined) {
     args.push(`--diff-filter=${filter}`);
   }
-  return args.concat(to === undefined ? ["--cached", from] : [from, to], pathspecs(folders));
+  if (typeof to === "object") {
+    args.push("--cached");
+  }
+  return args.concat(from, typeof to === "string" ? to : [], folders === undefined ? "--" : pathspecs(folders));
 }
 
 /** A work tree of git worktree list, its lines each ended by a NUL. */

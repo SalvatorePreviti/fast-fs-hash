@@ -3,15 +3,16 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync,
 import { delimiter, join } from "node:path";
 import { deflateSync } from "node:zlib";
 
-import type { GitDiffFormat, GitDiffTreesOptions } from "fast-fs-hash";
+import type { GitDiffFormat, GitDiffOptions } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { diffArgs, INDEX } from "./_git-cases";
 import { numbers } from "./_git-untracked-tree";
 import { gitIs } from "./_git-version";
 import { tmpRoot } from "./_tmp-root";
 
-const TMP_DIR = tmpRoot("git-diff-trees");
+const TMP_DIR = tmpRoot("git-diff");
 
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
@@ -105,33 +106,13 @@ function two(dir: string, states: readonly Files[]): { from: string; to: string 
   return { from: ids[0]!, to: ids[1]! };
 }
 
-/** The options as git's own arguments. */
-function gitArgs(options: Omit<GitDiffTreesOptions, "root" | "env">): string[] {
-  const { from, to, format = "raw", filter, renames, folders } = options;
-  return [
-    "diff",
-    ...(format === "raw" ? ["--raw", "--no-abbrev"] : [`--${format}`]),
-    "-z",
-    ...(renames ? ["-M", "-l0"] : ["--no-renames"]),
-    "--ignore-submodules=none",
-    ...(filter ? [`--diff-filter=${filter}`] : []),
-    ...(to === undefined ? ["--cached", from] : [from, to]),
-    "--",
-    ...(folders ?? []).map((name) => `:(literal)${name}`),
-  ];
-}
-
 const shown = (bytes: Buffer | null) => bytes?.toString("latin1").replaceAll("\0", "\n");
 
 /** Checks the call against git; git's answer, a field a line. */
-function same(
-  dir: string,
-  options: Omit<GitDiffTreesOptions, "root" | "env">,
-  env: Record<string, string | undefined> = ENV,
-): string {
-  const expected = shown(git(dir, gitArgs(options), undefined, env))!;
+function same(dir: string, options: GitDiffOptions, env: Record<string, string | undefined> = ENV): string {
+  const expected = shown(git(dir, diffArgs(options), undefined, env))!;
   expect(
-    shown(new GitRepository({ ...options, root: dir, env }).diffTreesSync({ ...options })),
+    shown(new GitRepository({ ...options, root: dir, env }).diffSync({ ...options })),
     JSON.stringify(options),
   ).toBe(expected);
   return expected;
@@ -238,7 +219,7 @@ function pairs(ids: readonly string[]): [string, string][] {
   );
 }
 
-describe("GitRepository.diffTrees: two trees", () => {
+describe("GitRepository.diff: two trees", () => {
   it.each(FORMATS)("lists each kind of change as git diff --%s does", (format) => {
     const dir = init();
     const { from, to } = two(dir, kinds());
@@ -255,9 +236,7 @@ describe("GitRepository.diffTrees: two trees", () => {
     const tree = line(dir, "rev-parse", `${from}^{tree}`);
     const listed = same(dir, { from: tree, to: line(dir, "rev-parse", "two") });
     expect(listed).not.toBe("");
-    expect(shown(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: tree.toUpperCase(), to }))).toBe(
-      listed,
-    );
+    expect(shown(new GitRepository({ root: dir, env: ENV }).diffSync({ from: tree.toUpperCase(), to }))).toBe(listed);
   });
 
   it("compares with the empty tree, which no repository stores", () => {
@@ -298,11 +277,9 @@ describe("GitRepository.diffTrees: two trees", () => {
   it("lists nothing in no folder, and refuses what is no literal name from the top", () => {
     const dir = init();
     const { from, to } = two(dir, kinds());
-    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, folders: [] })).toEqual(
-      Buffer.alloc(0),
-    );
+    expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, folders: [] })).toEqual(Buffer.alloc(0));
     for (const name of ["", "/", "/a", "./a", "a/../a", "a//b"]) {
-      expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, folders: [name] }), name).toBeNull();
+      expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, folders: [name] }), name).toBeNull();
     }
   });
 
@@ -330,21 +307,19 @@ describe("GitRepository.diffTrees: two trees", () => {
     git(dir, ["read-tree", to]);
     expect(line(dir, "diff", "--name-only", from, to)).toBe("");
     expect(same(dir, { from, to, format: "name-only" })).toBe("sub\n");
-    expect(same(dir, { from, format: "name-only" })).toBe("sub\n");
+    expect(same(dir, { from, to: INDEX, format: "name-only" })).toBe("sub\n");
   });
 
   it("answers the same through the pool", async () => {
     const dir = init();
     const { from, to } = two(dir, kinds());
     const options = { root: dir, env: ENV, from, to, renames: true };
-    expect(await new GitRepository(options).diffTrees(options)).toEqual(
-      new GitRepository(options).diffTreesSync(options),
-    );
-    await expect(new GitRepository({ ...options }).diffTrees({ ...options, filter: "Q" })).rejects.toThrow(TypeError);
+    expect(await new GitRepository(options).diff(options)).toEqual(new GitRepository(options).diffSync(options));
+    await expect(new GitRepository({ ...options }).diff({ ...options, filter: "Q" })).rejects.toThrow(TypeError);
   });
 });
 
-describe("GitRepository.diffTrees: where objects are", () => {
+describe("GitRepository.diff: where objects are", () => {
   const states = history(1, 40);
 
   function check(dir: string, ids: readonly string[], env = ENV): void {
@@ -414,13 +389,13 @@ describe("GitRepository.diffTrees: where objects are", () => {
     const dir = init();
     const ids = commit(dir, states);
     const options = { root: dir, env: ENV, from: ids[0]!, to: ids.at(-1)! };
-    const expected = new GitRepository(options).diffTreesSync(options);
+    const expected = new GitRepository(options).diffSync(options);
     let told = 0;
     for (let i = 0; i < 4; ++i) {
       const repack = spawn("git", [...QUIET, "repack", "-adfq", `--depth=${10 + i}`], { cwd: dir, env: ENV });
       const ended = new Promise((resolve) => repack.on("exit", resolve));
       while (repack.exitCode === null) {
-        const answer = await new GitRepository(options).diffTrees(options);
+        const answer = await new GitRepository(options).diff(options);
         if (answer !== null) {
           expect(answer).toEqual(expected);
           ++told;
@@ -429,7 +404,7 @@ describe("GitRepository.diffTrees: where objects are", () => {
       await ended;
     }
     expect(told).toBeGreaterThan(0);
-    expect(await new GitRepository(options).diffTrees(options)).toEqual(expected);
+    expect(await new GitRepository(options).diff(options)).toEqual(expected);
   });
 
   it("in alternates, named by a file or by the environment", () => {
@@ -447,7 +422,7 @@ describe("GitRepository.diffTrees: where objects are", () => {
     check(through, few);
 
     const none = init();
-    expect(new GitRepository({ root: none, env: ENV }).diffTreesSync({ from: ids[0]!, to: ids[1] })).toBeNull();
+    expect(new GitRepository({ root: none, env: ENV }).diffSync({ from: ids[0]!, to: ids[1] })).toBeNull();
     check(none, few, { ...ENV, GIT_ALTERNATE_OBJECT_DIRECTORIES: ["/nowhere", objects].join(delimiter) });
     check(none, few, { ...ENV, GIT_OBJECT_DIRECTORY: objects });
   });
@@ -459,7 +434,7 @@ describe("GitRepository.diffTrees: where objects are", () => {
     same(dir, { from, to });
     same(dir, { from, to, renames: true });
     git(dir, ["read-tree", from]);
-    same(dir, { from: to });
+    same(dir, { from: to, to: INDEX });
     const empty = git(dir, ["hash-object", "-t", "tree", "--stdin"], "").toString().trim();
     same(dir, { from: empty, to });
     git(dir, ["multi-pack-index", "write"]);
@@ -474,8 +449,8 @@ describe("GitRepository.diffTrees: where objects are", () => {
     const worktree = join(TMP_DIR, `w${dirSeq++}`);
     git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", worktree, from]);
     git(worktree, ["read-tree", to]);
-    expect(same(worktree, { from })).not.toBe("");
-    expect(same(dir, { from })).toBe("");
+    expect(same(worktree, { from, to: INDEX })).not.toBe("");
+    expect(same(dir, { from, to: INDEX })).toBe("");
     same(worktree, { from, to });
 
     const above = init();
@@ -486,20 +461,20 @@ describe("GitRepository.diffTrees: where objects are", () => {
     const sub = join(above, "sub");
     expect(readFileSync(join(sub, ".git"), "utf8")).toMatch(/^gitdir: /);
     expect(same(sub, { from: one, to: other })).not.toBe("");
-    expect(same(sub, { from: one })).not.toBe("");
+    expect(same(sub, { from: one, to: INDEX })).not.toBe("");
 
     const bare = join(TMP_DIR, `b${dirSeq++}.git`);
     git(dir, ["clone", "-q", "--bare", dir, bare]);
     same(bare, { from, to });
-    expect(new GitRepository({ root: bare, env: ENV }).diffTreesSync({ from })).toBeNull();
+    expect(new GitRepository({ root: bare, env: ENV }).diffSync({ from, to: INDEX })).toBeNull();
 
     mkdirSync(join(dir, "some/folder"), { recursive: true });
-    const inside = new GitRepository({ root: join(dir, "some/folder"), env: ENV }).diffTreesSync({ from, to });
+    const inside = new GitRepository({ root: join(dir, "some/folder"), env: ENV }).diffSync({ from, to });
     expect(shown(inside)).toBe(same(dir, { from, to }));
   });
 });
 
-describe("GitRepository.diffTrees: a tree and the index", () => {
+describe("GitRepository.diff: a tree and the index", () => {
   const forms: [string, string[], string[]][] = [
     ["of version 2", [], ["update-index", "--index-version=2"]],
     ["of version 3", [], ["update-index", "--skip-worktree", "link"]],
@@ -512,11 +487,11 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     const { from, to } = two(dir, kinds());
     git(dir, ["read-tree", from]);
     git(dir, [...config, ...args]);
-    same(dir, { from });
-    same(dir, { from: to });
-    same(dir, { from: to, renames: true });
+    same(dir, { from, to: INDEX });
+    same(dir, { from: to, to: INDEX });
+    same(dir, { from: to, to: INDEX, renames: true });
     for (const folders of [["deep"], ["a"], ["becomes-file/y", "tool"]]) {
-      same(dir, { from: to, folders });
+      same(dir, { from: to, to: INDEX, folders });
     }
     const blob = git(dir, ["hash-object", "-w", "--stdin"], "new\n").toString().trim();
     const info = [
@@ -525,17 +500,17 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
       `0 ${"0".repeat(40)}\tdeep/1/2/same`,
     ];
     git(dir, [...config, "update-index", "--index-info"], `${info.join("\n")}\n`);
-    expect(same(dir, { from })).toContain("zz/new");
-    same(dir, { from: to });
+    expect(same(dir, { from, to: INDEX })).toContain("zz/new");
+    same(dir, { from: to, to: INDEX });
   });
 
   it("an index none has written, as empty", () => {
     const dir = init();
     const from = commit(dir, kinds())[0]!;
     rmSync(join(dir, ".git/index"), { force: true });
-    expect(same(dir, { from })).not.toBe("");
+    expect(same(dir, { from, to: INDEX })).not.toBe("");
     writeFileSync(join(dir, ".git/index"), "not an index");
-    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to: INDEX })).toBeNull();
   });
 
   it("the index GIT_INDEX_FILE names", () => {
@@ -543,7 +518,7 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     const { from, to } = two(dir, kinds());
     const env = { ...ENV, GIT_INDEX_FILE: join(dir, "other-index") };
     git(dir, ["read-tree", to], undefined, env);
-    expect(same(dir, { from }, env)).toBe(same(dir, { from, to }));
+    expect(same(dir, { from, to: INDEX }, env)).toBe(same(dir, { from, to }));
   });
 
   it("the index GIT_INDEX_FILE names from the work tree's top, wherever it is asked", () => {
@@ -553,9 +528,11 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     mkdirSync(join(dir, "some/folder"), { recursive: true });
     for (const name of [".git/index", "absent"]) {
       const env = { ...ENV, GIT_INDEX_FILE: name };
-      const expected = same(dir, { from }, env);
+      const expected = same(dir, { from, to: INDEX }, env);
       expect(expected).not.toBe("");
-      expect(shown(new GitRepository({ root: join(dir, "some/folder"), env }).diffTreesSync({ from }))).toBe(expected);
+      expect(shown(new GitRepository({ root: join(dir, "some/folder"), env }).diffSync({ from, to: INDEX }))).toBe(
+        expected,
+      );
     }
   });
 
@@ -565,8 +542,8 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     const worktree = join(TMP_DIR, `w${dirSeq++}`);
     git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", worktree, from]);
     const env = { ...ENV, GIT_INDEX_FILE: ".git/index" };
-    expect(spawnSync("git", gitArgs({ from }), { cwd: worktree, env }).status).not.toBe(0);
-    expect(new GitRepository({ root: worktree, env }).diffTreesSync({ from })).toBeNull();
+    expect(spawnSync("git", diffArgs({ from, to: INDEX }), { cwd: worktree, env }).status).not.toBe(0);
+    expect(new GitRepository({ root: worktree, env }).diffSync({ from, to: INDEX })).toBeNull();
   });
 
   it("folders the index knows to be unchanged, without reading them", () => {
@@ -591,12 +568,12 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     mkdirSync(held);
     git(dir, ["unpack-objects", "-q"], pack);
     git(dir, ["read-tree", to]);
-    const expected = same(dir, { from });
+    const expected = same(dir, { from, to: INDEX });
     for (const name of names) {
       const id = line(dir, "rev-parse", `${from}:${name}`);
       rmSync(join(dir, ".git/objects", id.slice(0, 2), id.slice(2)), { force: true });
     }
-    expect(shown(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from }))).toBe(expected);
+    expect(shown(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to: INDEX }))).toBe(expected);
   });
 
   it("conflicts, and files only meant to be added", () => {
@@ -618,15 +595,15 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     git(dir, ["rm", "-q", "-f", "--cached", "becomes-folder"]);
     writeFileSync(join(dir, "deem"), "x"); // next comes a folder the index has no tree for
     git(dir, ["add", "-N", "intended/x", "becomes-folder", "deem"]);
-    const listed = same(dir, { from });
+    const listed = same(dir, { from, to: INDEX });
     expect(listed.match(/ U$/gm)).toHaveLength(3);
     expect(listed).not.toContain("intended");
     for (const format of FORMATS) {
-      same(dir, { from: to, format });
+      same(dir, { from: to, to: INDEX, format });
     }
-    same(dir, { from: to, renames: true });
-    same(dir, { from, filter: "U" });
-    same(dir, { from, filter: "u" });
+    same(dir, { from: to, to: INDEX, renames: true });
+    same(dir, { from, to: INDEX, filter: "U" });
+    same(dir, { from, to: INDEX, filter: "u" });
   });
 
   it.runIf(gitIs(37))("a sparse index", () => {
@@ -636,11 +613,11 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     git(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "deep/1"]);
     git(dir, ["reset", "-q", "--hard", from]);
     expect(line(dir, "ls-files", "-s", "--sparse")).toMatch(/^040000 .*\/$/m);
-    expect(same(dir, { from })).toBe("");
-    same(dir, { from: to, folders: ["deep", "a"] });
+    expect(same(dir, { from, to: INDEX })).toBe("");
+    same(dir, { from: to, to: INDEX, folders: ["deep", "a"] });
     // The index holds `from`; git itself aborts on a file that became a folder of a sparse index.
     for (const folders of [undefined, ["becomes-file/y"]]) {
-      const answer = new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: to, folders });
+      const answer = new GitRepository({ root: dir, env: ENV }).diffSync({ from: to, to: INDEX, folders });
       expect(shown(answer)).toBe(same(dir, { from: to, to: from, folders }));
     }
   });
@@ -653,16 +630,16 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     const bytes = readFileSync(file);
     const at = bytes.indexOf("TREE");
     expect(at).toBeGreaterThan(0);
-    const expected = same(dir, { from: to });
+    const expected = same(dir, { from: to, to: INDEX });
     const text = bytes.toString("latin1", at);
     const other = text.replace(/(?<=\0)\d(?= \d\n)/g, "9");
     expect(other).not.toBe(text);
     writeFileSync(file, Buffer.concat([bytes.subarray(0, at), Buffer.from(other, "latin1")]));
-    expect(shown(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: to }))).toBe(expected);
+    expect(shown(new GitRepository({ root: dir, env: ENV }).diffSync({ from: to, to: INDEX }))).toBe(expected);
   });
 });
 
-describe("GitRepository.diffTrees: renames", () => {
+describe("GitRepository.diff: renames", () => {
   /** Two trees with files moved, edited, copied, doubled and dropped, in a few sizes and kinds of content. */
   function moved(seed: number): [Files, Files] {
     const pick = numbers(seed);
@@ -826,15 +803,15 @@ describe("GitRepository.diffTrees: renames", () => {
       GIT_CONFIG_VALUE_0: value,
     });
     const scored = new GitRepository({ root: dir, env: set("core.attributesFile", join(dir, "global")) });
-    expect(/R\d+/.exec(scored.diffTreesSync({ from, to, renames: true })!.toString())?.[0]).toBe(scores[2]);
+    expect(/R\d+/.exec(scored.diffSync({ from, to, renames: true })!.toString())?.[0]).toBe(scores[2]);
     for (const key of ["attr.tree", "Attr.Tree"]) {
       const env = set(key, "/x");
-      expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, to, renames: true }), key).toBeNull();
+      expect(new GitRepository({ root: dir, env }).diffSync({ from, to, renames: true }), key).toBeNull();
     }
     // a driver by the name git check-attr prints for an attribute set, unset or not there
     for (const driver of ["mine", "set", "unset", "unspecified"]) {
       writeFileSync(join(dir, ".gitattributes"), `*.txt diff=${driver}\n`);
-      expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, renames: true }), driver).toBeNull();
+      expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, renames: true }), driver).toBeNull();
     }
   });
 
@@ -849,7 +826,7 @@ describe("GitRepository.diffTrees: renames", () => {
     git(dir, ["reset", "-q", "--hard"]);
     git(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "in"]);
     expect(line(dir, "ls-files", "-s", "--sparse")).toMatch(/^040000 .*\tout\/$/m);
-    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, renames: true })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, renames: true })).toBeNull();
     git(dir, ["sparse-checkout", "disable"]);
     expect(same(dir, { from, to, renames: true })).toMatch(/ R\d+$/m);
   });
@@ -865,16 +842,16 @@ describe("GitRepository.diffTrees: renames", () => {
     git(dir, ["read-tree", to]);
     git(dir, ["read-tree", to], undefined, env);
     add(ENV);
-    expect(same(dir, { from, renames: true }, env)).toMatch(/ R\d+$/m);
-    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, renames: true })).toBeNull();
+    expect(same(dir, { from, to: INDEX, renames: true }, env)).toMatch(/ R\d+$/m);
+    expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to: INDEX, renames: true })).toBeNull();
     git(dir, ["read-tree", to]);
     add(env);
-    expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, renames: true })).toBeNull();
-    expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, to, renames: true })).toBeNull();
+    expect(new GitRepository({ root: dir, env }).diffSync({ from, to: INDEX, renames: true })).toBeNull();
+    expect(new GitRepository({ root: dir, env }).diffSync({ from, to, renames: true })).toBeNull();
   });
 });
 
-describe("GitRepository.diffTrees: where only git can tell", () => {
+describe("GitRepository.diff: where only git can tell", () => {
   const states = history(2, 12);
 
   /** A repository, and what is answered for its first and last commit under `more` environment. */
@@ -886,17 +863,17 @@ describe("GitRepository.diffTrees: where only git can tell", () => {
     expect(same(dir, { from, to }, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).not.toBe("");
     return {
       dir,
-      ask: (more = {}) => new GitRepository({ root: dir, env: { ...ENV, ...more } }).diffTreesSync({ from, to }),
+      ask: (more = {}) => new GitRepository({ root: dir, env: { ...ENV, ...more } }).diffSync({ from, to }),
     };
   }
 
-  it("a name in place of an id, a short id, an id of no tree or of no object", () => {
+  it("a name of nothing, an id of no tree or of no object", () => {
     const dir = init();
     const { from, to } = two(dir, kinds());
     const blob = line(dir, "rev-parse", `${from}:a.b`);
-    for (const id of ["HEAD", "main", "", from.slice(0, 12), `${from} `, blob, "1".repeat(40), "1".repeat(64)]) {
-      expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: id, to }), id).toBeNull();
-      expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to: id }), id).toBeNull();
+    for (const id of ["nowhere", "", "1111", `${from} `, blob, "1".repeat(40), "1".repeat(64)]) {
+      expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from: id, to }), id).toBeNull();
+      expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to: id }), id).toBeNull();
     }
   });
 
@@ -908,7 +885,7 @@ describe("GitRepository.diffTrees: where only git can tell", () => {
     expect(same(dir, { from, to: line(dir, "rev-parse", "deep:d") })).toContain("d/".repeat(2048));
     const to = line(dir, "rev-parse", "deep");
     expect(() => same(dir, { from, to })).toThrow("git");
-    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to })).toBeNull();
   });
 
   it("no repository, but the one the environment names", () => {
@@ -920,9 +897,7 @@ describe("GitRepository.diffTrees: where only git can tell", () => {
     }
     expect(ask({ GIT_DIR: join(dir, "absent") })).toBeNull();
     const id = "1".repeat(40);
-    expect(
-      new GitRepository({ root: join(TMP_DIR, "absent"), env: ENV }).diffTreesSync({ from: id, to: id }),
-    ).toBeNull();
+    expect(new GitRepository({ root: join(TMP_DIR, "absent"), env: ENV }).diffSync({ from: id, to: id })).toBeNull();
   });
 
   it.each([
@@ -978,7 +953,7 @@ describe("GitRepository.diffTrees: where only git can tell", () => {
     const clone = join(TMP_DIR, `p${dirSeq++}`);
     git(dir, ["clone", "-q", "--bare", "--filter=tree:0", `file://${dir}`, clone]);
     const ids = line(clone, "rev-list", "main").split("\n");
-    expect(new GitRepository({ root: clone, env: ENV }).diffTreesSync({ from: ids[0]!, to: ids.at(-1) })).toBeNull();
+    expect(new GitRepository({ root: clone, env: ENV }).diffSync({ from: ids[0]!, to: ids.at(-1) })).toBeNull();
   });
 
   it("but not two commits a shallow clone holds", () => {
@@ -1030,7 +1005,7 @@ describe("GitRepository.diffTrees: where only git can tell", () => {
     git(dir, ["read-tree", from]);
     const file = join(dir, ".git/index");
     const bytes = readFileSync(file);
-    const ask = () => new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: to });
+    const ask = () => new GitRepository({ root: dir, env: ENV }).diffSync({ from: to, to: INDEX });
     const expected = ask();
     expect(expected).not.toBeNull();
     const version = Buffer.from(bytes);
@@ -1047,7 +1022,7 @@ describe("GitRepository.diffTrees: where only git can tell", () => {
     const twice = bytes.subarray(tree, tree + 8 + bytes.readUInt32BE(tree + 4));
     writeFileSync(file, Buffer.concat([bytes.subarray(0, -20), twice, bytes.subarray(-20)]));
     expect(ask()).toEqual(expected);
-    expect(shown(expected)).toBe(shown(git(dir, gitArgs({ from: to }))));
+    expect(shown(expected)).toBe(shown(git(dir, diffArgs({ from: to, to: INDEX }))));
   });
 
   it("damaged files: an answer or none, never a crash", () => {
@@ -1084,25 +1059,25 @@ describe("GitRepository.diffTrees: where only git can tell", () => {
     const objects = join(dir, ".git/objects");
     mkdirSync(join(objects, id.slice(0, 2)), { recursive: true });
     cpSync(join(objects, real.slice(0, 2), real.slice(2)), join(objects, id.slice(0, 2), id.slice(2)));
-    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: id, to: empty })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from: id, to: empty })).toBeNull();
   });
 
   it("a filter of both cases; a letter or a format git has not, or a side that is no text, is an error", () => {
     const dir = made().dir;
     const options = { root: dir, env: ENV, from: "1".repeat(40), to: "1".repeat(40) };
-    expect(new GitRepository({ ...options }).diffTreesSync({ ...options, filter: "Ad" })).toBeNull();
-    expect(() => new GitRepository({ ...options }).diffTreesSync({ ...options, filter: "Q" })).toThrow(TypeError);
-    expect(() =>
-      new GitRepository({ ...options }).diffTreesSync({ ...options, format: JSON.parse('"patch"') }),
-    ).toThrow(TypeError);
+    expect(new GitRepository({ ...options }).diffSync({ ...options, filter: "Ad" })).toBeNull();
+    expect(() => new GitRepository({ ...options }).diffSync({ ...options, filter: "Q" })).toThrow(TypeError);
+    expect(() => new GitRepository({ ...options }).diffSync({ ...options, format: JSON.parse('"patch"') })).toThrow(
+      TypeError,
+    );
     for (const to of ["5", "{}", "false"]) {
-      expect(() => new GitRepository({ ...options }).diffTreesSync({ ...options, to: JSON.parse(to) }), to).toThrow(
+      expect(() => new GitRepository({ ...options }).diffSync({ ...options, to: JSON.parse(to) }), to).toThrow(
         TypeError,
       );
     }
     const atIndex = { ...options, from: line(dir, "rev-parse", "main") };
-    expect(new GitRepository({ ...atIndex }).diffTreesSync({ ...atIndex, to: JSON.parse("null") })).toEqual(
-      new GitRepository({ ...atIndex }).diffTreesSync({ ...atIndex, to: undefined }),
+    expect(new GitRepository({ ...atIndex }).diffSync({ ...atIndex, to: JSON.parse("null") })).toEqual(
+      new GitRepository({ ...atIndex }).diffSync({ ...atIndex, to: undefined }),
     );
   });
 });

@@ -37,10 +37,29 @@ namespace fast_fs_hash {
     uint32_t toMode = 0;
     uint8_t from[GIT_OID_MAX]{};
     uint8_t to[GIT_OID_MAX]{};
+    uint64_t size = 0;  // with `disk`: the file's
     uint32_t source = NONE;  // an added file's: the record it was renamed from
     uint32_t score = 0;
     char status = 0;
     bool moved = false;  // a deleted file's: it is the source of a rename
+    bool disk = false;  // its new side is the work tree's file, which no object may hold
+  };
+
+  /** Changes in the order of their paths. */
+  struct GitDiffRecords {
+    std::string names;
+    std::vector<GitDiffRecord> list;
+
+    std::string_view nameOf(const GitDiffRecord & record) const noexcept {
+      return std::string_view(this->names).substr(record.name, record.nameSize);
+    }
+    GitDiffRecord & add(std::string_view name) {
+      GitDiffRecord & record = this->list.emplace_back();
+      record.name = this->names.size();
+      record.nameSize = name.size();
+      this->names += name;
+      return record;
+    }
   };
 
   class GitRenames : NonCopyable {
@@ -49,11 +68,16 @@ namespace fast_fs_hash {
     enum class Content : uint8_t { TEXT, BINARY, AUTO, UNKNOWN };
     /** One answer for each path asked. */
     using Contents = std::function<std::vector<Content>(const std::vector<std::string> &)>;
+    /** The content of a record's new side, the work tree's file. */
+    using DiskReader = std::function<bool(const GitDiffRecord &, GitObject &)>;
 
-    GitRenames(
-      GitObjectStore & store, std::vector<GitDiffRecord> & records, const std::string & names, Contents contents
-    ) :
-      store_(store), records_(records), names_(names), contents_(std::move(contents)) {}
+    /** `disk`: called for the records marked so. */
+    GitRenames(GitObjectStore & store, GitDiffRecords & changes, Contents contents, DiskReader disk) :
+      store_(store),
+      changes_(changes),
+      records_(changes.list),
+      contents_(std::move(contents)),
+      disk_(std::move(disk)) {}
 
     /** Marks each rename in the records; false where only git can tell. */
     bool run() {
@@ -67,9 +91,11 @@ namespace fast_fs_hash {
               File{
                 .record = i,
                 .regular = (mode & 0170000U) == 0100000U,
+                .sized = added && record.disk,
                 .mode = mode,
                 .oid = added ? record.to : record.from,
-                .base = baseName_(std::string_view(this->names_).substr(record.name, record.nameSize))
+                .base = baseName_(this->changes_.nameOf(record)),
+                .size = record.size
               }
             );
         }
@@ -287,7 +313,12 @@ namespace fast_fs_hash {
         return true;
       }
       GitObject blob = std::exchange(file.blob, GitObject());
-      if ((!blob.bytes && !this->store_.read(file.oid, blob)) || blob.type != GIT_OBJECT_BLOB) {
+      const GitDiffRecord & record = this->records_[file.record];
+      const bool disk = record.disk && file.oid == record.to;
+      if (!blob.bytes && !(disk ? this->disk_(record, blob) : this->store_.read(file.oid, blob))) {
+        return false;
+      }
+      if (blob.type != GIT_OBJECT_BLOB) {
         return false;
       }
       file.read = true;
@@ -304,7 +335,7 @@ namespace fast_fs_hash {
       if (this->contentOf_.empty()) {
         std::vector<std::string> paths;
         for (const GitDiffRecord & record : this->records_) {
-          paths.push_back(this->names_.substr(record.name, record.nameSize));
+          paths.emplace_back(this->changes_.nameOf(record));
         }
         this->contentOf_ = this->contents_(paths);
       }
@@ -363,9 +394,10 @@ namespace fast_fs_hash {
     }
 
     GitObjectStore & store_;
+    const GitDiffRecords & changes_;
     std::vector<GitDiffRecord> & records_;
-    const std::string & names_;
     Contents contents_;
+    DiskReader disk_;
     std::vector<Content> contentOf_;  // each record's, once one must tell
     std::vector<File> deleted_;
     std::vector<File> added_;
