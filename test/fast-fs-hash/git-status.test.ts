@@ -22,7 +22,8 @@ import type { GitStatusOptions } from "fast-fs-hash";
 import { gitAttributeSync, gitStatus, gitStatusSync } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { addIndexExtension } from "./_git-index";
+import { addIndexExtension, setFirstIndexedSize } from "./_git-index";
+import { gitIs } from "./_git-version";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-status");
@@ -64,7 +65,7 @@ const FUTURE = new Date(Date.now() + 60_000);
 const ANCIENT = new Date("1850-01-01T00:00:00Z");
 
 /** A work tree committing each of `files` (written with an mtime a minute ago, so the index is written after them). */
-function repo(files: Record<string, string>, init: string[] = []): string {
+function repo(files: Record<string, string>, init: readonly string[] = []): string {
   const dir = join(TMP_DIR, `r${dirSeq++}`);
   mkdirSync(dir, { recursive: true });
   git(dir, "init", "-q", "-b", "main", ...init);
@@ -478,6 +479,17 @@ describe("gitStatus", () => {
     });
   });
 
+  it("compares a file now empty whose size git recorded as 0, not its own, but trusts an empty file's", () => {
+    const dir = repo({ "a.txt": "one\n", "empty.txt": "" });
+    git(dir, "config", "core.trustctime", "false");
+    setFirstIndexedSize(join(dir, ".git", "index"), 0);
+    truncateSync(join(dir, "a.txt"));
+    utimesSync(join(dir, "a.txt"), PAST, PAST);
+
+    expect(git(dir, "diff-files", "--name-only")).toBe("a.txt");
+    expect(statuses(dir, ["a.txt", "empty.txt"])).toEqual({ "a.txt": "modified", "empty.txt": "clean" });
+  });
+
   it("follows core.autocrlf: answers unknown for a conversion git would make, modified for another size", () => {
     const crlf = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" });
     git(crlf, "config", "core.autocrlf", "true");
@@ -655,9 +667,9 @@ describe("gitStatus", () => {
   });
 
   it.each([
-    ["git 2", ["--object-format=sha1", "--ref-format=files"]],
-    ["git 3", ["--object-format=sha256", "--ref-format=reftable"]],
-  ])("leaves to git what a sparse index holds as one folder, in %s's formats", (_, init) => {
+    ["git 2", ["--object-format=sha1"]],
+    ...(gitIs(45) ? [["git 3", ["--object-format=sha256", "--ref-format=reftable"]] as const] : []),
+  ] as const)("leaves to git what a sparse index holds as one folder, in %s's formats", (_, init) => {
     const committed = ["in/a.txt", "out/changed.txt", "out/gone.txt", "out/deep/b.txt"];
     const sparse = repo(Object.fromEntries(committed.map((name) => [name, "one\n"])), init);
     git(sparse, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
@@ -695,18 +707,33 @@ describe("gitStatus", () => {
     expect(statuses(dir, names)).toEqual(Object.fromEntries(gitSays));
   });
 
+  it("leaves to git a tracked file where a nested repository is now, whose commit git compares", () => {
+    const dir = repo({ "committed.txt": "one\n" });
+    writeFileSync(join(dir, "meant.txt"), "new\n");
+    git(dir, "add", "-N", "meant.txt");
+    const names = ["committed.txt", "meant.txt"];
+    for (const name of names) {
+      rmSync(join(dir, name));
+      mkdirSync(join(dir, name));
+      git(join(dir, name), "init", "-q");
+      git(join(dir, name), "commit", "-q", "--allow-empty", "-m", "c");
+    }
+
+    expect(git(dir, "diff", "--name-status").split("\n")).toEqual(["T\tcommitted.txt", "A\tmeant.txt"]);
+    expect(statuses(dir, names)).toEqual({ "committed.txt": "unknown", "meant.txt": "unknown" });
+  });
+
   it("takes a size git records as 0x80000000, a multiple of 4 GiB, for unchanged", () => {
     const dir = repo({ "big.bin": "one\n" });
     const big = join(dir, "big.bin");
     git(dir, "config", "core.checkStat", "minimal"); // the size and mtime alone, as the index is written here
     truncateSync(big, 2 ** 32);
     utimesSync(big, PAST, PAST);
-    const indexPath = join(dir, ".git", "index");
-    const index = readFileSync(indexPath);
-    index.writeUInt32BE(0x80000000, 12 + 36); // the first entry's size
-    writeFileSync(indexPath, index);
+    setFirstIndexedSize(join(dir, ".git", "index"), 0x80000000);
 
-    expect(git(dir, "diff", "--name-only")).toBe("");
+    if (gitIs(43)) {
+      expect(git(dir, "diff", "--name-only")).toBe(""); // an older git records 0, and reads the file each time
+    }
     expect(statuses(dir, ["big.bin"])).toEqual({ "big.bin": "clean" });
   });
 

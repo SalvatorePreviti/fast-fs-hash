@@ -5,7 +5,7 @@
  *   skip-worktree but, in a sparse checkout, for a file that is on disk.
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
- * - `"deleted"`: in the index, gone from disk (or a folder now, or behind a folder that is now a symlink).
+ * - `"deleted"`: in the index, gone from disk (or a plain folder now, or behind a folder that is now a symlink).
  * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
  * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
  * - `"unmerged"`: a conflict.
