@@ -446,6 +446,15 @@ namespace fast_fs_hash {
     return found.folder() ? git_realpath_(path) : std::string();
   }
 
+  /** Cuts the `/` a path was given with to name a folder; whether there was one. */
+  inline bool git_cut_slash_(std::string & path) {
+    const bool cut = path.size() > 1 && path.back() == '/';
+    if (cut) {
+      path.pop_back();
+    }
+    return cut;
+  }
+
   /** What the symlink `path` holds; empty: it is none. */
   inline std::string git_link_(const std::string & path) {
 #ifdef _WIN32
@@ -465,6 +474,73 @@ namespace fast_fs_hash {
 #else
     return ::access(path.c_str(), X_OK) == 0;
 #endif
+  }
+
+  /** What a path is to git's walk: a symlink is a file, a FIFO or a socket nothing. */
+  enum class GitEntryKind : uint8_t {
+    FILE,
+    FOLDER,
+    JUNCTION,  // Windows: a folder git enters though it leads elsewhere, perhaps back
+    OTHER,
+    GONE,
+    UNREADABLE,
+  };
+
+#ifndef _WIN32
+  inline GitEntryKind git_entry_kind_(int dirFd, const char * path) noexcept {
+    struct stat st{};
+    if (::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      return errno == ENOENT ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
+    }
+    return S_ISDIR(st.st_mode)                     ? GitEntryKind::FOLDER
+      : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? GitEntryKind::FILE
+                                                   : GitEntryKind::OTHER;
+  }
+#else
+  /** Whether `w`, with `attributes`, is a link as git for Windows' lstat reads it (a symlink; a junction is a
+   *  folder, any other reparse point the file or folder its attributes say): 0 no, 1 yes, 2 its tag unreadable. */
+  inline uint8_t git_win_link_(const std::wstring & w, DWORD attributes) noexcept {
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
+      return 0;
+    }
+    const DWORD tag = fsh_win_reparse_tag(w.c_str());
+    return tag == 0 ? 2 : (tag == IO_REPARSE_TAG_SYMLINK ? 1 : 0);
+  }
+
+  inline GitEntryKind git_entry_kind_(const std::wstring & path, DWORD attributes) noexcept {
+    const uint8_t link = git_win_link_(path, attributes);
+    if (link != 0) {
+      return link == 1 ? GitEntryKind::FILE : GitEntryKind::UNREADABLE;
+    }
+    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      return GitEntryKind::FILE;
+    }
+    return fsh_win_reparse_tag(path.c_str()) == IO_REPARSE_TAG_MOUNT_POINT ? GitEntryKind::JUNCTION
+                                                                           : GitEntryKind::FOLDER;
+  }
+#endif
+
+  inline GitEntryKind git_entry_kind_(const std::string & path) {
+#ifndef _WIN32
+    return git_entry_kind_(AT_FDCWD, path.c_str());
+#else
+    std::wstring wide;
+    if (!git_wide_(path, wide)) {
+      return GitEntryKind::UNREADABLE;
+    }
+    const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+      const DWORD error = ::GetLastError();
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GitEntryKind::GONE
+                                                                            : GitEntryKind::UNREADABLE;
+    }
+    return git_entry_kind_(wide, attributes);
+#endif
+  }
+
+  /** Whether `path` is a symlink. */
+  inline bool git_is_link_(const std::string & path) {
+    return git_entry_kind_(path) == GitEntryKind::FILE && !git_stamp_(path, true).present;
   }
 
   /** Files read, each with its stamp as read, in reading order. */
@@ -490,6 +566,11 @@ namespace fast_fs_hash {
 
     /** git_realpath_'s. */
     std::string real(const std::string & path) { return this->answer_(Question::REAL, path).text; }
+
+    /** git_entry_kind_'s. */
+    GitEntryKind kind(const std::string & path) {
+      return static_cast<GitEntryKind>(this->answer_(Question::KIND, path).stamp.ino);
+    }
 
     /** What the symlink `path` holds; empty: it is none. */
     std::string link(const std::string & path) { return this->answer_(Question::LINK, path).text; }
@@ -526,7 +607,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, FOLDER, REAL, LINK, SEARCHABLE };
+    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, FOLDER, REAL, KIND, LINK, SEARCHABLE };
 
     struct Asked {
       Question question;
@@ -535,11 +616,14 @@ namespace fast_fs_hash {
       std::string text;
     };
 
-    /** The place of a new question's answer: a file's read takes that of its entry() asked just before. */
+    /** The place of a new question's answer: one after the entry() of the same path takes that one's. */
     Asked & ask_(Question question, const std::string & path) {
       if (!this->asked_.empty()) {
         Asked & last = this->asked_.back();
-        if (last.question == Question::ENTRY && question == Question::FILE && last.path == path) {
+        if (
+          last.question == Question::ENTRY && (question == Question::FILE || question == Question::ENTRY) &&
+          last.path == path
+        ) {
           last.question = question;
           return last;
         }
@@ -562,6 +646,7 @@ namespace fast_fs_hash {
         case Question::ENTRY: stamp = git_stamp_(path, false, true); break;
         case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
         case Question::REAL: text = git_realpath_(path); break;
+        case Question::KIND: stamp.ino = static_cast<uint64_t>(git_entry_kind_(path)); break;
         case Question::LINK: text = git_link_(path); break;
         case Question::SEARCHABLE: stamp.present = git_searchable_(path); break;
       }

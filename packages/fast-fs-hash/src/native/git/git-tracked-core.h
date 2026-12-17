@@ -95,8 +95,7 @@ namespace fast_fs_hash {
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
     GitTrackedFolders folders;
     if (
-      settings == nullptr || !settings->hasTree() ||
-      git_rules_config_(settings->entries.list, repository.env.home) != GitRulesConfig::TAKEN ||
+      settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN ||
       !folders.read(options.folders, settings->config.precomposeUnicode)
     ) {
       return false;

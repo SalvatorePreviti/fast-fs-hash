@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -541,6 +541,37 @@ describe("GitRepository.isIgnored", () => {
     expect(repository.isIgnoredSync(["y.in", "y.log", "y.a"].map((name) => `${inner}/${name}`))).toEqual(within);
   });
 
+  it("takes a path given with a `/` at its end for a folder, as attribute() does", async () => {
+    const dir = repo();
+    put(`${dir}/.gitignore`, "gone/\nd/\nf.txt/\nin/d/\nnest/\nplain\nlink/\n");
+    put(`${dir}/.gitattributes`, "gone/ mark=1\nd/ mark=2\nf.txt/ mark=3\n/in/d/ mark=4\nplain mark=5\n");
+    put(`${dir}/d/x`, "1");
+    put(`${dir}/in/d/x`, "1");
+    git(dir, "init", "-q", "nest");
+    const names = ["gone", "gone/a", "d", "f.txt", "in/d", "in", "nest", "plain", "missing", "d/x"];
+    const asked = names.flatMap((name) => [name, `${name}/`]);
+    if (!isWindows) {
+      symlinkSync("d", `${dir}/link`);
+      asked.push("link", "link/");
+    }
+    const theirs = await Promise.all(
+      asked.map(async (name) => {
+        const [ignored, marked] = await Promise.all([
+          said(dir, ENV, "check-ignore", "-q", "--no-index", "--", name),
+          said(dir, ENV, "check-attr", "mark", "--", name),
+        ]);
+        const told = [true, false][ignored.code] ?? null;
+        return [name, told, marked.out.trim().slice(`${name}: mark: `.length)];
+      }),
+    );
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const paths = asked.map((name) => `${dir}/${name}`);
+    const ignored = repository.isIgnoredSync(paths);
+    const marks = repository.attributeSync(paths, "mark");
+
+    expect(asked.map((name, i) => [name, ignored[i], marks[i]])).toEqual(theirs);
+  });
+
   it("answers null outside the work tree and beyond a file or a link", () => {
     const dir = repo();
     put(`${dir}/.gitignore`, "*.log\n");
@@ -896,5 +927,188 @@ describe("GitRepository: calls at once", () => {
     expect(told).toEqual([[new GitRepository({ root: dir, env: ENV }).infoSync(), "modified"]]);
     expect(await worker.terminate()).toBe(1);
     expect(new GitRepository({ root: dir, env: ENV }).statusSync([`${dir}/f.txt`])).toEqual(["modified"]);
+  });
+});
+
+/** Whether git ignores the file, asked in the folder of its repository. */
+async function gitIgnores(dir: string, env: Env, file: string): Promise<boolean | null> {
+  const answer = await said(dir, env, "check-ignore", "-q", "--no-index", "--", file);
+  return [true, false][answer.code] ?? null;
+}
+
+describe("GitRepository: the ignore rules it keeps", () => {
+  /** Each kind of file they are read from: where it is, and the repository git is asked in. */
+  const KINDS: [kind: string, file: (dir: string, home: string) => string, nested: boolean][] = [
+    ["the top's .gitignore", (dir) => `${dir}/.gitignore`, false],
+    ["a folder's .gitignore", (dir) => `${dir}/in/deep/.gitignore`, false],
+    ["info/exclude", (dir) => `${dir}/.git/info/exclude`, false],
+    ["the user's ignore file", (_dir, home) => `${home}/git/ignore`, false],
+    ["a nested repository's .gitignore", (dir) => `${dir}/in/.gitignore`, true],
+    ["a nested repository's info/exclude", (dir) => `${dir}/in/.git/info/exclude`, true],
+  ];
+
+  it.each(KINDS)(
+    "sees %s made, changed and removed, and only at clear() unless it revalidates",
+    async (_kind, at, nested) => {
+      const dir = repo();
+      const home = `${dir}-home`;
+      const env = { ...ENV, XDG_CONFIG_HOME: home };
+      put(`${dir}/in/deep/a.log`, "1");
+      rmSync(`${dir}/.gitignore`);
+      if (nested) {
+        git(dir, "init", "-q", "in");
+      }
+      const file = at(dir, home);
+      rmSync(file, { force: true });
+      const asked = `${dir}/in/deep/a.log`;
+      const checking = new GitRepository({ root: dir, env });
+      const keeping = new GitRepository({ root: dir, env, revalidate: false });
+
+      const seen: (boolean | null)[] = [];
+      for (const text of [null, "*.log\n", "*.txt\n", "*.log\n", null]) {
+        if (text === null) {
+          rmSync(file, { force: true });
+        } else {
+          put(file, text);
+        }
+        const theirs = await gitIgnores(nested ? `${dir}/in` : dir, env, asked);
+        expect(checking.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
+        expect(keeping.isIgnoredSync([asked]), String(text)).toEqual([seen.at(-1) ?? theirs]);
+        seen.push(theirs);
+        if (!nested) {
+          const status = theirs ? "ignored" : "untracked";
+          expect(checking.statusSync([asked], { ignored: true }), String(text)).toEqual([status]);
+        }
+        keeping.clear();
+        expect(keeping.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
+      }
+      expect(seen).toEqual([false, true, false, true, false]);
+    },
+  );
+
+  it("sees another core.excludesFile, and a folder on the way become a repository, a link or ignored", async () => {
+    const dir = repo();
+    put(`${dir}/.gitignore`, "");
+    put(`${dir}/in/.gitignore`, "*.log\n");
+    put(`${dir}/in/a.txt`, "1");
+    put(`${dir}/more`, "a.txt\n");
+    const files = [`${dir}/in/a.txt`, `${dir}/in/a.log`];
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const same = async (root = dir) => {
+      const theirs = await Promise.all(files.map(async (file) => gitIgnores(root, ENV, file)));
+      expect(repository.isIgnoredSync(files)).toEqual(theirs);
+      return theirs;
+    };
+
+    expect(await same()).toEqual([false, true]);
+    git(dir, "config", "core.excludesFile", `${dir}/more`);
+    expect(await same()).toEqual([true, true]);
+    put(`${dir}/more`, "in/\n");
+    expect(await same()).toEqual([true, true]);
+    put(`${dir}/in/.gitignore`, "a.txt\n");
+    put(`${dir}/more`, "");
+    expect(await same()).toEqual([true, false]);
+    git(dir, "init", "-q", "in");
+    put(`${dir}/in/.git/info/exclude`, "*.log\n");
+    expect(await same(`${dir}/in`)).toEqual([true, true]);
+    put(`${dir}/in/.git/config`, "[core\n");
+    expect(await same(`${dir}/in`)).toEqual([null, null]);
+    renameSync(`${dir}/in`, `${dir}/other`);
+    if (!isWindows) {
+      symlinkSync("other", `${dir}/in`);
+      expect(await same()).toEqual([null, null]);
+    }
+  });
+
+  it("parses an ignore file once while it stays", async () => {
+    const dir = repo();
+    put(`${dir}/in/.gitignore`, `*.log\n${"# a line no answer holds\n".repeat(400_000)}`);
+    await pause(50);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const took = (calls: number) => {
+      const start = performance.now();
+      for (let i = 0; i < calls; ++i) {
+        expect(repository.isIgnoredSync([`${dir}/in/a.log`])).toEqual([true]);
+      }
+      return performance.now() - start;
+    };
+    const first = took(1);
+    expect(took(10)).toBeLessThan(first);
+  });
+
+  it("answers calls at once as one after the other", async () => {
+    const dir = repo();
+    const paths = Array.from(
+      { length: 200 },
+      (_unused, i) => `${dir}/d${i % 7}/e${i % 3}/${i}.${i % 2 ? "log" : "txt"}`,
+    );
+    for (let i = 0; i < 7; ++i) {
+      put(`${dir}/d${i}/.gitignore`, i % 2 ? "*.log\n" : "*.txt\n");
+    }
+    for (const revalidate of [true, false]) {
+      const repository = new GitRepository({ root: dir, env: ENV, revalidate });
+      const answers = await Promise.all(Array.from({ length: 12 }, () => repository.isIgnored(paths)));
+      const want = paths.map((_path, i) => (i % 7) % 2 === i % 2);
+      expect(answers).toEqual(Array.from({ length: 12 }, () => want));
+    }
+  });
+});
+
+describe("GitRepository: what it takes as read, not to be revalidated", () => {
+  it("keeps where the repository is, or that there is none, and its config until clear()", () => {
+    const dir = `${TMP_DIR}/later`;
+    mkdirSync(dir);
+    const repository = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    expect(repository.infoSync()).toBeNull();
+    git(dir, "init", "-q");
+    expect(repository.infoSync()).toBeNull();
+    repository.clear();
+    expect(repository.infoSync()?.top).toBe(dir);
+
+    const value = () => repository.configSync()?.find(([key]) => key === "x.a")?.[1];
+    expect(value()).toBeUndefined();
+    git(dir, "config", "x.a", "1");
+    expect(value()).toBeUndefined();
+    repository.clear();
+    expect(value()).toBe("1");
+  });
+
+  it("reads the index, the refs, the attributes files and the files asked about at each call", () => {
+    const dir = repo("batch");
+    const repository = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const file = `${dir}/f.txt`;
+    const answers = () => ({
+      status: repository.statusSync([file]),
+      tracked: repository.trackedSync()?.toString(),
+      head: repository.refsSync(["HEAD"])?.[0],
+      mark: repository.attributeSync([file], "mark"),
+      folder: repository.isIgnoredSync([`${dir}/kind`]),
+    });
+    const printed = (...args: string[]) => execFileSync("git", args, { cwd: dir, env: ENV, encoding: "utf8" });
+    const theirs = () => ({
+      status: [statusOf(printed("status", "--porcelain", "--", file))],
+      tracked: printed("ls-files", "-z"),
+      head: {
+        name: "HEAD",
+        oid: git(dir, "rev-parse", "HEAD"),
+        target: git(dir, "symbolic-ref", "HEAD"),
+      },
+      mark: [git(dir, "check-attr", "mark", "--", "f.txt").slice("f.txt: mark: ".length)],
+      folder: [spawnSync("git", ["check-ignore", "-q", "--no-index", "kind"], { cwd: dir, env: ENV }).status === 0],
+    });
+    put(`${dir}/.git/info/exclude`, "kind/\n");
+    const before = answers();
+    expect(before).toEqual(theirs());
+
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "later");
+    git(dir, "checkout", "-q", "-b", "other");
+    put(`${dir}/.gitattributes`, "*.txt mark=later\n");
+    put(`${dir}/kind/x`, "1");
+    const after = answers();
+    expect(after).toEqual(theirs());
+    for (const key of ["status", "tracked", "head", "mark", "folder"] as const) {
+      expect(after[key], key).not.toEqual(before[key]);
+    }
   });
 });

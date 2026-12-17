@@ -12,6 +12,14 @@ export interface GitRepositoryOptions {
   /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}. Default
    *  `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
+   *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}. Default `true`.
+   *
+   *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored} and
+   *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path and
+   *  what that folder is. Read at each call in both cases: the index, the refs, the objects, the attributes files, the
+   *  ignore files of {@link GitRepository.untracked} and the paths asked about. */
+  revalidate?: boolean | undefined;
 }
 
 /** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */

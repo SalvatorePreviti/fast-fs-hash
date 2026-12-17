@@ -55,58 +55,6 @@ namespace fast_fs_hash {
     std::vector<std::string> folders;  // names from the top
   };
 
-  /** What a path is to git's walk: a symlink is a file, a FIFO or a socket nothing. */
-  enum class GitEntryKind : uint8_t {
-    FILE,
-    FOLDER,
-    JUNCTION,  // Windows: a folder git enters though it leads elsewhere, perhaps back
-    OTHER,
-    GONE,
-    UNREADABLE,
-  };
-
-#ifndef _WIN32
-  inline GitEntryKind git_entry_kind_(int dirFd, const char * path) noexcept {
-    struct stat st{};
-    if (::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      return errno == ENOENT ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
-    }
-    return S_ISDIR(st.st_mode)                     ? GitEntryKind::FOLDER
-      : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? GitEntryKind::FILE
-                                                   : GitEntryKind::OTHER;
-  }
-#else
-  inline GitEntryKind git_entry_kind_(const std::wstring & path, DWORD attributes) noexcept {
-    const uint8_t link = git_win_link_(path, attributes);
-    if (link != 0) {
-      return link == 1 ? GitEntryKind::FILE : GitEntryKind::UNREADABLE;
-    }
-    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-      return GitEntryKind::FILE;
-    }
-    return fsh_win_reparse_tag(path.c_str()) == IO_REPARSE_TAG_MOUNT_POINT ? GitEntryKind::JUNCTION
-                                                                           : GitEntryKind::FOLDER;
-  }
-#endif
-
-  inline GitEntryKind git_entry_kind_(const std::string & path) {
-#ifndef _WIN32
-    return git_entry_kind_(AT_FDCWD, path.c_str());
-#else
-    std::wstring wide;
-    if (!git_wide_(path, wide)) {
-      return GitEntryKind::UNREADABLE;
-    }
-    const DWORD attributes = ::GetFileAttributesW(wide.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES) {
-      const DWORD error = ::GetLastError();
-      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GitEntryKind::GONE
-                                                                            : GitEntryKind::UNREADABLE;
-    }
-    return git_entry_kind_(wide, attributes);
-#endif
-  }
-
   /** Names as git reads them from disk under core.precomposeUnicode: through the same system converter. */
   class GitNameComposer : NonCopyable {
    public:
@@ -402,7 +350,7 @@ namespace fast_fs_hash {
       this->settings_ = this->repository_.openWhole(GitConfigFiles::ALL);
       if (
         this->settings_ == nullptr || !this->settings_->hasTree() ||
-        git_rules_config_(this->settings_->entries.list, env.home) != GitRulesConfig::TAKEN
+        this->settings_->rulesConfig != GitRulesConfig::TAKEN
       ) {
         return false;
       }

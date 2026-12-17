@@ -464,21 +464,16 @@ export interface BindingExportNative {
     follow: boolean,
   ): boolean;
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. */
-  gitRepositoryCreate(this: void, root: string, env: NativeGitRepositoryEnv): NativeGitRepository;
+  gitRepositoryCreate(this: void, root: string, env: NativeGitRepositoryEnv, revalidate: boolean): NativeGitRepository;
   /** null where git fails or only git can tell, as every call's answer. */
   gitInfo(this: void, repository: NativeGitRepository): Promise<NativeGitInfo | null>;
   gitInfoSync(this: void, repository: NativeGitRepository): NativeGitInfo | null;
-  /** Each path's status code (an index into GIT_STATUS_NAMES). */
-  gitStatus(
-    this: void,
-    repository: NativeGitRepository,
-    paths: readonly string[],
-    ignored: boolean,
-  ): Promise<Uint8Array>;
-  gitStatusSync(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): Uint8Array;
-  /** Per path 1 when the ignore rules leave it out, 0 when not, 2 where only git can tell. */
-  gitIgnored(this: void, repository: NativeGitRepository, paths: readonly string[]): Promise<Uint8Array>;
-  gitIgnoredSync(this: void, repository: NativeGitRepository, paths: readonly string[]): Uint8Array;
+  /** Per path a character, its code the status' (an index into GIT_STATUS_NAMES). */
+  gitStatus(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): Promise<string>;
+  gitStatusSync(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): string;
+  /** Per path a character, its code 1 when the ignore rules leave it out, 0 when not, 2 where only git can tell. */
+  gitIgnored(this: void, repository: NativeGitRepository, paths: readonly string[]): Promise<string>;
+  gitIgnoredSync(this: void, repository: NativeGitRepository, paths: readonly string[]): string;
   /** The attribute `name`'s state for each path, null where only git can tell. */
   gitAttribute(
     this: void,

@@ -14,7 +14,7 @@ import type {
   NativeGitUntrackedArgs,
 } from "../core/init-native";
 import { binding } from "../core/init-native";
-import { refusePath, rootOf, toAbsPosix } from "../core/utils";
+import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitRepositoryEnv, GitVariables } from "./git-env";
 import { gitRepositoryEnv } from "./git-env";
 import type {
@@ -89,13 +89,22 @@ function infoOf(info: NativeGitInfo | null): GitRepositoryInfo | null {
   return { top, gitDir, commonDir, bare, objectFormat: sha256 ? "sha256" : "sha1" };
 }
 
-function statusesOf(codes: Uint8Array): GitFileStatus[] {
-  return Array.from(codes, (code) => GIT_STATUS_NAMES[code]!);
+function statusesOf(codes: string): GitFileStatus[] {
+  const statuses: GitFileStatus[] = [];
+  for (let i = 0; i < codes.length; ++i) {
+    statuses.push(GIT_STATUS_NAMES[codes.charCodeAt(i)]!);
+  }
+  return statuses;
 }
 
 /** GIT_IGNORED_* codes: no, yes, unknown. */
-function ignoredOf(codes: Uint8Array): (boolean | null)[] {
-  return Array.from(codes, (code) => (code === 2 ? null : code === 1));
+function ignoredOf(codes: string): (boolean | null)[] {
+  const ignored: (boolean | null)[] = [];
+  for (let i = 0; i < codes.length; ++i) {
+    const code = codes.charCodeAt(i);
+    ignored.push(code === 2 ? null : code === 1);
+  }
+  return ignored;
 }
 
 /** The ref of one native line, not empty. */
@@ -143,6 +152,13 @@ function worktreesOf(text: string | null): GitWorktree[] | null {
   return trees;
 }
 
+/** A path asked about, the `/` at its end that makes it a folder's kept. */
+function askedPath(path: string): string {
+  const asked = toAbsPosix(path);
+  const last = path.charCodeAt(path.length - 1);
+  return last === 0x2f /* '/' */ || (!posixPaths && last === 0x5c) /* '\\' */ ? `${asked}/` : asked;
+}
+
 /** `options.folders`: a wrong type would silently stand for every folder. */
 function foldersOf(
   options: { readonly folders?: readonly string[] | undefined } | undefined,
@@ -174,8 +190,8 @@ function diffFilter(filter: string): string | null {
 /**
  * The git repository a folder is in, read without a git process: each method answers as the git command it names,
  * started in `root`, or `null` where git would fail or only git can tell, never a guess. Nothing is read before the
- * first call; where the repository is and what its config says is kept, and read again once a file they came from
- * moved, so any number of calls may follow, at once too.
+ * first call; where the repository is, its config and its ignore rules are kept, and read again once a file they came
+ * from moved ({@link GitRepositoryOptions.revalidate}), so any number of calls may follow, at once too.
  *
  * Each method runs on the native thread pool; its `Sync` twin answers the same and blocks the JS thread.
  *
@@ -204,6 +220,7 @@ export class GitRepository {
   /** The folder asked, absolute, `/`-separated. */
   public readonly root: string;
   readonly #variables: GitVariables | undefined;
+  readonly #revalidate: boolean;
   #env: GitRepositoryEnv;
   #native: NativeGitRepository;
 
@@ -211,8 +228,9 @@ export class GitRepository {
   public constructor(options?: GitRepositoryOptions) {
     this.root = rootOf(options);
     this.#variables = options?.env;
+    this.#revalidate = options?.revalidate ?? true;
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
-    this.#native = gitRepositoryCreate(this.root, this.#env.native);
+    this.#native = gitRepositoryCreate(this.root, this.#env.native, this.#revalidate);
   }
 
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
@@ -220,7 +238,7 @@ export class GitRepository {
    *  `root`. Calls under way end on what they have. */
   public clear(): void {
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
-    this.#native = gitRepositoryCreate(this.root, this.#env.native);
+    this.#native = gitRepositoryCreate(this.root, this.#env.native, this.#revalidate);
   }
 
   /** Where the repository is and what it is, as `git rev-parse` tells. */
@@ -257,42 +275,44 @@ export class GitRepository {
 
   /**
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
-   * exist), as `git check-attr` prints it: `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded. `null`
-   * where only git can tell: a path outside the work tree, its top too, an attribute git computes (`builtin_…`), a
-   * `.gitattributes` that is in the index and not on disk, `attr.tree` or `GIT_ATTR_SOURCE`, or a
-   * `core.attributesFile` starting with `~user/` or `%(prefix)/`. On Windows also where no line nearer than the
-   * system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every
-   * path where a config file cannot be read or parsed, or has an include only git can follow.
+   * exist, and is a folder's with a `/` at its end), as `git check-attr` prints it: `"set"`, `"unset"`,
+   * `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside the work tree, its
+   * top too, an attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk,
+   * `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` starting with `~user/` or `%(prefix)/`. On Windows
+   * also where no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file
+   * is not looked for there. For every path where a config file cannot be read or parsed, or has an include only git
+   * can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
     const decides = this.#env.attributesDecide;
-    const states = await gitAttribute(this.#native, decides ? [] : paths.map(toAbsPosix), name);
+    const states = await gitAttribute(this.#native, decides ? [] : paths.map(askedPath), name);
     return decides ? paths.map(() => null) : states;
   }
 
   /** {@link attribute} on the JS thread. */
   public attributeSync(paths: readonly string[], name: string): (string | null)[] {
     const decides = this.#env.attributesDecide;
-    const states = gitAttributeSync(this.#native, decides ? [] : paths.map(toAbsPosix), name);
+    const states = gitAttributeSync(this.#native, decides ? [] : paths.map(askedPath), name);
     return decides ? paths.map(() => null) : states;
   }
 
   /**
    * Whether git's ignore rules (`.gitignore`, `info/exclude`, `core.excludesFile`) leave out each of `paths` (relative:
    * against the working directory), tracked or not, as `git check-ignore --no-index` tells; in a nested repository by
-   * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. `null`
-   * outside the work tree, below a file, a symlink or a `.git` that is no repository's, and for every path where
-   * a config file cannot be read or parsed, or has an include only git can follow.
+   * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file, and one given
+   * with a `/` at its end for a folder, whatever is there. `null` outside the work tree, below a file, a symlink or a
+   * `.git` that is no repository's, where an ignore file fails to be read, and for every path where a config file
+   * cannot be read or parsed, or has an include only git can follow.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
-    const names = paths.map(toAbsPosix);
+    const names = paths.map(askedPath);
     return this.#env.configDecides ? names.map(() => null) : ignoredOf(await gitIgnored(this.#native, names));
   }
 
   /** {@link isIgnored} on the JS thread. */
   public isIgnoredSync(paths: readonly string[]): (boolean | null)[] {
-    const names = paths.map(toAbsPosix);
+    const names = paths.map(askedPath);
     return this.#env.configDecides ? names.map(() => null) : ignoredOf(gitIgnoredSync(this.#native, names));
   }
 
