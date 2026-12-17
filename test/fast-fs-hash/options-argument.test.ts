@@ -24,6 +24,12 @@ describe("a call whose options name the path", () => {
     // @ts-expect-error deliberate wrong type
     expect(() => repository.refListSync(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
+    expect(() => repository.treeSync("HEAD", path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => repository.logSync(path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => repository.mergedIntoSync("HEAD", path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
     await expect(repository.tracked(path)).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(repository.untracked(path)).rejects.toThrow(TypeError);
@@ -41,6 +47,8 @@ describe("a call whose options name the path", () => {
     await expect(repository.tracked({ folders })).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(repository.untracked({ folders })).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => repository.treeSync("HEAD", { folders })).toThrow(TypeError);
     const from = "0".repeat(40);
     // @ts-expect-error deliberate wrong type
     expect(() => repository.diffTreesSync({ from, folders })).toThrow(TypeError);
@@ -54,5 +62,11 @@ describe("a call whose options name the path", () => {
     expect(() => repository.refsSync(names)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(repository.refs(names)).rejects.toThrow(TypeError);
+    for (const name of ["resolve", "read"] as const) {
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository[`${name}Sync`](names), name).toThrow(TypeError);
+      // @ts-expect-error deliberate wrong type
+      await expect(repository[name](names), name).rejects.toThrow(TypeError);
+    }
   });
 });

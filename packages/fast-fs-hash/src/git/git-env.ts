@@ -44,6 +44,8 @@ export interface GitRepositoryEnv {
   readonly refsElsewhere: boolean;
   /** Other objects or scores than those read here. */
   readonly objectsElsewhere: boolean;
+  /** Other refs, objects or parents of a commit than those read here. */
+  readonly historyElsewhere: boolean;
   /** Git reads `refs/replace`. */
   readonly replaced: boolean;
 }
@@ -111,6 +113,11 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       env.GIT_REPLACE_REF_BASE !== undefined ||
       env.GIT_ATTR_SOURCE !== undefined ||
       env.GIT_BASENAME_FACTOR !== undefined,
+    historyElsewhere:
+      env.GIT_REFERENCE_BACKEND !== undefined ||
+      env.GIT_REPLACE_REF_BASE !== undefined ||
+      env.GIT_GRAFT_FILE !== undefined ||
+      env.GIT_SHALLOW_FILE !== undefined,
     replaced: env.GIT_NO_REPLACE_OBJECTS === undefined,
   };
 }

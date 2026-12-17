@@ -10,7 +10,7 @@
 #include "core/NonCopyable.h"
 #include "core/Sha.h"
 #include "core/glob.h"
-#include "git/GitIgnoreCache.h"
+#include "git/GitIgnoreRules.h"
 #include "git/GitRepository.h"
 #include "git/git-attribute-core.h"
 #include "git/git-config-files.h"
@@ -96,18 +96,6 @@ namespace fast_fs_hash {
       return !git_status_less_(one, two, this->fold) && !git_status_less_(two, one, this->fold);
     }
   };
-
-#ifdef _WIN32
-  /** Whether `w`, with `attributes`, is a link as git for Windows' lstat reads it (a symlink; a junction is a
-   *  folder, any other reparse point the file or folder its attributes say): 0 no, 1 yes, 2 its tag unreadable. */
-  inline uint8_t git_win_link_(const std::wstring & w, DWORD attributes) noexcept {
-    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
-      return 0;
-    }
-    const DWORD tag = fsh_win_reparse_tag(w.c_str());
-    return tag == 0 ? 2 : (tag == IO_REPARSE_TAG_SYMLINK ? 1 : 0);
-  }
-#endif
 
   /** What the folders below a work tree's top say of the paths in them, each folder read once a query: git takes
    *  nothing behind a symlink as the work tree's. */
@@ -416,37 +404,6 @@ namespace fast_fs_hash {
     std::string found_;  // the last one found there
   };
 
-  /** What git's ignore rules say of a query's untracked files, each rule file read once, as a file first needs it. */
-  class GitStatusRules : NonCopyable {
-   public:
-    /** `settings`: every entry's, of a repository with a work tree. */
-    GitStatusRules(const GitRepository & repository, const GitSettings & settings) :
-      cache_(repository.env), base_(static_cast<uint32_t>(settings.place->spelled.size() + 1)) {
-      this->told_ = git_rules_config_(settings.entries.list, repository.env.home) == GitRulesConfig::TAKEN &&
-        this->cache_.takeTop(settings.place->spelled, settings.place->commonDir, settings.config);
-    }
-
-    /** GIT_STATUS_IGNORED or GIT_STATUS_UNTRACKED for the untracked file at `path`, below the top and in no nested
-     *  repository; GIT_STATUS_UNKNOWN where only git can tell which rules it reads. */
-    uint8_t of(const std::string & path) {
-      if (!this->told_) [[unlikely]] {
-        return GIT_STATUS_UNKNOWN;
-      }
-      return this->cache_.prunedBelow(
-               this->none_, path.c_str(), path.size(), this->base_ - 1, &this->base_, 1, false, this->frames_
-             )
-        ? GIT_STATUS_IGNORED
-        : GIT_STATUS_UNTRACKED;
-    }
-
-   private:
-    GitIgnoreCache cache_;
-    IgnoreSet none_;  // no rules but git's
-    const uint32_t base_;
-    std::vector<GitFrame> frames_;
-    bool told_;
-  };
-
   /** Each of `paths` (absolute, `/`-separated) into `out`, in order: its status against the index of `repository`'s
    *  work tree; `ignored`: an untracked file the ignore rules leave out is GIT_STATUS_IGNORED. */
   inline void git_status_run(
@@ -457,10 +414,7 @@ namespace fast_fs_hash {
       return;
     }
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-    if (
-      settings == nullptr || !settings->hasTree() ||
-      git_rules_config_(settings->entries.list, repository.env.home) == GitRulesConfig::REFUSED
-    ) {
+    if (settings == nullptr || !settings->hasTree() || settings->rulesConfig == GitRulesConfig::REFUSED) {
       return;
     }
     const std::string & top = settings->place->spelled;
@@ -543,7 +497,7 @@ namespace fast_fs_hash {
 
     GitUncheckedEntries unchecked(top, config);
     std::optional<GitConversions> conversions;  // once a file's content must tell
-    std::optional<GitStatusRules> rules;  // once an untracked file must be judged
+    const uint64_t call = settings->rules->begin();
     // A skip-worktree .gitignore's rules are in the index's blob: git reads them there when no file holds them.
     const bool anyInIndex = ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
                               return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
@@ -596,10 +550,11 @@ namespace fast_fs_hash {
               holders.push_back(i);
             }
             if (ignored && code == GIT_STATUS_UNTRACKED) {
-              if (!rules) {
-                rules.emplace(repository, *settings);
-              }
-              code = anyInIndex && rulesInIndex(rel) ? GIT_STATUS_UNKNOWN : rules->of(path);
+              const uint8_t answer =
+                anyInIndex && rulesInIndex(rel) ? GIT_IGNORED_UNKNOWN : settings->rules->of(path, call, false);
+              code = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
+                : answer == GIT_IGNORED_NO     ? GIT_STATUS_UNTRACKED
+                                               : GIT_STATUS_UNKNOWN;
             }
           }
         }

@@ -1,0 +1,382 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
+
+import type { GitTreeOptions } from "fast-fs-hash";
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { FORMATS, Git, shape } from "./_git-history-repo";
+import { tmpRoot } from "./_tmp-root";
+
+const git = new Git(tmpRoot("git-history"));
+
+afterAll(() => {
+  rmSync(git.root, { recursive: true, force: true });
+});
+
+/** What git makes of one revision: its id, null for none. */
+function parsed(dir: string, revision: string): string | null {
+  const told = git.ask(dir, ["rev-parse", "--verify", "-q", "--end-of-options", revision])?.trim() ?? "";
+  return /^[0-9a-f]{40,64}$/.test(told) ? told : null;
+}
+
+/** A repository of two commits, a merge, tags of each kind, a submodule and names that could be ids. */
+function names(formats?: readonly string[]): { dir: string; first: string; head: string } {
+  const dir = git.init(formats);
+  mkdirSync(join(dir, "a/b"), { recursive: true });
+  for (const [name, content] of Object.entries({ "a/b/f": "1", "a/g": "2", "a.x": "3", top: "3", "a-b": "" })) {
+    writeFileSync(join(dir, name), content);
+  }
+  git.run(dir, ["add", "."]);
+  git.run(dir, ["commit", "-qm", "one"]);
+  const first = git.line(dir, "rev-parse", "HEAD");
+  git.run(dir, ["update-index", "--add", "--cacheinfo", `160000,${first},sub`]);
+  const empty = git.write(dir, "blob", "");
+  for (const name of ["r@{1}", "x{y}", "c:d", "w^0"]) {
+    git.run(dir, ["update-index", "--add", "--cacheinfo", "100644", empty, name]);
+  }
+  git.run(dir, ["commit", "-qm", "two"]);
+  git.run(dir, ["branch", "side", first]);
+  git.run(dir, ["update-ref", "refs/remotes/origin/main", first]);
+  git.run(dir, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  git.run(dir, ["symbolic-ref", "refs/heads/gone", "refs/heads/none"]);
+  const tree = git.line(dir, "rev-parse", "HEAD^{tree}");
+  git.run(dir, ["update-ref", "HEAD", git.line(dir, "commit-tree", tree, "-p", "HEAD", "-p", "side", "-m", "three")]);
+  const head = git.line(dir, "rev-parse", "HEAD");
+  for (const [name, object] of [
+    ["v1", "HEAD"],
+    ["v1-again", "v1"],
+    ["of-tree", "HEAD^{tree}"],
+    ["of-blob", "HEAD:top"],
+  ]) {
+    git.run(dir, ["tag", "-a", "-m", "t", name!, object!]);
+  }
+  git.run(dir, ["tag", "light", "HEAD:a"]);
+  for (const name of [first, first.slice(0, 7), "both", "of/both", "a@b"]) {
+    git.run(dir, ["update-ref", `refs/heads/${name}`, head]);
+  }
+  git.run(dir, ["update-ref", "refs/tags/both", first]);
+  return { dir, first, head };
+}
+
+describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
+  const told = (first: string): string[] => [
+    ...`
+      HEAD @ main heads/main refs/heads/main origin origin/main both of/both gone none refs/heads -x a..b
+      a@b a@b^0 main@ @@ @main @^{commit}
+      HEAD^ HEAD^1 HEAD^2 HEAD^3 HEAD^0 HEAD^00 HEAD^^ HEAD^^^ HEAD^2^ @^ @~ HEAD~ HEAD~0 HEAD~1 HEAD~01 HEAD~2 HEAD~3
+      HEAD~1~1 HEAD~1^1 HEAD^~ HEAD~99999999999999999999 HEAD^@ HEAD^! HEAD^- main..side main...side none^ ^ ~ ^{}
+      HEAD^{} HEAD^{commit} HEAD^{tree} HEAD^{blob} HEAD^{tag} HEAD^{object} HEAD^{}^{} HEAD^{foo} HEAD^{
+      HEAD^{tree}^{} HEAD^{tree}^{commit} HEAD^{tree}^0 HEAD^{commit}~1
+      v1 v1^{} v1^{tag} v1^{object} v1^{commit} v1^{tree} v1^{blob} v1^0 v1~1 v1^2 v1^3
+      v1-again v1-again^{} v1-again^{tag} v1-again^{commit} v1-again~1 v1-again:top
+      of-tree^{} of-tree^{tree} of-tree^{commit} of-tree^0 of-tree:a of-tree~1
+      of-blob^{} of-blob^{blob} of-blob^{tree} of-blob: light light:b light^{tree} light^0
+      HEAD: HEAD:a HEAD:a/ HEAD:a/b/f HEAD:a/b/f/ HEAD:a//g HEAD:/a HEAD:a/.. HEAD:none none:a HEAD:. HEAD:a:b HEAD:a/b^
+      HEAD:sub HEAD:sub/ HEAD:sub/x HEAD:top HEAD:top/ HEAD:a/none HEAD^{tree}:a HEAD^0:a HEAD~2:sub HEAD~2:top
+      HEAD:r@{1} HEAD:x{y} HEAD:c:d HEAD:w^0 HEAD:w v1^0:r@{1} v1^{}:c:d
+      ${first} ${first.toUpperCase()} ${first}^0 ${first}^ ${first}:top ${first.slice(0, 12)}^{tree}
+      ${first.slice(0, 8)} ${first.slice(0, 8).toUpperCase()} ${first.slice(0, 7)} ${first.slice(0, 4)}
+      ${first.slice(0, 3)} ${first.slice(0, -1)} ffffffff
+    `
+      .trim()
+      .split(/\s+/),
+    "",
+    "main ",
+    " main",
+    "main\t",
+    "HEAD^{ tree}",
+    ...["", "^0", "^{}", "^{object}", ":a"].map((rest) => "f".repeat(first.length) + rest),
+  ];
+
+  it("gives the id git rev-parse does, loose and packed", () => {
+    const { dir, first, head } = names(formats);
+    const revisions = told(first);
+    // One process for them all; it looks for a full id's object, which rev-parse does not.
+    const missing = "f".repeat(first.length);
+    const printed = git.run(dir, ["cat-file", "--batch-check=%(objectname)"], `${revisions.join("\n")}\n`).toString();
+    const ids = printed.split("\n").map((line) => (/^[0-9a-f]+$/.test(line) ? line : null));
+    const expected = revisions.map((revision, i) => (revision === missing ? missing : ids[i]));
+    expect(expected.filter((id) => id === null).length).toBeGreaterThan(40);
+    const answers = () => {
+      const ids = git.open(dir).resolveSync(revisions)!;
+      return revisions.map((revision, i) => `${revision} = ${ids[i]}`);
+    };
+    const wanted = revisions.map((revision, i) => `${revision} = ${expected[i]}`);
+    expect(answers()).toEqual(wanted);
+    git.run(dir, ["repack", "-adfq"]);
+    git.run(dir, ["pack-refs", "--all"]);
+    expect(answers()).toEqual(wanted);
+    git.run(dir, ["commit-graph", "write", "--reachable"]);
+    expect(answers()).toEqual(wanted);
+    expect(git.open(dir).resolveSync([first, first.slice(0, 7)])).toEqual([first, head]);
+  });
+
+  it("leaves the forms that read a log, the index, messages or the working directory to git", () => {
+    const { dir, first } = names(formats);
+    const revisions = [
+      "HEAD@{0}",
+      "@{1}",
+      "main@{u}",
+      "@{upstream}",
+      "@{-1}",
+      "main@{1 day ago}",
+      "main@{2020-01-01 10:00:00}:a",
+      "v1^{}:r@{1}",
+      "HEAD^{tree}:x{y}",
+      "HEAD^{}x}",
+      ":/one",
+      ":top",
+      ":0:top",
+      "HEAD^{/one}",
+      "HEAD^{/a:b}",
+      "HEAD:./a",
+      "HEAD:../a",
+      `${first}0`,
+      `${first}f^0`,
+      `v1-2-g${first.slice(0, 8)}`,
+      `x-g${first.slice(0, 8)}`,
+      `v1-2-g${first.slice(0, 8)}^0`,
+    ];
+    expect(git.open(dir).resolveSync(revisions)).toEqual(revisions.map(() => undefined));
+  });
+
+  it("gives nothing for a branch with no commit yet, and no answer outside a repository", async () => {
+    const dir = git.init(formats);
+    expect(git.open(dir).resolveSync(["HEAD", "main", "HEAD^"])).toEqual([null, null, null]);
+    expect(git.open(dir).resolveSync([])).toEqual([]);
+    expect(git.open(git.root).resolveSync(["HEAD"])).toBeNull();
+    const full = names(formats).dir;
+    const revisions = ["HEAD", "none", "@{1}"];
+    expect(await git.open(full).resolve(revisions)).toEqual(git.open(full).resolveSync(revisions));
+  });
+
+  it("takes of the objects a short id starts the one that fits what follows it, as git does", () => {
+    const dir = git.init(formats);
+    const { parents, times } = shape(1, 500, false);
+    git.import(dir, parents, times);
+    const blobs = Array.from({ length: 2000 }, (_, i) => `blob\ndata <<.\n${i}\n.\n\n`);
+    git.run(dir, ["fast-import", "--quiet"], blobs.join(""));
+    const groups = new Map<string, string[]>();
+    for (const line of git.lines(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)")) {
+      const digits = line.slice(0, 4);
+      groups.set(digits, [...(groups.get(digits) ?? []), line.slice(line.indexOf(" ") + 1)]);
+    }
+    const shared = [...groups].filter(([, types]) => types.length > 1).map(([digits]) => digits);
+    const kinds = new Set(shared.map((digits) => [...new Set(groups.get(digits))].sort().join()));
+    expect([...kinds]).toEqual(expect.arrayContaining(["blob", "blob,commit", "blob,tree"]));
+    const revisions = shared
+      .slice(0, 40)
+      .flatMap((digits) => ["", "^0", "^{commit}", "^{tree}", ":", ":f1", "^{blob}"].map((rest) => digits + rest));
+    const told = git.run(dir, ["cat-file", "--batch-check=%(objectname)"], revisions.join("\n")).toString().trim();
+    const expected = told.split("\n").map((line) => (line.includes(" ") ? null : line));
+    expect(expected.filter((id) => id !== null).length).toBeGreaterThan(10);
+    for (const [i, id] of git.open(dir).resolveSync(revisions)!.entries()) {
+      const revision = revisions[i]!;
+      expect(id ?? null, revision).toBe(expected[i]);
+      // git fails at several that fit, which is not the same as none: f1 is in no such tree
+      if (!revision.includes(":f1") && expected[i] === null) {
+        expect(id, revision).toBeUndefined();
+      }
+    }
+    const commit = shared.find((digits) => expected[revisions.indexOf(`${digits}^0`)])!;
+    expect(git.open(dir).logSync({ from: commit })).toEqual(git.lines(dir, "log", "--format=%H", commit));
+    const counts = git.line(dir, "rev-list", "--left-right", "--count", `${commit}...b499`).split("\t").map(Number);
+    expect(git.open(dir).aheadBehindSync(commit, "b499")).toEqual({ ahead: counts[0], behind: counts[1] });
+    // these take no such id, whatever it could only mean
+    expect(git.ask(dir, ["merge-base", "--all", commit, "b499"])).toBeNull();
+    expect(git.open(dir).mergeBasesSync(commit, "b499")).toBeNull();
+    expect(git.ask(dir, ["merge-base", "--is-ancestor", commit, "b499"])).toBeNull();
+    expect(git.open(dir).isAncestorSync(commit, "b499")).toBeNull();
+    expect(git.ask(dir, ["for-each-ref", `--merged=${commit}`])).toBeNull();
+    expect(git.open(dir).mergedIntoSync(commit)).toBeNull();
+  });
+
+  it("reads a linked work tree and a bare repository, found from a folder in it too", () => {
+    const { dir, first, head } = names(formats);
+    const linked = join(git.root, `linked-${first}`);
+    git.run(dir, ["worktree", "add", "-q", "--detach", linked, first]);
+    const entry = parsed(dir, `${first}:a/g`);
+    expect(git.open(join(linked, "a")).resolveSync(["HEAD", "main", "HEAD:a/g"])).toEqual([first, head, entry]);
+    const bare = git.init([...formats, "--bare"]);
+    git.run(dir, ["push", "-q", bare, "main"]);
+    for (const root of [bare, join(bare, "objects")]) {
+      expect(git.open(root).resolveSync(["HEAD", "main~2:a/g"]), root).toEqual([head, entry]);
+    }
+  });
+
+  it("takes a tag and its commit that share a short id for two", () => {
+    const dir = git.init(formats);
+    const commit = git.import(dir, [[]], [5]).ids[0]!;
+    const digits = commit.slice(0, 4);
+    const tagOf = (i: number) => `object ${commit}\ntype commit\ntag t\ntagger t <t@t> ${i} +0000\n\nt\n`;
+    const idOf = (text: string) =>
+      createHash(commit.length === 40 ? "sha1" : "sha256")
+        .update(`tag ${text.length}\0${text}`)
+        .digest("hex");
+    let seconds = 0;
+    while (!idOf(tagOf(seconds)).startsWith(digits)) {
+      ++seconds;
+    }
+    const tag = git.write(dir, "tag", tagOf(seconds));
+    expect(tag.slice(0, 4)).toBe(digits);
+    const forms = ["", "^0", "^{commit}", "^{tag}", "^{tree}", ":f0"];
+    const revisions = forms.map((form) => digits + form);
+    expect(
+      git
+        .open(dir)
+        .resolveSync(revisions)!
+        .map((id) => id ?? null),
+    ).toEqual(revisions.map((revision) => parsed(dir, revision)));
+  });
+
+  it("finds an object in an alternate, and in a pack a repack replaces", () => {
+    const { dir, first } = names(formats);
+    const borrower = git.init(formats);
+    writeFileSync(join(borrower, ".git/objects/info/alternates"), `${join(dir, ".git/objects")}\n`);
+    const revisions = [`${first}^0`, first.slice(0, 10), `${first}:a/b/f`];
+    const expected = [first, first, parsed(dir, `${first}:a/b/f`)];
+    expect(git.open(borrower).resolveSync(revisions)).toEqual(expected);
+    git.run(dir, ["repack", "-adq"]);
+    expect(git.open(borrower).resolveSync(revisions)).toEqual(expected);
+  });
+
+  it("does not tell a missing object from one a partial clone has still to fetch", () => {
+    const dir = names(formats).dir;
+    const missing = "e".repeat(git.line(dir, "rev-parse", "HEAD").length);
+    expect(git.open(dir).resolveSync([`${missing}^0`, "eeeeeeee"])).toEqual([null, null]);
+    expect(git.open(dir).readSync([missing])).toEqual([null]);
+    git.run(dir, ["repack", "-adq"]);
+    const pack = join(dir, ".git/objects/pack");
+    writeFileSync(
+      join(
+        pack,
+        readdirSync(pack)
+          .find((name) => name.endsWith(".pack"))!
+          .replace(".pack", ".promisor"),
+      ),
+      "",
+    );
+    expect(git.open(dir).resolveSync([`${missing}^0`, "eeeeeeee"])).toEqual([undefined, undefined]);
+    expect(git.open(dir).readSync([missing])).toEqual([undefined]);
+  });
+});
+
+describe.each(FORMATS)("GitRepository.read, in %s", (_, formats) => {
+  it("gives each object as git cat-file --batch does", async () => {
+    const { dir, first } = names(formats);
+    const bytes = Buffer.from([0, 10, 255, 13, 10, 0]);
+    const binary = git.write(dir, "blob", bytes);
+    const large = git.write(dir, "blob", Buffer.alloc(3 << 20, "line\n"));
+    const revisions = [
+      "HEAD",
+      "v1",
+      "HEAD^{tree}",
+      "HEAD:top",
+      "HEAD:a-b",
+      binary,
+      large,
+      "none",
+      first,
+      "HEAD:none",
+      "@{1}",
+    ];
+    const read = git.open(dir).readSync(revisions)!;
+    for (const [i, revision] of revisions.slice(0, -1).entries()) {
+      const told = git.run(dir, ["cat-file", "--batch"], `${revision}\n`);
+      const got = read[i];
+      const shown = got
+        ? Buffer.concat([Buffer.from(`${got.id} ${got.type} ${got.data.length}\n`), got.data, Buffer.from("\n")])
+        : Buffer.from(`${revision} missing\n`);
+      expect(shown.equals(told), revision).toBe(true);
+    }
+    expect(read.at(-1)).toBeUndefined();
+    expect(read[5]!.data).toEqual(bytes);
+    expect(await git.open(dir).read(revisions)).toEqual(read);
+    const empty = git.run(dir, ["hash-object", "-t", "tree", "--stdin"], "").toString().trim();
+    expect(git.open(dir).readSync([empty])).toEqual([{ id: empty, type: "tree", data: Buffer.alloc(0) }]);
+  });
+
+  it("tells an object that does not read from one that is missing", () => {
+    const dir = names(formats).dir;
+    const id = git.line(dir, "rev-parse", "HEAD:top");
+    const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
+    rmSync(path, { force: true });
+    writeFileSync(path, "no object");
+    expect(git.open(dir).readSync([id, "HEAD:top", "HEAD"])).toEqual([undefined, undefined, expect.anything()]);
+    rmSync(path, { force: true });
+    expect(git.open(dir).readSync([id])).toEqual([null]);
+  });
+});
+
+describe("GitRepository.tree", () => {
+  const shown = (bytes: Buffer | null) => bytes?.toString("latin1").split("\0").slice(0, -1);
+
+  function same(dir: string, revision: string, options: GitTreeOptions): string[] {
+    const { recursive, folders } = options;
+    const args = ["ls-tree", "--full-tree", "-z", ...(recursive ? ["-r"] : []), revision];
+    const expected = shown(git.run(dir, [...args, ...(folders ? ["--", ...folders] : [])]))!;
+    expect(shown(git.open(dir).treeSync(revision, options)), JSON.stringify(options)).toEqual(expected);
+    return expected;
+  }
+
+  it.each(FORMATS)("gives git ls-tree's records, of the names asked alone too, in %s", (_, formats) => {
+    const dir = names(formats).dir;
+    const asked =
+      `a|a/|a/b|a/b/|a a/b|a a/b/|a/b a/b/f|a/ a|a/g|top|top/|top top|sub|sub/|sub/x|a/b/f|a/b/f/|a/b/f/x|none`
+        .concat("|a/none|a.x a|a-|*|a/b top none")
+        .split("|")
+        .map((names) => names.split(" "));
+    for (const recursive of [false, true]) {
+      for (const revision of ["HEAD", "v1-again", "of-tree", "HEAD:a", "HEAD~2"]) {
+        expect(same(dir, revision, { recursive })).not.toEqual([]);
+      }
+      for (const folders of asked) {
+        same(dir, "HEAD", { recursive, folders });
+      }
+      expect(git.open(dir).treeSync("HEAD", { recursive, folders: [] })).toEqual(Buffer.alloc(0));
+    }
+  });
+
+  it.each(FORMATS)("gives modes as git prints them, and a tree as deep as it reads one, in %s", async (_, formats) => {
+    const dir = git.init(formats);
+    const blob = git.write(dir, "blob", "x");
+    const entry = (mode: string, name: string, id: string) =>
+      Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);
+    const modes = ["100600", "100644", "100664", "100755", "100775", "120000", "120777", "160000"];
+    const odd = git.write(dir, "tree", Buffer.concat(modes.map((mode, i) => entry(mode, `f${i}`, blob))));
+    expect(same(dir, odd, { recursive: true })).toHaveLength(modes.length);
+    const path = `${"d/".repeat(2049)}f`;
+    const commit = "commit refs/heads/deep\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
+    git.run(dir, ["fast-import", "--quiet"], `${commit}M 100644 inline ${path}\ndata 1\nx\n`);
+    expect(same(dir, "deep:d", { recursive: true })).toEqual([`100644 blob ${blob}\t${path.slice(2)}`]);
+    expect(await git.open(dir).tree("deep:d", { recursive: true })).not.toBeNull();
+    expect(same(dir, "deep:d", { folders: [path.slice(2)] })).toHaveLength(1);
+    for (const options of [{ recursive: true }, { folders: [path] }]) {
+      expect(() => same(dir, "deep", options)).toThrow("git");
+      expect(git.open(dir).treeSync("deep", options)).toBeNull();
+    }
+  });
+
+  it("gives null for a tree that holds itself", () => {
+    const dir = names().dir;
+    const id = git.line(dir, "rev-parse", "HEAD:a");
+    const entry = Buffer.concat([Buffer.from("40000 d\0"), Buffer.from(id, "hex")]);
+    const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
+    rmSync(path, { force: true });
+    writeFileSync(path, deflateSync(Buffer.concat([Buffer.from(`tree ${entry.length}\0`), entry])));
+    expect(() => same(dir, id, { recursive: true })).toThrow("git");
+    expect(git.open(dir).treeSync(id, { recursive: true })).toBeNull();
+  });
+
+  it("gives null for no tree and for what is no name from the top", () => {
+    const dir = names().dir;
+    for (const revision of ["of-blob", "HEAD:top", "none", "@{1}", "f".repeat(40)]) {
+      expect(git.open(dir).treeSync(revision), revision).toBeNull();
+    }
+    for (const name of ["", "/", "/a", "./a", "a/../a", "a//b"]) {
+      expect(git.open(dir).treeSync("HEAD", { folders: [name] }), name).toBeNull();
+    }
+  });
+});

@@ -7,6 +7,7 @@
 #define _FAST_FS_HASH_GIT_REPOSITORY_H
 
 #include "core/NonCopyable.h"
+#include "git/GitIgnoreRules.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 
@@ -27,7 +28,7 @@ namespace fast_fs_hash {
     std::string gitDir;  // the work tree's own: its HEAD, its index
     std::string commonDir;  // the shared one; gitDir but in a linked work tree
     std::string objects;  // the object store
-    std::string head;  // what gitDir's HEAD holds; empty: it is a symlink
+    std::string head;  // what gitDir's HEAD holds; empty: each call reads it itself, as of a symlink
 
     bool linked() const noexcept { return this->gitDir != this->commonDir; }
 
@@ -57,6 +58,8 @@ namespace fast_fs_hash {
     GitConfigEntries entries;
     std::string top;  // where git puts the work tree, its links followed; empty: none
     bool misplaced = false;  // core.worktree leads to no folder
+    GitRulesConfig rulesConfig = GitRulesConfig::UNTOLD;  // of every entry's read
+    std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
     GitReads reads;
 
     /** Whether git opens the repository, as far as this read tells. */
@@ -82,9 +85,10 @@ namespace fast_fs_hash {
     const std::string asked;  // absolute, `/`-separated
     const GitEnv env;
     const std::string xdgGit;  // git_xdg_dir_
+    const bool revalidate;  // false: what is kept is taken as read
 
-    GitRepository(std::string folder, GitEnv environment) :
-      asked(std::move(folder)), env(std::move(environment)), xdgGit(git_xdg_dir_(this->env)) {}
+    GitRepository(std::string folder, GitEnv environment, bool checks) :
+      asked(std::move(folder)), env(std::move(environment)), xdgGit(git_xdg_dir_(this->env)), revalidate(checks) {}
 
     /** The settings as they are now, read for `files`; null where git finds no repository. A read that failed
      *  (GitConfigEntries::failed) is given too, and never kept. */
@@ -152,25 +156,33 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** Something read, kept for the calls after. */
+    template <typename Part>
+    struct Slot {
+      std::shared_ptr<const Part> part;
+      bool read = false;
+    };
+
     /** What `slot` holds while that is this call's, as `fits` says, and the disk answers as when it was read; else what
      *  `read` gives, kept there unless it failed. The disk is asked outside the lock and read under it: calls at once
-     *  read it once. */
+     *  read it once. Not to be revalidated, the first read is kept, a failed one too. */
     template <typename Part, typename Fits, typename Read>
-    std::shared_ptr<const Part> current_(std::shared_ptr<const Part> & slot, const Fits & fits, const Read & read) {
-      std::shared_ptr<const Part> seen;
+    std::shared_ptr<const Part> current_(Slot<Part> & slot, const Fits & fits, const Read & read) {
+      Slot<Part> seen;
       {
         const std::scoped_lock lock(this->mutex_);
         seen = slot;
       }
-      if (seen != nullptr && fits(*seen) && seen->reads.hold()) {
-        return seen;
+      if (this->revalidate ? seen.part != nullptr && fits(*seen.part) && seen.part->reads.hold() : seen.read) {
+        return seen.part;
       }
       const std::scoped_lock lock(this->mutex_);
-      if (slot != nullptr && slot != seen && fits(*slot)) {
-        return slot;  // read since this call began
+      if (this->revalidate ? slot.part != nullptr && slot.part != seen.part && fits(*slot.part) : slot.read) {
+        return slot.part;  // read since this call began
       }
       std::shared_ptr<const Part> part = read();
-      slot = kept_(part) ? part : nullptr;
+      slot.part = !this->revalidate || kept_(part) ? part : nullptr;
+      slot.read = true;
       return part;
     }
 
@@ -205,6 +217,19 @@ namespace fast_fs_hash {
         const std::string folder = named.empty() || git_absolute_(named) ? named : place.gitDir + "/" + named;
         settings->top = named.empty() ? std::string() : settings->reads.folder(folder);
         settings->misplaced = settings->top.empty();
+      }
+      if (files == GitConfigFiles::ALL) {
+        settings->rulesConfig = git_rules_config_(settings->entries.list, this->env.home);
+        settings->rules = std::make_shared<GitIgnoreRules>(
+          this->env,
+          this->system(),
+          this->xdgGit,
+          place.spelled,
+          place.commonDir,
+          config,
+          settings->rulesConfig == GitRulesConfig::TAKEN,
+          this->revalidate
+        );
       }
       return settings;
     }
@@ -252,6 +277,9 @@ namespace fast_fs_hash {
         }
       }
       place.spelled = this->spell_(place);
+      if (!this->revalidate) {
+        place.head.clear();  // a ref: read at each call
+      }
       return found;
     }
 
@@ -358,8 +386,8 @@ namespace fast_fs_hash {
     std::once_flag unknownOnce_;
     bool systemUnknown_ = false;
     std::mutex mutex_;  // what the two below point at, and their reads
-    std::shared_ptr<const GitPlace> place_;
-    std::array<std::shared_ptr<const GitSettings>, 4> settings_;  // by GitConfigFiles
+    Slot<GitPlace> place_;
+    std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */

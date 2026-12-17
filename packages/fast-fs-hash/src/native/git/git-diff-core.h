@@ -145,8 +145,6 @@ namespace fast_fs_hash {
       bool folder;  // ended in `/`: matches no file
     };
 
-    static constexpr size_t DEPTH_MAX = 2048;  // git's own core.maxTreeDepth
-
     static void setTree_(Side & side) noexcept {
       side.kind = Side::Kind::TREE;
       side.at = side.object.bytes.get();
@@ -161,13 +159,7 @@ namespace fast_fs_hash {
     bool readFolders_() {
       GitNameComposer composer(true);
       for (const std::string & folder : this->options_.folders) {
-        const std::string framed = "/" + folder + (folder.ends_with('/') ? "" : "/");
-        std::string composed = folder;
-        if (
-          folder.empty() || folder.find('\0') != std::string::npos || framed.find("//") != std::string::npos ||
-          framed.find("/./") != std::string::npos || framed.find("/../") != std::string::npos ||
-          !composer.compose(composed) || composed != folder
-        ) {
+        if (!git_names_from_top_(folder, composer)) {
           return false;
         }
         const bool slashed = folder.ends_with('/');
@@ -351,7 +343,7 @@ namespace fast_fs_hash {
           }
           continue;
         }
-        if (frames.size() == DEPTH_MAX) [[unlikely]] {
+        if (frames.size() > GIT_TREE_DEPTH_MAX) [[unlikely]] {
           return false;
         }
         this->path_ += '/';

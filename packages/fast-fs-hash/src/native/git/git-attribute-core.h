@@ -243,8 +243,9 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Finds the states of `path`, below the top; false when only git can tell them. */
-    bool resolve(const std::string & path) {
+    /** Finds the states of `path`, below the top, for a folder's when `folder`; false when only git can tell them. */
+    bool resolve(const std::string & path, bool folder = false) {
+      this->folderAsked_ = folder;
       if (this->onlyGit_) {
         return false;
       }
@@ -315,14 +316,15 @@ namespace fast_fs_hash {
     }
 
     /** `file`'s lines that set a slot: git ignores a negative pattern, and a macro in a file below the top (the
-     *  constructor defines the others); a pattern ending in `/` matches none of the paths, which never do. */
+     *  constructor defines the others). */
     void parse_(GitAttributeFile & file) {
       git_each_line_(file.text, [&](std::string_view each) {
         if (!git_attribute_line_(each, this->line_) || this->line_.macro) {
           return;
         }
         GitAttributeRule rule{.sets = this->sets_(this->line_)};
-        const std::string & pattern = this->line_.name;
+        std::string & pattern = this->line_.name;
+        rule.pattern.dirOnly = git_cut_slash_(pattern);
         if (!rule.sets.empty() && !pattern.starts_with('!') && rule.pattern.parse(pattern)) {
           file.rules.push_back(std::move(rule));
         }
@@ -336,6 +338,9 @@ namespace fast_fs_hash {
       for (size_t i = file.rules.size(); i-- > 0;) {
         const GitAttributeRule & rule = file.rules[i];
         const size_t from = rule.pattern.anchored ? base : name;
+        if (rule.pattern.dirOnly && !this->folderAsked_) {
+          continue;
+        }
         if (rule.pattern.matches(path.c_str() + from, path.size() - from, fold)) {
           this->apply_(rule.sets);
           if (this->undecided_ == 0) {
@@ -370,6 +375,7 @@ namespace fast_fs_hash {
     InIndex inIndex_;
     size_t asked_;  // the first slots
     size_t undecided_ = 0;  // of them, for the path being resolved
+    bool folderAsked_ = false;  // that path is a folder's
     bool onlyGit_;  // git reads a file this cannot find, for every path
     std::vector<GitAttributeFile> outer_;  // the system files, then core.attributesFile
     GitAttributeFile info_;
@@ -455,11 +461,11 @@ namespace fast_fs_hash {
     bool autocrlf_;  // core.autocrlf true or input
   };
 
-  /** The state of the attribute `name` for each of `paths` (absolute, `/`-separated) into `out`, in order, in the work
-   *  tree of `repository`; none when only git can tell. */
+  /** The state of the attribute `name` for each of `paths` (absolute, `/`-separated; one ending in `/` is a folder)
+   *  into `out`, in order, in the work tree of `repository`; none when only git can tell. */
   inline void git_attribute_run(
     GitRepository & repository,
-    const std::vector<std::string> & paths,
+    std::vector<std::string> paths,
     const std::string & name,
     std::vector<std::optional<std::string>> & out
   ) {
@@ -468,10 +474,7 @@ namespace fast_fs_hash {
       return;
     }
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-    if (
-      settings == nullptr || !settings->hasTree() ||
-      git_rules_config_(settings->entries.list, repository.env.home) == GitRulesConfig::REFUSED
-    ) {
+    if (settings == nullptr || !settings->hasTree() || settings->rulesConfig == GitRulesConfig::REFUSED) {
       return;
     }
     const std::string index = repository.indexFile(*settings);
@@ -509,7 +512,8 @@ namespace fast_fs_hash {
       {name}
     );
     for (size_t i = 0; i < paths.size(); ++i) {
-      if (!settings->holds(paths[i]) || !values.resolve(paths[i])) {
+      const bool folder = git_cut_slash_(paths[i]);
+      if (!settings->holds(paths[i]) || !values.resolve(paths[i], folder)) {
         continue;
       }
       if (const std::string_view state = values.state(0); state.data() != nullptr) {

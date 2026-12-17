@@ -171,6 +171,26 @@ export interface NativeGitInfo {
   sha256: boolean;
 }
 
+/** What a call about revisions starts with: the repository, then whether git reads `refs/replace`. */
+export type NativeGitHistoryArgs = [repository: NativeGitRepository, replaced: boolean];
+
+type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
+export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
+export type NativeGitTree = [
+  ...NativeGitHistoryArgs,
+  revision: string,
+  recursive: boolean,
+  folders: readonly string[] | undefined,
+];
+export type NativeGitLog = [
+  ...NativeGitHistoryArgs,
+  from: readonly string[],
+  not: readonly string[],
+  firstParent: boolean,
+  limit: number | undefined,
+  message: string | undefined,
+];
+
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
  *  JS-side. `types` holds `WatchEventType` codes (1=create, 2=update, 3=delete, 4=git). */
@@ -464,21 +484,16 @@ export interface BindingExportNative {
     follow: boolean,
   ): boolean;
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. */
-  gitRepositoryCreate(this: void, root: string, env: NativeGitRepositoryEnv): NativeGitRepository;
+  gitRepositoryCreate(this: void, root: string, env: NativeGitRepositoryEnv, revalidate: boolean): NativeGitRepository;
   /** null where git fails or only git can tell, as every call's answer. */
   gitInfo(this: void, repository: NativeGitRepository): Promise<NativeGitInfo | null>;
   gitInfoSync(this: void, repository: NativeGitRepository): NativeGitInfo | null;
-  /** Each path's status code (an index into GIT_STATUS_NAMES). */
-  gitStatus(
-    this: void,
-    repository: NativeGitRepository,
-    paths: readonly string[],
-    ignored: boolean,
-  ): Promise<Uint8Array>;
-  gitStatusSync(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): Uint8Array;
-  /** Per path 1 when the ignore rules leave it out, 0 when not, 2 where only git can tell. */
-  gitIgnored(this: void, repository: NativeGitRepository, paths: readonly string[]): Promise<Uint8Array>;
-  gitIgnoredSync(this: void, repository: NativeGitRepository, paths: readonly string[]): Uint8Array;
+  /** Per path a character, its code the status' (an index into GIT_STATUS_NAMES). */
+  gitStatus(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): Promise<string>;
+  gitStatusSync(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): string;
+  /** Per path a character, its code 1 when the ignore rules leave it out, 0 when not, 2 where only git can tell. */
+  gitIgnored(this: void, repository: NativeGitRepository, paths: readonly string[]): Promise<string>;
+  gitIgnoredSync(this: void, repository: NativeGitRepository, paths: readonly string[]): string;
   /** The attribute `name`'s state for each path, null where only git can tell. */
   gitAttribute(
     this: void,
@@ -525,6 +540,32 @@ export interface BindingExportNative {
    *  ended by NUL. */
   gitWorktrees(this: void, repository: NativeGitRepository, envDecides: boolean): Promise<string | null>;
   gitWorktreesSync(this: void, repository: NativeGitRepository, envDecides: boolean): string | null;
+  /** A line per revision: its id, empty for none, `?` where only git can tell. */
+  gitResolve(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
+  gitResolveSync(this: void, ...args: NativeGitRevisions): Buffer | null;
+  /** As gitResolve, an id followed by the object's type and size, then on the next line its bytes. */
+  gitRead(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
+  gitReadSync(this: void, ...args: NativeGitRevisions): Buffer | null;
+  gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
+  gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
+  /** An id a line. */
+  gitMergeBases(this: void, ...args: NativeGitHistoryPair): Promise<Buffer | null>;
+  gitMergeBasesSync(this: void, ...args: NativeGitHistoryPair): Buffer | null;
+  /** `1` or `0`. */
+  gitIsAncestor(this: void, ...args: NativeGitHistoryPair): Promise<Buffer | null>;
+  gitIsAncestorSync(this: void, ...args: NativeGitHistoryPair): Buffer | null;
+  /** Two numbers parted by a space. */
+  gitAheadBehind(this: void, ...args: NativeGitHistoryPair): Promise<Buffer | null>;
+  gitAheadBehindSync(this: void, ...args: NativeGitHistoryPair): Buffer | null;
+  /** An id a line. */
+  gitLog(this: void, ...args: NativeGitLog): Promise<Buffer | null>;
+  gitLogSync(this: void, ...args: NativeGitLog): Buffer | null;
+  /** The lines of gitRefList. */
+  gitMergedInto(
+    this: void,
+    ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]
+  ): Promise<Buffer | null>;
+  gitMergedIntoSync(this: void, ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]): Buffer | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

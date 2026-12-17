@@ -246,6 +246,7 @@ namespace fast_fs_hash {
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile as written
     bool attrTree = false;  // attr.tree: git reads the tree's attributes from a commit, not from disk
+    bool commitGraph = true;  // core.commitGraph
     bool sparseCheckout = false;  // core.sparseCheckout
     bool sparseExpectsFiles = false;  // sparse.expectFilesOutsideOfPatterns
   };
@@ -805,6 +806,8 @@ namespace fast_fs_hash {
           config.attributesFile = std::move(value);
         } else if (section == Section::ATTR && key == "tree") {
           config.attrTree = true;
+        } else if (section == Section::CORE && key == "commitgraph") {
+          config.commitGraph = git_config_bool_(value, bare);
         } else if (section == Section::CORE && key == "sparsecheckout") {
           config.sparseCheckout = git_config_bool_(value, bare);
         } else if (section == Section::SPARSE && key == "expectfilesoutsideofpatterns") {

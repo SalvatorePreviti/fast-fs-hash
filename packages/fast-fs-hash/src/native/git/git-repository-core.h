@@ -77,7 +77,7 @@ namespace fast_fs_hash {
    public:
     std::shared_ptr<const GitSettings> settings;
     size_t oidSize = 20;
-    std::unique_ptr<GitObjectStore> store;  // packs are named by what they hold, and listed again at a miss
+    std::unique_ptr<GitObjectStore> store;  // packs are named by what they hold, and listed again at the first miss
     GitIndexTable index;  // empty until readIndex
 
     /** Opens the objects of `repository` by `opened`, its settings or null; false where only git can read it, or where

@@ -1,7 +1,7 @@
 /**
- * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env) gives the
- * handle each call takes first. A call is one type, which its Sync function runs here and its other one on the pool;
- * paths are absolute and `/`-separated, null answers where only git can tell.
+ * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env, revalidate)
+ * gives the handle each call takes first. A call is one type, which its Sync function runs here and its other one on
+ * the pool; paths are absolute and `/`-separated, null answers where only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REPOSITORY_BINDING_H
@@ -53,10 +53,9 @@ namespace fast_fs_hash {
     return out;
   }
 
+  /** A code per character: a string crosses for a fraction of a typed array's cost. */
   static Napi::Value git_codes_to_js_(Napi::Env env, const std::vector<uint8_t> & codes) {
-    auto out = Napi::Uint8Array::New(env, codes.size());
-    std::ranges::copy(codes, out.Data());
-    return out;
+    return Napi::String::New(env, std::string(codes.begin(), codes.end()));
   }
 
   /** What every call has: each adds `run` and `result`, and is made from its function's arguments. */
@@ -90,7 +89,7 @@ namespace fast_fs_hash {
     bool told = false;
   };
 
-  /** (handle, paths[], ignored) → Uint8Array, an index into the JS side's GIT_STATUS_NAMES per path */
+  /** (handle, paths[], ignored) → string, an index into the JS side's GIT_STATUS_NAMES per character */
   struct GitStatusCall : GitCall {
     static constexpr bool WALK = true;
 
@@ -108,7 +107,7 @@ namespace fast_fs_hash {
     bool ignored;
   };
 
-  /** (handle, paths[]) → Uint8Array, a GIT_IGNORED_* per path */
+  /** (handle, paths[]) → string, a GIT_IGNORED_* per character */
   struct GitIgnoredCall : GitCall {
     static constexpr bool WALK = true;
 
@@ -137,7 +136,7 @@ namespace fast_fs_hash {
     explicit GitAttributeCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])), name(git_text_(info[2])) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      git_attribute_run(repository, this->paths, this->name, this->states);
+      git_attribute_run(repository, std::move(this->paths), this->name, this->states);
     }
 
     Napi::Value result(Napi::Env env) const {
@@ -306,7 +305,7 @@ namespace fast_fs_hash {
   using GitDiffTreesCall = GitBytesCall<GitDiffOptions, git_diff_run, false>;
   using GitShortIdCall = GitBytesCall<GitShortIdOptions, git_short_id_run, false>;
 
-  /** gitRepositoryCreate(root, env) → the handle, which a worker shares; reads no file */
+  /** gitRepositoryCreate(root, env, revalidate) → the handle, which a worker shares; reads no file */
   static Napi::Value bindGitRepositoryCreate(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!info[0].IsString() || !info[1].IsObject()) {
@@ -314,7 +313,9 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
     auto * handle = new GitRepositoryHandle(
-      std::make_shared<GitRepository>(git_text_(info[0]), git_env_from_js(info[1].As<Napi::Object>()))
+      std::make_shared<GitRepository>(
+        git_text_(info[0]), git_env_from_js(info[1].As<Napi::Object>()), info[2].ToBoolean()
+      )
     );
     return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env, GitRepositoryHandle * owned) {
       delete owned;

@@ -12,6 +12,15 @@ export interface GitRepositoryOptions {
   /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}. Default
    *  `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
+   *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}. Default `true`.
+   *
+   *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored} and
+   *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path and
+   *  what that folder is, which grow with the folders asked about, to a bound when `true`. Read at each call in both
+   *  cases: the index, the refs, the objects, the attributes files, the ignore files of {@link GitRepository.untracked}
+   *  and the paths asked about. */
+  revalidate?: boolean | undefined;
 }
 
 /** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */
@@ -64,7 +73,7 @@ export interface GitStatusOptions {
    *
    * An untracked file answers `"unknown"` where only git can tell its rules: a `.gitignore` above it is marked
    * skip-worktree; its name is not ASCII under `core.precomposeUnicode`; or {@link GitRepository.isIgnored} answers
-   * `null` for every path.
+   * `null` for it.
    */
   ignored?: boolean | undefined;
 }
@@ -180,4 +189,45 @@ export interface GitDiffTreesOptions {
 export interface GitShortIdOptions {
   /** The least digits to give, as `--short=<length>`: 4 at least. Default `core.abbrev`'s. */
   length?: number | undefined;
+}
+
+/** An object of a repository, as {@link GitRepository.read} gives it. */
+export interface GitObject {
+  readonly id: string;
+  readonly type: "commit" | "tree" | "blob" | "tag";
+  /** As git stores it. Objects read in one call share their memory. */
+  readonly data: Buffer;
+}
+
+/** Options for {@link GitRepository.tree}. */
+export interface GitTreeOptions {
+  /** The files and submodules of every folder below, in place of the folders. Default `false`. */
+  recursive?: boolean | undefined;
+  /** Only what has one of these names from the top: a folder's own entry (or, `recursive`, what is in it), with a `/`
+   *  at its end the entries in it. None (`[]`) lists nothing. Default everything. */
+  folders?: readonly string[] | undefined;
+}
+
+/** What {@link GitRepository.aheadBehind} counts. */
+export interface GitAheadBehind {
+  /** The commits `left` leads to and `right` does not. */
+  readonly ahead: number;
+  /** Those `right` leads to and `left` does not. */
+  readonly behind: number;
+}
+
+/** Options for {@link GitRepository.log}. */
+export interface GitLogOptions {
+  /** Where to start. Default `HEAD`. */
+  from?: string | readonly string[] | undefined;
+  /** Leave out the commits these lead to, through every parent. */
+  not?: string | readonly string[] | undefined;
+  /** Follow the first parent of a merge alone. Default `false`. */
+  firstParent?: boolean | undefined;
+  /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
+   *  Default all. */
+  limit?: number | undefined;
+  /** Only commits whose message holds this text, each letter as written. A line end parts texts of which one is enough,
+   *  as for git. */
+  message?: string | undefined;
 }
