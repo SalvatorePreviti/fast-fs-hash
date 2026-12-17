@@ -360,10 +360,9 @@ namespace fast_fs_hash {
     }
     return true;
   }
-  /** Each entry of the index `path`, a split one's shared part in `gitDir`, as `each(name, entry)`: a split index's
-   * named entries, then its shared index's not deleted, a replaced one with the split index's entry for it (in order:
-   * they have no name). False, after calling `each` for what read, when the index or its shared index cannot be read
-   * whole. */
+  /** Each entry of the index `path` as `each(name, entry)`: its own named ones, then those its shared index in
+   * `gitDir` holds, but the deleted, a replaced one as replaced (by order: those have no name). False, after `each` of
+   * what read, when either cannot be read whole. */
   template <typename Each>
   bool git_index_each_(const std::string & path, const std::string & gitDir, size_t oidSize, Each && each) {
     GitIndexEntries entries(path, oidSize);

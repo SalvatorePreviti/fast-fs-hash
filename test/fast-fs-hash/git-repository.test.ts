@@ -324,9 +324,10 @@ describe.each(FORMATS)("GitRepository: how a repository is set up, %s", (_name, 
     SWITCHES.map((_, i) => (bits & (1 << i)) !== 0),
   );
 
-  it.each(CROSSED.map((on) => ({ on, name: SWITCHES.filter((_, i) => on[i]).join(", ") || "none" })))(
+  it.each(CROSSED.map((on): [string, boolean[]] => [SWITCHES.filter((_, i) => on[i]).join(", ") || "none", on]))(
     "finds what git finds from the top, below it and in the git directory: %s",
-    async ({ on: [file, worktree, bare, gitDir, workTree] }) => {
+    async (_name, on) => {
+      const [file, worktree, bare, gitDir, workTree] = on;
       const dir = `${TMP_DIR}/set${dirSeq++}`;
       const other = `${dir}-other`;
       const found = file ? `${dir}-git` : `${dir}/.git`;
