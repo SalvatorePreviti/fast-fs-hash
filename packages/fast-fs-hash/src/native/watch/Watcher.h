@@ -124,7 +124,7 @@ namespace fast_fs_hash {
     WatchRootKind kind = WatchRootKind::Absent;
     uint64_t dev = 0;
     uint64_t ino = 0;
-    bool lost = false;  // its watch ended (Watcher::rootLost): the next check moves it whatever is at its path
+    bool lost = false;  // its watch ended or a read missed it (rootLost, rootAway): the next check moves it
   };
 
   /** A backend's baseline and the targets it was taken for: what a rebuild or a swap hands over. */
@@ -552,6 +552,13 @@ namespace fast_fs_hash {
       if (it != this->presence_.end()) {
         it->second.lost = true;
       }
+    }
+
+    /** On any thread: a read found root `path` not resolving. Back unchanged by the next check it would move nothing
+     *  there, though nothing watches it or holds its entries: that check moves it whatever is at its path then. */
+    void rootAway(const std::string & path) {
+      const std::scoped_lock lk(this->inboxMu_);
+      this->rootsAway_.push_back(path);
     }
 
     /** Keepalive rides on `deliverAsync_`: it is the one handle every backend owns
@@ -990,6 +997,10 @@ namespace fast_fs_hash {
     /** Stat every root; let the backend rewatch every root that moved (onPresenceChanged), which reports what
      *  changed, the root's own path included. Defined in PollBackend.h. */
     void checkPresence_(bool barrier);
+
+    /** Each root rootAway() named is moved by this check, but one recorded absent: its return moves it, and a root
+     *  still missing would else be rebuilt at every check. */
+    void takeRootsAway_();
 
     static void debounce_timer_cb_(uv_timer_t * handle) {
       auto * self = static_cast<Watcher *>(handle->data);
@@ -1488,6 +1499,7 @@ namespace fast_fs_hash {
     // Cross-thread inbox for off-loop backends (events + errors, guarded by inboxMu_).
     std::mutex inboxMu_;
     std::vector<RawEvent> inbox_;
+    std::vector<std::string> rootsAway_;  // rootAway()'s, until the next check (inboxMu_)
     std::vector<std::pair<std::string, std::string>> errorInbox_;  // (message, code)
     uint64_t inboxBarrierMet_ = 0;  // highest barrier a backend met
 
