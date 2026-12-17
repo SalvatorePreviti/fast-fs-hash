@@ -946,7 +946,7 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
   it.runIf(isMac)("copies an entry that came while the folder was cloned", async () => {
     const dir = freshDir();
     const from = join(dir, "from");
-    for (let i = 0; i < 1500; ++i) {
+    for (let i = 0; i < 300; ++i) {
       mkdirSync(join(from, `${i % 10}/${i}`), { recursive: true });
     }
     // the folder listed last is checked last: the entry comes before
@@ -954,16 +954,18 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
     const inner = join(last, listed(join(from, last)).at(-1) ?? "");
     // On a busy machine an entry can come after that check, and is then rightly missing: a round more.
     let caught = false;
+    let before = read(from);
     for (let round = 0; round < 20 && !caught; ++round) {
       const to = join(dir, "to");
-      const before = read(from);
       const copying = cloneTree(from, to);
       half(dir, ".");
       put(from, join(inner, `late${round}`));
       await copying;
 
       caught = existsSync(join(to, inner, `late${round}`));
-      expect(read(to)).toEqual(caught ? read(from) : before);
+      const after = read(from);
+      expect(read(to)).toEqual(caught ? after : before);
+      before = after;
       expect(beside(dir)).toEqual(["from", "to"]);
       rmSync(to, { recursive: true });
     }

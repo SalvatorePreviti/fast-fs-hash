@@ -173,9 +173,13 @@ namespace fast_fs_hash {
   };
 
   /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened). `noFollow`: git reads a
-   *  tree's `.gitignore` only when it is a regular file. */
+   *  tree's `.gitignore` only when it is a regular file. POSIX, given `folderFd`: `path` is relative to that folder. */
   inline GitFileRead git_read_(
-    const std::string & path, std::string & out, bool noFollow = false, GitFileStamp * stamp = nullptr
+    const std::string & path,
+    std::string & out,
+    bool noFollow = false,
+    GitFileStamp * stamp = nullptr,
+    [[maybe_unused]] int folderFd = -1
   ) {
     out.clear();
 #ifdef _WIN32
@@ -200,18 +204,22 @@ namespace fast_fs_hash {
     std::fclose(f);
     return ok ? GitFileRead::READ : GitFileRead::OTHER;
 #else
-    const int fd =
-      ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0));  // a FIFO never blocks
+    const int at = folderFd < 0 ? AT_FDCWD : folderFd;
+    const int fd = ::openat(
+      at, path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0)
+    );  // a FIFO never blocks
+    struct stat st;
     if (fd < 0) {
       const GitFileRead failed = errno == ENOENT || errno == ENOTDIR ? GitFileRead::ABSENT
         : errno == EACCES                                            ? GitFileRead::DENIED
                                                                      : GitFileRead::OTHER;
-      if (stamp != nullptr) {
-        *stamp = failed == GitFileRead::ABSENT ? GitFileStamp() : git_stamp_(path, noFollow);  // there but unreadable
+      if (stamp != nullptr) {  // there but unreadable
+        const bool found =
+          failed != GitFileRead::ABSENT && ::fstatat(at, path.c_str(), &st, noFollow ? AT_SYMLINK_NOFOLLOW : 0) == 0;
+        *stamp = found ? git_stamp_of_(st) : GitFileStamp();
       }
       return failed;
     }
-    struct stat st;
     const GitFileStamp fileStamp = ::fstat(fd, &st) == 0 ? git_stamp_of_(st) : GitFileStamp();
     if (stamp != nullptr) {
       *stamp = fileStamp;
@@ -235,9 +243,13 @@ namespace fast_fs_hash {
 
   /** git_read_ for a file that gives nothing when it cannot be read, whatever the reason. */
   inline bool git_read_file_(
-    const std::string & path, std::string & out, bool noFollow = false, GitFileStamp * stamp = nullptr
+    const std::string & path,
+    std::string & out,
+    bool noFollow = false,
+    GitFileStamp * stamp = nullptr,
+    int folderFd = -1
   ) {
-    return git_read_(path, out, noFollow, stamp) == GitFileRead::READ;
+    return git_read_(path, out, noFollow, stamp, folderFd) == GitFileRead::READ;
   }
 
   /** Whether `path` exists (a folder or a file: `.git` is either). */

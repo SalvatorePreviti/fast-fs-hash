@@ -14,6 +14,7 @@
 #include "watch/WatchSnapshotFormat.h"
 #include "watch/WatchTypes.h"
 #include "watch/Watcher.h"
+#include "watch/Watcher_impl.h"
 #include "watch/backends/FSEventsBackend.h"
 #include "watch/backends/InotifyBackend.h"  // IWYU pragma: keep
 #include "watch/backends/KqueueBackend.h"  // IWYU pragma: keep
