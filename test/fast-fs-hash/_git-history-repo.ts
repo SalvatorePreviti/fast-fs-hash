@@ -5,15 +5,14 @@ import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { numbers } from "./_git-untracked-tree";
+import { gitIs } from "./_git-version";
 
 export type Env = Record<string, string | undefined>;
-
-const [major, minor] = execFileSync("git", ["version"], { encoding: "utf8" }).match(/\d+/g)!.map(Number);
 
 /** `git init`'s options for the formats git 2 makes a repository in and those git 3 does, as this git knows them. */
 export const FORMATS: readonly (readonly [string, readonly string[]])[] = [
   ["git 2's formats", ["--object-format=sha1"]],
-  ["git 3's formats", ["--object-format=sha256", ...(major! > 2 || minor! >= 45 ? ["--ref-format=reftable"] : [])]],
+  ["git 3's formats", ["--object-format=sha256", ...(gitIs(45) ? ["--ref-format=reftable"] : [])]],
 ];
 
 /** Without the upkeep a command may leave running, which would move the objects under the test. */

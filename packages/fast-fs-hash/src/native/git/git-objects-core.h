@@ -31,6 +31,8 @@ namespace fast_fs_hash {
 
   inline constexpr size_t GIT_OID_MAX = 32;
   inline constexpr size_t GIT_OBJECT_MAX = size_t{512} << 20;  // git's own core.bigFileThreshold
+  inline constexpr size_t GIT_TREE_DEPTH_MAX =
+    2048;  // core.maxTreeDepth's default: git fails on a path in more folders
   inline constexpr size_t GIT_CHAIN_MAX = 10000;  // a delta or tag chain past this is a cycle: pack.depth ends at 4095
   inline constexpr size_t GIT_ALTERNATES_DEPTH = 5;  // git follows no deeper alternate
 
@@ -421,24 +423,14 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** Whether the object `oid` is there, read or not. */
-    bool has(const uint8_t * oid) {
-      if (this->isEmptyTree_(oid) || (!this->packsListed_ && this->hasLoose_(oid))) {
-        return true;
-      }
-      if (!this->packsListed_) {
-        this->listPacks_();
-      }
-      if (this->hasPacked_(oid) || this->hasLoose_(oid)) {
-        return true;
-      }
-      this->listPacks_();  // a repack may have moved it since
-      return this->hasPacked_(oid);
-    }
-
-    /** Asked after a miss: whether git would find the object nowhere either, as each folder it reads is read here and
+    /** Asked after a miss: whether every object git would find is found here too, as each folder it reads is read and
      * no other repository has promised any. */
-    bool complete() const noexcept { return this->whole_ && !this->promised_; }
+    bool complete() const noexcept { return this->packsListed_ && this->whole_ && !this->promised_; }
+
+    /** Asked of `oid` after it did not read: whether git finds it nowhere either, rather than unreadable. */
+    bool absent(const uint8_t * oid) const {
+      return this->complete() && !this->hasPacked_(oid) && !this->hasLoose_(oid);
+    }
 
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
@@ -476,27 +468,29 @@ namespace fast_fs_hash {
       };
       std::string shard;
       git_append_hex_(shard, least, 1);
-      this->listPacks_();
-      for (const Folder & folder : this->folders_) {
-        if (folder.multi) {
-          packed(folder.index);
-        }
-        for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
-          if (!folder.packs[i]->hasIndex()) {
+      this->needPacks_();
+      do {
+        for (const Folder & folder : this->folders_) {
+          if (folder.multi) {
+            packed(folder.index);
+          }
+          for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
+            if (!folder.packs[i]->hasIndex()) {
+              return false;
+            }
+            packed(*folder.packs[i]);
+          }
+          const bool listed = git_list_names_(folder.path + "/" + shard, [&](std::string_view name) {
+            uint8_t oid[GIT_OID_MAX];
+            if (git_parse_oid_(std::string(shard).append(name), size, oid) && starts(oid)) {
+              take(oid);
+            }
+          });
+          if (!listed) {
             return false;
           }
-          packed(*folder.packs[i]);
         }
-        const bool listed = git_list_names_(folder.path + "/" + shard, [&](std::string_view name) {
-          uint8_t oid[GIT_OID_MAX];
-          if (git_parse_oid_(std::string(shard).append(name), size, oid) && starts(oid)) {
-            take(oid);
-          }
-        });
-        if (!listed) {
-          return false;
-        }
-      }
+      } while (found.empty() && this->relistPacks_());
       std::ranges::sort(found);
       const auto again = std::ranges::unique(found);
       found.erase(again.begin(), again.end());
@@ -510,7 +504,7 @@ namespace fast_fs_hash {
     /** How many digits of `oid` git prints to tell it from every other object: `least`, or (0) as many as git takes for
      *  this many objects, and more while another shares them. 0 where only git can tell. */
     size_t shortest(const uint8_t * oid, size_t least) {
-      this->listPacks_();
+      this->needPacks_();
       uint64_t packed = 0;
       uint64_t loose = 0;
       size_t digits = least;
@@ -642,8 +636,7 @@ namespace fast_fs_hash {
       if (this->readPacked_(oid, out, sizeOnly) || this->readLoose_(oid, out, sizeOnly)) {
         return true;
       }
-      this->listPacks_();  // a repack may have moved it since
-      return this->readPacked_(oid, out, sizeOnly);
+      return this->relistPacks_() && this->readPacked_(oid, out, sizeOnly);
     }
 
     void addFolder_(const std::string & path, size_t depth) {
@@ -686,6 +679,23 @@ namespace fast_fs_hash {
       }
     }
 
+    void needPacks_() {
+      if (!this->packsListed_) {
+        this->listPacks_();
+      }
+    }
+
+    /** At the first miss lists the packs again, as a repack may have moved the object since; false at later ones, as a
+     *  listing maps each pack's index. */
+    bool relistPacks_() {
+      if (this->packsRelisted_) {
+        return false;
+      }
+      this->packsRelisted_ = true;
+      this->listPacks_();
+      return true;
+    }
+
     void listPacks_() {
       this->packsListed_ = true;
       this->known_.clear();
@@ -726,8 +736,8 @@ namespace fast_fs_hash {
       }
     }
 
-    bool hasPacked_(const uint8_t * oid) {
-      return std::ranges::any_of(this->folders_, [oid](Folder & folder) {
+    bool hasPacked_(const uint8_t * oid) const {
+      return std::ranges::any_of(this->folders_, [oid](const Folder & folder) {
         if (folder.multi && folder.index.offsetOf(oid).second != GitPack::NOT_HERE) {
           return true;
         }
@@ -1076,6 +1086,7 @@ namespace fast_fs_hash {
     bool whole_ = true;  // every objects folder git reads is in folders_ and was listed
     bool promised_ = false;  // a partial clone: git fetches an object it misses
     bool packsListed_ = false;
+    bool packsRelisted_ = false;
     std::vector<Known> known_;
     size_t knownBytes_ = 0;
     size_t knownNext_ = 0;

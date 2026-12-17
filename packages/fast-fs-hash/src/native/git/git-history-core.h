@@ -29,7 +29,17 @@ namespace fast_fs_hash {
   enum class GitFound : uint8_t {
     YES,
     NONE,  // there is no such thing
-    UNTOLD,  // only git can tell
+    OTHER,  // it leads to an object of another type
+    LOST,  // it leads to an object that is not there
+    UNTOLD,  // only git can tell, as where an object does not read
+  };
+
+  /** The commits whose being there the commit-graph's word is enough for, where the others' objects are read. */
+  enum class GitGraphWord : uint8_t {
+    NONE = 0,
+    LED_TO = 1,  // by a tag
+    NAMED = 2,  // the one asked for itself
+    ALL = 3,
   };
 
   /** The time in what follows a commit's parents, as git reads it to order by: 0 for none, one before 1970 wrapped. */
@@ -206,36 +216,40 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded. `given`: named by the caller, so that the
-     *  graph's word is not enough for its being there. NONE for another object too. */
-    GitFound peel(const uint8_t * oid, bool given, uint32_t & commit) {
+    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded. */
+    GitFound peel(const uint8_t * oid, GitGraphWord word, uint32_t & commit) {
       uint8_t at[GIT_OID_MAX];
       std::memcpy(at, oid, this->oidSize_);
+      GitObject object;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
-        if (this->graph_.find(at, commit) && (depth != 0 || !given || this->objects_.has(at))) {
+        const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
+        const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
+        if (this->known_(at, commit) && (enough || !this->inGraph(commit))) {
           return GitFound::YES;
         }
-        GitObject object;
         if (!this->objects_.read(at, object)) {
-          return this->missing(at);
+          return this->missing(at, depth != 0);
         }
         if (object.type == GIT_OBJECT_COMMIT) {
           commit = this->number(at);
-          return this->load(commit) ? GitFound::YES : GitFound::UNTOLD;
+          return this->inGraph(commit) || this->take_(commit, object.text()) ? GitFound::YES : GitFound::UNTOLD;
+        }
+        if (object.type != GIT_OBJECT_TAG) {
+          return GitFound::OTHER;
         }
         if (
-          object.type != GIT_OBJECT_TAG || !object.text().starts_with("object ") ||
+          !object.text().starts_with("object ") ||
           !git_parse_oid_(object.text().substr(7, this->oidSize_ * 2), this->oidSize_, at)
         ) {
-          return GitFound::NONE;
+          return GitFound::UNTOLD;
         }
       }
       return GitFound::UNTOLD;
     }
 
-    /** What an object that did not read comes to: NONE where git finds none either. */
-    GitFound missing(const uint8_t * oid) {
-      return this->objects_.has(oid) || !this->objects_.complete() ? GitFound::UNTOLD : GitFound::NONE;
+    /** What an object that did not read comes to; `led`: another led to it. */
+    GitFound missing(const uint8_t * oid, bool led = false) const {
+      return !this->objects_.absent(oid) ? GitFound::UNTOLD : led ? GitFound::LOST : GitFound::NONE;
     }
 
     GitObjectStore & objects() const noexcept { return this->objects_; }
@@ -250,6 +264,19 @@ namespace fast_fs_hash {
       bool loaded = false;
       bool shallow = false;  // git has no parents of it
     };
+
+    /** The number of `oid` into `commit` where it is in the graph or loaded; else false. */
+    bool known_(const uint8_t * oid, uint32_t & commit) noexcept {
+      if (this->graph_.find(oid, commit)) {
+        return true;
+      }
+      const uint32_t slot = this->slots_.empty() ? EMPTY : this->slotOf_(oid);
+      if (slot == EMPTY || !this->nodes_[slot].loaded) {
+        return false;
+      }
+      commit = this->graph_.count() + slot;
+      return true;
+    }
 
     Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_.count()]; }
 

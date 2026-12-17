@@ -62,7 +62,8 @@ export interface GitLogOptions extends GitHistoryOptions {
   not?: string | readonly string[] | undefined;
   /** Follow the first parent of a merge alone. Default: `false`. */
   firstParent?: boolean | undefined;
-  /** The most commits to give. Default: no end. */
+  /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
+   *  Default: all. */
   limit?: number | undefined;
   /** Only commits whose message holds this text, each letter as written. A line end parts texts of which one is enough,
    *  as for git. */
@@ -130,12 +131,12 @@ const listOf = (value: string | readonly string[] | undefined): readonly string[
 type LogArgs = [readonly string[], readonly string[], boolean, number | undefined, string | undefined];
 
 function logArgs(options: GitLogOptions | undefined): LogArgs {
-  const limit = options?.limit;
+  const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
   return [
     listOf(options?.from ?? "HEAD"),
     listOf(options?.not),
     options?.firstParent ?? false,
-    limit === undefined ? undefined : Math.min(0xffffffff, Math.max(0, Math.trunc(limit) || 0)),
+    limit < 0 ? undefined : Math.min(0xffffffff, limit),
     options?.message,
   ];
 }
@@ -261,8 +262,8 @@ export function gitAheadBehindSync(left: string, right: string, options?: GitHis
 }
 
 /**
- * The ids of the commits `git log` shows, in its order; its `log.*` and `grep.*` config is not read. With `not`, exact
- * as {@link gitAheadBehind} is, and at its cost. Runs on the native thread pool.
+ * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config is not read. With
+ * `not`, exact as {@link gitAheadBehind} is, and at its cost. Runs on the native thread pool.
  * @returns The ids, or `null`, as at a `message` to search in an encoding other than UTF-8 and ISO-8859-1.
  */
 export async function gitLog(options?: GitLogOptions): Promise<string[] | null> {

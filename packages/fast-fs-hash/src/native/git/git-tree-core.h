@@ -51,7 +51,10 @@ namespace fast_fs_hash {
         const Asked asked = folder.whole ? Asked{.itself = true} : this->asks_(entry.mode);
         if (entry.mode == GIT_MODE_FOLDER && (asked.below || (this->recursive_ && asked.itself))) {
           GitObject below;
-          if (!this->objects_.read(entry.oid, below) || below.type != GIT_OBJECT_TREE) [[unlikely]] {
+          if (
+            this->folders_.size() > GIT_TREE_DEPTH_MAX || !this->objects_.read(entry.oid, below) ||
+            below.type != GIT_OBJECT_TREE
+          ) [[unlikely]] {
             return false;
           }
           this->path_ += '/';

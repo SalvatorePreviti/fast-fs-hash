@@ -212,11 +212,11 @@ namespace {
       );
       exports.Set(
         "gitAheadBehind",
-        Napi::Function::New(env, bindGitHistory<git_pair_call_<git_ahead_behind_ask_, GitRevisions::Means::COMMIT>>)
+        Napi::Function::New(env, bindGitHistory<git_pair_call_<git_ahead_behind_ask_, GitRevisions::For::RANGE>>)
       );
       exports.Set(
         "gitAheadBehindSync",
-        Napi::Function::New(env, bindGitHistorySync<git_pair_call_<git_ahead_behind_ask_, GitRevisions::Means::COMMIT>>)
+        Napi::Function::New(env, bindGitHistorySync<git_pair_call_<git_ahead_behind_ask_, GitRevisions::For::RANGE>>)
       );
       exports.Set("gitLog", Napi::Function::New(env, bindGitHistory<git_log_call_>));
       exports.Set("gitLogSync", Napi::Function::New(env, bindGitHistorySync<git_log_call_>));

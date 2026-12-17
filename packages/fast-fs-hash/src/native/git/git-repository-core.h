@@ -92,7 +92,7 @@ namespace fast_fs_hash {
     size_t oidSize = 20;
     bool bare = false;
     std::optional<std::string> worktree;  // core.worktree
-    std::unique_ptr<GitObjectStore> objects;  // packs are named by what they hold, and listed again at a miss
+    std::unique_ptr<GitObjectStore> objects;  // packs are named by what they hold, and listed again at the first miss
     GitIndexTable index;  // empty until readIndex
 
     /** Opens the one holding options' root; false where git finds none, where only git can read it, or where it reads

@@ -139,8 +139,6 @@ namespace fast_fs_hash {
       bool folder;  // ended in `/`: matches no file
     };
 
-    static constexpr size_t DEPTH_MAX = 2048;  // git's own core.maxTreeDepth
-
     static void setTree_(Side & side) noexcept {
       side.kind = Side::Kind::TREE;
       side.at = side.object.bytes.get();
@@ -339,7 +337,7 @@ namespace fast_fs_hash {
           }
           continue;
         }
-        if (frames.size() == DEPTH_MAX) [[unlikely]] {
+        if (frames.size() > GIT_TREE_DEPTH_MAX) [[unlikely]] {
           return false;
         }
         this->path_ += '/';

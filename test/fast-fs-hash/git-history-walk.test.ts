@@ -197,6 +197,8 @@ describe("gitLog", () => {
     for (const limit of [0, 1, 2, 17, 500]) {
       same({ limit }, `-${limit}`);
     }
+    same({ limit: -1 }, "-n", "-1");
+    same({ from: "b90", not: "b60", limit: -3 }, "-n", "-3", "b90", "^b60");
     same({ from: "b90", not: "b60", limit: 3 }, "-3", "b90", "^b60");
     expect(same({ from: "b90", not: ["b60", "b90"] }, "b90", "^b60", "^b90")).toEqual([]);
     expect(gitLogSync({ ...at(dir), from: [] })).toEqual([]);
@@ -384,8 +386,9 @@ describe("a history cut or changed", () => {
     },
   );
 
-  it("gives no answer past an object that is gone, but where the commit-graph tells as it does git", () => {
-    const dir = git.init();
+  /** Commits b0 to b3 in a row, b1's object gone, with tags that lead to it and to objects there never were. */
+  function cut(formats: readonly string[], state: string): { dir: string; ids: readonly string[]; path: string } {
+    const dir = git.init(formats);
     const ids = git.import(dir, [[], [0], [1], [2]], [1, 2, 3, 4]).ids;
     const pack = join(dir, ".git/objects/pack");
     const packs = readdirSync(pack).filter((name) => name.endsWith(".pack"));
@@ -394,18 +397,68 @@ describe("a history cut or changed", () => {
     for (const content of bytes) {
       git.run(dir, ["unpack-objects", "-q"], content);
     }
-    STATES["a commit-graph"]!(dir);
+    git.run(dir, ["tag", "-a", "-m", "t", "tagged", "b1"]);
+    git.run(dir, ["tag", "-a", "-m", "t", "again", "tagged"]);
+    for (const type of ["commit", "tree"]) {
+      const none = (type === "tree" ? "2" : "1").repeat(ids[0]!.length);
+      const tag = git.write(dir, "tag", `object ${none}\ntype ${type}\ntag x\ntagger t <t@t> 1 +0000\n\nx\n`);
+      git.run(dir, ["update-ref", `refs/tags/no-${type}`, tag]);
+    }
+    STATES[state]!(dir);
+    const path = join(dir, ".git/objects", ids[1]!.slice(0, 2), ids[1]!.slice(2));
+    rmSync(path, { force: true });
+    return { dir, ids, path };
+  }
+
+  it.each([
+    ["git 2's formats", "a commit-graph", FORMATS[0]![1]],
+    ["git 3's formats", "no commit-graph", FORMATS[1]![1]],
+  ] as const)("answers by any name that leads to a gone object as git does, in %s with %s", (_, state, formats) => {
+    const { dir, ids } = cut(formats, state);
     const gone = ids[1]!;
-    rmSync(join(dir, ".git/objects", gone.slice(0, 2), gone.slice(2)), { force: true });
-    expect(git.lines(dir, "rev-list", "b3")).toHaveLength(4);
-    expect(gitLogSync({ ...at(dir), from: "b3" })).toHaveLength(4);
-    expect(gitResolveSync(["b3~2", `${gone}^0`], at(dir))).toEqual([gone, null]);
-    expect(gitMergeBasesSync(gone, "b3", at(dir))).toBeNull();
-    git.run(dir, ["config", "core.commitGraph", "false"]);
-    expect(git.ask(dir, ["rev-list", "b3"])).toBeNull();
-    expect(gitLogSync({ ...at(dir), from: "b3" })).toBeNull();
+    const lines = (...args: string[]) => git.ask(dir, args)?.split("\n").filter(Boolean) ?? null;
+    const suffixes = ["", "^0", "^{commit}", "^{}", "^{object}", "^{tree}", "~1", "^"];
+    const refs = (mergedInto: string) => gitRefsMergedSync({ ...at(dir), mergedInto })?.map((ref) => ref.name) ?? null;
+    const merged = (name: string) => lines("for-each-ref", "--format=%(refname)", `--merged=${name}`);
+    for (const name of ["b1", gone, gone.slice(0, 12), "tagged", "again", "no-commit", "no-tree", "b3~2"]) {
+      const asked = suffixes.map((suffix) => name + suffix);
+      const parsed = asked.map((revision) => lines("rev-parse", "--verify", "-q", revision)?.[0] ?? null);
+      expect(gitResolveSync(asked, at(dir)), name).toEqual(parsed);
+      expect(gitLogSync({ ...at(dir), from: name }), name).toEqual(lines("rev-list", name));
+      expect(gitLogSync({ ...at(dir), from: ["b3", name] }), name).toEqual(lines("rev-list", "b3", name));
+      expect(gitLogSync({ ...at(dir), from: "b3", not: name }), name).toEqual(lines("rev-list", "b3", `^${name}`));
+      const bases = lines("merge-base", "--all", name, "b3");
+      expect(gitMergeBasesSync(name, "b3", at(dir)), name).toEqual(bases);
+      expect(gitIsAncestorSync(name, "b3", at(dir)), name).toBe(bases && bases[0] === parsed[1]);
+      expect(gitIsAncestorSync("b3", name, at(dir)), name).toBe(bases && false);
+      const counts = git.ask(dir, ["rev-list", "--left-right", "--count", `b3...${name}`]);
+      const [ahead, behind] = counts?.split("\t").map(Number) ?? [];
+      expect(gitAheadBehindSync("b3", name, at(dir)), name).toEqual(counts && { ahead, behind });
+      // git lists b1 only where the name asked has led it there; its object is gone for each of them here.
+      expect(refs(name), name).toEqual(merged(name)?.filter((ref) => ref !== "refs/heads/b1") ?? null);
+    }
+    expect(merged("b3")).not.toContain("refs/heads/b1");
+    expect(refs("b3")).toEqual(state === "a commit-graph" ? merged("b3") : null);
+  });
+
+  it("gives as many commits as the limit asks for before a gone one, where git fails", () => {
+    const { dir, ids } = cut([], "no commit-graph");
+    expect(git.ask(dir, ["rev-list", "-2", "b3"])).toBeNull();
     expect(gitLogSync({ ...at(dir), from: "b3", limit: 2 })).toEqual([ids[3], ids[2]]);
-    expect(gitAheadBehindSync("b3", "b2", at(dir))).toBeNull();
+    expect(gitLogSync({ ...at(dir), from: "b3", limit: 3 })).toBeNull();
+  });
+
+  it("does not take an object that does not read for one that is gone, nor for one that is there", () => {
+    const { dir, ids, path } = cut([], "a commit-graph");
+    writeFileSync(path, "no object");
+    const asked = ["b1^{object}", `${ids[1]}^{object}`, "b1^{commit}", "b1^0"];
+    expect(asked.map((revision) => git.ask(dir, ["rev-parse", "--verify", "-q", revision]) || null)).toEqual(
+      asked.map(() => null),
+    );
+    expect(gitResolveSync(asked, at(dir))).toEqual(asked.map(() => undefined));
+    expect(git.ask(dir, ["rev-list", "b3", "^tagged"])).toBeNull();
+    expect(gitLogSync({ ...at(dir), from: "b3", not: "tagged" })).toBeNull();
+    expect(gitMergeBasesSync("b1", "b3", at(dir))).toBeNull();
   });
 });
 

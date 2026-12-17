@@ -877,6 +877,17 @@ describe("gitDiffTrees: where only git can tell", () => {
     }
   });
 
+  it("a path in more folders than git reads, 2048", () => {
+    const dir = init();
+    const commit = "commit refs/heads/deep\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
+    git(dir, ["fast-import", "--quiet"], `${commit}M 100644 inline ${"d/".repeat(2049)}f\ndata 1\nx\n`);
+    const from = git(dir, ["mktree"], "").toString().trim();
+    expect(same(dir, { from, to: line(dir, "rev-parse", "deep:d") })).toContain("d/".repeat(2048));
+    const to = line(dir, "rev-parse", "deep");
+    expect(() => same(dir, { from, to })).toThrow("git");
+    expect(gitDiffTreesSync({ root: dir, env: ENV, from, to })).toBeNull();
+  });
+
   it("no repository, or one the environment puts elsewhere", () => {
     const { dir, ask } = made();
     expect(ask()).not.toBeNull();

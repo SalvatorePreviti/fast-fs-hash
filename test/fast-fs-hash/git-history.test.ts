@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 import type { GitTreeListOptions } from "fast-fs-hash/git-history";
 import {
@@ -107,7 +108,11 @@ describe.each(FORMATS)("gitResolve, in %s", (_, formats) => {
   it("gives the id git rev-parse does, loose and packed", () => {
     const { dir, first, head } = names(formats);
     const revisions = told(first);
-    const expected = revisions.map((revision) => parsed(dir, revision));
+    // One process for them all; it looks for a full id's object, which rev-parse does not.
+    const missing = "f".repeat(first.length);
+    const printed = git.run(dir, ["cat-file", "--batch-check=%(objectname)"], `${revisions.join("\n")}\n`).toString();
+    const ids = printed.split("\n").map((line) => (/^[0-9a-f]+$/.test(line) ? line : null));
+    const expected = revisions.map((revision, i) => (revision === missing ? missing : ids[i]));
     expect(expected.filter((id) => id === null).length).toBeGreaterThan(40);
     const answers = () => {
       const ids = gitResolveSync(revisions, at(dir))!;
@@ -346,7 +351,7 @@ describe("gitTree", () => {
     }
   });
 
-  it.each(FORMATS)("gives modes as git prints them, and a tree as deep as they come, in %s", async (_, formats) => {
+  it.each(FORMATS)("gives modes as git prints them, and a tree as deep as it reads one, in %s", async (_, formats) => {
     const dir = git.init(formats);
     const blob = git.write(dir, "blob", "x");
     const entry = (mode: string, name: string, id: string) =>
@@ -354,12 +359,27 @@ describe("gitTree", () => {
     const modes = ["100600", "100644", "100664", "100755", "100775", "120000", "120777", "160000"];
     const odd = git.write(dir, "tree", Buffer.concat(modes.map((mode, i) => entry(mode, `f${i}`, blob))));
     expect(same(dir, odd, { recursive: true })).toHaveLength(modes.length);
-    const stream = ["commit refs/heads/deep\ncommitter t <t@t> 1 +0000\ndata 1\nd\n"];
-    stream.push(`M 100644 inline ${"d/".repeat(1000)}f\ndata 1\nx\n`);
-    git.run(dir, ["fast-import", "--quiet"], stream.join(""));
-    expect(shown(await gitTree("deep", { ...at(dir), recursive: true }))).toEqual([
-      `100644 blob ${blob}\t${"d/".repeat(1000)}f`,
-    ]);
+    const path = `${"d/".repeat(2049)}f`;
+    const commit = "commit refs/heads/deep\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
+    git.run(dir, ["fast-import", "--quiet"], `${commit}M 100644 inline ${path}\ndata 1\nx\n`);
+    expect(same(dir, "deep:d", { recursive: true })).toEqual([`100644 blob ${blob}\t${path.slice(2)}`]);
+    expect(await gitTree("deep:d", { ...at(dir), recursive: true })).not.toBeNull();
+    expect(same(dir, "deep:d", { folders: [path.slice(2)] })).toHaveLength(1);
+    for (const options of [{ recursive: true }, { folders: [path] }]) {
+      expect(() => same(dir, "deep", options)).toThrow("git");
+      expect(gitTreeSync("deep", { ...at(dir), ...options })).toBeNull();
+    }
+  });
+
+  it("gives null for a tree that holds itself", () => {
+    const dir = names().dir;
+    const id = git.line(dir, "rev-parse", "HEAD:a");
+    const entry = Buffer.concat([Buffer.from("40000 d\0"), Buffer.from(id, "hex")]);
+    const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
+    rmSync(path, { force: true });
+    writeFileSync(path, deflateSync(Buffer.concat([Buffer.from(`tree ${entry.length}\0`), entry])));
+    expect(() => same(dir, id, { recursive: true })).toThrow("git");
+    expect(gitTreeSync(id, { ...at(dir), recursive: true })).toBeNull();
   });
 
   it("gives null for no tree and for what is no name from the top", () => {
