@@ -63,7 +63,7 @@ function names(formats?: readonly string[]): { dir: string; first: string; head:
     git.run(dir, ["tag", "-a", "-m", "t", name!, object!]);
   }
   git.run(dir, ["tag", "light", "HEAD:a"]);
-  for (const name of [first, first.slice(0, 7), "both", "of/both"]) {
+  for (const name of [first, first.slice(0, 7), "both", "of/both", "a@b"]) {
     git.run(dir, ["update-ref", `refs/heads/${name}`, head]);
   }
   git.run(dir, ["update-ref", "refs/tags/both", first]);
@@ -74,6 +74,7 @@ describe.each(FORMATS)("gitResolve, in %s", (_, formats) => {
   const told = (first: string): string[] => [
     ...`
       HEAD @ main heads/main refs/heads/main origin origin/main both of/both gone none refs/heads -x a..b
+      a@b a@b^0 main@ @@ @main @^{commit}
       HEAD^ HEAD^1 HEAD^2 HEAD^3 HEAD^0 HEAD^00 HEAD^^ HEAD^^^ HEAD^2^ @^ @~ HEAD~ HEAD~0 HEAD~1 HEAD~01 HEAD~2 HEAD~3
       HEAD~1~1 HEAD~1^1 HEAD^~ HEAD~99999999999999999999 HEAD^@ HEAD^! HEAD^- main..side main...side none^ ^ ~ ^{}
       HEAD^{} HEAD^{commit} HEAD^{tree} HEAD^{blob} HEAD^{tag} HEAD^{object} HEAD^{}^{} HEAD^{foo} HEAD^{

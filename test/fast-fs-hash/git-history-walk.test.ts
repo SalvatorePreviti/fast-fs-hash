@@ -428,6 +428,13 @@ describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, fo
   };
   const rename = (bytes: Buffer, id: string) => bytes.write("XXXX", bytes.indexOf(id), "latin1");
 
+  const inEach = (bytes: Buffer, value: number, offset: number) => {
+    const rows = chunk(bytes, "CDAT");
+    for (let i = 0; i < SIZE; ++i) {
+      bytes.writeUInt32BE(value, rows + i * rowSize + idSize + offset);
+    }
+  };
+
   const damages: Record<string, (bytes: Buffer) => Buffer | undefined> = {
     "cut short": (bytes) => bytes.subarray(0, 900),
     empty: () => Buffer.alloc(0),
@@ -441,16 +448,6 @@ describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, fo
     "with first bytes out of order": (bytes) => void bytes.writeUInt32BE(0x00ffffff, chunk(bytes, "OIDF") + 400),
     "with a chunk past its end": (bytes) => void bytes.writeBigUInt64BE(1n << 40n, bytes.indexOf("OIDL") + 4),
     "that names a base it has not": (bytes) => void (bytes[7] = 1),
-    "whose dates are of another size": (bytes) => {
-      const start = chunk(bytes, "GDA2");
-      const end = start + SIZE * 4;
-      bytes.fill(0, start, end);
-      for (let row = 8; row <= 8 + bytes[6]! * 12; row += 12) {
-        const offset = bytes.readBigUInt64BE(row + 4);
-        bytes.writeBigUInt64BE(offset > start ? offset + 4n : offset, row + 4);
-      }
-      return Buffer.concat([bytes.subarray(0, end), Buffer.alloc(4), bytes.subarray(end)]);
-    },
     "of a git that wrote no levels": (bytes) => {
       const rows = chunk(bytes, "CDAT");
       for (let i = 0; i < SIZE; ++i) {
@@ -460,22 +457,31 @@ describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, fo
     },
   };
 
-  it.each(Object.keys(damages))("misleads no answer: one %s", (name) => {
+  it.each(Object.keys(damages))("is left alone: one %s", (name) => {
     const bytes = Buffer.from(whole);
+    inEach(bytes, 0x70000000, 0); // no commit has a parent: what it tells is wrong
     const damaged = damages[name]!(bytes) ?? bytes;
     rmSync(file, { force: true });
     writeFileSync(file, damaged);
     compare(dir, history, told);
   });
 
+  it("goes by its levels where its dates are of another size", () => {
+    const bytes = Buffer.from(whole);
+    const start = chunk(bytes, "GDA2");
+    const end = start + SIZE * 4;
+    bytes.fill(0, start, end);
+    for (let row = 8; row <= 8 + bytes[6]! * 12; row += 12) {
+      const offset = bytes.readBigUInt64BE(row + 4);
+      bytes.writeBigUInt64BE(offset > start ? offset + 4n : offset, row + 4);
+    }
+    rmSync(file, { force: true });
+    writeFileSync(file, Buffer.concat([bytes.subarray(0, end), Buffer.alloc(4), bytes.subarray(end)]));
+    compare(dir, history, told);
+  });
+
   it("gives no answer where its parents lead out of it", () => {
     const octopus = ids[parents.findIndex((of) => of.length > 2)]!;
-    const rows = chunk(whole, "CDAT");
-    const inEach = (bytes: Buffer, value: number, offset: number) => {
-      for (let i = 0; i < SIZE; ++i) {
-        bytes.writeUInt32BE(value, rows + i * rowSize + idSize + offset);
-      }
-    };
     const changes: Record<string, (bytes: Buffer) => void> = {
       first: (bytes) => inEach(bytes, 0x00ffffff, 0),
       second: (bytes) => inEach(bytes, 0x00ffffff, 4),
@@ -520,6 +526,19 @@ describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, fo
       writeFileSync(list, text);
       compare(chained, history, told);
     }
+    // the second layer on another base than the one it names
+    const other = whole.subarray(-idSize).toString("hex");
+    writeFileSync(join(folder, `graph-${other}.graph`), whole);
+    writeFileSync(list, `${other}\n${layers[1]}\n`);
+    compare(chained, history, told);
+    // dates above a layer without any
+    const base = join(folder, `graph-${layers[0]}.graph`);
+    const undated = readFileSync(base);
+    rename(undated, "GDA2");
+    rmSync(base, { force: true });
+    writeFileSync(base, undated);
+    writeFileSync(list, `${layers[0]}\n${layers[1]}\n`);
+    compare(chained, history, told);
     // git 2.56 fails at a layer that names others below it than the chain does
     writeFileSync(list, `${layers[0]}\n${layers[2]}\n`);
     compare(chained, history, told);
