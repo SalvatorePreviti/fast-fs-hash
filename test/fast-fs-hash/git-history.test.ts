@@ -179,19 +179,18 @@ describe.each(FORMATS)("gitResolve, in %s", (_, formats) => {
     const revisions = shared
       .slice(0, 40)
       .flatMap((digits) => ["", "^0", "^{commit}", "^{tree}", ":", ":f1", "^{blob}"].map((rest) => digits + rest));
-    const answers = gitResolveSync(revisions, at(dir))!;
-    let chosen = 0;
-    for (const [i, revision] of revisions.entries()) {
-      const expected = parsed(dir, revision);
-      chosen += expected === null ? 0 : 1;
+    const told = git.run(dir, ["cat-file", "--batch-check=%(objectname)"], revisions.join("\n")).toString().trim();
+    const expected = told.split("\n").map((line) => (line.includes(" ") ? null : line));
+    expect(expected.filter((id) => id !== null).length).toBeGreaterThan(10);
+    for (const [i, id] of gitResolveSync(revisions, at(dir))!.entries()) {
+      const revision = revisions[i]!;
+      expect(id ?? null, revision).toBe(expected[i]);
       // git fails at several that fit, which is not the same as none: f1 is in no such tree
-      expect(answers[i] ?? null, revision).toBe(expected);
-      if (!revision.includes(":f1") && expected === null) {
-        expect(answers[i], revision).toBeUndefined();
+      if (!revision.includes(":f1") && expected[i] === null) {
+        expect(id, revision).toBeUndefined();
       }
     }
-    expect(chosen).toBeGreaterThan(10);
-    const commit = shared.find((digits) => parsed(dir, `${digits}^0`) !== null)!;
+    const commit = shared.find((digits) => expected[revisions.indexOf(`${digits}^0`)])!;
     expect(gitLogSync({ ...at(dir), from: commit })).toEqual(git.lines(dir, "log", "--format=%H", commit));
     const counts = git.line(dir, "rev-list", "--left-right", "--count", `${commit}...b499`).split("\t").map(Number);
     expect(gitAheadBehindSync(commit, "b499", at(dir))).toEqual({ ahead: counts[0], behind: counts[1] });
