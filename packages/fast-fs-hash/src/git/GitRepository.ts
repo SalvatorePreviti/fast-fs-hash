@@ -78,7 +78,7 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
 /** GitDiffFormat by the native format code. */
 const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = ["raw", "name-only", "name-status"];
 
-const DEFAULT_PREFIX = "refs/";
+export const DEFAULT_PREFIX = "refs/";
 const WORKTREE_FIELDS = 5;
 
 function infoOf(info: NativeGitInfo | null): GitRepositoryInfo | null {
@@ -127,7 +127,7 @@ function refsOf(text: string | null): (GitRef | null)[] | null {
   );
 }
 
-function refListOf(text: string | null): GitRef[] | null {
+export function refListOf(text: string | null): GitRef[] | null {
   return text?.split("\n").slice(0, -1).map(refOf) ?? null;
 }
 
