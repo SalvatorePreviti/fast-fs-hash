@@ -12,8 +12,8 @@
  */
 
 #include "core/AddonWorker.h"
+#include "core/glob.h"
 #include "io/FfshFile.h"
-#include "watch/WatchGlob.h"
 #include "watch/WatchTypes.h"
 #include "watch/backends/PollBackend.h"
 

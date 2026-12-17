@@ -7,9 +7,9 @@
 #define _FAST_FS_HASH_GIT_OBJECTS_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-files.h"
 #include "io/FileMap.h"
 #include "libdeflate.h"
-#include "watch/WatchGitIgnore.h"
 
 #include <algorithm>
 #include <cstddef>

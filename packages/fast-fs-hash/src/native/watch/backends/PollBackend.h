@@ -17,10 +17,12 @@
  */
 
 #include "core/ListAhead.h"
+#include "core/glob.h"
+#include "git/GitIgnoreCache.h"
 #include "io/FfshFile.h"
 #include "io/bulk-dir-scan.h"
+#include "io/path-spelling.h"
 #include "watch/WatchGitIgnore.h"
-#include "watch/WatchGlob.h"
 #include "watch/WatchSnapshotFormat.h"
 #include "watch/WatchTypes.h"
 #include "watch/Watcher.h"

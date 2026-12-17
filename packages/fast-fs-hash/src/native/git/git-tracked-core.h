@@ -7,8 +7,10 @@
 #define _FAST_FS_HASH_GIT_TRACKED_CORE_H
 
 #include "git/git-config-core.h"
+#include "git/git-config-files.h"
+#include "git/git-files.h"
+#include "git/git-index-entries.h"
 #include "git/git-untracked-core.h"
-#include "watch/WatchGitState.h"
 
 #include <cstddef>
 #include <cstdint>

@@ -6,6 +6,7 @@
  * shaping its baseline and every baseline entry, in host byte order (inodes tie it to its machine anyway).
  */
 
+#include "io/path-spelling.h"
 #include "watch/WatchTypes.h"
 #include "watch/Watcher.h"
 

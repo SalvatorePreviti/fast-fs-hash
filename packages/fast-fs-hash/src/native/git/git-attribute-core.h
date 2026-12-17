@@ -7,9 +7,10 @@
 #define _FAST_FS_HASH_GIT_ATTRIBUTE_CORE_H
 
 #include "core/NonCopyable.h"
-#include "watch/WatchGitIgnore.h"
-#include "watch/WatchGitState.h"
-#include "watch/WatchGlob.h"
+#include "core/glob.h"
+#include "git/git-config-files.h"
+#include "git/git-files.h"
+#include "git/git-index-entries.h"
 
 #include <algorithm>
 #include <cstddef>

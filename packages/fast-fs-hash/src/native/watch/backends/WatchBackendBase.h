@@ -11,9 +11,10 @@
  * backend does not derive from this at all — it reads the config snapshot directly.
  */
 
-#include "watch/Watcher.h"
+#include "core/glob.h"
+#include "io/path-spelling.h"
 #include "watch/WatchGitIgnore.h"
-#include "watch/WatchGlob.h"
+#include "watch/Watcher.h"
 
 #include <algorithm>
 #include <cerrno>

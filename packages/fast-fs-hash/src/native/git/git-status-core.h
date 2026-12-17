@@ -9,11 +9,13 @@
 
 #include "core/NonCopyable.h"
 #include "core/Sha.h"
+#include "core/glob.h"
+#include "git/GitIgnoreCache.h"
 #include "git/git-attribute-core.h"
+#include "git/git-config-files.h"
+#include "git/git-files.h"
+#include "git/git-index-entries.h"
 #include "io/FfshFile.h"
-#include "watch/WatchGitIgnore.h"
-#include "watch/WatchGitState.h"
-#include "watch/WatchGlob.h"
 
 #include <algorithm>
 #include <optional>

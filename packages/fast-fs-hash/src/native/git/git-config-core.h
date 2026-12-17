@@ -7,7 +7,8 @@
 #define _FAST_FS_HASH_GIT_CONFIG_CORE_H
 
 #include "git/git-attribute-core.h"
-#include "watch/WatchGitIgnore.h"
+#include "git/git-config-files.h"
+#include "git/git-files.h"
 
 #include <cstddef>
 #include <cstdint>

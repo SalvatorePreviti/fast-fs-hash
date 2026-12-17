@@ -7,11 +7,12 @@
 
 #include "core/NonCopyable.h"
 #include "git/git-config-core.h"
+#include "git/git-config-files.h"
+#include "git/git-files.h"
 #include "git/git-index-core.h"
 #include "git/git-objects-core.h"
 #include "git/git-reftable-core.h"
 #include "io/FileMap.h"
-#include "watch/WatchGitIgnore.h"
 
 #include <algorithm>
 #include <array>

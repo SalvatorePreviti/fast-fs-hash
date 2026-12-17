@@ -11,7 +11,7 @@
 #  include <algorithm>
 #endif
 
-#include "watch/WatchGitIgnore.h"
+#include "git/git-config-files.h"
 
 namespace fast_fs_hash {
 

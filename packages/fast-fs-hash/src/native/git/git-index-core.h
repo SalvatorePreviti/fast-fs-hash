@@ -6,10 +6,10 @@
 #define _FAST_FS_HASH_GIT_INDEX_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-files.h"
+#include "git/git-index-entries.h"
 #include "git/git-objects-core.h"
 #include "io/FileMap.h"
-#include "watch/WatchGitIgnore.h"
-#include "watch/WatchGitState.h"
 
 #include <algorithm>
 #include <cerrno>

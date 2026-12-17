@@ -1,5 +1,5 @@
-#ifndef _FAST_FS_HASH_WATCH_GLOB_H
-#define _FAST_FS_HASH_WATCH_GLOB_H
+#ifndef _FAST_FS_HASH_GLOB_H
+#define _FAST_FS_HASH_GLOB_H
 
 #include "core/includes.h"
 #include <algorithm>

@@ -7,8 +7,8 @@
 #define _FAST_FS_HASH_GIT_REFTABLE_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-files.h"
 #include "git/git-packed-refs-core.h"
-#include "watch/WatchGitState.h"
 
 #include <array>
 #include <cstddef>

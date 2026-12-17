@@ -4,16 +4,20 @@
 #include <algorithm>
 #include <cmath>
 
-#include "git/git-env-binding.h"
+#include "core/glob.h"
 #include "core/napi-helpers.h"
+#include "git/GitIgnoreCache.h"
+#include "git/git-env-binding.h"
+#include "io/path-spelling.h"
 #include "watch/WatchGitIgnore.h"
-#include "watch/Watcher.h"
 #include "watch/WatchSnapshot.h"
 #include "watch/WatchSnapshotFormat.h"
-#include "watch/backends/PollBackend.h"
+#include "watch/WatchTypes.h"
+#include "watch/Watcher.h"
 #include "watch/backends/FSEventsBackend.h"
 #include "watch/backends/InotifyBackend.h"  // IWYU pragma: keep
 #include "watch/backends/KqueueBackend.h"  // IWYU pragma: keep
+#include "watch/backends/PollBackend.h"
 #include "watch/backends/Win32Backend.h"  // IWYU pragma: keep
 
 namespace fast_fs_hash {

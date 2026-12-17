@@ -8,11 +8,11 @@
 
 #include "core/NonCopyable.h"
 #include "git/git-attribute-core.h"
+#include "git/git-files.h"
 #include "git/git-objects-core.h"
 #include "git/git-rename-core.h"
 #include "git/git-repository-core.h"
 #include "git/git-untracked-core.h"
-#include "watch/WatchGitIgnore.h"
 
 #include <algorithm>
 #include <cstddef>

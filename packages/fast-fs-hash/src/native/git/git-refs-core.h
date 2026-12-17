@@ -8,10 +8,11 @@
 
 #include "core/NonCopyable.h"
 #include "git/git-config-core.h"
+#include "git/git-config-files.h"
+#include "git/git-files.h"
 #include "git/git-packed-refs-core.h"
 #include "git/git-reftable-core.h"
 #include "git/git-untracked-core.h"
-#include "watch/WatchGitIgnore.h"
 
 #include <algorithm>
 #include <array>

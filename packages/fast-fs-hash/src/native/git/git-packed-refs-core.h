@@ -7,8 +7,8 @@
 #define _FAST_FS_HASH_GIT_PACKED_REFS_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-files.h"
 #include "io/FfshFile.h"
-#include "watch/WatchGitIgnore.h"
 
 #include <algorithm>
 #include <cstddef>
