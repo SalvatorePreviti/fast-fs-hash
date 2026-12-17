@@ -74,11 +74,11 @@ namespace fast_fs_hash {
       return bare;
     }
     const std::string none;
-    GitStampedFiles files;
+    GitReads reads;
     GitConfig config;
     GitConfigEntries entries{.of = GitConfigFiles::FORMAT};
     GitConfigScope scope{.home = none, .gitDir = place.commonDir, .commonDir = place.commonDir, .entries = &entries};
-    git_config_read_(place.commonDir + "/config.worktree", config, files, scope, GitConfigRole::WORKTREE);
+    git_config_read_(place.commonDir + "/config.worktree", config, reads, scope, GitConfigRole::WORKTREE);
     return entries.bare.value_or(false);
   }
 
@@ -172,8 +172,8 @@ namespace fast_fs_hash {
       if (envDecides) {
         return std::nullopt;
       }
-      const std::shared_ptr<const GitSettings> values = repository.open(GitConfigFiles::VALUES);
-      if (values == nullptr || values->config.ignoreCase != 1) {
+      const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL);
+      if (whole == nullptr || whole->config.ignoreCase != 1) {
         sort(false);
       }
     }

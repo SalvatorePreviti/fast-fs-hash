@@ -461,7 +461,7 @@ namespace fast_fs_hash {
       ) {
         return out;
       }
-      const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::VALUES);
+      const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
       if (settings == nullptr) {
         return out;
       }

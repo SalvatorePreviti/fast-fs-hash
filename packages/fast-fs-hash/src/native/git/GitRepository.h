@@ -22,55 +22,31 @@
 
 namespace fast_fs_hash {
 
-  /** The files something was read from, each as it was read. */
-  struct GitReadFiles {
-    GitStampedFiles list;
-    uint64_t begun = git_now_();  // before the first was read
-
-    /** Whether a read now gives the same. Never for one as young as its read, which a write may follow within the file
-     *  system's tick: its stamp would not tell. */
-    bool hold() const {
-      return std::ranges::all_of(this->list, [this](const std::pair<std::string, GitFileStamp> & read) {
-        const GitFileStamp & stamp = read.second;
-        return (!stamp.present || stamp.folder() || stamp.mtime + tick_(stamp) < this->begun) &&
-          git_stamp_(read.first, false, true) == stamp;
-      });
-    }
-
-   private:
-    /** How far apart two writes of the file are told, at the coarsest. */
-    static uint64_t tick_(const GitFileStamp & stamp) noexcept {
-#ifdef _WIN32
-      constexpr uint64_t second = 10000000;
-#else
-      constexpr uint64_t second = 1000000000;
-#endif
-      return stamp.mtime % second == 0 ? 2 * second : second / 50;  // whole seconds: FAT's and HFS+'s are no finer
-    }
-  };
-
-  /** Where git finds a repository. */
-  struct GitPlace {
-    std::string root;  // the folder asked, its links followed
+  /** What git takes for a git directory. */
+  struct GitDirs {
     std::string gitDir;  // the work tree's own: its HEAD, its index
     std::string commonDir;  // the shared one; gitDir but in a linked work tree
     std::string objects;  // the object store
     std::string head;  // what gitDir's HEAD holds; empty: it is a symlink
+
+    bool linked() const noexcept { return this->gitDir != this->commonDir; }
+
+    bool operator==(const GitDirs & other) const = default;
+  };
+
+  /** Where git finds a repository. */
+  struct GitPlace : GitDirs {
+    std::string root;  // the folder asked, its links followed
     std::string top;  // the work tree's, its links followed, before the config has its say; empty: none
     std::string spelled;  // that folder as the one asked is spelled; empty: no spelling leads there
     bool treeless = false;  // found from inside its own git directory, not by a work tree's .git
     bool named = false;  // GIT_WORK_TREE names the top: the config has no say
-    GitReadFiles read;
-
-    bool linked() const noexcept { return this->gitDir != this->commonDir; }
-
-    bool hold() const { return git_has_stores_(this->objects, this->commonDir + "/refs") && this->read.hold(); }
+    GitReads reads;
 
     /** Whether the config read for `other` is this place's. */
-    bool same(const GitPlace & other) const noexcept {
-      return this->gitDir == other.gitDir && this->commonDir == other.commonDir && this->objects == other.objects &&
-        this->head == other.head && this->top == other.top && this->spelled == other.spelled &&
-        this->root == other.root && this->treeless == other.treeless && this->named == other.named;
+    bool same(const GitPlace & other) const {
+      return static_cast<const GitDirs &>(*this) == other && this->root == other.root && this->top == other.top &&
+        this->spelled == other.spelled && this->treeless == other.treeless && this->named == other.named;
     }
   };
 
@@ -81,7 +57,7 @@ namespace fast_fs_hash {
     GitConfigEntries entries;
     std::string top;  // where git puts the work tree, its links followed; empty: none
     bool misplaced = false;  // core.worktree leads to no folder
-    GitReadFiles read;
+    GitReads reads;
 
     /** Whether git opens the repository, as far as this read tells. */
     bool opens() const noexcept { return !this->entries.failed && this->entries.opens(this->config.versioned); }
@@ -115,8 +91,8 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitSettings> open(GitConfigFiles files) {
       const std::shared_ptr<const GitPlace> place = this->current_(
         this->place_,
-        [](const GitPlace & held) {
-          return held.hold();
+        [](const GitPlace &) {
+          return true;
         },
         [this] {
           return this->find_();
@@ -125,19 +101,15 @@ namespace fast_fs_hash {
       if (place == nullptr) {
         return nullptr;
       }
-      const auto holds = [&place](const GitSettings & held) {
-        return (held.place == place || held.place->same(*place)) && held.read.hold();
-      };
-      if (files == GitConfigFiles::VALUES) {
-        // Every entry's read gives the values too
-        std::shared_ptr<const GitSettings> all = this->held_(this->settings_[static_cast<size_t>(GitConfigFiles::ALL)]);
-        if (all != nullptr && holds(*all)) {
-          return all;
+      return this->current_(
+        this->settings_[static_cast<size_t>(files)],
+        [&place](const GitSettings & held) {
+          return held.place == place || held.place->same(*place);
+        },
+        [&] {
+          return this->read_(place, files);
         }
-      }
-      return this->current_(this->settings_[static_cast<size_t>(files)], holds, [&] {
-        return this->read_(place, files);
-      });
+      );
     }
 
     /** open() for an answer git gives by the whole config or not at all: null too where git fails on it or only git can
@@ -180,23 +152,21 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** `slot` as it is now. */
-    template <typename Part>
-    std::shared_ptr<const Part> held_(const std::shared_ptr<const Part> & slot) {
-      const std::scoped_lock lock(this->mutex_);
-      return slot;
-    }
-
-    /** What `slot` holds while `holds` says so, else what `read` gives, kept there unless it failed. Files are looked
-     *  at outside the lock and read under it: calls at once read them once. */
-    template <typename Part, typename Holds, typename Read>
-    std::shared_ptr<const Part> current_(std::shared_ptr<const Part> & slot, const Holds & holds, const Read & read) {
-      const std::shared_ptr<const Part> seen = this->held_(slot);
-      if (seen != nullptr && holds(*seen)) {
+    /** What `slot` holds while that is this call's, as `fits` says, and the disk answers as when it was read; else what
+     *  `read` gives, kept there unless it failed. The disk is asked outside the lock and read under it: calls at once
+     *  read it once. */
+    template <typename Part, typename Fits, typename Read>
+    std::shared_ptr<const Part> current_(std::shared_ptr<const Part> & slot, const Fits & fits, const Read & read) {
+      std::shared_ptr<const Part> seen;
+      {
+        const std::scoped_lock lock(this->mutex_);
+        seen = slot;
+      }
+      if (seen != nullptr && fits(*seen) && seen->reads.hold()) {
         return seen;
       }
       const std::scoped_lock lock(this->mutex_);
-      if (slot != nullptr && slot != seen) {
+      if (slot != nullptr && slot != seen && fits(*slot)) {
         return slot;  // read since this call began
       }
       std::shared_ptr<const Part> part = read();
@@ -215,18 +185,17 @@ namespace fast_fs_hash {
       GitConfig & config = settings->config;
       settings->place = at;
       settings->entries.of = files;
-      const bool values = files == GitConfigFiles::VALUES;
       static const GitSystemFiles none;
       const bool dotGit = place.root == place.top && place.spelled != place.top && place.gitDir == place.top + "/.git";
       git_read_configs_(
         this->env,
-        values || files == GitConfigFiles::ALL ? this->system() : none,
+        files == GitConfigFiles::ALL ? this->system() : none,
         this->xdgGit,
         config,
-        settings->read.list,
+        settings->reads,
         place.gitDir,
         place.commonDir,
-        values ? nullptr : &settings->entries,
+        &settings->entries,
         dotGit ? place.spelled + "/.git" : std::string()
       );
       if (place.named || (!config.bare && !config.worktree)) {
@@ -234,8 +203,7 @@ namespace fast_fs_hash {
       } else if (!config.bare) {
         const std::string & named = *config.worktree;
         const std::string folder = named.empty() || git_absolute_(named) ? named : place.gitDir + "/" + named;
-        settings->read.list.emplace_back(folder, git_stamp_(folder, false, true));
-        settings->top = named.empty() ? std::string() : git_real_folder_(folder);
+        settings->top = named.empty() ? std::string() : settings->reads.folder(folder);
         settings->misplaced = settings->top.empty();
       }
       return settings;
@@ -255,20 +223,20 @@ namespace fast_fs_hash {
       }
       auto found = std::make_shared<GitPlace>();
       GitPlace & place = *found;
-      const GitFileStamp start = git_stamp_(this->asked, false, true);
-      place.read.list.emplace_back(this->asked, start);
-      place.root = start.folder() ? git_realpath_(this->asked) : std::string();
+      place.root = place.reads.folder(this->asked);
       if (place.root.empty()) {
         return nullptr;
       }
       if (this->env.gitDir) {
         const std::string path = inRoot_(place, *this->env.gitDir);
-        const GitFileStamp stamp = git_stamp_(path, false, true);
-        if (!stamp.present || !this->at_(path, stamp, place)) {
+        const GitFileStamp entry = place.reads.entry(path);
+        std::optional<GitDirs> dirs = entry.present ? this->at_(named_(path, entry, place), place) : std::nullopt;
+        if (!dirs) {
           return nullptr;
         }
+        static_cast<GitDirs &>(place) = std::move(*dirs);
         place.top = place.root;
-      } else if (!this->discover_(place, start)) {
+      } else if (!this->discover_(place)) {
         return nullptr;
       }
       if (this->env.commonDir && !this->sameCommon_(place)) {
@@ -276,11 +244,10 @@ namespace fast_fs_hash {
       }
       if (this->env.workTree) {
         const std::string path = inRoot_(place, *this->env.workTree);
-        place.read.list.emplace_back(path, git_stamp_(path, false, true));
-        place.top = git_real_folder_(path);
+        place.top = place.reads.folder(path);
         place.named = true;
         const size_t slash = path.find_last_of('/', path.size() - 2);  // but a trailing one
-        if (place.top.empty() && git_real_folder_(path.substr(0, slash + 1)).empty()) {
+        if (place.top.empty() && place.reads.folder(path.substr(0, slash + 1)).empty()) {
           return nullptr;  // git resolves one that is missing, but not below a missing folder
         }
       }
@@ -290,83 +257,87 @@ namespace fast_fs_hash {
 
     /** Whether GIT_COMMON_DIR names the common directory `place` has without it. Of another git takes the config and
      * the objects but not the refs, and a relative one it reads from two folders. */
-    bool sameCommon_(const GitPlace & place) const {
+    bool sameCommon_(GitPlace & place) const {
       const std::string & named = *this->env.commonDir;
       const std::string & from = place.treeless ? place.gitDir : place.top;
       return (git_absolute_(named) || place.root == from) &&
-        git_realpath_(inRoot_(place, named)) == git_realpath_(place.commonDir);
+        place.reads.real(inRoot_(place, named)) == place.reads.real(place.commonDir);
     }
 
-    /** Whether git takes `path`, a folder or by its `stamp` a file naming one, for a git directory: `place`'s then. */
-    bool at_(const std::string & path, const GitFileStamp & stamp, GitPlace & place) const {
-      GitStampedFiles & files = place.read.list;
-      if (stamp.folder()) {
-        files.emplace_back(path, stamp);
-        place.gitDir = path;
-      } else {
-        place.gitDir = git_named_dir_(path, files);
+    /** `path`, whose entry is `entry`, or the folder it names when a file. */
+    static std::string named_(const std::string & path, const GitFileStamp & entry, GitPlace & place) {
+      return entry.folder() ? path : git_named_dir_(path, place.reads);
+    }
+
+    /** `gitDir` with its parts where git takes it for a git directory. What makes it one is asked of `place.reads`, of
+     *  one turned down too: it may become one. */
+    std::optional<GitDirs> at_(std::string gitDir, GitPlace & place) const {
+      GitReads & reads = place.reads;
+      GitDirs dirs;
+      dirs.gitDir = std::move(gitDir);
+      if (!git_is_head_(dirs.gitDir + "/HEAD", reads, dirs.head)) {
+        return std::nullopt;
       }
-      place.commonDir = git_common_dir_(place.gitDir, files);
-      place.objects = this->env.objects ? inRoot_(place, *this->env.objects) : place.commonDir + "/objects";
-      const std::string head = place.gitDir + "/HEAD";
-      return git_is_head_(head, &files.emplace_back(head, GitFileStamp()).second, &place.head) &&
-        git_has_stores_(place.objects, place.commonDir + "/refs");
+      dirs.commonDir = git_common_dir_(dirs.gitDir, reads);
+      dirs.objects = this->env.objects ? inRoot_(place, *this->env.objects) : dirs.commonDir + "/objects";
+      return git_has_stores_(dirs.objects, dirs.commonDir + "/refs", reads) ? std::optional(std::move(dirs))
+                                                                            : std::nullopt;
     }
 
-    /** The innermost repository at or above the root, whose stamp `start` is, as git looks for one (git(1),
-     *  GIT_CEILING_DIRECTORIES). */
-    bool discover_(GitPlace & place, [[maybe_unused]] const GitFileStamp & start) const {
+    /** The innermost repository at or above the root, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). The
+     *  volumes it compares are not asked of `place.reads`: a stat a folder at each call, for a mount made in between.
+     */
+    bool discover_(GitPlace & place) const {
       const std::string & root = place.root;
       const size_t ceiling = this->env.ceilings.empty() ? 0 : git_ceiling_(root, this->env.ceilings);
+#ifndef _WIN32
+      const auto volume = [](const std::string & folder) {
+        return git_stamp_(folder, false, true).mtime;  // a folder's
+      };
+      uint64_t from = 0;
+#endif
       for (size_t length = root.size();;) {
         const std::string folder = root.substr(0, length);
         const std::string dotGit = folder + "/.git";
-        const GitFileStamp stamp = git_stamp_(dotGit, false, true);
-        if (stamp.present) {
-          if (this->at_(dotGit, stamp, place)) {
-            place.top = folder.empty() ? "/" : folder;
-            return true;
-          }
-          if (!stamp.folder()) {
+        const GitFileStamp entry = place.reads.entry(dotGit);
+        std::optional<GitDirs> dirs = entry.present ? this->at_(named_(dotGit, entry, place), place) : std::nullopt;
+        const bool treeless = !dirs;
+        if (treeless) {
+          if (entry.present && !entry.folder()) {
             return false;
           }
-        } else {
-          place.read.list.emplace_back(dotGit, stamp);
+          dirs = this->at_(folder.empty() ? "/" : folder, place);
         }
-        const std::string head = folder + "/HEAD";
-        const GitFileStamp headStamp = git_stamp_(head, false);
-        if (headStamp.present) {
-          if (this->at_(folder, git_stamp_(folder, false, true), place)) {
-            return place.treeless = true;
-          }
-        } else {
-          place.read.list.emplace_back(head, headStamp);
+        if (dirs) {
+          static_cast<GitDirs &>(place) = std::move(*dirs);
+          place.treeless = treeless;
+          place.top = treeless ? std::string() : folder.empty() ? "/" : folder;
+          return true;
         }
         const size_t slash = length == 0 ? std::string::npos : root.rfind('/', length - 1);
         if (slash == std::string::npos || (ceiling != 0 && slash <= ceiling)) {
           return false;
         }
-        length = slash;
 #ifndef _WIN32
-        // a folder's mtime is its volume
-        if (
-          !this->env.acrossFilesystem &&
-          git_stamp_(length == 0 ? "/" : root.substr(0, length), false, true).mtime != start.mtime
-        ) {
-          return false;
+        if (!this->env.acrossFilesystem) {
+          from = length == root.size() ? volume(root) : from;
+          if (volume(slash == 0 ? "/" : root.substr(0, slash)) != from) {
+            return false;
+          }
         }
 #endif
+        length = slash;
       }
     }
 
     /** `place`'s top as the folder asked is spelled, whose paths a caller gives: that folder or the first above it that
      *  leads there. GIT_WORK_TREE's own spelling where none does. */
-    std::string spell_(const GitPlace & place) const {
-      if (this->asked == place.root && place.root.starts_with(place.top)) {
+    std::string spell_(GitPlace & place) const {
+      if (place.top.empty() || (this->asked == place.root && watch_root_covers(place.top, place.root))) {
         return place.top;
       }
-      for (std::string folder = this->asked; !place.top.empty() && !folder.empty();) {
-        if (git_realpath_(folder) == place.top) {
+      for (std::string folder = this->asked; !folder.empty();) {
+        if (place.reads.folder(folder) == place.top) {
           return folder;
         }
         const size_t slash = folder.rfind('/');
@@ -388,7 +359,7 @@ namespace fast_fs_hash {
     bool systemUnknown_ = false;
     std::mutex mutex_;  // what the two below point at, and their reads
     std::shared_ptr<const GitPlace> place_;
-    std::array<std::shared_ptr<const GitSettings>, 5> settings_;  // by GitConfigFiles
+    std::array<std::shared_ptr<const GitSettings>, 4> settings_;  // by GitConfigFiles
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */

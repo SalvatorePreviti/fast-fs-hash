@@ -39,8 +39,8 @@ namespace fast_fs_hash {
     std::string indexLock;  // waitForGit's: git holds the index while it exists
 
     explicit GitWorkTreeState(std::string workTreeTop) : top(std::move(workTreeTop)) {
-      GitStampedFiles read;
-      git_top_dirs_(this->top, read, this->gitDir, this->commonDir);
+      GitReads reads;
+      git_top_dirs_(this->top, reads, this->gitDir, this->commonDir);
       this->indexLock = this->gitDir + "/index.lock";
     }
 
@@ -117,10 +117,10 @@ namespace fast_fs_hash {
       if (this->oidSize == 0) [[unlikely]] {
         // extensions.objectFormat, which git reads from the repository's own config alone
         GitConfig config;
-        GitStampedFiles files;
+        GitReads reads;
         const std::string noHome;
         GitConfigScope scope{.home = noHome, .gitDir = this->gitDir, .commonDir = this->commonDir};
-        git_config_read_(this->commonDir + "/config", config, files, scope, GitConfigRole::REPOSITORY);
+        git_config_read_(this->commonDir + "/config", config, reads, scope, GitConfigRole::REPOSITORY);
         this->oidSize = config.sha256 ? 32 : 20;
       }
       uint8_t moved = 0;

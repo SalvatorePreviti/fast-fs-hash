@@ -678,9 +678,10 @@ There is no answer where
 - `GIT_COMMON_DIR` names another repository's directory, or the environment sets `GIT_CONFIG_PARAMETERS` (what `git -c`
   hands the commands it runs; `info`, the refs, `worktrees` and `diffTrees` still answer);
 - for `status`, `attribute`, `isIgnored`, `tracked` and `untracked`: there is no work tree, `core.worktree` puts it
-  elsewhere than where its `.git` is, or `GIT_CONFIG_COUNT` holds a key of `core`, `extensions`, `include` or `sparse`;
-- for all but `info`, the refs, `worktrees`, `status` and `attribute`: a config file cannot be read or parsed, or has an
-  include only git can follow.
+  elsewhere than where its `.git` is, or `GIT_CONFIG_COUNT` holds a key of `core`, `extensions`, `include`, `includeIf`,
+  `sparse` or, for `status` and `attribute`, `attr`;
+- for all but `info`, the refs and `worktrees`: a config file cannot be read or parsed, or has an include only git can
+  follow.
 
 Each method's own cases are in its JSDoc. A repository git refuses for its owner (`safe.directory`) is read, and so is
 a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`).
@@ -716,7 +717,7 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `folders`         | everything | literal names from the top: only what is at or under one is listed; one ending in `/` is a folder's alone |
 | `indexFile`       | git's own  | the index to read                                                                                         |
 | `stage`           | `false`    | `tracked`: `--stage`, the mode, the object id and the stage before each name                              |
-| `unchecked`       | `false`    | `tracked`: leave out the checksum of the index                                                            |
+| `unchecked`       | `false`    | `tracked`: only the entries `git status` compares with nothing on disk (assume-unchanged, skip-worktree)  |
 | `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                       |
 | `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                 |
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                     |

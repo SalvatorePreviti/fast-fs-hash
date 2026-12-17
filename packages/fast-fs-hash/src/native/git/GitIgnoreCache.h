@@ -201,7 +201,9 @@ namespace fast_fs_hash {
       this->setTop_(state, top, true, true);
       state.topRead = true;
       readExclude_(commonDir, state);
-      const bool told = this->takeConfig_(top, config, state.config, state.topFiles);
+      GitReads reads;
+      const bool told = this->takeConfig_(top, config, state.config, reads);
+      reads.addFiles(state.topFiles);
       this->readExcludesFile_(state);
       return told;
     }
@@ -400,15 +402,16 @@ namespace fast_fs_hash {
             continue;
           }
           // Git writes its config for much (a branch's upstream, a remote): what the watcher reads may be the same.
-          GitStampedFiles fresh;
+          GitReads reads;
           std::string gitDir;
           std::string commonDir;
-          git_top_dirs_(check->folder, fresh, gitDir, commonDir);
-          if (
-            this->topConfig_(check->folder, gitDir, commonDir, fresh) == state.config &&
-            restamp_(state.topFiles, fresh, check->path)
-          ) {
-            continue;
+          git_top_dirs_(check->folder, reads, gitDir, commonDir);
+          if (this->topConfig_(check->folder, gitDir, commonDir, reads) == state.config) {
+            GitStampedFiles fresh;
+            reads.addFiles(fresh);
+            if (restamp_(state.topFiles, fresh, check->path)) {
+              continue;
+            }
           }
           resetTop_(state);
         }
@@ -561,29 +564,27 @@ namespace fast_fs_hash {
       out.push_back(GitFrame{.rules = state.exclude, .base = len + 1, .top = len, .fold = state.config.ignoreCase});
     }
 
-    /** What a top's config gives (readConfigs_); the files read go to `files`. */
+    /** What a top's config gives. */
     TopConfig topConfig_(
-      const std::string & top, const std::string & gitDir, const std::string & commonDir, GitStampedFiles & files
+      const std::string & top, const std::string & gitDir, const std::string & commonDir, GitReads & reads
     ) {
       GitConfig config;
       if (!this->system_) [[unlikely]] {
         this->system_ = git_system_files_(this->env_);  // at the first top read: not the JS thread making the watcher
       }
-      git_read_configs_(this->env_, *this->system_, this->xdgGit_, config, files, gitDir, commonDir);
+      git_read_configs_(this->env_, *this->system_, this->xdgGit_, config, reads, gitDir, commonDir);
       TopConfig topConfig;
-      this->takeConfig_(top, config, topConfig, files);
+      this->takeConfig_(top, config, topConfig, reads);
       return topConfig;
     }
 
     /** `config`, read for `top`, as the rules need it; false where only git resolves core.excludesFile. */
-    bool takeConfig_(
-      const std::string & top, const GitConfig & config, TopConfig & out, GitStampedFiles & files
-    ) const {
+    bool takeConfig_(const std::string & top, const GitConfig & config, TopConfig & out, GitReads & reads) const {
       out.ignoreCase = config.ignoreCase == 1;
       out.worktreeConfig = config.worktreeConfig;
       const std::string * excludes = config.hasExcludesFile ? &config.excludesFile : nullptr;
       const std::optional<std::string> file =
-        git_core_file_(excludes, this->defaultExcludes_, this->env_.home, top, files);
+        git_core_file_(excludes, this->defaultExcludes_, this->env_.home, top, reads);
       out.excludesPath = file.value_or(std::string());
       return file.has_value();
     }
@@ -613,9 +614,11 @@ namespace fast_fs_hash {
       state.topFiles.clear();
       std::string gitDir;
       std::string commonDir;
-      git_top_dirs_(top, state.topFiles, gitDir, commonDir);
+      GitReads reads;
+      git_top_dirs_(top, reads, gitDir, commonDir);
+      state.config = this->topConfig_(top, gitDir, commonDir, reads);
+      reads.addFiles(state.topFiles);
       readExclude_(commonDir, state);
-      state.config = this->topConfig_(top, gitDir, commonDir, state.topFiles);
       this->readExcludesFile_(state);
     }
 

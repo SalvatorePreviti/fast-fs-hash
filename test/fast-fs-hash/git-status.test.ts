@@ -1508,14 +1508,14 @@ describe("GitRepository.status", () => {
       elsewhere: ask(make(["core.worktree", "../.."])),
       headless: ask(headless),
     }).toEqual({
-      refused: [untold, untold, untold],
+      refused: [none, none, none],
       optionalNoHome: untold,
       told,
       otherEnv: told,
       byEnv: none,
       byCommandLine: none,
       otherHome: untold,
-      laterFormat: untold,
+      laterFormat: none,
       bare: none,
       elsewhere: none,
       headless: none,
@@ -1523,7 +1523,7 @@ describe("GitRepository.status", () => {
   });
 
   it.skipIf(isWindows)(
-    "keeps a tracked file's state, asked for ignored, where only git can tell the config whole",
+    "answers unknown for every file, tracked ones too, where git fails on the config or only git can tell it whole",
     () => {
       const off = join(TMP_DIR, "mode-off");
       writeFileSync(off, "[core]\n\tfileMode = false\n");
@@ -1548,8 +1548,7 @@ describe("GitRepository.status", () => {
           on: statuses(link, names, { env, ignored: true }),
         };
       };
-      const plain = { "run.sh": "clean", "a.log": "untracked", "a.txt": "untracked" };
-      const untold = { "run.sh": "clean", "a.log": "unknown", "a.txt": "unknown" };
+      const none = { "run.sh": "unknown", "a.log": "unknown", "a.txt": "unknown" };
       const status = "?? a.txt\n!! a.log\n";
 
       expect({
@@ -1561,13 +1560,13 @@ describe("GitRepository.status", () => {
       }).toEqual({
         modeOn: {
           git: ` M run.sh\n${status}`,
-          off: { ...plain, "run.sh": "modified" },
+          off: { "run.sh": "modified", "a.log": "untracked", "a.txt": "untracked" },
           on: { "run.sh": "modified", "a.log": "ignored", "a.txt": "untracked" },
         },
-        byLink: { git: status, off: plain, on: untold },
-        otherHome: { git: status, off: plain, on: untold },
-        byPrefix: { git: status, off: plain, on: untold },
-        noEndQuote: { git: 128, off: plain, on: untold },
+        byLink: { git: status, off: none, on: none },
+        otherHome: { git: status, off: none, on: none },
+        byPrefix: { git: status, off: none, on: none },
+        noEndQuote: { git: 128, off: none, on: none },
       });
     },
   );

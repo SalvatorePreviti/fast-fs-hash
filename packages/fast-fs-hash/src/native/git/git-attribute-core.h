@@ -169,13 +169,13 @@ namespace fast_fs_hash {
       for (const std::string & file : repository.system().attributes) {
         this->addOuter_(file);
       }
-      GitStampedFiles stamps;
+      GitReads reads;  // of this call alone
       const std::optional<std::string> file = git_core_file_(
         this->config_.hasAttributesFile ? &this->config_.attributesFile : nullptr,
         repository.xdgGit.empty() ? std::string() : repository.xdgGit + "/attributes",
         repository.env.home,
         top,
-        stamps
+        reads
       );
       GitAttributeFile & first = this->folder_(top, top.size()).first;
       this->onlyGit_ = this->onlyGit_ || !file || first.onlyGit;  // the top's may define a macro any line sets
@@ -467,8 +467,11 @@ namespace fast_fs_hash {
     if (paths.empty() || name.starts_with(GIT_ATTRIBUTE_RESERVED)) {
       return;
     }
-    const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::VALUES);
-    if (settings == nullptr || !settings->hasTree()) {
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+    if (
+      settings == nullptr || !settings->hasTree() ||
+      git_rules_config_(settings->entries.list, repository.env.home) == GitRulesConfig::REFUSED
+    ) {
       return;
     }
     const std::string index = repository.indexFile(*settings);

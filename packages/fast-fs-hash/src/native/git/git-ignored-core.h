@@ -35,7 +35,7 @@ namespace fast_fs_hash {
     /** `settings`: every entry's. */
     GitIgnoredPaths(const GitRepository & repository, const GitSettings & settings) :
       settings_(settings), cache_(repository.env), composer_(settings.config.precomposeUnicode) {
-      this->told_ = git_takes_rules_config_(settings.entries.list, repository.env.home) &&
+      this->told_ = git_rules_config_(settings.entries.list, repository.env.home) == GitRulesConfig::TAKEN &&
         this->cache_.takeTop(settings.place->spelled, settings.place->commonDir, settings.config);
     }
 
@@ -81,11 +81,11 @@ namespace fast_fs_hash {
       if (!entered && kind != GitEntryKind::GONE) {
         base = 0;
       } else if (entered && git_exists_(folder + "/.git")) {
-        GitStampedFiles files;
+        GitReads reads;
         std::string gitDir;
         std::string commonDir;
-        git_top_dirs_(folder, files, gitDir, commonDir);
-        base = git_is_directory_(gitDir, commonDir) ? folder.size() : 0;
+        git_top_dirs_(folder, reads, gitDir, commonDir);
+        base = git_is_directory_(gitDir, commonDir, reads) ? folder.size() : 0;
       }
       this->bases_.emplace(folder, base);
       return base;

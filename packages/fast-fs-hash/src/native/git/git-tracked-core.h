@@ -96,7 +96,7 @@ namespace fast_fs_hash {
     GitTrackedFolders folders;
     if (
       settings == nullptr || !settings->hasTree() ||
-      !git_takes_rules_config_(settings->entries.list, repository.env.home) ||
+      git_rules_config_(settings->entries.list, repository.env.home) != GitRulesConfig::TAKEN ||
       !folders.read(options.folders, settings->config.precomposeUnicode)
     ) {
       return false;

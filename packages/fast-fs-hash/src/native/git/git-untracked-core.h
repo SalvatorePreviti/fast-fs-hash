@@ -402,7 +402,7 @@ namespace fast_fs_hash {
       this->settings_ = this->repository_.openWhole(GitConfigFiles::ALL);
       if (
         this->settings_ == nullptr || !this->settings_->hasTree() ||
-        !git_takes_rules_config_(this->settings_->entries.list, env.home)
+        git_rules_config_(this->settings_->entries.list, env.home) != GitRulesConfig::TAKEN
       ) {
         return false;
       }
@@ -623,15 +623,15 @@ namespace fast_fs_hash {
       if (!git_exists_(git)) {
         return false;
       }
-      GitStampedFiles files;
+      GitReads reads;
       std::string gitDir;
       std::string commonDir;
-      git_top_dirs_(folder, files, gitDir, commonDir);
+      git_top_dirs_(folder, reads, gitDir, commonDir);
       std::string text;
       if (git_stamp_(git, false).present && !git_read_file_(git, text, false, nullptr)) {
         return true;  // a file git cannot read: it errs on this side
       }
-      return git_is_directory_(gitDir, commonDir) &&
+      return git_is_directory_(gitDir, commonDir, reads) &&
         git_realpath_(git) != git_realpath_(this->settings_->place->gitDir);
     }
 

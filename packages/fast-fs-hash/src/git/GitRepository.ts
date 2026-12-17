@@ -215,8 +215,9 @@ export class GitRepository {
     this.#native = gitRepositoryCreate(this.root, this.#env.native);
   }
 
-  /** Forgets all that was read, the environment and the `git` found on its `PATH` too: for what a changed file does not
-   *  tell. Calls under way end on what they have. */
+  /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
+   *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, or a volume mounted between the work tree's top and
+   *  `root`. Calls under way end on what they have. */
   public clear(): void {
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
     this.#native = gitRepositoryCreate(this.root, this.#env.native);
@@ -236,6 +237,8 @@ export class GitRepository {
    * The state of each of `paths` (relative: against the working directory) against the index, in their order. Its
    * attributes are read only where git does not trust the file's stat, its content only where the size does not tell.
    * A path is spelled as `root` is: below another spelling of the work tree's top, as by a link, it is `"unknown"`.
+   * Every path is, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
+   * follow.
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
     const names = paths.map(toAbsPosix);
@@ -258,7 +261,8 @@ export class GitRepository {
    * where only git can tell: a path outside the work tree, its top too, an attribute git computes (`builtin_…`), a
    * `.gitattributes` that is in the index and not on disk, `attr.tree` or `GIT_ATTR_SOURCE`, or a
    * `core.attributesFile` starting with `~user/` or `%(prefix)/`. On Windows also where no line nearer than the
-   * system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there.
+   * system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every
+   * path where a config file cannot be read or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
@@ -278,8 +282,8 @@ export class GitRepository {
    * Whether git's ignore rules (`.gitignore`, `info/exclude`, `core.excludesFile`) leave out each of `paths` (relative:
    * against the working directory), tracked or not, as `git check-ignore --no-index` tells; in a nested repository by
    * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. `null`
-   * outside the work tree, below a file, a symlink or a `.git` that is no repository's, and for every path where the
-   * config cannot be read as {@link config} reads it.
+   * outside the work tree, below a file, a symlink or a `.git` that is no repository's, and for every path where
+   * a config file cannot be read or parsed, or has an include only git can follow.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(toAbsPosix);
@@ -295,8 +299,8 @@ export class GitRepository {
   /**
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name. `null` also where the index cannot be
-   * read, is split or sparse, or holds what this library does not know; the config cannot be read as {@link config}
-   * reads it; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
+   * read, is split or sparse, or holds what this library does not know; a config file cannot be read or parsed, or has
+   * an include only git can follow; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
    *
    * @example
    * ```ts
@@ -457,7 +461,8 @@ export class GitRepository {
    * const list = await repository.diffTrees({ from: before, to: after, format: "name-only" });
    * const changed = list?.toString().split("\0").slice(0, -1);
    * ```
-   * @throws TypeError when `format` or a letter of `filter` is none git knows, or `to` is no string.
+   * @throws TypeError when `format` or a letter of `filter` is none git knows, `to` is no string, or `folders` is no
+   *  array.
    */
   public async diffTrees(options: GitDiffTreesOptions): Promise<Buffer | null> {
     const args = this.#diffTreesArgs(options);
@@ -532,6 +537,7 @@ export class GitRepository {
       throw new TypeError("diffTrees: to must be a string");
     }
     const filter = diffFilter(options.filter ?? "");
+    const folders = foldersOf(options);
     const { objectsElsewhere, replaced, attributesDecide } = this.#env;
     if (objectsElsewhere || filter === null) {
       return null;
@@ -542,7 +548,7 @@ export class GitRepository {
       format,
       filter,
       options.renames ?? false,
-      options.folders ?? undefined,
+      folders,
       replaced,
       !attributesDecide,
     ];

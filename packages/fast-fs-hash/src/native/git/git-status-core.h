@@ -365,26 +365,6 @@ namespace fast_fs_hash {
     return GIT_BLOB_READ;
   }
 
-  /** Whether git takes every core.ignoreCase and core.excludesFile of `list`: it stops at one it refuses, even one set
-   *  again later. False too where only git can tell, as for another user's home. */
-  inline bool git_takes_rules_config_(const std::vector<GitConfigEntry> & list, const std::string & home) {
-    return std::ranges::all_of(list, [&home](const GitConfigEntry & entry) {
-      const auto & [key, value] = entry;
-      if (key == "core.ignorecase") {
-        return git_config_is_bool_(value);
-      }
-      if (key != "core.excludesfile") {
-        return true;
-      }
-      if (!value) {
-        return false;
-      }
-      constexpr std::string_view optional = ":(optional)";
-      const std::string_view file = std::string_view(*value).substr(value->starts_with(optional) ? optional.size() : 0);
-      return !file.starts_with('~') || (file.starts_with("~/") && !home.empty());
-    });
-  }
-
   /** The entries of the work tree at `top` git compares with nothing on disk: those marked assume-unchanged, and those
    *  marked skip-worktree but, in a sparse checkout, for what is on disk all the same: there git drops the mark. */
   class GitUncheckedEntries : NonCopyable {
@@ -442,7 +422,7 @@ namespace fast_fs_hash {
     /** `settings`: every entry's, of a repository with a work tree. */
     GitStatusRules(const GitRepository & repository, const GitSettings & settings) :
       cache_(repository.env), base_(static_cast<uint32_t>(settings.place->spelled.size() + 1)) {
-      this->told_ = settings.opens() && git_takes_rules_config_(settings.entries.list, repository.env.home) &&
+      this->told_ = git_rules_config_(settings.entries.list, repository.env.home) == GitRulesConfig::TAKEN &&
         this->cache_.takeTop(settings.place->spelled, settings.place->commonDir, settings.config);
     }
 
@@ -476,12 +456,11 @@ namespace fast_fs_hash {
     if (paths.empty()) {
       return;
     }
-    const std::shared_ptr<const GitSettings> read =
-      repository.open(ignored ? GitConfigFiles::ALL : GitConfigFiles::VALUES);
-    // That of every entry ends at what git refuses: a tracked file's state is judged by the values then.
-    const std::shared_ptr<const GitSettings> settings =
-      read != nullptr && read->entries.failed ? repository.open(GitConfigFiles::VALUES) : read;
-    if (settings == nullptr || !settings->hasTree()) {
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+    if (
+      settings == nullptr || !settings->hasTree() ||
+      git_rules_config_(settings->entries.list, repository.env.home) == GitRulesConfig::REFUSED
+    ) {
       return;
     }
     const std::string & top = settings->place->spelled;
@@ -618,7 +597,7 @@ namespace fast_fs_hash {
             }
             if (ignored && code == GIT_STATUS_UNTRACKED) {
               if (!rules) {
-                rules.emplace(repository, *read);
+                rules.emplace(repository, *settings);
               }
               code = anyInIndex && rulesInIndex(rel) ? GIT_STATUS_UNKNOWN : rules->of(path);
             }

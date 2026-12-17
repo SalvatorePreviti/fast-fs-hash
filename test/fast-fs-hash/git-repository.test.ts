@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 
 import type { GitConfigEntry, GitRepositoryInfo } from "fast-fs-hash";
@@ -50,7 +51,9 @@ function git(cwd: string, ...args: string[]): string {
 /** What git prints, its exit code beside it. */
 function said(cwd: string, env: Env, ...args: string[]): Promise<{ code: number; out: string }> {
   return new Promise((done) => {
-    execFile("git", args, { cwd, env: { ...env, PWD: cwd }, encoding: "utf8" }, (error, out) => {
+    // Commands run at once: the index lock of a status would be another's untracked file
+    const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
+    execFile("git", args, { cwd, env: own, encoding: "utf8" }, (error, out) => {
       done({ code: error === null ? 0 : Number(error.code ?? -1), out });
     });
   });
@@ -440,6 +443,39 @@ describe("GitRepository: the folders it goes by", () => {
     }
   });
 
+  it("takes the paths of a GIT_WORK_TREE reached by a link as it is spelled, whatever the folder asked is called", async () => {
+    const dir = repo("stem");
+    const link = `${TMP_DIR}/by-link`;
+    symlinkSync(dir, link, "junction");
+    const env = { ...ENV, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: link };
+    const file = `${link}/f.txt`;
+
+    for (const root of [`${dir}-sibling`, `${TMP_DIR}/apart`]) {
+      mkdirSync(root);
+      const theirs = statusOf((await said(root, env, "status", "--porcelain", "--", file)).out);
+      expect(new GitRepository({ root, env }).statusSync([file]), root).toEqual([theirs]);
+    }
+  });
+
+  it.each([
+    ["an extension git does not know", "[core]\nrepositoryformatversion = 1\n[extensions]\nlater = true\n"],
+    ["a version git does not know", "[core]\nrepositoryformatversion = 9\n"],
+    ["a config git cannot parse", "[core\n"],
+    ["a core.ignoreCase that is no boolean", "[core]\nignoreCase = maybe\n"],
+    ["a core.excludesFile with no value", "[core]\nexcludesFile\n"],
+  ])("has no state and no attribute of any path, where git refuses the repository: %s", async (_name, config) => {
+    const dir = repo();
+    put(`${dir}/.git/config`, config);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const files = [`${dir}/f.txt`, `${dir}/.gitignore`, `${dir}/none`];
+    const codes = await Promise.all([said(dir, ENV, "status"), said(dir, ENV, "check-attr", "mark", "--", "f.txt")]);
+
+    expect(codes.map((answer) => answer.code)).toEqual([128, 128]);
+    expect(repository.statusSync(files)).toEqual(["unknown", "unknown", "unknown"]);
+    expect(repository.statusSync(files, { ignored: true })).toEqual(["unknown", "unknown", "unknown"]);
+    expect(repository.attributeSync(files, "mark")).toEqual([null, null, null]);
+  });
+
   it("takes paths by the spelling of the folder asked", () => {
     const dir = repo("spelled");
     const link = `${dir}-link`;
@@ -484,6 +520,9 @@ describe("GitRepository.isIgnored", () => {
       "x.excluded",
       "sub",
       "none",
+      ".git",
+      ".git/a.log",
+      ".git/config",
     ];
     const listed = await Promise.all(
       names.map(async (name) => (await said(dir, ENV, "check-ignore", "-q", "--no-index", "--", name)).code === 0),
@@ -502,7 +541,7 @@ describe("GitRepository.isIgnored", () => {
     expect(repository.isIgnoredSync(["y.in", "y.log", "y.a"].map((name) => `${inner}/${name}`))).toEqual(within);
   });
 
-  it("answers null outside the work tree, in .git, and beyond a file or a link", () => {
+  it("answers null outside the work tree and beyond a file or a link", () => {
     const dir = repo();
     put(`${dir}/.gitignore`, "*.log\n");
     symlinkSync(`${dir}/sub`, `${dir}/link`, "junction");
@@ -631,35 +670,132 @@ describe("GitRepository: what it keeps", () => {
     expect(head()).toBe("refs/heads/second");
   });
 
-  it("tells a rewrite of the same size, the same time and the same file by its age alone", () => {
+  // Windows gives no time a write alone moves
+  it.skipIf(isWindows)("tells a rewrite of the same size, the same time and the same file", async () => {
     const dir = repo();
     const config = `${dir}/.git/config`;
-    const soon = Date.now() / 1000 + 60;
     const repository = new GitRepository({ root: dir, env: ENV });
     put(config, "[x]\na = 1\n");
-    utimesSync(config, soon, soon);
+    old(config);
+    await pause(50); // past the age at which no stamp is trusted
     expect(valueOf(repository, "x.a")).toBe("1");
     const ino = statSync(config).ino;
     put(config, "[x]\na = 2\n");
-    utimesSync(config, soon, soon);
+    old(config);
 
     expect(statSync(config).ino).toBe(ino);
     expect(valueOf(repository, "x.a")).toBe("2");
   });
 
   // Windows opens what a mode forbids
-  it.skipIf(isWindows || process.getuid?.() === 0)("reads a file that stays once, and again after clear()", () => {
+  it.skipIf(isWindows || process.getuid?.() === 0)("reads a user's config it could not, once it may", async () => {
+    const dir = repo();
+    const home = `${dir}-home`;
+    const config = `${home}/.gitconfig`;
+    put(config, `[x]\na = 1\n[core]\nexcludesFile = ${home}/rules\n`);
+    put(`${home}/rules`, "*.mine\n");
+    old(config);
+    chmodSync(config, 0);
+    await pause(50);
+    const env = { ...ENV, HOME: home };
+    const repository = new GitRepository({ root: dir, env });
+    const own = () => [valueOf(repository, "x.a"), repository.isIgnoredSync([`${dir}/x.mine`])[0]];
+    const theirs = async () => [
+      (await said(dir, env, "config", "x.a")).out.trim() || undefined,
+      (await said(dir, env, "check-ignore", "-q", "--no-index", "x.mine")).code === 0,
+    ];
+    const unread = own();
+    expect(unread).toEqual(await theirs());
+
+    chmodSync(config, 0o644);
+    expect(own()).toEqual(await theirs());
+    expect(own()).not.toEqual(unread);
+  });
+
+  it("follows a nearer .git that gains the objects or the refs git passed it for", async () => {
+    const dir = repo();
+    const inner = `${dir}/sub`;
+    git(TMP_DIR, "init", "-q", inner);
+    for (const store of ["objects", "refs"]) {
+      renameSync(`${inner}/.git/${store}`, `${inner}/.git/was`);
+      await pause(50);
+      const repository = new GitRepository({ root: inner, env: ENV });
+      expect(repository.infoSync(), `without ${store}`).toEqual(await gitInfo(inner, ENV));
+      expect(repository.infoSync()?.top).toBe(dir);
+
+      renameSync(`${inner}/.git/was`, `${inner}/.git/${store}`);
+      expect(repository.infoSync(), `with ${store}`).toEqual(await gitInfo(inner, ENV));
+      expect(repository.infoSync()?.top).toBe(inner);
+    }
+  });
+
+  it.skipIf(isWindows).each(["ref: refs/heads/other\n", "notes\n"])(
+    "reads a HEAD that is a link, from a folder holding a file HEAD: %j",
+    (text) => {
+      const dir = repo();
+      const branch = `${dir}/.git/HEAD`;
+      git(dir, "branch", "main2");
+      git(dir, "branch", "main3");
+      unlinkSync(branch);
+      symlinkSync("refs/heads/main2", branch);
+      put(`${dir}/docs/HEAD`, text);
+      const repository = new GitRepository({ root: `${dir}/docs`, env: ENV });
+      const head = () => repository.refsSync(["HEAD"])?.[0]?.target;
+      expect(head()).toBe(git(`${dir}/docs`, "symbolic-ref", "HEAD"));
+
+      unlinkSync(branch);
+      symlinkSync("refs/heads/main3", branch);
+      expect(head()).toBe(git(`${dir}/docs`, "symbolic-ref", "HEAD"));
+    },
+  );
+
+  it("follows the folder asked behind a link made in its place, and GIT_COMMON_DIR's link turned", async () => {
+    const dir = repo();
+    const asked = new GitRepository({ root: dir, env: ENV });
+    expect(asked.infoSync()?.top).toBe(dir);
+    renameSync(dir, `${dir}-moved`);
+    symlinkSync(`${dir}-moved`, dir, "junction");
+    expect(asked.infoSync()).toEqual(await gitInfo(`${dir}-moved`, ENV));
+    expect(asked.infoSync()?.top).toBe(`${dir}-moved`);
+
+    const other = repo();
+    const main = repo();
+    const common = `${main}-common`;
+    symlinkSync(`${main}/.git`, common, "junction");
+    const named = new GitRepository({ root: main, env: { ...ENV, GIT_COMMON_DIR: common } });
+    expect(named.infoSync()?.gitDir).toBe(`${main}/.git`);
+    rmSync(common);
+    symlinkSync(`${other}/.git`, common, "junction");
+    expect(named.infoSync()).toBeNull(); // as of any repository but the git directory's own
+  });
+
+  it("reads a file that stays once, and again after clear()", async () => {
+    const dir = repo();
+    put(`${dir}/.git/config`, `[x]\na = 1\n${"# a line no answer holds\n".repeat(400_000)}`);
+    await pause(50);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const took = (calls: number) => {
+      const start = performance.now();
+      for (let i = 0; i < calls; ++i) {
+        repository.configSync({ local: true });
+      }
+      return performance.now() - start;
+    };
+    const first = took(1);
+    expect(took(10)).toBeLessThan(first);
+    repository.clear();
+    expect(took(1)).toBeGreaterThan(took(10));
+  });
+
+  // Windows opens what a mode forbids
+  it.skipIf(isWindows || process.getuid?.() === 0)("gives no config of its own file once that cannot be read", () => {
     const dir = repo();
     const config = `${dir}/.git/config`;
-    old(config);
     const repository = new GitRepository({ root: dir, env: ENV });
-    const entries = repository.configSync({ local: true });
-    expect(entries).toContainEqual(["own.name", expect.any(String)]);
+    expect(repository.configSync({ local: true })).toContainEqual(["own.name", expect.any(String)]);
 
     chmodSync(config, 0);
     onTestFinished(() => chmodSync(config, 0o644));
-    expect(repository.configSync({ local: true })).toEqual(entries);
-    repository.clear();
     expect(repository.configSync({ local: true })).toBeNull();
   });
 
