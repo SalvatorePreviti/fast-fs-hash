@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
@@ -545,7 +546,7 @@ describe("gitStatus", () => {
     const configs = {
       "": "",
       "core.autocrlf true": "autocrlf = true",
-      "core.autocrlf input": "autocrlf = input",
+      "core.autocrlf input": "autocrlf = Input", // a word git reads in any letters
       "core.eol": "eol = crlf\nautocrlf = false",
     };
     const seen = new Set<string>();
@@ -653,17 +654,60 @@ describe("gitStatus", () => {
     });
   });
 
-  it("reads a sparse index, a folder outside the cone asked too", () => {
-    const sparse = repo({ "in/a.txt": "one\n", "out/b.txt": "one\n" });
+  it.each([
+    ["git 2", ["--object-format=sha1", "--ref-format=files"]],
+    ["git 3", ["--object-format=sha256", "--ref-format=reftable"]],
+  ])("leaves to git what a sparse index holds as one folder, in %s's formats", (_, init) => {
+    const committed = ["in/a.txt", "out/changed.txt", "out/gone.txt", "out/deep/b.txt"];
+    const sparse = repo(Object.fromEntries(committed.map((name) => [name, "one\n"])), init);
     git(sparse, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+    mkdirSync(join(sparse, "out"));
+    writeFileSync(join(sparse, "out", "changed.txt"), "two\n");
+    writeFileSync(join(sparse, "out", "new.txt"), "new\n");
+    const names = [...committed, "out/new.txt", "out/nowhere.txt", "out/deep"];
+    const answers = { ...Object.fromEntries(names.map((name) => [name, "unknown"])), "in/a.txt": "clean" };
 
-    expect({
-      sparse: statuses(sparse, ["in/a.txt", "out/b.txt"]),
-      sparseFolderFirst: statuses(sparse, ["out", "out/b.txt"]),
-    }).toEqual({
-      sparse: { "in/a.txt": "clean", "out/b.txt": "clean" },
-      sparseFolderFirst: { out: "tracked", "out/b.txt": "clean" }, // its folder asked too: the same answer
-    });
+    expect(statuses(sparse, names)).toEqual(answers);
+    expect(statuses(sparse, ["out", ...names])).toEqual({ out: "tracked", ...answers }); // its folder asked too
+    // Last, as git writes the index whole once it meets a file there.
+    expect(git(sparse, "status", "--porcelain", "-uall").split("\n")).toEqual(["M out/changed.txt", "?? out/new.txt"]);
+  });
+
+  it("answers deleted for a file meant to be added and gone from disk, as git does", () => {
+    const dir = repo({ "kept.txt": "one\n" });
+    const names = ["gone.txt", "folder.txt", "in/gone.txt", "here.txt"];
+    mkdirSync(join(dir, "in"));
+    for (const name of names) {
+      writeFileSync(join(dir, name), "new\n");
+    }
+    git(dir, "add", "-N", ".");
+    rmSync(join(dir, "gone.txt"));
+    rmSync(join(dir, "in"), { recursive: true });
+    rmSync(join(dir, "folder.txt"));
+    mkdirSync(join(dir, "folder.txt"));
+    const letters: Record<string, string> = { A: "added", D: "deleted" };
+    const gitSays = git(dir, "diff", "--name-status")
+      .split("\n")
+      .map((line) => line.split("\t"))
+      .map(([letter, name]) => [name, letters[letter!]]);
+
+    expect(gitSays).toHaveLength(names.length);
+    expect(statuses(dir, names)).toEqual(Object.fromEntries(gitSays));
+  });
+
+  it("takes a size git records as 0x80000000, a multiple of 4 GiB, for unchanged", () => {
+    const dir = repo({ "big.bin": "one\n" });
+    const big = join(dir, "big.bin");
+    git(dir, "config", "core.checkStat", "minimal"); // the size and mtime alone, as the index is written here
+    truncateSync(big, 2 ** 32);
+    utimesSync(big, PAST, PAST);
+    const indexPath = join(dir, ".git", "index");
+    const index = readFileSync(indexPath);
+    index.writeUInt32BE(0x80000000, 12 + 36); // the first entry's size
+    writeFileSync(indexPath, index);
+
+    expect(git(dir, "diff", "--name-only")).toBe("");
+    expect(statuses(dir, ["big.bin"])).toEqual({ "big.bin": "clean" });
   });
 
   it("reads a SHA-256 repository", () => {
@@ -998,7 +1042,7 @@ describe("gitStatus", () => {
     }
     git(minimal, "config", "--unset", "core.checkStat");
     const fullStat = statuses(minimal, ["b.txt"]);
-    git(minimal, "config", "core.checkStat", "minimal");
+    git(minimal, "config", "core.checkStat", "Minimal"); // a word git reads in any letters
 
     expect({
       minimal: statuses(minimal, ["a.txt"]),

@@ -12,7 +12,7 @@
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
  * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository or a `.git` folder; not in the
  *   index and behind a symlinked folder; a folder, FIFO or socket with no entry below; the submodule itself; on no
- *   disk or index.
+ *   disk or index; below a folder a sparse index holds as one entry.
  *   Or the index cannot be read; or a tracked file whose stat git does not trust cannot be read, is no file or symlink
  *   (a FIFO), or is one whose attributes may have git convert it first: a named `filter`, its driver configured or
  *   not, `ident`, a `working-tree-encoding` but UTF-8, or a CR under `text`, `eol`, `crlf` or `core.autocrlf`. Where

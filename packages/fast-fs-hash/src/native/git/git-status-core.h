@@ -605,7 +605,7 @@ namespace fast_fs_hash {
           }
           const auto folder = range(rel.substr(0, slash + 1));
           if (!folder.empty() && (folder.front().entry.mode() >> 12) == GIT_MODE_TYPE_FOLDER) {
-            code = GIT_STATUS_CLEAN;  // under a sparse index's folder, outside the sparse checkout
+            code = GIT_STATUS_UNKNOWN;  // under a sparse index's folder: only its tree object names its files
             break;
           }
         }
@@ -646,13 +646,13 @@ namespace fast_fs_hash {
         out[i] = GIT_STATUS_CLEAN;
         continue;
       }
-      if ((entry.extended & 0x2000) != 0) {
-        out[i] = GIT_STATUS_ADDED;  // intent-to-add
-        continue;
-      }
       GitWorkStat st;
       if (const uint8_t read = git_status_lstat_(path, folders, st); read != GIT_STATUS_CLEAN) {
         out[i] = read;
+        continue;
+      }
+      if ((entry.extended & 0x2000) != 0) {
+        out[i] = GIT_STATUS_ADDED;  // intent-to-add
         continue;
       }
       // A symlink git keeps as a plain file under core.symlinks false: its content is the link's target.
@@ -677,7 +677,8 @@ namespace fast_fs_hash {
           entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
       }
       const uint32_t indexedSize = entry.field(9);
-      const bool resized = indexedSize != static_cast<uint32_t>(st.size);
+      const auto low = static_cast<uint32_t>(st.size);
+      const bool resized = indexedSize != (low == 0 && st.size != 0 ? 0x80000000U : low);  // git's: 0 says racy
       if (!changed && !resized && indexSec > entry.field(2)) {
         out[i] = GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
         continue;

@@ -36,20 +36,17 @@ namespace fast_fs_hash {
       return true;
     }
     digits = 0;
-    std::string lower = *value;
-    std::ranges::transform(lower, lower.begin(), [](char c) {
-      return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
-    });
-    if (lower == "auto") {
+    const std::string & text = *value;
+    if (git_config_is_word_(text, "auto")) {
       return true;
     }
     if (
-      lower.empty() || lower.size() > 2 || lower[0] == '0' ||  // octal
-      lower.find_first_not_of("0123456789") != std::string::npos
+      text.empty() || text.size() > 2 || text[0] == '0' ||  // octal
+      text.find_first_not_of("0123456789") != std::string::npos
     ) {
       return false;
     }
-    for (const char digit : lower) {
+    for (const char digit : text) {
       digits = (digits * 10) + static_cast<size_t>(digit - '0');
     }
     const bool taken = digits >= LEAST;
