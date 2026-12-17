@@ -67,6 +67,13 @@ namespace fast_fs_hash {
   };
   using WalkLinks = std::vector<WalkLink>;
 
+  /** Each root's (dev, ino) as the walk entering it read it, before its entries: (0, 0) where it did not resolve.
+   *  `startDev`: the device of the walk running, whose bulk listings name none. */
+  struct WatchWalkedIds {
+    std::vector<std::pair<uint64_t, uint64_t>> at;
+    uint64_t startDev = 0;
+  };
+
   /** The roots a walk's rules are relative to: `roots` sorted (null: the walk's start alone), and the start's place
    *  among them. */
   struct WatchWalkScope {
@@ -75,6 +82,7 @@ namespace fast_fs_hash {
     const std::atomic<bool> * stop = nullptr;  // once true, the walk ends before its next folder: the backend stops
     // Set when a root lies under another: the roots this walk entered, by index in `roots`, whose own walks it covers.
     std::vector<char> * reached = nullptr;
+    WatchWalkedIds * walked = nullptr;  // noted by index in `roots`; null: the backend keeps none
     // The pool whose other threads list folders ahead for whoever waits on the walk: the walking thread's. Null: alone.
     ThreadPool * helpers = ThreadPool::current();
   };
@@ -92,7 +100,8 @@ namespace fast_fs_hash {
     const std::vector<std::string> & roots,
     const std::atomic<bool> * stop,
     std::vector<WatchWalkScope> & scopes,
-    std::vector<char> & reached
+    std::vector<char> & reached,
+    WatchWalkedIds * walked = nullptr
   ) {
     scopes.clear();
     scopes.reserve(roots.size());
@@ -100,6 +109,7 @@ namespace fast_fs_hash {
     for (const auto & root : roots) {
       scopes.push_back(watch_walk_scope(roots, root));
       scopes.back().stop = stop;
+      scopes.back().walked = walked;
       nested = nested || !scopes.back().start.at.empty();
     }
     reached.assign(roots.size(), 0);
@@ -162,6 +172,7 @@ namespace fast_fs_hash {
     const std::vector<std::string> * roots = nullptr;  // null: no root below the start to stack or note
     bool stack = false;  // a root below the start moves the verdicts under it
     std::vector<char> * reached = nullptr;
+    WatchWalkedIds * walked = nullptr;
     GitIgnoreCache * git = nullptr;
     const IgnoreSet * ignoreSet = nullptr;
 
@@ -172,7 +183,8 @@ namespace fast_fs_hash {
         first.bases.push_back(static_cast<uint32_t>(start.size() + (start.back() == '/' ? 0 : 1)));
       }
       if (
-        (scope.roots != nullptr) && scope.roots->size() > 1 && ((scope.reached != nullptr) || ign.rootsMoveVerdicts())
+        (scope.roots != nullptr) && scope.roots->size() > 1 &&
+        ((scope.reached != nullptr) || (scope.walked != nullptr) || ign.rootsMoveVerdicts())
       ) [[unlikely]] {
         const std::vector<std::string> & all = *scope.roots;
         const std::string below = watch_below_prefix(start);
@@ -181,6 +193,7 @@ namespace fast_fs_hash {
           this->roots = scope.roots;
           this->stack = ign.rootsMoveVerdicts();
           this->reached = scope.reached;
+          this->walked = scope.walked;
         }
       }
       this->git = ign.git.get();
@@ -193,8 +206,9 @@ namespace fast_fs_hash {
       }
     }
 
-    /** The set stacked for `child`, a folder the walk enters listed under one of set `parent`. */
-    uint32_t enter(uint32_t parent, const std::string & child) {
+    /** The set stacked for `child`, a folder the walk enters listed under one of set `parent` as (`dev`, `ino`),
+     *  `dev` 0 when the listing names none. */
+    uint32_t enter(uint32_t parent, const std::string & child, uint64_t dev, uint64_t ino) {
       if (this->roots == nullptr) [[likely]] {
         return parent;
       }
@@ -204,6 +218,11 @@ namespace fast_fs_hash {
       }
       if (this->reached != nullptr) {
         (*this->reached)[static_cast<size_t>(it - this->roots->begin())] = 1;
+      }
+      if (this->walked != nullptr) {
+        this->walked->at[static_cast<size_t>(it - this->roots->begin())] = {
+          dev != 0 ? dev : this->walked->startDev, ino
+        };
       }
       if (!this->stack) {
         return parent;
@@ -919,7 +938,9 @@ namespace fast_fs_hash {
                 onEntry(childAbs, childRel, entry.second);
               }
               if (!shallow) {
-                found.push_back(PollStacked{.rel = childRel, .bases = bases.enter(dirBases, childAbs)});
+                found.push_back(
+                  PollStacked{.rel = childRel, .bases = bases.enter(dirBases, childAbs, 0, entry.second.ino)}
+                );
               }
             } else if (!entry.second.link || !rootLink(childAbs)) [[likely]] {
               onEntry(childAbs, childRel, entry.second);
@@ -973,7 +994,9 @@ namespace fast_fs_hash {
             onEntry(childAbs, childRel, listed.meta);
           }
           if (!shallow) {
-            stack.push_back(PollStacked{.rel = std::move(childRel), .bases = bases.enter(dirBases, childAbs)});
+            stack.push_back(
+              PollStacked{.rel = std::move(childRel), .bases = bases.enter(dirBases, childAbs, listed.dev, listed.ino)}
+            );
             if (follow) {
               frames.push_back(
                 PollFrame{
@@ -1175,6 +1198,13 @@ namespace fast_fs_hash {
     uint64_t rdev = 0;
     bool rlink = false;
     const PollListed::Kind kind = poll_stat_start_(root, rootMeta, rdev, rlink);
+    if (scope.walked != nullptr) {
+      scope.walked->startDev = rdev;
+      const auto at = std::ranges::lower_bound(*scope.roots, root);
+      if (at != scope.roots->end() && *at == root) {
+        scope.walked->at[static_cast<size_t>(at - scope.roots->begin())] = {rdev, rootMeta.ino};
+      }
+    }
     if (kind == PollListed::Kind::REGULAR) {
       if (belowRoot && links && rlink) {
         links->push_back(WalkLink{.path = root, .dev = rdev, .ino = rootMeta.ino, .isDir = false});
@@ -1272,11 +1302,12 @@ namespace fast_fs_hash {
     bool shallow = false,
     WalkLinks * links = nullptr,
     const std::atomic<bool> * stop = nullptr,
-    std::vector<std::string> * missing = nullptr
+    std::vector<std::string> * missing = nullptr,
+    WatchWalkedIds * walked = nullptr
   ) {
     std::vector<WatchWalkScope> scopes;
     std::vector<char> reached;
-    watch_walk_scopes(roots, stop, scopes, reached);
+    watch_walk_scopes(roots, stop, scopes, reached, walked);
     for (size_t i = 0; i < roots.size(); ++i) {
       if (reached[i] == 0) [[likely]] {  // a root another walk entered has its entries read
         const bool resolved = watch_scan_root(roots[i], ign, follow, out, dirs, scopes[i], shallow, links);

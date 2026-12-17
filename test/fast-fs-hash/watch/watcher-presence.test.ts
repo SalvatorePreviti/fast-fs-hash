@@ -759,7 +759,7 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
-    it("reports what changed once a root's parent is swapped for a folder already holding a root", async () => {
+    it("reports what changed each time a root's parent is swapped for a folder already holding a root, and back", async () => {
       const base = freshDir();
       const root = join(base, "p", "root");
       mkdirSync(root, { recursive: true });
@@ -776,11 +776,37 @@ for (const backend of WATCH_BACKENDS) {
       const swapped = step();
       writeFileSync(join(root, "b.txt"), "22");
       await w.flush();
+      const written = step();
+      renameSync(join(base, "p"), join(base, "p-new"));
+      renameSync(join(base, "p-old"), join(base, "p"));
+      await w.flush();
 
-      expect({ swapped, written: step() }).toEqual({
+      expect({ swapped, written, back: step() }).toEqual({
         swapped: ["create p/root/b.txt", "delete p/root/a.txt"],
         written: ["update p/root/b.txt"],
+        back: ["create p/root/a.txt", "delete p/root/b.txt"],
       });
+    });
+
+    it("reports a root swapped with its parent just before setPaths() adds another root", async () => {
+      const base = freshDir();
+      const root = join(base, "p", "root");
+      const added = join(base, "added");
+      mkdirSync(root, { recursive: true });
+      mkdirSync(join(base, "p-new", "root"), { recursive: true });
+      mkdirSync(added);
+      writeFileSync(join(root, "a.txt"), "1");
+      writeFileSync(join(base, "p-new", "root", "b.txt"), "1");
+      const batches = await startCollect(opts({ paths: root }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      renameSync(join(base, "p"), join(base, "p-old"));
+      renameSync(join(base, "p-new"), join(base, "p"));
+      w.setPaths([root, added]);
+      await w.flush();
+
+      expect(step()).toEqual(["create p/root/b.txt", "delete p/root/a.txt"]);
     });
 
     it("watches a root again once its parent is moved away after a change inside it was delivered", async () => {
@@ -1017,6 +1043,21 @@ for (const backend of WATCH_BACKENDS) {
         created: ["create root", "create root/a.txt"],
         written: ["update root/a.txt"],
       });
+    });
+
+    it("reports a root swapped with its parent by itself, without a flush()", async () => {
+      const base = freshDir();
+      const root = join(base, "p", "root");
+      mkdirSync(root, { recursive: true });
+      mkdirSync(join(base, "p-new", "root"), { recursive: true });
+      writeFileSync(join(base, "p-new", "root", "b.txt"), "1");
+      const batches = await startCollect(opts({ paths: root }));
+
+      renameSync(join(base, "p"), join(base, "p-old"));
+      renameSync(join(base, "p-new"), join(base, "p"));
+      await waitFor(() => has(batches, join(root, "b.txt"), "create")).catch(() => {}); // within two presence checks
+
+      expect(has(batches, join(root, "b.txt"), "create")).toBe(true);
     });
 
     it("reports a removed root by itself, without a flush()", async () => {

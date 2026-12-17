@@ -100,9 +100,9 @@ namespace fast_fs_hash {
     /** The stream stays: added members are baselined, removed ones forgotten. */
     void onMembersChanged() override { this->switch_(nullptr); }
 
-    /** The tree of each moved root is rescanned and diffed (with followSymlinks, from the outermost root over it): a
-     *  folder above it renamed sent no event. The stream follows paths, so only a root whose realpath moved needs a new
-     *  one; with files listed every root, trees' and members' folders, is streamed and walked again. */
+    /** The stream follows paths: a root replaced in place is walked only where no event had it walked (walkReplaced_).
+     *  One whose realpath moved (removed, created, a link retargeted) streams under its new physical path, its tree
+     *  walked from the outermost root over it with followSymlinks; with files listed every root is re-walked. */
     void onPresenceChanged(const std::vector<std::string> & moved, bool /*targetsChanged*/) override {
       this->switch_(&moved);
     }
@@ -209,6 +209,9 @@ namespace fast_fs_hash {
         reconcileDirs.erase(std::ranges::unique(reconcileDirs).begin(), reconcileDirs.end());
         self->refilter_(reconcileDirs, out);
       }
+      if (current && met != 0) {
+        self->walkReplaced_(out);
+      }
       self->pushEvents_(out);
       if (retired) {
         self->retire_(stream);
@@ -265,6 +268,7 @@ namespace fast_fs_hash {
       this->stopRetiring_();
       std::vector<RawEvent> out;
       bool restreamed = this->rescanAllFollowing_(out);
+      this->replacedRoots_.clear();  // walked now
       if (dropped && this->members_) {
         // A member link re-pointed in the dropped batch: every member link read again, as a presence move does.
         std::vector<std::string> added;
@@ -399,8 +403,8 @@ namespace fast_fs_hash {
     }
 
     /** On the queue, with the roots' check (every root at a barrier or after a dropped batch, else those renamed): a
-     *  root whose real path moved is streamed anew, one replaced at the same real path has its node recorded; then the
-     *  rule files no tree event reaches are checked, and each dangling link that resolves now is followed. */
+     *  root whose real path moved is streamed anew, one replaced at the same real path is left to walkReplaced_; then
+     * the rule files no tree event reaches are checked, and each dangling link that resolves now is followed. */
     void checkResolutions_(bool barrier) {
       if (this->stopped_) {
         return;  // queued by a block that ran beside close(): the core may be going
@@ -408,7 +412,7 @@ namespace fast_fs_hash {
       const bool every = barrier || this->checkEveryRoot_;
       this->checkEveryRoot_ = false;
       if (
-        (every || !this->renamedRoots_.empty()) && this->roots_ && this->rootRealIds_.size() == this->roots_->size()
+        (every || !this->renamedRoots_.empty()) && this->roots_ && this->walkedRoots_.at.size() == this->roots_->size()
       ) {
         std::vector<std::string> moved;
         std::vector<std::string> pending;  // renamed roots not reached by their path yet: checked again next time
@@ -416,10 +420,10 @@ namespace fast_fs_hash {
         struct stat st;
         for (size_t i = 0; i < this->roots_->size(); ++i) {
           const std::string & root = (*this->roots_)[i];
-          const auto id = this->rootRealIds_[i];
+          const auto id = this->walkedRoots_.at[i];
           const bool renamed = std::ranges::find(this->renamedRoots_, root) != this->renamedRoots_.end();
           if (
-            (every || renamed) && id.second != 0 &&
+            (every || renamed) && !this->rootReal_[i].empty() &&
             (::lstat(this->rootReal_[i].c_str(), &st) != 0 ||
              // the device as stored: dev_t is signed on macOS, kept sign-extended in a uint64_t
              // NOLINTNEXTLINE(modernize-use-integer-sign-comparison)
@@ -432,8 +436,7 @@ namespace fast_fs_hash {
                 pending.push_back(root);
               }
             } else if (watch_realpath(root.c_str(), real) && real == this->rootReal_[i]) {
-              // Replaced at the same real path: the presence check's; the stream still watches the right path.
-              this->rootRealIds_[i] = {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
+              this->noteReplaced_(root);  // the stream still watches the right path
             } else {
               moved.push_back(root);
             }
@@ -450,11 +453,55 @@ namespace fast_fs_hash {
       }
       this->checkRuleFiles_();
       std::vector<RawEvent> out;
+      if (!barrier && this->metSeq_ >= this->cookieSeq_) {  // else at the cookie awaited, after the events before it
+        this->walkReplaced_(out);
+      }
       const bool restreamed = this->resolveDangling_(out);
       this->rewalkKeptRoots_(out);
       this->pushEvents_(out);
       if (restreamed) {
         this->requestBarrier(this->w_->barrierAsked());  // retires the stream replaced
+      }
+    }
+
+    void noteReplaced_(const std::string & root) {
+      if (std::ranges::find(this->replacedRoots_, root) == this->replacedRoots_.end()) {
+        this->replacedRoots_.push_back(root);
+      }
+    }
+
+    /** Each root noted replaced is walked unless what is there is what was last read there: its own rename had it
+     *  rescanned, a folder above it renamed sent no event. Asked once the events before the note are read, as a walk
+     *  ahead of them would be made twice. One gone waits for the presence check. */
+    void walkReplaced_(std::vector<RawEvent> & out) {
+      if (this->replacedRoots_.empty()) [[likely]] {
+        return;
+      }
+      std::vector<std::string> unwalked;
+      std::erase_if(this->replacedRoots_, [&](const std::string & root) {
+        const auto at = std::ranges::lower_bound(*this->roots_, root);
+        const auto i = static_cast<size_t>(at - this->roots_->begin());
+        if (at == this->roots_->end() || *at != root || this->rootReal_[i].empty()) {
+          return true;  // dropped, or the presence check's
+        }
+        struct stat st;
+        if (::lstat(this->rootReal_[i].c_str(), &st) != 0) {
+          return false;
+        }
+        const std::pair<uint64_t, uint64_t> now{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
+        std::pair<uint64_t, uint64_t> & walked = this->walkedRoots_.at[i];
+        const auto file = this->known_.find(root);  // a file root is read by its own event, no walk
+        const bool read = walked == now ||
+          (file != this->known_.end() && !file->second.isDir && walked.first == now.first &&
+           file->second.ino == now.second);
+        if (!this->members_ && !(read && poll_id_known_(now))) {  // with files listed a presence move walks every root
+          unwalked.push_back(root);
+        }
+        walked = now;
+        return true;
+      });
+      if (!unwalked.empty()) {
+        this->refilter_(outermost_(unwalked), out);
       }
     }
 
@@ -572,11 +619,13 @@ namespace fast_fs_hash {
       this->ignore_ = std::move(ign);
     }
 
-    /** Each root's realpath (rootReal_), the spelling map and the followed links' cuts, for the roots in place. */
-    void resolveRoots_() {
+    /** Each root's realpath (rootReal_), the spelling map and the followed links' cuts, for the roots in place. A root
+     * of `oldRoots` still at its `oldReal` keeps the identity it was walked with, as this switch may not walk it. */
+    void resolveRoots_(const std::vector<std::string> * oldRoots, const std::vector<std::string> & oldReal) {
       this->resolveRootReal_();
-      this->rootRealIds_.clear();
-      this->rootRealIds_.reserve(this->rootReal_.size());
+      this->walkedIds_ = this->members_ ? nullptr : &this->walkedRoots_;  // trees alone: every root is one
+      const std::vector<std::pair<uint64_t, uint64_t>> oldIds = std::exchange(this->walkedRoots_.at, {});
+      this->walkedRoots_.at.reserve(this->rootReal_.size());
       struct stat st;
       for (size_t i = 0; i < this->rootReal_.size(); ++i) {
         std::string & real = this->rootReal_[i];
@@ -586,8 +635,16 @@ namespace fast_fs_hash {
             return watch_realpath(root.c_str(), real);
           });
         }
+        if (!this->members_ && oldRoots != nullptr && !real.empty()) {
+          const auto at = std::ranges::lower_bound(*oldRoots, (*this->roots_)[i]);
+          const auto old = static_cast<size_t>(at - oldRoots->begin());
+          if (old < oldIds.size() && *at == (*this->roots_)[i] && oldReal[old] == real) {
+            this->walkedRoots_.at.push_back(oldIds[old]);
+            continue;
+          }
+        }
         const bool named = !real.empty() && ::lstat(real.c_str(), &st) == 0;
-        this->rootRealIds_.emplace_back(
+        this->walkedRoots_.at.emplace_back(
           named ? static_cast<uint64_t>(st.st_dev) : 0, named ? static_cast<uint64_t>(st.st_ino) : 0
         );
       }
@@ -1033,10 +1090,15 @@ namespace fast_fs_hash {
       } else if (!self->follow_) {
         self->setFollowed_({});
       }
+      if (call->moved != nullptr) {
+        for (const std::string & root : *call->moved) {
+          self->noteReplaced_(root);  // one this switch walks is found walked
+        }
+      }
       std::vector<std::string> oldReal;
       if (newStream) {
         oldReal = std::move(self->rootReal_);
-        self->resolveRoots_();
+        self->resolveRoots_(old.roots.get(), oldReal);
         self->restream_();
       }
       // After the new stream started: a write during the scan is in it, or an event classified after it.
@@ -1060,9 +1122,8 @@ namespace fast_fs_hash {
         self->rediffMembers_(*old.members);
         rewalked = false;
       } else {
-        if (newStream || call->moved != nullptr) {
-          unitsWalked =
-            self->rediffUnits_(old.roots, newStream ? oldReal : self->rootReal_, out, call->moved, walkLinks);
+        if (newStream) {
+          unitsWalked = self->rediffUnits_(old.roots, oldReal, out, nullptr, walkLinks);
           std::ranges::sort(unitsWalked);  // refollow_ reads them in string order
           unitsOnly = walkLinks != nullptr;
         }
@@ -1187,7 +1248,8 @@ namespace fast_fs_hash {
     static constexpr size_t MAX_EXCLUSIONS = 8;  // FSEventStreamSetExclusionPaths refuses more
     std::vector<std::string> excluded_;  // the current stream's exclusion paths (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root
-    std::vector<std::pair<uint64_t, uint64_t>> rootRealIds_;  // lstat (dev, ino) of each rootReal_, (0, 0) if none
+    WatchWalkedIds walkedRoots_;  // each root's identity as last walked, else its rootReal_'s lstat at the resolve
+    std::vector<std::string> replacedRoots_;  // replaced at their real path, for walkReplaced_ (queue)
     std::vector<std::string> renamedRoots_;  // roots a stream saw renamed at their real path, case included (queue)
     bool checkEveryRoot_ = false;  // a dropped batch may have held a root's rename: the next check takes all (queue)
     std::string cookieDir_;  // this backend's barrier directory, physical; empty when none

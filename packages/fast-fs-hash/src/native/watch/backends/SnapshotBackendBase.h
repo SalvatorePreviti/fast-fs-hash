@@ -146,10 +146,12 @@ namespace fast_fs_hash {
     WatchWalkScope walkScope_(const std::vector<std::string> & roots, const std::string & path) const {
       WatchWalkScope scope = watch_walk_scope(roots, path);
       scope.stop = &this->walksStopped_;
+      scope.walked = this->walkedIds_;
       return scope;
     }
 
     std::atomic<bool> walksStopped_{false};
+    WatchWalkedIds * walkedIds_ = nullptr;  // each root's identity as last walked, by index in roots_ (FSEvents, trees)
 
     /** Roots are unchanged, so the OS subscription still stands — only the
      *  baseline needs to describe the new member set. The diff goes through the inbox,
@@ -486,23 +488,11 @@ namespace fast_fs_hash {
       }
       std::unordered_map<std::string, FileMeta> before;
       if (anyOld) {
-        // A root that was a file and is one has its own entry alone: an atomic save of it passes over no tree's.
-        const bool files = std::ranges::all_of(outer, [this](const std::string & path) {
-          const auto it = this->known_.find(path);
-          FileMeta now;
-          return it != this->known_.end() && !it->second.isDir && poll_stat_file(path.c_str(), now, true);
-        });
-        if (files) {
-          for (const std::string & path : outer) {
-            before.insert(this->known_.extract(path));
-          }
-        } else {
-          for (auto it = this->known_.begin(); it != this->known_.end();) {
-            if (unit_covering_(outer, it->first) != nullptr) {
-              before.insert(this->known_.extract(it++));
-            } else {
-              ++it;
-            }
+        for (auto it = this->known_.begin(); it != this->known_.end();) {
+          if (unit_covering_(outer, it->first) != nullptr) {
+            before.insert(this->known_.extract(it++));
+          } else {
+            ++it;
           }
         }
         this->unwatchUnder_(outer);
@@ -765,7 +755,8 @@ namespace fast_fs_hash {
           false,
           links,
           &this->walksStopped_,
-          &missing
+          &missing,
+          this->walkedIds_
         );
       }
       for (const std::string & root : missing) {
@@ -961,7 +952,8 @@ namespace fast_fs_hash {
           false,
           links,
           &this->walksStopped_,
-          &missing
+          &missing,
+          this->walkedIds_
         );
         for (const std::string & root : missing) {
           this->rootMissing_(root, seen);
