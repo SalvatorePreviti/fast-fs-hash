@@ -58,6 +58,7 @@ namespace fast_fs_hash {
     explicit FSEventsBackend(Watcher * watcher) noexcept :
       SnapshotBackendBase(watcher), queue_(dispatch_queue_create("fast_fs_hash.fsevents", DISPATCH_QUEUE_SERIAL)) {
       this->racy_.emplace();  // ItemModified may be of a write the walk read, coalesced, or a mode change
+      this->walkedIds_ = &this->walkedRoots_;
       if (const char * envMs = ::getenv("FAST_FS_HASH_FSEVENTS_STALL_MS")) {
         const uint64_t parsed = std::strtoull(envMs, nullptr, 10);
         this->stallMs_ = parsed != 0 && parsed <= 3600000 ? parsed : this->stallMs_;  // a typo or 0 keeps the default
@@ -398,6 +399,9 @@ namespace fast_fs_hash {
           if (std::ranges::find(this->renamedRoots_, root) == this->renamedRoots_.end()) {
             this->renamedRoots_.push_back(root);
           }
+          if (this->members_ && !std::ranges::binary_search(*this->treeRoots_, root)) {
+            this->walkedRoots_.at[i] = identityAt_(rootReal);  // a listed file's folder: read next, by no walk
+          }
         }
       }
     }
@@ -411,6 +415,8 @@ namespace fast_fs_hash {
       }
       const bool every = barrier || this->checkEveryRoot_;
       this->checkEveryRoot_ = false;
+      // Files listed: the presence check this one is part of walks every root for one it finds moved.
+      const bool walkNow = !this->members_ || !this->replacedRoots_.empty();
       if (
         (every || !this->renamedRoots_.empty()) && this->roots_ && this->walkedRoots_.at.size() == this->roots_->size()
       ) {
@@ -453,7 +459,8 @@ namespace fast_fs_hash {
       }
       this->checkRuleFiles_();
       std::vector<RawEvent> out;
-      if (!barrier && this->metSeq_ >= this->cookieSeq_) {  // else at the cookie awaited, after the events before it
+      // Else at the cookie awaited, after the events before it.
+      if (!barrier && walkNow && this->metSeq_ >= this->cookieSeq_) {
         this->walkReplaced_(out);
       }
       const bool restreamed = this->resolveDangling_(out);
@@ -462,6 +469,15 @@ namespace fast_fs_hash {
       if (restreamed) {
         this->requestBarrier(this->w_->barrierAsked());  // retires the stream replaced
       }
+    }
+
+    /** (dev, ino) at `real`, (0, 0) when nothing is there. */
+    static std::pair<uint64_t, uint64_t> identityAt_(const std::string & real) {
+      struct stat st;
+      if (::lstat(real.c_str(), &st) != 0) {
+        return {0, 0};
+      }
+      return {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
     }
 
     void noteReplaced_(const std::string & root) {
@@ -484,17 +500,16 @@ namespace fast_fs_hash {
         if (at == this->roots_->end() || *at != root || this->rootReal_[i].empty()) {
           return true;  // dropped, or the presence check's
         }
-        struct stat st;
-        if (::lstat(this->rootReal_[i].c_str(), &st) != 0) {
+        const std::pair<uint64_t, uint64_t> now = identityAt_(this->rootReal_[i]);
+        if (now == std::pair<uint64_t, uint64_t>{}) {
           return false;
         }
-        const std::pair<uint64_t, uint64_t> now{static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
         std::pair<uint64_t, uint64_t> & walked = this->walkedRoots_.at[i];
         const auto file = this->known_.find(root);  // a file root is read by its own event, no walk
         const bool read = walked == now ||
           (file != this->known_.end() && !file->second.isDir && walked.first == now.first &&
            file->second.ino == now.second);
-        if (!this->members_ && !(read && poll_id_known_(now))) {  // with files listed a presence move walks every root
+        if (!(read && poll_id_known_(now))) {
           unwalked.push_back(root);
         }
         walked = now;
@@ -620,13 +635,12 @@ namespace fast_fs_hash {
     }
 
     /** Each root's realpath (rootReal_), the spelling map and the followed links' cuts, for the roots in place. A root
-     * of `oldRoots` still at its `oldReal` keeps the identity it was walked with, as this switch may not walk it. */
+     * of `oldRoots` (null: this switch walks every root) still at its `oldReal` keeps the identity last walked. */
     void resolveRoots_(const std::vector<std::string> * oldRoots, const std::vector<std::string> & oldReal) {
       this->resolveRootReal_();
-      this->walkedIds_ = this->members_ ? nullptr : &this->walkedRoots_;  // trees alone: every root is one
+      this->walkedRoots_.roots = this->roots_;
       const std::vector<std::pair<uint64_t, uint64_t>> oldIds = std::exchange(this->walkedRoots_.at, {});
       this->walkedRoots_.at.reserve(this->rootReal_.size());
-      struct stat st;
       for (size_t i = 0; i < this->rootReal_.size(); ++i) {
         std::string & real = this->rootReal_[i];
         if (real.empty()) [[unlikely]] {
@@ -635,7 +649,7 @@ namespace fast_fs_hash {
             return watch_realpath(root.c_str(), real);
           });
         }
-        if (!this->members_ && oldRoots != nullptr && !real.empty()) {
+        if (oldRoots != nullptr && !real.empty()) {
           const auto at = std::ranges::lower_bound(*oldRoots, (*this->roots_)[i]);
           const auto old = static_cast<size_t>(at - oldRoots->begin());
           if (old < oldIds.size() && *at == (*this->roots_)[i] && oldReal[old] == real) {
@@ -643,10 +657,7 @@ namespace fast_fs_hash {
             continue;
           }
         }
-        const bool named = !real.empty() && ::lstat(real.c_str(), &st) == 0;
-        this->walkedRoots_.at.emplace_back(
-          named ? static_cast<uint64_t>(st.st_dev) : 0, named ? static_cast<uint64_t>(st.st_ino) : 0
-        );
+        this->walkedRoots_.at.push_back(identityAt_(real));
       }
       this->buildRemap_();
       this->deriveCuts_();
@@ -1098,7 +1109,7 @@ namespace fast_fs_hash {
       std::vector<std::string> oldReal;
       if (newStream) {
         oldReal = std::move(self->rootReal_);
-        self->resolveRoots_(old.roots.get(), oldReal);
+        self->resolveRoots_(presenceRewalk ? nullptr : old.roots.get(), oldReal);
         self->restream_();
       }
       // After the new stream started: a write during the scan is in it, or an event classified after it.

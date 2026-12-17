@@ -151,7 +151,7 @@ namespace fast_fs_hash {
     }
 
     std::atomic<bool> walksStopped_{false};
-    WatchWalkedIds * walkedIds_ = nullptr;  // each root's identity as last walked, by index in roots_ (FSEvents, trees)
+    WatchWalkedIds * walkedIds_ = nullptr;  // each root's identity as last walked (FSEvents)
 
     /** Roots are unchanged, so the OS subscription still stands — only the
      *  baseline needs to describe the new member set. The diff goes through the inbox,
@@ -877,18 +877,18 @@ namespace fast_fs_hash {
       }
     }
 
-    /** A rebuild's `read` of root `root`, whether it found it: not resolving, the next check moves it (rootAway); back
-     *  only since, or one that cannot be read, it is read again, once. */
+    /** A rebuild's `read` of root `root`, whether it found it; back only since, it is read again, once. Still not
+     *  resolving, the next check moves it (rootAway): one that resolves and cannot be read would move at every check.
+     */
     template <typename Read>
     void readRoot_(const std::string & root, const Read & read) {
       if (read()) [[likely]] {
         return;
       }
-      if (watch_resolves(root.c_str())) {
-        read();
-      } else {
-        this->w_->rootAway(root);
+      if (watch_resolves(root.c_str()) && (read() || watch_resolves(root.c_str()))) {
+        return;
       }
+      this->w_->rootAway(root);
     }
 
     /** `root` did not resolve at a read: rewalkKeptRoots_ walks it at the next check if it is back by then. */

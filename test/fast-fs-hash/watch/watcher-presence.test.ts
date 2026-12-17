@@ -13,6 +13,7 @@ import {
   freshDir,
   toPosix,
   rawOf,
+  collect,
   startCollect,
   has,
   seenIn,
@@ -759,34 +760,135 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
-    it("reports what changed each time a root's parent is swapped for a folder already holding a root, and back", async () => {
-      const base = freshDir();
-      const root = join(base, "p", "root");
-      mkdirSync(root, { recursive: true });
-      mkdirSync(join(base, "p-new", "root"), { recursive: true });
-      writeFileSync(join(root, "a.txt"), "1");
-      writeFileSync(join(base, "p-new", "root", "b.txt"), "1");
-      const batches = await startCollect(opts({ paths: root }));
-      const w = watchers[watchers.length - 1];
-      const step = stepper(batches, base);
+    it.each([
+      { name: "one root" },
+      { name: "a root with directories: true", directories: true },
+      { name: "a root and one nested in it", paths: ["p/root", "p/root/in"] },
+      { name: "a file root", paths: ["p/root/f.txt"] },
+      ...(WINDOWS
+        ? []
+        : [
+            { name: "a root reached by a link", paths: ["link"] },
+            { name: "a root whose followed link goes with it", followSymlinks: true },
+          ]),
+    ])(
+      "reports what changed each time the parent of $name is swapped for a folder already holding a root, and back",
+      async ({ paths = ["p/root"], directories = false, followSymlinks = false }) => {
+        const base = freshDir();
+        const at = (path: string) => join(base, path);
+        for (const [folder, name, text] of [
+          ["p", "a.txt", "1"],
+          ["p-new", "b.txt", "22"],
+        ]) {
+          mkdirSync(at(`${folder}/root/in`), { recursive: true });
+          writeFileSync(at(`${folder}/root/${name}`), "1");
+          writeFileSync(at(`${folder}/root/in/${name}`), "1");
+          writeFileSync(at(`${folder}/root/f.txt`), text);
+        }
+        mkdirSync(at("p/root/empty"));
+        mkdirSync(at("target"));
+        writeFileSync(at("target/t.txt"), "1");
+        if (followSymlinks) {
+          symlinkSync(at("target"), at("p/root/to"));
+        }
+        if (paths[0] === "link") {
+          symlinkSync(at("p/root"), at("link"));
+        }
+        const batches = await startCollect(opts({ paths: paths.map(at), directories, followSymlinks }));
+        const w = watchers[watchers.length - 1];
+        const step = stepper(batches, base);
 
-      renameSync(join(base, "p"), join(base, "p-old"));
-      renameSync(join(base, "p-new"), join(base, "p"));
-      await w.flush();
-      const swapped = step();
-      writeFileSync(join(root, "b.txt"), "22");
-      await w.flush();
-      const written = step();
-      renameSync(join(base, "p"), join(base, "p-new"));
-      renameSync(join(base, "p-old"), join(base, "p"));
-      await w.flush();
+        renameSync(at("p"), at("p-old"));
+        renameSync(at("p-new"), at("p"));
+        await w.flush();
+        const swapped = step();
+        writeFileSync(at("p/root/f.txt"), "333");
+        await w.flush();
+        const written = step();
+        renameSync(at("p"), at("p-new"));
+        renameSync(at("p-old"), at("p"));
+        await w.flush();
 
-      expect({ swapped, written, back: step() }).toEqual({
-        swapped: ["create p/root/b.txt", "delete p/root/a.txt"],
-        written: ["update p/root/b.txt"],
-        back: ["create p/root/a.txt", "delete p/root/b.txt"],
-      });
-    });
+        const root = paths[0];
+        const tree = !root.endsWith("f.txt");
+        const file = tree ? `${root}/f.txt` : root;
+        const both = (name: string) => (tree ? [`${root}/${name}`, `${root}/in/${name}`] : []);
+        const onlyOld = [
+          ...both("a.txt"),
+          ...(directories ? [`${root}/empty`] : []),
+          ...(followSymlinks ? [`${root}/to/t.txt`] : []),
+        ];
+        const events = (type: string, names: string[]) => names.map((name) => `${type} ${name}`);
+        expect({ swapped, written, back: step() }).toEqual({
+          swapped: [...events("create", both("b.txt")), ...events("delete", onlyOld), `update ${file}`].sort(),
+          written: [`update ${file}`],
+          back: [...events("create", onlyOld), ...events("delete", both("b.txt")), `update ${file}`].sort(),
+        });
+      },
+    );
+
+    it.each([
+      { name: "a root", paths: ["p/root"], files: [], dropped: false },
+      { name: "a root whose listed file was just dropped", paths: ["p/root"], files: ["p/root/a.txt"], dropped: true },
+      { name: "a root with a listed file", paths: ["p/root"], files: ["p/root/a.txt"], dropped: false },
+      { name: "a listed file's folder", paths: [], files: ["p/root/a.txt"], dropped: false },
+    ])(
+      "reports $name renamed away for another, then swapped back with its parent before a flush()",
+      async ({ paths, files, dropped }) => {
+        const base = freshDir();
+        const at = (path: string) => join(base, path);
+        for (const folder of ["p/root", "next", "p-old"]) {
+          mkdirSync(at(folder), { recursive: true });
+        }
+        writeFileSync(at("p/root/a.txt"), "1");
+        writeFileSync(at("next/a.txt"), "22");
+        const batches = await startCollect(opts({ paths: paths.map(at), files: files.map(at) }));
+        const w = watchers[watchers.length - 1];
+        const step = stepper(batches, base);
+        if (dropped) {
+          w.setFiles([]);
+          await w.flush();
+        }
+
+        renameSync(at("p/root"), at("p-old/root"));
+        renameSync(at("next"), at("p/root"));
+        await waitFor(() => has(batches, at("p/root/a.txt"), "update"));
+        const renamed = step();
+        renameSync(at("p"), at("p-next"));
+        renameSync(at("p-old"), at("p"));
+        await w.flush();
+
+        expect({ renamed, back: step() }).toEqual({
+          renamed: ["update p/root/a.txt"],
+          back: ["update p/root/a.txt"],
+        });
+      },
+    );
+
+    // Kqueue opens a root's files one by one: those still to open as the parent leaves stay unwatched.
+    it.skipIf(EVENTS_ON_LOOP || WINDOWS)(
+      "reports a write in a root that was away while start() walked it",
+      async () => {
+        const base = freshDir();
+        const root = join(base, "p", "root");
+        mkdirSync(root, { recursive: true });
+        writeFileSync(join(root, "a.txt"), "1");
+        const { w, batches } = collect(opts({ paths: root }));
+        const step = stepper(batches, base);
+
+        w.start();
+        renameSync(join(base, "p"), join(base, "p-away"));
+        // The walk ends on its thread, before a turn of this one could check the root.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        renameSync(join(base, "p-away"), join(base, "p"));
+        await w.flush();
+        step(); // a create when the walk missed the root
+        writeFileSync(join(root, "a.txt"), "22");
+        await w.flush();
+
+        expect(step()).toEqual(["update p/root/a.txt"]);
+      },
+    );
 
     it("reports a root swapped with its parent just before setPaths() adds another root", async () => {
       const base = freshDir();

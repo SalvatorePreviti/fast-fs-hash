@@ -67,11 +67,19 @@ namespace fast_fs_hash {
   };
   using WalkLinks = std::vector<WalkLink>;
 
-  /** Each root's (dev, ino) as the walk entering it read it, before its entries: (0, 0) where it did not resolve.
+  /** Each of `roots`' (dev, ino) as the walk entering it read it, before its entries: (0, 0) where it did not resolve.
    *  `startDev`: the device of the walk running, whose bulk listings name none. */
   struct WatchWalkedIds {
+    std::shared_ptr<const std::vector<std::string>> roots;  // sorted, the backend's: the tree roots a walk has and more
     std::vector<std::pair<uint64_t, uint64_t>> at;
     uint64_t startDev = 0;
+
+    void note(const std::string & root, uint64_t dev, uint64_t ino) {
+      const auto it = std::ranges::lower_bound(*this->roots, root);
+      if (it != this->roots->end() && *it == root) {
+        this->at[static_cast<size_t>(it - this->roots->begin())] = {dev, ino};
+      }
+    }
   };
 
   /** The roots a walk's rules are relative to: `roots` sorted (null: the walk's start alone), and the start's place
@@ -82,7 +90,7 @@ namespace fast_fs_hash {
     const std::atomic<bool> * stop = nullptr;  // once true, the walk ends before its next folder: the backend stops
     // Set when a root lies under another: the roots this walk entered, by index in `roots`, whose own walks it covers.
     std::vector<char> * reached = nullptr;
-    WatchWalkedIds * walked = nullptr;  // noted by index in `roots`; null: the backend keeps none
+    WatchWalkedIds * walked = nullptr;  // null: the backend keeps none
     // The pool whose other threads list folders ahead for whoever waits on the walk: the walking thread's. Null: alone.
     ThreadPool * helpers = ThreadPool::current();
   };
@@ -220,9 +228,7 @@ namespace fast_fs_hash {
         (*this->reached)[static_cast<size_t>(it - this->roots->begin())] = 1;
       }
       if (this->walked != nullptr) {
-        this->walked->at[static_cast<size_t>(it - this->roots->begin())] = {
-          dev != 0 ? dev : this->walked->startDev, ino
-        };
+        this->walked->note(child, dev != 0 ? dev : this->walked->startDev, ino);
       }
       if (!this->stack) {
         return parent;
@@ -1200,10 +1206,7 @@ namespace fast_fs_hash {
     const PollListed::Kind kind = poll_stat_start_(root, rootMeta, rdev, rlink);
     if (scope.walked != nullptr) {
       scope.walked->startDev = rdev;
-      const auto at = std::ranges::lower_bound(*scope.roots, root);
-      if (at != scope.roots->end() && *at == root) {
-        scope.walked->at[static_cast<size_t>(at - scope.roots->begin())] = {rdev, rootMeta.ino};
-      }
+      scope.walked->note(root, rdev, rootMeta.ino);
     }
     if (kind == PollListed::Kind::REGULAR) {
       if (belowRoot && links && rlink) {
