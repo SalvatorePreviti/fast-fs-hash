@@ -24,6 +24,9 @@ import {
 
 useWatchFolders();
 
+/** Blocks this thread, the loop with it. */
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
 for (const backend of WATCH_BACKENDS) {
   const { label, opts, SCANS_BESIDE_JS, EVENTS_ON_LOOP, aMomentLater } = backendKit(backend);
 
@@ -865,28 +868,62 @@ for (const backend of WATCH_BACKENDS) {
       },
     );
 
-    // Kqueue opens a root's files one by one: those still to open as the parent leaves stay unwatched.
-    it.skipIf(EVENTS_ON_LOOP || WINDOWS)(
-      "reports a write in a root that was away while start() walked it",
-      async () => {
+    it.skipIf(WINDOWS).each([
+      { name: "a root's parent", away: "p", files: 1, after: 0 },
+      { name: "a folder of a root", away: "p/root/in", files: 1000, after: 2 },
+    ])("reports a write in $name that was away while start() walked it", async ({ away, files, after }) => {
+      const base = freshDir();
+      const root = join(base, "p", "root");
+      mkdirSync(join(root, "in"), { recursive: true });
+      for (let i = 0; i < files; ++i) {
+        writeFileSync(join(root, "in", `${i}.txt`), "1");
+      }
+      const { w, batches } = collect(opts({ paths: root }));
+      const step = stepper(batches, base);
+
+      w.start();
+      pause(after);
+      renameSync(join(base, away), join(base, "away"));
+      pause(100); // the walk ends on its thread, before a turn of this one could check the root
+      renameSync(join(base, "away"), join(base, away));
+      await w.flush();
+      step(); // creates for what the walk missed
+      const written: string[] = [];
+      for (let i = 0; i < files; i += 50) {
+        writeFileSync(join(root, "in", `${i}.txt`), "22");
+        written.push(`update p/root/in/${i}.txt`);
+      }
+      await w.flush();
+
+      expect(step()).toEqual(written.sort());
+    });
+
+    it.skipIf(WINDOWS).each(["f.txt", "in"])(
+      "reports writes after %s in a root was renamed and back, read while the root's parent was away",
+      async (entry) => {
         const base = freshDir();
         const root = join(base, "p", "root");
-        mkdirSync(root, { recursive: true });
-        writeFileSync(join(root, "a.txt"), "1");
-        const { w, batches } = collect(opts({ paths: root }));
+        mkdirSync(join(root, "in"), { recursive: true });
+        writeFileSync(join(root, "f.txt"), "1");
+        writeFileSync(join(root, "in", "f.txt"), "1");
+        const batches = await startCollect(opts({ paths: root }));
+        const w = watchers[watchers.length - 1];
         const step = stepper(batches, base);
 
-        w.start();
-        renameSync(join(base, "p"), join(base, "p-away"));
-        // The walk ends on its thread, before a turn of this one could check the root.
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-        renameSync(join(base, "p-away"), join(base, "p"));
+        renameSync(join(root, entry), join(root, "x"));
+        renameSync(join(root, "x"), join(root, entry));
+        renameSync(join(base, "p"), join(base, "away"));
+        for (let turn = 0; turn < 5; ++turn) {
+          await new Promise(setImmediate); // the loop backends read their events here
+        }
+        renameSync(join(base, "away"), join(base, "p"));
         await w.flush();
-        step(); // a create when the walk missed the root
-        writeFileSync(join(root, "a.txt"), "22");
+        step();
+        writeFileSync(join(root, "f.txt"), "22");
+        writeFileSync(join(root, "in", "f.txt"), "22");
         await w.flush();
 
-        expect(step()).toEqual(["update p/root/a.txt"]);
+        expect(step()).toEqual(["update p/root/f.txt", "update p/root/in/f.txt"]);
       },
     );
 

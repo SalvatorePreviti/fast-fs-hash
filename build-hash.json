@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "982eeb60b71dc0b677c3679e2d9aefd3bbb95f966f55d9a471f2fb7dfc19c090",
+      "sha256": "218f95c7ae2fd07bdc8d007e1372ddb8aa3a13e7cf9f637a344c7f010bf081fb",
       "bytes": 102237,
       "lines": 2930
     },
@@ -774,14 +774,14 @@
         "lines": 1292
       },
       "watch/backends/InotifyBackend.h": {
-        "sha256": "e9fad66e16efc1eca8512bcbfe1ae626d4b6aa8f529b68feb4dc9185041e1e48",
-        "bytes": 26471,
-        "lines": 603
+        "sha256": "5617419fbca50a07be3b65f4681ec86a255cc65693b99c3fc632c0b87bd361f3",
+        "bytes": 27570,
+        "lines": 628
       },
       "watch/backends/KqueueBackend.h": {
-        "sha256": "b4ad0221a8fe0400566249cac8bf0a61c5154bcaf4413aceeb49ec5b69174806",
-        "bytes": 43067,
-        "lines": 954
+        "sha256": "91182503c400d4d296f917c972b3cac497ef7a81c22698a121e485020a0f2d29",
+        "bytes": 44878,
+        "lines": 990
       },
       "watch/backends/LoopFdBackend.h": {
         "sha256": "c53849ecfeb7afc70ec0ec734b6cebc71d9a9991af1ecc424d999358e03486a3",
@@ -789,9 +789,9 @@
         "lines": 231
       },
       "watch/backends/PollBackend.h": {
-        "sha256": "52fddc69d9b99dc019537d3b8114f0d2d4bb249008ffa3401b55a719b78fbbe2",
-        "bytes": 96674,
-        "lines": 2375
+        "sha256": "de1f0f5e987f6f517169cc3c092639973b4028efcff75f017f9eeddb98dcb40b",
+        "bytes": 97151,
+        "lines": 2385
       },
       "watch/backends/SnapshotBackendBase.h": {
         "sha256": "5be086b89d2d724b71f723744f925767a633645a36884a609d59928c394b6961",

@@ -30,6 +30,8 @@
 #  include <sys/stat.h>
 
 #  include <algorithm>
+#  include <cerrno>
+#  include <functional>
 #  include <unordered_map>
 
 namespace fast_fs_hash {
@@ -317,12 +319,26 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** A folder or link listed below a root, then not found by its path (no watch call takes a folder's descriptor):
+     *  whether to read it once more, as its root resolves and may be back only since. A root away is walked again at
+     * the next check (askRoot_). */
+    bool rootBack_(const std::string & path) { return this->askRoot_(path, true) == RootAnswer::Back; }
+
     /** inotify_add_watch on `path`; record the wd↔path mapping. */
     void watchPath_(const std::string & path) {
       if (this->atLimit_ || (this->dirToWd_.contains(path))) {
         return;  // past the limit the walk goes on unwatched: the poll taking over starts from its baseline
       }
-      const int watchDesc = ::inotify_add_watch(this->fd_, path.c_str(), WATCH_MASK);
+      const auto add = [&] {
+        return ::inotify_add_watch(this->fd_, path.c_str(), WATCH_MASK);
+      };
+      int watchDesc = add();
+      if (watchDesc < 0 && errno == ENOENT && !this->isRoot_(path)) {
+        if (!this->rootBack_(path)) {
+          return;
+        }
+        watchDesc = add();
+      }
       if (watchDesc < 0) {
         if (this->reportWatchFailure_(errno, "inotify_add_watch", path)) {  // ENOSPC: fs.inotify.max_user_watches
           this->atLimit_ = true;
@@ -356,6 +372,10 @@ namespace fast_fs_hash {
       std::unordered_set<std::string> reachedMembers;  // with files listed: those the rules let the walk meet
       WatchWalkScope scope = this->treeRoots_ ? watch_walk_scope(*this->treeRoots_, path) : WatchWalkScope();
       scope.stop = &this->walksStopped_;  // ends at cancelWalks
+      const std::function<bool(const std::string &)> openAgain = [this](const std::string & folder) {
+        return this->rootBack_(folder);
+      };
+      scope.openAgain = &openAgain;
       const auto walk = [&] {
         return watch_scan_root_each(
           path,
@@ -501,9 +521,14 @@ namespace fast_fs_hash {
             });
           }
         }
+        RootsSeen asked;
         for (const std::string & member : *this->members_) {
-          if (!fresh.contains(member)) {  // one a tree walk mapped keeps the walk's meta
-            this->readMember_(member, fresh);
+          if (fresh.contains(member)) {
+            continue;  // one a tree walk mapped keeps the walk's meta
+          }
+          this->readMember_(member, fresh);
+          if (!fresh.contains(member) && this->askRoot_(member, false, &asked) == RootAnswer::Back) {
+            this->readMember_(member, fresh);  // its folder may have been away: each folder is asked once
           }
         }
       }

@@ -30,10 +30,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -91,6 +93,8 @@ namespace fast_fs_hash {
     // Set when a root lies under another: the roots this walk entered, by index in `roots`, whose own walks it covers.
     std::vector<char> * reached = nullptr;
     WatchWalkedIds * walked = nullptr;  // null: the backend keeps none
+    // Asked about a folder listed, then not found at its open: whether to open it once more. Null: skipped (POSIX).
+    const std::function<bool(const std::string &)> * openAgain = nullptr;
     // The pool whose other threads list folders ahead for whoever waits on the walk: the walking thread's. Null: alone.
     ThreadPool * helpers = ThreadPool::current();
   };
@@ -1064,7 +1068,7 @@ namespace fast_fs_hash {
           }
         }
         ahead->done(listing);
-        if (!opened || judged) {
+        if (judged || (!opened && scope.openAgain == nullptr)) {
           continue;
         }
       }
@@ -1096,7 +1100,13 @@ namespace fast_fs_hash {
       bool hasGit = false;
       bool hasGitignore = false;
 #ifndef _WIN32
-      const int openFd = ::open(dirAbs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | (openFollows ? 0 : O_NOFOLLOW));
+      const auto openDir = [&] {
+        return ::open(dirAbs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | (openFollows ? 0 : O_NOFOLLOW));
+      };
+      int openFd = openDir();
+      if (openFd < 0 && errno == ENOENT && scope.openAgain != nullptr && (*scope.openAgain)(dirAbs)) [[unlikely]] {
+        openFd = openDir();
+      }
       if (openFd < 0) {
         continue;
       }

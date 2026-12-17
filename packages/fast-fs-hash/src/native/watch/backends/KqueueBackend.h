@@ -233,9 +233,11 @@ namespace fast_fs_hash {
      *  `retaken`: whether another file or symlink holds the path now. */
     bool namesVnode_(const KNode * node, bool & retaken) const {
       const std::string & path = node->path;
-      const bool follow = this->follow_ || this->isRoot_(path) || this->isListedMember_(path);
+      const bool isRoot = this->isRoot_(path);
+      const bool follow = this->follow_ || isRoot || this->isListedMember_(path);
+      const EntryAt at = entryAt_(isRoot ? nullptr : this->folderNode_(path), path);
       struct stat st;
-      if ((follow ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st)) != 0) {
+      if (::fstatat(at.folderFd, at.name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) != 0) {
         return false;
       }
       struct stat watched;
@@ -306,7 +308,7 @@ namespace fast_fs_hash {
           const int rc = ::fstatat(::dirfd(dirStream), name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW);  // as listed
           if (rc != 0) {
             if (follow) {
-              this->noteDangling_(child);
+              this->noteDanglingAt_({.folderFd = ::dirfd(dirStream), .name = name}, child);
             }
             continue;
           }
@@ -380,27 +382,46 @@ namespace fast_fs_hash {
       }
     }
 
+    /** The node of the folder holding `path`; null when it is not watched. */
+    KNode * folderNode_(const std::string & path) const {
+      const size_t slash = watch_parent_folder_len(path);
+      const auto it = slash == 0 ? this->byPath_.end() : this->byPath_.find(path.substr(0, slash));
+      return it != this->byPath_.end() && it->second->isDir ? it->second : nullptr;
+    }
+
+    /** An entry as the *at() calls take it. */
+    struct EntryAt {
+      int folderFd;
+      const char * name;
+    };
+
+    /** `path` by its name in `folder`, whatever the folder's own path names by now: a folder above it renamed for a
+     *  moment hides nothing, and an entry not found left `folder`, whose event says so. By its path when `folder` is
+     *  null: a watcher root, which is what its path names, or an entry whose folder is not watched. */
+    static EntryAt entryAt_(const KNode * folder, const std::string & path) {
+      return folder == nullptr ? EntryAt{.folderFd = AT_FDCWD, .name = path.c_str()}
+                               : EntryAt{.folderFd = folder->vn->fd, .name = path.c_str() + path.rfind('/') + 1};
+    }
+
+    /** noteDangling_, its link read at `at`. */
+    void noteDanglingAt_(const EntryAt & at, const std::string & path) {
+      struct stat st;
+      if (::fstatat(at.folderFd, at.name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) {
+        this->dangling_.insert(path);
+      }
+    }
+
     /** Index `path` under its parent dir's child set (if the parent is tracked). */
     void linkToParent_(const std::string & path) {
-      const size_t slash = watch_parent_folder_len(path);
-      if (slash == 0) {
-        return;
-      }
-      const auto it = this->byPath_.find(path.substr(0, slash));
-      if (it != this->byPath_.end() && it->second->isDir) {
-        it->second->children.insert(path);
+      if (KNode * const folder = this->folderNode_(path)) {
+        folder->children.insert(path);
       }
     }
 
     /** Drop `path` from its parent dir's child set (if the parent is still tracked). */
     void unlinkFromParent_(const std::string & path) {
-      const size_t slash = watch_parent_folder_len(path);
-      if (slash == 0) {
-        return;
-      }
-      const auto it = this->byPath_.find(path.substr(0, slash));
-      if (it != this->byPath_.end() && it->second->isDir) {
-        it->second->children.erase(path);
+      if (KNode * const folder = this->folderNode_(path)) {
+        folder->children.erase(path);
       }
     }
 
@@ -416,6 +437,7 @@ namespace fast_fs_hash {
     void add_(const std::string & root, std::vector<RawEvent> * out, std::unordered_map<std::string, FileMeta> & into) {
       struct Entry {
         std::string path;
+        KNode * folder;  // whose listing it is from, or that holds the start; null: opened by its path (entryAt_)
         bool enumerate;
         size_t depth;  // its parent's index in `onPath` + 1
         bool belowLink;  // following: a followed link is on its path from `root`
@@ -436,6 +458,7 @@ namespace fast_fs_hash {
       stack.push_back(
         Entry{
           .path = root,
+          .folder = rootIsTarget ? nullptr : this->folderNode_(root),
           .enumerate = !shallow || rootIsTarget,
           .depth = 0,
           .belowLink = false,
@@ -457,6 +480,7 @@ namespace fast_fs_hash {
           return;  // the watcher is closing (cancelWalks): nothing this walk opens is delivered, beginStop closes it
         }
         const std::string path = std::move(stack.back().path);
+        KNode * const folder = stack.back().folder;
         const bool enumerate = stack.back().enumerate;
         const bool belowLink = stack.back().belowLink;
         PollListed info = stack.back().listed ? std::move(stack.back().info) : PollListed{};
@@ -478,10 +502,11 @@ namespace fast_fs_hash {
         // `followSymlinks` governs the rest.
         const bool follow = listed ? this->follow_ || this->isListedMember_(path)
                                    : this->follow_ || (rootIsTarget && path == root) || this->isListedMember_(path);
+        const EntryAt at = entryAt_(folder, path);
         if (!listed) {
           const auto read = [&] {
             struct stat st;
-            if ((follow ? ::stat(path.c_str(), &st) : ::lstat(path.c_str(), &st)) == 0) {
+            if (::fstatat(at.folderFd, at.name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) == 0) {
               poll_listed_from_stat_(st, info);
             }
           };
@@ -493,7 +518,7 @@ namespace fast_fs_hash {
         }
         if (info.kind == PollListed::Kind::NONE) {
           if ((this->follow_ || this->isListedMember_(path)) && !(rootIsTarget && path == root)) {
-            this->noteDangling_(path);  // a missing root is presence's
+            this->noteDanglingAt_(at, path);  // a missing root is presence's
           }
           continue;
         }
@@ -514,8 +539,7 @@ namespace fast_fs_hash {
         }
         // Watched, `info` becomes the watched object's fstat, taken after its kevent: a change after it is an event,
         // one before it is in it.
-        KNode * const node =
-          this->atLimit_ ? nullptr : this->watchNode_(path, info, follow, !rootIsTarget || path != root);
+        KNode * const node = this->atLimit_ ? nullptr : this->watchNode_(path, folder, info, follow);
         if (node == nullptr && !this->atLimit_) {
           continue;  // a node it may not open: skipped
         }  // past the limit the walk goes on unwatched, so the poll taking over starts from the whole baseline
@@ -566,6 +590,7 @@ namespace fast_fs_hash {
           stack.push_back(
             Entry{
               .path = std::move(child),
+              .folder = node,
               .enumerate = !shallow,
               .depth = onPath.size(),
               .belowLink = belowLink || pushedEntry.isLink,
@@ -677,28 +702,39 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Watch `path`, stat'd as `info` (through links when `follow`, as it is opened): through another path's vnode of
-     *  it, else opened; either way `info` becomes the watched object's fstat. Its node, or null when it cannot; at the
-     * limit (the process's or the budget) the backend asks the core to swap it for polling and makes no more watch
-     * calls. */
-    KNode * watchNode_(const std::string & path, PollListed & info, bool follow, bool childOfParent) {
+    /** Watch `path` (entryAt_), stat'd as `info`, through links when `follow`: by another path's vnode of it, else
+     *  opened; `info` becomes the watched object's fstat. Null when it cannot; at the limit (the process's or the
+     *  budget) the core is asked to swap to polling and no more watch calls are made. */
+    KNode * watchNode_(const std::string & path, KNode * folder, PollListed & info, bool follow) {
       struct stat st;
       const std::pair<uint64_t, uint64_t> listedId{info.dev, info.meta.ino};
       if (KVnode * shared = this->liveVnode_(listedId, st)) {
         poll_listed_from_stat_(st, info);
-        return this->attach_(path, shared, info.kind == PollListed::Kind::DIRECTORY, shared->id, childOfParent);
+        return this->attach_(path, shared, info.kind == PollListed::Kind::DIRECTORY, shared->id, folder);
       }
+      const EntryAt at = entryAt_(folder, path);
       int fd = -1;
       if (fdsHeld_.fetch_add(1, std::memory_order_relaxed) < this->fdBudget_) {  // reserved first: watchers on other
                                                                                  // threads
         // the OS or library flags are int macros
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
-        fd = ::open(path.c_str(), KQUEUE_OPEN_FLAGS | (follow ? 0 : info.meta.link ? KQUEUE_LINK_FLAGS : O_NOFOLLOW));
+        fd = ::openat(
+          at.folderFd,
+          at.name,
+          KQUEUE_OPEN_FLAGS |
+            (follow             ? 0
+               : info.meta.link ? KQUEUE_LINK_FLAGS
+                                : O_NOFOLLOW)
+        );
       } else {
         errno = EMFILE;
       }
       if (fd < 0) {
         fdsHeld_.fetch_sub(1, std::memory_order_relaxed);
+        if (errno == ENOENT && follow && !this->isRoot_(path)) {
+          this->noteDanglingAt_(at, path);  // a followed link's target went since its stat: no event of the link's
+          return nullptr;
+        }
         // A link now where the stat saw none (ELOOP; FreeBSD EMLINK): its folder's rescan reads it.
         if ((follow || (errno != ELOOP && errno != EMLINK)) && this->reportWatchFailure_(errno, "open", path)) {
           this->atLimit_ = true;
@@ -722,12 +758,12 @@ namespace fast_fs_hash {
       KVnode * shared = id != listedId ? this->liveVnode_(id, st) : nullptr;
       if (shared != nullptr) {  // swapped since the stat for an object already watched: one fd for it
         closeNodeFd_(fd);
-        return this->attach_(path, shared, info.kind == PollListed::Kind::DIRECTORY, id, childOfParent);
+        return this->attach_(path, shared, info.kind == PollListed::Kind::DIRECTORY, id, folder);
       }
       auto * vnode = new KVnode{.fd = fd, .gen = gen, .id = id, .nodes = {}};
       this->byVnode_[id] = vnode;  // replaces a deleted one (liveVnode_ declined it): its fd closes with its last path
       this->byFd_.emplace(fd, vnode);
-      return this->attach_(path, vnode, info.kind == PollListed::Kind::DIRECTORY, id, childOfParent);
+      return this->attach_(path, vnode, info.kind == PollListed::Kind::DIRECTORY, id, folder);
     }
 
     /** The open vnode watching (dev, ino), when it still names a file that exists, its fstat into `st`: a deleted
@@ -739,13 +775,13 @@ namespace fast_fs_hash {
     }
 
     KNode * attach_(
-      const std::string & path, KVnode * vnode, bool isDir, std::pair<uint64_t, uint64_t> dirId, bool childOfParent
+      const std::string & path, KVnode * vnode, bool isDir, std::pair<uint64_t, uint64_t> dirId, KNode * folder
     ) {
       auto * node = new KNode{.path = path, .vn = vnode, .isDir = isDir, .children = {}, .dirId = dirId};
       vnode->nodes.push_back(node);
       this->byPath_.emplace(path, node);
-      if (childOfParent) {
-        this->linkToParent_(path);  // parent dir is always added before its children
+      if (folder != nullptr) {
+        folder->children.insert(path);
       }
       return node;
     }
