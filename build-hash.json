@@ -2,19 +2,19 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "326fe339516ebad93eaab61756a01dcdae98f3a78a3bdea3d4ff1fe4cb1a8f2f",
+      "sha256": "2f12acbc3e1589c500e1dd9f44bf1e901c28e971787e2ae5e803d0a3f1ca71ff",
       "bytes": 104863,
       "lines": 3027
     },
     "index.d.cts": {
-      "sha256": "868974597528b51782268a90f314e82d0649e33d58a064fcb9e69c79e56c61ac",
-      "bytes": 179749,
-      "lines": 3185
+      "sha256": "1d2ff8bc2b01519c1c59bfaa758b4f822e7dd51a248c017e9dcf2c5b73f36fc7",
+      "bytes": 179858,
+      "lines": 3186
     },
     "index.d.ts": {
-      "sha256": "868974597528b51782268a90f314e82d0649e33d58a064fcb9e69c79e56c61ac",
-      "bytes": 179749,
-      "lines": 3185
+      "sha256": "1d2ff8bc2b01519c1c59bfaa758b4f822e7dd51a248c017e9dcf2c5b73f36fc7",
+      "bytes": 179858,
+      "lines": 3186
     },
     "index.mjs": {
       "sha256": "2cfd13e0fb9c4001a1b67044dbb10c92f43f713b214507dab4f68a0e354a7c5e",
@@ -92,9 +92,9 @@
         "lines": 35
       },
       "git/GitRepository.ts": {
-        "sha256": "ceea172e13c4c16bf2e76695dd5cb7c8876b36382bf42cd70b0bea93c775a5ce",
-        "bytes": 36469,
-        "lines": 851
+        "sha256": "e1e3b049ca8862336c941619ce62198069ffb9e356c656c3727062dd20c2aae4",
+        "bytes": 36576,
+        "lines": 852
       },
       "git/git-env.ts": {
         "sha256": "2ee950673e22c553d5f074b4f3778cfc28a5ab705774281437e9461f0d042175",
@@ -349,14 +349,14 @@
         "lines": 44
       },
       "git/git-attribute-core.h": {
-        "sha256": "2133d6f33f114a6215fc96d12e771e566abc86da1f773de2eb2fdc0a458c59a8",
-        "bytes": 21381,
+        "sha256": "c9a6501bbab2120ee68f83957cb474a339f6bbe191144f87005706b8e78385b9",
+        "bytes": 21380,
         "lines": 535
       },
       "git/git-changes-core.h": {
-        "sha256": "4adb452539c8e48516af4b4a554b15c960ee273d5a3f6651b5b067ffe084c4af",
-        "bytes": 17369,
-        "lines": 462
+        "sha256": "517b4859adb32dc27f1f61db801aab4a2e1fa4d1999669dd4989f61c728c7479",
+        "bytes": 17921,
+        "lines": 472
       },
       "git/git-commit-graph-core.h": {
         "sha256": "4cabbec5dc4c444cde3deab836baf4ae7777f585260bb8f7bbefba2823cbd8db",
@@ -409,9 +409,9 @@
         "lines": 57
       },
       "git/git-index-core.h": {
-        "sha256": "345e7130f4df1fa836f2ed345363d1a2cfd9e093f48ea09c302b1c117ef6ee86",
-        "bytes": 13367,
-        "lines": 340
+        "sha256": "cffda1f9f576215facb69a22ceb52fde1b80a4194e5d80d22c9d798faae7e8d3",
+        "bytes": 14065,
+        "lines": 362
       },
       "git/git-index-entries.h": {
         "sha256": "90e9018c6b957874e072daf509c783df64d37f93968d4ff74399404491b044e7",
@@ -464,9 +464,9 @@
         "lines": 91
       },
       "git/git-status-core.h": {
-        "sha256": "54ee4b3a511f01d505e06612f1d71af51c9e4b4c4d60347aed87ceae832c05e0",
-        "bytes": 30257,
-        "lines": 705
+        "sha256": "1fcb4609fad0449c970917cd2984d0ab15e811f2c94d6367cc04f301c09ef2aa",
+        "bytes": 32805,
+        "lines": 769
       },
       "git/git-tracked-core.h": {
         "sha256": "5f3f688c18be5dae91da6c868e1cfbd19b5c811d18194b22cd454af253215616",
@@ -479,9 +479,9 @@
         "lines": 130
       },
       "git/git-untracked-core.h": {
-        "sha256": "bbdb43b7cc470011302ffd3d9df9781e6356aba34719d960e7ca8dfc0b1b40bf",
-        "bytes": 41895,
-        "lines": 1067
+        "sha256": "5d4c4f9d4b55f7758f3da7c7d6a08118424a37ce5c4bebaee01b1604e115aaaf",
+        "bytes": 42641,
+        "lines": 1081
       },
       "git/git-worktrees-core.h": {
         "sha256": "00967694b00c543ada510e192d08b04221b4231b4428cef0b3adbeb379a0e20d",
@@ -729,8 +729,8 @@
         "lines": 130
       },
       "tree/count-files-core.h": {
-        "sha256": "728500827e22e156c9d1ef3173221fddb1ca9b79a1bfa120154398dbacc6ccb5",
-        "bytes": 18729,
+        "sha256": "8e61446ff90a4327f44a0a938ba035ac0b41ad78ef8497897c55cb69d2b28f1a",
+        "bytes": 18701,
         "lines": 530
       },
       "tree/dir-stats-walk.h": {

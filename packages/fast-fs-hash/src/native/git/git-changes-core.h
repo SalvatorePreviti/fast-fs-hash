@@ -1,7 +1,7 @@
 /**
  * git-changes-core.h — what git status --porcelain -z --no-renames prints, without a git process: HEAD's tree against
- * the index, the index against the work tree, and the untracked files, from one read of the index and at once over pool
- * threads. No answer, never a guess, where only git can tell. Keeps nothing between calls.
+ * the index and the index against the work tree, at once over pool threads, and the untracked files, after those where
+ * they tell which folders hold none. No answer, never a guess, where only git can tell. Keeps nothing between calls.
  */
 
 #ifndef _FAST_FS_HASH_GIT_CHANGES_CORE_H
@@ -145,7 +145,11 @@ namespace fast_fs_hash {
     /** All that comes before the work tree: the settings, the index, HEAD's commit. */
     bool read_() {
       const std::shared_ptr<const GitSettings> settings = this->repository_.openWhole(GitConfigFiles::ALL);
-      if (settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN) {
+      uint8_t unasked = GIT_UNTRACKED_NORMAL;
+      if (
+        settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN ||
+        !untrackedIn_(*settings, unasked)
+      ) {
         return false;
       }
       this->stamp_ = git_stamp_(this->repository_.indexFile(*settings), false);
@@ -194,6 +198,9 @@ namespace fast_fs_hash {
           this->open_(i);
           continue;
         }
+        if (this->full_) {
+          this->full_->take(i);
+        }
         if (type == GIT_MODE_TYPE_GITLINK && entry.stage == 0) {
           this->links_.push_back(static_cast<uint32_t>(this->asked_.size()));
         }
@@ -213,7 +220,7 @@ namespace fast_fs_hash {
       };
       ranges(Task::FILES, this->asked_.size(), FILES_AT_ONCE);
       if (this->full_) {
-        ranges(Task::FOLDERS, this->walk_.index().folders().size(), FOLDERS_AT_ONCE);
+        ranges(Task::FOLDERS, this->full_->size(), FOLDERS_AT_ONCE);
       }
       tasks.push_back({.kind = Task::HEAD});
       if (this->options_.untracked != GIT_UNTRACKED_NO && !this->full_) {
@@ -235,6 +242,7 @@ namespace fast_fs_hash {
       std::string path = this->settings_().top + "/";
       const size_t base = path.size();
       std::string name;
+      std::string found;  // on disk
       for (uint32_t i = low; i < high; ++i) {
         const GitIndexTable::Entry & entry = index.entries()[this->asked_[i]];
         if (entry.stage != 0) {
@@ -251,7 +259,7 @@ namespace fast_fs_hash {
           continue;
         }
         path.replace(base, std::string::npos, name);
-        const uint8_t code = judge.of(path, fields);
+        const uint8_t code = judge.of(path, fields, this->full_ ? &found : nullptr);
         if (code == GIT_STATUS_UNKNOWN) {
           return false;
         }
@@ -261,7 +269,7 @@ namespace fast_fs_hash {
             : code == GIT_STATUS_RETYPED                 ? 'T'
                                                          : 'M';
         }
-        if (code == GIT_STATUS_DELETED || !git_is_ascii_(entry.text().substr(name.rfind('/') + 1))) {
+        if (code == GIT_STATUS_DELETED || !GitFullFolders::named(found, name)) {
           this->open_(this->asked_[i]);
         }
       }
@@ -275,7 +283,7 @@ namespace fast_fs_hash {
         this->open_(this->asked_[i]);
         if (
           !this->judge_(0).unchecked.holds(name, this->objects_.index.fields(entry)) &&
-          !this->submodule_(this->settings_().top + "/" + name, entry.oid, this->letters_[i])
+          !this->submodule_(this->settings_().top + "/" + name, entry, this->letters_[i])
         ) {
           return false;
         }
@@ -283,23 +291,29 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The submodule at `path`, at commit `oid` in the index: its letter, as git status started in it makes it. */
-    bool submodule_(const std::string & path, const uint8_t * oid, char & letter) {
-      const GitEntryKind kind = git_entry_kind_(path);
-      if (kind == GitEntryKind::GONE) {
-        letter = 'D';
-        return true;
-      }
+    /** The submodule at `path`, `entry` in the index: its letter, as git status started in it makes it. */
+    bool submodule_(const std::string & path, const GitIndexTable::Entry & entry, char & letter) {
       const std::string above = path.substr(0, path.rfind('/'));
-      if ((kind != GitEntryKind::FILE && kind != GitEntryKind::FOLDER) || git_realpath_(above) != above) {
+      const uint8_t held = this->judge_(0).folders.read(above);
+      if (held == GIT_STATUS_UNKNOWN) {
         return false;
       }
-      if (kind == GitEntryKind::FILE) {
-        letter = 'T';
+      const GitEntryKind kind = held == GIT_STATUS_DELETED ? GitEntryKind::GONE : git_entry_kind_(path);
+      if (kind != GitEntryKind::GONE && kind != GitEntryKind::FILE && kind != GitEntryKind::FOLDER) {
+        return false;
+      }
+      if (kind == GitEntryKind::FOLDER && !entry.intended() && !git_exists_(path + "/.git")) {
+        return true;  // not checked out
+      }
+      if (!this->compared_()) {
+        return false;
+      }
+      if (kind != GitEntryKind::FOLDER || entry.intended()) {
+        letter = kind == GitEntryKind::GONE ? 'D' : entry.intended() ? 'A' : 'T';
         return true;
       }
-      if (!git_exists_(path + "/.git")) {
-        return true;  // not checked out
+      if (git_realpath_(above) != above) {
+        return false;
       }
       GitEnv env = this->repository_.env;
       env.gitDir = ".git";
@@ -309,9 +323,12 @@ namespace fast_fs_hash {
       env.objects.reset();
       env.alternates.clear();
       GitRepository repository(path, std::move(env), true);
-      GitChangesOptions options{.untracked = this->options_.untracked};
-      if (!this->compared_() || !untrackedIn_(repository, options.untracked)) {
-        return false;
+      GitChangesOptions options{.untracked = GIT_UNTRACKED_NO};
+      if (this->options_.untracked != GIT_UNTRACKED_NO) {
+        const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+        if (settings == nullptr || !untrackedIn_(*settings, options.untracked)) {
+          return false;
+        }
       }
       const auto changes = std::make_unique<GitChanges>(repository, options, this->pool_);
       std::string inside;
@@ -319,7 +336,7 @@ namespace fast_fs_hash {
         return false;
       }
       std::string commit;
-      git_append_hex_(commit, oid, this->objects_.oidSize);
+      git_append_hex_(commit, entry.oid, this->objects_.oidSize);
       if (!inside.empty() || commit != changes->head()) {
         letter = 'M';
       }
@@ -347,18 +364,11 @@ namespace fast_fs_hash {
       ).empty();
     }
 
-    /** What git status started in the submodule `repository` lists of its untracked files, unless `untracked` has it
-     *  list none. */
-    static bool untrackedIn_(GitRepository & repository, uint8_t & untracked) {
-      if (untracked == GIT_UNTRACKED_NO) {
-        return true;
-      }
+    /** What git status lists of a repository's untracked files when not asked; false where it may fail at the config,
+     *  asked or not. */
+    static bool untrackedIn_(const GitSettings & settings, uint8_t & untracked) {
       untracked = GIT_UNTRACKED_NORMAL;
-      const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-      if (settings == nullptr) {
-        return false;
-      }
-      for (const auto & [key, value] : settings->entries.list) {
+      for (const auto & [key, value] : settings.entries.list) {
         if (key != "status.showuntrackedfiles") {
           continue;
         }
@@ -369,7 +379,7 @@ namespace fast_fs_hash {
         } else if (value == "all") {
           untracked = GIT_UNTRACKED_ALL;
         } else {
-          return false;  // a boolean to a later git
+          return false;  // a boolean too, which an older git refuses
         }
       }
       return true;
