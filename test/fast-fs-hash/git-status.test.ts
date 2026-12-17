@@ -17,8 +17,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { GitStatusOptions } from "fast-fs-hash";
-import { gitAttributeSync, gitStatus, gitStatusSync } from "fast-fs-hash";
+import type { GitRepositoryOptions, GitStatusOptions } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
@@ -88,10 +88,14 @@ function changed(files: Record<string, string> = {}): string {
 }
 
 /** Each path's status (sync), the names given relative to `dir`. */
-function statuses(dir: string, names: string[], options: GitStatusOptions = {}): Record<string, string> {
-  const answers = gitStatusSync(
+function statuses(
+  dir: string,
+  names: string[],
+  options: GitStatusOptions & GitRepositoryOptions = {},
+): Record<string, string> {
+  const answers = new GitRepository({ root: dir, env: GIT_ENV, ...options }).statusSync(
     names.map((name) => join(dir, name)),
-    { root: dir, env: GIT_ENV, ...options },
+    { ...options },
   );
   return Object.fromEntries(names.map((name, i) => [name, answers[i]!]));
 }
@@ -121,7 +125,7 @@ function kinds(): { dir: string; names: string[] } {
 }
 
 /**
- * What gitStatus owes each of `names` by git's own answers: its status, but unknown for a changed-looking file whose
+ * What status() owes each of `names` by git's own answers: its status, but unknown for a changed-looking file whose
  * attributes (git check-attr) or core.autocrlf may have git convert its content: any named filter counts.
  */
 function gitSays(dir: string, names: string[], env: Record<string, string | undefined>, autocrlf: boolean) {
@@ -248,7 +252,7 @@ function fakeGit(path: string): void {
   chmodSync(path, 0o755);
 }
 
-describe("gitStatus", () => {
+describe("GitRepository.status", () => {
   it.skipIf(isWindows)(
     "reads the system attributes of the git on PATH, its prefix's etc (on macOS Apple's developer folder's too), unless GIT_ATTR_NOSYSTEM; a file naming no conversion converts nothing",
     () => {
@@ -272,10 +276,10 @@ describe("gitStatus", () => {
         writeFileSync(join(sys, rule, "etc", "gitattributes"), `*.txt ${rule}\n`);
       }
       const status = (env: Record<string, string | undefined>) =>
-        gitStatusSync([join(dir, "a.txt")], {
+        new GitRepository({
           root: dir,
           env: { ...GIT_ENV, GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: undefined, ...env },
-        })[0];
+        }).statusSync([join(dir, "a.txt")])[0];
       const pre = join(sys, "pre", "bin");
       // Off macOS, /usr/bin/git is the host's: its /etc files left out, as no Apple developer folder is read there.
       const host = process.platform === "darwin" ? {} : { GIT_CONFIG_NOSYSTEM: "1", GIT_ATTR_NOSYSTEM: "1" };
@@ -383,7 +387,7 @@ describe("gitStatus", () => {
       const asked = [...names.map((name) => join(dir, name)), join(outside, "f.txt")];
       expect({
         sync,
-        async: await gitStatus(asked, { root: dir, env: GIT_ENV }),
+        async: await new GitRepository({ root: dir, env: GIT_ENV }).status(asked),
       }).toEqual({
         sync: {
           "clean.txt": "clean",
@@ -561,7 +565,7 @@ describe("gitStatus", () => {
         writeFileSync(join(dir, "sub", ".gitattributes"), texts["sub/"] ?? "# none\n");
 
         const paths = names.map((each) => join(dir, each));
-        const answers = gitStatusSync(paths, { root: dir, env });
+        const answers = new GitRepository({ root: dir, env }).statusSync(paths);
         const expected = gitSays(dir, names, env, line.startsWith("autocrlf"));
         expect(Object.fromEntries(names.map((each, i) => [each, answers[i]])), `${name} ${set}`).toEqual(expected);
         for (const answer of answers) {
@@ -706,7 +710,7 @@ describe("gitStatus", () => {
         fresh: statuses(realpathSync(fresh), ["a.txt", accented]),
         broken: statuses(broken, ["a.txt"]),
         bare: statuses(realpathSync(bare), ["a.txt"]),
-        none: gitStatusSync([], { root: broken }),
+        none: new GitRepository({ root: broken }).statusSync([]),
       }).toEqual({
         fresh: { "a.txt": "untracked", [accented]: "untracked" },
         broken: { "a.txt": "unknown" },
@@ -869,7 +873,7 @@ describe("gitStatus", () => {
     writeFileSync(join(attributed, "a.txt"), "two more\n");
     const attributedAs = (value: string, env: Record<string, string | undefined>) => {
       git(attributed, "config", "core.attributesFile", value);
-      return gitStatusSync([join(attributed, "a.txt")], { root: attributed, env })[0];
+      return new GitRepository({ root: attributed, env }).statusSync([join(attributed, "a.txt")])[0];
     };
 
     expect({
@@ -956,7 +960,7 @@ describe("gitStatus", () => {
     mkdirSync(join(xdgEnv.XDG_CONFIG_HOME, "git"), { recursive: true });
     writeFileSync(join(xdgEnv.XDG_CONFIG_HOME, "git", "attributes"), FILTER);
 
-    expect(gitStatusSync([join(xdg, "a.txt")], { root: xdg, env: xdgEnv })).toEqual(["unknown"]);
+    expect(new GitRepository({ root: xdg, env: xdgEnv }).statusSync([join(xdg, "a.txt")])).toEqual(["unknown"]);
   });
 
   it("reads a .gitattributes git keeps only in the index", () => {
@@ -1025,10 +1029,9 @@ describe("gitStatus", () => {
     const sha1 = repo({ "a.txt": "one\n" });
 
     expect(
-      gitStatusSync([join(sha1, "a.txt")], {
-        root: sha1,
-        env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig },
-      }),
+      new GitRepository({ root: sha1, env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig } }).statusSync([
+        join(sha1, "a.txt"),
+      ]),
     ).toEqual(["clean"]);
   });
 
@@ -1073,8 +1076,8 @@ describe("gitStatus", () => {
       const said = execFileSync("git", ["check-attr", "filter", "a.txt"], { cwd: dir, env, encoding: "utf8" });
       return {
         git: said.trim(),
-        status: gitStatusSync([file], options),
-        attribute: gitAttributeSync([file], "filter", options),
+        status: new GitRepository(options).statusSync([file]),
+        attribute: new GitRepository(options).attributeSync([file], "filter"),
       };
     });
 
@@ -1102,10 +1105,10 @@ describe("gitStatus", () => {
     chmodSync(join(worktreeMode, "a.txt"), 0o755);
 
     expect(
-      gitStatusSync([join(worktreeMode, "a.txt")], {
+      new GitRepository({
         root: worktreeMode,
         env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalWorktreeConfig },
-      }),
+      }).statusSync([join(worktreeMode, "a.txt")]),
     ).toEqual([isWindows ? "clean" : "modified"]); // Windows: git init sets core.fileMode false
   });
 
@@ -1198,7 +1201,7 @@ describe("gitStatus", () => {
 
     expect({
       answers,
-      async: await gitStatus(paths, { root: join(dir, "src"), env: GIT_ENV, ignored: true }),
+      async: await new GitRepository({ root: join(dir, "src"), env: GIT_ENV }).status(paths, { ignored: true }),
       git: gitRules(dir, names),
       off: statuses(dir, names, { ignored: false }),
     }).toEqual({
@@ -1395,9 +1398,12 @@ describe("gitStatus", () => {
     });
     const told = { "a.log": "ignored", "a.txt": "untracked", "t.log": "clean" };
     const untold = { "a.log": "unknown", "a.txt": "unknown", "t.log": "clean" };
-    const ask = (dir: string, options: GitStatusOptions = {}) => {
-      expect(statuses(dir, names, options)).toEqual({ ...told, "a.log": "untracked" });
-      return statuses(dir, names, { ...options, ignored: true });
+    const none = { "a.log": "unknown", "a.txt": "unknown", "t.log": "unknown" };
+    const ask = (dir: string, options: GitStatusOptions & GitRepositoryOptions = {}) => {
+      const answer = statuses(dir, names, { ...options, ignored: true });
+      const nothing = answer["t.log"] === "unknown";
+      expect(statuses(dir, names, options)).toEqual(nothing ? none : { ...told, "a.log": "untracked" });
+      return answer;
     };
     const raw = (text: string) => {
       const dir = make();
@@ -1435,13 +1441,13 @@ describe("gitStatus", () => {
       optionalNoHome: untold,
       told,
       otherEnv: told,
-      byEnv: untold,
-      byCommandLine: untold,
+      byEnv: none,
+      byCommandLine: none,
       otherHome: untold,
       laterFormat: untold,
-      bare: untold,
-      elsewhere: untold,
-      headless: untold,
+      bare: none,
+      elsewhere: none,
+      headless: none,
     });
   });
 

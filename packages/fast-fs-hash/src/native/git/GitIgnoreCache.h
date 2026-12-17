@@ -44,11 +44,8 @@ namespace fast_fs_hash {
    * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
   class GitIgnoreCache : NonCopyable {
    public:
-    /** `root`: the one folder git is started in, whose ceiling the queries keep to; empty: GIT_CEILING_DIRECTORIES
-     *  is not followed. */
-    explicit GitIgnoreCache(GitEnv env, std::string root = std::string()) :
+    explicit GitIgnoreCache(GitEnv env) :
       env_(std::move(env)),
-      root_(std::move(root)),
       xdgGit_(git_xdg_dir_(this->env_)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
@@ -424,17 +421,6 @@ namespace fast_fs_hash {
       return any;
     }
 
-    /** Forget every file read, each read again when next needed. Only on a cache no
-     *  watcher shares: the frames a watcher's walks memoize stay keyed to its id. */
-    void clear() {
-      const std::scoped_lock lk(this->mu_);
-      this->folders_.clear();
-      this->tops_.clear();
-      this->unwatchedGitignores_.clear();
-      this->excludesFiles_.clear();
-      this->ceiling_.reset();
-    }
-
    private:
     /** What a top's config gives the watcher: equal ones judge alike. */
     struct TopConfig {
@@ -674,9 +660,6 @@ namespace fast_fs_hash {
     void chainLocked_(const char * path, size_t len, size_t stopLen, std::vector<GitFrame> & out) {
       std::vector<size_t> ends;  // the folders from `path` up to that top
       std::string folder;
-      if (!this->ceiling_) [[unlikely]] {
-        this->ceiling_ = this->root_.empty() ? 0 : git_ceiling_(this->root_, this->env_.ceilings);
-      }
       for (size_t end = len;;) {
         folder.assign(path, end);
         ends.push_back(end);
@@ -684,7 +667,7 @@ namespace fast_fs_hash {
           break;
         }
         const size_t slash = folder.rfind('/');
-        if (slash == std::string::npos || slash <= *this->ceiling_) {
+        if (slash == std::string::npos || slash == 0) {
           // No work tree holds the root: only the repositories nested below it have frames.
           while (!ends.empty() && this->folders_[std::string(path, ends.back())].isTop != 1) {
             ends.pop_back();
@@ -726,8 +709,6 @@ namespace fast_fs_hash {
 
     std::atomic<uint64_t> id_{nextId_()};
     const GitEnv env_;
-    const std::string root_;
-    std::optional<size_t> ceiling_;  // under mu_: root_'s, read at the first chain
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     std::mutex mu_;
     std::unordered_map<std::string, Folder> folders_;

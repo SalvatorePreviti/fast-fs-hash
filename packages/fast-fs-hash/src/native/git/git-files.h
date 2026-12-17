@@ -14,6 +14,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -41,12 +42,16 @@ namespace fast_fs_hash {
 #endif
 
   /** What a rule file was when read, to tell a later change: a regular file's size, mtime and inode (0 on Windows),
-   *  else absent. */
+   *  else absent. Of a folder, where one is asked for, its identity. */
   struct GitFileStamp {
+    static constexpr uint64_t FOLDER = UINT64_MAX;  // as the size: then mtime is its volume
+
     uint64_t mtime = 0;
     uint64_t size = 0;
     uint64_t ino = 0;
     bool present = false;
+
+    bool folder() const noexcept { return this->size == FOLDER; }
 
     bool operator==(const GitFileStamp & other) const noexcept {
       return this->present == other.present && this->mtime == other.mtime && this->size == other.size &&
@@ -75,8 +80,9 @@ namespace fast_fs_hash {
 #endif
 
   /** `path`'s stamp as a check takes it, the fields a read gives (so an unreadable file never reads as changed);
-   *  `noFollow`: a symlink is absent, as git_read_file_ refuses it. */
-  inline GitFileStamp git_stamp_(const std::string & path, bool noFollow) {
+   *  `noFollow`: a symlink is absent, as git_read_file_ refuses it; `folders` (links followed): a folder has one too.
+   */
+  inline GitFileStamp git_stamp_(const std::string & path, bool noFollow, bool folders = false) {
 #ifdef _WIN32
     GitFileStamp s;
     std::wstring w;
@@ -96,11 +102,14 @@ namespace fast_fs_hash {
         return s;
       }
       BY_HANDLE_FILE_INFORMATION info;
-      if (::GetFileInformationByHandle(h, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      const bool read = ::GetFileInformationByHandle(h, &info) != 0;
+      const bool folder = read && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+      if (read && (folders || !folder)) {
         s.present = true;
-        s.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-        s.mtime =
-          (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+        s.size = folder ? GitFileStamp::FOLDER : (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+        s.mtime = folder
+          ? info.dwVolumeSerialNumber
+          : (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
         s.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
       }
       ::CloseHandle(h);
@@ -118,8 +127,31 @@ namespace fast_fs_hash {
     return s;
 #else
     struct stat st;
-    return (noFollow ? ::lstat(path.c_str(), &st) : ::stat(path.c_str(), &st)) == 0 ? git_stamp_of_(st)
-                                                                                    : GitFileStamp();
+    if ((noFollow ? ::lstat(path.c_str(), &st) : ::stat(path.c_str(), &st)) != 0) {
+      return GitFileStamp();
+    }
+    if (folders && S_ISDIR(st.st_mode)) {
+      GitFileStamp folder;
+      folder.present = true;
+      folder.size = GitFileStamp::FOLDER;
+      folder.mtime = static_cast<uint64_t>(st.st_dev);
+      folder.ino = static_cast<uint64_t>(st.st_ino);
+      return folder;
+    }
+    return git_stamp_of_(st);
+#endif
+  }
+
+  /** Now, as GitFileStamp::mtime counts. */
+  inline uint64_t git_now_() noexcept {
+#ifdef _WIN32
+    FILETIME now;
+    ::GetSystemTimeAsFileTime(&now);
+    return (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+#else
+    struct timespec now{};
+    ::clock_gettime(CLOCK_REALTIME, &now);
+    return (static_cast<uint64_t>(now.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(now.tv_nsec);
 #endif
   }
 
@@ -198,36 +230,50 @@ namespace fast_fs_hash {
     return text.size() >= 40 && text.find_first_not_of("0123456789abcdefABCDEF") >= 40;
   }
 
-  /** Whether git takes `head` for a HEAD: it names a ref or an object (setup.c validate_headref). */
-  inline bool git_is_head_(const std::string & head) {
-#ifndef _WIN32
-    char target[6] = {};
-    if (::readlink(head.c_str(), target, 5) >= 0) {
-      return std::strcmp(target, "refs/") == 0;
-    }
-#endif
+  /** Whether git takes `head` for a HEAD: it names a ref or an object (setup.c validate_headref); its stamp into
+   *  `stamp` when given, what it holds into `kept`, empty of a symlink. */
+  inline bool git_is_head_(const std::string & head, GitFileStamp * stamp = nullptr, std::string * kept = nullptr) {
     std::string text;
-    if (!git_read_file_(head, text, false, nullptr)) {
+#ifndef _WIN32
+    if (!git_read_file_(head, text, true, stamp)) {
+      char target[6] = {};
+      const bool link = ::readlink(head.c_str(), target, 5) >= 0;
+      if (link && stamp != nullptr) {
+        *stamp = git_stamp_(head, false);
+      }
+      return link && std::strcmp(target, "refs/") == 0;
+    }
+#else
+    if (!git_read_file_(head, text, false, stamp)) {
       return false;
     }
+#endif
+    bool valid = false;
     if (text.starts_with("ref:")) {
       const size_t ref = text.find_first_not_of(" \t\n\r", 4);
-      return ref != std::string::npos && text.compare(ref, 5, "refs/") == 0;
+      valid = ref != std::string::npos && text.compare(ref, 5, "refs/") == 0;
+    } else {
+      valid = git_is_oid_(text);
     }
-    return git_is_oid_(text);
+    if (kept != nullptr) {
+      *kept = std::move(text);
+    }
+    return valid;
+  }
+
+  /** Whether git can search the folders `objects` and `refs`, without which it takes nothing for a repository. */
+  inline bool git_has_stores_(const std::string & objects, const std::string & refs) {
+#ifndef _WIN32
+    return ::access(objects.c_str(), X_OK) == 0 && ::access(refs.c_str(), X_OK) == 0;
+#else
+    return git_exists_(objects) && git_exists_(refs);
+#endif
   }
 
   /** Whether git takes `gitDir` for a git directory (setup.c is_git_directory): a HEAD, and the common directory's
    *  objects and refs. */
   inline bool git_is_directory_(const std::string & gitDir, const std::string & commonDir) {
-    if (!git_is_head_(gitDir + "/HEAD")) {
-      return false;
-    }
-#ifndef _WIN32
-    return ::access((commonDir + "/objects").c_str(), X_OK) == 0 && ::access((commonDir + "/refs").c_str(), X_OK) == 0;
-#else
-    return git_exists_(commonDir + "/objects") && git_exists_(commonDir + "/refs");
-#endif
+    return git_is_head_(gitDir + "/HEAD") && git_has_stores_(commonDir + "/objects", commonDir + "/refs");
   }
 
   /** Each line of an ignore or attributes file to `each`, a UTF-8 BOM and CRLF endings as git reads them. */

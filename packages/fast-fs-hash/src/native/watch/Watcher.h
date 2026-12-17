@@ -1349,10 +1349,14 @@ namespace fast_fs_hash {
           }
           out.push_back(path);
         };
-        const bool read =
-          git_index_each_(tree.gitDir, tree.oidSize, [&](const std::string & name, const GitIndexEntry & entry) {
+        const bool read = git_index_each_(
+          tree.gitDir + "/index",
+          tree.gitDir,
+          tree.oidSize,
+          [&](const std::string & name, const GitIndexEntry & entry) {
             judge(name, static_cast<uint8_t>(entry.mode() >> 12));
-          });
+          }
+        );
         if (!read) [[unlikely]] {
           out.resize(treeStart);
         }

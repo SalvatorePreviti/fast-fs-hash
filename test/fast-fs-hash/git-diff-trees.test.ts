@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { deflateSync } from "node:zlib";
 
 import type { GitDiffFormat, GitDiffTreesOptions } from "fast-fs-hash";
-import { gitDiffTrees, gitDiffTreesSync, gitShortId, gitShortIdSync } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { numbers } from "./_git-untracked-tree";
@@ -131,7 +131,10 @@ function same(
   env: Record<string, string | undefined> = ENV,
 ): string {
   const expected = shown(git(dir, gitArgs(options), undefined, env))!;
-  expect(shown(gitDiffTreesSync({ ...options, root: dir, env })), JSON.stringify(options)).toBe(expected);
+  expect(
+    shown(new GitRepository({ ...options, root: dir, env }).diffTreesSync({ ...options })),
+    JSON.stringify(options),
+  ).toBe(expected);
   return expected;
 }
 
@@ -236,7 +239,7 @@ function pairs(ids: readonly string[]): [string, string][] {
   );
 }
 
-describe("gitDiffTrees: two trees", () => {
+describe("GitRepository.diffTrees: two trees", () => {
   it.each(FORMATS)("lists each kind of change as git diff --%s does", (format) => {
     const dir = init();
     const { from, to } = two(dir, kinds());
@@ -253,7 +256,9 @@ describe("gitDiffTrees: two trees", () => {
     const tree = line(dir, "rev-parse", `${from}^{tree}`);
     const listed = same(dir, { from: tree, to: line(dir, "rev-parse", "two") });
     expect(listed).not.toBe("");
-    expect(shown(gitDiffTreesSync({ root: dir, env: ENV, from: tree.toUpperCase(), to }))).toBe(listed);
+    expect(shown(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: tree.toUpperCase(), to }))).toBe(
+      listed,
+    );
   });
 
   it("compares with the empty tree, which no repository stores", () => {
@@ -294,9 +299,11 @@ describe("gitDiffTrees: two trees", () => {
   it("lists nothing in no folder, and refuses what is no literal name from the top", () => {
     const dir = init();
     const { from, to } = two(dir, kinds());
-    expect(gitDiffTreesSync({ root: dir, env: ENV, from, to, folders: [] })).toEqual(Buffer.alloc(0));
+    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, folders: [] })).toEqual(
+      Buffer.alloc(0),
+    );
     for (const name of ["", "/", "/a", "./a", "a/../a", "a//b"]) {
-      expect(gitDiffTreesSync({ root: dir, env: ENV, from, to, folders: [name] }), name).toBeNull();
+      expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, folders: [name] }), name).toBeNull();
     }
   });
 
@@ -331,12 +338,14 @@ describe("gitDiffTrees: two trees", () => {
     const dir = init();
     const { from, to } = two(dir, kinds());
     const options = { root: dir, env: ENV, from, to, renames: true };
-    expect(await gitDiffTrees(options)).toEqual(gitDiffTreesSync(options));
-    await expect(gitDiffTrees({ ...options, filter: "Q" })).rejects.toThrow(TypeError);
+    expect(await new GitRepository(options).diffTrees(options)).toEqual(
+      new GitRepository(options).diffTreesSync(options),
+    );
+    await expect(new GitRepository({ ...options }).diffTrees({ ...options, filter: "Q" })).rejects.toThrow(TypeError);
   });
 });
 
-describe("gitDiffTrees: where objects are", () => {
+describe("GitRepository.diffTrees: where objects are", () => {
   const states = history(1, 40);
 
   function check(dir: string, ids: readonly string[], env = ENV): void {
@@ -406,13 +415,13 @@ describe("gitDiffTrees: where objects are", () => {
     const dir = init();
     const ids = commit(dir, states);
     const options = { root: dir, env: ENV, from: ids[0]!, to: ids.at(-1)! };
-    const expected = gitDiffTreesSync(options);
+    const expected = new GitRepository(options).diffTreesSync(options);
     let told = 0;
     for (let i = 0; i < 4; ++i) {
       const repack = spawn("git", [...QUIET, "repack", "-adfq", `--depth=${10 + i}`], { cwd: dir, env: ENV });
       const ended = new Promise((resolve) => repack.on("exit", resolve));
       while (repack.exitCode === null) {
-        const answer = await gitDiffTrees(options);
+        const answer = await new GitRepository(options).diffTrees(options);
         if (answer !== null) {
           expect(answer).toEqual(expected);
           ++told;
@@ -421,7 +430,7 @@ describe("gitDiffTrees: where objects are", () => {
       await ended;
     }
     expect(told).toBeGreaterThan(0);
-    expect(await gitDiffTrees(options)).toEqual(expected);
+    expect(await new GitRepository(options).diffTrees(options)).toEqual(expected);
   });
 
   it("in alternates, named by a file or by the environment", () => {
@@ -439,7 +448,7 @@ describe("gitDiffTrees: where objects are", () => {
     check(through, few);
 
     const none = init();
-    expect(gitDiffTreesSync({ root: none, env: ENV, from: ids[0]!, to: ids[1] })).toBeNull();
+    expect(new GitRepository({ root: none, env: ENV }).diffTreesSync({ from: ids[0]!, to: ids[1] })).toBeNull();
     check(none, few, { ...ENV, GIT_ALTERNATE_OBJECT_DIRECTORIES: ["/nowhere", objects].join(delimiter) });
     check(none, few, { ...ENV, GIT_OBJECT_DIRECTORY: objects });
   });
@@ -456,7 +465,7 @@ describe("gitDiffTrees: where objects are", () => {
     same(dir, { from: empty, to });
     git(dir, ["multi-pack-index", "write"]);
     same(dir, { from, to });
-    expect(gitShortIdSync(to, { root: dir, env: ENV })).toBe(line(dir, "rev-parse", "--short", to));
+    expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(to)).toBe(line(dir, "rev-parse", "--short", to));
   });
 
   it("in a linked worktree, a submodule, a bare repository and below a work tree's top", () => {
@@ -483,15 +492,15 @@ describe("gitDiffTrees: where objects are", () => {
     const bare = join(TMP_DIR, `b${dirSeq++}.git`);
     git(dir, ["clone", "-q", "--bare", dir, bare]);
     same(bare, { from, to });
-    expect(gitDiffTreesSync({ root: bare, env: ENV, from })).toBeNull();
+    expect(new GitRepository({ root: bare, env: ENV }).diffTreesSync({ from })).toBeNull();
 
     mkdirSync(join(dir, "some/folder"), { recursive: true });
-    const inside = gitDiffTreesSync({ root: join(dir, "some/folder"), env: ENV, from, to });
+    const inside = new GitRepository({ root: join(dir, "some/folder"), env: ENV }).diffTreesSync({ from, to });
     expect(shown(inside)).toBe(same(dir, { from, to }));
   });
 });
 
-describe("gitDiffTrees: a tree and the index", () => {
+describe("GitRepository.diffTrees: a tree and the index", () => {
   const forms: [string, string[], string[]][] = [
     ["of version 2", [], ["update-index", "--index-version=2"]],
     ["of version 3", [], ["update-index", "--skip-worktree", "link"]],
@@ -527,7 +536,7 @@ describe("gitDiffTrees: a tree and the index", () => {
     rmSync(join(dir, ".git/index"), { force: true });
     expect(same(dir, { from })).not.toBe("");
     writeFileSync(join(dir, ".git/index"), "not an index");
-    expect(gitDiffTreesSync({ root: dir, env: ENV, from })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from })).toBeNull();
   });
 
   it("the index GIT_INDEX_FILE names", () => {
@@ -547,7 +556,7 @@ describe("gitDiffTrees: a tree and the index", () => {
       const env = { ...ENV, GIT_INDEX_FILE: name };
       const expected = same(dir, { from }, env);
       expect(expected).not.toBe("");
-      expect(shown(gitDiffTreesSync({ root: join(dir, "some/folder"), env, from }))).toBe(expected);
+      expect(shown(new GitRepository({ root: join(dir, "some/folder"), env }).diffTreesSync({ from }))).toBe(expected);
     }
   });
 
@@ -558,7 +567,7 @@ describe("gitDiffTrees: a tree and the index", () => {
     git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", worktree, from]);
     const env = { ...ENV, GIT_INDEX_FILE: ".git/index" };
     expect(spawnSync("git", gitArgs({ from }), { cwd: worktree, env }).status).not.toBe(0);
-    expect(gitDiffTreesSync({ root: worktree, env, from })).toBeNull();
+    expect(new GitRepository({ root: worktree, env }).diffTreesSync({ from })).toBeNull();
   });
 
   it("folders the index knows to be unchanged, without reading them", () => {
@@ -588,7 +597,7 @@ describe("gitDiffTrees: a tree and the index", () => {
       const id = line(dir, "rev-parse", `${from}:${name}`);
       rmSync(join(dir, ".git/objects", id.slice(0, 2), id.slice(2)), { force: true });
     }
-    expect(shown(gitDiffTreesSync({ root: dir, env: ENV, from }))).toBe(expected);
+    expect(shown(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from }))).toBe(expected);
   });
 
   it("conflicts, and files only meant to be added", () => {
@@ -631,7 +640,7 @@ describe("gitDiffTrees: a tree and the index", () => {
     same(dir, { from: to, folders: ["deep", "a"] });
     // The index holds `from`; git itself aborts on a file that became a folder of a sparse index.
     for (const folders of [undefined, ["becomes-file/y"]]) {
-      const answer = gitDiffTreesSync({ root: dir, env: ENV, from: to, folders });
+      const answer = new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: to, folders });
       expect(shown(answer)).toBe(same(dir, { from: to, to: from, folders }));
     }
   });
@@ -649,11 +658,11 @@ describe("gitDiffTrees: a tree and the index", () => {
     const other = text.replace(/(?<=\0)\d(?= \d\n)/g, "9");
     expect(other).not.toBe(text);
     writeFileSync(file, Buffer.concat([bytes.subarray(0, at), Buffer.from(other, "latin1")]));
-    expect(shown(gitDiffTreesSync({ root: dir, env: ENV, from: to }))).toBe(expected);
+    expect(shown(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: to }))).toBe(expected);
   });
 });
 
-describe("gitDiffTrees: renames", () => {
+describe("GitRepository.diffTrees: renames", () => {
   /** Two trees with files moved, edited, copied, doubled and dropped, in a few sizes and kinds of content. */
   function moved(seed: number): [Files, Files] {
     const pick = numbers(seed);
@@ -810,12 +819,12 @@ describe("gitDiffTrees: renames", () => {
     expect(scores[2]).not.toBe(scores[0]);
     for (const key of ["core.attributesFile", "attr.tree", "Attr.Tree"]) {
       const env = { ...ENV, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: "/x" };
-      expect(gitDiffTreesSync({ root: dir, env, from, to, renames: true }), key).toBeNull();
+      expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, to, renames: true }), key).toBeNull();
     }
     // a driver by the name git check-attr prints for an attribute set, unset or not there
     for (const driver of ["mine", "set", "unset", "unspecified"]) {
       writeFileSync(join(dir, ".gitattributes"), `*.txt diff=${driver}\n`);
-      expect(gitDiffTreesSync({ root: dir, env: ENV, from, to, renames: true }), driver).toBeNull();
+      expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, renames: true }), driver).toBeNull();
     }
   });
 
@@ -830,7 +839,7 @@ describe("gitDiffTrees: renames", () => {
     git(dir, ["reset", "-q", "--hard"]);
     git(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "in"]);
     expect(line(dir, "ls-files", "-s", "--sparse")).toMatch(/^040000 .*\tout\/$/m);
-    expect(gitDiffTreesSync({ root: dir, env: ENV, from, to, renames: true })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, renames: true })).toBeNull();
     git(dir, ["sparse-checkout", "disable"]);
     expect(same(dir, { from, to, renames: true })).toMatch(/ R\d+$/m);
   });
@@ -847,15 +856,15 @@ describe("gitDiffTrees: renames", () => {
     git(dir, ["read-tree", to], undefined, env);
     add(ENV);
     expect(same(dir, { from, renames: true }, env)).toMatch(/ R\d+$/m);
-    expect(gitDiffTreesSync({ root: dir, env: ENV, from, renames: true })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, renames: true })).toBeNull();
     git(dir, ["read-tree", to]);
     add(env);
-    expect(gitDiffTreesSync({ root: dir, env, from, renames: true })).toBeNull();
-    expect(gitDiffTreesSync({ root: dir, env, from, to, renames: true })).toBeNull();
+    expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, renames: true })).toBeNull();
+    expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, to, renames: true })).toBeNull();
   });
 });
 
-describe("gitDiffTrees: where only git can tell", () => {
+describe("GitRepository.diffTrees: where only git can tell", () => {
   const states = history(2, 12);
 
   /** A repository, and what is answered for its first and last commit under `more` environment. */
@@ -865,7 +874,10 @@ describe("gitDiffTrees: where only git can tell", () => {
     const from = ids[0]!;
     const to = ids.at(-1)!;
     expect(same(dir, { from, to }, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).not.toBe("");
-    return { dir, ask: (more = {}) => gitDiffTreesSync({ root: dir, env: { ...ENV, ...more }, from, to }) };
+    return {
+      dir,
+      ask: (more = {}) => new GitRepository({ root: dir, env: { ...ENV, ...more } }).diffTreesSync({ from, to }),
+    };
   }
 
   it("a name in place of an id, a short id, an id of no tree or of no object", () => {
@@ -873,19 +885,23 @@ describe("gitDiffTrees: where only git can tell", () => {
     const { from, to } = two(dir, kinds());
     const blob = line(dir, "rev-parse", `${from}:a.b`);
     for (const id of ["HEAD", "main", "", from.slice(0, 12), `${from} `, blob, "1".repeat(40), "1".repeat(64)]) {
-      expect(gitDiffTreesSync({ root: dir, env: ENV, from: id, to }), id).toBeNull();
-      expect(gitDiffTreesSync({ root: dir, env: ENV, from, to: id }), id).toBeNull();
+      expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: id, to }), id).toBeNull();
+      expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to: id }), id).toBeNull();
     }
   });
 
-  it("no repository, or one the environment puts elsewhere", () => {
+  it("no repository, but the one the environment names", () => {
     const { dir, ask } = made();
-    expect(ask()).not.toBeNull();
+    const plain = ask();
+    expect(plain).not.toBeNull();
     for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES"]) {
-      expect(ask({ [name]: join(dir, ".git") }), name).toBeNull();
+      expect(ask({ [name]: join(dir, ".git") }), name).toEqual(plain);
     }
+    expect(ask({ GIT_DIR: join(dir, "absent") })).toBeNull();
     const id = "1".repeat(40);
-    expect(gitDiffTreesSync({ root: join(TMP_DIR, "absent"), env: ENV, from: id, to: id })).toBeNull();
+    expect(
+      new GitRepository({ root: join(TMP_DIR, "absent"), env: ENV }).diffTreesSync({ from: id, to: id }),
+    ).toBeNull();
   });
 
   it.each([
@@ -941,7 +957,7 @@ describe("gitDiffTrees: where only git can tell", () => {
     const clone = join(TMP_DIR, `p${dirSeq++}`);
     git(dir, ["clone", "-q", "--bare", "--filter=tree:0", `file://${dir}`, clone]);
     const ids = line(clone, "rev-list", "main").split("\n");
-    expect(gitDiffTreesSync({ root: clone, env: ENV, from: ids[0]!, to: ids.at(-1) })).toBeNull();
+    expect(new GitRepository({ root: clone, env: ENV }).diffTreesSync({ from: ids[0]!, to: ids.at(-1) })).toBeNull();
   });
 
   it("but not two commits a shallow clone holds", () => {
@@ -993,7 +1009,7 @@ describe("gitDiffTrees: where only git can tell", () => {
     git(dir, ["read-tree", from]);
     const file = join(dir, ".git/index");
     const bytes = readFileSync(file);
-    const ask = () => gitDiffTreesSync({ root: dir, env: ENV, from: to });
+    const ask = () => new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: to });
     const expected = ask();
     expect(expected).not.toBeNull();
     const version = Buffer.from(bytes);
@@ -1047,38 +1063,42 @@ describe("gitDiffTrees: where only git can tell", () => {
     const objects = join(dir, ".git/objects");
     mkdirSync(join(objects, id.slice(0, 2)), { recursive: true });
     cpSync(join(objects, real.slice(0, 2), real.slice(2)), join(objects, id.slice(0, 2), id.slice(2)));
-    expect(gitDiffTreesSync({ root: dir, env: ENV, from: id, to: empty })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from: id, to: empty })).toBeNull();
   });
 
   it("a filter of both cases; a letter or a format git has not, or a side that is no text, is an error", () => {
     const dir = made().dir;
     const options = { root: dir, env: ENV, from: "1".repeat(40), to: "1".repeat(40) };
-    expect(gitDiffTreesSync({ ...options, filter: "Ad" })).toBeNull();
-    expect(() => gitDiffTreesSync({ ...options, filter: "Q" })).toThrow(TypeError);
-    expect(() => gitDiffTreesSync({ ...options, format: JSON.parse('"patch"') })).toThrow(TypeError);
+    expect(new GitRepository({ ...options }).diffTreesSync({ ...options, filter: "Ad" })).toBeNull();
+    expect(() => new GitRepository({ ...options }).diffTreesSync({ ...options, filter: "Q" })).toThrow(TypeError);
+    expect(() =>
+      new GitRepository({ ...options }).diffTreesSync({ ...options, format: JSON.parse('"patch"') }),
+    ).toThrow(TypeError);
     for (const to of ["5", "{}", "false"]) {
-      expect(() => gitDiffTreesSync({ ...options, to: JSON.parse(to) }), to).toThrow(TypeError);
+      expect(() => new GitRepository({ ...options }).diffTreesSync({ ...options, to: JSON.parse(to) }), to).toThrow(
+        TypeError,
+      );
     }
     const atIndex = { ...options, from: line(dir, "rev-parse", "main") };
-    expect(gitDiffTreesSync({ ...atIndex, to: JSON.parse("null") })).toEqual(
-      gitDiffTreesSync({ ...atIndex, to: undefined }),
+    expect(new GitRepository({ ...atIndex }).diffTreesSync({ ...atIndex, to: JSON.parse("null") })).toEqual(
+      new GitRepository({ ...atIndex }).diffTreesSync({ ...atIndex, to: undefined }),
     );
   });
 });
 
-describe("gitShortId", () => {
+describe("GitRepository.shortId", () => {
   const short = (dir: string, id: string, ...args: string[]) => line(dir, ...args, "rev-parse", "--short", id);
 
   it("gives the digits git rev-parse --short does", async () => {
     const dir = init();
     const ids = commit(dir, history(4, 30));
     for (const id of [...ids, "1".repeat(40)]) {
-      expect(gitShortIdSync(id, { root: dir, env: ENV })).toBe(short(dir, id));
+      expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(id)).toBe(short(dir, id));
     }
-    expect(await gitShortId(ids[0]!.toUpperCase(), { root: dir, env: ENV })).toBe(short(dir, ids[0]!));
+    expect(await new GitRepository({ root: dir, env: ENV }).shortId(ids[0]!.toUpperCase())).toBe(short(dir, ids[0]!));
     for (const length of [1, 4, 5, 12, 40, 99, 2 ** 32, Number.POSITIVE_INFINITY]) {
       const expected = line(dir, "rev-parse", `--short=${Math.min(length, 99)}`, ids[0]!);
-      expect(gitShortIdSync(ids[0]!, { root: dir, env: ENV, length })).toBe(expected);
+      expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(ids[0]!, { length })).toBe(expected);
     }
   });
 
@@ -1091,14 +1111,14 @@ describe("gitShortId", () => {
     expect(short(origin, id)).toHaveLength(7);
     const clone = init();
     writeFileSync(join(clone, ".git/objects/info/alternates"), `${objects}\n${objects}/\n${objects}/../objects\n`);
-    expect(gitShortIdSync(id, { root: clone, env: ENV })).toBe(short(clone, id));
+    expect(new GitRepository({ root: clone, env: ENV }).shortIdSync(id)).toBe(short(clone, id));
     const name = readdirSync(join(objects, "pack")).find((each) => each.endsWith(".idx"))!;
     cpSync(join(objects, "pack", name), join(objects, "pack", `pack-${"1".repeat(40)}.idx`));
-    expect(gitShortIdSync(id, { root: origin, env: ENV })).toBe(short(origin, id));
+    expect(new GitRepository({ root: origin, env: ENV }).shortIdSync(id)).toBe(short(origin, id));
     writeFileSync(join(objects, "info/alternates"), `${objects}\n`);
     for (const env of [ENV, { ...ENV, GIT_OBJECT_DIRECTORY: `${objects}/../objects` }]) {
       const expected = git(origin, ["rev-parse", "--short", id], undefined, env).toString().trim();
-      expect(gitShortIdSync(id, { root: origin, env })).toBe(expected);
+      expect(new GitRepository({ root: origin, env }).shortIdSync(id)).toBe(expected);
     }
   });
 
@@ -1108,7 +1128,7 @@ describe("gitShortId", () => {
     const check = (dir: string, all: string[]) => {
       let more = 0;
       for (const id of all) {
-        const answer = gitShortIdSync(id, { root: dir, env: ENV, length: 4 });
+        const answer = new GitRepository({ root: dir, env: ENV }).shortIdSync(id, { length: 4 });
         more += answer!.length > 4 ? 1 : 0;
         expect(answer).toBe(line(dir, "rev-parse", "--short=4", id));
       }
@@ -1140,30 +1160,30 @@ describe("gitShortId", () => {
     const dir = init();
     const id = commit(dir, history(6, 3))[0]!;
     const env = { ...ENV, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.abbrev", GIT_CONFIG_VALUE_0: value };
-    expect(gitShortIdSync(id, { root: dir, env })).toBe(short(dir, id, "-c", `core.abbrev=${value}`));
+    expect(new GitRepository({ root: dir, env }).shortIdSync(id)).toBe(short(dir, id, "-c", `core.abbrev=${value}`));
     git(dir, ["config", "core.abbrev", value]);
-    expect(gitShortIdSync(id, { root: dir, env: ENV })).toBe(short(dir, id));
+    expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(id)).toBe(short(dir, id));
   });
 
   it("gives the same where objects are replaced", () => {
     const dir = init();
     const ids = commit(dir, history(6, 3));
     git(dir, ["replace", ids[0]!, ids[1]!]);
-    expect(gitShortIdSync(ids[0]!, { root: dir, env: ENV })).toBe(short(dir, ids[0]!));
+    expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(ids[0]!)).toBe(short(dir, ids[0]!));
   });
 
   it("gives null for no full id and for a core.abbrev git refuses", () => {
     const dir = init();
     const id = commit(dir, history(7, 3))[0]!;
-    expect(gitShortIdSync("HEAD", { root: dir, env: ENV })).toBeNull();
-    expect(gitShortIdSync(id.slice(1), { root: dir, env: ENV })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).shortIdSync("HEAD")).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(id.slice(1))).toBeNull();
     const refused = (env: typeof ENV) => {
       for (const [length, arg] of [
         [undefined, "--short"],
         [12, "--short=12"],
       ] as const) {
         expect(spawnSync("git", ["rev-parse", arg, id], { cwd: dir, env }).status, arg).not.toBe(0);
-        expect(gitShortIdSync(id, { root: dir, env, length }), arg).toBeNull();
+        expect(new GitRepository({ root: dir, env }).shortIdSync(id, { length }), arg).toBeNull();
       }
     };
     for (const value of ["2", "0", "08", "09", "x"]) {

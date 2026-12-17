@@ -12,7 +12,7 @@
 #include "core/ThreadPool.h"
 #include "core/glob.h"
 #include "git/GitIgnoreCache.h"
-#include "git/git-config-core.h"
+#include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-index-entries.h"
@@ -47,8 +47,6 @@
 namespace fast_fs_hash {
 
   struct GitUntrackedOptions {
-    std::string root;
-    GitEnv env;
     std::string indexFile;  // empty: the work tree's own
     bool excludeStandard = true;
     bool ignored = false;
@@ -307,7 +305,7 @@ namespace fast_fs_hash {
     static constexpr uint8_t GITLINK = 2;
     static constexpr uint8_t FOLDER = 4;  // entries lie below
 
-    explicit GitUntrackedIndex(bool fold) : names_(0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}), fold_(fold) {}
+    explicit GitUntrackedIndex(bool fold) : names_(0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}) {}
 
     /** The index at `path` read; false where git's answer needs more than its entries' names: an index split, sparse
      *  or unreadable, names only a fold makes one (an entry's, or a folder of `spelled`), or
@@ -385,7 +383,6 @@ namespace fast_fs_hash {
 
    private:
     std::unordered_map<std::string, uint8_t, GitStatusNameHash, GitStatusNameEqual> names_;
-    bool fold_;
   };
 
   /** One call's walk: folders in the order found, each listed ahead and judged once, its answer put in git's order at
@@ -393,52 +390,50 @@ namespace fast_fs_hash {
   class GitUntrackedWalk : NonCopyable {
    public:
     /** `pool`: whose threads list ahead; null: the caller's alone. */
-    GitUntrackedWalk(const GitUntrackedOptions & options, ThreadPool * pool) :
-      options_(options), pool_(ThreadPool::hardware_concurrency() < 2 ? nullptr : pool) {}
+    GitUntrackedWalk(GitRepository & repository, const GitUntrackedOptions & options, ThreadPool * pool) :
+      repository_(repository), options_(options), pool_(ThreadPool::hardware_concurrency() < 2 ? nullptr : pool) {}
 
     /** The answer into `out`; false where only git can tell. */
     bool run(std::string & out) {
       if (this->options_.ignored && !this->options_.excludeStandard) {
         return false;  // git refuses it
       }
-      GitQueryTree & tree = this->tree_;
-      GitConfigEntries config;
+      const GitEnv & env = this->repository_.env;
+      this->settings_ = this->repository_.openWhole(GitConfigFiles::ALL);
       if (
-        !git_open_tree_(this->options_.root, this->options_.env, tree, config) ||
-        !git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config) ||
-        !git_takes_rules_config_(config.list, this->options_.env.home)
+        this->settings_ == nullptr || !this->settings_->hasTree() ||
+        !git_takes_rules_config_(this->settings_->entries.list, env.home)
       ) {
         return false;
       }
-      this->fold_ = tree.config.ignoreCase == 1;
-      this->precompose_ = tree.config.precomposeUnicode;
+      const std::string & top = this->settings_->top;
+      const GitConfig & config = this->settings_->config;
+      this->fold_ = config.ignoreCase == 1;
+      this->precompose_ = config.precomposeUnicode;
       GitNameSet spelled(0, GitStatusNameHash{this->fold_}, GitStatusNameEqual{this->fold_});
       if (!this->options_.everything && !this->readFolders_(spelled)) {
         return false;
       }
       this->index_ = std::make_unique<GitUntrackedIndex>(this->fold_);
-      const std::string & index = this->options_.indexFile;
-      if (!this->index_->read(
-            index.empty() ? this->tree_.gitDir + "/index" : index,
-            this->tree_.oidSize(),
-            this->options_.excludeStandard,
-            spelled
-          )) {
+      const std::string index = this->repository_.indexFile(*this->settings_, this->options_.indexFile);
+      if (
+        index.empty() || !this->index_->read(index, this->settings_->oidSize(), this->options_.excludeStandard, spelled)
+      ) {
         return false;
       }
       std::vector<GitFrame> & frames = this->frames_.emplace_back();
       if (this->options_.excludeStandard) {
-        this->ignore_ = std::make_unique<GitIgnoreCache>(this->options_.env);
-        if (!this->ignore_->takeTop(tree.top, tree.commonDir, tree.config)) {
+        this->ignore_ = std::make_unique<GitIgnoreCache>(env);
+        if (!this->ignore_->takeTop(top, this->settings_->place->commonDir, config)) {
           return false;
         }
-        this->ignore_->folderFrames(tree.top, frames);
+        this->ignore_->folderFrames(top, frames);
       }
       Folder & start = this->folders_.emplace_back();
       start.at.tracked = !this->index_->empty();
       start.nests = false;
       if (this->options_.everything) {
-        start.abs = this->tree_.top;
+        start.abs = top;
         if (!this->walk_(0)) {
           return false;
         }
@@ -499,7 +494,7 @@ namespace fast_fs_hash {
           return false;
         }
         if (slashed) {
-          const GitEntryKind kind = git_entry_kind_(this->tree_.top + "/" + folder);
+          const GitEntryKind kind = git_entry_kind_(this->settings_->top + "/" + folder);
           if (kind == GitEntryKind::FILE || kind == GitEntryKind::OTHER || kind == GitEntryKind::GONE) {
             continue;  // a name ending in `/` is a folder's alone
           }
@@ -553,7 +548,8 @@ namespace fast_fs_hash {
 
     bool startFolder_(const std::string & folder) {
       const size_t base = this->relative_();
-      const std::string path = this->tree_.top + (base == this->tree_.top.size() ? "" : "/") + folder;
+      const std::string & top = this->settings_->top;
+      const std::string path = top + (base == top.size() ? "" : "/") + folder;
       GitEntryKind kind = GitEntryKind::FOLDER;
       for (size_t start = base; start <= path.size();) {
         if (kind != GitEntryKind::FOLDER) {
@@ -635,11 +631,15 @@ namespace fast_fs_hash {
       if (git_stamp_(git, false).present && !git_read_file_(git, text, false, nullptr)) {
         return true;  // a file git cannot read: it errs on this side
       }
-      return git_is_directory_(gitDir, commonDir) && git_realpath_(git) != git_realpath_(this->tree_.gitDir);
+      return git_is_directory_(gitDir, commonDir) &&
+        git_realpath_(git) != git_realpath_(this->settings_->place->gitDir);
     }
 
     /** Where a name from the top starts in an absolute path. */
-    size_t relative_() const noexcept { return this->tree_.top.size() + (this->tree_.top.ends_with('/') ? 0 : 1); }
+    size_t relative_() const noexcept {
+      const std::string & top = this->settings_->top;
+      return top.size() + (top.ends_with('/') ? 0 : 1);
+    }
 
     bool ruledOut_(const std::string & path, const Judge & at, bool isFolder) const {
       const std::vector<GitFrame> & frames = this->frames_[at.frames];
@@ -869,9 +869,10 @@ namespace fast_fs_hash {
       }
     }
 
+    GitRepository & repository_;
     const GitUntrackedOptions & options_;
     ThreadPool * const pool_;
-    GitQueryTree tree_;  // by its real path
+    std::shared_ptr<const GitSettings> settings_;
     bool fold_ = false;  // core.ignoreCase
     bool precompose_ = false;
     std::vector<std::string> asked_;  // options_.folders, composed and sorted, a trailing `/` kept
@@ -885,8 +886,10 @@ namespace fast_fs_hash {
   };
 
   /** options' answer into `out`; false where only git can tell. */
-  inline bool git_list_run(const GitUntrackedOptions & options, ThreadPool * pool, std::string & out) {
-    return GitUntrackedWalk(options, pool).run(out);
+  inline bool git_untracked_run(
+    GitRepository & repository, const GitUntrackedOptions & options, ThreadPool * pool, std::string & out
+  ) {
+    return GitUntrackedWalk(repository, options, pool).run(out);
   }
 
 }  // namespace fast_fs_hash

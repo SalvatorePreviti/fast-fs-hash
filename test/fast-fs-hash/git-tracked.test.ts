@@ -14,8 +14,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import type { GitTrackedOptions } from "fast-fs-hash";
-import { gitTracked, gitTrackedSync } from "fast-fs-hash";
+import type { GitRepositoryOptions, GitTrackedOptions } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
@@ -47,13 +47,13 @@ function git(cwd: string, args: string[], input = "", env = ENV): Buffer {
 }
 
 /** What git lists for the same options in `cwd`, a byte a character. */
-function listed(cwd: string, options: GitTrackedOptions = {}): string {
+function listed(cwd: string, options: GitTrackedOptions & GitRepositoryOptions = {}): string {
   const args = ["--literal-pathspecs", "ls-files", "-z", ...(options.stage ? ["-s"] : [])];
   return git(cwd, [...args, "--", ...(options.folders ?? [])], "", { ...ENV, ...options.env }).toString("latin1");
 }
 
-function answered(root: string, options: GitTrackedOptions = {}): string | null {
-  return gitTrackedSync({ env: ENV, root, ...options })?.toString("latin1") ?? null;
+function answered(root: string, options: GitTrackedOptions & GitRepositoryOptions = {}): string | null {
+  return new GitRepository({ env: ENV, root, ...options }).trackedSync({ ...options })?.toString("latin1") ?? null;
 }
 
 let seq = 0;
@@ -100,7 +100,7 @@ afterAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
-describe("gitTracked", () => {
+describe("GitRepository.tracked", () => {
   describe.each([2, 4])("with an index of version %i", (version) => {
     let top = "";
     beforeAll(() => {
@@ -112,7 +112,9 @@ describe("gitTracked", () => {
       const list = listed(top, set);
       expect(list).toContain("c/both\0");
       expect(answered(top, set)).toBe(list);
-      expect((await gitTracked({ ...set, root: top, env: ENV }))?.toString("latin1")).toBe(list);
+      expect((await new GitRepository({ ...set, root: top, env: ENV }).tracked({ ...set }))?.toString("latin1")).toBe(
+        list,
+      );
     });
 
     it.each([
@@ -244,11 +246,12 @@ describe("gitTracked", () => {
     expect(answered(top, { indexFile })).toBe("one\0");
   });
 
-  it("answers for root whatever repository and index the environment names", () => {
+  it("answers for the repository and the index the environment names", () => {
     const top = copy();
     const other = join(TMP_DIR, "unborn");
-    const env = { ...ENV, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other, GIT_INDEX_FILE: join(other, "none") };
-    expect(answered(top, { env })).toBe(listed(top));
+    const index = join(top, ".git", "index");
+    expect(answered(top, { env: { ...ENV, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other } })).toBe("");
+    expect(answered(other, { env: { ...ENV, GIT_INDEX_FILE: index } })).toBe(listed(top));
   });
 
   const alter = (change: (index: Buffer) => Buffer) => (top: string) => {
@@ -263,7 +266,7 @@ describe("gitTracked", () => {
     expect(answered(top)).toBe(listed(top));
   });
 
-  type Case = [string, (top: string) => void, GitTrackedOptions?];
+  type Case = [string, (top: string) => void, (GitTrackedOptions & GitRepositoryOptions)?];
   const refused: Case[] = [
     [
       "an index of a later version",
@@ -344,7 +347,7 @@ describe("gitTracked", () => {
       expect(() => listed(top, set)).toThrow();
     }
     expect(answered(top, set)).toBeNull();
-    expect(await gitTracked({ env: ENV, root: top, ...set })).toBeNull();
+    expect(await new GitRepository({ env: ENV, root: top, ...set }).tracked({ ...set })).toBeNull();
   });
 
   it.skipIf(isWindows)("answers null for a FIFO as the index, never waiting for its writer", async () => {
@@ -357,17 +360,17 @@ describe("gitTracked", () => {
         // none waits
       }
     });
-    expect(await gitTracked({ root: copy(), env: ENV, indexFile })).toBeNull();
+    expect(await new GitRepository({ root: copy(), env: ENV }).tracked({ indexFile })).toBeNull();
   });
 
-  it("answers null without a repository, in the .git folder, in a bare repository and below a .git that is none", () => {
+  it("answers null without a repository, in the .git folder and in a bare one, and looks above a .git that is none", () => {
     const top = copy();
     git(top, ["init", "-q", "--bare", "bare"]);
     expect(answered(join(TMP_DIR, "home"))).toBeNull();
     expect(answered(join(top, "gone"))).toBeNull();
     expect(answered(join(top, ".git"))).toBeNull();
     expect(answered(join(top, "bare", "refs"))).toBeNull();
-    mkdirSync(join(top, "a", ".git")); // no git directory: git looks further up
-    expect(answered(join(top, "a"))).toBeNull();
+    mkdirSync(join(top, "a", ".git"));
+    expect(answered(join(top, "a"))).toBe(listed(top));
   });
 });

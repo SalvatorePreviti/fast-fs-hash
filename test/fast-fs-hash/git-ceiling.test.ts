@@ -2,15 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import {
-  gitAttributeSync,
-  gitConfigEntriesSync,
-  GitIgnore,
-  gitStatusSync,
-  gitTrackedSync,
-  gitUntrackedSync,
-  Watcher,
-} from "fast-fs-hash";
+import { GitRepository, Watcher } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
@@ -76,36 +68,39 @@ function gitFinds(root: string, ceilings: string | undefined): boolean {
 
 /** What each call answers from root of the work tree whose top is spelled top. */
 function answers(root: string, ceilings: string | undefined, top = TOP): unknown {
-  const env = envOf(ceilings);
   const file = `${top}/a.txt`;
+  const repository = new GitRepository({ root, env: envOf(ceilings) });
   return {
-    entries: gitConfigEntriesSync({ root, env }),
-    local: gitConfigEntriesSync({ root, env, local: true }),
-    attribute: gitAttributeSync([file], "diff", { root, env }),
-    status: gitStatusSync([file], { root, env }),
-    tracked: gitTrackedSync({ root, env })?.toString() ?? null,
-    untracked: gitUntrackedSync({ root, env })?.toString() ?? null,
-    ignored: new GitIgnore({ root, env }).isIgnored(`${root}/x.log`),
+    top: repository.infoSync()?.top ?? null,
+    entries: repository.configSync(),
+    local: repository.configSync({ local: true }),
+    attribute: repository.attributeSync([file], "diff"),
+    status: repository.statusSync([file]),
+    tracked: repository.trackedSync()?.toString() ?? null,
+    untracked: repository.untrackedSync()?.toString() ?? null,
+    ignored: repository.isIgnoredSync([`${root}/x.log`]),
   };
 }
 
 const FOUND = {
+  top: TOP,
   entries: [["a.b", "1"]],
   local: [["a.b", "1"]],
   attribute: ["set"],
   status: ["untracked"],
   tracked: "", // no index yet
   untracked: [".gitattributes", ".gitignore", "a.txt", ""].join("\0"),
-  ignored: true,
+  ignored: [true],
 };
 const NONE = {
+  top: null,
   entries: null,
   local: null,
   attribute: [null],
   status: ["unknown"],
   tracked: null,
   untracked: null,
-  ignored: false,
+  ignored: [null],
 };
 
 type Row = [name: string, root: string, ceilings: string | undefined, found: boolean];
@@ -176,7 +171,7 @@ describe("GIT_CEILING_DIRECTORIES", () => {
     );
   });
 
-  it("keeps GitIgnore from the rules above a ceiling, where a watcher applies them", () => {
+  it("keeps the rules above a ceiling from a repository, where a watcher applies them", () => {
     const env = envOf(TOP);
     const watcher = new Watcher({ paths: DEEP, env });
     try {
@@ -184,33 +179,32 @@ describe("GIT_CEILING_DIRECTORIES", () => {
     } finally {
       void watcher.close();
     }
-    expect(new GitIgnore({ root: DEEP, env }).isIgnored(`${DEEP}/x.log`, false)).toBe(false);
+    expect(new GitRepository({ root: DEEP, env }).isIgnoredSync([`${DEEP}/x.log`])).toEqual([null]);
   });
 
-  it("reads the ceilings again after GitIgnore.clear", () => {
+  it("follows a ceiling that is a link moved since, after clear()", () => {
     const link = `${TMP_DIR}/moved`;
-    symlinkSync(TOP, link, "junction");
-    const rules = new GitIgnore({ root: DEEP, env: envOf(link) });
-    expect(rules.isIgnored(`${DEEP}/x.log`, false)).toBe(false);
-    rmSync(link);
     symlinkSync(`${TMP_DIR}/other`, link, "junction");
-    rules.clear();
+    const repository = new GitRepository({ root: DEEP, env: envOf(link) });
+    expect(repository.infoSync()?.top).toBe(TOP);
+    rmSync(link);
+    symlinkSync(TOP, link, "junction");
+    repository.clear();
 
-    expect(gitFinds(DEEP, link)).toBe(true);
-    expect(rules.isIgnored(`${DEEP}/x.log`, false)).toBe(true);
+    expect(gitFinds(DEEP, link)).toBe(false);
+    expect(repository.infoSync()).toBeNull();
   });
 
-  it("leaves GitIgnore the rules of a repository below its root", () => {
+  it("gives no answer for a repository below a root that is in none", () => {
     const nested = `${TMP_DIR}/other/outer`;
     repository(nested, { ".gitignore": "*.log\n" });
     mkdirSync(`${nested}/sub`);
     repository(`${nested}/sub/inner`, { ".gitignore": "*.tmp\n" });
-    const rules = new GitIgnore({ root: `${nested}/sub`, env: envOf(nested) });
+    const root = `${nested}/sub`;
 
+    expect(gitFinds(root, nested)).toBe(false);
     expect(
-      ["x.log", "x.tmp", "node_modules", "inner/x.log", "inner/x.tmp"].map((name) =>
-        rules.isIgnored(`${nested}/sub/${name}`, false),
-      ),
-    ).toEqual([false, false, true, false, true]);
+      new GitRepository({ root, env: envOf(nested) }).isIgnoredSync([`${root}/x.log`, `${root}/inner/x.tmp`]),
+    ).toEqual([null, null]);
   });
 });

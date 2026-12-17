@@ -149,7 +149,7 @@ function(fsh_add_addon SUFFIX ARCH_FLAGS)
     )
     target_link_libraries(${TARGET_NAME} PRIVATE ${CMAKE_JS_LIB})
 
-    # macOS FSEvents watcher backend needs CoreServices (+ CoreFoundation); gitUntracked composes names through the
+    # macOS FSEvents watcher backend needs CoreServices (+ CoreFoundation); the git readers compose names through the
     # system's iconv, as git does (node has it loaded already).
     if(APPLE)
         target_link_libraries(${TARGET_NAME} PRIVATE

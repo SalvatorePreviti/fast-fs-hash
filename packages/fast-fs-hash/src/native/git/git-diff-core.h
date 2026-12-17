@@ -7,6 +7,7 @@
 #define _FAST_FS_HASH_GIT_DIFF_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/GitRepository.h"
 #include "git/git-attribute-core.h"
 #include "git/git-files.h"
 #include "git/git-objects-core.h"
@@ -31,7 +32,7 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_DIFF_RAW = 0;
   inline constexpr uint8_t GIT_DIFF_NAME_STATUS = 2;
 
-  struct GitDiffOptions : GitRepositoryOptions {
+  struct GitDiffOptions {
     std::string from;
     std::string to;
     bool toIndex = false;
@@ -40,14 +41,19 @@ namespace fast_fs_hash {
     bool renames = false;
     bool everything = true;
     std::vector<std::string> folders;  // unless everything
-    std::string indexFile;  // GIT_INDEX_FILE
+    std::string indexFile;  // empty: the one git reads
+    bool replaced = true;  // git reads refs/replace
     bool attributes = true;  // no variable sets config a file's attributes follow
   };
 
   class GitTreeDiff : NonCopyable {
    public:
-    GitTreeDiff(GitObjectRepository & repository, const GitDiffOptions & options) :
-      options_(options), repository_(repository), store_(repository.objects.get()), index_(repository.index) {}
+    GitTreeDiff(GitRepository & repository, GitRepositoryObjects & objects, const GitDiffOptions & options) :
+      options_(options),
+      repository_(repository),
+      objects_(objects),
+      store_(objects.store.get()),
+      index_(objects.index) {}
 
     /** The answer into `out`; false where only git can tell. */
     bool run(std::string & out) {
@@ -56,7 +62,7 @@ namespace fast_fs_hash {
       uint8_t to[GIT_OID_MAX];
       Frame first{.whole = options.everything};
       if (
-        !this->readFolders_() || !this->repository_.id(options.from, from) ||
+        !this->readFolders_() || !this->objects_.id(options.from, from) ||
         !this->store_->readTree(from, first.from.object, from)
       ) {
         return false;
@@ -64,7 +70,7 @@ namespace fast_fs_hash {
       setTree_(first.from);
       bool same = false;
       if (options.toIndex) {
-        if (!this->repository_.readIndex(options.indexFile)) {
+        if (!this->objects_.readIndex(this->repository_, options.indexFile)) {
           return false;
         }
         first.to.kind = Side::Kind::INDEX;
@@ -75,7 +81,7 @@ namespace fast_fs_hash {
           same = all.oid != nullptr && all.entries == first.to.high && this->sameOid_(all.oid, from);
         }
       } else {
-        if (!this->repository_.id(options.to, to) || !this->store_->readTree(to, first.to.object, to)) {
+        if (!this->objects_.id(options.to, to) || !this->store_->readTree(to, first.to.object, to)) {
           return false;
         }
         setTree_(first.to);
@@ -448,31 +454,28 @@ namespace fast_fs_hash {
     std::vector<GitRenames::Content> contentsOf_(const std::vector<std::string> & names) {
       using Content = GitRenames::Content;
       std::vector<Content> out(names.size(), Content::UNKNOWN);
-      const GitObjectRepository & repository = this->repository_;
-      const std::optional<std::string> & moved = repository.worktree;
+      GitRepository & repository = this->repository_;
       if (
-        repository.top.empty() || repository.bare || !this->options_.attributes ||
-        (moved && git_real_folder_(git_absolute_(*moved) ? *moved : repository.gitDir + "/" + *moved) != repository.top)
+        !this->options_.attributes || !this->objects_.settings->hasTree() ||
+        (!this->options_.toIndex && !this->objects_.readIndex(repository, this->options_.indexFile))
       ) {
         return out;
       }
-      GitQueryTree tree;
-      if (
-        !tree.read(repository.top, this->options_.env) ||
-        (!this->options_.toIndex && !this->repository_.readIndex(this->options_.indexFile))
-      ) {
+      const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::VALUES);
+      if (settings == nullptr) {
         return out;
       }
+      const std::string & top = settings->place->top;
       const auto inIndex = [this](const std::string & name) {
         return this->index_.mayHold(name);
       };
-      GitAttributeValues values(tree, this->options_.env, inIndex, {"diff"});
+      GitAttributeValues values(repository, *settings, top, inIndex, {"diff"});
       for (size_t i = 0; i < names.size(); ++i) {
-        if (values.resolve(repository.top + "/" + names[i])) {
+        if (values.resolve(top + "/" + names[i])) {
           const std::string_view state = values.state(0);
           const auto * const is = state.data();  // the address: `diff=set` names a driver git's config describes
           const bool unspecified =
-            is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !tree.system.attributesUnknown);
+            is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !repository.system().attributesUnknown);
           out[i] = is == GIT_ATTRIBUTE_SET.data() ? Content::TEXT
             : is == GIT_ATTRIBUTE_UNSET.data()    ? Content::BINARY
             : unspecified                         ? Content::AUTO
@@ -483,7 +486,8 @@ namespace fast_fs_hash {
     }
 
     const GitDiffOptions & options_;
-    GitObjectRepository & repository_;
+    GitRepository & repository_;
+    GitRepositoryObjects & objects_;
     GitObjectStore * store_;
     const GitIndexTable & index_;
     std::vector<Asked> asked_;
@@ -495,9 +499,10 @@ namespace fast_fs_hash {
   };
 
   /** options' answer into `out`; false where only git can tell. */
-  inline bool git_diff_run(const GitDiffOptions & options, std::string & out) {
-    GitObjectRepository repository;
-    return repository.open(options) && GitTreeDiff(repository, options).run(out);
+  inline bool git_diff_run(GitRepository & repository, const GitDiffOptions & options, std::string & out) {
+    GitRepositoryObjects objects;
+    return objects.open(repository, repository.open(GitConfigFiles::WORKTREE), options.replaced) &&
+      GitTreeDiff(repository, objects, options).run(out);
   }
 
 }  // namespace fast_fs_hash

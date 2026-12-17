@@ -12,12 +12,7 @@
 #include "project/find-nearest-project-files-binding.h"
 #include "tree/count-files-binding.h"
 #include "tree/clone-tree-binding.h"
-#include "git/git-attribute-binding.h"
-#include "git/git-config-binding.h"
-#include "git/git-diff-binding.h"
-#include "git/git-list-binding.h"
-#include "git/git-refs-binding.h"
-#include "git/git-status-binding.h"
+#include "git/git-repository-binding.h"
 #include "io/normalize-paths-binding.h"
 #include "tree/prune-files-binding.h"
 #include "hash/InstanceHashWorker_impl.h"  // IWYU pragma: keep
@@ -141,59 +136,8 @@ namespace {
     exports.Set("dirStats", Napi::Function::New(env, fast_fs_hash::bindDirStats));
     exports.Set("dirStatsSync", Napi::Function::New(env, fast_fs_hash::bindDirStatsSync));
 
-    // Each named file's git status against its work tree's index, no git process
-    exports.Set("gitStatus", Napi::Function::New(env, fast_fs_hash::bindGitStatus));
-    exports.Set("gitStatusSync", Napi::Function::New(env, fast_fs_hash::bindGitStatusSync));
-
-    // One git attribute's state for each path, no git process
-    exports.Set("gitAttribute", Napi::Function::New(env, fast_fs_hash::bindGitAttribute));
-    exports.Set("gitAttributeSync", Napi::Function::New(env, fast_fs_hash::bindGitAttributeSync));
-
-    // A work tree's tracked files, and its untracked or ignored entries, as git ls-files lists them, no git process
-    exports.Set("gitTracked", Napi::Function::New(env, fast_fs_hash::bindGitList<fast_fs_hash::git_tracked_options_>));
-    exports.Set(
-      "gitTrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitListSync<fast_fs_hash::git_tracked_options_>)
-    );
-    exports.Set(
-      "gitUntracked", Napi::Function::New(env, fast_fs_hash::bindGitList<fast_fs_hash::git_untracked_options_>)
-    );
-    exports.Set(
-      "gitUntrackedSync", Napi::Function::New(env, fast_fs_hash::bindGitListSync<fast_fs_hash::git_untracked_options_>)
-    );
-
-    // What changed between two trees, or a tree and the index, and an object id made short, no git process
-    using fast_fs_hash::GitDiffOptions;
-    using fast_fs_hash::GitShortIdOptions;
-    exports.Set(
-      "gitDiffTrees", Napi::Function::New(env, fast_fs_hash::bindGitObjects<GitDiffOptions, fast_fs_hash::git_diff_run>)
-    );
-    exports.Set(
-      "gitDiffTreesSync",
-      Napi::Function::New(env, fast_fs_hash::bindGitObjectsSync<GitDiffOptions, fast_fs_hash::git_diff_run>)
-    );
-    exports.Set(
-      "gitShortId",
-      Napi::Function::New(env, fast_fs_hash::bindGitObjects<GitShortIdOptions, fast_fs_hash::git_short_id_run>)
-    );
-    exports.Set(
-      "gitShortIdSync",
-      Napi::Function::New(env, fast_fs_hash::bindGitObjectsSync<GitShortIdOptions, fast_fs_hash::git_short_id_run>)
-    );
-
-    // Git's config, every entry, no git process
-    exports.Set("gitConfigEntries", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntries));
-    exports.Set("gitConfigEntriesSync", Napi::Function::New(env, fast_fs_hash::bindGitConfigEntriesSync));
-
-    // A repository's refs and work trees, no git process
-    {
-      using namespace fast_fs_hash;
-      exports.Set("gitRefs", Napi::Function::New(env, bindGitRefs<git_refs_call_>));
-      exports.Set("gitRefsSync", Napi::Function::New(env, bindGitRefsSync<git_refs_call_>));
-      exports.Set("gitRefList", Napi::Function::New(env, bindGitRefs<git_ref_list_call_>));
-      exports.Set("gitRefListSync", Napi::Function::New(env, bindGitRefsSync<git_ref_list_call_>));
-      exports.Set("gitWorktrees", Napi::Function::New(env, bindGitRefs<git_worktrees_call_>));
-      exports.Set("gitWorktreesSync", Napi::Function::New(env, bindGitRefsSync<git_worktrees_call_>));
-    }
+    // A git repository read without a git process
+    fast_fs_hash::git_repository_exports(exports);
 
     // A file, link or folder copied whole to a new path
     exports.Set("cloneTree", Napi::Function::New(env, fast_fs_hash::bindCloneTree));
@@ -220,7 +164,6 @@ namespace {
     exports.Set("watchEventsSince", Napi::Function::New(env, fast_fs_hash::bindWatchEventsSince));
     exports.Set("ignoreCreate", Napi::Function::New(env, fast_fs_hash::bindIgnoreCreate));
     exports.Set("ignoreTest", Napi::Function::New(env, fast_fs_hash::bindIgnoreTest));
-    exports.Set("ignoreClear", Napi::Function::New(env, fast_fs_hash::bindIgnoreClear));
 
     // Process-global lease registry (shared across worker_threads)
     exports.Set("leaseClaim", Napi::Function::New(env, fast_fs_hash::bindLeaseClaim));

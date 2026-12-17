@@ -10,7 +10,7 @@ import {
   dirStats,
   findNearestFile,
   findProjectRoot,
-  gitStatusSync,
+  GitRepository,
   pruneFiles,
   removeFiles,
   Watcher,
@@ -119,7 +119,7 @@ describe("paths past 260 units", () => {
     const env = {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null", // git for Windows maps it, as gitStatus does
+      GIT_CONFIG_GLOBAL: "/dev/null", // git for Windows maps it, as status() does
       GIT_AUTHOR_NAME: "t",
       GIT_AUTHOR_EMAIL: "t@t",
       GIT_COMMITTER_NAME: "t",
@@ -134,9 +134,9 @@ describe("paths past 260 units", () => {
     git("add", "-A");
     git("commit", "-qm", "c");
 
-    const before = gitStatusSync([t.file], { root: t.root, env });
+    const before = new GitRepository({ root: t.root, env }).statusSync([t.file]);
     writeFileSync(t.file, "2");
-    const after = gitStatusSync([t.file], { root: t.root, env });
+    const after = new GitRepository({ root: t.root, env }).statusSync([t.file]);
 
     expect({ before, after }).toEqual({ before: ["clean"], after: ["modified"] });
   });

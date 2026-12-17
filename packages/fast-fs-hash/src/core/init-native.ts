@@ -34,15 +34,15 @@ export interface WatchNativeIgnore {
   /** Only where no rule above matched, and outside every git work tree when `gitignore` is on. */
   defaults: readonly string[];
   /** Read git's ignore files inside each work tree, between `rules` and `defaults`; null: not read. */
-  gitignore: WatchNativeGitEnv | null;
+  gitignore: NativeGitEnv | null;
 }
 
-/** The files gitConfigEntries lists: every one, the repository's own, or that and config.worktree. */
+/** The files gitConfig lists: every one, the repository's own, or that and config.worktree. */
 export type NativeGitConfigFiles = 0 | 1 | 2;
 
 /** The environment git's config is found by, from the `env` option, else the calling thread's `process.env` (a
  *  worker's own: native code reading the process environment would not see it). */
-export interface WatchNativeGitEnv {
+export interface NativeGitEnv {
   home: string;
   xdgConfigHome: string;
   /** GIT_CONFIG_GLOBAL; null when unset. */
@@ -62,6 +62,25 @@ export interface WatchNativeGitEnv {
   /** GIT_CEILING_DIRECTORIES; empty when unset. */
   ceilings: string;
 }
+
+/** The environment a repository is found by too; `undefined`: the variable is not set. */
+export interface NativeGitRepositoryEnv extends NativeGitEnv {
+  /** GIT_DIR. */
+  gitDir: string | undefined;
+  /** GIT_COMMON_DIR. */
+  commonDir: string | undefined;
+  /** GIT_WORK_TREE. */
+  workTree: string | undefined;
+  /** GIT_INDEX_FILE. */
+  indexFile: string | undefined;
+  /** GIT_OBJECT_DIRECTORY. */
+  objects: string | undefined;
+  /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
+  alternates: string | undefined;
+}
+
+/** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */
+export type NativeGitRepository = object;
 
 /** Opaque: the native ignore set built by `ignoreCreate`, shared by the watcher or snapshot it is passed to. */
 export type WatchNativeIgnoreHandle = object;
@@ -94,14 +113,10 @@ export interface WatchNativeConfig {
   snapshotKey: string;
 }
 
-/** One gitStatus call's arguments, positional: `root` and the paths absolute, `/`-separated. */
-export type NativeGitStatusArgs = [root: string, paths: readonly string[], env: WatchNativeGitEnv, ignored: boolean];
-
-/** One gitTracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
+/** One gitTracked call's arguments after the repository, positional: `indexFile` absolute and `/`-separated, `folders`
+ *  names from the top. */
 export type NativeGitTrackedArgs = [
-  root: string,
-  env: WatchNativeGitEnv,
-  /** `undefined` = the work tree's own. */
+  /** `undefined` = the one git reads. */
   indexFile: string | undefined,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
@@ -109,11 +124,9 @@ export type NativeGitTrackedArgs = [
   unchecked: boolean,
 ];
 
-/** One gitUntracked call's arguments, positional: paths absolute and `/`-separated, `folders` names from the top. */
+/** One gitUntracked call's, as gitTracked's. */
 export type NativeGitUntrackedArgs = [
-  root: string,
-  env: WatchNativeGitEnv,
-  /** `undefined` = the work tree's own. */
+  /** `undefined` = the one git reads. */
   indexFile: string | undefined,
   excludeStandard: boolean,
   ignored: boolean,
@@ -122,21 +135,8 @@ export type NativeGitUntrackedArgs = [
   folders: readonly string[] | undefined,
 ];
 
-/** What the environment makes of a repository's files: `undefined` = git's own place. */
-export type NativeGitPlaces = [
-  objects: string | undefined,
-  alternates: string | undefined,
-  indexFile: string | undefined,
-  /** Whether git reads `refs/replace`. */
-  replaced: boolean,
-  /** Whether the config files alone decide a file's attributes. */
-  attributes: boolean,
-];
-
-/** One gitDiffTrees call's arguments, positional: `root` absolute and `/`-separated, `folders` names from the top. */
+/** One gitDiffTrees call's, `folders` names from the top. */
 export type NativeGitDiffTreesArgs = [
-  root: string,
-  env: WatchNativeGitEnv,
   from: string,
   /** `undefined` = the index. */
   to: string | undefined,
@@ -147,30 +147,29 @@ export type NativeGitDiffTreesArgs = [
   renames: boolean,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
-  places: NativeGitPlaces,
+  /** Whether git reads `refs/replace`. */
+  replaced: boolean,
+  /** Whether the config files alone decide a file's attributes. */
+  attributes: boolean,
 ];
 
-/** One gitShortId call's arguments, positional. */
+/** One gitShortId call's. */
 export type NativeGitShortIdArgs = [
-  root: string,
-  env: WatchNativeGitEnv,
   id: string,
   /** 0 = `core.abbrev`'s. */
   length: number,
   /** Each `core.abbrev` the environment sets, after the config files'. */
   abbrevs: readonly string[],
-  places: NativeGitPlaces,
 ];
 
-/** What gitRefs, gitRefList and gitWorktrees start with: `root` absolute and `/`-separated, then the variables of their
- *  names, `undefined` when not set. */
-export type NativeGitRepositoryArgs = [
-  root: string,
-  gitDir: string | undefined,
-  gitCommonDir: string | undefined,
-  gitCeilingDirectories: string | undefined,
-  gitDiscoveryAcrossFilesystem: string | undefined,
-];
+/** What gitInfo gives: folders absolute and `/`-separated, `top` null without a work tree. */
+export interface NativeGitInfo {
+  top: string | null;
+  gitDir: string;
+  commonDir: string;
+  bare: boolean;
+  sha256: boolean;
+}
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
  *  `types`/`dirs` are parallel to `paths`; `WatchEvent` objects are built lazily
@@ -453,7 +452,7 @@ export interface BindingExportNative {
     followSymlinks: boolean,
     alwaysStat: boolean,
   ): Promise<WatchNativeBatch>;
-  ignoreCreate(this: void, spec: WatchNativeIgnore, root?: string): WatchNativeIgnoreHandle;
+  ignoreCreate(this: void, spec: WatchNativeIgnore): WatchNativeIgnoreHandle;
   /** Whether the rules ignore `path` (absolute, forward-slash) under `roots`; `isDir` undefined: stat'ed when a
    *  folder-only line decides, following a link when `follow`. */
   ignoreTest(
@@ -464,63 +463,68 @@ export interface BindingExportNative {
     isDir: boolean | undefined,
     follow: boolean,
   ): boolean;
-  /** Forget every git file read. Only for a handle no watcher or snapshot shares. */
-  ignoreClear(this: void, handle: WatchNativeIgnoreHandle): void;
+  /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. */
+  gitRepositoryCreate(this: void, root: string, env: NativeGitRepositoryEnv): NativeGitRepository;
+  /** null where git fails or only git can tell, as every call's answer. */
+  gitInfo(this: void, repository: NativeGitRepository): Promise<NativeGitInfo | null>;
+  gitInfoSync(this: void, repository: NativeGitRepository): NativeGitInfo | null;
   /** Each path's status code (an index into GIT_STATUS_NAMES). */
-  gitStatus(this: void, ...args: NativeGitStatusArgs): Promise<Uint8Array>;
-  gitStatusSync(this: void, ...args: NativeGitStatusArgs): Uint8Array;
-  /** The attribute `name`'s state for each path, null where only git can tell; `root` and the paths as gitStatus. */
+  gitStatus(
+    this: void,
+    repository: NativeGitRepository,
+    paths: readonly string[],
+    ignored: boolean,
+  ): Promise<Uint8Array>;
+  gitStatusSync(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): Uint8Array;
+  /** Per path 1 when the ignore rules leave it out, 0 when not, 2 where only git can tell. */
+  gitIgnored(this: void, repository: NativeGitRepository, paths: readonly string[]): Promise<Uint8Array>;
+  gitIgnoredSync(this: void, repository: NativeGitRepository, paths: readonly string[]): Uint8Array;
+  /** The attribute `name`'s state for each path, null where only git can tell. */
   gitAttribute(
     this: void,
-    root: string,
+    repository: NativeGitRepository,
     paths: readonly string[],
     name: string,
-    env: WatchNativeGitEnv,
   ): Promise<(string | null)[]>;
   gitAttributeSync(
     this: void,
-    root: string,
+    repository: NativeGitRepository,
     paths: readonly string[],
     name: string,
-    env: WatchNativeGitEnv,
   ): (string | null)[];
-  gitTracked(this: void, ...args: NativeGitTrackedArgs): Promise<Buffer | null>;
-  gitTrackedSync(this: void, ...args: NativeGitTrackedArgs): Buffer | null;
-  gitUntracked(this: void, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
-  gitUntrackedSync(this: void, ...args: NativeGitUntrackedArgs): Buffer | null;
-  gitDiffTrees(this: void, ...args: NativeGitDiffTreesArgs): Promise<Buffer | null>;
-  gitDiffTreesSync(this: void, ...args: NativeGitDiffTreesArgs): Buffer | null;
-  gitShortId(this: void, ...args: NativeGitShortIdArgs): Promise<Buffer | null>;
-  gitShortIdSync(this: void, ...args: NativeGitShortIdArgs): Buffer | null;
-  /** Git's config entries for the work tree holding `root`, null where git fails or only git can tell. */
-  gitConfigEntries(
+  /** Names from the top, each ended by NUL. */
+  gitTracked(this: void, repository: NativeGitRepository, ...args: NativeGitTrackedArgs): Promise<Buffer | null>;
+  gitTrackedSync(this: void, repository: NativeGitRepository, ...args: NativeGitTrackedArgs): Buffer | null;
+  /** As gitTracked. */
+  gitUntracked(this: void, repository: NativeGitRepository, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
+  gitUntrackedSync(this: void, repository: NativeGitRepository, ...args: NativeGitUntrackedArgs): Buffer | null;
+  /** What git diff -z prints. */
+  gitDiffTrees(this: void, repository: NativeGitRepository, ...args: NativeGitDiffTreesArgs): Promise<Buffer | null>;
+  gitDiffTreesSync(this: void, repository: NativeGitRepository, ...args: NativeGitDiffTreesArgs): Buffer | null;
+  /** The id's first digits. */
+  gitShortId(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Promise<Buffer | null>;
+  gitShortIdSync(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Buffer | null;
+  /** Every entry of the files `of` names, in git's order. */
+  gitConfig(
     this: void,
-    root: string,
+    repository: NativeGitRepository,
     of: NativeGitConfigFiles,
-    env: WatchNativeGitEnv,
   ): Promise<[key: string, value: string | null][] | null>;
-  gitConfigEntriesSync(
+  gitConfigSync(
     this: void,
-    root: string,
+    repository: NativeGitRepository,
     of: NativeGitConfigFiles,
-    env: WatchNativeGitEnv,
   ): [key: string, value: string | null][] | null;
   /** A line per name: empty, or the ref as gitRefList's, its object id empty where its symbolic refs end nowhere. */
-  gitRefs(this: void, ...args: [...NativeGitRepositoryArgs, names: readonly string[]]): Promise<string | null>;
-  gitRefsSync(this: void, ...args: [...NativeGitRepositoryArgs, names: readonly string[]]): string | null;
+  gitRefs(this: void, repository: NativeGitRepository, names: readonly string[]): Promise<string | null>;
+  gitRefsSync(this: void, repository: NativeGitRepository, names: readonly string[]): string | null;
   /** A line per ref: its object id, its name and, of a symbolic one, the ref it ends at, parted by a space. */
-  gitRefList(this: void, ...args: [...NativeGitRepositoryArgs, prefix: string]): Promise<string | null>;
-  gitRefListSync(this: void, ...args: [...NativeGitRepositoryArgs, prefix: string]): string | null;
+  gitRefList(this: void, repository: NativeGitRepository, prefix: string): Promise<string | null>;
+  gitRefListSync(this: void, repository: NativeGitRepository, prefix: string): string | null;
   /** Per work tree its path, head, branch, marks (b: bare, d: detached, p: prunable, l: locked) and lock reason, each
    *  ended by NUL. */
-  gitWorktrees(
-    this: void,
-    ...args: [...NativeGitRepositoryArgs, env: WatchNativeGitEnv, envDecides: boolean]
-  ): Promise<string | null>;
-  gitWorktreesSync(
-    this: void,
-    ...args: [...NativeGitRepositoryArgs, env: WatchNativeGitEnv, envDecides: boolean]
-  ): string | null;
+  gitWorktrees(this: void, repository: NativeGitRepository, envDecides: boolean): Promise<string | null>;
+  gitWorktreesSync(this: void, repository: NativeGitRepository, envDecides: boolean): string | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

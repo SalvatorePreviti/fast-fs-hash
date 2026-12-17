@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
-import { GitIgnore, Watcher } from "fast-fs-hash";
+import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
@@ -132,7 +132,7 @@ describe("Watcher.isIgnored", () => {
       [],
     ]);
     expect([undefined, Number.NaN, -1, Number.POSITIVE_INFINITY, 40_000].map(ignoredAt)).toEqual([[], [], [], [], []]);
-    expect(leftOut(dir, rels, (p) => new GitIgnore({ root: dir, gitignore: false, depth: 0 }).isIgnored(p))).toEqual([
+    expect(leftOut(dir, rels, (p) => new Watcher({ paths: dir, gitignore: false, depth: 0 }).isIgnored(p))).toEqual([
       "a/x.txt",
       "a/b",
       "a/b/y.txt",
@@ -142,12 +142,12 @@ describe("Watcher.isIgnored", () => {
   });
 });
 
-describe("GitIgnore", () => {
+describe("Watcher.isIgnored by git's rules, before start", () => {
   it("answers as a tree watcher on its root, the .gitignore files above the root and the defaults included", () => {
     const repo = tree({ ".git/": "", ".gitignore": "*.tmp\n/pkg/gen/\n", "pkg/": "" });
     const plain = realpathSync(mkdtempSync(join(tmpdir(), "ffh-gitignore-"))); // outside every work tree
     try {
-      const rules = new GitIgnore({ root: join(repo, "pkg"), ignore: ["dist"], ignoreRules: ["!keep.tmp"] });
+      const rules = new Watcher({ paths: join(repo, "pkg"), ignore: ["dist"], ignoreRules: ["!keep.tmp"] });
       const rels = ["pkg/a.tmp", "pkg/keep.tmp", "pkg/gen/b.js", "pkg/dist/c.js", "pkg/c.txt", "pkg/.git/x", "a.tmp"];
       expect(leftOut(repo, rels, (p) => rules.isIgnored(p))).toEqual([
         "pkg/a.tmp",
@@ -156,8 +156,8 @@ describe("GitIgnore", () => {
         "pkg/.git/x",
       ]);
 
-      const outside = new GitIgnore({ root: plain });
-      const off = new GitIgnore({ root: repo, gitignore: false });
+      const outside = new Watcher({ paths: plain });
+      const off = new Watcher({ paths: repo, gitignore: false });
       expect([outside.isIgnored(join(plain, "node_modules", "m.js")), outside.isIgnored(join(plain, "a.tmp"))]).toEqual(
         [true, false],
       );
@@ -170,34 +170,10 @@ describe("GitIgnore", () => {
     }
   });
 
-  it("keeps every git file it read until clear(), then reads each again", () => {
-    const dir = tree({ ".git/info/exclude": "*.a\n", ".git/config": "", "sub/.gitignore": "*.log\n", ign: "*.tmp\n" });
-    writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = ${join(dir, "ign").replaceAll("\\", "/")}\n`);
-    const saved = process.env.GIT_CONFIG_GLOBAL;
-    process.env.GIT_CONFIG_GLOBAL = join(dir, "cfg");
-    try {
-      const rules = new GitIgnore({ root: dir });
-      const rels = ["sub/a.log", "sub/b.md", "c.tmp", "c.txt", "x.a", "x.b", "sub/A.LOG"];
-      const verdicts = () => leftOut(dir, rels, (p) => rules.isIgnored(p));
-      expect(verdicts()).toEqual(["sub/a.log", "c.tmp", "x.a"]);
-
-      writeFileSync(join(dir, "sub", ".gitignore"), "*.md\n*.log\n");
-      writeFileSync(join(dir, "ign"), "*.txt\n");
-      writeFileSync(join(dir, ".git", "info", "exclude"), "*.b\n");
-      writeFileSync(join(dir, ".git", "config"), "[core]\n\tignorecase = true\n");
-      expect(verdicts()).toEqual(["sub/a.log", "c.tmp", "x.a"]);
-
-      rules.clear();
-      expect(verdicts()).toEqual(["sub/a.log", "sub/b.md", "c.txt", "x.b", "sub/A.LOG"]);
-    } finally {
-      process.env.GIT_CONFIG_GLOBAL = saved;
-    }
-  });
-
   it("finds git's config by the env option, not process.env", () => {
     const dir = tree({ ".git/": "", ign: "*.tmp\n" });
     writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = ${join(dir, "ign").replaceAll("\\", "/")}\n`);
-    const rules = new GitIgnore({ root: dir, env: { GIT_CONFIG_GLOBAL: join(dir, "cfg") } });
+    const rules = new Watcher({ paths: dir, env: { GIT_CONFIG_GLOBAL: join(dir, "cfg") } });
 
     expect(leftOut(dir, ["a.tmp", "b.txt"], (p) => rules.isIgnored(p))).toEqual(["a.tmp"]);
   });
@@ -207,7 +183,7 @@ describe("GitIgnore", () => {
     const ignored = (file: string): string[] => {
       writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = :(optional)${file}\n`);
       const env = { GIT_CONFIG_GLOBAL: join(dir, "cfg"), XDG_CONFIG_HOME: join(dir, "xdg") };
-      const rules = new GitIgnore({ root: dir, env });
+      const rules = new Watcher({ paths: dir, env });
       return leftOut(dir, ["a.tmp", "a.bak"], (p) => rules.isIgnored(p));
     };
 
@@ -219,13 +195,13 @@ describe("GitIgnore", () => {
     const repo = join(dir, "repo");
     const posix = (rel: string) => join(dir, rel).replaceAll("\\", "/");
     const home = join(dir, "home");
-    const rules = new GitIgnore({ root: repo, env: { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") } });
+    const env = { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") };
     const verdict = (global: string, others: Record<string, string>) => {
       writeFileSync(join(home, "cfg"), global);
       for (const [rel, text] of Object.entries(others)) {
         writeFileSync(join(home, rel), text);
       }
-      rules.clear();
+      const rules = new Watcher({ paths: repo, env });
       return leftOut(repo, ["a.tmp", "a.bak", "a.txt"], (p) => rules.isIgnored(p));
     };
 
@@ -264,7 +240,7 @@ describe("GitIgnore", () => {
     const verdict = (condition: string, root: string) => {
       writeFileSync(join(home, "cfg"), `[includeIf "${condition}"]\n\tpath = inc\n`);
       const env = { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") };
-      const rules = new GitIgnore({ root: join(dir, root), env });
+      const rules = new Watcher({ paths: join(dir, root), env });
       return rules.isIgnored(join(dir, root, "a.tmp"));
     };
 
@@ -303,8 +279,8 @@ describe("GitIgnore", () => {
     const verdict = (condition: string, head: string) => {
       writeFileSync(join(home, "cfg"), `[includeIf "onbranch:${condition}"]\n\tpath = inc\n`);
       writeFileSync(join(dir, "repo", ".git", "HEAD"), head);
-      const rules = new GitIgnore({
-        root: join(dir, "repo"),
+      const rules = new Watcher({
+        paths: join(dir, "repo"),
         env: { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") },
       });
       return rules.isIgnored(join(dir, "repo", "a.tmp"));
@@ -330,8 +306,8 @@ describe("GitIgnore", () => {
     const verdict = (pattern: string, local: string, global = "") => {
       writeFileSync(join(home, "cfg"), `${global}[includeIf "hasconfig:remote.*.url:${pattern}"]\n\tpath = inc\n`);
       writeFileSync(join(dir, "repo", ".git", "config"), local);
-      const rules = new GitIgnore({
-        root: join(dir, "repo"),
+      const rules = new Watcher({
+        paths: join(dir, "repo"),
         env: { HOME: home, GIT_CONFIG_GLOBAL: join(home, "cfg") },
       });
       return rules.isIgnored(join(dir, "repo", "a.tmp"));
@@ -360,7 +336,7 @@ describe("GitIgnore", () => {
     writeFileSync(join(dir, "system"), `[core]\n\texcludesFile = ${join(dir, "tmp").replaceAll("\\", "/")}\n`);
     writeFileSync(join(dir, "global"), `[core]\n\texcludesFile = ${join(dir, "bak").replaceAll("\\", "/")}\n`);
     const verdict = (env: Record<string, string>) =>
-      leftOut(repo, ["a.tmp", "a.bak"], (p) => new GitIgnore({ root: repo, env: { HOME: dir, ...env } }).isIgnored(p));
+      leftOut(repo, ["a.tmp", "a.bak"], (p) => new Watcher({ paths: repo, env: { HOME: dir, ...env } }).isIgnored(p));
 
     expect({
       system: verdict({ GIT_CONFIG_SYSTEM: join(dir, "system") }),
@@ -418,9 +394,9 @@ describe("GitIgnore", () => {
     ];
     const rels = [...matched, ...kept];
 
-    expect(leftOut(dir, rels, (p) => new GitIgnore({ root: dir }).isIgnored(p, false))).toEqual(matched);
+    expect(leftOut(dir, rels, (p) => new Watcher({ paths: dir }).isIgnored(p, false))).toEqual(matched);
     writeFileSync(join(dir, ".git", "config"), "[core]\n\tignorecase = true\n");
-    expect(leftOut(dir, rels, (p) => new GitIgnore({ root: dir }).isIgnored(p, false))).toEqual([
+    expect(leftOut(dir, rels, (p) => new Watcher({ paths: dir }).isIgnored(p, false))).toEqual([
       ...matched,
       "keep/agents.md",
       "keep/BUILD-1.ZIP",
@@ -441,7 +417,7 @@ describe("GitIgnore", () => {
     const ignored = said.stdout.trim().split("\n");
 
     expect(ignored).toEqual(["a/c/c/d", "a/c/x/c/d"]);
-    expect(leftOut(dir, rels, (p) => new GitIgnore({ root: dir }).isIgnored(p, false))).toEqual(ignored);
+    expect(leftOut(dir, rels, (p) => new Watcher({ paths: dir }).isIgnored(p, false))).toEqual(ignored);
   });
 
   it("takes extensions.worktreeConfig only under a core.repositoryformatversion, as git", () => {
@@ -456,7 +432,7 @@ describe("GitIgnore", () => {
         "w.ign": "*.tmp\n",
       });
       const said = spawnSync("git", ["check-ignore", "a.tmp", "b.txt"], { cwd: dir, env, encoding: "utf8" });
-      const own = leftOut(dir, ["a.tmp", "b.txt"], (p) => new GitIgnore({ root: dir, env }).isIgnored(p, false));
+      const own = leftOut(dir, ["a.tmp", "b.txt"], (p) => new Watcher({ paths: dir, env }).isIgnored(p, false));
       return { git: said.stdout.trim(), own };
     });
 
@@ -468,7 +444,7 @@ describe("GitIgnore", () => {
 
   it("reads brackets as git does: a reversed range is its first character, a '/' no member, an unclosed one never matches", () => {
     const dir = tree({ ".git/": "", ".gitignore": "x[c-a]\nt/y[a/b]\nz[\n" });
-    const query = new GitIgnore({ root: dir });
+    const query = new Watcher({ paths: dir });
 
     const rels = ["xa", "xb", "xc", "t/ya", "t/yc", "z[", "z[q"];
     expect(leftOut(dir, rels, (p) => query.isIgnored(p, false))).toEqual(["xc", "t/ya"]);
@@ -479,7 +455,7 @@ describe("GitIgnore", () => {
     "matches nothing by a rule ending in an escape before its '/', as git",
     () => {
       const dir = tree({ ".git/": "", ".gitignore": "a\\/\nd/\n" });
-      const query = new GitIgnore({ root: dir });
+      const query = new Watcher({ paths: dir });
 
       expect([query.isIgnored(join(dir, "a\\"), true), query.isIgnored(join(dir, "d"), true)]).toEqual([false, true]);
     },
@@ -487,7 +463,7 @@ describe("GitIgnore", () => {
 
   it("resolves a relative root and path against the working directory", () => {
     const dir = tree({ ".git/": "", ".gitignore": "*.log\n" });
-    const rules = new GitIgnore({ root: relative(process.cwd(), dir) });
+    const rules = new Watcher({ paths: relative(process.cwd(), dir) });
 
     expect(rules.isIgnored(relative(process.cwd(), join(dir, "a.log")))).toBe(true);
     expect(rules.isIgnored(relative(process.cwd(), join(dir, "a.txt")))).toBe(false);

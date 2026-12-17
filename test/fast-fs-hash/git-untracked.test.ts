@@ -2,8 +2,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { GitUntrackedOptions } from "fast-fs-hash";
-import { gitTrackedSync, gitUntracked, gitUntrackedSync } from "fast-fs-hash";
+import type { GitRepositoryOptions, GitUntrackedOptions } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
@@ -39,7 +39,7 @@ function git(cwd: string, args: string[], input = "", env: NodeJS.ProcessEnv = E
 
 /** The list git gives for the same options, at the work tree's top, less what git adds beside the folders asked (an
  *  entry left out whose name starts as a folder's does). */
-function listed(top: string, options: GitUntrackedOptions = {}): string[] {
+function listed(top: string, options: GitUntrackedOptions & GitRepositoryOptions = {}): string[] {
   const args = ["--literal-pathspecs", "ls-files", "-z", "--others"];
   if (options.excludeStandard !== false) {
     args.push("--exclude-standard");
@@ -93,7 +93,7 @@ afterAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
-describe("gitUntracked", () => {
+describe("GitRepository.untracked", () => {
   const sets: GitUntrackedOptions[] = [
     {},
     { excludeStandard: false },
@@ -121,14 +121,15 @@ describe("gitUntracked", () => {
 
     it.each(sets)("lists what git lists, with %o", async (set) => {
       const options = { ...set, root: top, env: ENV };
-      const list = split(gitUntrackedSync(options));
+      const list = split(new GitRepository(options).untrackedSync(options));
       expect(list).toEqual(listed(top, set));
-      expect(split(await gitUntracked(options))).toEqual(list);
+      expect(split(await new GitRepository(options).untracked(options))).toEqual(list);
     });
 
     it.each(sets)("lists in folders what git lists there, with %o", (set) => {
       const pick = numbers(seed);
-      const answered = (folders: string[]) => gitUntrackedSync({ ...set, folders, root: top, env: ENV });
+      const answered = (folders: string[]) =>
+        new GitRepository({ ...set, root: top, env: ENV }).untrackedSync({ ...set, folders });
       const folders = names
         .filter((name) => pick(5) === 0 && answered([name]) !== null)
         .slice(0, 8)
@@ -248,7 +249,7 @@ describe("gitUntracked", () => {
     mkdirSync(join(ENV.HOME, "git"), { recursive: true });
     try {
       fill(top);
-      const list = split(gitUntrackedSync({ ...set, root: top, env: ENV }));
+      const list = split(new GitRepository({ ...set, root: top, env: ENV }).untrackedSync({ ...set }));
       expect(list).toEqual(listed(top, set));
     } finally {
       rmSync(join(ENV.HOME, "git"), { recursive: true });
@@ -262,9 +263,13 @@ describe("gitUntracked", () => {
     writeFileSync(join(linked, "a", "only.txt"), "");
     appendFileSync(join(top, ".git", "info", "exclude"), "\n/left-out\n"); // read from the common git directory
     writeFileSync(join(linked, "left-out"), "");
-    expect(split(gitUntrackedSync({ root: join(linked, "a"), env: ENV }))).toEqual(["a/only.txt", ""]);
+    expect(split(new GitRepository({ root: join(linked, "a"), env: ENV }).untrackedSync())).toEqual(["a/only.txt", ""]);
     expect(listed(linked)).toEqual(["a/only.txt", ""]);
-    expect(split(gitUntrackedSync({ root: join(top, "b"), env: ENV }))).toEqual(["a/new.txt", "b/new.log", ""]);
+    expect(split(new GitRepository({ root: join(top, "b"), env: ENV }).untrackedSync())).toEqual([
+      "a/new.txt",
+      "b/new.log",
+      "",
+    ]);
   });
 
   it("lists in a submodule, whose own config names its work tree", () => {
@@ -273,7 +278,7 @@ describe("gitUntracked", () => {
     git(top, ["init", "-q", "--separate-git-dir", join(top, ".git", "module"), "module"]);
     git(module, ["config", "core.worktree", "../../module"]);
     writeFileSync(join(module, "within"), "");
-    expect(split(gitUntrackedSync({ root: module, env: ENV }))).toEqual(["within", ""]);
+    expect(split(new GitRepository({ root: module, env: ENV }).untrackedSync())).toEqual(["within", ""]);
     expect(listed(module)).toEqual(["within", ""]);
   });
 
@@ -288,9 +293,9 @@ describe("gitUntracked", () => {
     symlinkSync(join(other, "a"), outside, "junction");
     symlinkSync(join(other, "gone"), nowhere, "junction");
     const list = ["a/new.txt", "a/other.txt", "b/new.log", ""];
-    expect(split(gitUntrackedSync({ root: inside, env: ENV }))).toEqual(list);
-    expect(split(gitUntrackedSync({ root: outside, env: ENV }))).toEqual(list);
-    expect(gitUntrackedSync({ root: nowhere, env: ENV })).toBeNull();
+    expect(split(new GitRepository({ root: inside, env: ENV }).untrackedSync())).toEqual(list);
+    expect(split(new GitRepository({ root: outside, env: ENV }).untrackedSync())).toEqual(list);
+    expect(new GitRepository({ root: nowhere, env: ENV }).untrackedSync()).toBeNull();
   });
 
   it.skipIf(isWindows)("finds a linked work tree's common directory through a .git that is a symlink", () => {
@@ -303,9 +308,14 @@ describe("gitUntracked", () => {
     mkdirSync(nested);
     writeFileSync(join(nested, "f"), "");
     symlinkSync(linked, join(nested, ".git"));
-    expect(split(gitUntrackedSync({ root: top, env: ENV }))).toEqual(["a/new.txt", "b/nested/", "b/new.log", ""]);
+    expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync())).toEqual([
+      "a/new.txt",
+      "b/nested/",
+      "b/new.log",
+      "",
+    ]);
     expect(listed(top)).toContain("b/nested/");
-    expect(split(gitUntrackedSync({ root: nested, env: ENV }))).toEqual(["f", ""]);
+    expect(split(new GitRepository({ root: nested, env: ENV }).untrackedSync())).toEqual(["f", ""]);
     expect(listed(nested)).toEqual(["f", ""]);
   });
 
@@ -317,20 +327,22 @@ describe("gitUntracked", () => {
       writeFileSync(join(top, file), "");
     }
     git(top, ["add", "in.txt"]);
-    expect(split(gitUntrackedSync({ root: top, env: ENV }))).toEqual(["new.txt", ""]);
+    expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync())).toEqual(["new.txt", ""]);
   });
 
   it("lists nothing for no folders, where git given none lists everything", () => {
-    expect(split(gitUntrackedSync({ root: copy("commit"), env: ENV, folders: [] }))).toEqual([""]);
+    expect(split(new GitRepository({ root: copy("commit"), env: ENV }).untrackedSync({ folders: [] }))).toEqual([""]);
   });
 
   it("reads indexFile in place of the work tree's index, one that does not exist as holding nothing", () => {
     const top = copy("commit");
     const indexFile = join(top, ".git", "other");
     const all = ["a/.gitignore", "a/in.txt", "a/new.txt", "b/in.txt", "b/new.log", ""];
-    expect(split(gitUntrackedSync({ root: top, env: ENV, indexFile }))).toEqual(all);
+    expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync({ indexFile }))).toEqual(all);
     git(top, ["update-index", "--add", "a/new.txt"], "", { ...ENV, GIT_INDEX_FILE: indexFile });
-    expect(split(gitUntrackedSync({ root: top, env: ENV, indexFile }))).toEqual(all.filter((n) => n !== "a/new.txt"));
+    expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync({ indexFile }))).toEqual(
+      all.filter((n) => n !== "a/new.txt"),
+    );
   });
 
   const update =
@@ -338,7 +350,7 @@ describe("gitUntracked", () => {
     (top: string) =>
       void git(top, ["update-index", ...args]);
   const configure = (text: string) => (top: string) => appendFileSync(join(top, ".git", "config"), text);
-  const untellable: [string, (top: string) => void, GitUntrackedOptions?][] = [
+  const untellable: [string, (top: string) => void, (GitUntrackedOptions & GitRepositoryOptions)?][] = [
     ["a split index", update("--split-index")],
     [
       "a sparse index",
@@ -422,15 +434,15 @@ describe("gitUntracked", () => {
       configure("[core]\n\texcludesFile = ~no-such-user/ignore\n\texcludesFile = /gone\n"),
     ],
     ["rules under the home, which is not set", configure("[core]\n\texcludesFile = ~/ignore\n"), { env: NO_HOME }],
-  ])("answers null, as gitTracked does, where git stops at %s", (_, prepare, { folder = "", env = ENV } = {}) => {
+  ])("answers null, as tracked() does, where git stops at %s", (_, prepare, { folder = "", env = ENV } = {}) => {
     const top = copy("commit");
     prepare(top);
     const root = join(top, folder);
     expect(spawnSync("git", ["ls-files", "--others"], { cwd: root, env }).status).toBe(128);
     expect({
-      rules: gitUntrackedSync({ root, env }),
-      noRules: gitUntrackedSync({ root, env, excludeStandard: false }),
-      tracked: gitTrackedSync({ root, env }),
+      rules: new GitRepository({ root, env }).untrackedSync(),
+      noRules: new GitRepository({ root, env }).untrackedSync({ excludeStandard: false }),
+      tracked: new GitRepository({ root, env }).trackedSync(),
     }).toEqual({ rules: null, noRules: null, tracked: null });
   });
 
@@ -438,7 +450,9 @@ describe("gitUntracked", () => {
     const top = copy("commit");
     configure("[core]\n\texcludesFile = %(prefix)/ignore\n")(top);
     const options = { excludeStandard: false };
-    expect(split(gitUntrackedSync({ root: top, env: ENV, ...options }))).toEqual(listed(top, options));
+    expect(split(new GitRepository({ root: top, env: ENV, ...options }).untrackedSync({ ...options }))).toEqual(
+      listed(top, options),
+    );
   });
 
   const unversioned = (text: string) => (top: string) => {
@@ -465,7 +479,7 @@ describe("gitUntracked", () => {
   ])("lists what git lists, which does not count %s", (_name, change) => {
     const top = copy("commit");
     change(top);
-    const list = split(gitUntrackedSync({ root: top, env: ENV }));
+    const list = split(new GitRepository({ root: top, env: ENV }).untrackedSync());
     expect(list).toEqual(listed(top));
     expect(list).toContain("a/new.txt");
   });
@@ -473,17 +487,19 @@ describe("gitUntracked", () => {
   it.each(untellable)("answers null: %s", async (_name, change, set = {}) => {
     const top = copy("commit");
     const options = { env: ENV, ...set, root: top };
-    expect(gitUntrackedSync({ root: top, env: ENV })).not.toBeNull();
+    expect(new GitRepository({ root: top, env: ENV }).untrackedSync()).not.toBeNull();
     change(top);
-    expect(gitUntrackedSync(options)).toBeNull();
-    expect(await gitUntracked(options)).toBeNull();
+    expect(new GitRepository(options).untrackedSync(options)).toBeNull();
+    expect(await new GitRepository(options).untracked(options)).toBeNull();
   });
 
   it("reads past a .gitignore marked skip-worktree without the standard rules", () => {
     const top = copy("commit");
     update("--skip-worktree", "a/.gitignore")(top);
     const options = { excludeStandard: false };
-    expect(split(gitUntrackedSync({ ...options, root: top, env: ENV }))).toEqual(listed(top, options));
+    expect(split(new GitRepository({ ...options, root: top, env: ENV }).untrackedSync({ ...options }))).toEqual(
+      listed(top, options),
+    );
   });
 
   it.skipIf(isWindows || process.getuid?.() === 0)(
@@ -494,8 +510,11 @@ describe("gitUntracked", () => {
       mkdirSync(closed);
       chmodSync(closed, 0);
       try {
-        expect(gitUntrackedSync({ root: top, env: ENV })).toBeNull();
-        expect(split(gitUntrackedSync({ root: top, env: ENV, folders: ["a"] }))).toEqual(["a/new.txt", ""]);
+        expect(new GitRepository({ root: top, env: ENV }).untrackedSync()).toBeNull();
+        expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync({ folders: ["a"] }))).toEqual([
+          "a/new.txt",
+          "",
+        ]);
       } finally {
         chmodSync(closed, 0o755);
       }
