@@ -46,6 +46,8 @@ export interface GitRepositoryEnv {
   readonly objectsElsewhere: boolean;
   /** Other refs, objects or parents of a commit than those read here. */
   readonly historyElsewhere: boolean;
+  /** Other refs or objects than those read here, or config or attributes, that may change what `git status` prints. */
+  readonly changesElsewhere: boolean;
   /** Git reads `refs/replace`. */
   readonly replaced: boolean;
 }
@@ -56,6 +58,8 @@ const CONFIG_KEY = /^([a-z\d-]*)(\.[^\n]*)?\.([a-z][a-z\d-]*)$/i;
 /** The sections that can change which entries are tracked, untracked or ignored; `attr` a file's attributes too. */
 const DECIDING_KEY = /^(?:core|extensions|include|includeif|sparse)\./i;
 const ATTRIBUTES_KEY = /^attr\./i;
+/** The sections that say which of a submodule's changes `git status` counts. */
+const SUBMODULES_KEY = /^(?:diff|status|submodule)\./i;
 
 /** The entries of `GIT_CONFIG_COUNT`; see {@link GitRepositoryEnv.entries}. */
 function entriesOf(env: GitVariables, count: number): GitConfigEntry[] | null {
@@ -94,6 +98,12 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
   const refused =
     !!env.GIT_CONFIG_PARAMETERS || !/^\d*$/.test(counted) || !GIT_BOOLEAN.test(env.GIT_CONFIG_NOSYSTEM ?? "");
   const configDecides = refused || anyKey(env, count, DECIDING_KEY);
+  const attributesDecide = configDecides || env.GIT_ATTR_SOURCE !== undefined || anyKey(env, count, ATTRIBUTES_KEY);
+  const refsElsewhere = env.GIT_REFERENCE_BACKEND !== undefined;
+  const objectsElsewhere =
+    env.GIT_REPLACE_REF_BASE !== undefined ||
+    env.GIT_ATTR_SOURCE !== undefined ||
+    env.GIT_BASENAME_FACTOR !== undefined;
   return {
     native: {
       ...gitEnv(env),
@@ -106,18 +116,16 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
     },
     entries: refused ? null : entriesOf(env, count),
     configDecides,
-    attributesDecide: configDecides || env.GIT_ATTR_SOURCE !== undefined || anyKey(env, count, ATTRIBUTES_KEY),
+    attributesDecide,
     configElsewhere: env.GIT_CONFIG !== undefined,
-    refsElsewhere: env.GIT_REFERENCE_BACKEND !== undefined,
-    objectsElsewhere:
-      env.GIT_REPLACE_REF_BASE !== undefined ||
-      env.GIT_ATTR_SOURCE !== undefined ||
-      env.GIT_BASENAME_FACTOR !== undefined,
+    refsElsewhere,
+    objectsElsewhere,
     historyElsewhere:
-      env.GIT_REFERENCE_BACKEND !== undefined ||
+      refsElsewhere ||
       env.GIT_REPLACE_REF_BASE !== undefined ||
       env.GIT_GRAFT_FILE !== undefined ||
       env.GIT_SHALLOW_FILE !== undefined,
+    changesElsewhere: attributesDecide || refsElsewhere || objectsElsewhere || anyKey(env, count, SUBMODULES_KEY),
     replaced: env.GIT_NO_REPLACE_OBJECTS === undefined,
   };
 }

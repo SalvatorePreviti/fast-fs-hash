@@ -11,6 +11,7 @@
 #include "git/GitRepository.h"
 #include "git/GitRepositoryWorker.h"
 #include "git/git-attribute-core.h"
+#include "git/git-changes-core.h"
 #include "git/git-config-core.h"
 #include "git/git-diff-core.h"
 #include "git/git-env-binding.h"
@@ -251,6 +252,14 @@ namespace fast_fs_hash {
     options.folders = git_texts_(info[5]);
   }
 
+  /** (handle, untracked, folders, refs/replace read) */
+  static void git_options_from_js_(const Napi::CallbackInfo & info, GitChangesOptions & options) {
+    options.untracked = static_cast<uint8_t>(info[1].ToNumber().Uint32Value());
+    options.everything = !info[2].IsArray();
+    options.folders = git_texts_(info[2]);
+    options.replaced = info[3].ToBoolean();
+  }
+
   /** (handle, from, to, format, filter, renames, folders, refs/replace read, attributes told by files alone) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
     options.from = git_text_(info[1]);
@@ -302,6 +311,7 @@ namespace fast_fs_hash {
 
   using GitTrackedCall = GitBytesCall<GitTrackedOptions, git_tracked_run, true>;
   using GitUntrackedCall = GitBytesCall<GitUntrackedOptions, git_untracked_run, true>;
+  using GitChangesCall = GitBytesCall<GitChangesOptions, git_changes_run, true>;
   using GitDiffTreesCall = GitBytesCall<GitDiffOptions, git_diff_run, false>;
   using GitShortIdCall = GitBytesCall<GitShortIdOptions, git_short_id_run, false>;
 
@@ -371,6 +381,7 @@ namespace fast_fs_hash {
     git_export_<GitAttributeCall>(exports, "gitAttribute");
     git_export_<GitTrackedCall>(exports, "gitTracked");
     git_export_<GitUntrackedCall>(exports, "gitUntracked");
+    git_export_<GitChangesCall>(exports, "gitChanges");
     git_export_<GitDiffTreesCall>(exports, "gitDiffTrees");
     git_export_<GitShortIdCall>(exports, "gitShortId");
     git_export_<GitConfigCall>(exports, "gitConfig");

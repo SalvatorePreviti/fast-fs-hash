@@ -32,11 +32,13 @@ namespace fast_fs_hash {
       const char * name;
       uint32_t size;
       uint32_t mode;
-      const uint8_t * oid;
+      const uint8_t * oid;  // after the entry's stat fields
+      uint16_t flags;  // GitIndexEntry's
+      uint16_t extended;
       uint8_t stage;
-      bool intended;  // git add --intent-to-add: no content yet
 
       std::string_view text() const noexcept { return {this->name, this->size}; }
+      bool intended() const noexcept { return (this->extended & 0x2000U) != 0; }  // git add --intent-to-add
     };
 
     /** A folder of the cache-tree extension. */
@@ -71,6 +73,20 @@ namespace fast_fs_hash {
     }
 
     const std::vector<Entry> & entries() const noexcept { return this->entries_; }
+
+    /** All `entry` holds but its name. */
+    GitIndexEntry fields(const Entry & entry) const noexcept {
+      GitIndexEntry out;
+      std::memcpy(out.stat, entry.oid - sizeof(out.stat), sizeof(out.stat));
+      std::memcpy(out.oid, entry.oid, this->oidSize_);
+      out.flags = entry.flags;
+      out.extended = entry.extended;
+      out.stage = entry.stage;
+      return out;
+    }
+
+    /** Whether part of it is in a shared index. */
+    bool split() const noexcept { return this->sharedMap_.size() != 0; }
 
     /** The whole index's folder, NONE when it has none. */
     uint32_t root() const noexcept { return this->folders_.empty() ? NONE : 0; }
@@ -130,8 +146,9 @@ namespace fast_fs_hash {
           .size = 0,
           .mode = git_load32_(at + 24),
           .oid = at + 40,
-          .stage = static_cast<uint8_t>((flags >> 12U) & 3U),
-          .intended = extended && (at[fixed] & 0x20U) != 0
+          .flags = static_cast<uint16_t>(flags),
+          .extended = static_cast<uint16_t>(extended ? (static_cast<uint32_t>(at[fixed]) << 8U) | at[fixed + 1] : 0),
+          .stage = static_cast<uint8_t>((flags >> 12U) & 3U)
         };
         const uint8_t * const start = at;
         at += fixed + (extended ? 2 : 0);

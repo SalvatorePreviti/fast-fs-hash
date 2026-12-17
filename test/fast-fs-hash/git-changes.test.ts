@@ -1,0 +1,484 @@
+import { execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+
+import type { GitChangesOptions, GitUntrackedMode } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
+
+import { gitIs } from "./_git-version";
+import { tmpRoot } from "./_tmp-root";
+
+const TMP_DIR = tmpRoot("git-changes");
+const isWindows = process.platform === "win32";
+const MODES: readonly GitUntrackedMode[] = ["all", "normal", "no"];
+
+/** `git init`'s arguments for each format of a repository git writes: git 3's since 2.45. */
+const FORMATS: [name: string, init: readonly string[]][] = [["git 2's formats", []]];
+if (gitIs(45)) {
+  FORMATS[0]![1] = ["--object-format=sha1", "--ref-format=files"];
+  FORMATS.push(["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]]);
+}
+
+const ENV: Record<string, string | undefined> = { ...process.env };
+for (const name of Object.keys(ENV)) {
+  if (name.startsWith("GIT_")) {
+    ENV[name] = undefined;
+  }
+}
+Object.assign(ENV, {
+  HOME: TMP_DIR,
+  XDG_CONFIG_HOME: join(TMP_DIR, "xdg"),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@t",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@t",
+  GIT_OPTIONAL_LOCKS: "0", // git status would write the index, and with it which files it trusts
+});
+
+/** Without the upkeep a command may leave running, which would move the objects under the test. */
+const QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "advice.addEmbeddedRepo=false"];
+
+function git(cwd: string, args: readonly string[], input: string | Buffer = ""): Buffer {
+  return execFileSync("git", [...QUIET, ...args], { cwd, env: ENV, input, maxBuffer: 1 << 28 });
+}
+
+let seq = 0;
+
+function init(...args: readonly string[]): string {
+  const dir = join(TMP_DIR, `r${seq++}`);
+  mkdirSync(dir);
+  git(dir, ["init", "-q", "-b", "main", ...args]);
+  return realpathSync(dir);
+}
+
+function put(dir: string, files: Readonly<Record<string, string>>): void {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  }
+}
+
+function remove(dir: string, ...names: readonly string[]): void {
+  for (const name of names) {
+    rmSync(join(dir, name), { recursive: true });
+  }
+}
+
+function commitAll(dir: string): void {
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-qm", "c"]);
+}
+
+const lines = (list: Buffer | null) => list && list.toString().split("\0");
+
+/** What git prints for the same options, an item per entry and an empty one. Not through `git -c`, which would hand the
+ *  commands git status runs a config of their own. */
+function printed(dir: string, { untracked = "normal", folders = [] }: GitChangesOptions = {}, env = ENV): string[] {
+  const args = ["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", `--untracked-files=${untracked}`];
+  return lines(execFileSync("git", [...args, "--", ...folders], { cwd: dir, env, maxBuffer: 1 << 28 }))!;
+}
+
+const changed = (dir: string, options?: GitChangesOptions, env = ENV) =>
+  lines(new GitRepository({ root: dir, env }).changesSync(options));
+
+beforeAll(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  mkdirSync(TMP_DIR, { recursive: true });
+});
+
+afterAll(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
+  describe("a work tree with every kind of change", () => {
+    let dir: string;
+
+    beforeAll(() => {
+      dir = init(...format);
+      const files: Record<string, string> = {
+        ".gitattributes": "*.crlf text\n",
+        ".gitignore": "*.log\nignored/\n",
+        a: "a\n",
+        "a.c": "a.c\n",
+        "Case/A.txt": "a\n",
+        "conflict/both-deleted": "1\n",
+        "deep/1/2/3/same": "same\n",
+        "deep/1/2/3/worked": "1\n",
+        "eol.crlf": "1\n2\n",
+        "gone/only": "1\n",
+        "h\u{e9}/e\u{301}": "1\n",
+        mode: "1\n",
+        "rules/.gitignore": "!kept.log\n*.tmp\n",
+        "rules/below/x": "1\n",
+        "same-size": "1\n",
+        staged: "1\n",
+        "staged-and-worked": "1\n",
+        "staged-gone": "1\n",
+        "staged-gone-back": "1\n",
+        "staged-mode": "1\n",
+        "staged-then-gone": "1\n",
+        "swapped/old": "1\n",
+        "swapped/same": "1\n",
+        "unchecked/assumed": "1\n",
+        "unchecked/skipped": "1\n",
+        "under/becomes-file/x": "x\n",
+        "becomes-folder": "file\n",
+        "under/becomes-link/x": "x\n",
+      };
+      for (let i = 0; i < 700; ++i) {
+        files[`many/${i % 30}/${i}`] = `${i}\n`;
+      }
+      put(dir, files);
+      if (!isWindows) {
+        put(dir, { 'with space/"quote"\ttab': "1\n" });
+        symlinkSync("a", join(dir, "link"));
+        symlinkSync("a", join(dir, "link-to-file"));
+        symlinkSync("a", join(dir, "link-to-staged-file"));
+      }
+      commitAll(dir);
+
+      remove(dir, "a", "staged-gone", "staged-gone-back");
+      put(dir, {
+        "a/b": "b\n",
+        "many/7/new": "1\n",
+        "new-staged": "1\n",
+        "new-staged-and-worked": "1\n",
+        "new-staged-then-gone": "1\n",
+        staged: "2\n",
+        "staged-and-worked": "2\n",
+        "staged-then-gone": "2\n",
+      });
+      if (!isWindows) {
+        chmodSync(join(dir, "staged-mode"), 0o755);
+        remove(dir, "link-to-staged-file");
+        put(dir, { "link-to-staged-file": "a" });
+      }
+      git(dir, ["add", "-A"]);
+
+      // What no change on disk makes: each set of an unmerged entry's stages, an entry with no content yet, the flags
+      const blob = git(dir, ["hash-object", "-w", "--stdin"], "conflict\n").toString().trim();
+      let index = `0 ${"0".repeat(blob.length)}\tconflict/both-deleted\n`;
+      for (const [name, stages] of Object.entries({
+        "conflict/both-deleted": [1],
+        "conflict/added-by-us": [2],
+        "conflict/deleted-by-them": [1, 2],
+        "conflict/added-by-them": [3],
+        "conflict/deleted-by-us": [1, 3],
+        "conflict/both-added": [2, 3],
+        "conflict/both-changed": [1, 2, 3],
+        "conflict-swapped/old": [1, 2, 3],
+      })) {
+        index += stages.map((stage) => `100644 ${blob} ${stage}\t${name}\n`).join("");
+      }
+      git(dir, ["update-index", "--index-info"], index);
+      put(dir, { intended: "1\n", "intended-gone/x": "1\n" });
+      git(dir, ["rm", "-q", "--cached", "deep/1/2/3/same"]);
+      git(dir, ["add", "-N", "intended", "intended-gone/x", "deep/1/2/3/same"]);
+      git(dir, ["update-index", "--assume-unchanged", "unchecked/assumed"]);
+      git(dir, ["update-index", "--skip-worktree", "unchecked/skipped"]);
+
+      remove(
+        dir,
+        "gone/only",
+        "intended-gone/x",
+        "many/3/33",
+        "many/4/34",
+        "new-staged-then-gone",
+        "staged-then-gone",
+        "unchecked/skipped",
+        "under/becomes-file",
+        "becomes-folder",
+      );
+      renameSync(join(dir, "Case/A.txt"), join(dir, "Case/a.txt"));
+      put(dir, {
+        "a.log": "1\n",
+        "conflict/both-changed": "1\n",
+        "conflict/new": "1\n",
+        "conflict-swapped/new": "1\n",
+        "deep/1/2/3/worked": "2\n",
+        "eol.crlf": "1\n3\n",
+        "ignored/x": "1\n",
+        "many/4/new": "1\n",
+        "many/9/699": "another\n",
+        "new-": "1\n",
+        "new-empty-beside/x": "1\n",
+        "new-ignored/a.log": "1\n",
+        "new-ignored/ignored/x": "1\n",
+        "new-mixed/1/a.log": "1\n",
+        "new-mixed/2/another": "1\n",
+        "new-mixed/2/file": "1\n",
+        "new-staged-and-worked": "2\n",
+        "new.file": "1\n",
+        "new/1/2/file": "1\n",
+        "new/a.log": "1\n",
+        "rules/below/a.log": "1\n",
+        "rules/below/a.tmp": "1\n",
+        "rules/below/kept.log": "1\n",
+        "same-size": "2\n",
+        "staged-and-worked": "3\n",
+        "staged-gone-back": "1\n",
+        "unchecked/assumed": "another\n",
+        "unchecked/new": "1\n",
+        "under/becomes-file": "1\n",
+        "becomes-folder/in/side": "1\n",
+      });
+      renameSync(join(dir, "swapped/old"), join(dir, "swapped/new"));
+      mkdirSync(join(dir, "empty/1/2"), { recursive: true });
+      mkdirSync(join(dir, "new-empty-beside/empty"));
+      for (const name of ["nested", "new-nested/in"]) {
+        mkdirSync(join(dir, name, ".git/objects"), { recursive: true });
+        mkdirSync(join(dir, name, ".git/refs"));
+        put(dir, { [`${name}/.git/HEAD`]: "ref: refs/heads/main\n", [`${name}/x`]: "1\n" });
+      }
+      if (!isWindows) {
+        chmodSync(join(dir, "mode"), 0o755);
+        remove(dir, "under/becomes-link", "link", "link-to-file");
+        symlinkSync("../deep", join(dir, "under/becomes-link"));
+        symlinkSync("b", join(dir, "link"));
+        symlinkSync("deep", join(dir, "new-link"));
+        put(dir, { "link-to-file": "a" });
+      }
+      // What git status reads for its other formats, and what its flags overrule
+      appendFileSync(
+        join(dir, ".git/config"),
+        "[status]\n\tshort\n\tbranch\n\tshowStash\n\trenames = copies\n\trelativePaths\n\tshowUntrackedFiles = no\n",
+      );
+    });
+
+    it.each(MODES)("prints what git status does with untracked files: %s", async (untracked) => {
+      const expected = printed(dir, { untracked });
+      const pairs = [" M", " D", " A", "M ", "A ", "D ", "MM", "AM", "AD", "MD", "DA"];
+      pairs.push("DD", "AU", "UD", "UA", "DU", "AA", "UU");
+      if (!isWindows) {
+        pairs.push(" T", "T ");
+      }
+      if (untracked !== "no") {
+        pairs.push("??");
+      }
+      const missing = pairs.filter((pair) => !expected.some((entry) => entry.startsWith(pair)));
+      expect(missing, "pairs of letters the work tree does not show").toEqual([]);
+
+      const repository = new GitRepository({ root: dir, env: ENV });
+      expect(lines(repository.changesSync({ untracked }))).toEqual(expected);
+      expect(lines(await repository.changes({ untracked }))).toEqual(expected);
+      expect(changed(join(dir, "deep/1"), { untracked })).toEqual(expected);
+    });
+
+    it.each<[folders: string[], untracked?: GitUntrackedMode]>([
+      [["deep", "many/7", "swapped", "staged"]],
+      [["a", "becomes-folder", "conflict/"], "all"],
+      [["new/1"]],
+      [["new"], "all"],
+      [["new-ignored", "new-mixed", "new-nested", "empty"]],
+      [["many", "unchecked"], "no"],
+      [["no/such", "staged/", "new.file"]],
+    ])("compares only the folders %j", (folders, untracked) => {
+      const options = { folders, untracked };
+      expect(changed(dir, options)).toEqual(printed(dir, options));
+    });
+
+    it("lists no untracked folder that holds no untracked file, and nothing for no folders", () => {
+      const list = changed(dir);
+      expect(list).toContain("?? new-mixed/");
+      expect(list).not.toContain("?? new-ignored/");
+      expect(list).not.toContain("?? empty/");
+      expect(changed(dir, { folders: [] })).toEqual([""]);
+    });
+
+    it.each(["fileMode = false\n\tprecomposeUnicode = false", "ignoreCase = false"])("follows core.%s", (text) => {
+      const config = join(dir, ".git/config");
+      const before = readFileSync(config);
+      onTestFinished(() => writeFileSync(config, before));
+      appendFileSync(config, `[core]\n\t${text}\n`);
+      expect(changed(dir)).toEqual(printed(dir));
+    });
+
+    it("reads the index GIT_INDEX_FILE names, one that is not there as empty", () => {
+      const env = { ...ENV, GIT_INDEX_FILE: join(TMP_DIR, "no-index") };
+      expect(changed(dir, { untracked: "no" }, env)).toEqual(printed(dir, { untracked: "no" }, env));
+    });
+  });
+
+  it("gives every entry as added before the first commit, and nothing of an empty repository", () => {
+    const dir = init(...format);
+    expect(changed(dir)).toEqual([""]);
+    put(dir, { "a/b": "1\n", c: "1\n", d: "1\n", e: "1\n" });
+    git(dir, ["add", "a", "c"]);
+    git(dir, ["add", "-N", "d"]);
+    put(dir, { c: "2\n" });
+    const expected = printed(dir);
+    expect(expected).toEqual(["A  a/b", "AM c", " A d", "?? e", ""]);
+    expect(changed(dir)).toEqual(expected);
+  });
+
+  it("gives nothing of a work tree as committed, the main one or a linked one", () => {
+    const dir = init(...format);
+    put(dir, { "a/b/c": "1\n", "a/d": "1\n", e: "1\n" });
+    commitAll(dir);
+    expect(changed(dir, { untracked: "all" })).toEqual([""]);
+    const linked = `${dir}-linked`;
+    git(dir, ["worktree", "add", "-q", linked]);
+    expect(changed(linked)).toEqual([""]);
+    put(linked, { "a/d": "2\n", "a/new": "1\n" });
+    expect(changed(linked)).toEqual([" M a/d", "?? a/new", ""]);
+    expect(printed(linked)).toEqual([" M a/d", "?? a/new", ""]);
+  });
+});
+
+describe("GitRepository.changes: submodules", () => {
+  let dir: string;
+
+  const commitIn = (name: string) => git(join(dir, name), ["commit", "-qam", "c", "--allow-empty"]);
+
+  beforeAll(() => {
+    const module = init();
+    put(module, { file: "1\n", "in/file": "1\n" });
+    commitAll(module);
+    dir = init();
+    const names = ["all", "clean", "commit", "deleted", "dirty", "emptied", "file", "hidden", "new", "no-git", "outer"];
+    for (const name of [...names, "outer/inner", "staged"]) {
+      cpSync(module, join(dir, "sub", name), { recursive: true });
+    }
+    git(join(dir, "sub/outer"), ["add", "inner"]);
+    commitIn("sub/outer");
+    put(dir, { ".gitmodules": '[submodule "clean"]\n\tpath = sub/clean\n\turl = ./x\n' });
+    commitAll(dir);
+
+    commitIn("sub/commit");
+    commitIn("sub/staged");
+    git(dir, ["add", "sub/staged"]);
+    put(dir, {
+      "sub/all/in/new": "1\n",
+      "sub/beside": "1\n",
+      "sub/dirty/in/file": "2\n",
+      "sub/hidden/new": "1\n",
+      "sub/new/new": "1\n",
+      "sub/outer/inner/file": "2\n",
+    });
+    appendFileSync(join(dir, "sub/all/.git/config"), "[status]\n\tshowUntrackedFiles = all\n");
+    appendFileSync(join(dir, "sub/hidden/.git/config"), "[status]\n\tshowUntrackedFiles = no\n");
+    remove(dir, "sub/deleted", "sub/emptied", "sub/file", "sub/no-git/.git");
+    mkdirSync(join(dir, "sub/emptied"));
+    put(dir, { "sub/file": "1\n" });
+  });
+
+  it.each(MODES)("prints what git status does with untracked files: %s", async (untracked) => {
+    const expected = printed(dir, { untracked });
+    expect(changed(dir, { untracked })).toEqual(expected);
+    // Variables that name the one repository, not the submodules'
+    const env = { ...ENV, GIT_DIR: join(dir, ".git"), GIT_WORK_TREE: dir, GIT_INDEX_FILE: join(dir, ".git/index") };
+    const asked = { untracked, folders: ["sub/outer", "sub/hidden"] };
+    expect(lines(await new GitRepository({ root: dir, env }).changes(asked))).toEqual(printed(dir, asked, env));
+    const own = untracked === "no" ? [] : ["all", "new"];
+    const dirty = ["commit", "dirty", "outer", ...own].map((name) => ` M sub/${name}`);
+    expect(expected).toEqual(expect.arrayContaining([...dirty, " D sub/deleted", " T sub/file", "M  sub/staged"]));
+    expect(expected).toHaveLength(dirty.length + (untracked === "no" ? 4 : 5));
+  });
+
+  it("leaves to git a submodule with no commit, and those config may have it pass over", () => {
+    const modules = join(dir, ".gitmodules");
+    const config = join(dir, ".git/config");
+    const before = changed(dir);
+    expect(before).not.toBeNull();
+    for (const [file, text] of [
+      [modules, "\tIgnore = all\n"],
+      [config, '[submodule "clean"]\n\tignore = none\n'],
+      [config, "[diff]\n\tignoreSubmodules = dirty\n"],
+      [join(dir, "sub/all/.git/config"), "[status]\n\tshowUntrackedFiles = false\n"],
+      [join(dir, "sub/clean/.git/HEAD"), "ref: refs/heads/none\n"],
+    ] as const) {
+      const held = readFileSync(file, "utf8");
+      writeFileSync(file, file.endsWith("HEAD") ? text : held + text);
+      expect(changed(dir), text).toBeNull();
+      writeFileSync(file, held);
+      expect(changed(dir), text).toEqual(before);
+    }
+    rmSync(modules);
+    expect(changed(dir)).toBeNull();
+  });
+});
+
+describe("GitRepository.changes: what only git can tell", () => {
+  let dir: string;
+
+  beforeAll(() => {
+    dir = init();
+    put(dir, { "a/b": "1\n", c: "1\n", "z/1": "1\n" });
+    commitAll(dir);
+  });
+
+  it.each([
+    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "diff.ignoreSubmodules", GIT_CONFIG_VALUE_0: "all" }],
+    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.fileMode", GIT_CONFIG_VALUE_0: "false" }],
+    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "attr.tree", GIT_CONFIG_VALUE_0: "HEAD" }],
+    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "status.showUntrackedFiles", GIT_CONFIG_VALUE_0: "no" }],
+    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "submodule.x.ignore", GIT_CONFIG_VALUE_0: "all" }],
+    [{ GIT_REFERENCE_BACKEND: "files" }],
+    [{ GIT_REPLACE_REF_BASE: "refs/other" }],
+    [{ GIT_ATTR_SOURCE: "HEAD" }],
+  ])("has no answer in the environment %j", (env) => {
+    expect(changed(dir, { folders: ["a"] })).toEqual([""]);
+    expect(changed(dir, { folders: ["a"] }, { ...ENV, ...env })).toBeNull();
+  });
+
+  it("has no answer for a file touched that git converts, objects replaced, a split index, a HEAD or an index that does not read", () => {
+    const copied = (change: (top: string) => void, env = ENV) => {
+      const top = join(TMP_DIR, `r${seq++}`);
+      cpSync(dir, top, { recursive: true });
+      change(top);
+      return changed(top, { untracked: "no", folders: ["a", "c"] }, env);
+    };
+    expect(copied(() => {})).toEqual([""]);
+    expect(copied((top) => git(top, ["update-index", "--split-index"]))).toBeNull();
+    const replace = (top: string) => git(top, ["update-ref", `refs/replace/${"1".repeat(40)}`, "HEAD"]);
+    expect(copied(replace)).toBeNull();
+    expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).toEqual([""]);
+    expect(copied((top) => put(top, { ".git/HEAD": `${"1".repeat(40)}\n` }))).toBeNull();
+    expect(copied((top) => put(top, { ".git/index": "DIRC" }))).toBeNull();
+    expect(copied((top) => put(top, { ".gitattributes": "c filter=x\n", c: "2\n" }))).toBeNull();
+    expect(copied((top) => put(top, { ".gitattributes": "c text\n", c: "1\r\n" }))).toBeNull();
+    if (!isWindows) {
+      const fifo = (top: string) => {
+        remove(top, "c");
+        execFileSync("mkfifo", [join(top, "c")]);
+      };
+      expect(copied(fifo)).toBeNull();
+    }
+  });
+
+  it.runIf(gitIs(37))("answers for a sparse checkout, but not from a sparse index", () => {
+    const top = join(TMP_DIR, `r${seq++}`);
+    cpSync(dir, top, { recursive: true });
+    git(top, ["update-index", "--refresh"]); // a copied file whose stat is not the index's is left in place
+    git(top, ["sparse-checkout", "set", "--cone", "--no-sparse-index", "a"]);
+    put(top, { "a/new": "1\n" });
+    expect(changed(top)).toEqual(["?? a/new", ""]);
+    expect(printed(top)).toEqual(["?? a/new", ""]);
+    git(top, ["sparse-checkout", "reapply", "--sparse-index"]);
+    expect(changed(top, { untracked: "no" })).toBeNull();
+  });
+
+  it("refuses a mode git has not", async () => {
+    const repository = new GitRepository({ root: dir, env: ENV });
+    // @ts-expect-error deliberate wrong type
+    expect(() => repository.changesSync({ untracked: "some" })).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(repository.changes({ untracked: "some" })).rejects.toThrow(TypeError);
+  });
+});

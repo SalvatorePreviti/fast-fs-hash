@@ -5,6 +5,7 @@
  */
 
 import type {
+  NativeGitChangesArgs,
   NativeGitConfigFiles,
   NativeGitDiffTreesArgs,
   NativeGitHistoryArgs,
@@ -23,6 +24,7 @@ import type { GitRepositoryEnv, GitVariables } from "./git-env";
 import { gitRepositoryEnv } from "./git-env";
 import type {
   GitAheadBehind,
+  GitChangesOptions,
   GitConfigEntry,
   GitConfigOptions,
   GitDiffFormat,
@@ -38,6 +40,7 @@ import type {
   GitStatusOptions,
   GitTrackedOptions,
   GitTreeOptions,
+  GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
 } from "./git-types";
@@ -48,6 +51,8 @@ const {
   gitAheadBehindSync,
   gitAttribute,
   gitAttributeSync,
+  gitChanges,
+  gitChangesSync,
   gitConfig,
   gitConfigSync,
   gitDiffTrees,
@@ -101,6 +106,9 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
 
 /** GitDiffFormat by the native format code. */
 const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = ["raw", "name-only", "name-status"];
+
+/** GitUntrackedMode by the native code. */
+const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
 
 const DEFAULT_PREFIX = "refs/";
 const WORKTREE_FIELDS = 5;
@@ -425,6 +433,35 @@ export class GitRepository {
   public untrackedSync(options?: GitUntrackedOptions): Buffer | null {
     const args = this.#untrackedArgs(options);
     return args && gitUntrackedSync(this.#native, ...args);
+  }
+
+  /**
+   * What became of the work tree, byte for byte as `git status --porcelain -z --no-renames --untracked-files=normal`
+   * prints it: for each path that changed two letters, `HEAD` against the index and the index against the work tree, a
+   * space, its name from the top and a NUL; then `?? ` before each untracked name. A submodule counts as git's
+   * default has it, its own untracked files too. `null` as {@link untracked} (but for `indexFile`), and where
+   * - {@link status} says `"unknown"` of a tracked file, or a FIFO or a repository is in the place of one;
+   * - a submodule checked out has no commit yet or cannot be answered for itself, or config or `.gitmodules` may have
+   *   git pass over its changes (`diff.ignoreSubmodules`, `submodule.NAME.ignore`);
+   * - `HEAD`, its commit or a tree does not read, or the repository replaces objects (`git replace`);
+   * - `GIT_CONFIG_COUNT` sets a `diff`, `status` or `submodule` key, or the environment has git read other refs,
+   *   objects or attributes.
+   *
+   * @example
+   * ```ts
+   * const changes = (await repository.changes({ untracked: "all" }))?.toString().split("\0").slice(0, -1);
+   * ```
+   * @throws TypeError when `untracked` is none of git's, or `folders` is no array.
+   */
+  public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
+    const args = this.#changesArgs(options);
+    return args && gitChanges(this.#native, ...args);
+  }
+
+  /** {@link changes} on the JS thread. */
+  public changesSync(options?: GitChangesOptions): Buffer | null {
+    const args = this.#changesArgs(options);
+    return args && gitChangesSync(this.#native, ...args);
   }
 
   /**
@@ -756,6 +793,16 @@ export class GitRepository {
       options?.directory ?? false,
       folders,
     ];
+  }
+
+  #changesArgs(options: GitChangesOptions | undefined): NativeGitChangesArgs | null {
+    const untracked = GIT_UNTRACKED_MODES.indexOf(options?.untracked ?? "normal");
+    if (untracked < 0) {
+      throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
+    }
+    const folders = foldersOf(options);
+    const { changesElsewhere, replaced } = this.#env;
+    return changesElsewhere ? null : [untracked, folders, replaced];
   }
 
   #diffTreesArgs(options: GitDiffTreesOptions): NativeGitDiffTreesArgs | null {

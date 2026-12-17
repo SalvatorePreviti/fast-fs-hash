@@ -22,6 +22,8 @@ describe("a call whose options name the path", () => {
     // @ts-expect-error deliberate wrong type
     expect(() => repository.untrackedSync(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
+    expect(() => repository.changesSync(path)).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
     expect(() => repository.refListSync(path)).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     expect(() => repository.treeSync("HEAD", path)).toThrow(TypeError);
@@ -43,6 +45,8 @@ describe("a call whose options name the path", () => {
     expect(() => repository.trackedSync({ folders })).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     expect(() => repository.untrackedSync({ folders })).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => repository.changesSync({ folders })).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     await expect(repository.tracked({ folders })).rejects.toThrow(TypeError);
     // @ts-expect-error deliberate wrong type

@@ -667,6 +667,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `isIgnored(paths)`         | `git check-ignore --no-index`                            | a boolean per path, by git's rules alone                |
 | `tracked(options?)`        | `git ls-files -z`                                        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `untracked(options?)`      | `git ls-files -z --others --exclude-standard`            | a `Buffer` of [names](#git-tracked-and-untracked-files) |
+| `changes(options?)`        | `git status --porcelain -z --no-renames`                 | a `Buffer` of [changes](#git-changes-in-the-work-tree)  |
 | `config({ local }?)`       | `git config --list`                                      | `[key, value]` pairs in git's order                     |
 | `refs(names)`              | `git rev-parse`                                          | `{ name, oid, target }` or `null` per name              |
 | `refList({ prefix }?)`     | `git for-each-ref`                                       | the refs at and below `prefix`                          |
@@ -704,9 +705,9 @@ There is no answer where
 - `root` is no folder or in no repository, or the repository has a format or an extension this library does not read;
 - `GIT_COMMON_DIR` names another repository's directory, or the environment sets `GIT_CONFIG_PARAMETERS` (what `git -c`
   hands the commands it runs; `info`, the refs, `worktrees`, `diffTrees` and the methods on revisions still answer);
-- for `status`, `attribute`, `isIgnored`, `tracked` and `untracked`: there is no work tree, `core.worktree` puts it
-  elsewhere than where its `.git` is, or `GIT_CONFIG_COUNT` holds a key of `core`, `extensions`, `include`, `includeIf`,
-  `sparse` or, for `status` and `attribute`, `attr`;
+- for `status`, `attribute`, `isIgnored`, `tracked`, `untracked` and `changes`: there is no work tree, `core.worktree`
+  puts it elsewhere than where its `.git` is, or `GIT_CONFIG_COUNT` holds a key of `core`, `extensions`, `include`,
+  `includeIf`, `sparse`, for `status`, `attribute` and `changes` `attr`, or for `changes` `diff`, `status` or `submodule`;
 - for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an include only git can
   follow.
 
@@ -748,6 +749,21 @@ const left = await repository.untracked({ ignored: true, directory: true });
 | `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                       |
 | `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                 |
 | `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                     |
+
+#### Git changes in the work tree
+
+`changes()` reads the index once, then at the same time compares `HEAD` with it, asks the disk for each file it has and
+looks for untracked ones. On macOS a folder that holds no other name than the index has there is not opened.
+
+```ts
+const changes = await repository.changes({ untracked: "all", folders: ["packages/a"] });
+const dirty = changes && changes.length > 0; // null: ask git
+```
+
+| Option      | Default    | Meaning                                                                                     |
+| ----------- | ---------- | ------------------------------------------------------------------------------------------- |
+| `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"` |
+| `folders`   | everything | only these files and folders, literal names from the work tree's top                        |
 
 #### Git changes between two trees
 

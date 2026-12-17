@@ -97,15 +97,21 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Reads the index (GitRepository::indexFile); false without a work tree, or when it cannot be read whole. */
+    /** Reads the index (GitRepository::indexFile), once; false without a work tree, or when it cannot be read whole. */
     bool readIndex(const GitRepository & repository, const std::string & named) {
-      const std::string path = repository.indexFile(*this->settings, named);
-      return !path.empty() && !this->settings->top.empty() &&
-        this->index.read(path, this->settings->place->gitDir, this->oidSize);
+      if (!this->indexRead_) {
+        const std::string path = repository.indexFile(*this->settings, named);
+        this->indexRead_ = !path.empty() && !this->settings->top.empty() &&
+          this->index.read(path, this->settings->place->gitDir, this->oidSize);
+      }
+      return this->indexRead_;
     }
 
     /** The id `name` gives. A full one alone: where a ref's name is to be resolved. */
     bool id(const std::string & name, uint8_t * oid) const noexcept { return git_parse_oid_(name, this->oidSize, oid); }
+
+   private:
+    bool indexRead_ = false;
   };
 
 }  // namespace fast_fs_hash

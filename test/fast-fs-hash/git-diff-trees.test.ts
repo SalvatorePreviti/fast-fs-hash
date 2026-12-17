@@ -616,7 +616,8 @@ describe("GitRepository.diffTrees: a tree and the index", () => {
     writeFileSync(join(dir, "intended/x"), "x");
     writeFileSync(join(dir, "becomes-folder"), "x");
     git(dir, ["rm", "-q", "-f", "--cached", "becomes-folder"]);
-    git(dir, ["add", "-N", "intended/x", "becomes-folder"]);
+    writeFileSync(join(dir, "deem"), "x"); // next comes a folder the index has no tree for
+    git(dir, ["add", "-N", "intended/x", "becomes-folder", "deem"]);
     const listed = same(dir, { from });
     expect(listed.match(/ U$/gm)).toHaveLength(3);
     expect(listed).not.toContain("intended");

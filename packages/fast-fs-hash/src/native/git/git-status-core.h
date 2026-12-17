@@ -46,6 +46,7 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_STATUS_UNKNOWN = 6;
   inline constexpr uint8_t GIT_STATUS_TRACKED = 7;  // no entry of its own, entries below it: git ls-files lists them
   inline constexpr uint8_t GIT_STATUS_IGNORED = 8;  // untracked, left out by git's ignore rules
+  inline constexpr uint8_t GIT_STATUS_RETYPED = 9;  // GitEntryJudge's: modified, from a file to a symlink or back
 
   // git_status_blob_id_'s outcomes.
   inline constexpr uint8_t GIT_BLOB_READ = 0;
@@ -404,6 +405,102 @@ namespace fast_fs_hash {
     std::string found_;  // the last one found there
   };
 
+  /** What became of the files of index entries in the work tree at `top`, each asked by its path as `top` is spelled.
+   * For one thread: it keeps what it reads of folders and attributes. */
+  class GitEntryJudge : NonCopyable {
+   public:
+    GitStatusFolders folders;
+    GitUncheckedEntries unchecked;
+
+    /** `index`: its stamp, taken before it was read; `inIndex`: GitAttributeValues'. */
+    GitEntryJudge(
+      GitRepository & repository,
+      const GitSettings & settings,
+      const std::string & top,
+      const GitFileStamp & index,
+      GitAttributeValues::InIndex inIndex
+    ) :
+      folders(top),
+      unchecked(top, settings.config),
+      repository_(repository),
+      settings_(settings),
+      top_(top),
+      inIndex_(std::move(inIndex)),
+#ifdef _WIN32
+      indexSec_((index.mtime / 10000000ULL) - 11644473600ULL) {
+    }  // git_stamp_'s FILETIME ticks
+#else
+      indexSec_(index.mtime / 1000000000ULL) {
+    }
+#endif
+
+    /** `entry`, of stage 0 and no submodule's, against the file `path`: GIT_STATUS_CLEAN, _MODIFIED, _RETYPED, _ADDED
+     *  (git add --intent-to-add), _DELETED, or _UNKNOWN where only git can tell. */
+    uint8_t of(const std::string & path, const GitIndexEntry & entry) {
+      const GitConfig & config = this->settings_.config;
+      const size_t oidSize = this->settings_.oidSize();
+      const uint32_t type = entry.mode() >> 12;
+      GitWorkStat st;
+      if (const uint8_t read = git_status_lstat_(path, this->folders, st); read != GIT_STATUS_CLEAN) {
+        return read;
+      }
+      if ((entry.extended & 0x2000) != 0) {
+        return GIT_STATUS_ADDED;
+      }
+      // A symlink git keeps as a plain file under core.symlinks false: its content is the link's target.
+      const bool linkAsFile = type == GIT_MODE_TYPE_LINK && !config.symlinks && !st.link;
+      if (!linkAsFile && (st.link ? type != GIT_MODE_TYPE_LINK : type != GIT_MODE_TYPE_FILE)) {
+        return GIT_STATUS_RETYPED;
+      }
+      if (type == GIT_MODE_TYPE_FILE && config.fileMode && ((entry.mode() & 0100) != 0) != st.exec) {
+        return GIT_STATUS_MODIFIED;
+      }
+#ifdef _WIN32
+      if (st.link) {
+        return GIT_STATUS_UNKNOWN;  // the size git records is the target's length, read by git's readlink
+      }
+#endif
+      // Nanoseconds too: where a git built without USE_NSEC trusts a same-second rewrite, the content decides.
+      bool changed = entry.field(2) != st.mtimeSec || entry.field(3) != st.mtimeNsec;
+      if (!config.checkStatMinimal) {
+        changed = changed || (config.trustCtime && (entry.field(0) != st.ctimeSec || entry.field(1) != st.ctimeNsec)) ||
+          entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
+      }
+      const uint32_t indexedSize = entry.field(9);
+      const auto low = static_cast<uint32_t>(st.size);
+      const bool resized = indexedSize != (low == 0 && st.size != 0 ? 0x80000000U : low);  // git's: 0 says racy
+      // Size 0 of a blob not empty: git saw the file as new as its index, and has its content compared.
+      const bool untrusted = indexedSize == 0 && !git_is_empty_blob_(entry.oid, oidSize);
+      if (!changed && !resized && !untrusted && this->indexSec_ > entry.field(2)) {
+        return GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
+      }
+      if (!st.link && !this->conversions_) {
+        this->conversions_.emplace(this->repository_, this->settings_, this->top_, this->inIndex_);
+      }
+      // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
+      const uint8_t level = st.link ? GIT_CONVERTS_NONE : this->conversions_->of(path);
+      if (level == GIT_CONVERTS_MORE) {
+        return GIT_STATUS_UNKNOWN;  // the content git compares is what a filter or an encoding makes of it
+      }
+      if (resized && indexedSize != 0 && level == GIT_CONVERTS_NONE) {  // 0: git smudged a racily clean entry
+        return GIT_STATUS_MODIFIED;
+      }
+      uint8_t oid[32];
+      if (git_status_blob_id_(path, st.link, st.size, config.sha256, level == GIT_CONVERTS_EOL, oid) != GIT_BLOB_READ) {
+        return GIT_STATUS_UNKNOWN;  // gone or changed while read, or a CR a line-ending conversion would change
+      }
+      return std::memcmp(oid, entry.oid, oidSize) == 0 ? GIT_STATUS_CLEAN : GIT_STATUS_MODIFIED;
+    }
+
+   private:
+    GitRepository & repository_;
+    const GitSettings & settings_;
+    const std::string & top_;
+    GitAttributeValues::InIndex inIndex_;
+    const uint64_t indexSec_;
+    std::optional<GitConversions> conversions_;  // once a file's content must tell
+  };
+
   /** Each of `paths` (absolute, `/`-separated) into `out`, in order: its status against the index of `repository`'s
    *  work tree; `ignored`: an untracked file the ignore rules leave out is GIT_STATUS_IGNORED. */
   inline void git_status_run(
@@ -479,11 +576,6 @@ namespace fast_fs_hash {
     std::ranges::stable_sort(entries, [fold](const GitStatusEntry & left, const GitStatusEntry & right) {
       return git_status_less_(left.name, right.name, fold);
     });
-#ifdef _WIN32
-    const uint64_t indexSec = indexStamp.mtime / 10000000ULL - 11644473600ULL;  // git_stamp_'s FILETIME ticks
-#else
-    const uint64_t indexSec = indexStamp.mtime / 1000000000ULL;
-#endif
     const auto range = [&](const std::string & name) {
       return std::ranges::equal_range(
         entries,
@@ -495,8 +587,11 @@ namespace fast_fs_hash {
       );
     };
 
-    GitUncheckedEntries unchecked(top, config);
-    std::optional<GitConversions> conversions;  // once a file's content must tell
+    GitEntryJudge judge(repository, *settings, top, indexStamp, [&](const std::string & name) {
+      return std::ranges::any_of(range(name), [](const GitStatusEntry & named) {
+        return (named.entry.mode() >> 12) == GIT_MODE_TYPE_FILE;
+      });
+    });
     const uint64_t call = settings->rules->begin();
     // A skip-worktree .gitignore's rules are in the index's blob: git reads them there when no file holds them.
     const bool anyInIndex = ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
@@ -515,7 +610,6 @@ namespace fast_fs_hash {
       }
     };
 
-    GitStatusFolders folders(top);
     std::vector<size_t> holders;  // untracked candidates that are anything but a regular file, or absent
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
@@ -545,7 +639,7 @@ namespace fast_fs_hash {
             code = GIT_STATUS_UNKNOWN;  // perhaps another normalization of the name an entry, or a rule, has
           } else {
             bool holder = false;
-            code = git_status_untracked_(top, path, fold, folders, holder);
+            code = git_status_untracked_(top, path, fold, judge.folders, holder);
             if (holder && !indexAbsent) [[unlikely]] {
               holders.push_back(i);
             }
@@ -572,70 +666,12 @@ namespace fast_fs_hash {
       if (type == GIT_MODE_TYPE_GITLINK) {
         continue;  // a submodule: its commit, git's to compare
       }
-      if (unchecked.holds(found.front().name, entry)) {
+      if (judge.unchecked.holds(found.front().name, entry)) {
         out[i] = GIT_STATUS_CLEAN;
         continue;
       }
-      GitWorkStat st;
-      if (const uint8_t read = git_status_lstat_(path, folders, st); read != GIT_STATUS_CLEAN) {
-        out[i] = read;
-        continue;
-      }
-      if ((entry.extended & 0x2000) != 0) {
-        out[i] = GIT_STATUS_ADDED;  // intent-to-add
-        continue;
-      }
-      // A symlink git keeps as a plain file under core.symlinks false: its content is the link's target.
-      const bool linkAsFile = type == GIT_MODE_TYPE_LINK && !config.symlinks && !st.link;
-      if (!linkAsFile && (st.link ? type != GIT_MODE_TYPE_LINK : type != GIT_MODE_TYPE_FILE)) {
-        out[i] = GIT_STATUS_MODIFIED;  // a type change
-        continue;
-      }
-      if (type == GIT_MODE_TYPE_FILE && config.fileMode && ((entry.mode() & 0100) != 0) != st.exec) {
-        out[i] = GIT_STATUS_MODIFIED;
-        continue;
-      }
-#ifdef _WIN32
-      if (st.link) {
-        continue;  // the size git records is the target's length, read by git's readlink: unknown
-      }
-#endif
-      // Nanoseconds too: where a git built without USE_NSEC trusts a same-second rewrite, the content decides.
-      bool changed = entry.field(2) != st.mtimeSec || entry.field(3) != st.mtimeNsec;
-      if (!config.checkStatMinimal) {
-        changed = changed || (config.trustCtime && (entry.field(0) != st.ctimeSec || entry.field(1) != st.ctimeNsec)) ||
-          entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
-      }
-      const uint32_t indexedSize = entry.field(9);
-      const auto low = static_cast<uint32_t>(st.size);
-      const bool resized = indexedSize != (low == 0 && st.size != 0 ? 0x80000000U : low);  // git's: 0 says racy
-      // Size 0 of a blob not empty: git saw the file as new as its index, and has its content compared.
-      const bool untrusted = indexedSize == 0 && !git_is_empty_blob_(entry.oid, oidSize);
-      if (!changed && !resized && !untrusted && indexSec > entry.field(2)) {
-        out[i] = GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
-        continue;
-      }
-      if (!st.link && !conversions) {
-        conversions.emplace(repository, *settings, [&](const std::string & name) {
-          return std::ranges::any_of(range(name), [](const GitStatusEntry & named) {
-            return (named.entry.mode() >> 12) == GIT_MODE_TYPE_FILE;
-          });
-        });
-      }
-      // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
-      const uint8_t level = st.link ? GIT_CONVERTS_NONE : conversions->of(path);
-      if (level == GIT_CONVERTS_MORE) {
-        continue;  // the content git compares is what a filter or an encoding makes of it: unknown
-      }
-      if (resized && indexedSize != 0 && level == GIT_CONVERTS_NONE) {  // 0: git smudged a racily clean entry
-        out[i] = GIT_STATUS_MODIFIED;
-        continue;
-      }
-      uint8_t oid[32];
-      const uint8_t read = git_status_blob_id_(path, st.link, st.size, config.sha256, level == GIT_CONVERTS_EOL, oid);
-      if (read == GIT_BLOB_READ) {
-        out[i] = std::memcmp(oid, entry.oid, oidSize) == 0 ? GIT_STATUS_CLEAN : GIT_STATUS_MODIFIED;
-      }  // else unknown: gone or changed while read, or a CR a line-ending conversion would change
+      const uint8_t code = judge.of(path, entry);
+      out[i] = code == GIT_STATUS_RETYPED ? GIT_STATUS_MODIFIED : code;
     }
 
     if (!holders.empty()) [[unlikely]] {

@@ -135,6 +135,16 @@ export type NativeGitUntrackedArgs = [
   folders: readonly string[] | undefined,
 ];
 
+/** One gitChanges call's, as gitTracked's. */
+export type NativeGitChangesArgs = [
+  /** Index of GIT_UNTRACKED_MODES. */
+  untracked: number,
+  /** `undefined` = every folder. */
+  folders: readonly string[] | undefined,
+  /** Git reads `refs/replace`. */
+  replaced: boolean,
+];
+
 /** One gitDiffTrees call's, `folders` names from the top. */
 export type NativeGitDiffTreesArgs = [
   from: string,
@@ -513,6 +523,9 @@ export interface BindingExportNative {
   /** As gitTracked. */
   gitUntracked(this: void, repository: NativeGitRepository, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
   gitUntrackedSync(this: void, repository: NativeGitRepository, ...args: NativeGitUntrackedArgs): Buffer | null;
+  /** What git status --porcelain -z prints. */
+  gitChanges(this: void, repository: NativeGitRepository, ...args: NativeGitChangesArgs): Promise<Buffer | null>;
+  gitChangesSync(this: void, repository: NativeGitRepository, ...args: NativeGitChangesArgs): Buffer | null;
   /** What git diff -z prints. */
   gitDiffTrees(this: void, repository: NativeGitRepository, ...args: NativeGitDiffTreesArgs): Promise<Buffer | null>;
   gitDiffTreesSync(this: void, repository: NativeGitRepository, ...args: NativeGitDiffTreesArgs): Buffer | null;

@@ -35,6 +35,7 @@ namespace fast_fs_hash {
   struct GitDiffOptions {
     std::string from;
     std::string to;
+    bool fromNothing = false;  // in place of `from`: a HEAD with no commit yet
     bool toIndex = false;
     uint8_t format = GIT_DIFF_RAW;
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
@@ -62,12 +63,15 @@ namespace fast_fs_hash {
       uint8_t to[GIT_OID_MAX];
       Frame first{.whole = options.everything};
       if (
-        !this->readFolders_() || !this->objects_.id(options.from, from) ||
-        !this->store_->readTree(from, first.from.object, from)
+        !this->readFolders_() ||
+        (!options.fromNothing &&
+         (!this->objects_.id(options.from, from) || !this->store_->readTree(from, first.from.object, from)))
       ) {
         return false;
       }
-      setTree_(first.from);
+      if (!options.fromNothing) {
+        setTree_(first.from);
+      }
       bool same = false;
       if (options.toIndex) {
         if (!this->objects_.readIndex(this->repository_, options.indexFile)) {
@@ -78,7 +82,8 @@ namespace fast_fs_hash {
         first.to.folder = this->index_.root();
         if (first.to.folder != GitIndexTable::NONE) {
           const GitIndexTable::Folder & all = this->index_.folder(first.to.folder);
-          same = all.oid != nullptr && all.entries == first.to.high && this->sameOid_(all.oid, from);
+          same =
+            !options.fromNothing && all.oid != nullptr && all.entries == first.to.high && this->sameOid_(all.oid, from);
         }
       } else {
         if (!this->objects_.id(options.to, to) || !this->store_->readTree(to, first.to.object, to)) {
@@ -237,12 +242,12 @@ namespace fast_fs_hash {
           if (entry.mode == GIT_MODE_FOLDER) [[unlikely]] {
             return false;
           }
+          if (entry.intended() && entry.stage == 0) {
+            continue;
+          }
           item.mode = entry.mode;
           item.oid = entry.oid;
           item.unmerged = entry.stage != 0;
-          if (entry.intended && !item.unmerged) {
-            continue;
-          }
           return true;
         }
         if (slash == 0) [[unlikely]] {

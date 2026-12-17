@@ -113,6 +113,19 @@ export interface GitUntrackedOptions {
   folders?: readonly string[] | undefined;
 }
 
+/** Which untracked files {@link GitRepository.changes} lists, as git's `--untracked-files`: each, an untracked folder
+ *  as one entry, or none. */
+export type GitUntrackedMode = "all" | "normal" | "no";
+
+/** Options for {@link GitRepository.changes}. */
+export interface GitChangesOptions {
+  /** Default `"normal"`, git's own; `status.showUntrackedFiles` is not read. */
+  untracked?: GitUntrackedMode | undefined;
+  /** Files and folders to compare, literal names from the work tree's top (`"packages/a"`, `/`-separated). None
+   *  (`[]`) compares nothing. Default everything. */
+  folders?: readonly string[] | undefined;
+}
+
 /** Options for {@link GitRepository.config}. */
 export interface GitConfigOptions {
   /** `true`: only the entries of the repository's own config file (a linked worktree's main repository's) and of the

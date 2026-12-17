@@ -1,0 +1,461 @@
+/**
+ * git-changes-core.h — what git status --porcelain -z --no-renames prints, without a git process: HEAD's tree against
+ * the index, the index against the work tree, and the untracked files, from one read of the index and at once over pool
+ * threads. No answer, never a guess, where only git can tell. Keeps nothing between calls.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_CHANGES_CORE_H
+#define _FAST_FS_HASH_GIT_CHANGES_CORE_H
+
+#include "core/NonCopyable.h"
+#include "core/ThreadPool.h"
+#include "core/WalkCrew.h"
+#include "git/GitRepository.h"
+#include "git/git-config-files.h"
+#include "git/git-diff-core.h"
+#include "git/git-files.h"
+#include "git/git-index-core.h"
+#include "git/git-objects-core.h"
+#include "git/git-refs-core.h"
+#include "git/git-repository-core.h"
+#include "git/git-status-core.h"
+#include "git/git-tracked-core.h"
+#include "git/git-untracked-core.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace fast_fs_hash {
+
+  // GitChangesOptions::untracked: each value's index in the JS side's GIT_UNTRACKED_MODES.
+  inline constexpr uint8_t GIT_UNTRACKED_NO = 0;
+  inline constexpr uint8_t GIT_UNTRACKED_NORMAL = 1;
+  inline constexpr uint8_t GIT_UNTRACKED_ALL = 2;
+
+  struct GitChangesOptions {
+    uint8_t untracked = GIT_UNTRACKED_NORMAL;
+    bool everything = true;  // false: only what `folders` names
+    std::vector<std::string> folders;  // names from the top
+    bool replaced = true;  // git reads refs/replace
+  };
+
+  /** One call's answer. */
+  class GitChanges : NonCopyable {
+   public:
+    /** What one thread does at a time. */
+    struct Task {
+      enum Kind : uint8_t { START, HEAD, UNTRACKED, FOLDERS, FILES };
+
+      Kind kind = START;
+      uint32_t low = 0;
+      uint32_t high = 0;
+    };
+
+    GitChanges(GitRepository & repository, const GitChangesOptions & options, ThreadPool & pool) :
+      repository_(repository),
+      options_(options),
+      pool_(pool),
+      diff_{
+        .toIndex = true,
+        .format = GIT_DIFF_NAME_STATUS,
+        .everything = options.everything,
+        .folders = options.folders,
+        .replaced = options.replaced,
+      },
+      others_{
+        .directory = options.untracked == GIT_UNTRACKED_NORMAL,
+        .empty = false,
+        .everything = options.everything,
+        .folders = options.folders,
+      },
+      walk_(repository, others_, &pool) {}
+
+    /** The answer into `out`; false where only git can tell. */
+    bool run(std::string & out) {
+      if (!this->read_()) {
+        return false;
+      }
+      this->crew_ = new Crew(this->pool_, *this);  // gone with its last thread
+      this->crew_->run({Task{}});
+      if (this->failed_.load(std::memory_order_relaxed) || !this->submodules_()) {
+        return false;
+      }
+      if (this->full_) {
+        this->full_->settle();
+        if (!this->walk_.list(&*this->full_, this->untracked_)) {
+          return false;
+        }
+      }
+      this->write_(out);
+      return true;
+    }
+
+    /** HEAD's commit in hex, once run; empty before its first one. */
+    const std::string & head() const noexcept { return this->diff_.from; }
+
+    /** The crew's. */
+    void visit(const Task & task, int thread) noexcept {
+      if (this->failed_.load(std::memory_order_relaxed)) {
+        return;
+      }
+      bool told = true;
+      switch (task.kind) {
+        case Task::START: this->start_(); break;
+        case Task::HEAD: told = GitTreeDiff(this->repository_, this->objects_, this->diff_).run(this->staged_); break;
+        case Task::UNTRACKED: told = this->walk_.list(nullptr, this->untracked_); break;
+        case Task::FOLDERS: this->full_->ask(this->settings_().top, task.low, task.high); break;
+        case Task::FILES: told = this->files_(this->judge_(thread), task.low, task.high); break;
+      }
+      if (!told) {
+        this->failed_.store(true, std::memory_order_relaxed);
+      }
+    }
+
+   private:
+    // An unmerged entry's letters by the stages it has, the first in the lowest bit.
+    static constexpr std::array<std::string_view, 8> UNMERGED{"  ", "DD", "AU", "UD", "UA", "DU", "AA", "UU"};
+    static constexpr uint32_t FILES_AT_ONCE = 256;
+    static constexpr uint32_t FOLDERS_AT_ONCE = 512;
+
+    using Crew = WalkCrew<GitChanges, Task, 5>;
+
+    const GitSettings & settings_() const noexcept { return *this->objects_.settings; }
+
+    GitEntryJudge & judge_(int thread) {
+      std::optional<GitEntryJudge> & judge = this->judges_[static_cast<size_t>(thread)];
+      if (!judge) {
+        judge.emplace(
+          this->repository_, this->settings_(), this->settings_().top, this->stamp_, [this](const std::string & name) {
+            return this->objects_.index.mayHold(name);
+          }
+        );
+      }
+      return *judge;
+    }
+
+    /** All that comes before the work tree: the settings, the index, HEAD's commit. */
+    bool read_() {
+      const std::shared_ptr<const GitSettings> settings = this->repository_.openWhole(GitConfigFiles::ALL);
+      if (settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN) {
+        return false;
+      }
+      this->stamp_ = git_stamp_(this->repository_.indexFile(*settings), false);
+      const GitIndexTable & index = this->objects_.index;
+      if (
+        !this->objects_.open(this->repository_, settings, this->options_.replaced) ||
+        !this->objects_.readIndex(this->repository_, std::string()) || index.split()
+      ) {
+        return false;
+      }
+      GitRefStore refs(*settings);
+      GitResolvedRef head = refs.resolve("HEAD");
+      if (refs.failed() || head.kind == GitRefValue::Kind::ABSENT) {
+        return false;
+      }
+      this->diff_.fromNothing = head.kind != GitRefValue::Kind::OID;
+      this->diff_.from = this->diff_.fromNothing ? std::string() : std::move(head.oid);
+      if (this->options_.untracked != GIT_UNTRACKED_NO) {
+        if (!this->walk_.take(settings, index)) {
+          return false;
+        }
+        if (GitFullFolders::told(settings->top, settings->config.ignoreCase == 1)) {
+          this->full_.emplace(this->walk_.index());
+        }
+      }
+      return this->ask_(index.entries());
+    }
+
+    /** The entries asked for into asked_, false at one of a kind only git can tell. */
+    bool ask_(const std::vector<GitIndexTable::Entry> & entries) {
+      GitTrackedFolders folders;
+      if (
+        !this->options_.everything && !folders.read(this->options_.folders, this->settings_().config.precomposeUnicode)
+      ) {
+        return false;
+      }
+      this->asked_.reserve(entries.size());
+      for (uint32_t i = 0; i < entries.size(); ++i) {
+        const GitIndexTable::Entry & entry = entries[i];
+        const uint32_t type = entry.mode >> 12;
+        // A sparse index's folder, or flags no git so far writes
+        if (type == GIT_MODE_TYPE_FOLDER || (entry.extended & ~0x6000U) != 0) {
+          return false;
+        }
+        if (!this->options_.everything && !folders.hold(std::string(entry.text()), type == GIT_MODE_TYPE_GITLINK)) {
+          this->open_(i);
+          continue;
+        }
+        if (type == GIT_MODE_TYPE_GITLINK && entry.stage == 0) {
+          this->links_.push_back(static_cast<uint32_t>(this->asked_.size()));
+        }
+        this->asked_.push_back(i);
+      }
+      this->letters_.assign(this->asked_.size(), ' ');
+      return true;
+    }
+
+    /** Queues all there is to do: the newest is done first, so the longest last. */
+    void start_() {
+      std::vector<Task> tasks;
+      const auto ranges = [&tasks](Task::Kind kind, size_t count, uint32_t most) {
+        for (uint32_t low = 0; low < count; low += most) {
+          tasks.push_back({.kind = kind, .low = low, .high = std::min(low + most, static_cast<uint32_t>(count))});
+        }
+      };
+      ranges(Task::FILES, this->asked_.size(), FILES_AT_ONCE);
+      if (this->full_) {
+        ranges(Task::FOLDERS, this->walk_.index().folders().size(), FOLDERS_AT_ONCE);
+      }
+      tasks.push_back({.kind = Task::HEAD});
+      if (this->options_.untracked != GIT_UNTRACKED_NO && !this->full_) {
+        tasks.push_back({.kind = Task::UNTRACKED});
+      }
+      this->crew_->push(tasks);
+    }
+
+    /** The folder holding the `entry`th of the index's is to be opened: the disk may not have that entry's name. */
+    void open_(uint32_t entry) {
+      if (this->full_) {
+        this->full_->open(this->walk_.index().above(entry));
+      }
+    }
+
+    /** asked_'s from `low` to `high` against the work tree, but for submodules. */
+    bool files_(GitEntryJudge & judge, uint32_t low, uint32_t high) {
+      const GitIndexTable & index = this->objects_.index;
+      std::string path = this->settings_().top + "/";
+      const size_t base = path.size();
+      std::string name;
+      for (uint32_t i = low; i < high; ++i) {
+        const GitIndexTable::Entry & entry = index.entries()[this->asked_[i]];
+        if (entry.stage != 0) {
+          this->open_(this->asked_[i]);
+          continue;
+        }
+        if ((entry.mode >> 12) == GIT_MODE_TYPE_GITLINK) {
+          continue;
+        }
+        name = entry.text();
+        const GitIndexEntry fields = index.fields(entry);
+        if (judge.unchecked.holds(name, fields)) {
+          this->open_(this->asked_[i]);
+          continue;
+        }
+        path.replace(base, std::string::npos, name);
+        const uint8_t code = judge.of(path, fields);
+        if (code == GIT_STATUS_UNKNOWN) {
+          return false;
+        }
+        if (code != GIT_STATUS_CLEAN) {
+          this->letters_[i] = code == GIT_STATUS_DELETED ? 'D'
+            : code == GIT_STATUS_ADDED                   ? 'A'
+            : code == GIT_STATUS_RETYPED                 ? 'T'
+                                                         : 'M';
+        }
+        if (code == GIT_STATUS_DELETED || !git_is_ascii_(entry.text().substr(name.rfind('/') + 1))) {
+          this->open_(this->asked_[i]);
+        }
+      }
+      return true;
+    }
+
+    bool submodules_() {
+      for (const uint32_t i : this->links_) {
+        const GitIndexTable::Entry & entry = this->objects_.index.entries()[this->asked_[i]];
+        const std::string name(entry.text());
+        this->open_(this->asked_[i]);
+        if (
+          !this->judge_(0).unchecked.holds(name, this->objects_.index.fields(entry)) &&
+          !this->submodule_(this->settings_().top + "/" + name, entry.oid, this->letters_[i])
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    /** The submodule at `path`, at commit `oid` in the index: its letter, as git status started in it makes it. */
+    bool submodule_(const std::string & path, const uint8_t * oid, char & letter) {
+      const GitEntryKind kind = git_entry_kind_(path);
+      if (kind == GitEntryKind::GONE) {
+        letter = 'D';
+        return true;
+      }
+      const std::string above = path.substr(0, path.rfind('/'));
+      if ((kind != GitEntryKind::FILE && kind != GitEntryKind::FOLDER) || git_realpath_(above) != above) {
+        return false;
+      }
+      if (kind == GitEntryKind::FILE) {
+        letter = 'T';
+        return true;
+      }
+      if (!git_exists_(path + "/.git")) {
+        return true;  // not checked out
+      }
+      GitEnv env = this->repository_.env;
+      env.gitDir = ".git";
+      env.commonDir.reset();
+      env.workTree.reset();
+      env.indexFile.reset();
+      env.objects.reset();
+      env.alternates.clear();
+      GitRepository repository(path, std::move(env), true);
+      GitChangesOptions options{.untracked = this->options_.untracked};
+      if (!this->compared_() || !untrackedIn_(repository, options.untracked)) {
+        return false;
+      }
+      const auto changes = std::make_unique<GitChanges>(repository, options, this->pool_);
+      std::string inside;
+      if (!changes->run(inside) || changes->head().empty()) {
+        return false;
+      }
+      std::string commit;
+      git_append_hex_(commit, oid, this->objects_.oidSize);
+      if (!inside.empty() || commit != changes->head()) {
+        letter = 'M';
+      }
+      return true;
+    }
+
+    /** Whether no config has git status pass over a submodule's changes, as far as this reads it. */
+    bool compared_() const {
+      using namespace std::string_view_literals;
+      for (const GitConfigEntry & entry : this->settings_().entries.list) {
+        const std::string & key = entry.first;
+        if (key == "diff.ignoresubmodules" || (key.starts_with("submodule.") && key.ends_with(".ignore"))) {
+          return false;
+        }
+      }
+      std::string text;
+      if (!git_read_file_(this->settings_().top + "/.gitmodules", text)) {  // git reads the index's, else HEAD's
+        return this->options_.everything && !this->objects_.index.mayHold(".gitmodules") &&
+          this->staged_.find("D\0.gitmodules\0"sv) == std::string::npos;
+      }
+      return std::ranges::search(
+               text, "ignore"sv, {}, [](char byte) {
+                 return static_cast<char>(byte | 0x20);
+               }
+      ).empty();
+    }
+
+    /** What git status started in the submodule `repository` lists of its untracked files, unless `untracked` has it
+     *  list none. */
+    static bool untrackedIn_(GitRepository & repository, uint8_t & untracked) {
+      if (untracked == GIT_UNTRACKED_NO) {
+        return true;
+      }
+      untracked = GIT_UNTRACKED_NORMAL;
+      const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+      if (settings == nullptr) {
+        return false;
+      }
+      for (const auto & [key, value] : settings->entries.list) {
+        if (key != "status.showuntrackedfiles") {
+          continue;
+        }
+        if (value == "no") {
+          untracked = GIT_UNTRACKED_NO;
+        } else if (value == "normal") {
+          untracked = GIT_UNTRACKED_NORMAL;
+        } else if (value == "all") {
+          untracked = GIT_UNTRACKED_ALL;
+        } else {
+          return false;  // a boolean to a later git
+        }
+      }
+      return true;
+    }
+
+    static void append_(std::string & out, char staged, char work, std::string_view name) {
+      out += staged;
+      out += work;
+      out += ' ';
+      out += name;
+      out += '\0';
+    }
+
+    /** Both lists in the order of their names, then the untracked files. */
+    void write_(std::string & out) const {
+      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
+      std::string_view staged = this->staged_;  // a letter, a NUL, a name, a NUL
+      std::string_view next;  // the first's name
+      const auto look = [&] {
+        next = staged.empty() ? std::string_view() : staged.substr(2, staged.find('\0', 2) - 2);
+      };
+      const auto pass = [&] {
+        staged.remove_prefix(next.size() + 3);
+        look();
+      };
+      look();
+      for (size_t i = 0; i < this->asked_.size();) {
+        const GitIndexTable::Entry & entry = entries[this->asked_[i]];
+        const std::string_view name = entry.text();
+        for (; !staged.empty() && next < name; pass()) {
+          append_(out, staged.front(), ' ', next);
+        }
+        const bool both = !staged.empty() && next == name;
+        char first = both ? staged.front() : ' ';
+        char second = this->letters_[i++];
+        if (entry.stage != 0) {
+          uint32_t stages = 1U << (entry.stage - 1U);
+          for (; i < this->asked_.size() && entries[this->asked_[i]].text() == name; ++i) {
+            stages |= 1U << (entries[this->asked_[i]].stage - 1U);
+          }
+          first = UNMERGED[stages][0];
+          second = UNMERGED[stages][1];
+        }
+        if (first != ' ' || second != ' ') {
+          append_(out, first, second, name);
+        }
+        if (both) {
+          pass();
+        }
+      }
+      for (; !staged.empty(); pass()) {
+        append_(out, staged.front(), ' ', next);
+      }
+      for (std::string_view left = this->untracked_; !left.empty();) {
+        const std::string_view name = left.substr(0, left.find('\0'));
+        append_(out, '?', '?', name);
+        left.remove_prefix(name.size() + 1);
+      }
+    }
+
+    GitRepository & repository_;
+    const GitChangesOptions & options_;
+    ThreadPool & pool_;
+    GitDiffOptions diff_;
+    const GitUntrackedOptions others_;
+    GitRepositoryObjects objects_;
+    GitFileStamp stamp_;  // the index's, before it is read
+    GitUntrackedWalk walk_;
+    std::optional<GitFullFolders> full_;  // where the volume tells which folders the walk may pass over
+    std::vector<uint32_t> asked_;  // of the index's entries
+    std::vector<char> letters_;  // each of asked_'s, against the work tree
+    std::vector<uint32_t> links_;  // the submodules, in asked_
+    Crew * crew_ = nullptr;
+    std::optional<GitEntryJudge> judges_[Crew::THREADS];
+    std::atomic<bool> failed_{false};
+    std::string staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it
+    std::string untracked_;
+  };
+
+  /** options' answer into `out`; false where only git can tell. */
+  inline bool git_changes_run(
+    GitRepository & repository, const GitChangesOptions & options, ThreadPool * pool, std::string & out
+  ) {
+    return pool != nullptr && GitChanges(repository, options, *pool).run(out);
+  }
+
+}  // namespace fast_fs_hash
+
+#endif

@@ -395,11 +395,17 @@ namespace fast_fs_hash {
   /** What git's add may do to a path's bytes, by its attributes and core.autocrlf (convert.c's convert_attrs). */
   class GitConversions {
    public:
-    GitConversions(GitRepository & repository, const GitSettings & settings, GitAttributeValues::InIndex inIndex) :
+    /** `top`, `inIndex`: GitAttributeValues'. */
+    GitConversions(
+      GitRepository & repository,
+      const GitSettings & settings,
+      const std::string & top,
+      GitAttributeValues::InIndex inIndex
+    ) :
       values_(
         repository,
         settings,
-        settings.place->spelled,
+        top,
         std::move(inIndex),
         {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"}
       ),

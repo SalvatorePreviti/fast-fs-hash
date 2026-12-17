@@ -100,6 +100,7 @@ export type {
 } from "./core/public-types";
 export type {
   GitAheadBehind,
+  GitChangesOptions,
   GitConfigEntry,
   GitConfigOptions,
   GitDiffFormat,
@@ -115,6 +116,7 @@ export type {
   GitStatusOptions,
   GitTrackedOptions,
   GitTreeOptions,
+  GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
 } from "./git/git-types";
