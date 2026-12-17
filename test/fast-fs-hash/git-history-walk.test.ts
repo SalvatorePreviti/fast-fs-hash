@@ -26,7 +26,7 @@ import {
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import type { History } from "./_git-history-repo";
-import { Git, pairsOf, reach, shape } from "./_git-history-repo";
+import { FORMATS, Git, pairsOf, reach, shape } from "./_git-history-repo";
 import { tmpRoot } from "./_tmp-root";
 
 const git = new Git(tmpRoot("git-history-walk"));
@@ -90,9 +90,9 @@ function compare(dir: string, { ids, parents, times }: History, all: readonly To
 }
 
 /** A repository of a generated history, with what git told of `count` pairs before a commit-graph was there. */
-function generated(seed: number, count: number, skewed: boolean, ...args: string[]) {
+function generated(seed: number, count: number, skewed: boolean, formats?: readonly string[]) {
   const { parents, times } = shape(seed, SIZE, skewed);
-  const dir = git.init(...args);
+  const dir = git.init(formats);
   const history = git.import(dir, parents, times);
   return { dir, history, told: tell(dir, history.ids, pairsOf(seed, SIZE, count)) };
 }
@@ -127,10 +127,10 @@ const STATES: Record<string, (dir: string) => void> = {
 
 describe("questions about pairs of commits", () => {
   describe.each([
-    ["true", false],
-    ["skewed", true],
-  ])("with %s clocks", (_, skewed) => {
-    const { dir, history, told } = generated(skewed ? 2 : 1, 60, skewed);
+    ["true clocks", false, []],
+    ...FORMATS.map(([name, formats]) => [`skewed clocks, in ${name}`, true, formats] as const),
+  ] as const)("with %s", (_, skewed, formats) => {
+    const { dir, history, told } = generated(skewed ? 2 : 1, 30, skewed, formats);
 
     it.each(Object.keys(STATES))("are answered as git's full walks tell, with %s", (state) => {
       rmSync(graphs(dir), { recursive: true, force: true });
@@ -138,13 +138,6 @@ describe("questions about pairs of commits", () => {
       expect(told.some((pair) => pair.bases.length > 1)).toBe(true);
       compare(dir, history, told);
     });
-  });
-
-  it("are answered in a SHA-256 repository", () => {
-    const { dir, history, told } = generated(3, 10, true, "--object-format=sha256");
-    compare(dir, history, told);
-    STATES["a commit-graph behind the refs"]!(dir);
-    compare(dir, history, told);
   });
 
   it("are answered where a generation is further from its commit's time than 31 bits hold", () => {
@@ -160,35 +153,38 @@ describe("questions about pairs of commits", () => {
     compare(dir, history, told);
   });
 
-  it("take tags for their commits and tell no common history from no answer", async () => {
-    const dir = git.init();
-    const ids = git.import(dir, [[], [0], [0], [1, 2], []], [10, 20, 30, 40, 50]).ids;
-    git.run(dir, ["tag", "-a", "-m", "t", "v1", "b1"]);
-    git.run(dir, ["tag", "-a", "-m", "t", "v1-again", "v1"]);
-    git.run(dir, ["tag", "-a", "-m", "t", "of-tree", "b1^{tree}"]);
-    expect(gitMergeBasesSync("v1-again", "b2", at(dir))).toEqual([ids[0]]);
-    expect(gitMergeBasesSync("b1", "b1", at(dir))).toEqual([ids[1]]);
-    expect(gitMergeBasesSync("b3", "b4", at(dir))).toEqual([]);
-    expect(gitIsAncestorSync("v1", "b3", at(dir))).toBe(true);
-    expect(gitIsAncestorSync("b1", "v1-again", at(dir))).toBe(true);
-    expect(gitIsAncestorSync("b4", "b3", at(dir))).toBe(false);
-    expect(gitAheadBehindSync("b3", "b4", at(dir))).toEqual({ ahead: 4, behind: 1 });
-    expect(gitAheadBehindSync("v1", "b1", at(dir))).toEqual({ ahead: 0, behind: 0 });
-    for (const revision of ["of-tree", "b1^{tree}", "none", "@{1}", "f".repeat(40)]) {
-      expect(gitMergeBasesSync(revision, "b1", at(dir)), revision).toBeNull();
-      expect(gitIsAncestorSync("b1", revision, at(dir)), revision).toBeNull();
-      expect(gitAheadBehindSync(revision, "b1", at(dir)), revision).toBeNull();
-    }
-    expect(await gitMergeBases("b1", "b2", at(dir))).toEqual([ids[0]]);
-    expect(await gitIsAncestor("b1", "b3", at(dir))).toBe(true);
-    expect(await gitAheadBehind("b1", "b2", at(dir))).toEqual({ ahead: 1, behind: 1 });
-  });
+  it.each(FORMATS)(
+    "take tags for their commits and tell no common history from no answer, in %s",
+    async (_, formats) => {
+      const dir = git.init(formats);
+      const ids = git.import(dir, [[], [0], [0], [1, 2], []], [10, 20, 30, 40, 50]).ids;
+      git.run(dir, ["tag", "-a", "-m", "t", "v1", "b1"]);
+      git.run(dir, ["tag", "-a", "-m", "t", "v1-again", "v1"]);
+      git.run(dir, ["tag", "-a", "-m", "t", "of-tree", "b1^{tree}"]);
+      expect(gitMergeBasesSync("v1-again", "b2", at(dir))).toEqual([ids[0]]);
+      expect(gitMergeBasesSync("b1", "b1", at(dir))).toEqual([ids[1]]);
+      expect(gitMergeBasesSync("b3", "b4", at(dir))).toEqual([]);
+      expect(gitIsAncestorSync("v1", "b3", at(dir))).toBe(true);
+      expect(gitIsAncestorSync("b1", "v1-again", at(dir))).toBe(true);
+      expect(gitIsAncestorSync("b4", "b3", at(dir))).toBe(false);
+      expect(gitAheadBehindSync("b3", "b4", at(dir))).toEqual({ ahead: 4, behind: 1 });
+      expect(gitAheadBehindSync("v1", "b1", at(dir))).toEqual({ ahead: 0, behind: 0 });
+      for (const revision of ["of-tree", "b1^{tree}", "none", "@{1}", "f".repeat(64)]) {
+        expect(gitMergeBasesSync(revision, "b1", at(dir)), revision).toBeNull();
+        expect(gitIsAncestorSync("b1", revision, at(dir)), revision).toBeNull();
+        expect(gitAheadBehindSync(revision, "b1", at(dir)), revision).toBeNull();
+      }
+      expect(await gitMergeBases("b1", "b2", at(dir))).toEqual([ids[0]]);
+      expect(await gitIsAncestor("b1", "b3", at(dir))).toBe(true);
+      expect(await gitAheadBehind("b1", "b2", at(dir))).toEqual({ ahead: 1, behind: 1 });
+    },
+  );
 });
 
 describe("gitLog", () => {
-  it("starts at HEAD or at several revisions, and stops at the limit", async () => {
+  it.each(FORMATS)("starts at HEAD or at several revisions, and stops at the limit, in %s", async (_, formats) => {
     const { parents, times } = shape(4, 120, true);
-    const dir = git.init();
+    const dir = git.init(formats);
     git.import(dir, parents, times);
     git.run(dir, ["update-ref", "HEAD", "b119"]);
     const same = (options: Parameters<typeof gitLogSync>[0], ...args: string[]) => {
@@ -206,7 +202,7 @@ describe("gitLog", () => {
     expect(gitLogSync({ ...at(dir), from: [] })).toEqual([]);
     same({ from: ["b90", "b90^{tree}"] }, "b90", "b90^{tree}");
     expect(same({ from: "b90^{tree}" }, "b90^{tree}")).toEqual([]);
-    for (const from of ["none", "@{1}", "f".repeat(40)]) {
+    for (const from of ["none", "@{1}", "f".repeat(64)]) {
       expect(gitLogSync({ ...at(dir), from }), from).toBeNull();
       expect(gitLogSync({ ...at(dir), not: from }), from).toBeNull();
     }
@@ -291,9 +287,9 @@ describe("gitLog", () => {
 });
 
 describe("gitRefsMerged", () => {
-  it("lists the refs git for-each-ref --merged does", async () => {
+  it.each(FORMATS)("lists the refs git for-each-ref --merged does, in %s", async (_, formats) => {
     const { parents, times } = shape(6, 100, true);
-    const dir = git.init();
+    const dir = git.init(formats);
     git.import(dir, parents, times);
     git.run(dir, ["tag", "-a", "-m", "t", "v1", "b40"]);
     git.run(dir, ["tag", "-a", "-m", "t", "v1-again", "v1"]);
@@ -316,7 +312,9 @@ describe("gitRefsMerged", () => {
     }
     const options = { ...at(dir), mergedInto: "b99" };
     expect(await gitRefsMerged(options)).toEqual(gitRefsMergedSync(options));
-    writeFileSync(join(dir, ".git/refs/heads/missing"), `${"1".repeat(40)}\n`);
+    const missing = git.line(dir, "commit-tree", "b1^{tree}", "-m", "missing");
+    git.run(dir, ["update-ref", "refs/heads/missing", missing]);
+    rmSync(join(dir, ".git/objects", missing.slice(0, 2), missing.slice(2)), { force: true });
     expect(gitRefsMergedSync(options)!.map((ref) => ref.name)).not.toContain("refs/heads/missing");
     for (const mergedInto of ["tree", "none", "@{1}"]) {
       expect(gitRefsMergedSync({ ...at(dir), mergedInto }), mergedInto).toBeNull();
@@ -325,13 +323,20 @@ describe("gitRefsMerged", () => {
 });
 
 describe("a history cut or changed", () => {
-  it("ends where a shallow clone's does, whatever a commit-graph holds", () => {
+  it.each(FORMATS)("ends where a shallow clone's does, whatever a commit-graph holds, in %s", (_, formats) => {
     const { parents, times } = shape(7, 80, true);
-    const dir = git.init();
+    const dir = git.init(formats);
     git.import(dir, parents, times);
     git.run(dir, ["update-ref", "HEAD", "b79"]);
-    const clone = join(git.root, "shallow");
-    git.run(git.root, ["clone", "-q", "--depth=6", `file://${dir}`, clone]);
+    const clone = `${dir}-shallow`;
+    git.run(git.root, [
+      "clone",
+      "-q",
+      ...formats.filter((option) => option.startsWith("--ref")),
+      "--depth=6",
+      `file://${dir}`,
+      clone,
+    ]);
     STATES["a commit-graph"]!(dir);
     writeFileSync(join(dir, ".git/shallow"), readFileSync(join(clone, ".git/shallow")));
     for (const root of [clone, dir]) {
@@ -351,30 +356,33 @@ describe("a history cut or changed", () => {
     expect(gitLogSync(at(dir))).toBeNull();
   });
 
-  it("is git's to tell where commits are grafted, objects replaced or variables name other files", () => {
-    const dir = git.init();
-    const ids = git.import(dir, [[], [0], [1]], [1, 2, 3]).ids;
-    const ask = (env = git.env) => gitLogSync({ root: dir, env, from: "b2" });
-    const full = [...ids].reverse();
-    expect(ask()).toEqual(full);
-    for (const name of ["GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_REFERENCE_BACKEND"]) {
-      expect(ask({ ...git.env, [name]: "x" }), name).toBeNull();
-    }
-    expect(ask({ ...git.env, GIT_OBJECT_DIRECTORY: "" })).toBeNull();
-    expect(ask({ ...git.env, GIT_OBJECT_DIRECTORY: "objects" })).toBeNull();
-    const grafts = join(dir, ".git/info/grafts");
-    mkdirSync(join(dir, ".git/info"), { recursive: true });
-    writeFileSync(grafts, `${ids[2]} ${ids[0]}\n`);
-    expect(git.lines(dir, "rev-list", "b2")).toEqual([ids[2], ids[0]]);
-    expect(ask()).toBeNull();
-    writeFileSync(grafts, "");
-    expect(ask()).toEqual(full);
-    git.run(dir, ["replace", ids[1]!, ids[0]!]);
-    expect(git.lines(dir, "rev-list", "b2")).toHaveLength(2);
-    expect(ask()).toBeNull();
-    const env = { ...git.env, GIT_NO_REPLACE_OBJECTS: "1" };
-    expect(ask(env)).toEqual(git.run(dir, ["rev-list", "b2"], undefined, env).toString().trim().split("\n"));
-  });
+  it.each(FORMATS)(
+    "is git's to tell where commits are grafted, objects replaced or variables name other files, in %s",
+    (_, formats) => {
+      const dir = git.init(formats);
+      const ids = git.import(dir, [[], [0], [1]], [1, 2, 3]).ids;
+      const ask = (env = git.env) => gitLogSync({ root: dir, env, from: "b2" });
+      const full = [...ids].reverse();
+      expect(ask()).toEqual(full);
+      for (const name of ["GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_REFERENCE_BACKEND"]) {
+        expect(ask({ ...git.env, [name]: "x" }), name).toBeNull();
+      }
+      expect(ask({ ...git.env, GIT_OBJECT_DIRECTORY: "" })).toBeNull();
+      expect(ask({ ...git.env, GIT_OBJECT_DIRECTORY: "objects" })).toBeNull();
+      const grafts = join(dir, ".git/info/grafts");
+      mkdirSync(join(dir, ".git/info"), { recursive: true });
+      writeFileSync(grafts, `${ids[2]} ${ids[0]}\n`);
+      expect(git.lines(dir, "rev-list", "b2")).toEqual([ids[2], ids[0]]);
+      expect(ask()).toBeNull();
+      writeFileSync(grafts, "");
+      expect(ask()).toEqual(full);
+      git.run(dir, ["replace", ids[1]!, ids[0]!]);
+      expect(git.lines(dir, "rev-list", "b2")).toHaveLength(2);
+      expect(ask()).toBeNull();
+      const env = { ...git.env, GIT_NO_REPLACE_OBJECTS: "1" };
+      expect(ask(env)).toEqual(git.run(dir, ["rev-list", "b2"], undefined, env).toString().trim().split("\n"));
+    },
+  );
 
   it("gives no answer past an object that is gone, but where the commit-graph tells as it does git", () => {
     const dir = git.init();
@@ -401,9 +409,11 @@ describe("a history cut or changed", () => {
   });
 });
 
-describe("a commit-graph that cannot be used whole", () => {
-  const { dir, history, told } = generated(8, 4, true);
+describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, formats) => {
+  const { dir, history, told } = generated(8, 4, true, formats);
   const { ids, parents, times } = history;
+  const idSize = ids[0]!.length / 2;
+  const rowSize = idSize + 16;
   const file = join(graphs(dir), "commit-graph");
   git.run(dir, ["commit-graph", "write", "--reachable"]);
   const whole = readFileSync(file);
@@ -423,7 +433,7 @@ describe("a commit-graph that cannot be used whole", () => {
     empty: () => Buffer.alloc(0),
     "of another format": (bytes) => void bytes.write("XXXX", 0, "latin1"),
     "of another version": (bytes) => void (bytes[4] = 9),
-    "of another hash": (bytes) => void (bytes[5] = 2),
+    "of another hash": (bytes) => void (bytes[5] = 3 - bytes[5]!),
     "with no table of ids": (bytes) => void rename(bytes, "OIDL"),
     "with no table of first bytes": (bytes) => void rename(bytes, "OIDF"),
     "with no table of commits": (bytes) => void rename(bytes, "CDAT"),
@@ -444,7 +454,7 @@ describe("a commit-graph that cannot be used whole", () => {
     "of a git that wrote no levels": (bytes) => {
       const rows = chunk(bytes, "CDAT");
       for (let i = 0; i < SIZE; ++i) {
-        const level = rows + i * 36 + 28;
+        const level = rows + i * rowSize + idSize + 8;
         bytes.writeUInt32BE(bytes.readUInt32BE(level) & 3, level);
       }
     },
@@ -463,13 +473,13 @@ describe("a commit-graph that cannot be used whole", () => {
     const rows = chunk(whole, "CDAT");
     const inEach = (bytes: Buffer, value: number, offset: number) => {
       for (let i = 0; i < SIZE; ++i) {
-        bytes.writeUInt32BE(value, rows + i * 36 + offset);
+        bytes.writeUInt32BE(value, rows + i * rowSize + idSize + offset);
       }
     };
     const changes: Record<string, (bytes: Buffer) => void> = {
-      first: (bytes) => inEach(bytes, 0x00ffffff, 20),
-      second: (bytes) => inEach(bytes, 0x00ffffff, 24),
-      listed: (bytes) => inEach(bytes, 0x8fffffff, 24),
+      first: (bytes) => inEach(bytes, 0x00ffffff, 0),
+      second: (bytes) => inEach(bytes, 0x00ffffff, 4),
+      listed: (bytes) => inEach(bytes, 0x8fffffff, 4),
       "in the list": (bytes) => void bytes.writeUInt32BE(0x00ffffff, chunk(bytes, "EDGE")),
     };
     for (const [name, change] of Object.entries(changes)) {
@@ -487,7 +497,7 @@ describe("a commit-graph that cannot be used whole", () => {
   });
 
   it("is used as far as its chain holds", () => {
-    const chained = git.init();
+    const chained = git.init(formats);
     git.import(chained, parents, times);
     STATES["a chain of them, behind the refs"]!(chained);
     const folder = join(graphs(chained), "commit-graphs");
@@ -517,7 +527,7 @@ describe("a commit-graph that cannot be used whole", () => {
 
   it("is read from an alternate too", () => {
     git.run(dir, ["commit-graph", "write", "--stdin-commits"], `${ids[100]}\n`);
-    const borrower = git.init();
+    const borrower = git.init(formats);
     writeFileSync(join(borrower, ".git/objects/info/alternates"), `${join(dir, ".git/objects")}\n`);
     compare(borrower, history, told);
     for (const commit of [150, 299]) {

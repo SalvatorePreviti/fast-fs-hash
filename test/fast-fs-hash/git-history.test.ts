@@ -14,7 +14,7 @@ import {
 } from "fast-fs-hash/git-history";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { Git, shape } from "./_git-history-repo";
+import { FORMATS, Git, shape } from "./_git-history-repo";
 import { tmpRoot } from "./_tmp-root";
 
 const git = new Git(tmpRoot("git-history"));
@@ -32,8 +32,8 @@ function parsed(dir: string, revision: string): string | null {
 }
 
 /** A repository of two commits, a merge, tags of each kind, a submodule and names that could be ids. */
-function names(...args: string[]): { dir: string; first: string; head: string } {
-  const dir = git.init(...args);
+function names(formats?: readonly string[]): { dir: string; first: string; head: string } {
+  const dir = git.init(formats);
   mkdirSync(join(dir, "a/b"), { recursive: true });
   for (const [name, content] of Object.entries({ "a/b/f": "1", "a/g": "2", "a.x": "3", top: "3", "a-b": "" })) {
     writeFileSync(join(dir, name), content);
@@ -70,7 +70,7 @@ function names(...args: string[]): { dir: string; first: string; head: string } 
   return { dir, first, head };
 }
 
-describe("gitResolve", () => {
+describe.each(FORMATS)("gitResolve, in %s", (_, formats) => {
   const told = (first: string): string[] => [
     ...`
       HEAD @ main heads/main refs/heads/main origin origin/main both of/both gone none refs/heads -x a..b
@@ -99,8 +99,8 @@ describe("gitResolve", () => {
     ...["", "^0", "^{}", "^{object}", ":a"].map((rest) => "f".repeat(first.length) + rest),
   ];
 
-  it.each([["sha1"], ["sha256"]])("gives the id git rev-parse does, loose and packed, in %s", (format) => {
-    const { dir, first, head } = names(`--object-format=${format}`);
+  it("gives the id git rev-parse does, loose and packed", () => {
+    const { dir, first, head } = names(formats);
     const revisions = told(first);
     const expected = revisions.map((revision) => parsed(dir, revision));
     expect(expected.filter((id) => id === null).length).toBeGreaterThan(40);
@@ -119,7 +119,7 @@ describe("gitResolve", () => {
   });
 
   it("leaves the forms that read a log, the index, messages or the working directory to git", () => {
-    const { dir, first } = names();
+    const { dir, first } = names(formats);
     const revisions = [
       "HEAD@{0}",
       "@{1}",
@@ -148,17 +148,17 @@ describe("gitResolve", () => {
   });
 
   it("gives nothing for a branch with no commit yet, and no answer outside a repository", async () => {
-    const dir = git.init();
+    const dir = git.init(formats);
     expect(gitResolveSync(["HEAD", "main", "HEAD^"], at(dir))).toEqual([null, null, null]);
     expect(gitResolveSync([], at(dir))).toEqual([]);
     expect(gitResolveSync(["HEAD"], at(git.root))).toBeNull();
-    const full = names().dir;
+    const full = names(formats).dir;
     const revisions = ["HEAD", "none", "@{1}"];
     expect(await gitResolve(revisions, at(full))).toEqual(gitResolveSync(revisions, at(full)));
   });
 
   it("takes of the objects a short id starts the one that fits what follows it, as git does", () => {
-    const dir = git.init();
+    const dir = git.init(formats);
     const { parents, times } = shape(1, 500, false);
     git.import(dir, parents, times);
     const blobs = Array.from({ length: 2000 }, (_, i) => `blob\ndata <<.\n${i}\n.\n\n`);
@@ -190,12 +190,28 @@ describe("gitResolve", () => {
     expect(gitLogSync({ ...at(dir), from: commit })).toEqual(git.lines(dir, "log", "--format=%H", commit));
   });
 
+  it("reads a linked work tree and a bare repository, found from a folder in it too", () => {
+    const { dir, first, head } = names(formats);
+    const linked = join(git.root, `linked-${first}`);
+    git.run(dir, ["worktree", "add", "-q", "--detach", linked, first]);
+    const entry = parsed(dir, `${first}:a/g`);
+    expect(gitResolveSync(["HEAD", "main", "HEAD:a/g"], at(join(linked, "a")))).toEqual([first, head, entry]);
+    const bare = git.init([...formats, "--bare"]);
+    git.run(dir, ["push", "-q", bare, "main"]);
+    for (const root of [bare, join(bare, "objects")]) {
+      expect(gitResolveSync(["HEAD", "main~2:a/g"], at(root)), root).toEqual([head, entry]);
+    }
+  });
+
   it("takes a tag and its commit that share a short id for two", () => {
-    const dir = git.init();
+    const dir = git.init(formats);
     const commit = git.import(dir, [[]], [5]).ids[0]!;
     const digits = commit.slice(0, 4);
     const tagOf = (i: number) => `object ${commit}\ntype commit\ntag t\ntagger t <t@t> ${i} +0000\n\nt\n`;
-    const idOf = (text: string) => createHash("sha1").update(`tag ${text.length}\0${text}`).digest("hex");
+    const idOf = (text: string) =>
+      createHash(commit.length === 40 ? "sha1" : "sha256")
+        .update(`tag ${text.length}\0${text}`)
+        .digest("hex");
     let seconds = 0;
     while (!idOf(tagOf(seconds)).startsWith(digits)) {
       ++seconds;
@@ -210,8 +226,8 @@ describe("gitResolve", () => {
   });
 
   it("finds an object in an alternate, and in a pack a repack replaces", () => {
-    const { dir, first } = names();
-    const borrower = git.init();
+    const { dir, first } = names(formats);
+    const borrower = git.init(formats);
     writeFileSync(join(borrower, ".git/objects/info/alternates"), `${join(dir, ".git/objects")}\n`);
     const revisions = [`${first}^0`, first.slice(0, 10), `${first}:a/b/f`];
     const expected = [first, first, parsed(dir, `${first}:a/b/f`)];
@@ -221,8 +237,8 @@ describe("gitResolve", () => {
   });
 
   it("does not tell a missing object from one a partial clone has still to fetch", () => {
-    const dir = names().dir;
-    const missing = "e".repeat(40);
+    const dir = names(formats).dir;
+    const missing = "e".repeat(git.line(dir, "rev-parse", "HEAD").length);
     expect(gitResolveSync([`${missing}^0`, "eeeeeeee"], at(dir))).toEqual([null, null]);
     expect(gitReadSync([missing], at(dir))).toEqual([null]);
     git.run(dir, ["repack", "-adq"]);
@@ -241,9 +257,9 @@ describe("gitResolve", () => {
   });
 });
 
-describe("gitRead", () => {
+describe.each(FORMATS)("gitRead, in %s", (_, formats) => {
   it("gives each object as git cat-file --batch does", async () => {
-    const { dir, first } = names();
+    const { dir, first } = names(formats);
     const bytes = Buffer.from([0, 10, 255, 13, 10, 0]);
     const binary = git.write(dir, "blob", bytes);
     const large = git.write(dir, "blob", Buffer.alloc(3 << 20, "line\n"));
@@ -272,12 +288,12 @@ describe("gitRead", () => {
     expect(read.at(-1)).toBeUndefined();
     expect(read[5]!.data).toEqual(bytes);
     expect(await gitRead(revisions, at(dir))).toEqual(read);
-    const empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    const empty = git.run(dir, ["hash-object", "-t", "tree", "--stdin"], "").toString().trim();
     expect(gitReadSync([empty], at(dir))).toEqual([{ id: empty, type: "tree", data: Buffer.alloc(0) }]);
   });
 
   it("tells an object that does not read from one that is missing", () => {
-    const dir = names().dir;
+    const dir = names(formats).dir;
     const id = git.line(dir, "rev-parse", "HEAD:top");
     const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
     rmSync(path, { force: true });
@@ -299,8 +315,8 @@ describe("gitTree", () => {
     return expected;
   }
 
-  it.each([["sha1"], ["sha256"]])("gives git ls-tree's records, of the names asked alone too, in %s", (format) => {
-    const dir = names(`--object-format=${format}`).dir;
+  it.each(FORMATS)("gives git ls-tree's records, of the names asked alone too, in %s", (_, formats) => {
+    const dir = names(formats).dir;
     const asked =
       `a|a/|a/b|a/b/|a a/b|a a/b/|a/b a/b/f|a/ a|a/g|top|top/|top top|sub|sub/|sub/x|a/b/f|a/b/f/|a/b/f/x|none`
         .concat("|a/none|a.x a|a-|*|a/b top none")
@@ -317,8 +333,8 @@ describe("gitTree", () => {
     }
   });
 
-  it("gives modes as git prints them, and a tree as deep as they come", async () => {
-    const dir = git.init();
+  it.each(FORMATS)("gives modes as git prints them, and a tree as deep as they come, in %s", async (_, formats) => {
+    const dir = git.init(formats);
     const blob = git.write(dir, "blob", "x");
     const entry = (mode: string, name: string, id: string) =>
       Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);

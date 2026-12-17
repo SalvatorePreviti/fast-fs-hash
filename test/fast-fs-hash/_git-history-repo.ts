@@ -9,7 +9,12 @@ import { numbers } from "./_git-untracked-tree";
 export type Env = Record<string, string | undefined>;
 
 const [major, minor] = execFileSync("git", ["version"], { encoding: "utf8" }).match(/\d+/g)!.map(Number);
-export const gitIs = (least: number): boolean => major! > 2 || (major === 2 && minor! >= least);
+
+/** `git init`'s options for the formats git 2 makes a repository in and those git 3 does, as this git knows them. */
+export const FORMATS: readonly (readonly [string, readonly string[]])[] = [
+  ["git 2's formats", ["--object-format=sha1"]],
+  ["git 3's formats", ["--object-format=sha256", ...(major! > 2 || minor! >= 45 ? ["--ref-format=reftable"] : [])]],
+];
 
 /** Without the upkeep a command may leave running, which would move the objects under the test. */
 const QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.file.allow=always"];
@@ -73,7 +78,7 @@ export class Git {
     return this.run(cwd, args).toString("latin1").split("\n").filter(Boolean);
   }
 
-  public init(...args: string[]): string {
+  public init(args: readonly string[] = []): string {
     const dir = join(this.root, `r${this.seq++}`);
     mkdirSync(dir);
     this.run(dir, ["init", "-q", "-b", "main", ...args]);
