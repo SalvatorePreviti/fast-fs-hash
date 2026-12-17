@@ -12,7 +12,6 @@
 #include "git/git-files.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -49,7 +48,6 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitFolderFiles> files;
     std::vector<GitFrame> frames;
     bool told = true;
-    bool failed = false;
     bool ignored = false;  // the folder is, so each entry is
     bool dirOnly = false;  // a line of `frames` is for folders only
   };
@@ -79,8 +77,15 @@ namespace fast_fs_hash {
       told_(told),
       revalidate_(revalidate) {}
 
-    /** A new call's number, by which of() knows what was asked of the disk since. */
-    uint64_t begin() noexcept { return ++this->calls_; }
+    /** A new call's number, by which of() knows what was asked of the disk since. Past KEPT_MAX folders it forgets
+     * them, unless they are to stay as read. */
+    uint64_t begin() {
+      const std::scoped_lock lock(this->mutex_);
+      if (this->revalidate_ && this->folders_.size() > KEPT_MAX) [[unlikely]] {
+        this->folders_.clear();
+      }
+      return ++this->calls_;
+    }
 
     /** GIT_IGNORED_* for `path`, below the top, by the rules of the innermost repository holding it; `folder`: it is
      *  judged as one, whatever is on disk. */
@@ -101,9 +106,11 @@ namespace fast_fs_hash {
     }
 
    private:
+    static constexpr size_t KEPT_MAX = size_t{1} << 15;  // some 20 MB
+
     struct Held {
       std::shared_ptr<const GitFolderRules> rules;
-      uint64_t asked = 0;  // the last call begun when the disk was asked
+      uint64_t asked = 0;  // the call the disk was asked for, the folders above asked for it or a later one
     };
 
     bool judged_(const GitFolderRules & rules, const std::string & path, bool folder) const noexcept {
@@ -114,10 +121,9 @@ namespace fast_fs_hash {
     /** `folder`'s rules, the top's or below it, as they are or were since `call` began. */
     const std::shared_ptr<const GitFolderRules> & folder_(const std::string & folder, uint64_t call) {
       Held & held = this->folders_[folder];
-      if (held.rules != nullptr && (!this->revalidate_ || (held.asked >= call && !held.rules->failed))) {
+      if (held.rules != nullptr && (!this->revalidate_ || held.asked >= call)) {
         return held.rules;
       }
-      const uint64_t asked = this->calls_;
       std::shared_ptr<const GitFolderRules> above;
       if (folder.size() > this->top_.size()) {
         above = this->folder_(folder.substr(0, folder.rfind('/')), call);
@@ -133,7 +139,7 @@ namespace fast_fs_hash {
       if (moved || files != held.rules->files) {
         held.rules = joined_(above, files, folder.size());
       }
-      held.asked = asked;
+      held.asked = call;
       return held.rules;
     }
 
@@ -146,7 +152,6 @@ namespace fast_fs_hash {
       rules->above = above;
       rules->files = files;
       rules->told = files->told && (above == nullptr || above->told);
-      rules->failed = files->failed || (above != nullptr && above->failed);
       if (!rules->told) {
         return rules;
       }
@@ -249,8 +254,8 @@ namespace fast_fs_hash {
     const bool told_;
     const bool revalidate_;
     const IgnoreSet none_;  // no rules but git's
-    std::atomic<uint64_t> calls_{0};
-    std::mutex mutex_;
+    std::mutex mutex_;  // the two below
+    uint64_t calls_ = 0;
     std::unordered_map<std::string, Held> folders_;
   };
 

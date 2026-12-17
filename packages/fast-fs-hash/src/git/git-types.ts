@@ -17,8 +17,9 @@ export interface GitRepositoryOptions {
    *
    *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored} and
    *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path and
-   *  what that folder is. Read at each call in both cases: the index, the refs, the objects, the attributes files, the
-   *  ignore files of {@link GitRepository.untracked} and the paths asked about. */
+   *  what that folder is, which grow with the folders asked about, to a bound when `true`. Read at each call in both
+   *  cases: the index, the refs, the objects, the attributes files, the ignore files of {@link GitRepository.untracked}
+   *  and the paths asked about. */
   revalidate?: boolean | undefined;
 }
 
@@ -72,7 +73,7 @@ export interface GitStatusOptions {
    *
    * An untracked file answers `"unknown"` where only git can tell its rules: a `.gitignore` above it is marked
    * skip-worktree; its name is not ASCII under `core.precomposeUnicode`; or {@link GitRepository.isIgnored} answers
-   * `null` for every path.
+   * `null` for it.
    */
   ignored?: boolean | undefined;
 }
