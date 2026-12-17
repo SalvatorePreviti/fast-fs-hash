@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { FileHashCache } from "fast-fs-hash";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { MAGIC_ID, MAGIC_ID_MASK } from "../../../packages/fast-fs-hash/src/file-hash-cache-format";
+import { MAGIC_ID, MAGIC_ID_MASK } from "../../../packages/fast-fs-hash/src/file-hash-cache/file-hash-cache-format";
 import { setupCacheTestDir } from "./_fixture-utils";
 
 const { FIXTURE_DIR, cachePath: cp, fixtureFile: fx } = setupCacheTestDir("fhc-format-mismatch");

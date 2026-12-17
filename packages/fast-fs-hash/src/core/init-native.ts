@@ -8,7 +8,9 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
+import { DIST_DIR } from "../dist-dir";
+import { CACHE_ABI_VERSION, HEADER_SIZE, STATE_HEADER_SIZE } from "../file-hash-cache/file-hash-cache-format";
+import type { WatchBackendName } from "../watch/watcher-types";
 import type {
   CloneTreeResult,
   DirStatsCounts,
@@ -18,8 +20,6 @@ import type {
   PruneResult,
   WriteFileAtomicResult,
 } from "./public-types";
-import { DIST_DIR } from "./utils";
-import type { WatchBackendName } from "./watcher-types";
 
 /** What the native watcher ignores: absolute paths with all under them, then four levels of gitignore lines, the
  *  highest with a match deciding: `final`, `rules` (each a .gitignore at every root), git's files, `defaults`. */

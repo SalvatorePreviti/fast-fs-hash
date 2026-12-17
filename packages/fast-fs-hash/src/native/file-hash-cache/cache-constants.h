@@ -2,6 +2,7 @@
 #define _FAST_FS_HASH_CACHE_CONSTANTS_H
 
 #include "core/includes.h"
+#include "io/CacheEntry.h"
 
 namespace fast_fs_hash {
 
@@ -16,16 +17,6 @@ namespace fast_fs_hash {
   static constexpr uint32_t CACHE_FLAG_RESOLVE_ONLY = 1;  // cacheWrite: resolve entries, write nothing
   static constexpr uint32_t CACHE_FLAG_REUSE_LIST = 2;  // cacheOpen: no list of its own, take the disk's
 
-  /**
-   * Top 3 ino bits are ours: 63-62 = state, 61 = changed. The inode keeps the low
-   * 61 (no filesystem exceeds that). stat_into clears them, so disk data is clean,
-   * and ino == 0 falls out as NOT_CHECKED for a calloc'd entry.
-   */
-  static constexpr unsigned INO_STATE_SHIFT = 62;
-  static constexpr uint64_t INO_STATE_MASK = 3ULL << INO_STATE_SHIFT;
-  static constexpr uint64_t INO_CHANGED_BIT = 1ULL << 61;  // content changed from cached version
-  static constexpr uint64_t INO_VALUE_MASK = ~(INO_STATE_MASK | INO_CHANGED_BIT);
-
   static constexpr uint64_t CACHE_S_NOT_CHECKED = 0;
   static constexpr uint64_t CACHE_S_DONE = 1ULL << INO_STATE_SHIFT;
   static constexpr uint64_t CACHE_S_HAS_OLD = 2ULL << INO_STATE_SHIFT;
@@ -37,9 +28,6 @@ namespace fast_fs_hash {
   static constexpr uint32_t CACHE_MAX_UNCOMPRESSED_PAYLOADS = 128U << 20;  // 128 MiB
   static constexpr size_t CACHE_MAX_BODY_SIZE = 512U << 20;  // 512 MiB (total body)
   static constexpr size_t CACHE_MAX_FILE_SIZE = 512U << 20;  // 512 MiB (on-disk file)
-
-  /** Below this, the DirFd open()+close() costs more than the path resolutions it saves. */
-  static constexpr size_t MIN_DIR_FD_FILES = 4;
 
   /** Minimum files in a SINGLE DIRECTORY before the macOS stat hot path
    *  promotes that directory to a getattrlistbulk job. Evaluated per

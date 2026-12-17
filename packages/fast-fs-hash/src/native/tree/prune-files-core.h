@@ -40,11 +40,11 @@
 
 // Reuses CountFilesOptions, count_name_matches_, the Win32 widen/narrow helpers,
 // and count_dir_entrycount_apple_ (the macOS O(1) entry count).
-#include "tree/count-files-core.h"
-#include "io/bulk-dir-scan.h"  // IWYU pragma: keep
-#include "project/find-project-root-core.h"
 #include "io/FfshFile.h"
+#include "io/bulk-dir-scan.h"  // IWYU pragma: keep
+#include "io/path-resolve.h"
 #include "lease/lease-registry.h"
+#include "tree/count-files-core.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1337,7 +1337,7 @@ namespace fast_fs_hash {
     bool isDir = false;
     PruneFolderId nearest;  // the last folder of its path that exists: its volume is the one `moveTo` is made on
     if (
-      find_project_root_detail::resolve_tolerant(moveTo.c_str(), path, isDir) == 0 || !isDir ||
+      path_resolve::resolve_tolerant(moveTo.c_str(), path, isDir) == 0 || !isDir ||
       !prune_root_identity_(path, nearest.first, nearest.second)
     ) {
       return "pruneFiles: moveTo is not a directory";
@@ -1368,7 +1368,7 @@ namespace fast_fs_hash {
     char buf[FSH_MAX_PATH];
 #ifdef _WIN32
     const std::wstring link = fsh_win_file_path(path);
-    if (find_project_root_detail::win_narrow(link.c_str(), static_cast<DWORD>(link.size()), buf) == 0) {
+    if (path_resolve::win_narrow(link.c_str(), static_cast<DWORD>(link.size()), buf) == 0) {
       return {};
     }
     uv_fs_t request;
@@ -1378,16 +1378,15 @@ namespace fast_fs_hash {
     }
     ::uv_fs_req_cleanup(&request);
     bool isDir;
-    if (!to.empty() && !find_project_root_detail::is_absolute_input(to.c_str())) {
+    if (!to.empty() && !path_resolve::is_absolute_input(to.c_str())) {
       // From the link's real folder, or the root of its drive or share.
-      size_t folder =
-        find_project_root_detail::resolve_tolerant(path.substr(0, path.rfind('\\') + 1).c_str(), buf, isDir);
-      while (to[0] == '\\' && folder != 0 && !find_project_root_detail::is_fs_root(buf, folder)) {
-        folder = find_project_root_detail::trim_to_parent(buf, folder);
+      size_t folder = path_resolve::resolve_tolerant(path.substr(0, path.rfind('\\') + 1).c_str(), buf, isDir);
+      while (to[0] == '\\' && folder != 0 && !path_resolve::is_fs_root(buf, folder)) {
+        folder = path_resolve::trim_to_parent(buf, folder);
       }
       to = std::string(buf, folder) + '\\' + to;
     }
-    return std::string(buf, to.empty() ? 0 : find_project_root_detail::make_absolute(to.c_str(), buf));
+    return std::string(buf, to.empty() ? 0 : path_resolve::make_absolute(to.c_str(), buf));
 #else
     const ssize_t n = ::readlink(path.c_str(), buf, sizeof(buf));
     std::string to(buf, n > 0 ? static_cast<size_t>(n) : 0);
@@ -1403,13 +1402,13 @@ namespace fast_fs_hash {
   inline std::vector<PruneFolderId> prune_target_path_(const std::string & moveTo) noexcept {
     std::vector<PruneFolderId> onPath;
     const auto up = [](char * path, size_t len) noexcept -> size_t {
-      const size_t parent = find_project_root_detail::trim_to_parent(path, len);
+      const size_t parent = path_resolve::trim_to_parent(path, len);
       return parent < len ? parent : 0;
     };
     char given[FSH_MAX_PATH];
     char real[FSH_MAX_PATH];
     bool isDir;
-    if (find_project_root_detail::make_absolute(moveTo.c_str(), given) == 0) {
+    if (path_resolve::make_absolute(moveTo.c_str(), given) == 0) {
       return onPath;
     }
 #ifdef _WIN32
@@ -1422,14 +1421,14 @@ namespace fast_fs_hash {
       size_t g = paths[i].copy(given, sizeof(given) - 1);
       given[g] = '\0';
       for (; g != 0; g = up(given, g)) {
-        while (given[g - 1] == SEPARATOR && !find_project_root_detail::is_fs_root(given, g)) {
+        while (given[g - 1] == SEPARATOR && !path_resolve::is_fs_root(given, g)) {
           given[--g] = '\0';  // `link/` is what the link leads to
         }
         std::string to = paths.size() < PRUNE_MAX_LINKS ? prune_link_target_(given) : std::string();
         if (!to.empty() && to.size() < sizeof(given) && std::ranges::find(paths, to) == paths.end()) {
           paths.push_back(std::move(to));
         }
-        for (size_t r = find_project_root_detail::resolve_tolerant(given, real, isDir); r != 0; r = up(real, r)) {
+        for (size_t r = path_resolve::resolve_tolerant(given, real, isDir); r != 0; r = up(real, r)) {
           PruneFolderId id;
           if (prune_root_identity_(real, id.first, id.second)) {
             if (std::ranges::find(onPath, id) != onPath.end()) {

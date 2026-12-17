@@ -14,7 +14,7 @@ import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/Watcher";
+import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/watch/Watcher";
 import { addIndexExtension } from "../_git-index";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";

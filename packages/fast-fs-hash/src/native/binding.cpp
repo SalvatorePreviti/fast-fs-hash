@@ -24,7 +24,7 @@
 #include "file-hash-cache/file-cache-binding.h"
 #include "watch/watch-binding.h"
 #include "lease/lease-binding.h"
-#include "core/AddonData_impl.h"  // IWYU pragma: keep
+#include "AddonData_impl.h"  // IWYU pragma: keep
 
 #if __has_include("fsh_build_id.h")
 #  include "fsh_build_id.h"  // IWYU pragma: keep (FSH_BUILD_ID)

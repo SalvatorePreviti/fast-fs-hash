@@ -9,6 +9,9 @@
 
 import { promises } from "node:fs";
 
+import { bufferAlloc, bufferAllocUnsafe } from "../core/functions";
+import { encodeNormalizedPaths, pathResolve, toRelativePath } from "../core/utils";
+import type { Watcher } from "../watch/Watcher";
 import {
   FLAG_REUSE_LIST,
   H_FILE_COUNT,
@@ -51,9 +54,6 @@ import type { FileHashCacheOptions, FileHashCacheWriteOptions } from "./file-has
 import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
 import type { FileHashCache } from "./FileHashCache";
 import { FileHashCacheSession } from "./FileHashCacheSession";
-import { bufferAlloc, bufferAllocUnsafe } from "./functions";
-import { encodeNormalizedPaths, pathResolve, toRelativePath } from "./utils";
-import type { Watcher } from "./Watcher";
 
 /** Swallow a failed last-used stamp — it is advisory, never load-bearing. */
 const noopCatch = (): undefined => undefined;

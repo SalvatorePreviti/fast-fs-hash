@@ -13,9 +13,8 @@ const ffhSrc = (file: string) => path.resolve(root, "packages/fast-fs-hash/src",
  * `paths` in test/tsconfig.json.
  */
 const fastFsHashAlias = {
-  "fast-fs-hash/file-hash-cache-format": ffhSrc("file-hash-cache-format.ts"),
   // Internal, not a package export — reached only by its own white-box tests.
-  "fast-fs-hash/lease": ffhSrc("lease.ts"),
+  "fast-fs-hash/lease": ffhSrc("lease/lease.ts"),
   "fast-fs-hash": ffhSrc("index.ts"),
 };
 

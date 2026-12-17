@@ -3,9 +3,9 @@
 
 #ifdef _WIN32
 
-#  include "core/includes.h"
 #  include "core/ThreadPool.h"
-#  include "file-hash-cache/file-hash-cache-format.h"
+#  include "core/includes.h"
+#  include "io/CacheEntry.h"
 #  include "io/hash-file-helpers.h"
 
 #  include <fcntl.h>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { encodeFilePaths } from "../../../packages/fast-fs-hash/src/functions";
+import { encodeFilePaths } from "../../../packages/fast-fs-hash/src/core/functions";
 import { decodeOracle } from "./_decode-oracle";
 
 describe("encodeFilePaths round-trip (decoded by an independent oracle)", () => {

@@ -22,9 +22,9 @@ import type {
   WatchNativeGitEnv,
   WatchNativeIgnore,
   WatchNativeIgnoreHandle,
-} from "./init-native";
-import { binding } from "./init-native";
-import { toComparablePath } from "./utils";
+} from "../core/init-native";
+import { binding } from "../core/init-native";
+import { toComparablePath } from "../core/utils";
 import type {
   GitFileStatus,
   GitIgnoreOptions,

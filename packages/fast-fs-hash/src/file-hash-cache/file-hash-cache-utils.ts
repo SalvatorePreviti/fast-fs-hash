@@ -7,7 +7,7 @@
 
 import { sep } from "node:path";
 
-import { findCommonRootPath, pathResolve } from "./utils";
+import { findCommonRootPath, pathResolve } from "../core/utils";
 
 const SEP_CODE = sep.charCodeAt(0);
 

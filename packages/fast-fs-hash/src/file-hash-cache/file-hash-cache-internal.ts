@@ -8,6 +8,9 @@
  * @internal
  */
 
+import { bufferAlloc } from "../core/functions";
+import { binding } from "../core/init-native";
+import { encodeNormalizedPaths, normalizeFilePaths, posixPaths } from "../core/utils";
 import {
   ENTRY_STRIDE,
   H_COMPRESSED_PAYLOAD_ITEM_COUNT,
@@ -19,9 +22,6 @@ import {
   HEADER_SIZE,
   S_CANCEL_FLAG,
 } from "./file-hash-cache-format";
-import { bufferAlloc } from "./functions";
-import { binding } from "./init-native";
-import { encodeNormalizedPaths, normalizeFilePaths, posixPaths } from "./utils";
 
 export const {
   cacheOpen,

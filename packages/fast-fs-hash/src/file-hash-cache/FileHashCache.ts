@@ -15,6 +15,9 @@
  * @module
  */
 
+import { bufferAlloc } from "../core/functions";
+import { pathResolve } from "../core/utils";
+import { Watcher } from "../watch/Watcher";
 import { S_FILE_HANDLE, STATE_HEADER_SIZE } from "./file-hash-cache-format";
 import {
   cacheIsLocked,
@@ -34,9 +37,6 @@ import type {
 import { resolveDir, resolveRoot } from "./file-hash-cache-utils";
 import { copyFingerprint, FileHashCacheInternal, validateFingerprint } from "./FileHashCacheInternal";
 import type { FileHashCacheSession } from "./FileHashCacheSession";
-import { bufferAlloc } from "./functions";
-import { pathResolve } from "./utils";
-import { Watcher } from "./Watcher";
 
 export type { FileHashCacheEntries, FileHashCacheEntry } from "./FileHashCacheEntries";
 export { FileHashCacheSession } from "./FileHashCacheSession";

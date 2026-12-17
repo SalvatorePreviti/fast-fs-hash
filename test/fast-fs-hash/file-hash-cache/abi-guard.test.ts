@@ -14,12 +14,12 @@ import path from "node:path";
 import { FileHashCache } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { binding } from "../../../packages/fast-fs-hash/src/core/init-native";
 import {
   CACHE_ABI_VERSION,
   HEADER_SIZE,
   STATE_HEADER_SIZE,
-} from "../../../packages/fast-fs-hash/src/file-hash-cache-format";
-import { binding } from "../../../packages/fast-fs-hash/src/init-native";
+} from "../../../packages/fast-fs-hash/src/file-hash-cache/file-hash-cache-format";
 import { tmpRoot } from "../_tmp-root";
 
 const TEST_DIR = tmpRoot("fhc-abi-guard");

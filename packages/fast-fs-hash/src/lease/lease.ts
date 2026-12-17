@@ -12,7 +12,7 @@
  * @module
  */
 
-import { binding } from "./init-native";
+import { binding } from "../core/init-native";
 
 const { leaseClaim, leaseRelease: nativeRelease, leaseSize, leaseClear } = binding;
 

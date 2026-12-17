@@ -26,6 +26,7 @@
 #ifndef _FAST_FS_HASH_FIND_NEAREST_FILE_CORE_H
 #define _FAST_FS_HASH_FIND_NEAREST_FILE_CORE_H
 
+#include "io/path-resolve.h"
 #include "project/find-project-root-core.h"
 
 #include <string>
@@ -67,7 +68,7 @@ namespace fast_fs_hash {
     /** Read the whole regular file at `path` into `out`. False on any failure. */
     inline bool read_whole_file(const char * path, std::string & out) noexcept {
       wchar_t w[FSH_MAX_PATH];
-      if (!find_project_root_detail::win_file_wide(path, w)) {
+      if (!path_resolve::win_file_wide(path, w)) {
         return false;
       }
       HANDLE h = ::CreateFileW(
@@ -110,7 +111,7 @@ namespace fast_fs_hash {
      *  cannot open a directory without FILE_FLAG_BACKUP_SEMANTICS, so the
      *  attribute query is what distinguishes a shadowing directory from a hit. */
     inline ProbeResult probe_candidate(const char * path, bool wantRead, std::string & out) noexcept {
-      if (find_project_root_detail::stat_kind(path) != 1) {
+      if (path_resolve::stat_kind(path) != 1) {
         return ProbeResult::MISS;
       }
       if (!wantRead) {
@@ -145,7 +146,7 @@ namespace fast_fs_hash {
      *  a second time. O_NONBLOCK so a FIFO of the requested name cannot hang. */
     inline ProbeResult probe_candidate(const char * path, bool wantRead, std::string & out) noexcept {
       if (!wantRead) {
-        return find_project_root_detail::stat_kind(path) == 1 ? ProbeResult::READ : ProbeResult::MISS;
+        return path_resolve::stat_kind(path) == 1 ? ProbeResult::READ : ProbeResult::MISS;
       }
       const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
       if (fd < 0) {
@@ -153,7 +154,7 @@ namespace fast_fs_hash {
           return ProbeResult::MISS;
         }
         // A file we may not open is still a hit, reported without content.
-        return find_project_root_detail::stat_kind(path) == 1 ? ProbeResult::UNREADABLE : ProbeResult::MISS;
+        return path_resolve::stat_kind(path) == 1 ? ProbeResult::UNREADABLE : ProbeResult::MISS;
       }
       struct stat st;
       if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {

@@ -13,7 +13,7 @@
 #ifndef _FAST_FS_HASH_FIND_NEAREST_FILE_BINDING_H
 #define _FAST_FS_HASH_FIND_NEAREST_FILE_BINDING_H
 
-#include "tree/count-files-binding.h"  // count_read_string_array_ / count_read_bool_
+#include "core/napi-args.h"
 #include "project/find-project-root-binding.h"  // extractStringArg
 #include "project/FindNearestFileWorker.h"
 
@@ -27,10 +27,10 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
     const std::string startPath = info[0].As<Napi::String>().Utf8Value();
-    const std::vector<std::string> names = count_read_string_array_(info[1]);
+    const std::vector<std::string> names = arg_string_array_(info[1]);
     const std::string homePath = extractStringArg(info, 2);
     const std::string stopPath = extractStringArg(info, 3);
-    const bool wantRead = count_read_bool_(info, 4);
+    const bool wantRead = arg_bool_(info, 4);
 
     NearestFileResult result;
     walkNearestFile(startPath.c_str(), names, homePath.c_str(), stopPath.c_str(), wantRead, result);
@@ -59,10 +59,10 @@ namespace fast_fs_hash {
       env,
       deferred,
       absoluteStringArg(info, 0),
-      count_read_string_array_(info[1]),
+      arg_string_array_(info[1]),
       extractStringArg(info, 2),
       absoluteStringArg(info, 3),
-      count_read_bool_(info, 4)
+      arg_bool_(info, 4)
     );
     worker->Queue();
     return deferred.Promise();

@@ -21,7 +21,7 @@ import { logError, logOk, ROOT_DIR } from "./lib/utils.js";
 const require = createRequire(import.meta.url);
 
 // Expected values read straight from source — the single source of truth.
-const FORMAT_TS = resolve(ROOT_DIR, "packages/fast-fs-hash/src/file-hash-cache-format.ts");
+const FORMAT_TS = resolve(ROOT_DIR, "packages/fast-fs-hash/src/file-hash-cache/file-hash-cache-format.ts");
 const source = readFileSync(FORMAT_TS, "utf8");
 
 function sourceConst(name) {

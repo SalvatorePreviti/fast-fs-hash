@@ -8,9 +8,9 @@
  * @module
  */
 
-import { bufferAllocUnsafe, effectiveConcurrency, encodeFilePaths } from "./functions";
-import { binding } from "./init-native";
-import { resolvedPromise } from "./utils";
+import { bufferAllocUnsafe, effectiveConcurrency, encodeFilePaths } from "../core/functions";
+import { binding } from "../core/init-native";
+import { resolvedPromise } from "../core/utils";
 
 const {
   digestBufferTo,

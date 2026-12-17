@@ -10,7 +10,7 @@ vi.mock("node:path", async () => {
   return { ...actual.win32, default: actual.win32 };
 });
 
-const { normalizeFilePaths, toRelativePath } = await import("../../../packages/fast-fs-hash/src/utils");
+const { normalizeFilePaths, toRelativePath } = await import("../../../packages/fast-fs-hash/src/core/utils");
 
 describe("toRelativePath with Windows paths", () => {
   it("rejects a path leaving the root through backslash dot-segments, in any separator mix", () => {

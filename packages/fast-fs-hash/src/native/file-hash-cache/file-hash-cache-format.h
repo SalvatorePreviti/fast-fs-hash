@@ -74,50 +74,12 @@
  *   104      8    racyWrittenNs (u64, likewise)
  */
 
-#include "file-hash-cache/cache-constants.h"
 #include "core/Hash128.h"
+#include "file-hash-cache/cache-constants.h"
+#include "io/CacheEntry.h"
 #include "io/PathIndex.h"
 
 namespace fast_fs_hash {
-
-  // On-disk file entry (48 bytes, 8-byte aligned)
-  //
-  // High 2 bits of `ino` encode per-file state in memory (see cache-constants.h).
-  // stat_into() always clears these bits, so on-disk data is clean.
-
-  struct CacheEntry {
-    uint64_t ino;  //  0: inode number (high 2 bits = state in memory)
-    uint64_t mtimeNs;  //  8: modification time (nanoseconds since epoch)
-    uint64_t ctimeNs;  // 16: change time (nanoseconds since epoch)
-    uint64_t size;  // 24: file size (full u64)
-    Hash128 contentHash;  // 32: xxHash3-128 of file contents
-
-    static constexpr size_t STRIDE = 48;
-    static constexpr size_t PATH_END_SIZE = 4;
-
-    static_assert((sizeof(uint64_t) * 4) + sizeof(Hash128) == STRIDE);
-
-    FSH_FORCE_INLINE void clearStat() noexcept {
-      this->ino = 0;
-      this->mtimeNs = 0;
-      this->ctimeNs = 0;
-      this->size = 0;
-    }
-
-    FSH_FORCE_INLINE void writeStat(uint64_t pIno, uint64_t pMtimeNs, uint64_t pCtimeNs, uint64_t pSize) noexcept {
-      this->ino = pIno;
-      this->mtimeNs = pMtimeNs;
-      this->ctimeNs = pCtimeNs;
-      this->size = pSize;
-    }
-  };
-
-  static_assert(sizeof(CacheEntry) == CacheEntry::STRIDE, "CacheEntry must be exactly 48 bytes");
-  static_assert(offsetof(CacheEntry, ino) == 0);
-  static_assert(offsetof(CacheEntry, mtimeNs) == 8);
-  static_assert(offsetof(CacheEntry, ctimeNs) == 16);
-  static_assert(offsetof(CacheEntry, size) == 24);
-  static_assert(offsetof(CacheEntry, contentHash) == 32);
 
   /**
    * Body encoding flag, stored in the high byte of `CacheHeader::magic`.
@@ -130,7 +92,7 @@ namespace fast_fs_hash {
    * Byte 3 = 0 is LZ4, the original body encoding.
    *
    * Keep in sync with `BodyFormat` in
-   * `packages/fast-fs-hash/src/file-hash-cache-format.ts`.
+   * `packages/fast-fs-hash/src/file-hash-cache/file-hash-cache-format.ts`.
    */
   enum class BodyFormat : uint8_t {
     LZ4 = 0,  // body is LZ4-frame compressed (default; matches pre-v0.0.3 layout)

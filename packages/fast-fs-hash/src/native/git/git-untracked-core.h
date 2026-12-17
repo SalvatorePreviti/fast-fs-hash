@@ -33,7 +33,7 @@
 #include <vector>
 
 #ifdef _WIN32
-#  include "watch/backends/PollBackend.h"
+#  include "io/win-list-dir.h"
 #else
 #  include <dirent.h>
 #  include <fcntl.h>
