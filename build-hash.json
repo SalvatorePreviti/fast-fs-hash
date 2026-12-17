@@ -92,9 +92,9 @@
         "lines": 35
       },
       "git/git-history.ts": {
-        "sha256": "3ebe946f6867e6372a3edfb69ee9b48ae6e41fe465502101df79a5f749e3fbc0",
-        "bytes": 12511,
-        "lines": 299
+        "sha256": "e82a7f7051a46d6a0d35267a5049005ea23ca96f10309f57ff6b31eb30fa5662",
+        "bytes": 12323,
+        "lines": 296
       },
       "git/git-refs.ts": {
         "sha256": "e5fd31ff041260c9215235bc0e5b481907d447cf8f40ad11b38a3bb2de15777d",

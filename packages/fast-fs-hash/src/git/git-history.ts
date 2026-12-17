@@ -1,7 +1,6 @@
 /**
- * Revisions, objects, trees and history without a git process. Each call reads the repository again and gives `null`
- * where git fails or only git can tell: where gitRefs does, where objects are replaced (unless `GIT_NO_REPLACE_OBJECTS`
- * is set) or commits grafted, and where an object does not read.
+ * Revisions, objects, trees and history read without a git process, anew at each call; `null` where git fails or only
+ * git can tell: where gitRefs does, commits are grafted or objects replaced (unless `GIT_NO_REPLACE_OBJECTS` is set).
  *
  * @module
  */
@@ -222,8 +221,8 @@ export function gitMergeBasesSync(left: string, right: string, options?: GitHist
 }
 
 /**
- * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells it. Runs on the native
- * thread pool.
+ * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells it. Runs on the
+ * native thread pool.
  * @returns `null` also for a revision that leads to no commit.
  */
 export async function gitIsAncestor(
@@ -262,11 +261,9 @@ export function gitAheadBehindSync(left: string, right: string, options?: GitHis
 }
 
 /**
- * The ids of the commits `git log` shows, in its order: the newest first, as their committers' clocks tell. With `not`,
- * exact as {@link gitAheadBehind} is, and at its cost. Runs on the native thread pool.
- *
- * `null` also where a revision names nothing, and with `message` at a commit whose message is in an encoding other than
- * UTF-8 and ISO-8859-1. Git's `i18n.logOutputEncoding`, `log.*` and `grep.*` config is not read.
+ * The ids of the commits `git log` shows, in its order; its `log.*` and `grep.*` config is not read. With `not`, exact
+ * as {@link gitAheadBehind} is, and at its cost. Runs on the native thread pool.
+ * @returns The ids, or `null`, as at a `message` to search in an encoding other than UTF-8 and ISO-8859-1.
  */
 export async function gitLog(options?: GitLogOptions): Promise<string[] | null> {
   const args = historyArgs(options);
