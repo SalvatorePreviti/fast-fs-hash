@@ -102,7 +102,7 @@ describe.each(FORMATS)("GitRepository.diffTrees, %s", (_name, init) => {
     cases.git(dir, "merge", "-q", "-m", "m", "other");
     cases.git(dir, "tag", "-a", "-m", "t", "t", root);
     const [merge, tag] = cases.git(dir, "rev-parse", "HEAD", "t").split("\n");
-    const empty = cases.gitIn(dir, "", "mktree");
+    const empty = cases.gitIn(dir, "", "hash-object", "-t", "tree", "--stdin"); // known to git, stored nowhere
     const rows: [from: string, to: string | undefined, names: string][] = [
       [root, merge!, "M a A b"],
       [other, merge!, "M a"],
