@@ -699,17 +699,17 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 
 #### Git status of named files
 
-| Answer        | Meaning                                                                                                       |
-| ------------- | ------------------------------------------------------------------------------------------------------------- |
-| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)              |
-| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit                                  |
-| `"added"`     | added with `git add -N`                                                                                       |
-| `"deleted"`   | in the index, gone from disk                                                                                  |
-| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                          |
-| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                     |
-| `"unmerged"`  | a conflict                                                                                                    |
-| `"tracked"`   | a folder, or a path gone, with entries below it                                                               |
-| `"unknown"`   | only git can tell: in another repository, a file git may convert first (a `filter`, line ends), and all above |
+| Answer        | Meaning                                                                                                                                                   |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                          |
+| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit                                                                              |
+| `"added"`     | added with `git add -N`                                                                                                                                   |
+| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                |
+| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                      |
+| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                 |
+| `"unmerged"`  | a conflict                                                                                                                                                |
+| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                           |
+| `"unknown"`   | only git can tell: in or at another repository, a file git may convert first (a `filter`, line ends), a folder a sparse index holds as one, and all above |
 
 A file is read only when its size and time cannot tell. Paths are spelled as `root` is: below another spelling of the
 work tree, as by a link, one is `"unknown"`.

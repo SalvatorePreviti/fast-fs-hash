@@ -284,6 +284,11 @@ namespace fast_fs_hash {
     return file;
   }
 
+  /** Whether a config value is `word` (lower case), which git reads in any letters. */
+  inline bool git_config_is_word_(std::string_view value, std::string_view word) {
+    return value.size() == word.size() && watch_equal_n(value.data(), word.data(), word.size(), true);
+  }
+
   /** A git config boolean (git-config(1)): a bare key and true/yes/on/a non-zero number are true. */
   inline bool git_config_bool_(std::string value, bool bare) {
     if (bare) {
@@ -309,7 +314,7 @@ namespace fast_fs_hash {
     }
     const std::string_view text = *value;
     for (const std::string_view word : {"true", "yes", "on", "false", "no", "off"}) {
-      if (text.size() == word.size() && watch_equal_n(text.data(), word.data(), word.size(), true)) {
+      if (git_config_is_word_(text, word)) {
         return true;
       }
     }
@@ -763,11 +768,12 @@ namespace fast_fs_hash {
         } else if (section == Section::CORE && key == "trustctime") {
           config.trustCtime = git_config_bool_(value, bare);
         } else if (section == Section::CORE && key == "checkstat" && !bare) {
-          config.checkStatMinimal = value == "minimal";
+          config.checkStatMinimal = git_config_is_word_(value, "minimal");
         } else if (section == Section::CORE && key == "symlinks") {
           config.symlinks = git_config_bool_(value, bare);
         } else if (section == Section::CORE && key == "autocrlf") {
-          config.autocrlf = static_cast<int8_t>(value == "input" || git_config_bool_(value, bare) ? 1 : 0);
+          config.autocrlf =
+            static_cast<int8_t>(git_config_is_word_(value, "input") || git_config_bool_(value, bare) ? 1 : 0);
         } else if (section == Section::CORE && key == "precomposeunicode") {
           config.precomposeUnicode = git_config_bool_(value, bare);
         } else if (section == Section::CORE && key == "bare" && role != GitConfigRole::OTHER) {

@@ -7,12 +7,11 @@ import type { GitRef, GitWorktree } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { gitIs } from "./_git-version";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-refs");
 const isWindows = process.platform === "win32";
-const [major, minor] = execFileSync("git", ["version"], { encoding: "utf8" }).match(/\d+/g)!.map(Number);
-const gitIs = (atLeast: number): boolean => major! > 2 || (major === 2 && minor! >= atLeast);
 
 type Env = Record<string, string | undefined>;
 

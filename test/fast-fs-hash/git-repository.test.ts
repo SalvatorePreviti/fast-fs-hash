@@ -12,7 +12,6 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 
@@ -20,6 +19,7 @@ import type { GitConfigEntry, GitRepositoryInfo } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
+import { gitIs } from "./_git-version";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-repository").replaceAll("\\", "/");
@@ -63,7 +63,7 @@ function put(file: string, text: string): void {
 
 /** git init's options for git 2's formats and for git 3's, where the installed git knows the second (2.45). */
 const FORMATS: [name: string, init: readonly string[]][] = [["git 2's formats", []]];
-if (Number(/^git version 2\.(\d+)/.exec(git(tmpdir(), "--version"))?.[1] ?? 99) >= 45) {
+if (gitIs(45)) {
   FORMATS[0]![1] = ["--object-format=sha1", "--ref-format=files"];
   FORMATS.push(["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]]);
 }
