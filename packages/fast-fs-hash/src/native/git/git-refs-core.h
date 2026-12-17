@@ -1,12 +1,13 @@
 /**
- * git-refs-core.h — a repository of any kind found as git finds it (GitRepository), and its refs read as git reads
- * them (GitRefStore): loose and packed, or a reftable's; nothing is kept between calls.
+ * git-refs-core.h — a repository's refs read as git reads them (GitRefStore): loose and packed, or a reftable's;
+ * nothing is kept between calls.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REFS_CORE_H
 #define _FAST_FS_HASH_GIT_REFS_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/GitRepository.h"
 #include "git/git-config-core.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
@@ -29,116 +30,6 @@
 namespace fast_fs_hash {
 
   inline constexpr std::string_view GIT_SPACE = " \t\n\r";  // what git's isspace takes
-
-  /** The repository the environment names and how far one is looked for, each none when its variable is not set. */
-  struct GitRepositoryEnv {
-    std::optional<std::string> gitDir;  // GIT_DIR
-    std::optional<std::string> commonDir;  // GIT_COMMON_DIR
-    std::optional<std::string> ceilings;  // GIT_CEILING_DIRECTORIES
-    bool acrossFilesystem = false;  // GIT_DISCOVERY_ACROSS_FILESYSTEM
-  };
-
-  /** A repository git opens: a main or linked work tree's, a submodule's, a bare one, or the one GIT_DIR names. */
-  struct GitRepository {
-    std::string gitDir;  // the work tree's own: its HEAD
-    std::string commonDir;  // the shared refs; gitDir but in a linked work tree
-    GitConfig config;  // the repository's own files alone
-    std::optional<bool> bare;  // core.bare
-    GitStampedFiles files;  // each file the fields above come from, stamped as it was read
-    bool treeless = false;  // found from inside its own git directory, not by a work tree's .git
-    bool reftable = false;
-
-    size_t oidSize() const noexcept { return this->config.sha256 ? 32 : 20; }
-    bool linked() const noexcept { return this->gitDir != this->commonDir; }
-
-    /** The one git, started in the folder `asked` leads to (absolute, `/`-separated), opens: false where it opens none
-     *  or of a format only a later git may know. */
-    bool open(const std::string & asked, const GitRepositoryEnv & env) {
-      const std::string root = git_real_folder_(asked);
-      if (root.empty()) {
-        return false;
-      }
-      if (env.gitDir) {
-        if (env.gitDir->empty() || !this->at_(inRoot_(root, *env.gitDir), root, env)) {
-          return false;
-        }
-      } else if (!this->discover_(root, env)) {
-        return false;
-      }
-      const std::string noHome;
-      GitConfigEntries entries{.formatOnly = true};
-      GitConfigScope scope{.home = noHome, .gitDir = this->gitDir, .commonDir = this->commonDir, .entries = &entries};
-      git_config_read_(this->commonDir + "/config", this->config, this->files, scope, GitConfigRole::REPOSITORY);
-      if (entries.failed || !entries.opens(this->config.versioned)) {
-        return false;
-      }
-      if (this->config.worktreeConfig) {
-        git_config_read_(this->gitDir + "/config.worktree", this->config, this->files, scope, GitConfigRole::WORKTREE);
-      }
-      this->bare = entries.bare;
-      this->reftable = this->config.versioned && entries.reftable;
-      return !entries.failed;
-    }
-
-   private:
-    static std::string inRoot_(const std::string & root, const std::string & path) {
-      return git_absolute_(path) ? path : root + "/" + path;
-    }
-
-    /** Whether `path` is a git directory, or a file naming one. */
-    bool at_(
-      const std::string & path, const std::string & root, const GitRepositoryEnv & env, bool * isFile = nullptr
-    ) {
-      this->files.clear();
-      git_dirs_at_(path, this->files, this->gitDir, this->commonDir);
-      if (isFile != nullptr) {
-        *isFile = this->files.front().second.present;
-      }
-      if (env.commonDir) {
-        this->commonDir = inRoot_(root, *env.commonDir);
-      }
-      return git_is_directory_(this->gitDir, this->commonDir);
-    }
-
-    /** The innermost repository at or above `root`, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). */
-    bool discover_(const std::string & root, const GitRepositoryEnv & env) {
-      const size_t ceiling = env.ceilings ? git_ceiling_(root, *env.ceilings) : 0;
-#ifndef _WIN32
-      struct stat start;
-      if (!env.acrossFilesystem && ::stat(root.c_str(), &start) != 0) {
-        return false;
-      }
-#endif
-      for (size_t length = root.size();;) {
-        const std::string folder = root.substr(0, length);
-        const std::string dotGit = folder + "/.git";
-        bool isFile = false;
-        if (git_exists_(dotGit)) {
-          const bool opens = this->at_(dotGit, root, env, &isFile);
-          if (opens || isFile) {
-            return opens;
-          }
-        }
-        if (git_exists_(folder + "/HEAD") && this->at_(folder, root, env)) {
-          return this->treeless = true;
-        }
-        const size_t slash = length == 0 ? std::string::npos : root.rfind('/', length - 1);
-        if (slash == std::string::npos || (ceiling != 0 && slash <= ceiling)) {
-          return false;
-        }
-        length = slash;
-#ifndef _WIN32
-        struct stat st;
-        if (
-          !env.acrossFilesystem &&
-          (::stat(length == 0 ? "/" : root.substr(0, length).c_str(), &st) != 0 || st.st_dev != start.st_dev)
-        ) {
-          return false;
-        }
-#endif
-      }
-    }
-  };
 
   /** Whether git takes `name` for a ref's name, one of a single part too (git-check-ref-format(1)). */
   inline bool git_ref_name_valid_(std::string_view name) noexcept {
@@ -264,18 +155,20 @@ namespace fast_fs_hash {
     std::string target;  // the ref a symbolic one ends at
   };
 
-  /** The refs the work tree of `repository` sees, each read from its files as asked. Once failed(), no answer is git's.
+  /** The refs the work tree of `settings`' repository sees, each read from its files as asked. Once failed(), no answer
+   * is git's.
    */
   class GitRefStore : NonCopyable {
    public:
-    explicit GitRefStore(const GitRepository & repository) :
-      gitDir_(repository.gitDir),
-      commonDir_(repository.commonDir),
-      packed_(repository.commonDir + "/packed-refs"),
-      composer_(repository.config.precomposeUnicode),
-      hexSize_(repository.oidSize() * 2),
-      reftable_(repository.reftable),
-      foldsCase_(repository.config.ignoreCase != 0) {}
+    explicit GitRefStore(const GitSettings & settings) :
+      place_(settings.place),
+      gitDir_(settings.place->gitDir),
+      commonDir_(settings.place->commonDir),
+      packed_(settings.place->commonDir + "/packed-refs"),
+      composer_(settings.config.precomposeUnicode),
+      hexSize_(settings.oidSize() * 2),
+      reftable_(settings.config.versioned && settings.entries.reftable),
+      foldsCase_(settings.config.ignoreCase != 0) {}
 
     /** Whether a file could not be read, or holds what git refuses or only a later one may know. */
     bool failed() const noexcept { return this->failed_; }
@@ -305,7 +198,9 @@ namespace fast_fs_hash {
         this->failed_ = this->failed_ || stack == nullptr || !stack->read(bare, value);
         return value;
       }
-      value = this->loose_(directory.append("/").append(bare));
+      const bool known = bare == "HEAD" && !this->place_->head.empty() && directory == this->place_->gitDir;
+      value = known ? git_loose_value_(this->place_->head, true, this->hexSize_)
+                    : this->loose_(directory.append("/").append(bare));
       // packed-refs after the ref's own file: git puts a new one in place before it removes the files it packed.
       const bool packed = value.kind == GitRefValue::Kind::ABSENT && name.starts_with("refs/") && !this->reftable_;
       return packed ? this->readPacked_(name) : value;
@@ -622,6 +517,7 @@ namespace fast_fs_hash {
       return true;
     }
 
+    std::shared_ptr<const GitPlace> place_;
     std::string gitDir_;
     std::string commonDir_;
     GitPackedRefs packed_;
@@ -633,16 +529,13 @@ namespace fast_fs_hash {
     bool failed_ = false;
   };
 
-  /** GitRefStore::find of each of `names`, a line each, for the repository `root` (absolute, `/`-separated) is in; none
-   *  where only git can tell. */
-  inline std::optional<std::string> git_refs_run(
-    const std::string & root, const GitRepositoryEnv & env, const std::vector<std::string> & names
-  ) {
-    GitRepository repository;
-    if (!repository.open(root, env)) {
+  /** GitRefStore::find of each of `names`, a line each; none where only git can tell. */
+  inline std::optional<std::string> git_refs_run(GitRepository & repository, const std::vector<std::string> & names) {
+    const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
+    if (settings == nullptr || !settings->opens()) {
       return std::nullopt;
     }
-    GitRefStore store(repository);
+    GitRefStore store(*settings);
     store.expect(names.size());
     std::string out;
     for (const std::string & name : names) {
@@ -652,15 +545,13 @@ namespace fast_fs_hash {
     return store.failed() || !git_is_utf8_(out) ? std::nullopt : std::optional(std::move(out));
   }
 
-  /** GitRefStore::list for the repository `root` is in, as git_refs_run. */
-  inline std::optional<std::string> git_ref_list_run(
-    const std::string & root, const GitRepositoryEnv & env, const std::string & prefix
-  ) {
-    GitRepository repository;
-    if (!repository.open(root, env)) {
+  /** GitRefStore::list, as git_refs_run. */
+  inline std::optional<std::string> git_ref_list_run(GitRepository & repository, const std::string & prefix) {
+    const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
+    if (settings == nullptr || !settings->opens()) {
       return std::nullopt;
     }
-    GitRefStore store(repository);
+    GitRefStore store(*settings);
     std::string out;
     store.list(prefix, out);
     return store.failed() || !git_is_utf8_(out) ? std::nullopt : std::optional(std::move(out));

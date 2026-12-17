@@ -98,43 +98,30 @@ export type {
   RemoveFilesOptions,
   WriteFileAtomicResult,
 } from "./core/public-types";
-export type { GitRef, GitRefListOptions, GitRefsOptions, GitWorktree } from "./git/git-refs";
-export { gitRefList, gitRefListSync, gitRefs, gitRefsSync, gitWorktrees, gitWorktreesSync } from "./git/git-refs";
-export type { WatchSnapshotOptions } from "./watch/Watcher";
-export {
-  GitIgnore,
-  getWatchEventsSince,
-  gitAttribute,
-  gitAttributeSync,
-  gitConfigEntries,
-  gitConfigEntriesSync,
-  gitDiffTrees,
-  gitDiffTreesSync,
-  gitShortId,
-  gitShortIdSync,
-  gitStatus,
-  gitStatusSync,
-  gitTracked,
-  gitTrackedSync,
-  gitUntracked,
-  gitUntrackedSync,
-  WatchError,
-  Watcher,
-  watch,
-  writeWatchSnapshot,
-} from "./watch/Watcher";
 export type {
+  GitAheadBehind,
   GitConfigEntry,
   GitConfigOptions,
   GitDiffFormat,
   GitDiffTreesOptions,
-  GitShortIdOptions,
   GitFileStatus,
-  GitIgnoreOptions,
+  GitLogOptions,
+  GitObject,
+  GitRef,
+  GitRefListOptions,
+  GitRepositoryInfo,
+  GitRepositoryOptions,
+  GitShortIdOptions,
   GitStatusOptions,
   GitTrackedOptions,
   GitTreeOptions,
   GitUntrackedOptions,
+  GitWorktree,
+} from "./git/git-types";
+export { GitRepository } from "./git/GitRepository";
+export type { WatchSnapshotOptions } from "./watch/Watcher";
+export { getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./watch/Watcher";
+export type {
   WatchBackend,
   WatchBackendName,
   WatchBatch,

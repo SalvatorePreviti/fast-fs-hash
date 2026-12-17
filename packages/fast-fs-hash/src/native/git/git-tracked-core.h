@@ -6,7 +6,7 @@
 #ifndef _FAST_FS_HASH_GIT_TRACKED_CORE_H
 #define _FAST_FS_HASH_GIT_TRACKED_CORE_H
 
-#include "git/git-config-core.h"
+#include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-index-entries.h"
@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -22,8 +23,6 @@
 namespace fast_fs_hash {
 
   struct GitTrackedOptions {
-    std::string root;
-    GitEnv env;
     std::string indexFile;  // empty: the work tree's own
     bool stage = false;
     bool unchecked = false;  // only those git status compares with nothing on disk
@@ -92,25 +91,22 @@ namespace fast_fs_hash {
   }
 
   /** options' answer into `out`; false where only git can tell. */
-  inline bool git_list_run(const GitTrackedOptions & options, ThreadPool * /*pool*/, std::string & out) {
-    GitQueryTree tree;
-    GitConfigEntries config;
+  inline bool git_tracked_run(GitRepository & repository, const GitTrackedOptions & options, std::string & out) {
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
     GitTrackedFolders folders;
     if (
-      !git_open_tree_(options.root, options.env, tree, config) ||
-      !git_is_work_tree_(tree.top, tree.gitDir, tree.commonDir, tree.config) ||
-      !git_takes_rules_config_(config.list, options.env.home) ||
-      !folders.read(options.folders, tree.config.precomposeUnicode)
+      settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN ||
+      !folders.read(options.folders, settings->config.precomposeUnicode)
     ) {
       return false;
     }
-    const std::string index = options.indexFile.empty() ? tree.gitDir + "/index" : options.indexFile;
+    const std::string index = repository.indexFile(*settings, options.indexFile);
     if (!git_stamp_(index, false).present) {
-      return git_entry_kind_(index) == GitEntryKind::GONE;  // holds nothing, as git reads it
+      return !index.empty() && git_entry_kind_(index) == GitEntryKind::GONE;  // holds nothing, as git reads it
     }
-    const size_t oidSize = tree.oidSize();
+    const size_t oidSize = settings->oidSize();
     GitIndexEntries entries(index, oidSize);
-    GitUncheckedEntries unchecked(tree.top, tree.config);
+    GitUncheckedEntries unchecked(settings->top, settings->config);
     if (entries.valid()) {
       out.reserve(static_cast<size_t>(entries.reader().size()));  // more than versions 2 and 3 list
     }

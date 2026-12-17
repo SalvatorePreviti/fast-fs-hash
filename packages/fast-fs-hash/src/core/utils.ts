@@ -430,3 +430,22 @@ function _isParentTraversal(rel: string): boolean {
   // On Windows both / and \ are separators; on POSIX only / is.
   return c === 0x2f /* '/' */ || (windows && c === 0x5c); /* '\\' */
 }
+
+/** Resolve to the absolute, forward-slash form the native layer expects — which is
+ *  {@link toComparablePath}, so a caller can key its own maps the same way. */
+export function toAbsPosix(p: string): string {
+  return toComparablePath(pathResolve(p));
+}
+
+/** A path given in place of the options would silently stand for the working directory, or for nothing to watch. */
+export function refusePath(options: object | undefined, key: string): void {
+  if (typeof options === "string") {
+    throw new TypeError(`expected options, got a string: give a path as { ${key}: path }`);
+  }
+}
+
+/** `options.root`, else the working directory. */
+export function rootOf(options: { readonly root?: string | undefined } | undefined): string {
+  refusePath(options, "root");
+  return toAbsPosix(options?.root ?? ".");
+}

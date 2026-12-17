@@ -14,6 +14,8 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -41,12 +43,17 @@ namespace fast_fs_hash {
 #endif
 
   /** What a rule file was when read, to tell a later change: a regular file's size, mtime and inode (0 on Windows),
-   *  else absent. */
+   *  else absent. Of a folder, where one is asked for, its identity. */
   struct GitFileStamp {
+    static constexpr uint64_t FOLDER = UINT64_MAX;  // as the size: then mtime is its volume
+
     uint64_t mtime = 0;
+    uint64_t ctime = 0;  // 0 on Windows; GitReads compares it, == does not: a mode alone changes no rule
     uint64_t size = 0;
     uint64_t ino = 0;
     bool present = false;
+
+    bool folder() const noexcept { return this->size == FOLDER; }
 
     bool operator==(const GitFileStamp & other) const noexcept {
       return this->present == other.present && this->mtime == other.mtime && this->size == other.size &&
@@ -56,17 +63,29 @@ namespace fast_fs_hash {
   };
 
 #ifndef _WIN32
+  inline GitFileStamp git_folder_stamp_(uint64_t volume, uint64_t ino) noexcept {
+    GitFileStamp stamp;
+    stamp.present = true;
+    stamp.size = GitFileStamp::FOLDER;
+    stamp.mtime = volume;
+    stamp.ino = ino;
+    return stamp;
+  }
+
   inline GitFileStamp git_stamp_of_(const struct stat & st) noexcept {
     GitFileStamp stamp;
     if (S_ISREG(st.st_mode)) {
       stamp.present = true;
       stamp.size = static_cast<uint64_t>(st.st_size);
+      const auto nanoseconds = [](const struct timespec & time) {
+        return (static_cast<uint64_t>(time.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(time.tv_nsec);
+      };
 #  ifdef __APPLE__
-      stamp.mtime = (static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000ULL) +
-        static_cast<uint64_t>(st.st_mtimespec.tv_nsec);
+      stamp.mtime = nanoseconds(st.st_mtimespec);
+      stamp.ctime = nanoseconds(st.st_ctimespec);
 #  else
-      stamp.mtime =
-        (static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(st.st_mtim.tv_nsec);
+      stamp.mtime = nanoseconds(st.st_mtim);
+      stamp.ctime = nanoseconds(st.st_ctim);
 #  endif
       stamp.ino = static_cast<uint64_t>(st.st_ino);
     }
@@ -75,8 +94,9 @@ namespace fast_fs_hash {
 #endif
 
   /** `path`'s stamp as a check takes it, the fields a read gives (so an unreadable file never reads as changed);
-   *  `noFollow`: a symlink is absent, as git_read_file_ refuses it. */
-  inline GitFileStamp git_stamp_(const std::string & path, bool noFollow) {
+   *  `noFollow`: a symlink is absent, as git_read_file_ refuses it; `folders` (links followed): a folder has one too.
+   */
+  inline GitFileStamp git_stamp_(const std::string & path, bool noFollow, bool folders = false) {
 #ifdef _WIN32
     GitFileStamp s;
     std::wstring w;
@@ -96,11 +116,14 @@ namespace fast_fs_hash {
         return s;
       }
       BY_HANDLE_FILE_INFORMATION info;
-      if (::GetFileInformationByHandle(h, &info) && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      const bool read = ::GetFileInformationByHandle(h, &info) != 0;
+      const bool folder = read && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+      if (read && (folders || !folder)) {
         s.present = true;
-        s.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-        s.mtime =
-          (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+        s.size = folder ? GitFileStamp::FOLDER : (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+        s.mtime = folder
+          ? info.dwVolumeSerialNumber
+          : (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
         s.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
       }
       ::CloseHandle(h);
@@ -118,15 +141,40 @@ namespace fast_fs_hash {
     return s;
 #else
     struct stat st;
-    return (noFollow ? ::lstat(path.c_str(), &st) : ::stat(path.c_str(), &st)) == 0 ? git_stamp_of_(st)
-                                                                                    : GitFileStamp();
+    if ((noFollow ? ::lstat(path.c_str(), &st) : ::stat(path.c_str(), &st)) != 0) {
+      return GitFileStamp();
+    }
+    if (folders && S_ISDIR(st.st_mode)) {
+      return git_folder_stamp_(static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
+    }
+    return git_stamp_of_(st);
 #endif
   }
 
-  /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened); false when it cannot
-   *  be read (absent, a folder, unreadable, or with `noFollow` a symlink: git reads a tree's `.gitignore` only when it
-   *  is a regular file). POSIX, given `folderFd`: `path` is relative to that folder. */
-  inline bool git_read_file_(
+  /** Now, as GitFileStamp::mtime counts. */
+  inline uint64_t git_now_() noexcept {
+#ifdef _WIN32
+    FILETIME now;
+    ::GetSystemTimeAsFileTime(&now);
+    return (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+#else
+    struct timespec now{};
+    ::clock_gettime(CLOCK_REALTIME, &now);
+    return (static_cast<uint64_t>(now.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(now.tv_nsec);
+#endif
+  }
+
+  /** What a read of a file came to. */
+  enum class GitFileRead : uint8_t {
+    READ,
+    ABSENT,  // told apart on POSIX alone, as DENIED
+    DENIED,
+    OTHER,  // a folder, a device, with `noFollow` a symlink, or a failure
+  };
+
+  /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened). `noFollow`: git reads a
+   *  tree's `.gitignore` only when it is a regular file. POSIX, given `folderFd`: `path` is relative to that folder. */
+  inline GitFileRead git_read_(
     const std::string & path,
     std::string & out,
     bool noFollow = false,
@@ -141,11 +189,11 @@ namespace fast_fs_hash {
     }
     std::wstring w;
     if (!s.present || !git_wide_(path, w)) {
-      return false;
+      return GitFileRead::OTHER;
     }
     std::FILE * f = ::_wfopen(w.c_str(), L"rb");
     if (!f) {
-      return false;
+      return GitFileRead::OTHER;
     }
     char buf[4096];
     size_t got;
@@ -154,7 +202,7 @@ namespace fast_fs_hash {
     }
     const bool ok = !std::ferror(f);
     std::fclose(f);
-    return ok;
+    return ok ? GitFileRead::READ : GitFileRead::OTHER;
 #else
     const int at = folderFd < 0 ? AT_FDCWD : folderFd;
     const int fd = ::openat(
@@ -162,11 +210,15 @@ namespace fast_fs_hash {
     );  // a FIFO never blocks
     struct stat st;
     if (fd < 0) {
-      if (stamp != nullptr) {  // present when only unreadable
-        const bool found = errno != ENOENT && ::fstatat(at, path.c_str(), &st, noFollow ? AT_SYMLINK_NOFOLLOW : 0) == 0;
+      const GitFileRead failed = errno == ENOENT || errno == ENOTDIR ? GitFileRead::ABSENT
+        : errno == EACCES                                            ? GitFileRead::DENIED
+                                                                     : GitFileRead::OTHER;
+      if (stamp != nullptr) {  // there but unreadable
+        const bool found =
+          failed != GitFileRead::ABSENT && ::fstatat(at, path.c_str(), &st, noFollow ? AT_SYMLINK_NOFOLLOW : 0) == 0;
         *stamp = found ? git_stamp_of_(st) : GitFileStamp();
       }
-      return false;
+      return failed;
     }
     const GitFileStamp fileStamp = ::fstat(fd, &st) == 0 ? git_stamp_of_(st) : GitFileStamp();
     if (stamp != nullptr) {
@@ -185,8 +237,19 @@ namespace fast_fs_hash {
       }
     }
     ::close(fd);
-    return ok;
+    return ok ? GitFileRead::READ : GitFileRead::OTHER;
 #endif
+  }
+
+  /** git_read_ for a file that gives nothing when it cannot be read, whatever the reason. */
+  inline bool git_read_file_(
+    const std::string & path,
+    std::string & out,
+    bool noFollow = false,
+    GitFileStamp * stamp = nullptr,
+    int folderFd = -1
+  ) {
+    return git_read_(path, out, noFollow, stamp, folderFd) == GitFileRead::READ;
   }
 
   /** Whether `path` exists (a folder or a file: `.git` is either). */
@@ -200,41 +263,18 @@ namespace fast_fs_hash {
 #endif
   }
 
+  /** Whether a read of `path` that came to `got` found nothing there. */
+  inline bool git_is_absent_(GitFileRead got, [[maybe_unused]] const std::string & path) {
+#ifdef _WIN32
+    return got != GitFileRead::READ && !git_exists_(path);
+#else
+    return got == GitFileRead::ABSENT;
+#endif
+  }
+
   /** Whether a ref file's `text` starts with an object id. */
   inline bool git_is_oid_(std::string_view text) noexcept {
     return text.size() >= 40 && text.find_first_not_of("0123456789abcdefABCDEF") >= 40;
-  }
-
-  /** Whether git takes `head` for a HEAD: it names a ref or an object (setup.c validate_headref). */
-  inline bool git_is_head_(const std::string & head) {
-#ifndef _WIN32
-    char target[6] = {};
-    if (::readlink(head.c_str(), target, 5) >= 0) {
-      return std::strcmp(target, "refs/") == 0;
-    }
-#endif
-    std::string text;
-    if (!git_read_file_(head, text, false, nullptr)) {
-      return false;
-    }
-    if (text.starts_with("ref:")) {
-      const size_t ref = text.find_first_not_of(" \t\n\r", 4);
-      return ref != std::string::npos && text.compare(ref, 5, "refs/") == 0;
-    }
-    return git_is_oid_(text);
-  }
-
-  /** Whether git takes `gitDir` for a git directory (setup.c is_git_directory): a HEAD, and the common directory's
-   *  objects and refs. */
-  inline bool git_is_directory_(const std::string & gitDir, const std::string & commonDir) {
-    if (!git_is_head_(gitDir + "/HEAD")) {
-      return false;
-    }
-#ifndef _WIN32
-    return ::access((commonDir + "/objects").c_str(), X_OK) == 0 && ::access((commonDir + "/refs").c_str(), X_OK) == 0;
-#else
-    return git_exists_(commonDir + "/objects") && git_exists_(commonDir + "/refs");
-#endif
   }
 
   /** Each line of an ignore or attributes file to `each`, a UTF-8 BOM and CRLF endings as git reads them. */
@@ -273,15 +313,17 @@ namespace fast_fs_hash {
   }
 
 #ifdef __APPLE__
-  /** The realpath of the folder `path` leads to in one call, where realpath makes one a name; empty for anything else
-   * (a file's may name another of its hard links). */
-  inline std::string git_folder_path_(const std::string & path) {
+  /** The realpath of the folder `path` leads to in one call, where realpath makes one a name, its stamp into `stamp`
+   * when given; empty for anything else (a file's may name another of its hard links). */
+  inline std::string git_folder_path_(const std::string & path, GitFileStamp * stamp = nullptr) {
     struct attrlist asked{};
     asked.bitmapcount = ATTR_BIT_MAP_COUNT;
-    asked.commonattr = ATTR_CMN_OBJTYPE | ATTR_CMN_FULLPATH;
+    asked.commonattr = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID | ATTR_CMN_FULLPATH;
     struct __attribute__((packed)) {
       uint32_t size;
+      dev_t device;
       fsobj_type_t type;
+      uint64_t ino;
       attrreference_t name;
       char text[PATH_MAX];
     } got;
@@ -289,6 +331,9 @@ namespace fast_fs_hash {
       ::getattrlist(path.c_str(), &asked, &got, sizeof(got), 0) != 0 || got.type != VDIR || got.name.attr_length <= 1
     ) {
       return std::string();
+    }
+    if (stamp != nullptr) {
+      *stamp = git_folder_stamp_(static_cast<uint64_t>(got.device), got.ino);
     }
     const char * const real = reinterpret_cast<const char *>(&got.name) + got.name.attr_dataoffset;
     return std::string(real, got.name.attr_length - 1);
@@ -399,22 +444,278 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** Whether `path` is a folder, links followed. */
-  inline bool git_is_folder_(const std::string & path) {
+  /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */
+  inline std::string git_real_folder_(const std::string & path, GitFileStamp * stamp = nullptr) {
+#ifdef __APPLE__
+    if (std::string folder = git_folder_path_(path, stamp); !folder.empty()) [[likely]] {
+      return folder;
+    }
+#endif
+    const GitFileStamp found = git_stamp_(path, false, true);
+    if (stamp != nullptr) {
+      *stamp = found;
+    }
+    return found.folder() ? git_realpath_(path) : std::string();
+  }
+
+  /** Cuts the `/` a path was given with to name a folder; whether there was one. */
+  inline bool git_cut_slash_(std::string & path) {
+    const bool cut = path.size() > 1 && path.back() == '/';
+    if (cut) {
+      path.pop_back();
+    }
+    return cut;
+  }
+
+  /** What the symlink `path` holds; empty: it is none. */
+  inline std::string git_link_(const std::string & path) {
 #ifdef _WIN32
-    std::wstring w;
-    const DWORD kind = git_wide_(path, w) ? ::GetFileAttributesW(w.c_str()) : INVALID_FILE_ATTRIBUTES;
-    return kind != INVALID_FILE_ATTRIBUTES && (kind & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    (void)path;  // git for Windows makes none of what is asked for here
+    return std::string();
 #else
-    struct stat st;
-    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    char target[1024];
+    const ssize_t size = ::readlink(path.c_str(), target, sizeof(target));
+    return size < 0 ? std::string() : std::string(target, static_cast<size_t>(size));
 #endif
   }
 
-  /** The realpath of the folder `path` leads to, or empty when there is none. */
-  inline std::string git_real_folder_(const std::string & path) {
-    const std::string real = git_realpath_(path);
-    return git_is_folder_(real) ? real : std::string();
+  /** Whether git can search the folder `path`. */
+  inline bool git_searchable_(const std::string & path) {
+#ifdef _WIN32
+    return git_exists_(path);
+#else
+    return ::access(path.c_str(), X_OK) == 0;
+#endif
+  }
+
+  /** What a path is to git's walk: a symlink is a file, a FIFO or a socket nothing. */
+  enum class GitEntryKind : uint8_t {
+    FILE,
+    FOLDER,
+    JUNCTION,  // Windows: a folder git enters though it leads elsewhere, perhaps back
+    OTHER,
+    GONE,
+    UNREADABLE,
+  };
+
+#ifndef _WIN32
+  inline GitEntryKind git_entry_kind_(int dirFd, const char * path) noexcept {
+    struct stat st{};
+    if (::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      return errno == ENOENT ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
+    }
+    return S_ISDIR(st.st_mode)                     ? GitEntryKind::FOLDER
+      : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? GitEntryKind::FILE
+                                                   : GitEntryKind::OTHER;
+  }
+#else
+  /** Whether `w`, with `attributes`, is a link as git for Windows' lstat reads it (a symlink; a junction is a
+   *  folder, any other reparse point the file or folder its attributes say): 0 no, 1 yes, 2 its tag unreadable. */
+  inline uint8_t git_win_link_(const std::wstring & w, DWORD attributes) noexcept {
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) [[likely]] {
+      return 0;
+    }
+    const DWORD tag = fsh_win_reparse_tag(w.c_str());
+    return tag == 0 ? 2 : (tag == IO_REPARSE_TAG_SYMLINK ? 1 : 0);
+  }
+
+  inline GitEntryKind git_entry_kind_(const std::wstring & path, DWORD attributes) noexcept {
+    const uint8_t link = git_win_link_(path, attributes);
+    if (link != 0) {
+      return link == 1 ? GitEntryKind::FILE : GitEntryKind::UNREADABLE;
+    }
+    if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      return GitEntryKind::FILE;
+    }
+    return fsh_win_reparse_tag(path.c_str()) == IO_REPARSE_TAG_MOUNT_POINT ? GitEntryKind::JUNCTION
+                                                                           : GitEntryKind::FOLDER;
+  }
+#endif
+
+  inline GitEntryKind git_entry_kind_(const std::string & path) {
+#ifndef _WIN32
+    return git_entry_kind_(AT_FDCWD, path.c_str());
+#else
+    std::wstring wide;
+    if (!git_wide_(path, wide)) {
+      return GitEntryKind::UNREADABLE;
+    }
+    const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+      const DWORD error = ::GetLastError();
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GitEntryKind::GONE
+                                                                            : GitEntryKind::UNREADABLE;
+    }
+    return git_entry_kind_(wide, attributes);
+#endif
+  }
+
+  /** Whether `path` is a symlink. */
+  inline bool git_is_link_(const std::string & path) {
+    return git_entry_kind_(path) == GitEntryKind::FILE && !git_stamp_(path, true).present;
+  }
+
+  /** Files read, each with its stamp as read, in reading order. */
+  using GitStampedFiles = std::vector<std::pair<std::string, GitFileStamp>>;
+
+  /** What the disk was asked, each question with its answer. What is kept between calls asks through one of these all
+   * it rests on: hold() then leaves none out. */
+  class GitReads {
+   public:
+    /** git_read_'s. */
+    GitFileRead read(const std::string & path, std::string & out, bool noFollow = false) {
+      return git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
+    }
+
+    /** Whether `path` leads to a regular file. */
+    bool hasFile(const std::string & path) { return this->answer_(Question::FILE, path).stamp.present; }
+
+    /** The stamp of what `path` leads to, a folder's too. */
+    GitFileStamp entry(const std::string & path) { return this->answer_(Question::ENTRY, path).stamp; }
+
+    /** git_real_folder_'s, with which folder that is. */
+    std::string folder(const std::string & path) { return this->answer_(Question::FOLDER, path).text; }
+
+    /** git_realpath_'s. */
+    std::string real(const std::string & path) { return this->answer_(Question::REAL, path).text; }
+
+    /** git_entry_kind_'s. */
+    GitEntryKind kind(const std::string & path) {
+      return static_cast<GitEntryKind>(this->answer_(Question::KIND, path).stamp.ino);
+    }
+
+    /** What the symlink `path` holds; empty: it is none. */
+    std::string link(const std::string & path) { return this->answer_(Question::LINK, path).text; }
+
+    /** Whether git can search the folder `path`. */
+    bool searchable(const std::string & path) { return this->answer_(Question::SEARCHABLE, path).stamp.present; }
+
+    size_t size() const noexcept { return this->asked_.size(); }
+
+    /** Forgets what was asked after the first `size`. */
+    void cut(size_t size) { this->asked_.resize(size); }
+
+    /** Whether every question has the same answer now. Never after a file as young as its read, which a write may
+     *  follow within the file system's tick: its stamp would not tell. */
+    bool hold() const {
+      GitFileStamp stamp;
+      std::string text;
+      return std::ranges::all_of(this->asked_, [&](const Asked & asked) {
+        if (!this->aged_(asked.stamp)) {
+          return false;
+        }
+        answerNow_(asked.question, asked.path, stamp, text);
+        return stamp == asked.stamp && stamp.ctime == asked.stamp.ctime && text == asked.text;
+      });
+    }
+
+    /** Adds the files asked for to `out`, in order, as git_stamp_ stamps them. */
+    void addFiles(GitStampedFiles & out) const {
+      for (const Asked & asked : this->asked_) {
+        if (asked.question == Question::FILE || asked.question == Question::ENTRY) {
+          out.emplace_back(asked.path, asked.stamp.folder() ? GitFileStamp() : asked.stamp);
+        }
+      }
+    }
+
+   private:
+    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, FOLDER, REAL, KIND, LINK, SEARCHABLE };
+
+    struct Asked {
+      Question question;
+      std::string path;
+      GitFileStamp stamp;
+      std::string text;
+    };
+
+    /** The place of a new question's answer: one after the entry() of the same path takes that one's. */
+    Asked & ask_(Question question, const std::string & path) {
+      if (!this->asked_.empty()) {
+        Asked & last = this->asked_.back();
+        if (
+          last.question == Question::ENTRY && (question == Question::FILE || question == Question::ENTRY) &&
+          last.path == path
+        ) {
+          last.question = question;
+          return last;
+        }
+      }
+      return this->asked_.emplace_back(Asked{.question = question, .path = path, .stamp = {}, .text = {}});
+    }
+
+    const Asked & answer_(Question question, const std::string & path) {
+      Asked & asked = this->ask_(question, path);
+      answerNow_(question, path, asked.stamp, asked.text);
+      return asked;
+    }
+
+    static void answerNow_(Question question, const std::string & path, GitFileStamp & stamp, std::string & text) {
+      stamp = GitFileStamp();
+      text.clear();
+      switch (question) {
+        case Question::FILE: stamp = git_stamp_(path, false); break;
+        case Question::OWN_FILE: stamp = git_stamp_(path, true); break;
+        case Question::ENTRY: stamp = git_stamp_(path, false, true); break;
+        case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
+        case Question::REAL: text = git_realpath_(path); break;
+        case Question::KIND: stamp.ino = static_cast<uint64_t>(git_entry_kind_(path)); break;
+        case Question::LINK: text = git_link_(path); break;
+        case Question::SEARCHABLE: stamp.present = git_searchable_(path); break;
+      }
+    }
+
+    /** Whether a write since the first question would have moved `stamp`. */
+    bool aged_(const GitFileStamp & stamp) const noexcept {
+      return !stamp.present || stamp.folder() ||
+        (stamp.mtime + tick_(stamp.mtime) < this->begun_ && stamp.ctime + tick_(stamp.ctime) < this->begun_);
+    }
+
+    /** How far apart two writes are told, at the coarsest, where one gave `time`. */
+    static uint64_t tick_(uint64_t time) noexcept {
+#ifdef _WIN32
+      constexpr uint64_t second = 10000000;
+#else
+      constexpr uint64_t second = 1000000000;
+#endif
+      return time % second == 0 ? 2 * second : second / 50;  // whole seconds: FAT's and HFS+'s are no finer
+    }
+
+    std::vector<Asked> asked_;
+    uint64_t begun_ = git_now_();
+  };
+
+  /** Whether git takes `head` for a HEAD: it names a ref or an object (setup.c validate_headref); what it holds into
+   *  `kept`, empty of a symlink. */
+  inline bool git_is_head_(const std::string & head, GitReads & reads, std::string & kept) {
+#ifndef _WIN32
+    if (const GitFileRead got = reads.read(head, kept, true); got != GitFileRead::READ) {
+      kept.clear();
+      return got == GitFileRead::OTHER && reads.link(head).starts_with("refs/");
+    }
+#else
+    if (reads.read(head, kept) != GitFileRead::READ) {
+      kept.clear();
+      return false;
+    }
+#endif
+    if (!kept.starts_with("ref:")) {
+      return git_is_oid_(kept);
+    }
+    const size_t ref = kept.find_first_not_of(" \t\n\r", 4);
+    return ref != std::string::npos && kept.compare(ref, 5, "refs/") == 0;
+  }
+
+  /** Whether git can search the folders `objects` and `refs`, without which it takes nothing for a repository. */
+  inline bool git_has_stores_(const std::string & objects, const std::string & refs, GitReads & reads) {
+    return reads.searchable(objects) && reads.searchable(refs);
+  }
+
+  /** Whether git takes `gitDir` for a git directory (setup.c is_git_directory): a HEAD, and the common directory's
+   *  objects and refs. */
+  inline bool git_is_directory_(const std::string & gitDir, const std::string & commonDir, GitReads & reads) {
+    std::string head;
+    return git_is_head_(gitDir + "/HEAD", reads, head) &&
+      git_has_stores_(commonDir + "/objects", commonDir + "/refs", reads);
   }
 
   /** The length of the ceiling folder `variable` (GIT_CEILING_DIRECTORIES) sets above `root`, as `root` spells it: a

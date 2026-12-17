@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 
 import type { GitConfigEntry, GitConfigOptions } from "fast-fs-hash";
-import { gitConfigEntries, gitConfigEntriesSync } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "./_tmp-root";
@@ -81,7 +81,7 @@ function gitSays(dir: string, env: Env = envOf(dir), local = false): Entries {
 }
 
 function ask(root: string, env: Env = envOf(root), local: GitConfigOptions["local"] = false): Entries {
-  return gitConfigEntriesSync({ root, env, local });
+  return new GitRepository({ root, env }).configSync({ local });
 }
 
 /** A repeatable random index below n. */
@@ -145,7 +145,7 @@ function configText(next: (n: number) => number, rarity: number, includes: reado
   return next(4) === 0 ? text.replaceAll("\n", "\r\n") : text;
 }
 
-describe("gitConfigEntries", () => {
+describe("GitRepository.config", () => {
   it.skipIf(!asOurs)("lists what git config --list does over generated files, null where git fails", () => {
     const seen = { lists: 0, refusals: 0 };
     for (let seed = 1; seed <= 24; ++seed) {
@@ -539,7 +539,7 @@ describe("gitConfigEntries", () => {
     expect(ask(included)).toEqual(gitSays(included));
   });
 
-  it("answers null where no work tree's repository is the one git reads", () => {
+  it("reads the repository git finds, a bare one, from its own folder or above a .git that is none, else null", () => {
     const dir = tree("[a]\nb = 1\n", { "home/.gitconfig": "[g]\nh = 1\n", "src/x": "" });
     const env = envOf(dir);
     gitDir(join(dir, "bare.git"), "[bare]\nb = 1\n");
@@ -552,24 +552,28 @@ describe("gitConfigEntries", () => {
 
     expect(ask(join(dir, "src"), env)).toEqual(gitSays(dir, env));
     expect({
-      "no work tree": ask(dirname(TMP_DIR), env),
+      "no repository": ask(dirname(TMP_DIR), env),
       "a bare repository": ask(join(dir, "bare.git/refs"), env),
       "the .git folder": ask(join(dir, ".git"), env),
       "an empty .git folder": ask(hollow, env),
       "a .git file naming nothing": ask(named, env),
     }).toEqual({
-      "no work tree": null,
-      "a bare repository": null,
-      "the .git folder": null,
-      "an empty .git folder": null,
+      "no repository": null,
+      "a bare repository": gitSays(join(dir, "bare.git/refs"), env),
+      "the .git folder": gitSays(join(dir, ".git"), env),
+      "an empty .git folder": gitSays(hollow, env),
       "a .git file naming nothing": null,
     });
+    expect(ask(join(dir, "bare.git/refs"), env)).toEqual([
+      ["g.h", "1"],
+      ["bare.b", "1"],
+    ]);
     expect(ask(noConfig)).toEqual([["g.h", "1"]]);
     expect(gitSays(noConfig, envOf(noConfig), true)).toBeNull();
     expect(ask(noConfig, envOf(noConfig), true)).toBeNull();
   });
 
-  it("lists the entries of GIT_CONFIG_COUNT last, and answers null where the environment sends git elsewhere", () => {
+  it("lists the entries of GIT_CONFIG_COUNT last, and answers null where only git reads the environment's config", () => {
     const dir = tree("[a]\nb = file\n");
     const counted = (...entries: [key: string | undefined, value: string | undefined][]): Env =>
       envOf(dir, {
@@ -612,8 +616,6 @@ describe("gitConfigEntries", () => {
     for (const more of [
       { GIT_CONFIG_COUNT: "x" },
       { GIT_CONFIG_PARAMETERS: "'a.b=1'" },
-      { GIT_DIR: join(dir, ".git") },
-      { GIT_COMMON_DIR: join(dir, ".git") },
       { GIT_CONFIG: join(dir, "x") },
       { GIT_CONFIG_GLOBAL: "relative" },
       { HOME: "relative" },
@@ -684,13 +686,13 @@ describe("gitConfigEntries", () => {
     expect(ask(join(led, "sub/file"), envOf(led))).toBeNull();
   });
 
-  it("answers null in a folder whose .git holds no valid HEAD, where git reads the repository above", () => {
+  it("reads the repository above a folder whose .git holds no valid HEAD, as git", () => {
     const outer = tree("[which]\nis = outer\n");
     for (const [i, head] of ["", "garbage\n", "ref: foo\n", "0123\n"].entries()) {
       const inner = join(outer, `inner${i}`);
       gitDir(join(inner, ".git"), "[which]\nis = inner\n", head);
       expect(gitSays(inner, envOf(outer)), head).toEqual([["which.is", "outer"]]);
-      expect(ask(inner, envOf(outer)), head).toBeNull();
+      expect(ask(inner, envOf(outer)), head).toEqual([["which.is", "outer"]]);
     }
     const detached = tree("[which]\nis = detached\n", {}, `${"0123456789".repeat(4)}\n`);
     expect(ask(detached)).toEqual([["which.is", "detached"]]);
@@ -936,25 +938,25 @@ describe("gitConfigEntries", () => {
     expect(ask(dir)).toEqual(gitSays(dir));
   });
 
-  it("resolves to what gitConfigEntriesSync returns, read again at each call", async () => {
+  it("resolves to what configSync() returns, read again at each call", async () => {
     const dir = tree("[a]\nb = 1\n");
     const options = {
       root: dir,
       env: envOf(dir, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "c.d", GIT_CONFIG_VALUE_0: "e" }),
     };
 
-    expect(await gitConfigEntries(options)).toEqual([
+    expect(await new GitRepository(options).config()).toEqual([
       ["a.b", "1"],
       ["c.d", "e"],
     ]);
     writeFileSync(join(dir, ".git/config"), "[a]\nb = 2\n");
-    expect(await gitConfigEntries(options)).toEqual(gitConfigEntriesSync(options));
-    expect(gitConfigEntriesSync(options)).toEqual([
+    expect(await new GitRepository(options).config()).toEqual(new GitRepository(options).configSync());
+    expect(new GitRepository(options).configSync()).toEqual([
       ["a.b", "2"],
       ["c.d", "e"],
     ]);
     writeFileSync(join(dir, ".git/config"), "[a\n");
-    expect(await gitConfigEntries(options)).toBeNull();
-    expect(await gitConfigEntries({ ...options, env: { ...options.env, GIT_CONFIG: "x" } })).toBeNull();
+    expect(await new GitRepository(options).config()).toBeNull();
+    expect(await new GitRepository({ ...options, env: { ...options.env, GIT_CONFIG: "x" } }).config()).toBeNull();
   });
 });

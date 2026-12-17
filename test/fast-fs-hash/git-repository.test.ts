@@ -1,0 +1,1132 @@
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { Worker } from "node:worker_threads";
+
+import type { GitConfigEntry, GitRepositoryInfo } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+
+import { gitIs } from "./_git-version";
+import { tmpRoot } from "./_tmp-root";
+
+const TMP_DIR = tmpRoot("git-repository").replaceAll("\\", "/");
+const isWindows = process.platform === "win32";
+
+type Env = Record<string, string | undefined>;
+
+/** No config but the repository's and the one of HOME. */
+const ENV: Env = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  HOME: `${TMP_DIR}/home`,
+  XDG_CONFIG_HOME: `${TMP_DIR}/home/xdg`,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_ATTR_NOSYSTEM: "1",
+};
+
+const AUTHOR: Env = {
+  GIT_AUTHOR_NAME: "a",
+  GIT_AUTHOR_EMAIL: "a@b.c",
+  GIT_COMMITTER_NAME: "a",
+  GIT_COMMITTER_EMAIL: "a@b.c",
+};
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, env: { ...ENV, ...AUTHOR }, encoding: "utf8" }).trim();
+}
+
+/** What git prints, its exit code beside it. */
+function said(cwd: string, env: Env, ...args: string[]): Promise<{ code: number; out: string }> {
+  return new Promise((done) => {
+    // Commands run at once: the index lock of a status would be another's untracked file
+    const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
+    execFile("git", args, { cwd, env: own, encoding: "utf8" }, (error, out) => {
+      done({ code: error === null ? 0 : Number(error.code ?? -1), out });
+    });
+  });
+}
+
+function put(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+}
+
+/** git init's options for git 2's formats and for git 3's, where the installed git knows the second (2.45). */
+const FORMATS: [name: string, init: readonly string[]][] = [["git 2's formats", []]];
+if (gitIs(45)) {
+  FORMATS[0]![1] = ["--object-format=sha1", "--ref-format=files"];
+  FORMATS.push(["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]]);
+}
+
+let dirSeq = 0;
+
+/** A repository whose every answer names it: a file committed and changed, one staged, one untracked, its own rules. */
+function repo(name = `r${dirSeq++}`, init: readonly string[] = [], parent = TMP_DIR): string {
+  const dir = `${parent}/${name}`;
+  git(TMP_DIR, "init", "-q", "-b", name, ...init, dir);
+  git(dir, "config", "own.name", name);
+  put(`${dir}/f.txt`, "one\n");
+  put(`${dir}/.gitattributes`, `*.txt mark=${name}\n`);
+  put(`${dir}/.gitignore`, `*.${name}\n`);
+  put(`${dir}/sub/in-${name}.txt`, name);
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", name);
+  put(`${dir}/staged-${name}`, name);
+  git(dir, "add", ".");
+  put(`${dir}/f.txt`, `more of ${name}\n`);
+  put(`${dir}/new-${name}`, name);
+  return dir;
+}
+
+beforeAll(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+  // Git 3 takes a bare repository found by walking up only where asked to
+  put(`${TMP_DIR}/home/.gitconfig`, "[safe]\nbareRepository = all\n");
+});
+
+afterAll(() => {
+  rmSync(TMP_DIR, { recursive: true, force: true });
+});
+
+interface Answers {
+  readonly config: GitConfigEntry[] | null;
+  readonly head: string | null;
+  readonly refs: string[] | null;
+  readonly worktree: string | null;
+  readonly diff: string | null;
+  readonly shortId: string | null;
+  readonly tracked: string | null;
+  readonly untracked: string | null;
+  readonly attribute: string | null;
+  readonly ignored: (boolean | null)[];
+  readonly status: string;
+}
+
+const TREE_METHODS = ["tracked", "untracked", "attribute", "ignored", "status"] as const;
+const NO_ANSWER: Answers = {
+  config: null,
+  head: null,
+  refs: null,
+  worktree: null,
+  diff: null,
+  shortId: null,
+  tracked: null,
+  untracked: null,
+  attribute: null,
+  ignored: [null, null],
+  status: "unknown",
+};
+
+/** A file's state in the work tree against the index, by the lines git status gives it. */
+function statusOf(lines: string): string {
+  const letter = lines.includes("?? ") ? "?" : lines.slice(1, 2);
+  return { "?": "untracked", M: "modified", D: "deleted" }[letter] ?? "clean";
+}
+
+/** What git answers in root, for file where a command takes one; the names a rule of A or of B ignores. */
+async function gitAnswers(root: string, env: Env, file: string): Promise<Answers> {
+  const text = async (...args: string[]): Promise<string | null> => {
+    const answer = await said(root, env, ...args);
+    return answer.code === 0 ? answer.out : null;
+  };
+  const ignores = async (name: string): Promise<boolean | null> => {
+    const answer = await said(root, env, "check-ignore", "-q", "--no-index", "--", `${dirname(file)}/${name}`);
+    return answer.code === 0 ? true : answer.code === 1 ? false : null;
+  };
+  const [config, head, refs, trees, diff, short, tracked, untracked, attribute, status, ...ignored] = await Promise.all(
+    [
+      text("config", "--list", "-z"),
+      text("rev-parse", "HEAD"),
+      text("for-each-ref", "--format=%(refname)"),
+      text("worktree", "list", "--porcelain"),
+      text("diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--cached", "HEAD", "--"),
+      text("rev-parse", "--short", "HEAD"),
+      text("ls-files", "-z", "--full-name", ":/"),
+      text("ls-files", "-z", "-o", "--exclude-standard", "--full-name", ":/"),
+      text("check-attr", "-z", "mark", "--", file),
+      text("status", "--porcelain", "--", file),
+      ignores("x.a"),
+      ignores("x.b"),
+    ],
+  );
+  return {
+    config:
+      config
+        ?.split("\0")
+        .slice(0, -1)
+        .map((line): GitConfigEntry => {
+          const end = line.indexOf("\n");
+          return end < 0 ? [line, null] : [line.slice(0, end), line.slice(end + 1)];
+        }) ?? null,
+    head: head?.trim() ?? null,
+    refs: refs?.split("\n").slice(0, -1) ?? null,
+    worktree: trees === null ? null : trees.slice("worktree ".length, trees.indexOf("\n")),
+    diff,
+    shortId: short?.trim() ?? null,
+    tracked,
+    untracked,
+    attribute: attribute?.split("\0")[2] ?? null,
+    ignored,
+    status: status === null ? "unknown" : statusOf(status),
+  };
+}
+
+function ownAnswers(root: string, env: Env, file: string, id: string): Answers {
+  const repository = new GitRepository({ root, env });
+  return {
+    config: repository.configSync(),
+    head: repository.refsSync(["HEAD"])?.[0]?.oid ?? null,
+    refs: repository.refListSync()?.map((ref) => ref.name) ?? null,
+    worktree: repository.worktreesSync()?.[0]?.path ?? null,
+    diff: repository.diffTreesSync({ from: id })?.toString() ?? null,
+    shortId: repository.shortIdSync(id),
+    tracked: repository.trackedSync()?.toString() ?? null,
+    untracked: repository.untrackedSync()?.toString() ?? null,
+    attribute: repository.attributeSync([file], "mark")[0]!,
+    ignored: repository.isIgnoredSync([`${dirname(file)}/x.a`, `${dirname(file)}/x.b`]),
+    status: repository.statusSync([file])[0]!,
+  };
+}
+
+describe.each(FORMATS)("GitRepository: the variables git finds a repository by, %s", (_name, init) => {
+  const PARENT = `${TMP_DIR}/variables${dirSeq++}`;
+  const A = `${PARENT}/a`;
+  const B = `${PARENT}/b`;
+  const LINKED = `${PARENT}/linked`;
+  const BARE = `${PARENT}/bare.git`;
+
+  beforeAll(() => {
+    repo("a", init, PARENT);
+    repo("b", init, PARENT);
+    git(A, "worktree", "add", "-q", "-b", "side", LINKED);
+    git(TMP_DIR, "clone", "-q", "--bare", ...init.filter((option) => option.startsWith("--ref")), A, BARE);
+    copyFileSync(`${B}/.git/index`, `${A}/.git/other-index`);
+  });
+
+  type Row = [name: string, root: string, env: Env, top: string, nulls?: readonly (keyof Answers)[] | "all"];
+
+  it.each<Row>([
+    ["none", A, {}, A],
+    ["none, in a linked work tree", LINKED, {}, LINKED],
+    ["GIT_DIR of another repository", A, { GIT_DIR: `${B}/.git` }, A],
+    ["GIT_DIR, relative", A, { GIT_DIR: "../b/.git" }, A],
+    // the index holds a .gitattributes that is not on disk there
+    ["GIT_DIR, asked below the top", `${A}/sub`, { GIT_DIR: `${A}/.git` }, `${A}/sub`, ["attribute"]],
+    ["GIT_DIR naming a .git file", A, { GIT_DIR: `${LINKED}/.git` }, A],
+    ["GIT_DIR naming a bare repository", A, { GIT_DIR: BARE }, A, ["tracked", "diff"]],
+    ["GIT_DIR empty", A, { GIT_DIR: "" }, A, ["config"]],
+    ["GIT_DIR naming no repository", A, { GIT_DIR: `${A}/sub` }, A, ["config"]],
+    ["GIT_COMMON_DIR, the repository's own", A, { GIT_COMMON_DIR: `${A}/.git` }, A],
+    ["GIT_COMMON_DIR, another repository's", A, { GIT_COMMON_DIR: `${B}/.git` }, A, "all"],
+    ["GIT_WORK_TREE", A, { GIT_WORK_TREE: B }, B],
+    ["GIT_WORK_TREE, relative", A, { GIT_WORK_TREE: "../b" }, B],
+    ["GIT_WORK_TREE of a bare repository", BARE, { GIT_WORK_TREE: A }, A],
+    ["GIT_WORK_TREE, asked inside .git", `${A}/.git`, { GIT_WORK_TREE: A }, A],
+    ["GIT_WORK_TREE empty", A, { GIT_WORK_TREE: "" }, A],
+    ["GIT_DIR and GIT_WORK_TREE", TMP_DIR, { GIT_DIR: `${A}/.git`, GIT_WORK_TREE: B }, B],
+    ["GIT_INDEX_FILE", A, { GIT_INDEX_FILE: `${B}/.git/index` }, A],
+    ["GIT_INDEX_FILE, relative to the top", A, { GIT_INDEX_FILE: ".git/other-index" }, A],
+    ["GIT_INDEX_FILE naming no file", A, { GIT_INDEX_FILE: `${A}/none` }, A],
+    ["GIT_OBJECT_DIRECTORY", A, { GIT_OBJECT_DIRECTORY: `${A}/.git/objects` }, A],
+    ["GIT_OBJECT_DIRECTORY, relative", A, { GIT_OBJECT_DIRECTORY: ".git/objects" }, A, ["diff", "shortId"]],
+    ["GIT_OBJECT_DIRECTORY naming no folder", A, { GIT_OBJECT_DIRECTORY: `${A}/none` }, A, ["config"]],
+    ["GIT_CEILING_DIRECTORIES above the top", `${A}`, { GIT_CEILING_DIRECTORIES: TMP_DIR }, A],
+    [
+      "GIT_CONFIG_COUNT with a key no list reads",
+      A,
+      { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "User.Name", GIT_CONFIG_VALUE_0: "x" },
+      A,
+    ],
+    [
+      "GIT_CONFIG_COUNT with a key of core",
+      A,
+      { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.ignoreCase", GIT_CONFIG_VALUE_0: "false" },
+      A,
+      TREE_METHODS,
+    ],
+    ["GIT_CONFIG_PARAMETERS", A, { GIT_CONFIG_PARAMETERS: "'a.b=c'" }, A, [...TREE_METHODS, "config", "shortId"]],
+  ])("answers as git does, or not at all: %s", async (_name, root, more, top, nulls = []) => {
+    const env = { ...ENV, ...more };
+    const file = `${top}/f.txt`;
+    const expected = await gitAnswers(root, env, file);
+    const id = expected.head ?? git(A, "rev-parse", "HEAD");
+
+    expect(ownAnswers(root, env, file, id)).toEqual(
+      nulls === "all"
+        ? NO_ANSWER
+        : { ...expected, ...Object.fromEntries(nulls.map((method) => [method, NO_ANSWER[method]])) },
+    );
+  });
+
+  it("gives no index to list where GIT_INDEX_FILE is empty, and one the caller names", () => {
+    const repository = new GitRepository({ root: A, env: { ...ENV, GIT_INDEX_FILE: "" } });
+    const own = `${A}/.git/index`;
+
+    expect([repository.trackedSync(), repository.untrackedSync()]).toEqual([null, null]);
+    expect(repository.trackedSync({ indexFile: own })?.toString()).toContain("staged-a\0");
+    expect(
+      new GitRepository({ root: A, env: { ...ENV, GIT_INDEX_FILE: own } })
+        .trackedSync({ indexFile: `${B}/.git/index` })
+        ?.toString(),
+    ).toContain("staged-b\0");
+  });
+
+  it("keeps the refs and the config where GIT_WORK_TREE names no folder", () => {
+    const repository = new GitRepository({ root: A, env: { ...ENV, GIT_WORK_TREE: `${A}/none` } });
+
+    expect([repository.trackedSync(), repository.statusSync([`${A}/f.txt`])]).toEqual([null, ["unknown"]]);
+    expect(new GitRepository({ root: A, env: { ...ENV, GIT_WORK_TREE: "/none/none" } }).configSync()).toBeNull();
+    expect(repository.refsSync(["HEAD"])?.[0]?.target).toBe("refs/heads/a");
+    expect(repository.configSync({ local: true })).toContainEqual(["own.name", "a"]);
+  });
+});
+
+/** info() as git rev-parse tells it, null where git fails. */
+async function gitInfo(root: string, env: Env): Promise<GitRepositoryInfo | null> {
+  const [found, top] = await Promise.all([
+    said(
+      root,
+      env,
+      "rev-parse",
+      "--absolute-git-dir",
+      "--git-common-dir",
+      "--is-bare-repository",
+      "--show-object-format",
+    ),
+    said(root, env, "rev-parse", "--show-toplevel"),
+  ]);
+  if (found.code !== 0) {
+    return null;
+  }
+  const [gitDir, commonDir, bare, objectFormat] = found.out.split("\n");
+  return {
+    top: top.code === 0 ? top.out.trim() : null,
+    gitDir: gitDir!,
+    commonDir: isAbsolute(commonDir!) ? commonDir! : resolve(root, commonDir!).replaceAll("\\", "/"),
+    bare: bare === "true",
+    objectFormat: objectFormat === "sha256" ? "sha256" : "sha1",
+  };
+}
+
+describe.each(FORMATS)("GitRepository: how a repository is set up, %s", (_name, init) => {
+  const SWITCHES = [".git a file", "core.worktree", "core.bare", "GIT_DIR", "GIT_WORK_TREE"];
+  const CROSSED = Array.from({ length: 2 ** SWITCHES.length }, (_, bits) =>
+    SWITCHES.map((_, i) => (bits & (1 << i)) !== 0),
+  );
+
+  it.each(CROSSED.map((on): [string, boolean[]] => [SWITCHES.filter((_, i) => on[i]).join(", ") || "none", on]))(
+    "finds what git finds from the top, below it and in the git directory: %s",
+    async (_name, on) => {
+      const [file, worktree, bare, gitDir, workTree] = on;
+      const dir = `${TMP_DIR}/set${dirSeq++}`;
+      const other = `${dir}-other`;
+      const found = file ? `${dir}-git` : `${dir}/.git`;
+      git(TMP_DIR, "init", "-q", ...init, ...(file ? [`--separate-git-dir=${found}`] : []), dir);
+      mkdirSync(`${dir}/sub`);
+      mkdirSync(other);
+      if (worktree) {
+        git(dir, "config", "core.worktree", relative(found, other).replaceAll("\\", "/"));
+      }
+      if (bare) {
+        git(dir, "config", "core.bare", "true");
+      }
+      const env = {
+        ...ENV,
+        GIT_DIR: gitDir ? found : undefined,
+        GIT_WORK_TREE: workTree ? `${dir}/sub` : undefined,
+      };
+      const roots = [dir, `${dir}/sub`, found, `${found}/refs`];
+
+      expect(roots.map((root) => new GitRepository({ root, env }).infoSync())).toEqual(
+        await Promise.all(roots.map((root) => gitInfo(root, env))),
+      );
+    },
+  );
+
+  it.each([
+    ["neither", "core.bare", "false", false],
+    ["core.bare of the main one", "core.bare", "true", false],
+    ["core.worktree of the main one", "core.worktree", "../../home", false],
+    ["core.bare, under extensions.worktreeConfig", "core.bare", "true", true],
+    ["core.worktree, under extensions.worktreeConfig", "core.worktree", "../../../../home", true],
+  ])("opens a linked work tree as git does, set in the shared config: %s", async (_name, key, value, own) => {
+    const main = repo(undefined, init);
+    const linked = `${main}-linked`;
+    git(main, "worktree", "add", "-q", linked);
+    git(main, "config", "extensions.worktreeConfig", `${own}`);
+    git(main, "config", key, value);
+    const roots = [linked, `${linked}/sub`, main, `${main}/.git/worktrees/${basename(linked)}`];
+
+    expect(roots.map((root) => new GitRepository({ root, env: ENV }).infoSync())).toEqual(
+      await Promise.all(roots.map((root) => gitInfo(root, ENV))),
+    );
+  });
+
+  it("finds a bare repository from below it too, and fails as git where a moved one is asked", async () => {
+    const main = repo(undefined, init);
+    const bare = `${main}-bare`;
+    git(TMP_DIR, "init", "-q", "--bare", ...init, bare);
+    const moved = `${main}-moved`;
+    git(TMP_DIR, "init", "-q", ...init, `--separate-git-dir=${moved}-git`, moved);
+    renameSync(`${moved}-git`, `${moved}-gone`);
+    const roots = [main, `${main}/.git/refs`, bare, `${bare}/objects`, moved, TMP_DIR];
+    const env = { ...ENV, GIT_CEILING_DIRECTORIES: dirname(TMP_DIR) };
+    const infos = roots.map((root) => new GitRepository({ root, env }).infoSync());
+
+    expect(infos).toEqual(await Promise.all(roots.map((root) => gitInfo(root, env))));
+    const format = init.includes("--object-format=sha256") ? "sha256" : "sha1";
+    expect(infos.map((info) => info?.objectFormat)).toEqual([format, format, format, format, undefined, undefined]);
+  });
+});
+
+describe("GitRepository: the folders it goes by", () => {
+  it("reads the folder a .git file or a commondir names as git does, a blank before the line end included", async () => {
+    const main = repo();
+    const linked = `${main}-linked`;
+    git(main, "worktree", "add", "-q", linked);
+    const commonDirFile = `${main}/.git/worktrees/${basename(linked)}/commondir`;
+    const named = `${main}-named`;
+    git(TMP_DIR, "init", "-q", "--bare", `${named}-git`);
+    const blank = isWindows ? "-git" : "-blank "; // no name ends in a blank on Windows
+    git(TMP_DIR, "init", "-q", "--bare", `${named}${blank}`);
+    mkdirSync(named);
+    const ask = async (root: string) => [new GitRepository({ root, env: ENV }).infoSync(), await gitInfo(root, ENV)];
+    const found: boolean[] = [];
+
+    for (const name of ["-git", "-git ", "-git\t", "-git/", blank]) {
+      for (const end of ["", "\n", "\r\n", "\n\n", " \n \n"]) {
+        put(`${named}/.git`, `gitdir: ${named}${name}${end}`);
+        const [own, theirs] = await ask(named);
+        expect(own, JSON.stringify(name + end)).toEqual(theirs);
+        found.push(own !== null);
+      }
+    }
+    expect(found).toContain(true);
+    expect(found).toContain(false);
+    for (const line of ["../..", "../..\r\n", "../.. \n", "../..\n\n"]) {
+      put(commonDirFile, line);
+      const [own, theirs] = await ask(linked);
+      expect(own, JSON.stringify(line)).toEqual(theirs);
+    }
+  });
+
+  it("answers nothing on a work tree that core.worktree or core.bare puts elsewhere than its .git", () => {
+    for (const [key, value] of [
+      ["core.worktree", "../../home"],
+      ["core.bare", "true"],
+    ] as const) {
+      const dir = repo();
+      git(dir, "config", key, value);
+      const repository = new GitRepository({ root: dir, env: ENV });
+      const file = `${dir}/f.txt`;
+
+      expect([
+        repository.trackedSync(),
+        repository.untrackedSync(),
+        repository.statusSync([file]),
+        repository.attributeSync([file], "mark"),
+        repository.isIgnoredSync([file]),
+      ]).toEqual([null, null, ["unknown"], [null], [null]]);
+    }
+  });
+
+  it("takes the paths of a GIT_WORK_TREE reached by a link as it is spelled, whatever the folder asked is called", async () => {
+    const dir = repo("stem");
+    const link = `${TMP_DIR}/by-link`;
+    symlinkSync(dir, link, "junction");
+    const env = { ...ENV, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: link };
+    const file = `${link}/f.txt`;
+
+    for (const root of [`${dir}-sibling`, `${TMP_DIR}/apart`]) {
+      mkdirSync(root);
+      const theirs = statusOf((await said(root, env, "status", "--porcelain", "--", file)).out);
+      expect(new GitRepository({ root, env }).statusSync([file]), root).toEqual([theirs]);
+    }
+  });
+
+  it.each([
+    ["an extension git does not know", "[core]\nrepositoryformatversion = 1\n[extensions]\nlater = true\n"],
+    ["a version git does not know", "[core]\nrepositoryformatversion = 9\n"],
+    ["a config git cannot parse", "[core\n"],
+    ["a core.ignoreCase that is no boolean", "[core]\nignoreCase = maybe\n"],
+    ["a core.excludesFile with no value", "[core]\nexcludesFile\n"],
+  ])("has no state and no attribute of any path, where git refuses the repository: %s", async (_name, config) => {
+    const dir = repo();
+    put(`${dir}/.git/config`, config);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const files = [`${dir}/f.txt`, `${dir}/.gitignore`, `${dir}/none`];
+    const codes = await Promise.all([said(dir, ENV, "status"), said(dir, ENV, "check-attr", "mark", "--", "f.txt")]);
+
+    expect(codes.map((answer) => answer.code)).toEqual([128, 128]);
+    expect(repository.statusSync(files)).toEqual(["unknown", "unknown", "unknown"]);
+    expect(repository.statusSync(files, { ignored: true })).toEqual(["unknown", "unknown", "unknown"]);
+    expect(repository.attributeSync(files, "mark")).toEqual([null, null, null]);
+  });
+
+  it("takes paths by the spelling of the folder asked", () => {
+    const dir = repo("spelled");
+    const link = `${dir}-link`;
+    symlinkSync(dir, link, "junction");
+    const repository = new GitRepository({ root: `${link}/sub`, env: ENV });
+    const files = [`${link}/f.txt`, `${dir}/f.txt`];
+
+    expect(repository.statusSync(files)).toEqual(["modified", "unknown"]);
+    expect(repository.attributeSync(files, "mark")).toEqual(["spelled", null]);
+    expect(repository.isIgnoredSync([`${link}/x.spelled`, `${dir}/x.spelled`])).toEqual([true, null]);
+    expect(repository.infoSync()?.top).toBe(dir);
+  });
+});
+
+describe("GitRepository.isIgnored", () => {
+  it("answers as git check-ignore --no-index, for what is tracked, missing, a folder or in another repository too", async () => {
+    const dir = repo();
+    const inner = `${dir}/inner`;
+    git(TMP_DIR, "init", "-q", inner);
+    put(`${inner}/.gitignore`, "*.in\n");
+    put(`${dir}/.gitignore`, "*.log\nbuild/\n/only\nf.txt\n!keep.log\ninner/y.*\n");
+    put(`${dir}/sub/.gitignore`, "*.tmp\n!a.log\n");
+    put(`${dir}/.git/info/exclude`, "*.excluded\n");
+    put(`${dir}/build/keep.log`, "");
+    put(`${dir}/sub/build`, "a file");
+    const names = [
+      "a.log",
+      "keep.log",
+      "build",
+      "build/keep.log",
+      "build/deep/x",
+      "sub/build",
+      "missing/build",
+      "missing/build/x",
+      "only",
+      "sub/only",
+      "f.txt",
+      "sub/a.log",
+      "sub/b.log",
+      "sub/a.tmp",
+      "a.tmp",
+      "x.excluded",
+      "sub",
+      "none",
+      ".git",
+      ".git/a.log",
+      ".git/config",
+    ];
+    const listed = await Promise.all(
+      names.map(async (name) => (await said(dir, ENV, "check-ignore", "-q", "--no-index", "--", name)).code === 0),
+    );
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const paths = names.map((name) => `${dir}/${name}`);
+
+    expect(repository.isIgnoredSync(paths)).toEqual(listed);
+    expect(await repository.isIgnored(paths)).toEqual(listed);
+    // git check-ignore refuses a path in another repository: that one's own rules are asked there
+    const within = await Promise.all(
+      ["y.in", "y.log", "y.a"].map(
+        async (name) => (await said(inner, ENV, "check-ignore", "-q", "--no-index", "--", name)).code === 0,
+      ),
+    );
+    expect(repository.isIgnoredSync(["y.in", "y.log", "y.a"].map((name) => `${inner}/${name}`))).toEqual(within);
+  });
+
+  it("takes a path given with a `/` at its end for a folder, as attribute() does", async () => {
+    const dir = repo();
+    put(`${dir}/.gitignore`, "gone/\nd/\nf.txt/\nin/d/\nnest/\nplain\nlink/\n");
+    put(`${dir}/.gitattributes`, "gone/ mark=1\nd/ mark=2\nf.txt/ mark=3\n/in/d/ mark=4\nplain mark=5\n");
+    put(`${dir}/d/x`, "1");
+    put(`${dir}/in/d/x`, "1");
+    git(dir, "init", "-q", "nest");
+    const names = ["gone", "gone/a", "d", "f.txt", "in/d", "in", "nest", "plain", "missing", "d/x"];
+    const asked = names.flatMap((name) => [name, `${name}/`]);
+    if (!isWindows) {
+      symlinkSync("d", `${dir}/link`);
+      asked.push("link", "link/");
+    }
+    const theirs = await Promise.all(
+      asked.map(async (name) => {
+        const [ignored, marked] = await Promise.all([
+          said(dir, ENV, "check-ignore", "-q", "--no-index", "--", name),
+          said(dir, ENV, "check-attr", "mark", "--", name),
+        ]);
+        const told = [true, false][ignored.code] ?? null;
+        return [name, told, marked.out.trim().slice(`${name}: mark: `.length)];
+      }),
+    );
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const paths = asked.map((name) => `${dir}/${name}`);
+    const ignored = repository.isIgnoredSync(paths);
+    const marks = repository.attributeSync(paths, "mark");
+
+    expect(asked.map((name, i) => [name, ignored[i], marks[i]])).toEqual(theirs);
+  });
+
+  it("answers null outside the work tree and beyond a file or a link", () => {
+    const dir = repo();
+    put(`${dir}/.gitignore`, "*.log\n");
+    symlinkSync(`${dir}/sub`, `${dir}/link`, "junction");
+    const repository = new GitRepository({ root: dir, env: ENV });
+
+    expect(
+      repository.isIgnoredSync([`${TMP_DIR}/x.log`, `${dir}/f.txt/x.log`, `${dir}/link/x.log`, `${dir}/link`, dir]),
+    ).toEqual([null, null, null, false, false]);
+  });
+});
+
+/** Last written long enough ago for its stamp to tell a later write. */
+function old(file: string): void {
+  utimesSync(file, 1_000_000_000, 1_000_000_000);
+}
+
+function valueOf(repository: GitRepository, name: string): string | null | undefined {
+  return repository
+    .configSync()
+    ?.filter((entry) => entry[0] === name)
+    .at(-1)?.[1];
+}
+
+describe("GitRepository: what it keeps", () => {
+  it("reads each config file again once it is made, changed or removed", () => {
+    const dir = repo();
+    const home = `${dir}-home`;
+    const env = { ...ENV, HOME: home, XDG_CONFIG_HOME: undefined };
+    const repository = new GitRepository({ root: dir, env });
+    const values = () => ["x.user", "x.xdg", "x.own", "x.included", "x.tree"].map((name) => valueOf(repository, name));
+    expect(values()).toEqual([undefined, undefined, undefined, undefined, undefined]);
+
+    put(`${home}/.gitconfig`, "[x]\nuser = 1\n");
+    expect(values()).toEqual(["1", undefined, undefined, undefined, undefined]);
+    put(`${home}/.config/git/config`, "[x]\nxdg = 1\n");
+    expect(values()).toEqual(["1", "1", undefined, undefined, undefined]);
+    put(
+      `${dir}/.git/config`,
+      "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig = true\n[x]\nown = 1\n[include]\npath = more\n",
+    );
+    expect(values()).toEqual(["1", "1", "1", undefined, undefined]);
+    put(`${dir}/.git/more`, "[x]\nincluded = 1\n");
+    expect(values()).toEqual(["1", "1", "1", "1", undefined]);
+    put(`${dir}/.git/config.worktree`, "[x]\ntree = 1\n");
+    expect(values()).toEqual(["1", "1", "1", "1", "1"]);
+
+    put(`${dir}/.git/more`, "[x]\nincluded = two\n");
+    put(`${home}/.gitconfig`, "[x]\nuser = two\n");
+    expect(values()).toEqual(["two", "1", "1", "two", "1"]);
+    unlinkSync(`${dir}/.git/more`);
+    unlinkSync(`${dir}/.git/config.worktree`);
+    unlinkSync(`${home}/.gitconfig`);
+    expect(values()).toEqual([undefined, "1", "1", undefined, undefined]);
+  });
+
+  it("reads the branch an onbranch: condition asks for again", () => {
+    const dir = repo();
+    git(dir, "config", "includeIf.onbranch:later.path", "more");
+    put(`${dir}/.git/more`, "[x]\non = 1\n");
+    const repository = new GitRepository({ root: dir, env: ENV });
+
+    expect(valueOf(repository, "x.on")).toBeUndefined();
+    git(dir, "checkout", "-q", "-b", "later");
+    expect(valueOf(repository, "x.on")).toBe("1");
+  });
+
+  it.each(FORMATS)("follows HEAD to another branch, to a commit, and where a commit moves it: %s", (_name, init) => {
+    const dir = repo(undefined, init);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const head = () => repository.refsSync(["HEAD"])?.[0];
+    const branch = git(dir, "symbolic-ref", "HEAD");
+    const first = git(dir, "rev-parse", "HEAD");
+    expect(head()).toEqual({ name: "HEAD", oid: first, target: branch });
+
+    git(dir, "checkout", "-q", "-b", "away");
+    expect(head()).toEqual({ name: "HEAD", oid: first, target: "refs/heads/away" });
+    git(dir, "commit", "-q", "-m", "staged");
+    const second = git(dir, "rev-parse", "HEAD");
+    expect(second).not.toBe(first);
+    expect(head()).toEqual({ name: "HEAD", oid: second, target: "refs/heads/away" });
+    git(dir, "checkout", "-q", "--detach");
+    expect(head()).toEqual({ name: "HEAD", oid: second, target: null });
+    expect(repository.worktreesSync()?.[0]).toMatchObject({ head: second, branch: null, detached: true });
+  });
+
+  it("reads every git file the ignore rules come from at each call", () => {
+    const dir = repo();
+    const home = `${dir}-home`;
+    put(`${home}/cfg`, `[core]\n\texcludesFile = ${home}/ign\n`);
+    put(`${home}/ign`, "*.tmp\n");
+    put(`${dir}/.git/info/exclude`, "*.a\n");
+    put(`${dir}/sub/.gitignore`, "*.log\n");
+    git(dir, "config", "core.ignoreCase", "false");
+    const repository = new GitRepository({ root: dir, env: { ...ENV, GIT_CONFIG_GLOBAL: `${home}/cfg` } });
+    const names = ["sub/a.log", "sub/b.md", "c.tmp", "c.txt", "x.a", "x.b", "sub/A.LOG"];
+    const ignored = () => {
+      const answers = repository.isIgnoredSync(names.map((name) => `${dir}/${name}`));
+      return names.filter((_, i) => answers[i]);
+    };
+    expect(ignored()).toEqual(["sub/a.log", "c.tmp", "x.a"]);
+
+    put(`${dir}/sub/.gitignore`, "*.md\n*.log\n");
+    put(`${home}/ign`, "*.txt\n");
+    put(`${dir}/.git/info/exclude`, "*.b\n");
+    git(dir, "config", "core.ignoreCase", "true");
+    expect(ignored()).toEqual(["sub/a.log", "sub/b.md", "c.txt", "x.b", "sub/A.LOG"]);
+  });
+
+  it("follows a .git that goes, comes back as a file, or is made nearer", () => {
+    const dir = repo("first");
+    const second = repo("second");
+    const env = { ...ENV, GIT_CEILING_DIRECTORIES: TMP_DIR };
+    const repository = new GitRepository({ root: `${dir}/sub`, env });
+    const head = () => repository.refsSync(["HEAD"])?.[0]?.target;
+    expect(head()).toBe("refs/heads/first");
+
+    renameSync(`${dir}/.git`, `${dir}/was`);
+    expect([head(), repository.infoSync()]).toEqual([undefined, null]);
+    put(`${dir}/.git`, `gitdir: ${second}/.git\n`);
+    expect(head()).toBe("refs/heads/second");
+    expect(repository.infoSync()?.gitDir).toBe(`${second}/.git`);
+    git(TMP_DIR, "init", "-q", "-b", "nearer", `${dir}/sub`);
+    expect(head()).toBe("refs/heads/nearer");
+    expect(repository.infoSync()?.top).toBe(`${dir}/sub`);
+    rmSync(`${dir}/sub/.git/HEAD`);
+    expect(head()).toBe("refs/heads/second");
+  });
+
+  // Windows gives no time a write alone moves
+  it.skipIf(isWindows)("tells a rewrite of the same size, the same time and the same file", async () => {
+    const dir = repo();
+    const config = `${dir}/.git/config`;
+    const repository = new GitRepository({ root: dir, env: ENV });
+    put(config, "[x]\na = 1\n");
+    old(config);
+    await pause(50); // past the age at which no stamp is trusted
+    expect(valueOf(repository, "x.a")).toBe("1");
+    const ino = statSync(config).ino;
+    put(config, "[x]\na = 2\n");
+    old(config);
+
+    expect(statSync(config).ino).toBe(ino);
+    expect(valueOf(repository, "x.a")).toBe("2");
+  });
+
+  // Windows opens what a mode forbids
+  it.skipIf(isWindows || process.getuid?.() === 0)("reads a user's config it could not, once it may", async () => {
+    const dir = repo();
+    const home = `${dir}-home`;
+    const config = `${home}/.gitconfig`;
+    put(config, `[x]\na = 1\n[core]\nexcludesFile = ${home}/rules\n`);
+    put(`${home}/rules`, "*.mine\n");
+    old(config);
+    chmodSync(config, 0);
+    await pause(50);
+    const env = { ...ENV, HOME: home };
+    const repository = new GitRepository({ root: dir, env });
+    const own = () => [valueOf(repository, "x.a"), repository.isIgnoredSync([`${dir}/x.mine`])[0]];
+    const theirs = async () => [
+      (await said(dir, env, "config", "x.a")).out.trim() || undefined,
+      (await said(dir, env, "check-ignore", "-q", "--no-index", "x.mine")).code === 0,
+    ];
+    const unread = own();
+    expect(unread).toEqual(await theirs());
+
+    chmodSync(config, 0o644);
+    expect(own()).toEqual(await theirs());
+    expect(own()).not.toEqual(unread);
+  });
+
+  it("follows a nearer .git that gains the objects or the refs git passed it for", async () => {
+    const dir = repo();
+    const inner = `${dir}/sub`;
+    git(TMP_DIR, "init", "-q", inner);
+    for (const store of ["objects", "refs"]) {
+      renameSync(`${inner}/.git/${store}`, `${inner}/.git/was`);
+      await pause(50);
+      const repository = new GitRepository({ root: inner, env: ENV });
+      expect(repository.infoSync(), `without ${store}`).toEqual(await gitInfo(inner, ENV));
+      expect(repository.infoSync()?.top).toBe(dir);
+
+      renameSync(`${inner}/.git/was`, `${inner}/.git/${store}`);
+      expect(repository.infoSync(), `with ${store}`).toEqual(await gitInfo(inner, ENV));
+      expect(repository.infoSync()?.top).toBe(inner);
+    }
+  });
+
+  it.skipIf(isWindows).each(["ref: refs/heads/other\n", "notes\n"])(
+    "reads a HEAD that is a link, from a folder holding a file HEAD: %j",
+    (text) => {
+      const dir = repo();
+      const branch = `${dir}/.git/HEAD`;
+      git(dir, "branch", "main2");
+      git(dir, "branch", "main3");
+      unlinkSync(branch);
+      symlinkSync("refs/heads/main2", branch);
+      put(`${dir}/docs/HEAD`, text);
+      const repository = new GitRepository({ root: `${dir}/docs`, env: ENV });
+      const head = () => repository.refsSync(["HEAD"])?.[0]?.target;
+      expect(head()).toBe(git(`${dir}/docs`, "symbolic-ref", "HEAD"));
+
+      unlinkSync(branch);
+      symlinkSync("refs/heads/main3", branch);
+      expect(head()).toBe(git(`${dir}/docs`, "symbolic-ref", "HEAD"));
+    },
+  );
+
+  it("follows the folder asked behind a link made in its place, and GIT_COMMON_DIR's link turned", async () => {
+    const dir = repo();
+    const asked = new GitRepository({ root: dir, env: ENV });
+    expect(asked.infoSync()?.top).toBe(dir);
+    renameSync(dir, `${dir}-moved`);
+    symlinkSync(`${dir}-moved`, dir, "junction");
+    expect(asked.infoSync()).toEqual(await gitInfo(`${dir}-moved`, ENV));
+    expect(asked.infoSync()?.top).toBe(`${dir}-moved`);
+
+    const other = repo();
+    const main = repo();
+    const common = `${main}-common`;
+    symlinkSync(`${main}/.git`, common, "junction");
+    const named = new GitRepository({ root: main, env: { ...ENV, GIT_COMMON_DIR: common } });
+    expect(named.infoSync()?.gitDir).toBe(`${main}/.git`);
+    rmSync(common);
+    symlinkSync(`${other}/.git`, common, "junction");
+    expect(named.infoSync()).toBeNull(); // as of any repository but the git directory's own
+  });
+
+  it("reads a file that stays once, and again after clear()", async () => {
+    const dir = repo();
+    put(`${dir}/.git/config`, `[x]\na = 1\n${"# a line no answer holds\n".repeat(400_000)}`);
+    await pause(50);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const took = (calls: number) => {
+      const start = performance.now();
+      for (let i = 0; i < calls; ++i) {
+        repository.configSync({ local: true });
+      }
+      return performance.now() - start;
+    };
+    const first = took(1);
+    expect(took(10)).toBeLessThan(first);
+    repository.clear();
+    expect(took(1)).toBeGreaterThan(took(10));
+  });
+
+  // Windows opens what a mode forbids
+  it.skipIf(isWindows || process.getuid?.() === 0)("gives no config of its own file once that cannot be read", () => {
+    const dir = repo();
+    const config = `${dir}/.git/config`;
+    const repository = new GitRepository({ root: dir, env: ENV });
+    expect(repository.configSync({ local: true })).toContainEqual(["own.name", expect.any(String)]);
+
+    chmodSync(config, 0);
+    onTestFinished(() => chmodSync(config, 0o644));
+    expect(repository.configSync({ local: true })).toBeNull();
+  });
+
+  it("takes process.env as it is at the construction and at clear(), not between", () => {
+    const [first, second] = [repo(), repo()];
+    for (const name of Object.keys(process.env).filter((key) => key.startsWith("GIT_"))) {
+      vi.stubEnv(name, undefined);
+    }
+    vi.stubEnv("GIT_DIR", `${first}/.git`);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const repository = new GitRepository({ root: TMP_DIR });
+    const found = () => repository.infoSync()?.gitDir;
+    expect(found()).toBe(`${first}/.git`);
+
+    vi.stubEnv("GIT_DIR", `${second}/.git`);
+    expect(found()).toBe(`${first}/.git`);
+    repository.clear();
+    expect(found()).toBe(`${second}/.git`);
+  });
+});
+
+/** Every method at once, n times. */
+function every(repository: GitRepository, dir: string, id: string, n: number): Promise<unknown[]> {
+  const files = [`${dir}/f.txt`, `${dir}/.gitignore`];
+  return Promise.all(
+    Array.from({ length: n }, () => [
+      repository.info(),
+      repository.config(),
+      repository.config({ local: true }),
+      repository.refs(["HEAD", "none"]),
+      repository.refList(),
+      repository.worktrees(),
+      repository.status(files),
+      repository.attribute(files, "mark"),
+      repository.isIgnored(files),
+      repository.tracked(),
+      repository.untracked(),
+      repository.diffTrees({ from: id }),
+      repository.shortId(id),
+      repository.resolve(["HEAD", "none"]),
+      repository.read(["HEAD:f.txt", "none"]),
+      repository.tree("HEAD", { recursive: true }),
+      repository.mergeBases("HEAD", id),
+      repository.isAncestor("HEAD", id),
+      repository.aheadBehind("HEAD", id),
+      repository.log(),
+      repository.mergedInto("HEAD"),
+    ]).flat(),
+  );
+}
+
+describe("GitRepository: calls at once", () => {
+  it.each(FORMATS)(
+    "gives many calls at once each its answer, files changing and clear() between: %s",
+    async (_name, init) => {
+      const dir = repo(undefined, init);
+      const id = git(dir, "rev-parse", "HEAD");
+      const one = await every(new GitRepository({ root: dir, env: ENV }), dir, id, 1);
+      expect(one).not.toContain(null);
+      const repository = new GitRepository({ root: dir, env: ENV });
+      const config = `${dir}/.git/config`;
+
+      const before = every(repository, dir, id, 20);
+      repository.clear();
+      const after = every(repository, dir, id, 20);
+      for (let i = 0; i < 20; ++i) {
+        utimesSync(config, i, i); // moves the stamp, so calls read the config again beside each other
+        await new Promise<void>((done) => setImmediate(done));
+      }
+
+      const expected = Array.from({ length: 20 }, () => one).flat();
+      expect(await before).toEqual(expected);
+      expect(await after).toEqual(expected);
+    },
+  );
+
+  it.each(FORMATS)("answers each method on the JS thread as on the pool: %s", async (_name, init) => {
+    const dir = repo(undefined, init);
+    const id = git(dir, "rev-parse", "HEAD");
+    const files = [`${dir}/f.txt`, `${dir}/.gitignore`];
+    const repository = new GitRepository({ root: dir, env: ENV });
+
+    expect([
+      repository.infoSync(),
+      repository.configSync(),
+      repository.configSync({ local: true }),
+      repository.refsSync(["HEAD", "none"]),
+      repository.refListSync(),
+      repository.worktreesSync(),
+      repository.statusSync(files),
+      repository.attributeSync(files, "mark"),
+      repository.isIgnoredSync(files),
+      repository.trackedSync(),
+      repository.untrackedSync(),
+      repository.diffTreesSync({ from: id }),
+      repository.shortIdSync(id),
+      repository.resolveSync(["HEAD", "none"]),
+      repository.readSync(["HEAD:f.txt", "none"]),
+      repository.treeSync("HEAD", { recursive: true }),
+      repository.mergeBasesSync("HEAD", id),
+      repository.isAncestorSync("HEAD", id),
+      repository.aheadBehindSync("HEAD", id),
+      repository.logSync(),
+      repository.mergedIntoSync("HEAD"),
+    ]).toEqual(await every(repository, dir, id, 1));
+  });
+
+  it("answers in a worker thread, and lets one stop with calls under way", async () => {
+    const dir = repo();
+    const workerData = { mode: "git-repository", root: dir, env: ENV, calls: 200 };
+    const worker = new Worker(new URL("./_worker-thread-helper.mjs", import.meta.url), { workerData });
+    const told = await once(worker, "message");
+
+    expect(told).toEqual([[new GitRepository({ root: dir, env: ENV }).infoSync(), "modified"]]);
+    expect(await worker.terminate()).toBe(1);
+    expect(new GitRepository({ root: dir, env: ENV }).statusSync([`${dir}/f.txt`])).toEqual(["modified"]);
+  });
+});
+
+/** Whether git ignores the file, asked in the folder of its repository. */
+async function gitIgnores(dir: string, env: Env, file: string): Promise<boolean | null> {
+  const answer = await said(dir, env, "check-ignore", "-q", "--no-index", "--", file);
+  return [true, false][answer.code] ?? null;
+}
+
+describe("GitRepository: the ignore rules it keeps", () => {
+  /** Each kind of file they are read from: where it is, and the repository git is asked in. */
+  const KINDS: [kind: string, file: (dir: string, home: string) => string, nested: boolean][] = [
+    ["the top's .gitignore", (dir) => `${dir}/.gitignore`, false],
+    ["a folder's .gitignore", (dir) => `${dir}/in/deep/.gitignore`, false],
+    ["info/exclude", (dir) => `${dir}/.git/info/exclude`, false],
+    ["the user's ignore file", (_dir, home) => `${home}/git/ignore`, false],
+    ["a nested repository's .gitignore", (dir) => `${dir}/in/.gitignore`, true],
+    ["a nested repository's info/exclude", (dir) => `${dir}/in/.git/info/exclude`, true],
+  ];
+
+  it.each(KINDS)(
+    "sees %s made, changed and removed, and only at clear() unless it revalidates",
+    async (_kind, at, nested) => {
+      const dir = repo();
+      const home = `${dir}-home`;
+      const env = { ...ENV, XDG_CONFIG_HOME: home };
+      put(`${dir}/in/deep/a.log`, "1");
+      rmSync(`${dir}/.gitignore`);
+      if (nested) {
+        git(dir, "init", "-q", "in");
+      }
+      const file = at(dir, home);
+      rmSync(file, { force: true });
+      const asked = `${dir}/in/deep/a.log`;
+      const checking = new GitRepository({ root: dir, env });
+      const keeping = new GitRepository({ root: dir, env, revalidate: false });
+
+      const seen: (boolean | null)[] = [];
+      for (const text of [null, "*.log\n", "*.txt\n", "*.log\n", null]) {
+        if (text === null) {
+          rmSync(file, { force: true });
+        } else {
+          put(file, text);
+        }
+        const theirs = await gitIgnores(nested ? `${dir}/in` : dir, env, asked);
+        expect(checking.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
+        expect(keeping.isIgnoredSync([asked]), String(text)).toEqual([seen.at(-1) ?? theirs]);
+        seen.push(theirs);
+        if (!nested) {
+          const status = theirs ? "ignored" : "untracked";
+          expect(checking.statusSync([asked], { ignored: true }), String(text)).toEqual([status]);
+        }
+        keeping.clear();
+        expect(keeping.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
+      }
+      expect(seen).toEqual([false, true, false, true, false]);
+    },
+  );
+
+  it("sees another core.excludesFile, and a folder on the way become a repository, a link or ignored", async () => {
+    const dir = repo();
+    put(`${dir}/.gitignore`, "");
+    put(`${dir}/in/.gitignore`, "*.log\n");
+    put(`${dir}/in/a.txt`, "1");
+    put(`${dir}/more`, "a.txt\n");
+    const files = [`${dir}/in/a.txt`, `${dir}/in/a.log`];
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const same = async (root = dir) => {
+      const theirs = await Promise.all(files.map(async (file) => gitIgnores(root, ENV, file)));
+      expect(repository.isIgnoredSync(files)).toEqual(theirs);
+      return theirs;
+    };
+
+    expect(await same()).toEqual([false, true]);
+    git(dir, "config", "core.excludesFile", `${dir}/more`);
+    expect(await same()).toEqual([true, true]);
+    put(`${dir}/more`, "in/\n");
+    expect(await same()).toEqual([true, true]);
+    put(`${dir}/in/.gitignore`, "a.txt\n");
+    put(`${dir}/more`, "");
+    expect(await same()).toEqual([true, false]);
+    git(dir, "init", "-q", "in");
+    put(`${dir}/in/.git/info/exclude`, "*.log\n");
+    expect(await same(`${dir}/in`)).toEqual([true, true]);
+    put(`${dir}/in/.git/config`, "[core\n");
+    expect(await same(`${dir}/in`)).toEqual([null, null]);
+    renameSync(`${dir}/in`, `${dir}/other`);
+    if (!isWindows) {
+      symlinkSync("other", `${dir}/in`);
+      expect(await same()).toEqual([null, null]);
+    }
+  });
+
+  it("parses an ignore file once while it stays", async () => {
+    const dir = repo();
+    put(`${dir}/in/.gitignore`, `*.log\n${"# a line no answer holds\n".repeat(400_000)}`);
+    await pause(50);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const took = (calls: number) => {
+      const start = performance.now();
+      for (let i = 0; i < calls; ++i) {
+        expect(repository.isIgnoredSync([`${dir}/in/a.log`])).toEqual([true]);
+      }
+      return performance.now() - start;
+    };
+    const first = took(1);
+    expect(took(10)).toBeLessThan(first);
+  });
+
+  it("answers calls at once as one after the other", async () => {
+    const dir = repo();
+    const paths = Array.from(
+      { length: 200 },
+      (_unused, i) => `${dir}/d${i % 7}/e${i % 3}/${i}.${i % 2 ? "log" : "txt"}`,
+    );
+    for (let i = 0; i < 7; ++i) {
+      put(`${dir}/d${i}/.gitignore`, i % 2 ? "*.log\n" : "*.txt\n");
+    }
+    for (const revalidate of [true, false]) {
+      const repository = new GitRepository({ root: dir, env: ENV, revalidate });
+      const answers = await Promise.all(Array.from({ length: 12 }, () => repository.isIgnored(paths)));
+      const want = paths.map((_path, i) => (i % 7) % 2 === i % 2);
+      expect(answers).toEqual(Array.from({ length: 12 }, () => want));
+    }
+  });
+});
+
+describe("GitRepository: what it takes as read, not to be revalidated", () => {
+  it("keeps where the repository is, or that there is none, and its config until clear()", () => {
+    const dir = `${TMP_DIR}/later`;
+    mkdirSync(dir);
+    const repository = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    expect(repository.infoSync()).toBeNull();
+    git(dir, "init", "-q");
+    expect(repository.infoSync()).toBeNull();
+    expect(repository.resolveSync(["HEAD"])).toBeNull();
+    repository.clear();
+    expect(repository.infoSync()?.top).toBe(dir);
+    expect(repository.resolveSync(["HEAD"])).toEqual([null]);
+
+    const value = () => repository.configSync()?.find(([key]) => key === "x.a")?.[1];
+    expect(value()).toBeUndefined();
+    git(dir, "config", "x.a", "1");
+    expect(value()).toBeUndefined();
+    repository.clear();
+    expect(value()).toBe("1");
+  });
+
+  it("reads the index, the refs, the attributes files and the files asked about at each call", () => {
+    const dir = repo("batch");
+    const repository = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const file = `${dir}/f.txt`;
+    const answers = () => ({
+      status: repository.statusSync([file]),
+      tracked: repository.trackedSync()?.toString(),
+      head: repository.refsSync(["HEAD"])?.[0],
+      mark: repository.attributeSync([file], "mark"),
+      folder: repository.isIgnoredSync([`${dir}/kind`]),
+    });
+    const printed = (...args: string[]) => execFileSync("git", args, { cwd: dir, env: ENV, encoding: "utf8" });
+    const theirs = () => ({
+      status: [statusOf(printed("status", "--porcelain", "--", file))],
+      tracked: printed("ls-files", "-z"),
+      head: {
+        name: "HEAD",
+        oid: git(dir, "rev-parse", "HEAD"),
+        target: git(dir, "symbolic-ref", "HEAD"),
+      },
+      mark: [git(dir, "check-attr", "mark", "--", "f.txt").slice("f.txt: mark: ".length)],
+      folder: [spawnSync("git", ["check-ignore", "-q", "--no-index", "kind"], { cwd: dir, env: ENV }).status === 0],
+    });
+    put(`${dir}/.git/info/exclude`, "kind/\n");
+    const before = answers();
+    expect(before).toEqual(theirs());
+
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "later");
+    git(dir, "checkout", "-q", "-b", "other");
+    put(`${dir}/.gitattributes`, "*.txt mark=later\n");
+    put(`${dir}/kind/x`, "1");
+    const after = answers();
+    expect(after).toEqual(theirs());
+    for (const key of ["status", "tracked", "head", "mark", "folder"] as const) {
+      expect(after[key], key).not.toEqual(before[key]);
+    }
+  });
+});

@@ -1,0 +1,419 @@
+/**
+ * GitRepository.h — the repository git, started in a folder, opens: where it is, its format and its config. Each is
+ * read at the first call that needs it and again once a file it came from moved.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_REPOSITORY_H
+#define _FAST_FS_HASH_GIT_REPOSITORY_H
+
+#include "core/NonCopyable.h"
+#include "git/GitIgnoreRules.h"
+#include "git/git-config-files.h"
+#include "git/git-files.h"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace fast_fs_hash {
+
+  /** What git takes for a git directory. */
+  struct GitDirs {
+    std::string gitDir;  // the work tree's own: its HEAD, its index
+    std::string commonDir;  // the shared one; gitDir but in a linked work tree
+    std::string objects;  // the object store
+    std::string head;  // what gitDir's HEAD holds; empty: each call reads it itself, as of a symlink
+
+    bool linked() const noexcept { return this->gitDir != this->commonDir; }
+
+    bool operator==(const GitDirs & other) const = default;
+  };
+
+  /** Where git finds a repository. */
+  struct GitPlace : GitDirs {
+    std::string root;  // the folder asked, its links followed
+    std::string top;  // the work tree's, its links followed, before the config has its say; empty: none
+    std::string spelled;  // that folder as the one asked is spelled; empty: no spelling leads there
+    bool treeless = false;  // found from inside its own git directory, not by a work tree's .git
+    bool named = false;  // GIT_WORK_TREE names the top: the config has no say
+    GitReads reads;
+
+    /** Whether the config read for `other` is this place's. */
+    bool same(const GitPlace & other) const {
+      return static_cast<const GitDirs &>(*this) == other && this->root == other.root && this->top == other.top &&
+        this->spelled == other.spelled && this->treeless == other.treeless && this->named == other.named;
+    }
+  };
+
+  /** A repository as one read of its config gives it. */
+  struct GitSettings {
+    std::shared_ptr<const GitPlace> place;
+    GitConfig config;
+    GitConfigEntries entries;
+    std::string top;  // where git puts the work tree, its links followed; empty: none
+    bool misplaced = false;  // core.worktree leads to no folder
+    GitRulesConfig rulesConfig = GitRulesConfig::UNTOLD;  // of every entry's read
+    std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
+    GitReads reads;
+
+    /** Whether git opens the repository, as far as this read tells. */
+    bool opens() const noexcept { return !this->entries.failed && this->entries.opens(this->config.versioned); }
+
+    /** Whether the work tree is the folder the repository was found by: one put elsewhere is not looked into. `/` never
+     *  is one, as for git_work_tree_tops. */
+    bool hasTree() const noexcept { return this->top.size() > 1 && this->top == this->place->top; }
+
+    /** Whether `path`, spelled as the folder asked, lies below the work tree's top. */
+    bool holds(const std::string & path) const noexcept {
+      const std::string & spelled = this->place->spelled;
+      const size_t len = spelled.size();
+      return len != 0 && path.size() > len + 1 && path[len] == '/' && path.compare(0, len, spelled) == 0;
+    }
+
+    size_t oidSize() const noexcept { return this->config.sha256 ? 32 : 20; }
+  };
+
+  /** One for any number of calls, at once too: each works on the settings it was given, which never change. */
+  class GitRepository : NonCopyable {
+   public:
+    const std::string asked;  // absolute, `/`-separated
+    const GitEnv env;
+    const std::string xdgGit;  // git_xdg_dir_
+    const bool revalidate;  // false: what is kept is taken as read
+
+    GitRepository(std::string folder, GitEnv environment, bool checks) :
+      asked(std::move(folder)), env(std::move(environment)), xdgGit(git_xdg_dir_(this->env)), revalidate(checks) {}
+
+    /** The settings as they are now, read for `files`; null where git finds no repository. A read that failed
+     *  (GitConfigEntries::failed) is given too, and never kept. */
+    std::shared_ptr<const GitSettings> open(GitConfigFiles files) {
+      const std::shared_ptr<const GitPlace> place = this->current_(
+        this->place_,
+        [](const GitPlace &) {
+          return true;
+        },
+        [this] {
+          return this->find_();
+        }
+      );
+      if (place == nullptr) {
+        return nullptr;
+      }
+      return this->current_(
+        this->settings_[static_cast<size_t>(files)],
+        [&place](const GitSettings & held) {
+          return held.place == place || held.place->same(*place);
+        },
+        [&] {
+          return this->read_(place, files);
+        }
+      );
+    }
+
+    /** open() for an answer git gives by the whole config or not at all: null too where git fails on it or only git can
+     *  tell. */
+    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files) {
+      for (const std::string * path :
+           {&this->env.home, &this->env.xdgConfigHome, &this->env.configGlobal, &this->env.configSystemFile}) {
+        if (!path->empty() && !git_absolute_(*path)) {
+          return nullptr;  // relative to the folder git runs in
+        }
+      }
+      std::shared_ptr<const GitSettings> settings = this->open(files);
+      return settings != nullptr && settings->opens() ? settings : nullptr;
+    }
+
+    /** git's system files: those of the git on PATH at the first call. */
+    const GitSystemFiles & system() {
+      std::call_once(this->systemOnce_, [this] {
+        this->system_ = git_system_files_(this->env);
+      });
+      return this->system_;
+    }
+
+    /** Whether another file than system() names may be the system's config: git_system_unknown_. */
+    bool systemUnknown() {
+      std::call_once(this->unknownOnce_, [this] {
+        this->systemUnknown_ = git_system_unknown_(this->system().git);
+      });
+      return this->systemUnknown_;
+    }
+
+    /** The index of the settings' repository: `named` by the caller, else by GIT_INDEX_FILE, from the top when
+     * relative; empty where only git can tell. */
+    std::string indexFile(const GitSettings & settings, const std::string & named = std::string()) const {
+      if (named.empty() && !this->env.indexFile) {
+        return settings.place->gitDir + "/index";
+      }
+      const std::string & file = named.empty() ? *this->env.indexFile : named;
+      return file.empty() || git_absolute_(file) ? file : settings.top + "/" + file;
+    }
+
+   private:
+    /** Something read, kept for the calls after. */
+    template <typename Part>
+    struct Slot {
+      std::shared_ptr<const Part> part;
+      bool read = false;
+    };
+
+    /** What `slot` holds while that is this call's, as `fits` says, and the disk answers as when it was read; else what
+     *  `read` gives, kept there unless it failed. The disk is asked outside the lock and read under it: calls at once
+     *  read it once. Not to be revalidated, the first read is kept, a failed one too. */
+    template <typename Part, typename Fits, typename Read>
+    std::shared_ptr<const Part> current_(Slot<Part> & slot, const Fits & fits, const Read & read) {
+      Slot<Part> seen;
+      {
+        const std::scoped_lock lock(this->mutex_);
+        seen = slot;
+      }
+      if (this->revalidate ? seen.part != nullptr && fits(*seen.part) && seen.part->reads.hold() : seen.read) {
+        return seen.part;
+      }
+      const std::scoped_lock lock(this->mutex_);
+      if (this->revalidate ? slot.part != nullptr && slot.part != seen.part && fits(*slot.part) : slot.read) {
+        return slot.part;  // read since this call began
+      }
+      std::shared_ptr<const Part> part = read();
+      slot.part = !this->revalidate || kept_(part) ? part : nullptr;
+      slot.read = true;
+      return part;
+    }
+
+    static bool kept_(const std::shared_ptr<const GitPlace> & place) noexcept { return place != nullptr; }
+    static bool kept_(const std::shared_ptr<const GitSettings> & settings) noexcept {
+      return !settings->entries.failed;
+    }
+
+    std::shared_ptr<const GitSettings> read_(const std::shared_ptr<const GitPlace> & at, GitConfigFiles files) {
+      auto settings = std::make_shared<GitSettings>();
+      const GitPlace & place = *at;
+      GitConfig & config = settings->config;
+      settings->place = at;
+      settings->entries.of = files;
+      static const GitSystemFiles none;
+      const bool dotGit = place.root == place.top && place.spelled != place.top && place.gitDir == place.top + "/.git";
+      git_read_configs_(
+        this->env,
+        files == GitConfigFiles::ALL ? this->system() : none,
+        this->xdgGit,
+        config,
+        settings->reads,
+        place.gitDir,
+        place.commonDir,
+        &settings->entries,
+        dotGit ? place.spelled + "/.git" : std::string()
+      );
+      if (place.named || (!config.bare && !config.worktree)) {
+        settings->top = place.top;
+      } else if (!config.bare) {
+        const std::string & named = *config.worktree;
+        const std::string folder = named.empty() || git_absolute_(named) ? named : place.gitDir + "/" + named;
+        settings->top = named.empty() ? std::string() : settings->reads.folder(folder);
+        settings->misplaced = settings->top.empty();
+      }
+      if (files == GitConfigFiles::ALL) {
+        settings->rulesConfig = git_rules_config_(settings->entries.list, this->env.home);
+        settings->rules = std::make_shared<GitIgnoreRules>(
+          this->env,
+          this->system(),
+          this->xdgGit,
+          place.spelled,
+          place.commonDir,
+          config,
+          settings->rulesConfig == GitRulesConfig::TAKEN,
+          this->revalidate
+        );
+      }
+      return settings;
+    }
+
+    /** `path` of the environment, from the folder git runs in when relative. */
+    static std::string inRoot_(const GitPlace & place, const std::string & path) {
+      return git_absolute_(path) ? path : place.root + "/" + path;
+    }
+
+    std::shared_ptr<const GitPlace> find_() const {
+      for (const std::optional<std::string> * path :
+           {&this->env.gitDir, &this->env.commonDir, &this->env.workTree, &this->env.objects}) {
+        if (*path && (*path)->empty()) {
+          return nullptr;  // set to nothing: git fails
+        }
+      }
+      auto found = std::make_shared<GitPlace>();
+      GitPlace & place = *found;
+      place.root = place.reads.folder(this->asked);
+      if (place.root.empty()) {
+        return nullptr;
+      }
+      if (this->env.gitDir) {
+        const std::string path = inRoot_(place, *this->env.gitDir);
+        const GitFileStamp entry = place.reads.entry(path);
+        std::optional<GitDirs> dirs = entry.present ? this->at_(named_(path, entry, place), place) : std::nullopt;
+        if (!dirs) {
+          return nullptr;
+        }
+        static_cast<GitDirs &>(place) = std::move(*dirs);
+        place.top = place.root;
+      } else if (!this->discover_(place)) {
+        return nullptr;
+      }
+      if (this->env.commonDir && !this->sameCommon_(place)) {
+        return nullptr;
+      }
+      if (this->env.workTree) {
+        const std::string path = inRoot_(place, *this->env.workTree);
+        place.top = place.reads.folder(path);
+        place.named = true;
+        const size_t slash = path.find_last_of('/', path.size() - 2);  // but a trailing one
+        if (place.top.empty() && place.reads.folder(path.substr(0, slash + 1)).empty()) {
+          return nullptr;  // git resolves one that is missing, but not below a missing folder
+        }
+      }
+      place.spelled = this->spell_(place);
+      if (!this->revalidate) {
+        place.head.clear();  // a ref: read at each call
+      }
+      return found;
+    }
+
+    /** Whether GIT_COMMON_DIR names the common directory `place` has without it. Of another git takes the config and
+     * the objects but not the refs, and a relative one it reads from two folders. */
+    bool sameCommon_(GitPlace & place) const {
+      const std::string & named = *this->env.commonDir;
+      const std::string & from = place.treeless ? place.gitDir : place.top;
+      return (git_absolute_(named) || place.root == from) &&
+        place.reads.real(inRoot_(place, named)) == place.reads.real(place.commonDir);
+    }
+
+    /** `path`, whose entry is `entry`, or the folder it names when a file. */
+    static std::string named_(const std::string & path, const GitFileStamp & entry, GitPlace & place) {
+      return entry.folder() ? path : git_named_dir_(path, place.reads);
+    }
+
+    /** `gitDir` with its parts where git takes it for a git directory. What makes it one is asked of `place.reads`, of
+     *  one turned down too: it may become one. */
+    std::optional<GitDirs> at_(std::string gitDir, GitPlace & place) const {
+      GitReads & reads = place.reads;
+      GitDirs dirs;
+      dirs.gitDir = std::move(gitDir);
+      if (!git_is_head_(dirs.gitDir + "/HEAD", reads, dirs.head)) {
+        return std::nullopt;
+      }
+      dirs.commonDir = git_common_dir_(dirs.gitDir, reads);
+      dirs.objects = this->env.objects ? inRoot_(place, *this->env.objects) : dirs.commonDir + "/objects";
+      return git_has_stores_(dirs.objects, dirs.commonDir + "/refs", reads) ? std::optional(std::move(dirs))
+                                                                            : std::nullopt;
+    }
+
+    /** The innermost repository at or above the root, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). The
+     *  volumes it compares are not asked of `place.reads`: a stat a folder at each call, for a mount made in between.
+     */
+    bool discover_(GitPlace & place) const {
+      const std::string & root = place.root;
+      const size_t ceiling = this->env.ceilings.empty() ? 0 : git_ceiling_(root, this->env.ceilings);
+#ifndef _WIN32
+      const auto volume = [](const std::string & folder) {
+        return git_stamp_(folder, false, true).mtime;  // a folder's
+      };
+      uint64_t from = 0;
+#endif
+      for (size_t length = root.size();;) {
+        const std::string folder = root.substr(0, length);
+        const std::string dotGit = folder + "/.git";
+        const GitFileStamp entry = place.reads.entry(dotGit);
+        std::optional<GitDirs> dirs = entry.present ? this->at_(named_(dotGit, entry, place), place) : std::nullopt;
+        const bool treeless = !dirs;
+        if (treeless) {
+          if (entry.present && !entry.folder()) {
+            return false;
+          }
+          dirs = this->at_(folder.empty() ? "/" : folder, place);
+        }
+        if (dirs) {
+          static_cast<GitDirs &>(place) = std::move(*dirs);
+          place.treeless = treeless;
+          place.top = treeless ? std::string() : folder.empty() ? "/" : folder;
+          return true;
+        }
+        const size_t slash = length == 0 ? std::string::npos : root.rfind('/', length - 1);
+        if (slash == std::string::npos || (ceiling != 0 && slash <= ceiling)) {
+          return false;
+        }
+#ifndef _WIN32
+        if (!this->env.acrossFilesystem) {
+          from = length == root.size() ? volume(root) : from;
+          if (volume(slash == 0 ? "/" : root.substr(0, slash)) != from) {
+            return false;
+          }
+        }
+#endif
+        length = slash;
+      }
+    }
+
+    /** `place`'s top as the folder asked is spelled, whose paths a caller gives: that folder or the first above it that
+     *  leads there. GIT_WORK_TREE's own spelling where none does. */
+    std::string spell_(GitPlace & place) const {
+      if (place.top.empty() || (this->asked == place.root && watch_root_covers(place.top, place.root))) {
+        return place.top;
+      }
+      for (std::string folder = this->asked; !folder.empty();) {
+        if (place.reads.folder(folder) == place.top) {
+          return folder;
+        }
+        const size_t slash = folder.rfind('/');
+        folder.resize(slash == std::string::npos ? 0 : slash);
+      }
+      std::string spelled;
+      if (place.named) {
+        spelled = git_absolute_(*this->env.workTree) ? *this->env.workTree : place.top;
+        while (spelled.size() > 1 && spelled.ends_with('/')) {
+          spelled.pop_back();
+        }
+      }
+      return spelled;
+    }
+
+    std::once_flag systemOnce_;
+    GitSystemFiles system_;
+    std::once_flag unknownOnce_;
+    bool systemUnknown_ = false;
+    std::mutex mutex_;  // what the two below point at, and their reads
+    Slot<GitPlace> place_;
+    std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
+  };
+
+  /** A repository as git rev-parse tells it, each folder with its links followed. */
+  struct GitInfo {
+    std::string top;  // empty: no work tree
+    std::string gitDir;
+    std::string commonDir;
+    bool bare = false;
+    bool sha256 = false;
+  };
+
+  /** `repository`'s into `out`; false where git fails or only git can tell. */
+  inline bool git_info_run(GitRepository & repository, GitInfo & out) {
+    const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
+    if (settings == nullptr || !settings->opens() || settings->misplaced) {
+      return false;
+    }
+    const GitPlace & place = *settings->place;
+    out.top = settings->top;
+    out.gitDir = git_realpath_(place.gitDir);
+    out.commonDir = place.linked() ? git_realpath_(place.commonDir) : out.gitDir;
+    out.bare = out.top.empty() && !place.named && settings->entries.bare.value_or(place.treeless);
+    out.sha256 = settings->config.sha256;
+    return true;
+  }
+
+}  // namespace fast_fs_hash
+
+#endif

@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 
 import type { GitRef, GitWorktree } from "fast-fs-hash";
-import { gitRefList, gitRefListSync, gitRefs, gitRefsSync, gitWorktrees, gitWorktreesSync } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
@@ -167,7 +167,7 @@ const PREFIXES = [
 /** Each answer for the repository cwd (or env) names against git's own, through the Sync calls. */
 function expectAsGit(cwd: string, env = ENV, names = NAMES, prefixes = PREFIXES): void {
   const root = cwd;
-  const found = gitRefsSync(names, { root, env })!;
+  const found = new GitRepository({ root, env }).refsSync(names)!;
   expect(found.map((ref, at) => [names[at], ref?.oid ?? null])).toEqual(
     names.map((name) => [name, oidOf(cwd, name, env)]),
   );
@@ -178,9 +178,12 @@ function expectAsGit(cwd: string, env = ENV, names = NAMES, prefixes = PREFIXES)
     }
   }
   for (const prefix of prefixes) {
-    expect([prefix, gitRefListSync({ root, env, prefix })]).toEqual([prefix, gitLists(cwd, prefix, env)]);
+    expect([prefix, new GitRepository({ root, env }).refListSync({ prefix })]).toEqual([
+      prefix,
+      gitLists(cwd, prefix, env),
+    ]);
   }
-  expect(gitWorktreesSync({ root, env })).toEqual(gitTrees(cwd, env));
+  expect(new GitRepository({ root, env }).worktreesSync()).toEqual(gitTrees(cwd, env));
 }
 
 const STORES: [name: string, ...init: string[]][] = [["files, SHA-1"], ["files, SHA-256", "--object-format=sha256"]];
@@ -257,12 +260,12 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
     const empty = join(TMP_DIR, `r${dirSeq++}`);
     git(TMP_DIR, "init", "-q", "-b", "born/later", ...init, empty);
 
-    expect(gitRefsSync(["HEAD", "born/later"], { root: empty, env: ENV })).toEqual([
+    expect(new GitRepository({ root: empty, env: ENV }).refsSync(["HEAD", "born/later"])).toEqual([
       { name: "HEAD", oid: null, target: "refs/heads/born/later" },
       null,
     ]);
-    expect(gitRefListSync({ root: empty, env: ENV })).toEqual([]);
-    expect(gitWorktreesSync({ root: empty, env: ENV })).toEqual(gitTrees(empty));
+    expect(new GitRepository({ root: empty, env: ENV }).refListSync()).toEqual([]);
+    expect(new GitRepository({ root: empty, env: ENV }).worktreesSync()).toEqual(gitTrees(empty));
   });
 
   it("in a bare repository and a work tree linked to it", () => {
@@ -303,7 +306,7 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
     }
     for (const more of [{ GIT_DIR: elsewhere }, { GIT_DIR: "" }, {}]) {
       expect(oidOf(elsewhere, "HEAD", envOf(more))).toBeNull();
-      expect(gitRefsSync(["HEAD"], { root: elsewhere, env: envOf(more) })).toBeNull();
+      expect(new GitRepository({ root: elsewhere, env: envOf(more) }).refsSync(["HEAD"])).toBeNull();
     }
   });
 
@@ -317,15 +320,17 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
     });
     git(many.dir, "pack-refs", "--all");
 
-    const listed = gitRefListSync({ root: many.dir, env: ENV });
+    const listed = new GitRepository({ root: many.dir, env: ENV }).refListSync();
     expect(listed).toHaveLength(names.length + 1);
     expect(listed).toEqual(gitLists(many.dir, "refs/"));
     for (const prefix of ["refs/heads/3/x", "refs/heads/3", "refs/heads/6/x-", "refs/heads/main", "refs/heads/9"]) {
-      expect(gitRefListSync({ root: many.dir, env: ENV, prefix })).toEqual(gitLists(many.dir, prefix));
+      expect(new GitRepository({ root: many.dir, env: ENV }).refListSync({ prefix })).toEqual(
+        gitLists(many.dir, prefix),
+      );
     }
     const asked = [...names, "refs/heads/0/", "refs/heads/0/w", "refs/heads/zz", "refs/heads/3/x-0", "refs/a"];
     for (const some of [asked, asked.slice(-7), asked.slice(0, 3), asked.slice(2000, 2002)]) {
-      expect(gitRefsSync(some, { root: many.dir, env: ENV })).toEqual(
+      expect(new GitRepository({ root: many.dir, env: ENV }).refsSync(some)).toEqual(
         some.map((name) => (names.includes(name) ? { name, oid: many.oid, target: null } : null)),
       );
     }
@@ -346,11 +351,11 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
     let found = 0;
     let seen = 0;
     while (child.exitCode === null) {
-      expect(gitRefsSync(["kept"], options)?.[0]?.oid).toBe(busy.oid);
-      const refs = gitRefsSync(asked, options)!.filter((ref) => ref !== null);
+      expect(new GitRepository(options).refsSync(["kept"])?.[0]?.oid).toBe(busy.oid);
+      const refs = new GitRepository(options).refsSync(asked)!.filter((ref) => ref !== null);
       expect(refs.length).toBeGreaterThanOrEqual(found);
       found = refs.length;
-      const listed = gitRefListSync(options)!.map((ref) => ref.name);
+      const listed = new GitRepository(options).refListSync()!.map((ref) => ref.name);
       expect(listed).toContain("refs/heads/kept");
       // git creates them in order and deletes none: one seen stays
       expect(listed.length).toBeGreaterThanOrEqual(seen);
@@ -360,20 +365,22 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
       });
     }
     expect(await ended).toBe(0);
-    expect(gitRefListSync(options)).toHaveLength(42);
+    expect(new GitRepository(options).refListSync()).toHaveLength(42);
   });
 });
 
-describe("gitRefs, gitRefList and gitWorktrees", () => {
+describe("GitRepository.refs, refList and worktrees", () => {
   it("answer the same on the pool as their Sync variants", async () => {
     const root = repo().dir;
     const options = { root, env: ENV };
 
-    expect(await gitRefs(["HEAD", "none"], options)).toEqual(gitRefsSync(["HEAD", "none"], options));
-    expect(await gitRefList(options)).toEqual(gitRefListSync(options));
-    expect(await gitWorktrees(options)).toEqual(gitWorktreesSync(options));
-    expect(await gitRefs([], options)).toEqual([]);
-    expect(await gitRefList({ root: join(TMP_DIR, "none"), env: ENV })).toBeNull();
+    expect(await new GitRepository(options).refs(["HEAD", "none"])).toEqual(
+      new GitRepository(options).refsSync(["HEAD", "none"]),
+    );
+    expect(await new GitRepository(options).refList()).toEqual(new GitRepository(options).refListSync());
+    expect(await new GitRepository(options).worktrees()).toEqual(new GitRepository(options).worktreesSync());
+    expect(await new GitRepository(options).refs([])).toEqual([]);
+    expect(await new GitRepository({ root: join(TMP_DIR, "none"), env: ENV }).refList()).toBeNull();
   });
 
   it("take refs/ names for that ref alone, an expression and an object id for no ref", () => {
@@ -382,7 +389,7 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     git(dir, "update-ref", `refs/heads/${oid}`, oid);
     const names = ["refs/heads/deep", "main~0", "main^{commit}", oid, "refs/heads/refs/heads/deep", `heads/${oid}`];
 
-    expect(gitRefsSync(names, { root: dir, env: ENV })!.map((ref) => ref?.name ?? null)).toEqual([
+    expect(new GitRepository({ root: dir, env: ENV }).refsSync(names)!.map((ref) => ref?.name ?? null)).toEqual([
       null,
       null,
       null,
@@ -431,7 +438,8 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     mkdirSync(join(gitDir, "refs/heads/folder"));
     const names = [...Object.keys(files), "folder", "folder/x", "main/x"].map((name) => `refs/heads/${name}`);
 
-    const says = (name: string): GitRef | null => gitRefsSync([`refs/heads/${name}`], { root: dir, env: ENV })![0]!;
+    const says = (name: string): GitRef | null =>
+      new GitRepository({ root: dir, env: ENV }).refsSync([`refs/heads/${name}`])![0]!;
     expect(says("sym-dangling")).toEqual({ name: "refs/heads/sym-dangling", oid: null, target: "refs/heads/none" });
     expect(says("sym-loop")).toBeNull();
     expect(says("c1")).toBeNull();
@@ -506,7 +514,7 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
       child.on("close", resolve);
     });
     while (child.exitCode === null) {
-      const listed = gitRefListSync({ root: dir, env: ENV, prefix: "refs/heads/topic" });
+      const listed = new GitRepository({ root: dir, env: ENV }).refListSync({ prefix: "refs/heads/topic" });
       expect(listed?.map((ref) => ref.name)).toEqual(["refs/heads/topic"]);
       await new Promise((resolve) => {
         setImmediate(resolve);
@@ -520,7 +528,7 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     git(dir, "update-ref", "refs/heads/shut/a", "main");
     const shut = join(gitDir, "refs/heads/shut");
     chmodSync(shut, 0o300);
-    const listed = gitRefListSync({ root: dir, env: ENV, prefix: "refs/heads/shut/a" });
+    const listed = new GitRepository({ root: dir, env: ENV }).refListSync({ prefix: "refs/heads/shut/a" });
     chmodSync(shut, 0o700);
 
     expect(listed).toBeNull();
@@ -566,8 +574,8 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     ]) {
       writeFileSync(join(gitDir, "packed-refs"), text);
       expect([text, oidOf(dir, "refs/heads/a")]).toEqual([text, null]);
-      expect([text, gitRefsSync(["refs/heads/a"], { root: dir, env: ENV })]).toEqual([text, null]);
-      expect([text, gitRefListSync({ root: dir, env: ENV })]).toEqual([text, null]);
+      expect([text, new GitRepository({ root: dir, env: ENV }).refsSync(["refs/heads/a"])]).toEqual([text, null]);
+      expect([text, new GitRepository({ root: dir, env: ENV }).refListSync()]).toEqual([text, null]);
     }
   });
 
@@ -578,9 +586,9 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
       if (config !== null) {
         writeFileSync(join(gitDir, "config"), config);
       }
-      const found = gitRefsSync(["refs/heads/main"], { root: dir, env: ENV });
+      const found = new GitRepository({ root: dir, env: ENV }).refsSync(["refs/heads/main"]);
       expect([config, found?.[0]?.oid ?? null]).toEqual([config, oidOf(dir, "refs/heads/main")]);
-      expect([config, gitWorktreesSync({ root: dir, env: ENV })]).toEqual([config, gitTrees(dir)]);
+      expect([config, new GitRepository({ root: dir, env: ENV }).worktreesSync()]).toEqual([config, gitTrees(dir)]);
     };
     const at = (version: string, ...extensions: string[]): string =>
       `[core]\nrepositoryformatversion = ${version}\n[extensions]\n${extensions.map((e) => `${e}\n`).join("")}`;
@@ -613,18 +621,20 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
       says(at("0", "relativeworktrees = 1"));
     }
     writeFileSync(join(gitDir, "config"), at("1", `refstorage = files://${dir}`));
-    expect(gitRefsSync(["main"], { root: dir, env: ENV })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).refsSync(["main"])).toBeNull();
     writeFileSync(join(gitDir, "config"), "");
-    expect(gitRefsSync(["main"], { root: dir, env: ENV })?.[0]?.oid).toBe(oid);
-    expect(gitRefsSync(["main"], { root: dir, env: envOf({ GIT_REFERENCE_BACKEND: "files" }) })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).refsSync(["main"])?.[0]?.oid).toBe(oid);
+    expect(
+      new GitRepository({ root: dir, env: envOf({ GIT_REFERENCE_BACKEND: "files" }) }).refsSync(["main"]),
+    ).toBeNull();
 
     // git fails on any config it reads, the user's too; these read the repository's own alone
     const home = join(dir, "home");
     put(join(home, ".gitconfig"), "[broken\n");
     const env = envOf({ HOME: home });
     expect(oidOf(dir, "main", env)).toBeNull();
-    expect(gitRefsSync(["main"], { root: dir, env })?.[0]?.oid).toBe(oid);
-    expect(gitWorktreesSync({ root: dir, env })).toHaveLength(1);
+    expect(new GitRepository({ root: dir, env }).refsSync(["main"])?.[0]?.oid).toBe(oid);
+    expect(new GitRepository({ root: dir, env }).worktreesSync()).toHaveLength(1);
   });
 
   it("find the repository where git does: the innermost, below a ceiling, never past a .git it refuses", () => {
@@ -633,7 +643,7 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     mkdirSync(inner, { recursive: true });
     const same = (root: string, ceiling?: string): void => {
       const env = envOf({ GIT_CEILING_DIRECTORIES: ceiling });
-      const found = gitRefsSync(["HEAD"], { root, env })?.[0]?.oid ?? null;
+      const found = new GitRepository({ root, env }).refsSync(["HEAD"])?.[0]?.oid ?? null;
       expect([root, ceiling, found]).toEqual([root, ceiling, oidOf(root, "HEAD", env)]);
     };
     same(inner);
@@ -667,7 +677,7 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     const path = join(TMP_DIR, `${dirSeq++}-odd`, "lk");
     git(dir, "worktree", "add", "-q", path);
     const same = (note: string, root = dir): void => {
-      expect([note, gitWorktreesSync({ root, env: ENV })]).toEqual([note, gitTrees(root)]);
+      expect([note, new GitRepository({ root, env: ENV }).worktreesSync()]).toEqual([note, gitTrees(root)]);
     };
     const head = readFileSync(join(record, "HEAD"), "utf8");
     for (const text of [null, "garbage\n", "ref: refs/heads/none\n", "ref: refs/../x\n", head]) {
@@ -737,11 +747,11 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
       [`${config}[core]\nignorecase = false\n`, envOf({ HOME: home })],
     ] as const) {
       writeFileSync(join(gitDir, "config"), text);
-      expect(gitWorktreesSync({ root: dir, env })).toEqual(gitTrees(dir, env));
+      expect(new GitRepository({ root: dir, env }).worktreesSync()).toEqual(gitTrees(dir, env));
     }
     writeFileSync(join(gitDir, "config"), config);
     const named = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.ignorecase", GIT_CONFIG_VALUE_0: "true" };
-    expect(gitWorktreesSync({ root: dir, env: envOf(named) })).toBeNull();
+    expect(new GitRepository({ root: dir, env: envOf(named) }).worktreesSync()).toBeNull();
   });
 
   it.runIf(process.platform === "darwin")("compose a decomposed name as git for macOS does", () => {
@@ -757,7 +767,7 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     const { dir, git: gitDir, oid } = repo();
     writeFileSync(Buffer.concat([Buffer.from(join(gitDir, "refs/heads/")), Buffer.from([0xe9])]), `${oid}\n`);
 
-    expect(gitRefListSync({ root: dir, env: ENV })).toBeNull();
+    expect(new GitRepository({ root: dir, env: ENV }).refListSync()).toBeNull();
   });
 
   it.runIf(gitIs(46)).each([
@@ -786,14 +796,17 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
 
     const listed = gitLists(dir, "refs/")!;
     expect(listed).toHaveLength(count + 1);
-    expect(gitRefListSync(options)).toEqual(listed);
+    expect(new GitRepository(options).refListSync()).toEqual(listed);
     const asked = listed.map((ref) => ref.name);
-    expect(gitRefsSync(asked, options)).toEqual(listed);
+    expect(new GitRepository(options).refsSync(asked)).toEqual(listed);
     const absent = asked.flatMap((name) => [name.slice(0, -1), `${name}0`]);
-    expect(gitRefsSync(absent, options)).toEqual(absent.map(() => null));
+    expect(new GitRepository(options).refsSync(absent)).toEqual(absent.map(() => null));
     const some = asked.filter((_unused, at) => at % Math.ceil(count / 12) === 0);
     for (const prefix of [...some, ...some.map((name) => `${name}/`), asked.at(-2)!, "refs/heads/g", "refs/z"]) {
-      expect([prefix, gitRefListSync({ ...options, prefix })]).toEqual([prefix, gitLists(dir, prefix)]);
+      expect([prefix, new GitRepository({ ...options }).refListSync({ ...options, prefix })]).toEqual([
+        prefix,
+        gitLists(dir, prefix),
+      ]);
     }
   });
 
@@ -802,7 +815,7 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
     const list = join(gitDir, "reftable/tables.list");
     const table = join(gitDir, "reftable", readFileSync(list, "utf8").split("\n")[0]!);
     const bytes = readFileSync(table);
-    const ask = (): GitRef[] | null => gitRefListSync({ root: dir, env: ENV });
+    const ask = (): GitRef[] | null => new GitRepository({ root: dir, env: ENV }).refListSync();
     expect(ask()).toEqual(gitLists(dir, "refs/"));
 
     const changed = (at: number, value: number): Buffer => {
@@ -822,7 +835,7 @@ describe("gitRefs, gitRefList and gitWorktrees", () => {
       writeFileSync(table, text);
       expect(oidOf(dir, "main")).toBeNull();
       expect(ask()).toBeNull();
-      expect(gitRefsSync(["main"], { root: dir, env: ENV })).toBeNull();
+      expect(new GitRepository({ root: dir, env: ENV }).refsSync(["main"])).toBeNull();
     }
     rmSync(table);
     expect(oidOf(dir, "main")).toBeNull();

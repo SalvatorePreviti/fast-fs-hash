@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { gitAttribute, gitAttributeSync, gitStatusSync } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
@@ -75,10 +75,9 @@ function gitAdd(dir: string, ...names: string[]): void {
 }
 
 function ask(dir: string, names: readonly string[], attribute: string, env: Env = envOf(dir)): (string | null)[] {
-  return gitAttributeSync(
+  return new GitRepository({ root: dir, env }).attributeSync(
     names.map((name) => join(dir, name)),
     attribute,
-    { root: dir, env },
   );
 }
 
@@ -155,7 +154,7 @@ function attributesText(next: (n: number) => number): string {
   return (next(6) === 0 ? "﻿" : "") + lines.join(end) + (next(4) === 0 ? "" : end);
 }
 
-describe("gitAttribute", () => {
+describe("GitRepository.attribute", () => {
   it.each([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])("answers as git check-attr, generated files %i", (seed) => {
     const next = random(seed);
     const files: [name: string, text: string][] = [];
@@ -352,13 +351,13 @@ describe("gitAttribute", () => {
     expect(ask(dir, names, "x")).toEqual(["unspecified", null, null, "info"]);
   });
 
-  it.each(["~someone/attrs", "%(prefix)/attrs"])("leaves gitStatus unknown under core.attributesFile %s", (file) => {
+  it.each(["~someone/attrs", "%(prefix)/attrs"])("leaves status() unknown under core.attributesFile %s", (file) => {
     const dir = tree({ "a.txt": "one\n" });
     gitAdd(dir, "a.txt"); // before the config: git stops at a home it cannot find
     appendFileSync(join(dir, ".git/config"), `\tattributesFile = ${file}\n`);
     writeFileSync(join(dir, "a.txt"), "two more\n");
 
-    expect(gitStatusSync([join(dir, "a.txt")], { root: dir, env: envOf(dir) })).toEqual(["unknown"]);
+    expect(new GitRepository({ root: dir, env: envOf(dir) }).statusSync([join(dir, "a.txt")])).toEqual(["unknown"]);
   });
 
   it("answers null for every path when the top's .gitattributes, which may define macros, is only in the index", () => {
@@ -374,7 +373,9 @@ describe("gitAttribute", () => {
     const beside = "q".repeat(basename(dir).length); // as long as the top's name
     expect(ask(dir, ["a", "../a", `../${beside}/a`, "."], "y")).toEqual(["set", null, null, null]);
     expect(ask(dir, ["a"], "builtin_objectmode")).toEqual([null]);
-    expect(gitAttributeSync([join(dir, "a")], "y", { root: dirname(dir), env: envOf(dir) })).toEqual([null]);
+    expect(new GitRepository({ root: dirname(dir), env: envOf(dir) }).attributeSync([join(dir, "a")], "y")).toEqual([
+      null,
+    ]);
 
     gitAdd(dir, ".gitattributes");
     expect(ask(dir, ["a"], "y")).toEqual(["set"]);
@@ -385,14 +386,14 @@ describe("gitAttribute", () => {
     expect(ask(dir, ["a"], "y")).toEqual([null]);
   });
 
-  it("answers null under attr.tree, where git reads a commit's attributes, and gitStatus unknown", () => {
+  it("answers null under attr.tree, where git reads a commit's attributes, and status() unknown", () => {
     const dir = tree({ ".gitattributes": "* x\n", "a.txt": "one\n" }, "[attr]\n\ttree = HEAD\n");
     gitAdd(dir, "a.txt");
     writeFileSync(join(dir, "a.txt"), "two more\n");
     const options = { root: dir, env: envOf(dir) };
 
-    expect(gitAttributeSync([join(dir, "a.txt")], "x", options)).toEqual([null]);
-    expect(gitStatusSync([join(dir, "a.txt")], options)).toEqual(["unknown"]);
+    expect(new GitRepository(options).attributeSync([join(dir, "a.txt")], "x")).toEqual([null]);
+    expect(new GitRepository(options).statusSync([join(dir, "a.txt")])).toEqual(["unknown"]);
   });
 
   it("answers null where the environment's own config can decide, and not for other config", () => {
@@ -414,7 +415,7 @@ describe("gitAttribute", () => {
     expect(ask(dir, ["a.txt"], "x", set("user.name", "n"))).toEqual(["unspecified"]);
   });
 
-  it.skipIf(isWindows)("does not follow a .gitattributes that is a symlink, tracked or not, nor does gitStatus", () => {
+  it.skipIf(isWindows)("does not follow a .gitattributes that is a symlink, tracked or not, nor does status()", () => {
     const dir = tree({ rules: "* x filter=y\n", "a.txt": "one\n" });
     symlinkSync("rules", join(dir, ".gitattributes"));
     const options = { root: dir, env: envOf(dir) };
@@ -427,7 +428,7 @@ describe("gitAttribute", () => {
       tracked: ["unspecified"],
       git: ["unspecified"],
     });
-    expect(gitStatusSync([join(dir, "a.txt")], options)).toEqual(["modified"]);
+    expect(new GitRepository(options).statusSync([join(dir, "a.txt")])).toEqual(["modified"]);
   });
 
   it("reads a linked worktree's info/attributes from the common directory", () => {
@@ -444,21 +445,21 @@ describe("gitAttribute", () => {
     expect(ask(linked, ["a"], "x")).toEqual(["common"]);
   });
 
-  it("resolves to what gitAttributeSync returns, and answers no path with no state", async () => {
+  it("resolves to what attributeSync() returns, and answers no path with no state", async () => {
     const dir = tree({ ".gitattributes": "*.png binary\n" });
     const paths = [join(dir, "logo.png"), join(dir, "src", "b.ts"), dirname(dir)];
     const options = { root: dir, env: envOf(dir) };
 
-    expect(await gitAttribute(paths, "diff", options)).toEqual(["unset", "unspecified", null]);
-    expect(gitAttributeSync(paths, "diff", options)).toEqual(["unset", "unspecified", null]);
-    expect(await gitAttribute([], "diff", options)).toEqual([]);
+    expect(await new GitRepository(options).attribute(paths, "diff")).toEqual(["unset", "unspecified", null]);
+    expect(new GitRepository(options).attributeSync(paths, "diff")).toEqual(["unset", "unspecified", null]);
+    expect(await new GitRepository(options).attribute([], "diff")).toEqual([]);
   });
 
   it.each(["", "-x", "a b", "a=b", "é", "!x"])(
     "refuses %j, which is no attribute name, with a TypeError",
     async (name) => {
-      expect(() => gitAttributeSync([], name)).toThrow(TypeError);
-      await expect(gitAttribute([], name)).rejects.toThrow(TypeError);
+      expect(() => new GitRepository().attributeSync([], name)).toThrow(TypeError);
+      await expect(new GitRepository().attribute([], name)).rejects.toThrow(TypeError);
     },
   );
 });

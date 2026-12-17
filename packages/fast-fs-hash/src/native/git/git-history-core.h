@@ -1,0 +1,649 @@
+/**
+ * git-history-core.h — a repository's commits by number (GitCommitTable), from its commit-graph where git uses one and
+ * from their objects elsewhere, and the questions answered by walking them: merge bases, ancestors, ahead and behind,
+ * a log. No answer hangs on the commits' clocks but the order git itself takes from them.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_HISTORY_CORE_H
+#define _FAST_FS_HASH_GIT_HISTORY_CORE_H
+
+#include "core/NonCopyable.h"
+#include "git/git-commit-graph-core.h"
+#include "git/git-files.h"
+#include "git/git-objects-core.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace fast_fs_hash {
+
+  /** What a question about one name or object comes to. */
+  enum class GitFound : uint8_t {
+    YES,
+    NONE,  // there is no such thing
+    OTHER,  // it leads to an object of another type
+    LOST,  // it leads to an object that is not there
+    UNTOLD,  // only git can tell, as where an object does not read
+  };
+
+  /** The commits whose being there the commit-graph's word is enough for, where the others' objects are read. */
+  enum class GitGraphWord : uint8_t {
+    NONE = 0,
+    LED_TO = 1,  // by a tag
+    NAMED = 2,  // the one asked for itself
+    ALL = 3,
+  };
+
+  /** The time in what follows a commit's parents, as git reads it to order by: 0 for none, one before 1970 wrapped. */
+  inline uint64_t git_commit_time_(std::string_view text) noexcept {
+    const size_t author = text.find('\n');
+    if (!text.starts_with("author ") || author == std::string_view::npos) {
+      return 0;
+    }
+    text.remove_prefix(author + 1);
+    const size_t end = text.find('\n');
+    if (!text.starts_with("committer ") || end == std::string_view::npos) {
+      return 0;
+    }
+    text = text.substr(0, end);
+    text.remove_prefix(text.rfind('>') + 1);  // 0 without one
+    text.remove_prefix(std::min(text.find_first_not_of(" \t\r\v\f"), text.size()));
+    const bool negative = text.starts_with('-');
+    text.remove_prefix(negative ? 1 : 0);
+    uint64_t time = 0;
+    for (const char digit : text) {
+      if (digit < '0' || digit > '9') {
+        break;
+      }
+      const auto value = static_cast<uint64_t>(digit - '0');
+      if (time > (UINT64_MAX - value) / 10) {
+        return UINT64_MAX;
+      }
+      time = (time * 10) + value;
+    }
+    return negative ? 0 - time : time;
+  }
+
+  /** What a commit's message must hold, as git log -F --grep reads it: any line of the text asked, within a line. */
+  class GitMessageFilter {
+   public:
+    explicit GitMessageFilter(std::string_view asked) {
+      for (size_t start = 0; start <= asked.size();) {
+        const size_t end = std::min(asked.find('\n', start), asked.size());
+        this->lines_.emplace_back(asked.substr(start, end - start));
+        start = end + 1;
+      }
+    }
+
+    /** Whether the commit of object text `commit` holds one; UNTOLD for a message in an encoding not known here. */
+    GitFound find(std::string_view commit) {
+      const size_t head = std::min(commit.find("\n\n"), commit.size());
+      std::string_view message = commit.substr(std::min(head + 2, commit.size()));
+      message = message.substr(0, message.find('\0'));
+      constexpr std::string_view KEY = "\nencoding ";
+      if (const size_t key = commit.substr(0, head).find(KEY); key != std::string_view::npos) {
+        const size_t start = key + KEY.size();
+        std::string encoding(commit.substr(start, std::min(commit.find('\n', start), head) - start));
+        std::ranges::transform(encoding, encoding.begin(), [](char c) {
+          return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+        });
+        if (encoding == "iso-8859-1" || encoding == "iso8859-1" || encoding == "latin1" || encoding == "latin-1") {
+          this->utf8_.clear();
+          for (const char c : message) {
+            const auto byte = static_cast<uint8_t>(c);
+            if (byte < 0x80) {
+              this->utf8_ += c;
+            } else {
+              this->utf8_ += static_cast<char>(0xC0U | (byte >> 6U));
+              this->utf8_ += static_cast<char>(0x80U | (byte & 0x3FU));
+            }
+          }
+          message = this->utf8_;
+        } else if (!encoding.empty() && encoding != "utf-8" && encoding != "utf8") {
+          return GitFound::UNTOLD;
+        }
+      }
+      const bool held = std::ranges::any_of(this->lines_, [message](const std::string & line) {
+        return message.find(line) != std::string_view::npos;
+      });
+      return held ? GitFound::YES : GitFound::NONE;
+    }
+
+   private:
+    std::vector<std::string> lines_;
+    std::string utf8_;
+  };
+
+  /** Commits by number: in the commit-graph their positions there, and after those, each other one as it is met. */
+  class GitCommitTable : NonCopyable {
+   public:
+    static constexpr uint64_t OUTSIDE = UINT64_MAX;  // the generation of a commit not in the graph
+
+    explicit GitCommitTable(GitObjectStore & objects) : objects_(objects), oidSize_(objects.oidSize()) {}
+
+    /** `useGraph`: core.commitGraph. False where only git can tell: commits are grafted, or a file does not read. */
+    bool open(const std::string & commonDir, bool useGraph) {
+      std::string text;
+      if (git_read_file_(commonDir + "/info/grafts", text) && !text.empty()) {
+        return false;
+      }
+      const std::string shallow = commonDir + "/shallow";
+      if (!git_read_file_(shallow, text)) {
+        if (git_exists_(shallow)) {
+          return false;
+        }
+        if (useGraph) {
+          this->graph_.open(this->objects_.folders(), this->oidSize_);
+        }
+        return true;
+      }
+      for (size_t start = 0; start < text.size();) {
+        const size_t end = std::min(text.find('\n', start), text.size());
+        uint8_t oid[GIT_OID_MAX];
+        if (!git_parse_oid_(std::string_view(text).substr(start, end - start), this->oidSize_, oid)) {
+          return false;
+        }
+        this->node_(this->number(oid)).shallow = true;
+        start = end + 1;
+      }
+      return true;
+    }
+
+    /** One past the highest number given. */
+    uint32_t count() const noexcept { return this->graph_.count() + static_cast<uint32_t>(this->nodes_.size()); }
+
+    /** The number of the commit `oid`, not looked at. */
+    uint32_t number(const uint8_t * oid) {
+      uint32_t at = 0;
+      if (this->graph_.find(oid, at)) {
+        return at;
+      }
+      if (this->nodes_.size() * 2 >= this->slots_.size()) {
+        this->grow_();
+      }
+      uint32_t & slot = this->slotOf_(oid);
+      if (slot == EMPTY) {
+        slot = static_cast<uint32_t>(this->nodes_.size());
+        this->nodes_.emplace_back();
+        this->ids_.insert(this->ids_.end(), oid, oid + this->oidSize_);
+      }
+      return this->graph_.count() + slot;
+    }
+
+    const uint8_t * id(uint32_t commit) const noexcept {
+      return this->inGraph(commit) ? this->graph_.id(commit)
+                                   : this->ids_.data() + ((commit - this->graph_.count()) * this->oidSize_);
+    }
+
+    bool inGraph(uint32_t commit) const noexcept { return commit < this->graph_.count(); }
+
+    /** Above that of each ancestor but for commits OUTSIDE, which no commit of the graph leads to. */
+    uint64_t generation(uint32_t commit) const noexcept {
+      return this->inGraph(commit) ? this->graph_.generation(commit) : OUTSIDE;
+    }
+
+    /** Makes time() and eachParent() of `commit` answer; false when its object is missing or no commit. */
+    bool load(uint32_t commit) {
+      if (this->inGraph(commit) || this->node_(commit).loaded) {
+        return true;
+      }
+      return this->objects_.read(this->id(commit), this->object_) && this->object_.type == GIT_OBJECT_COMMIT &&
+        this->take_(commit, this->object_.text());
+    }
+
+    uint64_t time(uint32_t commit) const noexcept {
+      return this->inGraph(commit) ? this->graph_.time(commit) : this->nodes_[commit - this->graph_.count()].time;
+    }
+
+    /** Calls `each` with every parent's number, in order; false when the graph is damaged. */
+    template <typename Each>
+    bool eachParent(uint32_t commit, const Each & each) const {
+      if (this->inGraph(commit)) {
+        return this->graph_.eachParent(commit, each);
+      }
+      const Node & node = this->nodes_[commit - this->graph_.count()];
+      for (uint32_t at = node.parents, end = at + node.parentCount; at < end; ++at) {
+        each(this->parents_[at]);
+      }
+      return true;
+    }
+
+    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded. */
+    GitFound peel(const uint8_t * oid, GitGraphWord word, uint32_t & commit) {
+      uint8_t at[GIT_OID_MAX];
+      std::memcpy(at, oid, this->oidSize_);
+      GitObject object;
+      for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
+        const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
+        const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
+        if (this->known_(at, commit) && (enough || !this->inGraph(commit))) {
+          return GitFound::YES;
+        }
+        if (!this->objects_.read(at, object)) {
+          return this->missing(at, depth != 0);
+        }
+        if (object.type == GIT_OBJECT_COMMIT) {
+          commit = this->number(at);
+          return this->inGraph(commit) || this->take_(commit, object.text()) ? GitFound::YES : GitFound::UNTOLD;
+        }
+        if (object.type != GIT_OBJECT_TAG) {
+          return GitFound::OTHER;
+        }
+        if (
+          !object.text().starts_with("object ") ||
+          !git_parse_oid_(object.text().substr(7, this->oidSize_ * 2), this->oidSize_, at)
+        ) {
+          return GitFound::UNTOLD;
+        }
+      }
+      return GitFound::UNTOLD;
+    }
+
+    /** What an object that did not read comes to; `led`: another led to it. */
+    GitFound missing(const uint8_t * oid, bool led = false) const {
+      return !this->objects_.absent(oid) ? GitFound::UNTOLD : led ? GitFound::LOST : GitFound::NONE;
+    }
+
+    GitObjectStore & objects() const noexcept { return this->objects_; }
+
+   private:
+    static constexpr uint32_t EMPTY = UINT32_MAX;
+
+    struct Node {
+      uint64_t time = 0;
+      uint32_t parents = 0;  // where they start in parents_
+      uint32_t parentCount = 0;
+      bool loaded = false;
+      bool shallow = false;  // git has no parents of it
+    };
+
+    /** The number of `oid` into `commit` where it is in the graph or loaded; else false. */
+    bool known_(const uint8_t * oid, uint32_t & commit) noexcept {
+      if (this->graph_.find(oid, commit)) {
+        return true;
+      }
+      const uint32_t slot = this->slots_.empty() ? EMPTY : this->slotOf_(oid);
+      if (slot == EMPTY || !this->nodes_[slot].loaded) {
+        return false;
+      }
+      commit = this->graph_.count() + slot;
+      return true;
+    }
+
+    Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_.count()]; }
+
+    /** Fills the node from its object's text. */
+    bool take_(uint32_t commit, std::string_view text) {
+      const size_t hexSize = this->oidSize_ * 2;
+      const size_t treeSize = 5 + hexSize + 1;
+      uint8_t oid[GIT_OID_MAX];
+      if (
+        !text.starts_with("tree ") || text.size() < treeSize || text[treeSize - 1] != '\n' ||
+        !git_parse_oid_(text.substr(5, hexSize), this->oidSize_, oid)
+      ) [[unlikely]] {
+        return false;
+      }
+      text.remove_prefix(treeSize);
+      constexpr std::string_view KEY = "parent ";
+      const size_t parentSize = KEY.size() + hexSize + 1;
+      const auto start = static_cast<uint32_t>(this->parents_.size());
+      const bool cut = this->node_(commit).shallow;
+      for (; text.size() > parentSize && text.starts_with(KEY); text.remove_prefix(parentSize)) {
+        if (text[parentSize - 1] != '\n' || !git_parse_oid_(text.substr(KEY.size(), hexSize), this->oidSize_, oid))
+          [[unlikely]] {
+          return false;
+        }
+        if (!cut) {
+          this->parents_.push_back(this->number(oid));
+        }
+      }
+      Node & node = this->node_(commit);
+      node.parents = start;
+      node.parentCount = static_cast<uint32_t>(this->parents_.size()) - start;
+      node.time = git_commit_time_(text);
+      node.loaded = true;
+      return true;
+    }
+
+    uint32_t & slotOf_(const uint8_t * oid) noexcept {
+      const size_t mask = this->slots_.size() - 1;
+      for (size_t at = git_load32_(oid) & mask;; at = (at + 1) & mask) {
+        uint32_t & slot = this->slots_[at];
+        if (
+          slot == EMPTY || std::memcmp(this->ids_.data() + (size_t{slot} * this->oidSize_), oid, this->oidSize_) == 0
+        ) {
+          return slot;
+        }
+      }
+    }
+
+    void grow_() {
+      this->slots_.assign(std::max<size_t>(this->slots_.size() * 2, 256), EMPTY);
+      for (uint32_t i = 0; i < this->nodes_.size(); ++i) {
+        this->slotOf_(this->ids_.data() + (size_t{i} * this->oidSize_)) = i;
+      }
+    }
+
+    GitObjectStore & objects_;
+    size_t oidSize_;
+    GitCommitGraph graph_;
+    std::vector<Node> nodes_;  // of the commits after the graph's
+    std::vector<uint8_t> ids_;  // theirs
+    std::vector<uint32_t> parents_;
+    std::vector<uint32_t> slots_;  // of nodes_, by id
+    GitObject object_;
+  };
+
+  /** Commits to come, the one first that git would take first. */
+  class GitCommitQueue {
+   public:
+    struct Item {
+      uint64_t generation;  // a higher one first
+      uint64_t time;  // then the newer
+      uint32_t order;  // then the one put in earlier
+      uint32_t commit;
+    };
+
+    bool empty() const noexcept { return this->items_.empty(); }
+    const Item & top() const noexcept { return this->items_.front(); }
+
+    void push(uint64_t generation, uint64_t time, uint32_t commit) {
+      this->items_.push_back({.generation = generation, .time = time, .order = this->order_++, .commit = commit});
+      std::ranges::push_heap(this->items_, after_);
+    }
+
+    uint32_t pop() {
+      std::ranges::pop_heap(this->items_, after_);
+      const uint32_t commit = this->items_.back().commit;
+      this->items_.pop_back();
+      return commit;
+    }
+
+   private:
+    static bool after_(const Item & left, const Item & right) noexcept {
+      return left.generation != right.generation ? left.generation < right.generation
+        : left.time != right.time                ? left.time < right.time
+                                                 : left.order > right.order;
+    }
+
+    std::vector<Item> items_;
+    uint32_t order_ = 0;
+  };
+
+  /**
+   * Two marks carried from the commits given them to every ancestor. A commit of the graph is reached after all those
+   * it descends to, so its marks are final once it is; one OUTSIDE is reached again when it gets another mark, so
+   * theirs are once none of them waits.
+   */
+  class GitCommitMarks : NonCopyable {
+   public:
+    static constexpr uint8_t LEFT = 1;
+    static constexpr uint8_t RIGHT = 2;
+    static constexpr uint8_t BOTH = LEFT | RIGHT;
+
+    /** `firstParent`: LEFT goes to the first parent alone. */
+    explicit GitCommitMarks(GitCommitTable & commits, bool firstParent = false) :
+      commits_(commits), passed_(firstParent ? RIGHT : BOTH), marks_(commits.count()) {}
+
+    /** Adds `marks` to `commit`. */
+    void mark(uint32_t commit, uint8_t marks) {
+      if (commit >= this->marks_.size()) {
+        this->marks_.resize(std::max<size_t>(this->commits_.count(), commit + size_t{1}));
+      }
+      const uint8_t before = this->marks_[commit];
+      const uint8_t after = before | marks;
+      if (after == before) {
+        return;
+      }
+      this->marks_[commit] = after | WAITS;
+      const uint8_t side = after & BOTH;
+      const uint8_t was = before & BOTH;
+      --this->held_[was];
+      ++this->held_[side];
+      ++this->waiting_[side];
+      if ((before & WAITS) != 0) {
+        --this->waiting_[was];
+      } else if (this->commits_.load(commit)) [[likely]] {
+        this->queue_.push(this->commits_.generation(commit), this->commits_.time(commit), commit);
+      } else {
+        this->failed_ = true;
+      }
+      if (side == BOTH && was != BOTH) {
+        this->common_.push_back(commit);
+      }
+      if (was == 0 && (before & WANTED) != 0) {
+        --this->wanted_;
+      }
+    }
+
+    /** Takes the next commit and marks its parents; false at the end, or once failed(). */
+    bool step() {
+      if (this->queue_.empty() || this->failed_) {
+        return false;
+      }
+      const uint32_t commit = this->queue_.pop();
+      const uint8_t held = this->marks_[commit] & ~WAITS;
+      this->marks_[commit] = held;
+      const uint8_t side = held & BOTH;
+      --this->waiting_[side];
+      const uint8_t gives = side == BOTH ? BOTH | BELOW : side;
+      uint8_t passed = BOTH | BELOW;
+      const bool read = this->commits_.eachParent(commit, [&](uint32_t parent) {
+        if ((gives & passed) != 0) {
+          this->mark(parent, gives & passed);
+        }
+        passed = this->passed_ | BELOW;
+      });
+      this->failed_ = this->failed_ || !read;
+      return !this->failed_;
+    }
+
+    bool failed() const noexcept { return this->failed_; }
+    uint8_t side(uint32_t commit) const noexcept {
+      return commit < this->marks_.size() ? this->marks_[commit] & BOTH : uint8_t{0};
+    }
+    /** Whether a commit both marks met at leads to it. */
+    bool below(uint32_t commit) const noexcept { return (this->marks_[commit] & BELOW) != 0; }
+    /** The commits both marks met at. */
+    const std::vector<uint32_t> & common() const noexcept { return this->common_; }
+
+    /** The commits with exactly the marks `side`, and those of them still to be taken. */
+    uint32_t held(uint8_t side) const noexcept { return this->held_[side]; }
+    uint32_t waiting(uint8_t side) const noexcept { return this->waiting_[side]; }
+
+    /** The generation of the next commit; 0: there is none. */
+    uint64_t next() const noexcept { return this->queue_.empty() ? 0 : this->queue_.top().generation; }
+
+    /** Counts `commit` in wanted() until a mark reaches it. */
+    void want(uint32_t commit) {
+      this->marks_.resize(std::max<size_t>(this->marks_.size(), this->commits_.count()));
+      uint8_t & marks = this->marks_[commit];
+      this->wanted_ += (marks & (WANTED | BOTH)) == 0 ? 1 : 0;
+      marks |= WANTED;
+    }
+    uint32_t wanted() const noexcept { return this->wanted_; }
+
+   private:
+    static constexpr uint8_t BELOW = 4;
+    static constexpr uint8_t WAITS = 8;
+    static constexpr uint8_t WANTED = 16;
+
+    GitCommitTable & commits_;
+    uint8_t passed_;  // the marks that go to every parent
+    std::vector<uint8_t> marks_;
+    std::vector<uint32_t> common_;
+    GitCommitQueue queue_;
+    uint32_t held_[4] = {};
+    uint32_t waiting_[4] = {};
+    uint32_t wanted_ = 0;
+    bool failed_ = false;
+  };
+
+  /** The best common ancestors of two commits into `out`, the newest first; false where a commit cannot be read. */
+  inline bool git_merge_bases_(GitCommitTable & commits, uint32_t left, uint32_t right, std::vector<uint32_t> & out) {
+    GitCommitMarks marks(commits);
+    marks.mark(left, GitCommitMarks::LEFT);
+    marks.mark(right, GitCommitMarks::RIGHT);
+    const auto best = [&] {
+      out.clear();
+      std::ranges::copy_if(marks.common(), std::back_inserter(out), [&](uint32_t commit) {
+        return !marks.below(commit);
+      });
+    };
+    while (marks.waiting(GitCommitMarks::LEFT) + marks.waiting(GitCommitMarks::RIGHT) != 0 && marks.step()) {
+    }
+    best();
+    if (out.size() > 1) {  // one alone is it: each best one is met before this
+      uint64_t lowest = GitCommitTable::OUTSIDE;
+      for (const uint32_t commit : out) {
+        lowest = std::min(lowest, commits.generation(commit));
+      }
+      while ((marks.next() > lowest || marks.next() == GitCommitTable::OUTSIDE) && marks.step()) {
+      }
+      best();
+      std::ranges::stable_sort(out, std::ranges::greater(), [&](uint32_t commit) {
+        return commits.time(commit);
+      });
+    }
+    return !marks.failed();
+  }
+
+  /** Whether `below` is `commit` or an ancestor of it, into `out`; false where a commit cannot be read. */
+  inline bool git_is_ancestor_(GitCommitTable & commits, uint32_t below, uint32_t commit, bool & out) {
+    out = below == commit;
+    const uint64_t generation = commits.generation(below);
+    if (out || (commits.inGraph(commit) && commits.generation(commit) <= generation)) {
+      return true;
+    }
+    GitCommitMarks marks(commits);
+    marks.mark(below, GitCommitMarks::LEFT);
+    marks.mark(commit, GitCommitMarks::RIGHT);
+    while (marks.side(below) != GitCommitMarks::BOTH && marks.waiting(GitCommitMarks::RIGHT) != 0 &&
+           marks.next() >= generation && marks.step()) {
+    }
+    out = marks.side(below) == GitCommitMarks::BOTH;
+    return !marks.failed();
+  }
+
+  /** How many commits `left` leads to that `right` does not, and the other way; false where one cannot be read. */
+  inline bool git_ahead_behind_(
+    GitCommitTable & commits, uint32_t left, uint32_t right, uint32_t & ahead, uint32_t & behind
+  ) {
+    GitCommitMarks marks(commits);
+    marks.mark(left, GitCommitMarks::LEFT);
+    marks.mark(right, GitCommitMarks::RIGHT);
+    const auto unsettled = [&] {
+      const bool waits = marks.waiting(GitCommitMarks::LEFT) + marks.waiting(GitCommitMarks::RIGHT) != 0;
+      const bool held = marks.held(GitCommitMarks::LEFT) + marks.held(GitCommitMarks::RIGHT) != 0;
+      return waits || (held && marks.next() == GitCommitTable::OUTSIDE);
+    };
+    while (unsettled() && marks.step()) {
+    }
+    ahead = marks.held(GitCommitMarks::LEFT);
+    behind = marks.held(GitCommitMarks::RIGHT);
+    return !marks.failed();
+  }
+
+  /** For each of `asked` whether `commit` is or descends from it, into `out`; false where one cannot be read. */
+  inline bool git_merged_(
+    GitCommitTable & commits, uint32_t commit, const std::vector<uint32_t> & asked, std::vector<bool> & out
+  ) {
+    GitCommitMarks marks(commits);
+    uint64_t lowest = GitCommitTable::OUTSIDE;
+    for (const uint32_t one : asked) {
+      marks.want(one);
+      lowest = std::min(lowest, commits.generation(one));
+    }
+    marks.mark(commit, GitCommitMarks::LEFT);
+    while (marks.wanted() != 0 && marks.next() >= lowest && marks.step()) {
+    }
+    out.clear();
+    for (const uint32_t one : asked) {
+      out.push_back(marks.side(one) != 0);
+    }
+    return !marks.failed();
+  }
+
+  struct GitLogOptions {
+    std::vector<uint32_t> from;
+    std::vector<uint32_t> without;  // what these lead to is left out
+    bool firstParent = false;
+    uint32_t limit = UINT32_MAX;
+    GitMessageFilter * message = nullptr;
+  };
+
+  /** The commits git log shows, in its default order, into `out`; false where only git can tell. */
+  inline bool git_log_(GitCommitTable & commits, const GitLogOptions & options, std::vector<uint32_t> & out) {
+    GitCommitMarks marks(commits, options.firstParent);
+    if (!options.without.empty()) {
+      for (const uint32_t commit : options.from) {
+        marks.mark(commit, GitCommitMarks::LEFT);
+      }
+      for (const uint32_t commit : options.without) {
+        marks.mark(commit, GitCommitMarks::RIGHT);
+      }
+      while ((marks.waiting(GitCommitMarks::LEFT) != 0 ||
+              (marks.held(GitCommitMarks::LEFT) != 0 && marks.next() == GitCommitTable::OUTSIDE)) &&
+             marks.step()) {
+      }
+      if (marks.failed()) {
+        return false;
+      }
+    }
+    const uint8_t shown = options.without.empty() ? 0 : GitCommitMarks::LEFT;
+    std::vector<bool> seen(commits.count());
+    GitCommitQueue queue;
+    bool read = true;
+    const auto push = [&](uint32_t commit) {
+      if (commit >= seen.size()) {
+        seen.resize(std::max<size_t>(commits.count(), commit + size_t{1}));
+      }
+      if (!seen[commit] && marks.side(commit) == shown) {
+        seen[commit] = true;
+        read = read && commits.load(commit);
+        queue.push(0, read ? commits.time(commit) : 0, commit);
+      }
+    };
+    for (const uint32_t commit : options.from) {
+      push(commit);
+    }
+    GitObject object;
+    while (read && !queue.empty() && out.size() < options.limit) {
+      const uint32_t commit = queue.pop();
+      GitFound held = GitFound::YES;
+      if (options.message != nullptr) {
+        read = commits.objects().read(commits.id(commit), object);
+        held = read ? options.message->find(object.text()) : GitFound::UNTOLD;
+      }
+      if (held == GitFound::UNTOLD) {
+        return false;
+      }
+      if (held == GitFound::YES) {
+        out.push_back(commit);
+        if (out.size() == options.limit) {
+          break;
+        }
+      }
+      bool first = true;
+      const bool known = commits.eachParent(commit, [&](uint32_t parent) {
+        if (first || !options.firstParent) {
+          push(parent);
+        }
+        first = false;
+      });
+      read = read && known;
+    }
+    return read;
+  }
+
+}  // namespace fast_fs_hash
+
+#endif

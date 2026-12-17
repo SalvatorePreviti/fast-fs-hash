@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, w
 import { dirname, join } from "node:path";
 
 import type { WatchOptions } from "fast-fs-hash";
-import { GitIgnore, getWatchEventsSince, Watcher, writeWatchSnapshot } from "fast-fs-hash";
+import { getWatchEventsSince, Watcher, writeWatchSnapshot } from "fast-fs-hash";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { tmpRoot } from "../_tmp-root";
@@ -183,11 +183,11 @@ describe.runIf(process.platform === "win32")("a drive root", () => {
     });
   }
 
-  it("judges paths under a drive root as a watcher on it does", () => {
+  it("judges paths under a drive root before start", () => {
     const drive = substDrive().drive;
     mkdirSync(`${drive}.git`);
     writeFileSync(`${drive}sub\\.gitignore`, "*.tmp\n");
-    const rules = new GitIgnore({ root: drive, ignoreRules: ["*.log"] });
+    const rules = new Watcher({ paths: drive, ignoreRules: ["*.log"] });
     expect([
       rules.isIgnored(`${drive}x.log`),
       rules.isIgnored(`${drive}sub\\y.tmp`),

@@ -1,0 +1,233 @@
+/**
+ * The option and result types of {@link GitRepository}.
+ *
+ * @module
+ */
+
+/** What {@link GitRepository} is made of. */
+export interface GitRepositoryOptions {
+  /** A folder of the repository (relative: against the working directory), in its work tree or its git directory: the
+   *  one git would be started in. Default the working directory. */
+  root?: string | undefined;
+  /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}. Default
+   *  `process.env`. */
+  env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
+   *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}. Default `true`.
+   *
+   *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored} and
+   *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path and
+   *  what that folder is, which grow with the folders asked about, to a bound when `true`. Read at each call in both
+   *  cases: the index, the refs, the objects, the attributes files, the ignore files of {@link GitRepository.untracked}
+   *  and the paths asked about. */
+  revalidate?: boolean | undefined;
+}
+
+/** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */
+export interface GitRepositoryInfo {
+  /** The top folder of the work tree; `null`: none, as in a bare repository or asked inside a git directory. */
+  readonly top: string | null;
+  /** The work tree's own git directory: its `HEAD`, its index. */
+  readonly gitDir: string;
+  /** The one a main work tree and its linked ones share; `gitDir` but in a linked one. */
+  readonly commonDir: string;
+  readonly bare: boolean;
+  /** What its object ids are. */
+  readonly objectFormat: "sha1" | "sha256";
+}
+
+/**
+ * A file's state against its work tree's git index, as `git diff` (the work tree against the index) and
+ * `git ls-files --others` tell it:
+ * - `"clean"`: its content and mode are the index's, or git does not compare it: marked assume-unchanged, or
+ *   skip-worktree but, in a sparse checkout, for a file that is on disk.
+ * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
+ * - `"added"`: added with `git add -N` (intent to add).
+ * - `"deleted"`: in the index, gone from disk (or a plain folder now, or behind a folder that is now a symlink).
+ * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
+ * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
+ * - `"unmerged"`: a conflict.
+ * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
+ * - `"unknown"`: only git can tell. Outside the work tree, in or at another repository; neither on disk nor in the
+ *   index; below a folder a sparse index holds as one entry; a folder or a FIFO with no entry below it; a file git may
+ *   convert first (a `filter`, `ident`, an encoding, line ends); or the index, or what decides the file's attributes,
+ *   cannot be read.
+ */
+export type GitFileStatus =
+  | "clean"
+  | "modified"
+  | "added"
+  | "deleted"
+  | "untracked"
+  | "ignored"
+  | "unmerged"
+  | "tracked"
+  | "unknown";
+
+/** Options for {@link GitRepository.status}. */
+export interface GitStatusOptions {
+  /**
+   * Answer `"ignored"`, not `"untracked"`, for an untracked file the rules of `.gitignore`, `info/exclude` and
+   * `core.excludesFile` leave out, as `git status --ignored` marks it. One below an ignored folder is ignored too; a
+   * tracked file keeps its own state, whatever the rules say. Default `false`.
+   *
+   * An untracked file answers `"unknown"` where only git can tell its rules: a `.gitignore` above it is marked
+   * skip-worktree; its name is not ASCII under `core.precomposeUnicode`; or {@link GitRepository.isIgnored} answers
+   * `null` for it.
+   */
+  ignored?: boolean | undefined;
+}
+
+/** Options for {@link GitRepository.tracked}. */
+export interface GitTrackedOptions {
+  /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
+   *  directory). One that does not exist holds nothing, as git reads it. */
+  indexFile?: string | undefined;
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated), as the index spells them.
+   *  A name that is a tracked file is listed too, unless it ends in `/`. None (`[]`) lists nothing. Default
+   *  everything. */
+  folders?: readonly string[] | undefined;
+  /** `-s`: each name after its entry's mode, object id and stage (`"100644 <id> 0\t<name>"`). Default `false`. */
+  stage?: boolean | undefined;
+  /** Only the entries git status compares with nothing on disk, which `git ls-files -v` tags with a lower-case letter
+   *  or `S`: marked assume-unchanged, or skip-worktree but, in a sparse checkout, for a file that is on disk (each one
+   *  marked is looked for there, unless `sparse.expectFilesOutsideOfPatterns` is true). Default `false`. */
+  unchecked?: boolean | undefined;
+}
+
+/** Options for {@link GitRepository.untracked}. */
+export interface GitUntrackedOptions {
+  /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
+   *  directory). One that does not exist holds nothing, as git reads it. */
+  indexFile?: string | undefined;
+  /** `--exclude-standard`: the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out.
+   *  Default `true`. */
+  excludeStandard?: boolean | undefined;
+  /** `--ignored`: the entries those rules leave out, in place of the others. Default `false`. */
+  ignored?: boolean | undefined;
+  /** `--directory`: an untracked folder is one entry, its name ending in `/`. Default `false`. */
+  directory?: boolean | undefined;
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated): no folder elsewhere is
+   *  read. A name that is an untracked file is listed too, unless it ends in `/`. None (`[]`) lists nothing. Default
+   *  everything. */
+  folders?: readonly string[] | undefined;
+}
+
+/** Options for {@link GitRepository.config}. */
+export interface GitConfigOptions {
+  /** `true`: only the entries of the repository's own config file (a linked worktree's main repository's) and of the
+   *  files it includes, as `git config --local --includes`. `"worktree"`: then those of the work tree's
+   *  `config.worktree` too, where git reads it. Default false: the system's and the user's files too. */
+  local?: boolean | "worktree" | undefined;
+}
+
+/** One entry of git's config: the key, its section and name in lower case and its subsection as written
+ *  (`branch.Main.remote`), and the value, `null` for a key written with no `=` (git takes it for true). */
+export type GitConfigEntry = [key: string, value: string | null];
+
+/** Options for {@link GitRepository.refList}. */
+export interface GitRefListOptions {
+  /** The refs to list: this one and those below it, or with a `/` at its end those below it alone. A literal name, with
+   *  no pattern. Default: `"refs/"`, all of them. */
+  prefix?: string | undefined;
+}
+
+/** A ref of a repository. */
+export interface GitRef {
+  /** The whole name: `HEAD`, `refs/heads/main`. */
+  readonly name: string;
+  /** The object it names, 40 or 64 hex digits: of an annotated tag the tag itself. `null`: it is symbolic and the ref
+   *  it leads to does not exist, as `HEAD` on a branch with no commit. */
+  readonly oid: string | null;
+  /** The ref a symbolic one leads to in the end: of `HEAD`, the branch checked out. `null`: it holds its object itself,
+   *  as a detached `HEAD`. */
+  readonly target: string | null;
+}
+
+/** A work tree of a repository, as `git worktree list --porcelain` tells it. */
+export interface GitWorktree {
+  /** Its top folder, or a bare repository's own, as git prints it: `/`-separated on Windows too. */
+  readonly path: string;
+  /** The commit checked out; `null`: none yet, a bare repository, or a `HEAD` that cannot be read. */
+  readonly head: string | null;
+  /** The whole name of the branch checked out; `null`: detached, bare, or a `HEAD` that cannot be read. */
+  readonly branch: string | null;
+  readonly bare: boolean;
+  readonly detached: boolean;
+  /** Why it is locked, empty when no reason was given; `null`: it is not. */
+  readonly locked: string | null;
+  /** Its folder is gone and it is not locked: `git worktree prune` would forget it. */
+  readonly prunable: boolean;
+}
+
+/** How {@link GitRepository.diffTrees} lists a change, each field ended by a NUL, as `git diff -z` prints it:
+ *  - `"raw"`: `:<mode> <mode> <id> <id> <status>`, the ids in full, then the name (`--raw --no-abbrev`);
+ *  - `"name-only"`: the name;
+ *  - `"name-status"`: the status, then the name. */
+export type GitDiffFormat = "raw" | "name-only" | "name-status";
+
+/** Options for {@link GitRepository.diffTrees}. */
+export interface GitDiffTreesOptions {
+  /** The old side: the full id of a commit, a tag or a tree. */
+  from: string;
+  /** The new side, as `from`. Default the index, as `git diff --cached <from>`. */
+  to?: string | undefined;
+  /** Default `"raw"`. */
+  format?: GitDiffFormat | undefined;
+  /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`). With a `*`, every
+   *  change when one of them is there, else nothing. Default every change. */
+  filter?: string | undefined;
+  /** `-M -l0`: a deleted and an added file at least half alike are one change, `R` and its score, the old name before
+   *  the new one, however many files that compares. Default `false`. */
+  renames?: boolean | undefined;
+  /** Files and folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated); one ending in
+   *  `/` is a folder alone. None (`[]`) lists nothing. Default everything. */
+  folders?: readonly string[] | undefined;
+}
+
+/** Options for {@link GitRepository.shortId}. */
+export interface GitShortIdOptions {
+  /** The least digits to give, as `--short=<length>`: 4 at least. Default `core.abbrev`'s. */
+  length?: number | undefined;
+}
+
+/** An object of a repository, as {@link GitRepository.read} gives it. */
+export interface GitObject {
+  readonly id: string;
+  readonly type: "commit" | "tree" | "blob" | "tag";
+  /** As git stores it. Objects read in one call share their memory. */
+  readonly data: Buffer;
+}
+
+/** Options for {@link GitRepository.tree}. */
+export interface GitTreeOptions {
+  /** The files and submodules of every folder below, in place of the folders. Default `false`. */
+  recursive?: boolean | undefined;
+  /** Only what has one of these names from the top: a folder's own entry (or, `recursive`, what is in it), with a `/`
+   *  at its end the entries in it. None (`[]`) lists nothing. Default everything. */
+  folders?: readonly string[] | undefined;
+}
+
+/** What {@link GitRepository.aheadBehind} counts. */
+export interface GitAheadBehind {
+  /** The commits `left` leads to and `right` does not. */
+  readonly ahead: number;
+  /** Those `right` leads to and `left` does not. */
+  readonly behind: number;
+}
+
+/** Options for {@link GitRepository.log}. */
+export interface GitLogOptions {
+  /** Where to start. Default `HEAD`. */
+  from?: string | readonly string[] | undefined;
+  /** Leave out the commits these lead to, through every parent. */
+  not?: string | readonly string[] | undefined;
+  /** Follow the first parent of a merge alone. Default `false`. */
+  firstParent?: boolean | undefined;
+  /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
+   *  Default all. */
+  limit?: number | undefined;
+  /** Only commits whose message holds this text, each letter as written. A line end parts texts of which one is enough,
+   *  as for git. */
+  message?: string | undefined;
+}

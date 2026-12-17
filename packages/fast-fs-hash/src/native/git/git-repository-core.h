@@ -1,12 +1,12 @@
 /**
- * git-repository-core.h — the repository a folder is in and its objects, as git run there opens them.
+ * git-repository-core.h — a repository's objects and index, as a call comparing trees or ids reads them.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REPOSITORY_CORE_H
 #define _FAST_FS_HASH_GIT_REPOSITORY_CORE_H
 
 #include "core/NonCopyable.h"
-#include "git/git-config-core.h"
+#include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-index-core.h"
@@ -15,14 +15,12 @@
 #include "io/FileMap.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
+#include <utility>
 
 namespace fast_fs_hash {
 
@@ -74,95 +72,40 @@ namespace fast_fs_hash {
     return text.substr(low, past(low) - low).find(" refs/replace/") != std::string_view::npos;
   }
 
-  /** Where a repository and its objects are looked for. */
-  struct GitRepositoryOptions {
-    std::string root;  // absolute
-    GitEnv env;
-    std::string objects;  // GIT_OBJECT_DIRECTORY
-    std::string alternates;  // GIT_ALTERNATE_OBJECT_DIRECTORIES
-    bool replaced = true;  // git reads refs/replace
-  };
-
-  /** A repository as git opens it, with what was read of it: to ask more than once, keep one. */
-  class GitObjectRepository : NonCopyable {
+  /** One call's reads of a repository's objects and of its index. */
+  class GitRepositoryObjects : NonCopyable {
    public:
-    std::string top;  // the work tree's; empty when git was asked in a git directory
-    std::string gitDir;
-    std::string commonDir;
+    std::shared_ptr<const GitSettings> settings;
     size_t oidSize = 20;
-    bool bare = false;
-    std::optional<std::string> worktree;  // core.worktree
-    std::unique_ptr<GitObjectStore> objects;  // packs are named by what they hold, and listed again at a miss
+    std::unique_ptr<GitObjectStore> store;  // packs are named by what they hold, and listed again at the first miss
     GitIndexTable index;  // empty until readIndex
 
-    /** Opens the one holding options' root; false where git finds none, where only git can read it, or where it reads
-     *  other objects than the ids name. */
-    bool open(const GitRepositoryOptions & options) {
-      const GitEnv & env = options.env;
-      const std::string root = git_real_folder_(options.root);
-      if (root.empty() || (!options.objects.empty() && !git_absolute_(options.objects))) {
+    /** Opens the objects of `repository` by `opened`, its settings or null; false where only git can read it, or where
+     *  it reads other objects than the ids name (`replaced`: it reads refs/replace). */
+    bool open(const GitRepository & repository, std::shared_ptr<const GitSettings> opened, bool replaced) {
+      const GitEnv & env = repository.env;
+      this->settings = std::move(opened);
+      if (this->settings == nullptr || !this->settings->opens() || (env.objects && !git_absolute_(*env.objects))) {
+        return false;  // a relative one git reads from two folders
+      }
+      const GitPlace & place = *this->settings->place;
+      this->oidSize = this->settings->oidSize();
+      if (replaced && git_has_replaced_(place.commonDir, this->settings->entries.reftable, this->oidSize)) {
         return false;
       }
-      const std::vector<std::string> tops = git_work_tree_tops({root});
-      if (!tops.empty() && git_climbs_to_(root, tops.front(), env.acrossFilesystem)) {
-        this->top = tops.front();
-        GitStampedFiles files;
-        git_top_dirs_(this->top, files, this->gitDir, this->commonDir);
-      } else {
-        this->gitDir = root;
-        while (!git_is_directory_(this->gitDir, this->gitDir)) {
-          const size_t slash = this->gitDir.rfind('/');
-          if (slash == std::string::npos || slash == 0 || (!tops.empty() && slash <= tops.front().size())) {
-            return false;
-          }
-          this->gitDir.resize(slash);
-        }
-        if (!git_climbs_to_(root, this->gitDir, env.acrossFilesystem)) {
-          return false;
-        }
-        this->commonDir = this->gitDir;
-      }
-      if (
-        !git_is_directory_(this->gitDir, this->commonDir) || !this->readFormat_(options.root, root, env) ||
-        (options.replaced && git_has_replaced_(this->commonDir, this->reftable_, this->oidSize))
-      ) {
-        return false;
-      }
-      this->objects = std::make_unique<GitObjectStore>(
-        options.objects.empty() ? this->commonDir + "/objects" : options.objects, options.alternates, this->oidSize
-      );
+      this->store = std::make_unique<GitObjectStore>(place.objects, env.alternates, this->oidSize);
       return true;
     }
 
-    /** Reads the index, `named` by the environment, from the top unless absolute, or its own; false when it has none or
-     *  it cannot be read whole. */
-    bool readIndex(const std::string & named) {
-      const std::string path = named.empty() ? this->gitDir + "/index"
-        : git_absolute_(named)               ? named
-                                             : this->top + "/" + named;
-      return !this->top.empty() && !this->bare && this->index.read(path, this->gitDir, this->oidSize);
+    /** Reads the index (GitRepository::indexFile); false without a work tree, or when it cannot be read whole. */
+    bool readIndex(const GitRepository & repository, const std::string & named) {
+      const std::string path = repository.indexFile(*this->settings, named);
+      return !path.empty() && !this->settings->top.empty() &&
+        this->index.read(path, this->settings->place->gitDir, this->oidSize);
     }
 
     /** The id `name` gives. A full one alone: where a ref's name is to be resolved. */
     bool id(const std::string & name, uint8_t * oid) const noexcept { return git_parse_oid_(name, this->oidSize, oid); }
-
-   private:
-    bool readFormat_(const std::string & asked, const std::string & root, const GitEnv & env) {
-      GitConfig format;
-      GitStampedFiles files;
-      GitConfigEntries entries{.asked = asked, .root = root, .of = GitConfigFiles::WORKTREE};
-      git_read_configs_(env, GitSystemFiles(), std::string(), format, files, this->gitDir, this->commonDir, &entries);
-      if (entries.failed || !entries.opens(format.versioned)) {
-        return false;
-      }
-      this->oidSize = format.sha256 ? 32 : 20;
-      this->bare = format.bare && this->gitDir == this->commonDir;
-      this->worktree = std::move(format.worktree);
-      this->reftable_ = entries.reftable;
-      return true;
-    }
-
-    bool reftable_ = false;
   };
 
 }  // namespace fast_fs_hash

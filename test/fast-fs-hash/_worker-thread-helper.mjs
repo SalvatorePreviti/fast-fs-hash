@@ -12,7 +12,7 @@ import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
 if (!isMainThread && parentPort && workerData) {
   const path = await import("node:path");
-  const { digestFilesParallel, FileHashCache, XxHash128Stream } = await import("fast-fs-hash");
+  const { digestFilesParallel, FileHashCache, GitRepository, XxHash128Stream } = await import("fast-fs-hash");
 
   if (workerData.mode === "basic") {
     const h1 = new XxHash128Stream();
@@ -25,6 +25,14 @@ if (!isMainThread && parentPort && workerData) {
     const fileHashHex = h2.digest().toString("hex");
 
     parentPort.postMessage({ hashHex, fileHashHex });
+  } else if (workerData.mode === "git-repository") {
+    const repository = new GitRepository({ root: workerData.root, env: workerData.env });
+    const [status] = await repository.status([path.join(workerData.root, "f.txt")]);
+    const info = await repository.info();
+    for (let i = 0; i < workerData.calls; ++i) {
+      void repository.untracked();
+    }
+    parentPort.postMessage([info, status]);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({
       cachePath: workerData.cachePath,

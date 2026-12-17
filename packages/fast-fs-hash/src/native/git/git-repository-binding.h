@@ -1,0 +1,384 @@
+/**
+ * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env, revalidate)
+ * gives the handle each call takes first. A call is one type, which its Sync function runs here and its other one on
+ * the pool; paths are absolute and `/`-separated, null answers where only git can tell.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_REPOSITORY_BINDING_H
+#define _FAST_FS_HASH_GIT_REPOSITORY_BINDING_H
+
+#include "core/AddonData.h"
+#include "git/GitRepository.h"
+#include "git/GitRepositoryWorker.h"
+#include "git/git-attribute-core.h"
+#include "git/git-config-core.h"
+#include "git/git-diff-core.h"
+#include "git/git-env-binding.h"
+#include "git/git-ignored-core.h"
+#include "git/git-short-id-core.h"
+#include "git/git-status-core.h"
+#include "git/git-tracked-core.h"
+#include "git/git-untracked-core.h"
+#include "git/git-worktrees-core.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace fast_fs_hash {
+
+  using GitRepositoryHandle = std::shared_ptr<GitRepository>;
+
+  static std::string git_text_(const Napi::Value & value) {
+    return value.IsString() ? value.As<Napi::String>().Utf8Value() : std::string();
+  }
+
+  static std::vector<std::string> git_texts_(const Napi::Value & value) {
+    std::vector<std::string> out;
+    if (!value.IsArray()) {
+      return out;
+    }
+    const auto list = value.As<Napi::Array>();
+    const uint32_t n = list.Length();
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      out.push_back(git_text_(list.Get(i)));
+    }
+    return out;
+  }
+
+  /** A code per character: a string crosses for a fraction of a typed array's cost. */
+  static Napi::Value git_codes_to_js_(Napi::Env env, const std::vector<uint8_t> & codes) {
+    return Napi::String::New(env, std::string(codes.begin(), codes.end()));
+  }
+
+  /** What every call has: each adds `run` and `result`, and is made from its function's arguments. */
+  struct GitCall {
+    static constexpr bool WALK = false;
+
+    /** What is wrong with the arguments after the handle; null: nothing. */
+    static const char * refusal(const Napi::CallbackInfo & /*info*/) { return nullptr; }
+  };
+
+  /** (handle) → { top, gitDir, commonDir, bare, sha256 } | null */
+  struct GitInfoCall : GitCall {
+    explicit GitInfoCall(const Napi::CallbackInfo & /*info*/) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) { this->told = git_info_run(repository, this->info); }
+
+    Napi::Value result(Napi::Env env) const {
+      if (!this->told) {
+        return env.Null();
+      }
+      auto out = Napi::Object::New(env);
+      out.Set("top", this->info.top.empty() ? env.Null() : Napi::String::New(env, this->info.top));
+      out.Set("gitDir", this->info.gitDir);
+      out.Set("commonDir", this->info.commonDir);
+      out.Set("bare", this->info.bare);
+      out.Set("sha256", this->info.sha256);
+      return out;
+    }
+
+    GitInfo info;
+    bool told = false;
+  };
+
+  /** (handle, paths[], ignored) → string, an index into the JS side's GIT_STATUS_NAMES per character */
+  struct GitStatusCall : GitCall {
+    static constexpr bool WALK = true;
+
+    explicit GitStatusCall(const Napi::CallbackInfo & info) :
+      paths(git_texts_(info[1])), ignored(info[2].ToBoolean()) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      git_status_run(repository, this->paths, this->ignored, this->codes);
+    }
+
+    Napi::Value result(Napi::Env env) const { return git_codes_to_js_(env, this->codes); }
+
+    std::vector<std::string> paths;
+    std::vector<uint8_t> codes;
+    bool ignored;
+  };
+
+  /** (handle, paths[]) → string, a GIT_IGNORED_* per character */
+  struct GitIgnoredCall : GitCall {
+    static constexpr bool WALK = true;
+
+    explicit GitIgnoredCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      git_ignored_run(repository, std::move(this->paths), this->codes);
+    }
+
+    Napi::Value result(Napi::Env env) const { return git_codes_to_js_(env, this->codes); }
+
+    std::vector<std::string> paths;
+    std::vector<uint8_t> codes;
+  };
+
+  /** (handle, paths[], name) → (string | null)[] */
+  struct GitAttributeCall : GitCall {
+    static constexpr bool WALK = true;
+
+    static const char * refusal(const Napi::CallbackInfo & info) {
+      return info[2].IsString() && git_attribute_name_valid(info[2].As<Napi::String>().Utf8Value())
+        ? nullptr
+        : "attribute: name must be an attribute name: letters, digits, '-', '.' and '_', not starting with '-'";
+    }
+
+    explicit GitAttributeCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])), name(git_text_(info[2])) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      git_attribute_run(repository, std::move(this->paths), this->name, this->states);
+    }
+
+    Napi::Value result(Napi::Env env) const {
+      auto out = Napi::Array::New(env, this->states.size());
+      Napi::Value last = env.Null();
+      for (size_t i = 0; i < this->states.size(); ++i) {
+        const std::optional<std::string> & state = this->states[i];
+        if (i == 0 || state != this->states[i - 1]) {  // neighbours mostly agree: one JS string for them all
+          last = state ? Napi::String::New(env, *state) : env.Null();
+        }
+        out.Set(static_cast<uint32_t>(i), last);
+      }
+      return out;
+    }
+
+    std::vector<std::string> paths;
+    std::string name;
+    std::vector<std::optional<std::string>> states;
+  };
+
+  /** (handle, of) → [key, value | null][] | null */
+  struct GitConfigCall : GitCall {
+    static const char * refusal(const Napi::CallbackInfo & info) {
+      return info[1].IsNumber() ? nullptr : "config: of must be a number";
+    }
+
+    explicit GitConfigCall(const Napi::CallbackInfo & info) :
+      of(static_cast<GitConfigFiles>(info[1].As<Napi::Number>().Uint32Value())) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      this->settings = git_config_run(repository, this->of);
+    }
+
+    Napi::Value result(Napi::Env env) const {
+      if (this->settings == nullptr) {
+        return env.Null();
+      }
+      const std::vector<GitConfigEntry> & entries = this->settings->entries.list;
+      auto out = Napi::Array::New(env, entries.size());
+      for (size_t i = 0; i < entries.size(); ++i) {
+        const auto & [key, value] = entries[i];
+        auto pair = Napi::Array::New(env, 2);
+        pair.Set(0U, Napi::String::New(env, key));
+        pair.Set(1U, value ? Napi::String::New(env, *value) : env.Null());
+        out.Set(static_cast<uint32_t>(i), pair);
+      }
+      return out;
+    }
+
+    std::shared_ptr<const GitSettings> settings;
+    GitConfigFiles of;
+  };
+
+  /** A call whose answer is text → string | null */
+  struct GitTextCall : GitCall {
+    Napi::Value result(Napi::Env env) const { return this->text ? Napi::String::New(env, *this->text) : env.Null(); }
+
+    std::optional<std::string> text;
+  };
+
+  /** (handle, names[]): a line per name */
+  struct GitRefsCall : GitTextCall {
+    static const char * refusal(const Napi::CallbackInfo & info) {
+      return info[1].IsArray() ? nullptr : "refs: names must be an array";
+    }
+
+    explicit GitRefsCall(const Napi::CallbackInfo & info) : names(git_texts_(info[1])) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) { this->text = git_refs_run(repository, this->names); }
+
+    std::vector<std::string> names;
+  };
+
+  /** (handle, prefix): a line per ref */
+  struct GitRefListCall : GitTextCall {
+    explicit GitRefListCall(const Napi::CallbackInfo & info) : prefix(info[1].ToString().Utf8Value()) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      this->text = git_ref_list_run(repository, this->prefix);
+    }
+
+    std::string prefix;
+  };
+
+  /** (handle, envDecides): five fields per work tree */
+  struct GitWorktreesCall : GitTextCall {
+    explicit GitWorktreesCall(const Napi::CallbackInfo & info) : envDecides(info[1].ToBoolean()) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      this->text = git_worktrees_run(repository, this->envDecides);
+    }
+
+    bool envDecides;
+  };
+
+  /** (handle, indexFile, folders, stage, unchecked) */
+  static void git_options_from_js_(const Napi::CallbackInfo & info, GitTrackedOptions & options) {
+    options.indexFile = git_text_(info[1]);
+    options.everything = !info[2].IsArray();
+    options.folders = git_texts_(info[2]);
+    options.stage = info[3].ToBoolean();
+    options.unchecked = info[4].ToBoolean();
+  }
+
+  /** (handle, indexFile, excludeStandard, ignored, directory, folders) */
+  static void git_options_from_js_(const Napi::CallbackInfo & info, GitUntrackedOptions & options) {
+    options.indexFile = git_text_(info[1]);
+    options.excludeStandard = info[2].ToBoolean();
+    options.ignored = info[3].ToBoolean();
+    options.directory = info[4].ToBoolean();
+    options.everything = !info[5].IsArray();
+    options.folders = git_texts_(info[5]);
+  }
+
+  /** (handle, from, to, format, filter, renames, folders, refs/replace read, attributes told by files alone) */
+  static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
+    options.from = git_text_(info[1]);
+    options.to = git_text_(info[2]);
+    options.toIndex = !info[2].IsString();
+    options.format = static_cast<uint8_t>(info[3].ToNumber().Uint32Value());
+    options.filter = git_text_(info[4]);
+    options.renames = info[5].ToBoolean();
+    options.everything = !info[6].IsArray();
+    options.folders = git_texts_(info[6]);
+    options.replaced = info[7].ToBoolean();
+    options.attributes = info[8].ToBoolean();
+  }
+
+  /** (handle, id, length, abbrevs[]) */
+  static void git_options_from_js_(const Napi::CallbackInfo & info, GitShortIdOptions & options) {
+    options.id = git_text_(info[1]);
+    options.length = info[2].ToNumber().Uint32Value();
+    options.abbrevs = git_texts_(info[3]);
+  }
+
+  /** A call whose answer is the bytes `Run` writes → Buffer | null */
+  template <typename Options, auto Run, bool walk>
+  struct GitBytesCall : GitCall {
+    static constexpr bool WALK = walk;
+
+    static const char * refusal(const Napi::CallbackInfo & info) {
+      return walk || info[1].IsString() ? nullptr : "git: an id must be a string";
+    }
+
+    explicit GitBytesCall(const Napi::CallbackInfo & info) { git_options_from_js_(info, this->options); }
+
+    void run(GitRepository & repository, ThreadPool * pool) {
+      if constexpr (std::is_invocable_v<decltype(Run), GitRepository &, const Options &, ThreadPool *, std::string &>) {
+        this->told = Run(repository, this->options, pool, this->bytes);
+      } else {
+        this->told = Run(repository, this->options, this->bytes);
+      }
+    }
+
+    Napi::Value result(Napi::Env env) const {
+      return this->told ? Napi::Buffer<char>::Copy(env, this->bytes.data(), this->bytes.size()) : env.Null();
+    }
+
+    Options options;
+    std::string bytes;
+    bool told = false;
+  };
+
+  using GitTrackedCall = GitBytesCall<GitTrackedOptions, git_tracked_run, true>;
+  using GitUntrackedCall = GitBytesCall<GitUntrackedOptions, git_untracked_run, true>;
+  using GitDiffTreesCall = GitBytesCall<GitDiffOptions, git_diff_run, false>;
+  using GitShortIdCall = GitBytesCall<GitShortIdOptions, git_short_id_run, false>;
+
+  /** gitRepositoryCreate(root, env, revalidate) → the handle, which a worker shares; reads no file */
+  static Napi::Value bindGitRepositoryCreate(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    if (!info[0].IsString() || !info[1].IsObject()) {
+      Napi::TypeError::New(env, "GitRepository: root must be a string and env an object").ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    auto * handle = new GitRepositoryHandle(
+      std::make_shared<GitRepository>(
+        git_text_(info[0]), git_env_from_js(info[1].As<Napi::Object>()), info[2].ToBoolean()
+      )
+    );
+    return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env, GitRepositoryHandle * owned) {
+      delete owned;
+    });
+  }
+
+  template <typename Call>
+  static const char * git_refusal_(const Napi::CallbackInfo & info) {
+    return info[0].IsExternal() ? Call::refusal(info) : "GitRepository: not a repository's handle";
+  }
+
+  template <typename Call>
+  static Napi::Value bindGitSync(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    if (const char * const refusal = git_refusal_<Call>(info); refusal != nullptr) {
+      Napi::TypeError::New(env, refusal).ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    AddonData * const addon = AddonData::get(env);
+    Call call(info);
+    call.run(**info[0].As<Napi::External<GitRepositoryHandle>>().Data(), addon == nullptr ? nullptr : &addon->pool);
+    return call.result(env);
+  }
+
+  template <typename Call>
+  static Napi::Value bindGit(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    const auto deferred = Napi::Promise::Deferred::New(env);
+    if (const char * const refusal = git_refusal_<Call>(info); refusal != nullptr) {
+      deferred.Reject(Napi::TypeError::New(env, refusal).Value());
+      return deferred.Promise();
+    }
+    auto * worker = new GitRepositoryWorker<Call>(
+      env, deferred, *info[0].As<Napi::External<GitRepositoryHandle>>().Data(), Call(info)
+    );
+    worker->Queue();
+    return deferred.Promise();
+  }
+
+  /** Sets `name` and `name`Sync. */
+  template <typename Call>
+  static void git_export_(Napi::Object & exports, const std::string & name) {
+    const Napi::Env env = exports.Env();
+    exports.Set(name, Napi::Function::New(env, bindGit<Call>));
+    exports.Set(name + "Sync", Napi::Function::New(env, bindGitSync<Call>));
+  }
+
+  static void git_repository_exports(Napi::Object & exports) {
+    exports.Set("gitRepositoryCreate", Napi::Function::New(exports.Env(), bindGitRepositoryCreate));
+    git_export_<GitInfoCall>(exports, "gitInfo");
+    git_export_<GitStatusCall>(exports, "gitStatus");
+    git_export_<GitIgnoredCall>(exports, "gitIgnored");
+    git_export_<GitAttributeCall>(exports, "gitAttribute");
+    git_export_<GitTrackedCall>(exports, "gitTracked");
+    git_export_<GitUntrackedCall>(exports, "gitUntracked");
+    git_export_<GitDiffTreesCall>(exports, "gitDiffTrees");
+    git_export_<GitShortIdCall>(exports, "gitShortId");
+    git_export_<GitConfigCall>(exports, "gitConfig");
+    git_export_<GitRefsCall>(exports, "gitRefs");
+    git_export_<GitRefListCall>(exports, "gitRefList");
+    git_export_<GitWorktreesCall>(exports, "gitWorktrees");
+  }
+
+}  // namespace fast_fs_hash
+
+#endif
