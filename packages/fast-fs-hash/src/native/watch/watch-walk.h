@@ -518,6 +518,7 @@ namespace fast_fs_hash {
     std::string abs;
     std::vector<std::pair<std::string, FileMeta>> staged;
     bool opened = false;
+    bool gone = false;  // not opened: nothing is at its path
     bool ok = false;
     bool hasGit = false;
     bool hasGitignore = false;
@@ -534,6 +535,7 @@ namespace fast_fs_hash {
     out.hasGitignore = false;
     const int fd = ::open(abs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | (follows ? 0 : O_NOFOLLOW));
     out.opened = fd >= 0;
+    out.gone = !out.opened && errno == ENOENT;
     if (!out.opened) {
       return;
     }
@@ -874,6 +876,9 @@ namespace fast_fs_hash {
         if (folder.bulk != nullptr) {
           bulkAhead->take(listing);
         } else {
+          poll_bulk_list_(rel, dirAbs, openFollows, listing);
+        }
+        if (listing.gone && scope.openAgain != nullptr && (*scope.openAgain)(dirAbs)) [[unlikely]] {
           poll_bulk_list_(rel, dirAbs, openFollows, listing);
         }
         if (!listing.opened) {
@@ -1263,13 +1268,15 @@ namespace fast_fs_hash {
     WalkLinks * links = nullptr,
     const std::atomic<bool> * stop = nullptr,
     std::vector<std::string> * missing = nullptr,
-    WatchWalkedIds * walked = nullptr
+    WatchWalkedIds * walked = nullptr,
+    const std::function<bool(const std::string &)> * openAgain = nullptr
   ) {
     std::vector<WatchWalkScope> scopes;
     std::vector<char> reached;
     watch_walk_scopes(roots, stop, scopes, reached, walked);
     for (size_t i = 0; i < roots.size(); ++i) {
       if (reached[i] == 0) [[likely]] {  // a root another walk entered has its entries read
+        scopes[i].openAgain = openAgain;
         const bool resolved = watch_scan_root(roots[i], ign, follow, out, dirs, scopes[i], shallow, links);
         if (!resolved && missing != nullptr) {
           missing->push_back(roots[i]);

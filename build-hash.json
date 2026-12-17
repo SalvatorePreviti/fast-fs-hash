@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "3aab8163a9339bb16e13a5408fb694bfe7b458c2ce1b2cf2e25eb48e43a3c0ec",
+      "sha256": "89aadd0c7cb0d6aab65647471e807897d49a68ce0f0bcb8a3f0978245d3b0ed3",
       "bytes": 105626,
       "lines": 3035
     },
@@ -779,9 +779,9 @@
         "lines": 1292
       },
       "watch/backends/InotifyBackend.h": {
-        "sha256": "38e414d4e6d8c7b6be4341c9b375531b7947f50cfad0505666ab730ae4fbc58c",
-        "bytes": 28477,
-        "lines": 649
+        "sha256": "ef1e9dfc427fb2198381bc29317639a4b6076817d95901859477e8e102af53f0",
+        "bytes": 28309,
+        "lines": 645
       },
       "watch/backends/KqueueBackend.h": {
         "sha256": "1ab33abe6cdfef109032bef7a043b9a801aaf0f47b83ded2e525e95ac4271b7e",
@@ -799,9 +799,9 @@
         "lines": 419
       },
       "watch/backends/SnapshotBackendBase.h": {
-        "sha256": "c398c92b38607be67ab977f8b9007a5080042c8c937319c9de647ecc5efabc2c",
-        "bytes": 78444,
-        "lines": 1803
+        "sha256": "51556443c1002ce6759d302b5cb79c448d10863bff9046054d983327dbbc0f6a",
+        "bytes": 79031,
+        "lines": 1813
       },
       "watch/backends/WatchBackendBase.h": {
         "sha256": "eeec03be74a0dd539de5b14d2937409bfa00265fbf156ac54d4b2a43ed2fc9ae",
@@ -824,9 +824,9 @@
         "lines": 423
       },
       "watch/watch-walk.h": {
-        "sha256": "876d39ec34617d43f546fc3a3fcaa15689329f937ef51d5e2a34d122380714e8",
-        "bytes": 51042,
-        "lines": 1284
+        "sha256": "c247990d93cd083cb261562075609f74af25f8b05a3e1d6e04465a3d4eb982ea",
+        "bytes": 51439,
+        "lines": 1291
       }
     },
     "deps": {

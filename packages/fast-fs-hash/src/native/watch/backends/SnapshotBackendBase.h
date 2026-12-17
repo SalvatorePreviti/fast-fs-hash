@@ -29,6 +29,7 @@
 #include <climits>  // IWYU pragma: keep (PATH_MAX)
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -132,13 +133,20 @@ namespace fast_fs_hash {
      *  backend's thread or queue. Never undone. */
     void cancelWalks() noexcept override { this->walksStopped_.store(true, std::memory_order_relaxed); }
 
-    /** watch_walk_scope, ending at cancelWalks. */
+    /** watch_walk_scope, ending at cancelWalks, a folder not found at its open asking its root (openAgain_). */
     WatchWalkScope walkScope_(const std::vector<std::string> & roots, const std::string & path) const {
       WatchWalkScope scope = watch_walk_scope(roots, path);
       scope.stop = &this->walksStopped_;
       scope.walked = this->walkedIds_;
+      scope.openAgain = &this->openAgain_;
       return scope;
     }
+
+    /** A folder a walk listed, then not found at its open: whether to open it again, its root back since (askRoot_).
+     *  Skipped unasked, what it holds would be told deleted, or stay unknown, with nothing to walk it again. */
+    const std::function<bool(const std::string &)> openAgain_ = [this](const std::string & folder) {
+      return this->askRoot_(folder, true) == RootAnswer::Back;
+    };
 
     std::atomic<bool> walksStopped_{false};
     WatchWalkedIds * walkedIds_ = nullptr;  // each root's identity as last walked (FSEvents)
@@ -766,7 +774,8 @@ namespace fast_fs_hash {
           links,
           &this->walksStopped_,
           &missing,
-          this->walkedIds_
+          this->walkedIds_,
+          &this->openAgain_
         );
       }
       for (const std::string & root : missing) {
@@ -963,7 +972,8 @@ namespace fast_fs_hash {
           links,
           &this->walksStopped_,
           &missing,
-          this->walkedIds_
+          this->walkedIds_,
+          &this->openAgain_
         );
         for (const std::string & root : missing) {
           this->rootMissing_(root, seen);

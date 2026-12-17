@@ -31,7 +31,6 @@
 
 #  include <algorithm>
 #  include <cerrno>
-#  include <functional>
 #  include <unordered_map>
 
 namespace fast_fs_hash {
@@ -392,10 +391,7 @@ namespace fast_fs_hash {
       std::unordered_set<std::string> reachedMembers;  // with files listed: those the rules let the walk meet
       WatchWalkScope scope = this->treeRoots_ ? watch_walk_scope(*this->treeRoots_, path) : WatchWalkScope();
       scope.stop = &this->walksStopped_;  // ends at cancelWalks
-      const std::function<bool(const std::string &)> openAgain = [this](const std::string & folder) {
-        return this->rootBack_(folder);
-      };
-      scope.openAgain = &openAgain;
+      scope.openAgain = &this->openAgain_;
       const auto walk = [&] {
         return watch_scan_root_each(
           path,
