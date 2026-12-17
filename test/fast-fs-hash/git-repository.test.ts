@@ -866,6 +866,14 @@ function every(repository: GitRepository, dir: string, id: string, n: number): P
       repository.untracked(),
       repository.diffTrees({ from: id }),
       repository.shortId(id),
+      repository.resolve(["HEAD", "none"]),
+      repository.read(["HEAD:f.txt", "none"]),
+      repository.tree("HEAD", { recursive: true }),
+      repository.mergeBases("HEAD", id),
+      repository.isAncestor("HEAD", id),
+      repository.aheadBehind("HEAD", id),
+      repository.log(),
+      repository.mergedInto("HEAD"),
     ]).flat(),
   );
 }
@@ -915,6 +923,14 @@ describe("GitRepository: calls at once", () => {
       repository.untrackedSync(),
       repository.diffTreesSync({ from: id }),
       repository.shortIdSync(id),
+      repository.resolveSync(["HEAD", "none"]),
+      repository.readSync(["HEAD:f.txt", "none"]),
+      repository.treeSync("HEAD", { recursive: true }),
+      repository.mergeBasesSync("HEAD", id),
+      repository.isAncestorSync("HEAD", id),
+      repository.aheadBehindSync("HEAD", id),
+      repository.logSync(),
+      repository.mergedIntoSync("HEAD"),
     ]).toEqual(await every(repository, dir, id, 1));
   });
 
@@ -1062,8 +1078,10 @@ describe("GitRepository: what it takes as read, not to be revalidated", () => {
     expect(repository.infoSync()).toBeNull();
     git(dir, "init", "-q");
     expect(repository.infoSync()).toBeNull();
+    expect(repository.resolveSync(["HEAD"])).toBeNull();
     repository.clear();
     expect(repository.infoSync()?.top).toBe(dir);
+    expect(repository.resolveSync(["HEAD"])).toEqual([null]);
 
     const value = () => repository.configSync()?.find(([key]) => key === "x.a")?.[1];
     expect(value()).toBeUndefined();

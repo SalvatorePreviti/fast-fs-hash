@@ -171,12 +171,18 @@ export interface NativeGitInfo {
   sha256: boolean;
 }
 
-/** What the functions of git-history.ts start with: the repository, then whether git reads `refs/replace`. */
+/** What a call about revisions starts with: the repository, then whether git reads `refs/replace`. */
 export type NativeGitHistoryArgs = [repository: NativeGitRepository, replaced: boolean];
 
 type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
-type NativeGitTree = [...NativeGitHistoryArgs, revision: string, recursive: boolean, folders?: readonly string[]];
-type NativeGitLog = [
+export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
+export type NativeGitTree = [
+  ...NativeGitHistoryArgs,
+  revision: string,
+  recursive: boolean,
+  folders: readonly string[] | undefined,
+];
+export type NativeGitLog = [
   ...NativeGitHistoryArgs,
   from: readonly string[],
   not: readonly string[],
@@ -535,11 +541,11 @@ export interface BindingExportNative {
   gitWorktrees(this: void, repository: NativeGitRepository, envDecides: boolean): Promise<string | null>;
   gitWorktreesSync(this: void, repository: NativeGitRepository, envDecides: boolean): string | null;
   /** A line per revision: its id, empty for none, `?` where only git can tell. */
-  gitResolve(this: void, ...args: [...NativeGitHistoryArgs, revisions: readonly string[]]): Promise<Buffer | null>;
-  gitResolveSync(this: void, ...args: [...NativeGitHistoryArgs, revisions: readonly string[]]): Buffer | null;
+  gitResolve(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
+  gitResolveSync(this: void, ...args: NativeGitRevisions): Buffer | null;
   /** As gitResolve, an id followed by the object's type and size, then on the next line its bytes. */
-  gitRead(this: void, ...args: [...NativeGitHistoryArgs, revisions: readonly string[]]): Promise<Buffer | null>;
-  gitReadSync(this: void, ...args: [...NativeGitHistoryArgs, revisions: readonly string[]]): Buffer | null;
+  gitRead(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
+  gitReadSync(this: void, ...args: NativeGitRevisions): Buffer | null;
   gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
   gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
   /** An id a line. */
@@ -555,11 +561,11 @@ export interface BindingExportNative {
   gitLog(this: void, ...args: NativeGitLog): Promise<Buffer | null>;
   gitLogSync(this: void, ...args: NativeGitLog): Buffer | null;
   /** The lines of gitRefList. */
-  gitRefsMerged(
+  gitMergedInto(
     this: void,
     ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]
   ): Promise<Buffer | null>;
-  gitRefsMergedSync(this: void, ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]): Buffer | null;
+  gitMergedIntoSync(this: void, ...args: [...NativeGitHistoryArgs, prefix: string, revision: string]): Buffer | null;
   /** Opaque handle (an External wrapping the decoded map); `null` = unreadable file. */
   leaseClaim(this: void, key: string, ttlMs: number): number;
   leaseRelease(this: void, key: string, token: number): void;

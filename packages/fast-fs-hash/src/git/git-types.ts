@@ -189,3 +189,44 @@ export interface GitShortIdOptions {
   /** The least digits to give, as `--short=<length>`: 4 at least. Default `core.abbrev`'s. */
   length?: number | undefined;
 }
+
+/** An object of a repository, as {@link GitRepository.read} gives it. */
+export interface GitObject {
+  readonly id: string;
+  readonly type: "commit" | "tree" | "blob" | "tag";
+  /** As git stores it. Objects read in one call share their memory. */
+  readonly data: Buffer;
+}
+
+/** Options for {@link GitRepository.tree}. */
+export interface GitTreeOptions {
+  /** The files and submodules of every folder below, in place of the folders. Default `false`. */
+  recursive?: boolean | undefined;
+  /** Only what has one of these names from the top: a folder's own entry (or, `recursive`, what is in it), with a `/`
+   *  at its end the entries in it. None (`[]`) lists nothing. Default everything. */
+  folders?: readonly string[] | undefined;
+}
+
+/** What {@link GitRepository.aheadBehind} counts. */
+export interface GitAheadBehind {
+  /** The commits `left` leads to and `right` does not. */
+  readonly ahead: number;
+  /** Those `right` leads to and `left` does not. */
+  readonly behind: number;
+}
+
+/** Options for {@link GitRepository.log}. */
+export interface GitLogOptions {
+  /** Where to start. Default `HEAD`. */
+  from?: string | readonly string[] | undefined;
+  /** Leave out the commits these lead to, through every parent. */
+  not?: string | readonly string[] | undefined;
+  /** Follow the first parent of a merge alone. Default `false`. */
+  firstParent?: boolean | undefined;
+  /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
+   *  Default all. */
+  limit?: number | undefined;
+  /** Only commits whose message holds this text, each letter as written. A line end parts texts of which one is enough,
+   *  as for git. */
+  message?: string | undefined;
+}

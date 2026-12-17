@@ -207,7 +207,7 @@ namespace fast_fs_hash {
   }
 
   /** (…, prefix, revision): gitRefList's lines of the refs whose commit the revision's is or descends from. */
-  static GitHistoryQuery git_refs_merged_call_(const Napi::CallbackInfo & info) {
+  static GitHistoryQuery git_merged_into_call_(const Napi::CallbackInfo & info) {
     return [prefix = git_text_(info[GIT_HISTORY_ASKED]),
             name = git_text_(info[GIT_HISTORY_ASKED + 1])](const GitHistoryRepository & git, std::string & out) {
       uint32_t commit = 0;
@@ -278,7 +278,7 @@ namespace fast_fs_hash {
     git_export_<GitHistoryCall<git_pair_call_<git_is_ancestor_ask_>>>(exports, "gitIsAncestor");
     git_export_<GitHistoryCall<git_pair_call_<git_ahead_behind_ask_, For::RANGE>>>(exports, "gitAheadBehind");
     git_export_<GitHistoryCall<git_log_call_>>(exports, "gitLog");
-    git_export_<GitHistoryCall<git_refs_merged_call_>>(exports, "gitRefsMerged");
+    git_export_<GitHistoryCall<git_merged_into_call_>>(exports, "gitMergedInto");
   }
 
 }  // namespace fast_fs_hash

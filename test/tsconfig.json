@@ -8,7 +8,6 @@
     // runner disagree about what a bare package specifier means.
     "paths": {
       "fast-fs-hash": ["../packages/fast-fs-hash/src/index.ts"],
-      "fast-fs-hash/git-history": ["../packages/fast-fs-hash/src/git/git-history.ts"],
       "fast-fs-hash/lease": ["../packages/fast-fs-hash/src/lease/lease.ts"]
     }
   },

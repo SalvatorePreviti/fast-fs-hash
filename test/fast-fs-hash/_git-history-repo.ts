@@ -4,6 +4,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
+import { GitRepository } from "fast-fs-hash";
+
 import { numbers } from "./_git-untracked-tree";
 import { gitIs } from "./_git-version";
 
@@ -29,6 +31,7 @@ export interface History {
 export class Git {
   public readonly env: Env;
   private seq = 0;
+  private readonly opened = new Map<string, GitRepository>();
 
   public constructor(public readonly root: string) {
     this.env = { ...process.env };
@@ -51,6 +54,13 @@ export class Git {
     });
     rmSync(root, { recursive: true, force: true });
     mkdirSync(root, { recursive: true });
+  }
+
+  /** The repository at `root`, one object for all that is asked of it. */
+  public open(root: string): GitRepository {
+    const repository = this.opened.get(root) ?? new GitRepository({ root, env: this.env });
+    this.opened.set(root, repository);
+    return repository;
   }
 
   public run(cwd: string, args: readonly string[], input?: string | Buffer, env = this.env): Buffer {

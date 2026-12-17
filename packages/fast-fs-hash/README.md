@@ -661,10 +661,18 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `worktrees()`              | `git worktree list --porcelain`                          | the main work tree, then the linked ones                |
 | `diffTrees(options)`       | `git diff --raw --no-abbrev -z --no-renames <from> <to>` | a `Buffer` of [changes](#git-changes-between-two-trees) |
 | `shortId(id, { length }?)` | `git rev-parse --short`                                  | the id's first digits                                   |
+| `resolve(revisions)`       | `git rev-parse --verify`                                 | an id, `null` (none) or `undefined` (ask git), each     |
+| `read(revisions)`          | `git cat-file --batch`                                   | `{ id, type, data }`, or as `resolve`, each             |
+| `tree(revision, options?)` | `git ls-tree --full-tree -z`                             | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
+| `mergeBases(left, right)`  | `git merge-base --all`                                   | the ids of the best common ancestors                    |
+| `isAncestor(a, b)`         | `git merge-base --is-ancestor`                           | whether `b` descends from `a`, or is it                 |
+| `aheadBehind(left, right)` | `git rev-list --left-right --count <left>...<right>`     | `{ ahead, behind }`                                     |
+| `log(options?)`            | `git log --format=%H`                                    | the commits' ids                                        |
+| `mergedInto(revision)`     | `git for-each-ref --merged`                              | the refs whose commit the revision leads to             |
 
 Make one object per repository and keep it: the first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()` and `status()` read; the index, the refs and the attributes files are read at each call. Any number of
+`isIgnored()` and `status()` read; the index, the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets everything, the environment and the `git` found on its `PATH` too.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment:
@@ -683,11 +691,11 @@ There is no answer where
 
 - `root` is no folder or in no repository, or the repository has a format or an extension this library does not read;
 - `GIT_COMMON_DIR` names another repository's directory, or the environment sets `GIT_CONFIG_PARAMETERS` (what `git -c`
-  hands the commands it runs; `info`, the refs, `worktrees` and `diffTrees` still answer);
+  hands the commands it runs; `info`, the refs, `worktrees`, `diffTrees` and the methods on revisions still answer);
 - for `status`, `attribute`, `isIgnored`, `tracked` and `untracked`: there is no work tree, `core.worktree` puts it
   elsewhere than where its `.git` is, or `GIT_CONFIG_COUNT` holds a key of `core`, `extensions`, `include`, `includeIf`,
   `sparse` or, for `status` and `attribute`, `attr`;
-- for all but `info`, the refs and `worktrees`: a config file cannot be read or parsed, or has an include only git can
+- for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an include only git can
   follow.
 
 Each method's own cases are in its JSDoc. A repository git refuses for its owner (`safe.directory`) is read, and so is

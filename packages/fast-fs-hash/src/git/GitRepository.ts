@@ -7,10 +7,14 @@
 import type {
   NativeGitConfigFiles,
   NativeGitDiffTreesArgs,
+  NativeGitHistoryArgs,
   NativeGitInfo,
+  NativeGitLog,
   NativeGitRepository,
   NativeGitShortIdArgs,
+  NativeGitRevisions,
   NativeGitTrackedArgs,
+  NativeGitTree,
   NativeGitUntrackedArgs,
 } from "../core/init-native";
 import { binding } from "../core/init-native";
@@ -18,11 +22,14 @@ import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitRepositoryEnv, GitVariables } from "./git-env";
 import { gitRepositoryEnv } from "./git-env";
 import type {
+  GitAheadBehind,
   GitConfigEntry,
   GitConfigOptions,
   GitDiffFormat,
   GitDiffTreesOptions,
   GitFileStatus,
+  GitLogOptions,
+  GitObject,
   GitRef,
   GitRefListOptions,
   GitRepositoryInfo,
@@ -30,12 +37,15 @@ import type {
   GitShortIdOptions,
   GitStatusOptions,
   GitTrackedOptions,
+  GitTreeOptions,
   GitUntrackedOptions,
   GitWorktree,
 } from "./git-types";
 
 const {
   gitRepositoryCreate,
+  gitAheadBehind,
+  gitAheadBehindSync,
   gitAttribute,
   gitAttributeSync,
   gitConfig,
@@ -46,16 +56,30 @@ const {
   gitIgnoredSync,
   gitInfo,
   gitInfoSync,
+  gitIsAncestor,
+  gitIsAncestorSync,
+  gitLog,
+  gitLogSync,
+  gitMergeBases,
+  gitMergeBasesSync,
+  gitMergedInto,
+  gitMergedIntoSync,
+  gitRead,
+  gitReadSync,
   gitRefList,
   gitRefListSync,
   gitRefs,
   gitRefsSync,
+  gitResolve,
+  gitResolveSync,
   gitShortId,
   gitShortIdSync,
   gitStatus,
   gitStatusSync,
   gitTracked,
   gitTrackedSync,
+  gitTree,
+  gitTreeSync,
   gitUntracked,
   gitUntrackedSync,
   gitWorktrees,
@@ -78,7 +102,7 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
 /** GitDiffFormat by the native format code. */
 const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = ["raw", "name-only", "name-status"];
 
-export const DEFAULT_PREFIX = "refs/";
+const DEFAULT_PREFIX = "refs/";
 const WORKTREE_FIELDS = 5;
 
 function infoOf(info: NativeGitInfo | null): GitRepositoryInfo | null {
@@ -127,7 +151,7 @@ function refsOf(text: string | null): (GitRef | null)[] | null {
   );
 }
 
-export function refListOf(text: string | null): GitRef[] | null {
+function refListOf(text: string | null): GitRef[] | null {
   return text?.split("\n").slice(0, -1).map(refOf) ?? null;
 }
 
@@ -151,6 +175,47 @@ function worktreesOf(text: string | null): GitWorktree[] | null {
   }
   return trees;
 }
+
+function linesOf(bytes: Buffer | null): string[] | null {
+  return bytes?.toString("latin1").split("\n").slice(0, -1) ?? null;
+}
+
+/** Of a line of resolve() or read() without an object. */
+const nothingOf = (line: string) => (line === "" ? null : undefined);
+
+function idsOf(bytes: Buffer | null): (string | null | undefined)[] | null {
+  return linesOf(bytes)?.map((line) => (line.length > 1 ? line : nothingOf(line))) ?? null;
+}
+
+function objectsOf(bytes: Buffer | null): (GitObject | null | undefined)[] | null {
+  if (bytes === null) {
+    return null;
+  }
+  const objects: (GitObject | null | undefined)[] = [];
+  for (let at = 0; at < bytes.length;) {
+    const end = bytes.indexOf(10, at);
+    const line = bytes.toString("latin1", at, end);
+    at = end + 1;
+    if (line.length < 2) {
+      objects.push(nothingOf(line));
+      continue;
+    }
+    const [id, type, size] = line.split(" ") as [string, GitObject["type"], string];
+    objects.push({ id, type, data: bytes.subarray(at, at + Number(size)) });
+    at += Number(size) + 1;
+  }
+  return objects;
+}
+
+function aheadBehindOf(bytes: Buffer | null): GitAheadBehind | null {
+  const numbers = bytes?.toString("latin1").split(" ").map(Number);
+  return numbers === undefined ? null : { ahead: numbers[0]!, behind: numbers[1]! };
+}
+
+const isOf = (bytes: Buffer | null): boolean | null => bytes && bytes[0] === 49;
+
+const listOf = (value: string | readonly string[] | undefined): readonly string[] =>
+  typeof value === "string" ? [value] : (value ?? []);
 
 /** A path asked about, the `/` at its end that makes it a folder's kept. */
 function askedPath(path: string): string {
@@ -500,7 +565,7 @@ export class GitRepository {
    * `core.abbrev` asks (unset: as git takes for the number of objects there are, 7 at least), and more while another
    * object of the repository starts with them. The object need not exist. `null` also where `id` is not a full object
    * id, the config cannot be read as {@link config} reads it, an objects folder cannot be read, or git's versions count
-   * the objects apart.
+   * the objects apart. {@link resolve} reads such an id back.
    */
   public async shortId(id: string, options?: GitShortIdOptions): Promise<string | null> {
     const args = this.#shortIdArgs(id, options);
@@ -513,6 +578,151 @@ export class GitRepository {
     const args = this.#shortIdArgs(id, options);
     const short = args && gitShortIdSync(this.#native, ...args);
     return short && short.toString("latin1");
+  }
+
+  /**
+   * The full id of the object each of `revisions` names, as `git rev-parse --verify` reads one: a ref, a full or short
+   * id, `HEAD~2`, `v1^{commit}`, `main:packages/a` ({@link shortId} goes the other way, from a full id to its first
+   * digits). A full id alone stands for itself, its object there or not. Of each, `null`: there is no such object;
+   * `undefined`: only git can tell, as for `@{1}`, `:/text`, `HEAD:./a`, a short id of several objects, or an object
+   * that does not read.
+   *
+   * `null` for the whole, here and in each method that takes a revision, also where commits are grafted; the repository
+   * replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
+   * `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE` or `GIT_REFERENCE_BACKEND`.
+   *
+   * @example
+   * ```ts
+   * const [head, fork] = (await repository.resolve(["HEAD", "main~3"])) ?? [];
+   * ```
+   * @throws TypeError when `revisions` is no array.
+   */
+  public async resolve(revisions: readonly string[]): Promise<(string | null | undefined)[] | null> {
+    const args = this.#revisionsArgs(revisions);
+    return args && idsOf(await gitResolve(...args));
+  }
+
+  /** {@link resolve} on the JS thread. */
+  public resolveSync(revisions: readonly string[]): (string | null | undefined)[] | null {
+    const args = this.#revisionsArgs(revisions);
+    return args && idsOf(gitResolveSync(...args));
+  }
+
+  /**
+   * The object each of `revisions` names, as `git cat-file --batch` reads it. Of each, `null` and `undefined` as
+   * {@link resolve}, the second also for one over 512 MiB or that comes after 512 MiB in all.
+   * @throws TypeError when `revisions` is no array.
+   */
+  public async read(revisions: readonly string[]): Promise<(GitObject | null | undefined)[] | null> {
+    const args = this.#revisionsArgs(revisions);
+    return args && objectsOf(await gitRead(...args));
+  }
+
+  /** {@link read} on the JS thread. */
+  public readSync(revisions: readonly string[]): (GitObject | null | undefined)[] | null {
+    const args = this.#revisionsArgs(revisions);
+    return args && objectsOf(gitReadSync(...args));
+  }
+
+  /**
+   * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
+   * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
+   * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
+   * in `folders` is empty, absolute, or holds `.`, `..` or `//`.
+   * @throws TypeError when `folders` is no array.
+   */
+  public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
+    const args = this.#treeArgs(revision, options);
+    return args && gitTree(...args);
+  }
+
+  /** {@link tree} on the JS thread. */
+  public treeSync(revision: string, options?: GitTreeOptions): Buffer | null {
+    const args = this.#treeArgs(revision, options);
+    return args && gitTreeSync(...args);
+  }
+
+  /**
+   * The ids of the best common ancestors of two commits, as `git merge-base --all` tells them: the newest first, empty
+   * where the two share no history. `null` as {@link resolve}, and where one leads to no commit or a commit on the way
+   * is missing or damaged.
+   */
+  public async mergeBases(left: string, right: string): Promise<string[] | null> {
+    const args = this.#historyArgs();
+    return args && linesOf(await gitMergeBases(...args, left, right));
+  }
+
+  /** {@link mergeBases} on the JS thread. */
+  public mergeBasesSync(left: string, right: string): string[] | null {
+    const args = this.#historyArgs();
+    return args && linesOf(gitMergeBasesSync(...args, left, right));
+  }
+
+  /**
+   * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells. `null` as
+   * {@link mergeBases}.
+   */
+  public async isAncestor(ancestor: string, commit: string): Promise<boolean | null> {
+    const args = this.#historyArgs();
+    return args && isOf(await gitIsAncestor(...args, ancestor, commit));
+  }
+
+  /** {@link isAncestor} on the JS thread. */
+  public isAncestorSync(ancestor: string, commit: string): boolean | null {
+    const args = this.#historyArgs();
+    return args && isOf(gitIsAncestorSync(...args, ancestor, commit));
+  }
+
+  /**
+   * How many commits each of two has that the other has not, as `git rev-list --left-right --count left...right` counts
+   * them, exact too where a commit is dated before its parents. Without a commit-graph the whole history is read.
+   * `null` as {@link mergeBases}.
+   */
+  public async aheadBehind(left: string, right: string): Promise<GitAheadBehind | null> {
+    const args = this.#historyArgs();
+    return args && aheadBehindOf(await gitAheadBehind(...args, left, right));
+  }
+
+  /** {@link aheadBehind} on the JS thread. */
+  public aheadBehindSync(left: string, right: string): GitAheadBehind | null {
+    const args = this.#historyArgs();
+    return args && aheadBehindOf(gitAheadBehindSync(...args, left, right));
+  }
+
+  /**
+   * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config is not read. With
+   * `not`, exact as {@link aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names
+   * nothing, a commit on the way is missing or damaged, or `message` is to be searched in one encoded otherwise than in
+   * UTF-8 or ISO-8859-1.
+   */
+  public async log(options?: GitLogOptions): Promise<string[] | null> {
+    const args = this.#logArgs(options);
+    return args && linesOf(await gitLog(...args));
+  }
+
+  /** {@link log} on the JS thread. */
+  public logSync(options?: GitLogOptions): string[] | null {
+    const args = this.#logArgs(options);
+    return args && linesOf(gitLogSync(...args));
+  }
+
+  /**
+   * The refs of {@link refList} whose commit is in the history of `revision`, as `git for-each-ref --merged` lists
+   * them. `null` as {@link mergeBases}, and where a listed ref's commit is damaged.
+   */
+  public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
+    refusePath(options, "prefix");
+    const args = this.#historyArgs();
+    const refs = args && (await gitMergedInto(...args, options?.prefix ?? DEFAULT_PREFIX, revision));
+    return refListOf(refs && refs.toString());
+  }
+
+  /** {@link mergedInto} on the JS thread. */
+  public mergedIntoSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
+    refusePath(options, "prefix");
+    const args = this.#historyArgs();
+    const refs = args && gitMergedIntoSync(...args, options?.prefix ?? DEFAULT_PREFIX, revision);
+    return refListOf(refs && refs.toString());
   }
 
   #configEntries(): readonly GitConfigEntry[] | null {
@@ -582,6 +792,41 @@ export class GitRepository {
     }
     const abbrevs = entries.filter(([key]) => key === "core.abbrev").map(([, value]) => value ?? "");
     return [id, length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0)), abbrevs];
+  }
+
+  /** What each call about revisions starts with. */
+  #historyArgs(): NativeGitHistoryArgs | null {
+    return this.#env.historyElsewhere ? null : [this.#native, this.#env.replaced];
+  }
+
+  #revisionsArgs(revisions: readonly string[]): NativeGitRevisions | null {
+    if (!Array.isArray(revisions)) {
+      throw new TypeError("expected revisions to be an array");
+    }
+    const args = this.#historyArgs();
+    return args && [...args, revisions];
+  }
+
+  #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree | null {
+    const folders = foldersOf(options);
+    const args = this.#historyArgs();
+    return args && [...args, revision, options?.recursive ?? false, folders];
+  }
+
+  #logArgs(options: GitLogOptions | undefined): NativeGitLog | null {
+    refusePath(options, "from");
+    const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
+    const args = this.#historyArgs();
+    return (
+      args && [
+        ...args,
+        listOf(options?.from ?? "HEAD"),
+        listOf(options?.not),
+        options?.firstParent ?? false,
+        limit < 0 ? undefined : Math.min(0xffffffff, limit),
+        options?.message,
+      ]
+    );
   }
 }
 

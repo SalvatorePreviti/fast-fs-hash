@@ -99,11 +99,14 @@ export type {
   WriteFileAtomicResult,
 } from "./core/public-types";
 export type {
+  GitAheadBehind,
   GitConfigEntry,
   GitConfigOptions,
   GitDiffFormat,
   GitDiffTreesOptions,
   GitFileStatus,
+  GitLogOptions,
+  GitObject,
   GitRef,
   GitRefListOptions,
   GitRepositoryInfo,
@@ -111,6 +114,7 @@ export type {
   GitShortIdOptions,
   GitStatusOptions,
   GitTrackedOptions,
+  GitTreeOptions,
   GitUntrackedOptions,
   GitWorktree,
 } from "./git/git-types";

@@ -10,19 +10,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import {
-  gitAheadBehind,
-  gitAheadBehindSync,
-  gitIsAncestor,
-  gitIsAncestorSync,
-  gitLog,
-  gitLogSync,
-  gitMergeBases,
-  gitMergeBasesSync,
-  gitRefsMerged,
-  gitRefsMergedSync,
-  gitResolveSync,
-} from "fast-fs-hash/git-history";
+import type { GitLogOptions } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import type { History } from "./_git-history-repo";
@@ -34,8 +23,6 @@ const git = new Git(tmpRoot("git-history-walk"));
 afterAll(() => {
   rmSync(git.root, { recursive: true, force: true });
 });
-
-const at = (dir: string) => ({ root: dir, env: git.env });
 
 const graphs = (dir: string) => join(dir, ".git/objects/info");
 const SIZE = 300;
@@ -72,19 +59,19 @@ function compare(dir: string, { ids, parents, times }: History, all: readonly To
     const inLeft = reached[told.left]!;
     const inRight = reached[told.right]!;
     const outside = (id: string) => !inRight.has(number.get(id)!);
-    const bases = gitMergeBasesSync(from, not, at(dir))!;
+    const bases = git.open(dir).mergeBasesSync(from, not)!;
     expect(sorted(bases), named).toEqual(sorted(told.bases));
     const clocks = bases.map((id) => times[number.get(id)!]!);
     expect(clocks, named).toEqual([...clocks].sort((x, y) => y - x));
-    expect(gitIsAncestorSync(from, not, at(dir)), named).toBe(inRight.has(told.left));
-    expect(gitAheadBehindSync(from, not, at(dir)), named).toEqual({
+    expect(git.open(dir).isAncestorSync(from, not), named).toBe(inRight.has(told.left));
+    expect(git.open(dir).aheadBehindSync(from, not), named).toEqual({
       ahead: [...inLeft].filter((one) => !inRight.has(one)).length,
       behind: [...inRight].filter((one) => !inLeft.has(one)).length,
     });
-    expect(gitLogSync({ ...at(dir), from }), named).toEqual(told.log);
-    expect(gitLogSync({ ...at(dir), from, not }), named).toEqual(told.log.filter(outside));
-    expect(gitLogSync({ ...at(dir), from, firstParent: true }), named).toEqual(told.firstParents);
-    const range = gitLogSync({ ...at(dir), from, not, firstParent: true });
+    expect(git.open(dir).logSync({ from }), named).toEqual(told.log);
+    expect(git.open(dir).logSync({ from, not }), named).toEqual(told.log.filter(outside));
+    expect(git.open(dir).logSync({ from, firstParent: true }), named).toEqual(told.firstParents);
+    const range = git.open(dir).logSync({ from, not, firstParent: true });
     expect(range, named).toEqual(told.firstParents.filter(outside));
   }
 }
@@ -161,35 +148,35 @@ describe("questions about pairs of commits", () => {
       git.run(dir, ["tag", "-a", "-m", "t", "v1", "b1"]);
       git.run(dir, ["tag", "-a", "-m", "t", "v1-again", "v1"]);
       git.run(dir, ["tag", "-a", "-m", "t", "of-tree", "b1^{tree}"]);
-      expect(gitMergeBasesSync("v1-again", "b2", at(dir))).toEqual([ids[0]]);
-      expect(gitMergeBasesSync("b1", "b1", at(dir))).toEqual([ids[1]]);
-      expect(gitMergeBasesSync("b3", "b4", at(dir))).toEqual([]);
-      expect(gitIsAncestorSync("v1", "b3", at(dir))).toBe(true);
-      expect(gitIsAncestorSync("b1", "v1-again", at(dir))).toBe(true);
-      expect(gitIsAncestorSync("b4", "b3", at(dir))).toBe(false);
-      expect(gitAheadBehindSync("b3", "b4", at(dir))).toEqual({ ahead: 4, behind: 1 });
-      expect(gitAheadBehindSync("v1", "b1", at(dir))).toEqual({ ahead: 0, behind: 0 });
+      expect(git.open(dir).mergeBasesSync("v1-again", "b2")).toEqual([ids[0]]);
+      expect(git.open(dir).mergeBasesSync("b1", "b1")).toEqual([ids[1]]);
+      expect(git.open(dir).mergeBasesSync("b3", "b4")).toEqual([]);
+      expect(git.open(dir).isAncestorSync("v1", "b3")).toBe(true);
+      expect(git.open(dir).isAncestorSync("b1", "v1-again")).toBe(true);
+      expect(git.open(dir).isAncestorSync("b4", "b3")).toBe(false);
+      expect(git.open(dir).aheadBehindSync("b3", "b4")).toEqual({ ahead: 4, behind: 1 });
+      expect(git.open(dir).aheadBehindSync("v1", "b1")).toEqual({ ahead: 0, behind: 0 });
       for (const revision of ["of-tree", "b1^{tree}", "none", "@{1}", "f".repeat(64)]) {
-        expect(gitMergeBasesSync(revision, "b1", at(dir)), revision).toBeNull();
-        expect(gitIsAncestorSync("b1", revision, at(dir)), revision).toBeNull();
-        expect(gitAheadBehindSync(revision, "b1", at(dir)), revision).toBeNull();
+        expect(git.open(dir).mergeBasesSync(revision, "b1"), revision).toBeNull();
+        expect(git.open(dir).isAncestorSync("b1", revision), revision).toBeNull();
+        expect(git.open(dir).aheadBehindSync(revision, "b1"), revision).toBeNull();
       }
-      expect(await gitMergeBases("b1", "b2", at(dir))).toEqual([ids[0]]);
-      expect(await gitIsAncestor("b1", "b3", at(dir))).toBe(true);
-      expect(await gitAheadBehind("b1", "b2", at(dir))).toEqual({ ahead: 1, behind: 1 });
+      expect(await git.open(dir).mergeBases("b1", "b2")).toEqual([ids[0]]);
+      expect(await git.open(dir).isAncestor("b1", "b3")).toBe(true);
+      expect(await git.open(dir).aheadBehind("b1", "b2")).toEqual({ ahead: 1, behind: 1 });
     },
   );
 });
 
-describe("gitLog", () => {
+describe("GitRepository.log", () => {
   it.each(FORMATS)("starts at HEAD or at several revisions, and stops at the limit, in %s", async (_, formats) => {
     const { parents, times } = shape(4, 120, true);
     const dir = git.init(formats);
     git.import(dir, parents, times);
     git.run(dir, ["update-ref", "HEAD", "b119"]);
-    const same = (options: Parameters<typeof gitLogSync>[0], ...args: string[]) => {
+    const same = (options: GitLogOptions, ...args: string[]) => {
       const expected = git.lines(dir, "log", "--format=%H", ...args);
-      expect(gitLogSync({ ...at(dir), ...options }), args.join(" ")).toEqual(expected);
+      expect(git.open(dir).logSync(options), args.join(" ")).toEqual(expected);
       return expected;
     };
     same({});
@@ -201,14 +188,14 @@ describe("gitLog", () => {
     same({ from: "b90", not: "b60", limit: -3 }, "-n", "-3", "b90", "^b60");
     same({ from: "b90", not: "b60", limit: 3 }, "-3", "b90", "^b60");
     expect(same({ from: "b90", not: ["b60", "b90"] }, "b90", "^b60", "^b90")).toEqual([]);
-    expect(gitLogSync({ ...at(dir), from: [] })).toEqual([]);
+    expect(git.open(dir).logSync({ from: [] })).toEqual([]);
     same({ from: ["b90", "b90^{tree}"] }, "b90", "b90^{tree}");
     expect(same({ from: "b90^{tree}" }, "b90^{tree}")).toEqual([]);
     for (const from of ["none", "@{1}", "f".repeat(64)]) {
-      expect(gitLogSync({ ...at(dir), from }), from).toBeNull();
-      expect(gitLogSync({ ...at(dir), not: from }), from).toBeNull();
+      expect(git.open(dir).logSync({ from }), from).toBeNull();
+      expect(git.open(dir).logSync({ not: from }), from).toBeNull();
     }
-    expect(await gitLog({ ...at(dir), limit: 5 })).toEqual(git.lines(dir, "log", "--format=%H", "-5"));
+    expect(await git.open(dir).log({ limit: 5 })).toEqual(git.lines(dir, "log", "--format=%H", "-5"));
   });
 
   it("takes a commit's message as git log -F --grep searches it", () => {
@@ -242,19 +229,19 @@ describe("gitLog", () => {
         "\x80",
       ]) {
         const expected = git.lines(dir, "log", "--format=%H", "-F", `--grep=${message}`, ...from);
-        expect(gitLogSync({ ...at(dir), from, message }), message).toEqual(expected);
+        expect(git.open(dir).logSync({ from, message }), message).toEqual(expected);
       }
       for (const message of ["word9\nword8", "word9\n", "commit 1\n\nword1"]) {
         const expected = git.lines(dir, "log", "--format=%H", "-F", `--grep=${message}`, "b119");
-        expect(gitLogSync({ ...at(dir), from: "b119", message }), message).toEqual(expected);
+        expect(git.open(dir).logSync({ from: "b119", message }), message).toEqual(expected);
       }
       const limited = git.lines(dir, "log", "--format=%H", "-F", "--grep=word3", "-2", "b119", "^b20");
-      expect(gitLogSync({ ...at(dir), from: "b119", not: "b20", message: "word3", limit: 2 })).toEqual(limited);
+      expect(git.open(dir).logSync({ from: "b119", not: "b20", message: "word3", limit: 2 })).toEqual(limited);
     }
     const other = git.write(dir, "commit", `${plain}encoding Shift_JIS\n\nword\n`);
-    expect(gitLogSync({ ...at(dir), from: ["b119", other], message: "word9", limit: 1 })).toHaveLength(1);
-    expect(gitLogSync({ ...at(dir), from: ["b119", other], message: "word9" })).toBeNull();
-    expect(gitLogSync({ ...at(dir), from: other })).toEqual([other]);
+    expect(git.open(dir).logSync({ from: ["b119", other], message: "word9", limit: 1 })).toHaveLength(1);
+    expect(git.open(dir).logSync({ from: ["b119", other], message: "word9" })).toBeNull();
+    expect(git.open(dir).logSync({ from: other })).toEqual([other]);
   });
 
   it("orders commits whose time is no plain number as git does", () => {
@@ -283,12 +270,12 @@ describe("gitLog", () => {
       commit("author t <t@t> 1 +0000\ncommitter a>b <t@t> 4 +0000\n"),
     ];
     for (const order of [from, [...from].reverse()]) {
-      expect(gitLogSync({ ...at(dir), from: order })).toEqual(git.lines(dir, "rev-list", ...order));
+      expect(git.open(dir).logSync({ from: order })).toEqual(git.lines(dir, "rev-list", ...order));
     }
   });
 });
 
-describe("gitRefsMerged", () => {
+describe("GitRepository.mergedInto", () => {
   it.each(FORMATS)("lists the refs git for-each-ref --merged does, in %s", async (_, formats) => {
     const { parents, times } = shape(6, 100, true);
     const dir = git.init(formats);
@@ -304,7 +291,7 @@ describe("gitRefsMerged", () => {
         for (const prefix of ["refs/", "refs/heads/", "refs/tags", "refs/heads/b4", "refs/none/"]) {
           const format = "--format=%(objectname) %(refname)";
           const expected = git.lines(dir, "for-each-ref", format, `--merged=${mergedInto}`, prefix);
-          const refs = gitRefsMergedSync({ ...at(dir), mergedInto, prefix })!;
+          const refs = git.open(dir).mergedIntoSync(mergedInto, { prefix })!;
           expect(
             refs.map(({ oid, name }) => `${oid} ${name}`),
             `${mergedInto} ${prefix}`,
@@ -312,14 +299,14 @@ describe("gitRefsMerged", () => {
         }
       }
     }
-    const options = { ...at(dir), mergedInto: "b99" };
-    expect(await gitRefsMerged(options)).toEqual(gitRefsMergedSync(options));
+    const repository = git.open(dir);
+    expect(await repository.mergedInto("b99")).toEqual(repository.mergedIntoSync("b99"));
     const missing = git.line(dir, "commit-tree", "b1^{tree}", "-m", "missing");
     git.run(dir, ["update-ref", "refs/heads/missing", missing]);
     rmSync(join(dir, ".git/objects", missing.slice(0, 2), missing.slice(2)), { force: true });
-    expect(gitRefsMergedSync(options)!.map((ref) => ref.name)).not.toContain("refs/heads/missing");
+    expect(repository.mergedIntoSync("b99")!.map((ref) => ref.name)).not.toContain("refs/heads/missing");
     for (const mergedInto of ["tree", "none", "@{1}"]) {
-      expect(gitRefsMergedSync({ ...at(dir), mergedInto }), mergedInto).toBeNull();
+      expect(git.open(dir).mergedIntoSync(mergedInto), mergedInto).toBeNull();
     }
   });
 });
@@ -345,17 +332,17 @@ describe("a history cut or changed", () => {
       const heads = git.lines(root, "rev-parse", "HEAD", "HEAD~1", "HEAD~3");
       const ends = readFileSync(join(root, ".git/shallow"), "latin1").trim().split("\n");
       for (const from of [...heads, ...ends]) {
-        expect(gitLogSync({ ...at(root), from }), from).toEqual(git.lines(root, "log", "--format=%H", from));
-        expect(gitResolveSync([`${from}^`, `${from}~2`], at(root)), from).toEqual(
+        expect(git.open(root).logSync({ from }), from).toEqual(git.lines(root, "log", "--format=%H", from));
+        expect(git.open(root).resolveSync([`${from}^`, `${from}~2`]), from).toEqual(
           ["^", "~2"].map((rest) => git.ask(root, ["rev-parse", "--verify", "-q", from + rest])?.trim() || null),
         );
         const bases = git.ask(root, ["merge-base", "--all", from, ends[0]!])!.split("\n").filter(Boolean);
-        expect(sorted(gitMergeBasesSync(from, ends[0]!, at(root))!), from).toEqual(sorted(bases));
+        expect(sorted(git.open(root).mergeBasesSync(from, ends[0]!)!), from).toEqual(sorted(bases));
       }
     }
     writeFileSync(join(dir, ".git/shallow"), "no id\n");
     expect(git.ask(dir, ["rev-list", "HEAD"])).toBeNull();
-    expect(gitLogSync(at(dir))).toBeNull();
+    expect(git.open(dir).logSync()).toBeNull();
   });
 
   it.each(FORMATS)(
@@ -363,7 +350,7 @@ describe("a history cut or changed", () => {
     (_, formats) => {
       const dir = git.init(formats);
       const ids = git.import(dir, [[], [0], [1]], [1, 2, 3]).ids;
-      const ask = (env = git.env) => gitLogSync({ root: dir, env, from: "b2" });
+      const ask = (env = git.env) => new GitRepository({ root: dir, env }).logSync({ from: "b2" });
       const full = [...ids].reverse();
       expect(ask()).toEqual(full);
       for (const name of ["GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_REFERENCE_BACKEND"]) {
@@ -418,22 +405,26 @@ describe("a history cut or changed", () => {
     const gone = ids[1]!;
     const lines = (...args: string[]) => git.ask(dir, args)?.split("\n").filter(Boolean) ?? null;
     const suffixes = ["", "^0", "^{commit}", "^{}", "^{object}", "^{tree}", "~1", "^"];
-    const refs = (mergedInto: string) => gitRefsMergedSync({ ...at(dir), mergedInto })?.map((ref) => ref.name) ?? null;
+    const refs = (mergedInto: string) =>
+      git
+        .open(dir)
+        .mergedIntoSync(mergedInto)
+        ?.map((ref) => ref.name) ?? null;
     const merged = (name: string) => lines("for-each-ref", "--format=%(refname)", `--merged=${name}`);
     for (const name of ["b1", gone, gone.slice(0, 12), "tagged", "again", "no-commit", "no-tree", "b3~2"]) {
       const asked = suffixes.map((suffix) => name + suffix);
       const parsed = asked.map((revision) => lines("rev-parse", "--verify", "-q", revision)?.[0] ?? null);
-      expect(gitResolveSync(asked, at(dir)), name).toEqual(parsed);
-      expect(gitLogSync({ ...at(dir), from: name }), name).toEqual(lines("rev-list", name));
-      expect(gitLogSync({ ...at(dir), from: ["b3", name] }), name).toEqual(lines("rev-list", "b3", name));
-      expect(gitLogSync({ ...at(dir), from: "b3", not: name }), name).toEqual(lines("rev-list", "b3", `^${name}`));
+      expect(git.open(dir).resolveSync(asked), name).toEqual(parsed);
+      expect(git.open(dir).logSync({ from: name }), name).toEqual(lines("rev-list", name));
+      expect(git.open(dir).logSync({ from: ["b3", name] }), name).toEqual(lines("rev-list", "b3", name));
+      expect(git.open(dir).logSync({ from: "b3", not: name }), name).toEqual(lines("rev-list", "b3", `^${name}`));
       const bases = lines("merge-base", "--all", name, "b3");
-      expect(gitMergeBasesSync(name, "b3", at(dir)), name).toEqual(bases);
-      expect(gitIsAncestorSync(name, "b3", at(dir)), name).toBe(bases && bases[0] === parsed[1]);
-      expect(gitIsAncestorSync("b3", name, at(dir)), name).toBe(bases && false);
+      expect(git.open(dir).mergeBasesSync(name, "b3"), name).toEqual(bases);
+      expect(git.open(dir).isAncestorSync(name, "b3"), name).toBe(bases && bases[0] === parsed[1]);
+      expect(git.open(dir).isAncestorSync("b3", name), name).toBe(bases && false);
       const counts = git.ask(dir, ["rev-list", "--left-right", "--count", `b3...${name}`]);
       const [ahead, behind] = counts?.split("\t").map(Number) ?? [];
-      expect(gitAheadBehindSync("b3", name, at(dir)), name).toEqual(counts && { ahead, behind });
+      expect(git.open(dir).aheadBehindSync("b3", name), name).toEqual(counts && { ahead, behind });
       // git lists b1 only where the name asked has led it there; its object is gone for each of them here.
       expect(refs(name), name).toEqual(merged(name)?.filter((ref) => ref !== "refs/heads/b1") ?? null);
     }
@@ -441,11 +432,52 @@ describe("a history cut or changed", () => {
     expect(refs("b3")).toEqual(state === "a commit-graph" ? merged("b3") : null);
   });
 
+  it.each(FORMATS)("is read at each call: a commit made, HEAD moved, revalidated or not, in %s", (_, formats) => {
+    const dir = git.init(formats);
+    git.import(dir, [[], [0], [1], [0]], [1, 2, 3, 4]);
+    const moment = new GitRepository({ root: dir, env: git.env, revalidate: false });
+    const seen = new Set<string>();
+    const look = () => {
+      const log = git.lines(dir, "log", "--format=%H");
+      seen.add(log.join());
+      for (const repository of [git.open(dir), moment]) {
+        expect(repository.logSync()).toEqual(log);
+        expect(repository.resolveSync(["HEAD", "HEAD~1"])).toEqual(log.slice(0, 2));
+        expect(repository.mergedIntoSync("HEAD")!.map((ref) => ref.name)).toEqual(
+          git.lines(dir, "for-each-ref", "--format=%(refname)", "--merged=HEAD"),
+        );
+        expect(repository.aheadBehindSync("HEAD", "b3")?.ahead).toBe(git.lines(dir, "rev-list", "HEAD", "^b3").length);
+      }
+    };
+    git.run(dir, ["symbolic-ref", "HEAD", "refs/heads/b1"]);
+    look();
+    git.run(dir, ["commit", "-q", "--allow-empty", "-m", "more"]);
+    look();
+    STATES["a commit-graph"]!(dir);
+    git.run(dir, ["symbolic-ref", "HEAD", "refs/heads/b2"]);
+    look();
+    git.run(dir, ["commit", "-q", "--allow-empty", "-m", "outside the commit-graph"]);
+    look();
+    expect(seen.size).toBe(4);
+  });
+
+  it("follows core.commitGraph at once, or not revalidated only after clear()", () => {
+    const dir = cut([], "a commit-graph").dir;
+    const moment = new GitRepository({ root: dir, env: git.env, revalidate: false });
+    const all = git.lines(dir, "rev-list", "b3");
+    expect([git.open(dir), moment].map((repository) => repository.logSync({ from: "b3" }))).toEqual([all, all]);
+    git.run(dir, ["config", "core.commitGraph", "false"]);
+    expect(git.ask(dir, ["rev-list", "b3"])).toBeNull();
+    expect([git.open(dir), moment].map((repository) => repository.logSync({ from: "b3" }))).toEqual([null, all]);
+    moment.clear();
+    expect(moment.logSync({ from: "b3" })).toBeNull();
+  });
+
   it("gives as many commits as the limit asks for before a gone one, where git fails", () => {
     const { dir, ids } = cut([], "no commit-graph");
     expect(git.ask(dir, ["rev-list", "-2", "b3"])).toBeNull();
-    expect(gitLogSync({ ...at(dir), from: "b3", limit: 2 })).toEqual([ids[3], ids[2]]);
-    expect(gitLogSync({ ...at(dir), from: "b3", limit: 3 })).toBeNull();
+    expect(git.open(dir).logSync({ from: "b3", limit: 2 })).toEqual([ids[3], ids[2]]);
+    expect(git.open(dir).logSync({ from: "b3", limit: 3 })).toBeNull();
   });
 
   it("does not take an object that does not read for one that is gone, nor for one that is there", () => {
@@ -455,10 +487,10 @@ describe("a history cut or changed", () => {
     expect(asked.map((revision) => git.ask(dir, ["rev-parse", "--verify", "-q", revision]) || null)).toEqual(
       asked.map(() => null),
     );
-    expect(gitResolveSync(asked, at(dir))).toEqual(asked.map(() => undefined));
+    expect(git.open(dir).resolveSync(asked)).toEqual(asked.map(() => undefined));
     expect(git.ask(dir, ["rev-list", "b3", "^tagged"])).toBeNull();
-    expect(gitLogSync({ ...at(dir), from: "b3", not: "tagged" })).toBeNull();
-    expect(gitMergeBasesSync("b1", "b3", at(dir))).toBeNull();
+    expect(git.open(dir).logSync({ from: "b3", not: "tagged" })).toBeNull();
+    expect(git.open(dir).mergeBasesSync("b1", "b3")).toBeNull();
   });
 });
 
@@ -547,9 +579,9 @@ describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, fo
       rmSync(file, { force: true });
       writeFileSync(file, bytes);
       const from = name === "in the list" ? ids : octopus;
-      expect(gitLogSync({ ...at(dir), from }), name).toBeNull();
+      expect(git.open(dir).logSync({ from }), name).toBeNull();
       if (name !== "in the list") {
-        expect(gitAheadBehindSync(octopus, ids[0]!, at(dir)), name).toBeNull();
+        expect(git.open(dir).aheadBehindSync(octopus, ids[0]!), name).toBeNull();
       }
     }
     rmSync(file, { force: true });
