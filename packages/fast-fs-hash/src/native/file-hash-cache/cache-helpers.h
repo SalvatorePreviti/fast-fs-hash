@@ -13,15 +13,18 @@
 
 namespace fast_fs_hash {
 
-  /** XXH3-128 of a cache file's stat fields, packed into two f64 slots.
-   *  Identity: matching pair ⇒ file bytes are bit-identical to last write
-   *  (under the flock held by every writer). */
+  /** XXH3-128 of a cache file's stat fields, packed into two f64 slots. Identity: matching pair ⇒ file bytes are
+   *  bit-identical to last write (under the flock held by every writer). One exponent bit of each is clear: all set
+   *  make a NaN, which never equals itself. */
   FSH_FORCE_INLINE void hashCacheFileStat(const CacheEntry & st, double * statOut) noexcept {
     const uint64_t fields[4] = {st.ino & INO_VALUE_MASK, st.ctimeNs, st.mtimeNs, st.size};
     Hash128 hash;
     hash.from_xxh128(XXH3_128bits(fields, sizeof(fields)));
-    memcpy(&statOut[0], &hash.bytes[0], 8);
-    memcpy(&statOut[1], &hash.bytes[8], 8);
+    uint64_t bits[2];
+    memcpy(bits, hash.bytes, sizeof(bits));
+    bits[0] &= ~(1ULL << 62);
+    bits[1] &= ~(1ULL << 62);
+    memcpy(statOut, bits, sizeof(bits));
   }
 
   /** fstat + hash. Writes [0, 0] on stat failure. */

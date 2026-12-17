@@ -3,10 +3,10 @@
  * when `needsOpen` turns true.
  */
 
-import { writeFileSync } from "node:fs";
+import { statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { FileHashCache } from "fast-fs-hash";
+import { digestBuffer, FileHashCache } from "fast-fs-hash";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { setupCacheTestDir } from "./_fixture-utils";
@@ -223,6 +223,29 @@ describe("cachePath", () => {
   it("without a root, the root is empty and a relative path resolves against the working directory", () => {
     const cache = new FileHashCache({ cachePath: "relative.cache" });
     expect([cache.rootPath, cache.cachePath, cache.files]).toEqual(["", path.resolve("relative.cache"), null]);
+  });
+});
+
+/** Whether the hash of the file's stat fields, its halves taken as doubles, holds a NaN. */
+function statHashIsNaN(file: string): boolean {
+  const { ino, ctimeNs, mtimeNs, size } = statSync(file, { bigint: true });
+  const digest = digestBuffer(new Uint8Array(BigUint64Array.of(ino, ctimeNs, mtimeNs, size).buffer));
+  return Number.isNaN(digest.readDoubleBE(0)) || Number.isNaN(digest.readDoubleBE(8));
+}
+
+describe("checkCacheFile", () => {
+  it("is false for a file left as it was opened, whatever bits its stat hashes to", async () => {
+    const cachePath = (await writtenCache()).cachePath;
+    // One stat in about a thousand: each turn gives the file another ctime.
+    let found = false;
+    for (let i = 0; i < 30_000 && !found; ++i) {
+      utimesSync(cachePath, 1, i);
+      found = statHashIsNaN(cachePath);
+    }
+    const cache = new FileHashCache({ cachePath, files: [fx("a.txt")], rootPath: FIXTURE_DIR });
+    (await cache.open()).close();
+
+    expect([found, cache.checkCacheFile()]).toEqual([true, false]);
   });
 });
 
