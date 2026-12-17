@@ -16,7 +16,7 @@
 #ifndef _FAST_FS_HASH_PRUNE_FILES_BINDING_H
 #define _FAST_FS_HASH_PRUNE_FILES_BINDING_H
 
-#include "tree/count-files-binding.h"  // shared arg readers: count_read_dirs_ / _string_array_ / _max_ / _bool_
+#include "core/napi-args.h"
 #include "tree/PruneFilesWorker.h"
 
 namespace fast_fs_hash {
@@ -28,28 +28,28 @@ namespace fast_fs_hash {
   /** Arguments 1-23 as {@link PruneOptions}, in its field order. */
   static PruneOptions prune_read_options_(const Napi::CallbackInfo & info) {
     return PruneOptions{
-      .globs = count_read_string_array_(info[1]),
-      .exts = count_read_string_array_(info[2]),
-      .excludeGlobs = count_read_string_array_(info[3]),
-      .groupSuffixes = count_read_string_array_(info[4]),
-      .maxCount = count_read_max_(info[5]),
-      .olderThanMs = count_read_max_(info[6]),
-      .newerThanMs = count_read_max_(info[7]),
-      .keep = count_read_string_array_(info[8]),
+      .globs = arg_string_array_(info[1]),
+      .exts = arg_string_array_(info[2]),
+      .excludeGlobs = arg_string_array_(info[3]),
+      .groupSuffixes = arg_string_array_(info[4]),
+      .maxCount = arg_max_(info[5]),
+      .olderThanMs = arg_max_(info[6]),
+      .newerThanMs = arg_max_(info[7]),
+      .keep = arg_string_array_(info[8]),
       .leaseKey = prune_read_string_(info[9]),
-      .leaseTtlNs = count_read_max_(info[10]),
-      .stampCutoffMs = count_read_max_(info[11]),
+      .leaseTtlNs = arg_max_(info[10]),
+      .stampCutoffMs = arg_max_(info[11]),
       .stampName = prune_read_string_(info[12]),
-      .maxTotalBytes = count_read_max_(info[13]),
-      .minFreeBytes = count_read_max_(info[14]),
-      .maxDeletes = count_read_max_(info[15]),
-      .minEntries = count_read_max_(info[16]),
-      .dryRun = count_read_bool_(info, 17),
-      .skipHidden = count_read_bool_(info, 18),
-      .removeAll = count_read_bool_(info, 19),
-      .dirUnits = count_read_bool_(info, 20),
-      .keepNewest = count_read_bool_(info, 21),
-      .listDeleted = count_read_bool_(info, 22),
+      .maxTotalBytes = arg_max_(info[13]),
+      .minFreeBytes = arg_max_(info[14]),
+      .maxDeletes = arg_max_(info[15]),
+      .minEntries = arg_max_(info[16]),
+      .dryRun = arg_bool_(info, 17),
+      .skipHidden = arg_bool_(info, 18),
+      .removeAll = arg_bool_(info, 19),
+      .dirUnits = arg_bool_(info, 20),
+      .keepNewest = arg_bool_(info, 21),
+      .listDeleted = arg_bool_(info, 22),
       .moveTo = prune_read_string_(info[23]),
     };
   }
@@ -70,7 +70,7 @@ namespace fast_fs_hash {
     }
     const PruneOptions opts = prune_read_options_(info);
     PruneResult result;
-    prune_files_run(count_read_dirs_(info[0]), opts, result);
+    prune_files_run(arg_dirs_(info[0]), opts, result);
     if (result.error != nullptr) [[unlikely]] {
       Napi::Error::New(env, result.error).ThrowAsJavaScriptException();
       return env.Undefined();
@@ -88,7 +88,7 @@ namespace fast_fs_hash {
       );
       return deferred.Promise();
     }
-    auto * worker = new PruneFilesWorker(env, deferred, count_read_dirs_(info[0]), prune_read_options_(info));
+    auto * worker = new PruneFilesWorker(env, deferred, arg_dirs_(info[0]), prune_read_options_(info));
     worker->Queue();
     return deferred.Promise();
   }

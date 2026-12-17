@@ -14,6 +14,7 @@
 #ifndef _FAST_FS_HASH_FIND_PROJECT_ROOT_BINDING_H
 #define _FAST_FS_HASH_FIND_PROJECT_ROOT_BINDING_H
 
+#include "io/path-resolve.h"
 #include "project/FindProjectRootWorker.h"
 
 namespace fast_fs_hash {
@@ -28,7 +29,7 @@ namespace fast_fs_hash {
 
   /** {@link extractStringArg} made absolute now, on the JS thread: an async walk runs later, after any chdir. */
   inline std::string absoluteStringArg(const Napi::CallbackInfo & info, size_t i) {
-    return find_project_root_detail::absolute_arg(extractStringArg(info, i));
+    return path_resolve::absolute_arg(extractStringArg(info, i));
   }
 
   /** findProjectRootSync(startPath, homePath?, stopPath?) → ProjectRoot */

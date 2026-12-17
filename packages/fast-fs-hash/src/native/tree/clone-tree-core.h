@@ -11,11 +11,12 @@
 #ifndef _FAST_FS_HASH_CLONE_TREE_CORE_H
 #define _FAST_FS_HASH_CLONE_TREE_CORE_H
 
-#include "core/includes.h"
 #include "core/ThreadPool.h"
 #include "core/WalkCrew.h"
-#include "tree/count-files-core.h"
+#include "core/includes.h"
+#include "io/path-resolve.h"
 #include "io/write-file-atomic.h"
+#include "tree/count-files-core.h"
 #include "tree/prune-files-core.h"
 
 #include <atomic>
@@ -1322,8 +1323,7 @@ namespace fast_fs_hash {
     // A share may refuse bytes it took, a full disk for one, after the write returned: the system's copy has its say.
     char real[FSH_MAX_PATH];
     bool parentIsDir;
-    const bool remote =
-      find_project_root_detail::resolve_tolerant(parentPath.c_str(), real, parentIsDir) == 0 || real[0] == '\\';
+    const bool remote = path_resolve::resolve_tolerant(parentPath.c_str(), real, parentIsDir) == 0 || real[0] == '\\';
     std::string copy;
     for (int tries = 0; tries < 8; ++tries) {
       char name[32];

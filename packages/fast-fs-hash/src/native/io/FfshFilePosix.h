@@ -3,9 +3,9 @@
 
 #ifndef _WIN32
 
-#  include "core/includes.h"
 #  include "core/ThreadPool.h"
-#  include "file-hash-cache/file-hash-cache-format.h"
+#  include "core/includes.h"
+#  include "io/CacheEntry.h"
 #  include "io/hash-file-helpers.h"
 
 #  include <sys/file.h>  // IWYU pragma: keep (flock: macOS declares it in fcntl.h, Linux only here)
@@ -29,6 +29,9 @@ namespace fast_fs_hash {
   /** Opaque file handle token — the fd itself. -1 = invalid. */
   using FfshFileHandle = int32_t;
   static constexpr FfshFileHandle FFSH_FILE_HANDLE_INVALID = -1;
+
+  /** Below this, the DirFd open()+close() costs more than the path resolutions it saves. */
+  static constexpr size_t MIN_DIR_FD_FILES = 4;
 
   /**
    * RAII file handle — POSIX implementation.

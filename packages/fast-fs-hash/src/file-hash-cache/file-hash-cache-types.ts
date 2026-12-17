@@ -5,7 +5,7 @@
  * @module
  */
 
-import type { WatchOptions } from "./watcher-types";
+import type { WatchOptions } from "../watch/watcher-types";
 
 /** Options for {@link FileHashCache.watch}. A subset of {@link WatchOptions}
  *  (the watched set is the cache's tracked `files`; changes drive `invalidate`). */

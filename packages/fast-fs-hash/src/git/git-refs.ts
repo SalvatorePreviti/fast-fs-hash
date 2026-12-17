@@ -4,9 +4,9 @@
  * @module
  */
 
-import type { NativeGitRepositoryArgs } from "./init-native";
-import { binding } from "./init-native";
-import { envConfigDecides, gitEnv, rootOf } from "./Watcher";
+import type { NativeGitRepositoryArgs } from "../core/init-native";
+import { binding } from "../core/init-native";
+import { envConfigDecides, gitEnv, rootOf } from "../watch/Watcher";
 
 const {
   gitRefs: nativeGitRefs,

@@ -12,20 +12,10 @@
  */
 
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const {
-  sep: pathSep,
-  resolve: pathResolve,
-  relative: pathRelative,
-  isAbsolute: pathIsAbsolute,
-  dirname: pathDirname,
-} = path;
+const { sep: pathSep, resolve: pathResolve, relative: pathRelative, isAbsolute: pathIsAbsolute } = path;
 
 export { pathResolve };
-
-/** Directory containing the dist artifacts (or `src/` when running unbundled from source). */
-export const DIST_DIR = pathDirname(fileURLToPath(import.meta.url));
 
 const windows = pathSep !== "/";
 

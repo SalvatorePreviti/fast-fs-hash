@@ -3,7 +3,7 @@
 #ifndef _FAST_FS_HASH_CLONE_TREE_BINDING_H
 #define _FAST_FS_HASH_CLONE_TREE_BINDING_H
 
-#include "tree/count-files-binding.h"  // count_read_string_array_
+#include "core/napi-args.h"
 #include "tree/CloneTreeWorker.h"
 
 namespace fast_fs_hash {
@@ -27,7 +27,7 @@ namespace fast_fs_hash {
       napi_throw_type_error(env, nullptr, "cloneTree: a path must not hold a NUL");
       return false;
     }
-    options.exclude = count_read_string_array_(info[2]);
+    options.exclude = arg_string_array_(info[2]);
     options.sharing = info[3].IsUndefined() ? CloneSharing::WHERE_POSSIBLE
       : info[3].ToBoolean().Value()         ? CloneSharing::REQUIRED
                                             : CloneSharing::NEVER;

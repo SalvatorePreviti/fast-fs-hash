@@ -5,7 +5,7 @@ import type { WatchChanges, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { setWatcherHistoryCap, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/Watcher";
+import { setWatcherHistoryCap, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/watch/Watcher";
 import { tmpRoot } from "../_tmp-root";
 
 const TMP_DIR = tmpRoot("watch-clock");

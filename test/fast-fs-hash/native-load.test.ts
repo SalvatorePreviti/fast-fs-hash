@@ -6,8 +6,8 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { binding as b } from "../../packages/fast-fs-hash/src/init-native";
-import { toComparablePath } from "../../packages/fast-fs-hash/src/utils";
+import { binding as b } from "../../packages/fast-fs-hash/src/core/init-native";
+import { toComparablePath } from "../../packages/fast-fs-hash/src/core/utils";
 import { tmpRoot } from "./_tmp-root";
 
 const PKG_DIR = join(__dirname, "..", "..", "packages", "fast-fs-hash");
