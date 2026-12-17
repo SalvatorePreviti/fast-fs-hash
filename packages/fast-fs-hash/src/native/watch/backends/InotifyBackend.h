@@ -126,9 +126,11 @@ namespace fast_fs_hash {
         if (((event->mask & IN_MOVE_SELF) != 0U) && this->namesWatch_(base, event->wd)) {
           return;  // a move from a name the inode had before this path joined its watch
         }
-        // Re-walked and diffed, not deleted: a followed link, and a watcher root (moved away and back, its files
-        // unchanged: what is really gone is the diff's). `base` is the caller's copy.
-        this->removeSubtree_(base, out, this->followedLink_(base) || this->isRoot_(base));
+        // Re-walked and diffed, not deleted: a followed link, a watcher root (moved away and back, its files unchanged:
+        // what is really gone is the diff's), and anything below a root away, as no path tells what it was.
+        const bool rewatch =
+          this->isRoot_(base) || this->followedLink_(base) || this->askRoot_(base, true) == RootAnswer::Gone;
+        this->removeSubtree_(base, out, rewatch);
         this->w_->rootLost(base);
         return;
       }
@@ -319,6 +321,24 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** Listed files `members` into `out` (readMember_), each not found read again unless its root is Gone: each root is
+     *  asked once, after every first read, so that its answer is never older than a read it explains. */
+    void readMembers_(const std::vector<std::string> & members, std::unordered_map<std::string, FileMeta> & out) {
+      std::vector<const std::string *> missing;
+      for (const std::string & member : members) {
+        this->readMember_(member, out);
+        if (!out.contains(member)) {
+          missing.push_back(&member);
+        }
+      }
+      RootsSeen seen;
+      for (const std::string * member : missing) {
+        if (this->askRoot_(*member, false, &seen) != RootAnswer::Gone) {
+          this->readMember_(*member, out);
+        }
+      }
+    }
+
     /** A folder or link listed below a root, then not found by its path (no watch call takes a folder's descriptor):
      *  whether to read it once more, as its root resolves and may be back only since. A root away is walked again at
      * the next check (askRoot_). */
@@ -426,14 +446,16 @@ namespace fast_fs_hash {
       }
       if (listsMembers && !this->walksStopped_.load(std::memory_order_relaxed)) {
         // A listed file under `path` the rules hid from the walk is read as reArm_ reads it, so every walk keeps it.
-        std::unordered_map<std::string, FileMeta> listed;
+        std::vector<std::string> unreached;
         for (const std::string & member : *this->members_) {
           // a listed member under the folder walked
           // NOLINTNEXTLINE(readability-suspicious-call-argument)
           if (member != path && watch_root_covers(path, member) && !reachedMembers.contains(member)) {
-            this->readMember_(member, listed);
+            unreached.push_back(member);
           }
         }
+        std::unordered_map<std::string, FileMeta> listed;
+        this->readMembers_(unreached, listed);
         for (const auto & kv : listed) {
           onFile(kv.first, kv.second);
         }
@@ -521,16 +543,13 @@ namespace fast_fs_hash {
             });
           }
         }
-        RootsSeen asked;
+        std::vector<std::string> unread;
         for (const std::string & member : *this->members_) {
-          if (fresh.contains(member)) {
-            continue;  // one a tree walk mapped keeps the walk's meta
-          }
-          this->readMember_(member, fresh);
-          if (!fresh.contains(member) && this->askRoot_(member, false, &asked) == RootAnswer::Back) {
-            this->readMember_(member, fresh);  // its folder may have been away: each folder is asked once
+          if (!fresh.contains(member)) {  // one a tree walk mapped keeps the walk's meta
+            unread.push_back(member);
           }
         }
+        this->readMembers_(unread, fresh);
       }
       for (const auto & kv : before) {
         if (!this->wdToDirs_.contains(kv.first)) {
@@ -583,16 +602,18 @@ namespace fast_fs_hash {
           fresh.emplace(path, meta);
         }
         if (DIR * dirStream = ::opendir(path.c_str())) {
+          std::vector<std::string> found;
           std::string child = watch_below_prefix(path);
           const size_t prefix = child.size();
           while (const struct dirent * entry = ::readdir(dirStream)) {
             child.resize(prefix);
             child += entry->d_name;
             if (this->members_->contains(child)) {
-              this->readMember_(child, fresh);
+              found.push_back(child);
             }
           }
           ::closedir(dirStream);
+          this->readMembers_(found, fresh);
         }
         return;
       }

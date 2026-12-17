@@ -125,9 +125,13 @@ namespace fast_fs_hash {
 
   /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened); false when it cannot
    *  be read (absent, a folder, unreadable, or with `noFollow` a symlink: git reads a tree's `.gitignore` only when it
-   *  is a regular file). */
+   *  is a regular file). POSIX, given `folderFd`: `path` is relative to that folder. */
   inline bool git_read_file_(
-    const std::string & path, std::string & out, bool noFollow = false, GitFileStamp * stamp = nullptr
+    const std::string & path,
+    std::string & out,
+    bool noFollow = false,
+    GitFileStamp * stamp = nullptr,
+    [[maybe_unused]] int folderFd = -1
   ) {
     out.clear();
 #ifdef _WIN32
@@ -152,15 +156,18 @@ namespace fast_fs_hash {
     std::fclose(f);
     return ok;
 #else
-    const int fd =
-      ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0));  // a FIFO never blocks
+    const int at = folderFd < 0 ? AT_FDCWD : folderFd;
+    const int fd = ::openat(
+      at, path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0)
+    );  // a FIFO never blocks
+    struct stat st;
     if (fd < 0) {
-      if (stamp != nullptr) {
-        *stamp = errno == ENOENT ? GitFileStamp() : git_stamp_(path, noFollow);  // present when only unreadable
+      if (stamp != nullptr) {  // present when only unreadable
+        const bool found = errno != ENOENT && ::fstatat(at, path.c_str(), &st, noFollow ? AT_SYMLINK_NOFOLLOW : 0) == 0;
+        *stamp = found ? git_stamp_of_(st) : GitFileStamp();
       }
       return false;
     }
-    struct stat st;
     const GitFileStamp fileStamp = ::fstat(fd, &st) == 0 ? git_stamp_of_(st) : GitFileStamp();
     if (stamp != nullptr) {
       *stamp = fileStamp;

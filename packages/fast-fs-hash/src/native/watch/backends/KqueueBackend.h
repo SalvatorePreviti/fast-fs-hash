@@ -111,6 +111,34 @@ namespace fast_fs_hash {
 
     bool hearsWrites_(const std::string & file) const override { return this->byPath_.contains(file); }  // its vnode
 
+    /** By its name in its folder's descriptor (entryAt_), a watcher root too: what its folder lists, not what it opens.
+     */
+    WatchEntryKind entryKind_(const std::string & path) override {
+      const KNode * folder = this->folderNode_(path);
+      if (folder == nullptr) {
+        return LoopFdBackend::entryKind_(path);
+      }
+      const EntryAt at = entryAt_(folder, path);
+      struct stat st;
+      if (::fstatat(at.folderFd, at.name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        return WatchEntryKind::Gone;
+      }
+      return S_ISLNK(st.st_mode) ? WatchEntryKind::Link : WatchEntryKind::Other;
+    }
+
+    bool statWatchedFile_(const std::string & path, FileMeta & meta) override {
+      const bool listed = this->isListedMember_(path);
+      struct stat st;
+      if (
+        !this->statEntry_(path, this->statFollows_(path, listed), st) || (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))
+      ) {
+        return false;
+      }
+      meta = poll_meta_from_stat_(st);
+      meta.listedOnly = listed;
+      return true;
+    }
+
     void watchResolved_(const std::string & path, std::vector<RawEvent> & out) override {
       this->add_(path, &out, this->known_);
     }
@@ -228,16 +256,20 @@ namespace fast_fs_hash {
       }
     }
 
+    /** `path`'s stat at entryAt_, through a link when `follow`. */
+    bool statEntry_(const std::string & path, bool follow, struct stat & st) const {
+      const EntryAt at = entryAt_(this->isRoot_(path) ? nullptr : this->folderNode_(path), path);
+      return ::fstatat(at.folderFd, at.name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) == 0;
+    }
+
     /** Whether `node`'s path still names its vnode's object (stat'd as add_ stats it), which still exists: a
      *  delete or rename queued before the path joined the vnode (a rescan drained first) is about another name.
      *  `retaken`: whether another file or symlink holds the path now. */
     bool namesVnode_(const KNode * node, bool & retaken) const {
       const std::string & path = node->path;
-      const bool isRoot = this->isRoot_(path);
-      const bool follow = this->follow_ || isRoot || this->isListedMember_(path);
-      const EntryAt at = entryAt_(isRoot ? nullptr : this->folderNode_(path), path);
+      const bool follow = this->follow_ || this->isRoot_(path) || this->isListedMember_(path);
       struct stat st;
-      if (::fstatat(at.folderFd, at.name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW) != 0) {
+      if (!this->statEntry_(path, follow, st)) {
         return false;
       }
       struct stat watched;
@@ -395,9 +427,9 @@ namespace fast_fs_hash {
       const char * name;
     };
 
-    /** `path` by its name in `folder`, whatever the folder's own path names by now: a folder above it renamed for a
-     *  moment hides nothing, and an entry not found left `folder`, whose event says so. By its path when `folder` is
-     *  null: a watcher root, which is what its path names, or an entry whose folder is not watched. */
+    /** `path` by its name in `folder`, whatever the folder's own path names by now: a folder above renamed for a moment
+     *  hides nothing, and an entry not found left `folder`, whose event says so, or is a followed link with no target
+     *  (noteDanglingAt_). By its path, `folder` null: a watcher root, or an entry whose folder is not watched. */
     static EntryAt entryAt_(const KNode * folder, const std::string & path) {
       return folder == nullptr ? EntryAt{.folderFd = AT_FDCWD, .name = path.c_str()}
                                : EntryAt{.folderFd = folder->vn->fd, .name = path.c_str() + path.rfind('/') + 1};
@@ -448,12 +480,9 @@ namespace fast_fs_hash {
       // root as no folder and would drop it.
       const bool rootIsTarget = this->isRoot_(root);
       const bool shallow = this->members_ && !this->treeWalks_(root);  // a member's folder: lists its members only
-      // A backend's sightings, as PollWalkBases': a known top's .git removed meanwhile, which no lookup here re-reads,
-      // and each listed folder holding .git, which this walk's lookups found before any backend saw it.
+      // A backend's sightings, as PollWalkBases': each folder's own .git, a known top's removed since too
+      // (readFolderAt), and each listed folder holding .git, which this walk's lookups found before any backend saw it.
       GitIgnoreCache * const git = this->ignore_ ? this->ignore_->git.get() : nullptr;
-      if (git != nullptr) {
-        git->checkTopsFrom(root);
-      }
       std::vector<Entry> stack;
       stack.push_back(
         Entry{
@@ -599,6 +628,9 @@ namespace fast_fs_hash {
             }
           );
         };
+        if (git != nullptr && !shallow && node != nullptr) {
+          git->readFolderAt(path, node->vn->fd);  // before its entries are judged, whatever its path names by now
+        }
         const bool keep = this->follow_ && belowLink;
         const auto kept = keep ? listings.find(dirId) : listings.end();
         if (kept != listings.end()) {
@@ -684,7 +716,7 @@ namespace fast_fs_hash {
     }
     /** The (dev, ino) of each folder from `path`'s outermost root down to its parent: a watched one's from its node,
      *  others (a nested root added before the roots over it) by a stat. */
-    void foldersAbove_(const std::string & path, std::vector<std::pair<uint64_t, uint64_t>> & above) const {
+    void foldersAbove_(const std::string & path, std::vector<std::pair<uint64_t, uint64_t>> & above) {
       if (!this->roots_) {
         return;
       }
@@ -694,9 +726,12 @@ namespace fast_fs_hash {
         ancestor.resize(watch_parent_folder_len(ancestor));
         const auto it = this->byPath_.find(ancestor);
         struct stat st;
+        const auto read = [&] {
+          return ::stat(ancestor.c_str(), &st) == 0;
+        };
         if (it != this->byPath_.end()) {
           above.push_back(it->second->dirId);
-        } else if (::stat(ancestor.c_str(), &st) == 0) {
+        } else if (read() || (this->askRoot_(path, true) == RootAnswer::Back && read())) {
           above.emplace_back(static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
         }
       }
@@ -940,9 +975,10 @@ namespace fast_fs_hash {
           continue;
         }
         FileMeta meta;
+        struct stat st;
         if (!this->byPath_.contains(member)) {
           this->add_(member, nullptr, this->known_);
-        } else if (poll_stat_member(member, this->directories_, meta)) {
+        } else if (this->statEntry_(member, true, st) && poll_member_meta(st, this->directories_, meta)) {
           this->known_[member] = meta;  // a root's node, a member folder now: its entry as one, as add_ records it
         }
       }

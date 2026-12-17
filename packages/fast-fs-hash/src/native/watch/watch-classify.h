@@ -298,11 +298,37 @@ namespace fast_fs_hash {
     return found;
   }
 
-  /** Whether the walks of `treeRoots` (sorted) reach `path`, `isDir` its kind, as its events are judged: the rules
-   *  leave it and each folder from its innermost root down in, and, links not followed, none of them is a link (a
-   *  walk lists names by lstat). Asked for listed files only: nothing else the walks miss enters a backend's data. */
+  /** What a path names by itself, a link not followed (on Windows any reparse point fsh_win_link_tag takes for one). */
+  enum class WatchEntryKind : uint8_t { Gone, Link, Other };
+
+  inline WatchEntryKind watch_entry_kind(const std::string & path) {
+#ifdef _WIN32
+    const std::wstring w = fsh_win_file_path(path);
+    const DWORD attr = ::GetFileAttributesW(w.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+      return WatchEntryKind::Gone;
+    }
+    return watch_win_is_link(w, attr) ? WatchEntryKind::Link : WatchEntryKind::Other;
+#else
+    struct stat st;
+    if (::lstat(path.c_str(), &st) != 0) {
+      return WatchEntryKind::Gone;
+    }
+    return S_ISLNK(st.st_mode) ? WatchEntryKind::Link : WatchEntryKind::Other;
+#endif
+  }
+
+  /** Whether the walks of `treeRoots` (sorted) reach `path`, as its events are judged: the rules leave it and each
+   *  folder from its innermost root down in, and, links not followed, none is a link by `kindOf` (a walk lists names by
+   *  lstat). Asked for listed files only: nothing else the walks miss enters a backend's data. */
+  template <typename KindOf>
   inline bool watch_tree_reaches(
-    const IgnoreSet & ign, bool follow, const std::vector<std::string> & treeRoots, const std::string & path, bool isDir
+    const IgnoreSet & ign,
+    bool follow,
+    const std::vector<std::string> & treeRoots,
+    const std::string & path,
+    bool isDir,
+    const KindOf & kindOf
   ) {
     IgnoreBases bases;
     watch_ignore_bases(treeRoots, path.c_str(), path.size(), bases);
@@ -321,18 +347,9 @@ namespace fast_fs_hash {
       for (size_t i = bases.at.back(); i <= path.size(); ++i) {
         if (i == path.size() || path[i] == '/') {
           part.assign(path, 0, i);
-#ifndef _WIN32
-          struct stat st;
-          if (::lstat(part.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) {
+          if (kindOf(part) != WatchEntryKind::Other) {
             return false;
           }
-#else
-          const std::wstring wpart = fsh_win_file_path(part);
-          const DWORD attrs = ::GetFileAttributesW(wpart.c_str());
-          if (attrs == INVALID_FILE_ATTRIBUTES || watch_win_is_link(wpart, attrs)) {
-            return false;
-          }
-#endif
         }
       }
     }
@@ -353,7 +370,7 @@ namespace fast_fs_hash {
       return false;
     }
     return !meta.listedOnly || (members && members->contains(path)) ||
-      watch_tree_reaches(ign, follow, *tree, path, meta.isDir);
+      watch_tree_reaches(ign, follow, *tree, path, meta.isDir, watch_entry_kind);
   }
 
   /** `known` against `old`, another target set's baseline (a retarget's, a restored snapshot's), over the paths both

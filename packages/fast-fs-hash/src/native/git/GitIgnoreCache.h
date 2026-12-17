@@ -196,6 +196,27 @@ namespace fast_fs_hash {
       return top;
     }
 
+#ifndef _WIN32
+    /** `folder`'s `.git` and `.gitignore` in its open descriptor `fd`: those no lookup read yet, and whether a known
+     * top holds its `.git` still. While a folder above is renamed, its path would tell each missing: for good, or
+     * against the listing at every walk. */
+    void readFolderAt(const std::string & folder, int fd) {
+      const std::scoped_lock lk(this->mu_);
+      Folder & state = this->folders_[folder];
+      if (state.isTop != 0) {
+        struct stat st;
+        const bool hasGit = ::fstatat(fd, ".git", &st, 0) == 0;
+        if (state.isTop < 0 || !hasGit) {
+          this->setTop_(state, folder, hasGit, state.isTop < 0);
+        }
+      }
+      if (!state.gitignoreRead) {
+        state.gitignoreRead = true;
+        state.gitignore = readRules_(".gitignore", true, state.gitignoreStamp, fd);
+      }
+    }
+#endif
+
     /** Takes work tree `top`'s config as its caller read it, before any query under it, so that it is read once; false
      *  where only git resolves its core.excludesFile (no rule is then read from it). */
     bool takeTop(const std::string & top, const std::string & commonDir, const GitConfig & config) {
@@ -554,10 +575,10 @@ namespace fast_fs_hash {
     }
 
     static std::shared_ptr<const IgnoreRules> readRules_(
-      const std::string & file, bool noFollow, GitFileStamp & stamp
+      const std::string & file, bool noFollow, GitFileStamp & stamp, int folderFd = -1
     ) {
       std::string text;
-      return git_read_file_(file, text, noFollow, &stamp) ? git_parse_rules_(text) : nullptr;
+      return git_read_file_(file, text, noFollow, &stamp, folderFd) ? git_parse_rules_(text) : nullptr;
     }
 
     /** A top's frames, lowest first: core.excludesFile, then info/exclude (pushed even when empty: it marks the

@@ -1,5 +1,5 @@
 import { lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
@@ -924,6 +924,148 @@ for (const backend of WATCH_BACKENDS) {
         await w.flush();
 
         expect(step()).toEqual(["update p/root/f.txt", "update p/root/in/f.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS).each([
+      { kind: "folder", change: "gone then back" },
+      { kind: "folder", change: "replaced" },
+      { kind: "file", change: "gone then back" },
+      { kind: "file", change: "replaced" },
+    ])(
+      "reports writes behind a followed link whose $kind was $change while the root's parent was away",
+      async (row) => {
+        const base = freshDir();
+        const root = join(base, "p", "root");
+        const target = join(base, "ext", "t");
+        const written = row.kind === "folder" ? join(target, "f.txt") : target;
+        const make = (text: string) => {
+          mkdirSync(dirname(written), { recursive: true });
+          writeFileSync(written, text);
+        };
+        mkdirSync(root, { recursive: true });
+        make("1");
+        symlinkSync(target, join(root, "l"));
+        const batches = await startCollect(opts({ paths: root, followSymlinks: true }));
+        const w = watchers[watchers.length - 1];
+        const step = stepper(batches, base);
+
+        renameSync(join(base, "p"), join(base, "away"));
+        renameSync(target, join(base, "ext", "t2"));
+        if (row.change === "replaced") {
+          make("333");
+        }
+        for (let turn = 0; turn < 5; ++turn) {
+          await new Promise(setImmediate); // the loop backends read their events here
+        }
+        renameSync(join(base, "away"), join(base, "p"));
+        await w.flush();
+        if (row.change === "gone then back") {
+          renameSync(join(base, "ext", "t2"), target);
+        }
+        await w.flush();
+        step();
+        writeFileSync(written, "4444");
+        await w.flush();
+
+        expect(step()).toEqual([row.kind === "folder" ? "update p/root/l/f.txt" : "update p/root/l"]);
+      },
+    );
+
+    // FSEvents judges an event by rules read at its path, and keeps a miss.
+    it.skipIf(!EVENTS_ON_LOOP)(
+      "keeps the rules of a new folder first read while the root's parent was away",
+      async () => {
+        const base = freshDir();
+        const root = join(base, "p", "root");
+        const sub = join(root, "sub");
+        mkdirSync(join(root, ".git"), { recursive: true });
+        writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
+        const batches = await startCollect(opts({ paths: root, gitignore: true }));
+        const w = watchers[watchers.length - 1];
+        const step = stepper(batches, base);
+
+        mkdirSync(sub);
+        writeFileSync(join(sub, ".gitignore"), "out.txt\n");
+        writeFileSync(join(sub, "in.txt"), "1");
+        writeFileSync(join(sub, "out.txt"), "1");
+        renameSync(join(base, "p"), join(base, "away"));
+        for (let turn = 0; turn < 5; ++turn) {
+          await new Promise(setImmediate); // the loop backends read their events here
+        }
+        renameSync(join(base, "away"), join(base, "p"));
+        await w.flush();
+        const made = step();
+        writeFileSync(join(sub, "in.txt"), "22");
+        writeFileSync(join(sub, "out.txt"), "22");
+        await w.flush();
+
+        const paths = [...made, ...step()].map((event) => event.slice(event.indexOf(" ") + 1));
+        expect(paths).toContain("p/root/sub/in.txt");
+        expect(paths).not.toContain("p/root/sub/out.txt");
+      },
+    );
+
+    it.skipIf(!EVENTS_ON_LOOP)(
+      "keeps the rules of a new work tree found while the root's parent was away",
+      async () => {
+        const base = freshDir();
+        const root = join(base, "p", "root");
+        const repo = join(root, "repo");
+        mkdirSync(root, { recursive: true });
+        const batches = await startCollect(opts({ paths: root, gitignore: true }));
+        const w = watchers[watchers.length - 1];
+        const step = stepper(batches, base);
+
+        for (const dir of ["info", "objects", "refs"]) {
+          mkdirSync(join(repo, ".git", dir), { recursive: true });
+        }
+        writeFileSync(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+        writeFileSync(join(repo, ".git", "info", "exclude"), "out.txt\n");
+        writeFileSync(join(repo, "in.txt"), "1");
+        writeFileSync(join(repo, "out.txt"), "1");
+        renameSync(join(base, "p"), join(base, "away"));
+        for (let turn = 0; turn < 5; ++turn) {
+          await new Promise(setImmediate); // the loop backends read their events here
+        }
+        renameSync(join(base, "away"), join(base, "p"));
+        await w.flush(); // the root check: what the rules' files say now
+        await w.flush();
+        step();
+        writeFileSync(join(repo, "in.txt"), "22");
+        writeFileSync(join(repo, "out.txt"), "22");
+        await w.flush();
+
+        expect(step()).toEqual(["update p/root/repo/in.txt"]);
+      },
+    );
+
+    it.skipIf(WINDOWS)(
+      "reports writes in a folder read again while the root's parent was away, a file in it listed too",
+      async () => {
+        const base = freshDir();
+        const folder = join(base, "p", "root", "in");
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(join(folder, "f.txt"), "1");
+        writeFileSync(join(folder, "listed.txt"), "1");
+        const batches = await startCollect(
+          opts({ paths: join(base, "p", "root"), files: [join(folder, "listed.txt")] }),
+        );
+        const w = watchers[watchers.length - 1];
+        const step = stepper(batches, base);
+
+        writeFileSync(join(folder, "new.txt"), "1");
+        renameSync(join(base, "p"), join(base, "away"));
+        for (let turn = 0; turn < 5; ++turn) {
+          await new Promise(setImmediate); // the loop backends read their events here
+        }
+        renameSync(join(base, "away"), join(base, "p"));
+        await w.flush();
+        step();
+        writeFileSync(join(folder, "f.txt"), "22");
+        await w.flush();
+
+        expect(step()).toEqual(["update p/root/in/f.txt"]);
       },
     );
 
