@@ -165,7 +165,7 @@ namespace fast_fs_hash {
       config_(settings.config),
       inIndex_(std::move(inIndex)),
       asked_(names.size()),
-      onlyGit_(settings.config.attrTree) {
+      onlyGit_(settings.config.attrTree || settings.rulesConfig == GitRulesConfig::REFUSED) {
       for (const std::string & file : repository.system().attributes) {
         this->addOuter_(file);
       }
@@ -173,7 +173,6 @@ namespace fast_fs_hash {
       const std::optional<std::string> file = git_core_file_(
         this->config_.hasAttributesFile ? &this->config_.attributesFile : nullptr,
         repository.xdgGit.empty() ? std::string() : repository.xdgGit + "/attributes",
-        repository.env.home,
         top,
         reads
       );

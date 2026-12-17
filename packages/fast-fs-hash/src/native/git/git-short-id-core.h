@@ -22,7 +22,6 @@ namespace fast_fs_hash {
   struct GitShortIdOptions {
     std::string id;
     uint32_t length = 0;  // the least digits asked for; 0: core.abbrev's
-    std::vector<std::string> abbrevs;  // each core.abbrev the environment sets, after every file's
   };
 
   /** core.abbrev as a count of digits into `digits`, 0 for git's own scale; false where git refuses it. */
@@ -67,18 +66,9 @@ namespace fast_fs_hash {
     const size_t most = objects.oidSize * 2;
     size_t digits = 0;
     // Git fails at each it refuses, whatever is asked
-    const auto takes = [&](const std::optional<std::string> & value) {
-      return git_abbrev_digits_(value, most, digits);
-    };
-    if (
-      !std::ranges::all_of(
-        settings->entries.list,
-        [&](const GitConfigEntry & entry) {
-          return entry.first != "core.abbrev" || takes(entry.second);
-        }
-      ) ||
-      !std::ranges::all_of(options.abbrevs, takes)
-    ) {
+    if (!std::ranges::all_of(settings->entries.list, [&](const GitConfigEntry & entry) {
+          return entry.first != "core.abbrev" || git_abbrev_digits_(entry.second, most, digits);
+        })) {
       return false;
     }
     if (options.length != 0) {

@@ -555,9 +555,6 @@ namespace fast_fs_hash {
       return git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
     }
 
-    /** Whether `path` leads to a regular file. */
-    bool hasFile(const std::string & path) { return this->answer_(Question::FILE, path).stamp.present; }
-
     /** The stamp of what `path` leads to, a folder's too. */
     GitFileStamp entry(const std::string & path) { return this->answer_(Question::ENTRY, path).stamp; }
 

@@ -264,13 +264,12 @@ function diffFilter(filter: string): string | null {
  * - `root` is no folder, git finds no repository from there, or the environment names one git refuses;
  * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
  *   `refStorage` with a path);
- * - `GIT_COMMON_DIR` names another repository's, where git itself reads half of each.
+ * - `GIT_COMMON_DIR` names another repository's, where git itself reads half of each;
+ * - `core.worktree` leads to no folder, or the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what
+ *   `git -c` hands the commands it runs) add to the config are ones git refuses. Every method follows the others.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
- * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is. Of
- * the config `GIT_CONFIG_COUNT` hands git they follow none: a key of `core`, `extensions`, `include`, `includeIf`,
- * `sparse` or, for `status` and `attribute`, `attr` leaves them without an answer, as `GIT_CONFIG_PARAMETERS` does
- * (what `git -c` hands the commands it runs).
+ * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
  *
  * A repository git refuses for its owner (`safe.directory`) or for being bare (`safe.bareRepository`) is read.
  *
@@ -325,7 +324,7 @@ export class GitRepository {
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
     const names = paths.map(toAbsPosix);
-    return this.#env.attributesDecide
+    return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
       : statusesOf(await gitStatus(this.#native, names, options?.ignored ?? false));
   }
@@ -333,7 +332,7 @@ export class GitRepository {
   /** {@link status} on the JS thread. */
   public statusSync(paths: readonly string[], options?: GitStatusOptions): GitFileStatus[] {
     const names = paths.map(toAbsPosix);
-    return this.#env.attributesDecide
+    return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
       : statusesOf(gitStatusSync(this.#native, names, options?.ignored ?? false));
   }
@@ -343,21 +342,21 @@ export class GitRepository {
    * exist, and is a folder's with a `/` at its end), as `git check-attr` prints it: `"set"`, `"unset"`,
    * `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside the work tree, its
    * top too, an attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk,
-   * `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` starting with `~user/` or `%(prefix)/`. On Windows
+   * `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. On Windows
    * also where no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file
    * is not looked for there. For every path where a config file cannot be read or parsed, or has an include only git
    * can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
-    const decides = this.#env.attributesDecide;
+    const decides = this.#env.attributesElsewhere;
     const states = await gitAttribute(this.#native, decides ? [] : paths.map(askedPath), name);
     return decides ? paths.map(() => null) : states;
   }
 
   /** {@link attribute} on the JS thread. */
   public attributeSync(paths: readonly string[], name: string): (string | null)[] {
-    const decides = this.#env.attributesDecide;
+    const decides = this.#env.attributesElsewhere;
     const states = gitAttributeSync(this.#native, decides ? [] : paths.map(askedPath), name);
     return decides ? paths.map(() => null) : states;
   }
@@ -372,13 +371,13 @@ export class GitRepository {
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(askedPath);
-    return this.#env.configDecides ? names.map(() => null) : ignoredOf(await gitIgnored(this.#native, names));
+    return ignoredOf(await gitIgnored(this.#native, names));
   }
 
   /** {@link isIgnored} on the JS thread. */
   public isIgnoredSync(paths: readonly string[]): (boolean | null)[] {
     const names = paths.map(askedPath);
-    return this.#env.configDecides ? names.map(() => null) : ignoredOf(gitIgnoredSync(this.#native, names));
+    return ignoredOf(gitIgnoredSync(this.#native, names));
   }
 
   /**
@@ -429,19 +428,19 @@ export class GitRepository {
 
   /**
    * Every entry of the config in the order git reads them, as `git config --list` prints them: the system's, the user's
-   * and the repository's files, what they include where it stands, then the entries of `GIT_CONFIG_COUNT`. A key set
-   * several times is listed each time: git takes the last one of a single value. `null`, never a part of the list,
-   * where
+   * and the repository's files, then the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS`, what each
+   * includes where it stands. A key set several times is listed each time: git takes the last one of a single value.
+   * `null`, never a part of the list, where
    * - a file cannot be parsed or read (but one of the user's own that it may not read), or holds a NUL; with `local`
    *   the repository has none;
-   * - an include or an `includeIf` condition is one only git can follow: another user's home, `%(prefix)/`, a `gitdir:`
-   *   that matches only the spelling of the folder, an `onbranch:` on a reftable repository, a condition only some
-   *   versions know;
+   * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
+   *   tell where it is installed (never on Windows), a `gitdir:` that matches only one spelling of the folder, a
+   *   condition only some versions know;
+   * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
    * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
    *   told on Windows;
-   * - `core.bare` is no boolean, or `core.worktree` leads to no folder;
-   * - the environment sets `GIT_CONFIG` or `GIT_CONFIG_PARAMETERS`, names a home or a config file by a relative path,
-   *   or counts an include or a remote's URL;
+   * - `core.bare` is no boolean;
+   * - the environment sets `GIT_CONFIG`, or names a home or a config file by a relative path;
    * - a key or a value is not valid UTF-8, which a string cannot hold.
    *
    * @example
@@ -451,15 +450,13 @@ export class GitRepository {
    */
   public async config(options?: GitConfigOptions): Promise<GitConfigEntry[] | null> {
     const of = configFilesOf(options);
-    const last = this.#configEntries();
-    return last && listedConfig(of, await gitConfig(this.#native, of), last);
+    return this.#env.configElsewhere ? null : gitConfig(this.#native, of);
   }
 
   /** {@link config} on the JS thread. */
   public configSync(options?: GitConfigOptions): GitConfigEntry[] | null {
     const of = configFilesOf(options);
-    const last = this.#configEntries();
-    return last && listedConfig(of, gitConfigSync(this.#native, of), last);
+    return this.#env.configElsewhere ? null : gitConfigSync(this.#native, of);
   }
 
   /**
@@ -513,14 +510,12 @@ export class GitRepository {
    * `core.ignoreCase` the environment may set.
    */
   public async worktrees(): Promise<GitWorktree[] | null> {
-    const { refsElsewhere, configDecides } = this.#env;
-    return refsElsewhere ? null : worktreesOf(await gitWorktrees(this.#native, configDecides));
+    return this.#env.refsElsewhere ? null : worktreesOf(await gitWorktrees(this.#native));
   }
 
   /** {@link worktrees} on the JS thread. */
   public worktreesSync(): GitWorktree[] | null {
-    const { refsElsewhere, configDecides } = this.#env;
-    return refsElsewhere ? null : worktreesOf(gitWorktreesSync(this.#native, configDecides));
+    return this.#env.refsElsewhere ? null : worktreesOf(gitWorktreesSync(this.#native));
   }
 
   /**
@@ -725,15 +720,8 @@ export class GitRepository {
     return refListOf(refs && refs.toString());
   }
 
-  #configEntries(): readonly GitConfigEntry[] | null {
-    return this.#env.configElsewhere ? null : this.#env.entries;
-  }
-
-  #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs | null {
+  #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
     const folders = foldersOf(options);
-    if (this.#env.configDecides) {
-      return null;
-    }
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
@@ -743,11 +731,8 @@ export class GitRepository {
     ];
   }
 
-  #untrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs | null {
+  #untrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs {
     const folders = foldersOf(options);
-    if (this.#env.configDecides) {
-      return null;
-    }
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
@@ -768,30 +753,18 @@ export class GitRepository {
     }
     const filter = diffFilter(options.filter ?? "");
     const folders = foldersOf(options);
-    const { objectsElsewhere, replaced, attributesDecide } = this.#env;
+    const { objectsElsewhere, replaced } = this.#env;
     if (objectsElsewhere || filter === null) {
       return null;
     }
-    return [
-      options.from,
-      options.to ?? undefined,
-      format,
-      filter,
-      options.renames ?? false,
-      folders,
-      replaced,
-      !attributesDecide,
-    ];
+    return [options.from, options.to ?? undefined, format, filter, options.renames ?? false, folders, replaced];
   }
 
   #shortIdArgs(id: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs | null {
     const length = options?.length;
-    const entries = this.#configEntries();
-    if (this.#env.objectsElsewhere || entries === null) {
-      return null;
-    }
-    const abbrevs = entries.filter(([key]) => key === "core.abbrev").map(([, value]) => value ?? "");
-    return [id, length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0)), abbrevs];
+    return this.#env.objectsElsewhere
+      ? null
+      : [id, length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0))];
   }
 
   /** What each call about revisions starts with. */
@@ -828,16 +801,4 @@ export class GitRepository {
       ]
     );
   }
-}
-
-/** The files' entries, then the environment's `last` where every file is listed. */
-function listedConfig(
-  of: NativeGitConfigFiles,
-  entries: GitConfigEntry[] | null,
-  last: readonly GitConfigEntry[],
-): GitConfigEntry[] | null {
-  if (of === 0) {
-    entries?.push(...last);
-  }
-  return entries;
 }

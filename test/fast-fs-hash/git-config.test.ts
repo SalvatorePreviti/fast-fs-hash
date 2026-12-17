@@ -256,13 +256,20 @@ describe("GitRepository.config", () => {
     expect(Object.fromEntries(Object.entries(git).map(([name, dir]) => [name, gitSays(dir)]))).toEqual(nulls(git));
     expect(Object.fromEntries(Object.entries(git).map(([name, dir]) => [name, ask(dir)]))).toEqual(nulls(git));
 
+    const both = {
+      "a user's home": tree(include("path = ~root/x")),
+      "no user's home": tree(include("path = ~no such user/x")),
+      "a user's folder": tree('[includeIf "gitdir:~root/x/"]\npath = x\n'),
+      "a branch nothing can be on": tree('[includeIf "onbranch:main"]\npath = x\n', {}, "ref: refs/heads/.invalid\n"),
+    };
+    for (const [name, dir] of Object.entries(isWindows ? {} : both)) {
+      expect(ask(dir), name).toEqual(gitSays(dir));
+    }
+    expect(gitSays(both["no user's home"])).toBeNull();
+
     const only = {
-      "another user's home": tree(include("path = ~root/x")),
-      "git's own folder": tree(include("path = %(prefix)/x")),
       "no home": tree(include("path = ~/x")),
       "an unknown condition": tree('[includeIf "later:x"]\npath = x\n'),
-      "another user's folder": tree('[includeIf "gitdir:~root/x/"]\npath = x\n'),
-      "a branch in a reftable": tree('[includeIf "onbranch:main"]\npath = x\n', {}, "ref: refs/heads/.invalid\n"),
       "a NUL": tree("[a]\nb = x\0y\n"),
     };
     const homeless = (dir: string): Env => envOf(dir, { HOME: undefined, USERPROFILE: undefined });
@@ -573,7 +580,7 @@ describe("GitRepository.config", () => {
     expect(ask(noConfig, envOf(noConfig), true)).toBeNull();
   });
 
-  it("lists the entries of GIT_CONFIG_COUNT last, and answers null where only git reads the environment's config", () => {
+  it("lists the entries of GIT_CONFIG_COUNT last, and answers null for those git refuses", () => {
     const dir = tree("[a]\nb = file\n");
     const counted = (...entries: [key: string | undefined, value: string | undefined][]): Env =>
       envOf(dir, {
@@ -609,13 +616,14 @@ describe("GitRepository.config", () => {
     for (const entry of [
       ["include.path", "x"],
       ["includeIf.gitdir:/.path", "x"],
+      ["includeIf.gitdir:none/.path", "x"],
       ["remote.o.url", "x"],
     ] as const) {
-      expect(ask(dir, counted([...entry])), entry[0]).toBeNull();
+      expect(ask(dir, counted([...entry])), entry[0]).toEqual(gitSays(dir, counted([...entry])));
     }
     for (const more of [
       { GIT_CONFIG_COUNT: "x" },
-      { GIT_CONFIG_PARAMETERS: "'a.b=1'" },
+      { GIT_CONFIG_PARAMETERS: "a.b=1" },
       { GIT_CONFIG: join(dir, "x") },
       { GIT_CONFIG_GLOBAL: "relative" },
       { HOME: "relative" },

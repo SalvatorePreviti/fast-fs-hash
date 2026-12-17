@@ -685,18 +685,17 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 The `env` option (default `process.env`, read at the construction and at `clear()`) is the environment git would run
 with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM` are followed, and
-the entries of `GIT_CONFIG_COUNT` listed by `config()`.
+the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
 
 There is no answer where
 
 - `root` is no folder or in no repository, or the repository has a format or an extension this library does not read;
-- `GIT_COMMON_DIR` names another repository's directory, or the environment sets `GIT_CONFIG_PARAMETERS` (what `git -c`
-  hands the commands it runs; `info`, the refs, `worktrees`, `diffTrees` and the methods on revisions still answer);
-- for `status`, `attribute`, `isIgnored`, `tracked` and `untracked`: there is no work tree, `core.worktree` puts it
-  elsewhere than where its `.git` is, or `GIT_CONFIG_COUNT` holds a key of `core`, `extensions`, `include`, `includeIf`,
-  `sparse` or, for `status` and `attribute`, `attr`;
-- for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an include only git can
-  follow.
+- `GIT_COMMON_DIR` names another repository's directory, `core.worktree` leads to no folder, or git refuses the entries of
+  `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
+- for `status`, `attribute`, `isIgnored`, `tracked` and `untracked`: there is no work tree, or `core.worktree` puts it
+  elsewhere than where its `.git` is;
+- for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an
+  include only git can follow.
 
 Each method's own cases are in its JSDoc. A repository git refuses for its owner (`safe.directory`) is read, and so is
 a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`).

@@ -194,7 +194,8 @@ namespace fast_fs_hash {
     }
 
     /** Takes work tree `top`'s config as its caller read it, before any query under it, so that it is read once; false
-     *  where only git resolves its core.excludesFile (no rule is then read from it). */
+     *  where only git resolves its core.excludesFile (no rule is then read from it), or git fails: that file or
+     *  info/exclude is a folder. */
     bool takeTop(const std::string & top, const std::string & commonDir, const GitConfig & config) {
       const std::scoped_lock lk(this->mu_);
       Folder & state = this->folders_[top];
@@ -205,7 +206,11 @@ namespace fast_fs_hash {
       const bool told = this->takeConfig_(top, config, state.config, reads);
       reads.addFiles(state.topFiles);
       this->readExcludesFile_(state);
-      return told;
+      const auto isFolder = [](const std::shared_ptr<const IgnoreRules> & rules, const std::string & path) {
+        return rules == nullptr && !path.empty() && git_stamp_(path, false, true).folder();
+      };
+      return told && !isFolder(state.exclude, commonDir + "/info/exclude") &&
+        !isFolder(state.excludesFile, state.config.excludesPath);
     }
 
     /** The frames judging the entries of `folder`, its own `.gitignore` included: its innermost work tree's only,
@@ -583,8 +588,7 @@ namespace fast_fs_hash {
       out.ignoreCase = config.ignoreCase == 1;
       out.worktreeConfig = config.worktreeConfig;
       const std::string * excludes = config.hasExcludesFile ? &config.excludesFile : nullptr;
-      const std::optional<std::string> file =
-        git_core_file_(excludes, this->defaultExcludes_, this->env_.home, top, reads);
+      const std::optional<std::string> file = git_core_file_(excludes, this->defaultExcludes_, top, reads);
       out.excludesPath = file.value_or(std::string());
       return file.has_value();
     }

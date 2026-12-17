@@ -221,15 +221,11 @@ namespace fast_fs_hash {
     std::string prefix;
   };
 
-  /** (handle, envDecides): five fields per work tree */
+  /** (handle): five fields per work tree */
   struct GitWorktreesCall : GitTextCall {
-    explicit GitWorktreesCall(const Napi::CallbackInfo & info) : envDecides(info[1].ToBoolean()) {}
+    explicit GitWorktreesCall(const Napi::CallbackInfo & /*info*/) {}
 
-    void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      this->text = git_worktrees_run(repository, this->envDecides);
-    }
-
-    bool envDecides;
+    void run(GitRepository & repository, ThreadPool * /*pool*/) { this->text = git_worktrees_run(repository); }
   };
 
   /** (handle, indexFile, folders, stage, unchecked) */
@@ -251,7 +247,7 @@ namespace fast_fs_hash {
     options.folders = git_texts_(info[5]);
   }
 
-  /** (handle, from, to, format, filter, renames, folders, refs/replace read, attributes told by files alone) */
+  /** (handle, from, to, format, filter, renames, folders, refs/replace read) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
     options.from = git_text_(info[1]);
     options.to = git_text_(info[2]);
@@ -262,14 +258,12 @@ namespace fast_fs_hash {
     options.everything = !info[6].IsArray();
     options.folders = git_texts_(info[6]);
     options.replaced = info[7].ToBoolean();
-    options.attributes = info[8].ToBoolean();
   }
 
-  /** (handle, id, length, abbrevs[]) */
+  /** (handle, id, length) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitShortIdOptions & options) {
     options.id = git_text_(info[1]);
     options.length = info[2].ToNumber().Uint32Value();
-    options.abbrevs = git_texts_(info[3]);
   }
 
   /** A call whose answer is the bytes `Run` writes → Buffer | null */

@@ -816,8 +816,18 @@ describe("GitRepository.diffTrees: renames", () => {
     });
     expect(scores[0]).toBe(scores[1]);
     expect(scores[2]).not.toBe(scores[0]);
-    for (const key of ["core.attributesFile", "attr.tree", "Attr.Tree"]) {
-      const env = { ...ENV, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: "/x" };
+    writeFileSync(join(dir, ".gitattributes"), "");
+    writeFileSync(join(dir, "global"), "*.txt -diff\n");
+    const set = (key: string, value: string) => ({
+      ...ENV,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: key,
+      GIT_CONFIG_VALUE_0: value,
+    });
+    const scored = new GitRepository({ root: dir, env: set("core.attributesFile", join(dir, "global")) });
+    expect(/R\d+/.exec(scored.diffTreesSync({ from, to, renames: true })!.toString())?.[0]).toBe(scores[2]);
+    for (const key of ["attr.tree", "Attr.Tree"]) {
+      const env = set(key, "/x");
       expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, to, renames: true }), key).toBeNull();
     }
     // a driver by the name git check-attr prints for an attribute set, unset or not there

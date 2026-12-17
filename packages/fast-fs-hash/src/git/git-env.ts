@@ -5,7 +5,6 @@
  */
 
 import type { NativeGitEnv, NativeGitRepositoryEnv } from "../core/init-native";
-import type { GitConfigEntry } from "./git-types";
 
 export type GitVariables = Readonly<Record<string, string | undefined>>;
 
@@ -31,13 +30,8 @@ export function gitEnv(env: GitVariables): NativeGitEnv {
  *  says so: the methods it touches have no answer. */
 export interface GitRepositoryEnv {
   readonly native: NativeGitRepositoryEnv;
-  /** The entries of `GIT_CONFIG_COUNT`, which git lists last; `null`: git fails on them, or one may include a file or
-   *  be a URL a file's `hasconfig:` condition asks for. */
-  readonly entries: readonly GitConfigEntry[] | null;
-  /** Config set here may change which entries are tracked, untracked or ignored. */
-  readonly configDecides: boolean;
-  /** It may change a file's attributes, as the variables naming a tree for them do. */
-  readonly attributesDecide: boolean;
+  /** `GIT_ATTR_SOURCE`: a file's attributes are read from a tree. */
+  readonly attributesElsewhere: boolean;
   /** `GIT_CONFIG`: `git config` lists that file alone. */
   readonly configElsewhere: boolean;
   /** `GIT_REFERENCE_BACKEND`: the refs are stored elsewhere. */
@@ -50,50 +44,34 @@ export interface GitRepositoryEnv {
   readonly replaced: boolean;
 }
 
-/** A git boolean, but for a number with a unit or in another base; git fails on no boolean. */
-const GIT_BOOLEAN = /^(?:|true|yes|on|false|no|off|0|[1-9]\d{0,8})$/i;
-const CONFIG_KEY = /^([a-z\d-]*)(\.[^\n]*)?\.([a-z][a-z\d-]*)$/i;
-/** The sections that can change which entries are tracked, untracked or ignored; `attr` a file's attributes too. */
-const DECIDING_KEY = /^(?:core|extensions|include|includeif|sparse)\./i;
-const ATTRIBUTES_KEY = /^attr\./i;
+/** A count as git reads one. */
+const CONFIG_COUNT = /^(?:[\t-\r ]*(?:\+?\d+|-0+))?$/;
+const CONFIG_COUNT_MAX = 0x7fffffff;
 
-/** The entries of `GIT_CONFIG_COUNT`; see {@link GitRepositoryEnv.entries}. */
-function entriesOf(env: GitVariables, count: number): GitConfigEntry[] | null {
-  const entries: GitConfigEntry[] = [];
-  for (let i = 0; i < count; ++i) {
-    const key = CONFIG_KEY.exec(env[`GIT_CONFIG_KEY_${i}`] ?? "");
-    const value = env[`GIT_CONFIG_VALUE_${i}`];
-    if (key === null || value === undefined || (key[1] === "" && key[2] === undefined)) {
-      return null;
-    }
-    const name = `${key[1]!.toLowerCase()}${key[2] ?? ""}.${key[3]!.toLowerCase()}`;
-    // Node reads a byte that is not UTF-8 as U+FFFD
-    if (/^include(?:if)?\.|^remote\..*\.url$/.test(name) || (name + value).includes("\u{fffd}")) {
-      return null;
-    }
-    entries.push([name, value]);
+/** {@link NativeGitRepositoryEnv.config}; `undefined`: the environment sets none. */
+function configOf(env: GitVariables): string[] | null | undefined {
+  const counted = env.GIT_CONFIG_COUNT ?? "";
+  const parameters = env.GIT_CONFIG_PARAMETERS ?? "";
+  if (!counted && !parameters) {
+    return undefined;
   }
-  return entries;
-}
-
-/** Whether a key of `GIT_CONFIG_COUNT` is in a section `deciding` matches, or is missing: git fails. */
-function anyKey(env: GitVariables, count: number, deciding: RegExp): boolean {
+  const count = Number(counted);
+  if (!CONFIG_COUNT.test(counted) || count > CONFIG_COUNT_MAX) {
+    return null;
+  }
+  const config = [parameters];
   for (let i = 0; i < count; ++i) {
     const key = env[`GIT_CONFIG_KEY_${i}`];
-    if (key === undefined || deciding.test(key)) {
-      return true;
+    const value = env[`GIT_CONFIG_VALUE_${i}`];
+    if (key === undefined || value === undefined) {
+      return null;
     }
+    config.push(key, value);
   }
-  return false;
+  return config;
 }
 
 export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
-  const counted = env.GIT_CONFIG_COUNT ?? "";
-  const count = Number(counted);
-  // Parameters are what `git -c` hands the commands it runs, in a quoting of its own
-  const refused =
-    !!env.GIT_CONFIG_PARAMETERS || !/^\d*$/.test(counted) || !GIT_BOOLEAN.test(env.GIT_CONFIG_NOSYSTEM ?? "");
-  const configDecides = refused || anyKey(env, count, DECIDING_KEY);
   return {
     native: {
       ...gitEnv(env),
@@ -103,10 +81,9 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       indexFile: env.GIT_INDEX_FILE,
       objects: env.GIT_OBJECT_DIRECTORY,
       alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
+      config: configOf(env),
     },
-    entries: refused ? null : entriesOf(env, count),
-    configDecides,
-    attributesDecide: configDecides || env.GIT_ATTR_SOURCE !== undefined || anyKey(env, count, ATTRIBUTES_KEY),
+    attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
     configElsewhere: env.GIT_CONFIG !== undefined,
     refsElsewhere: env.GIT_REFERENCE_BACKEND !== undefined,
     objectsElsewhere:

@@ -17,7 +17,8 @@ namespace fast_fs_hash {
 
   /** `value`'s home, xdgConfigHome, configGlobal and configSystem (absent: unset), noSystem, attrNoSystem, path,
    *  developerDir and ceilings; anything but a string is unset, as the JS spells an unset variable "", but for the
-   *  places of the repository, where git fails on "". The system files are git's (git_system_files_ finds them). */
+   *  places of the repository, where git fails on "". The system files are git's (git_system_files_ finds them).
+   *  config: GIT_CONFIG_PARAMETERS, then the keys and values GIT_CONFIG_COUNT counts; null where git fails on these. */
   inline GitEnv git_env_from_js(const Napi::Object & value) {
     const auto place = [&value](const char * name) -> std::optional<std::string> {
       const Napi::Value item = value.Get(name);
@@ -35,6 +36,7 @@ namespace fast_fs_hash {
     };
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
+    const std::string noSystem = str(value.Get("noSystem"));
     GitEnv env{
       .home = str(value.Get("home")),
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
@@ -51,7 +53,7 @@ namespace fast_fs_hash {
       .alternates = str(value.Get("alternates")),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
-      .noSystem = git_config_bool_(str(value.Get("noSystem")), false),
+      .noSystem = git_config_bool_(noSystem, false),
       .attrNoSystem = git_config_bool_(str(value.Get("attrNoSystem")), false),
       .acrossFilesystem = git_config_bool_(str(value.Get("acrossFilesystem")), false),
     };
@@ -60,6 +62,22 @@ namespace fast_fs_hash {
     // Windows matches a home spelled with either separator.
     std::ranges::replace(env.home, '\\', '/');
 #endif
+    const Napi::Value config = value.Get("config");
+    env.config.refused = config.IsNull() || !git_config_is_bool_(noSystem);
+    if (!config.IsArray()) {
+      return env;  // as nearly every environment
+    }
+    const auto list = config.As<Napi::Array>();
+    for (uint32_t i = 1; i + 1 < list.Length(); i += 2) {
+      env.config.take(str(list.Get(i)), str(list.Get(i + 1)));
+    }
+    env.config.takeParameters(str(list.Get(0U)));
+    for (const auto & [key, text] : env.config.entries) {
+      if (key == "core.bare") {
+        env.config.refused = env.config.refused || !git_config_is_bool_(text);
+        env.config.bare = git_config_bool_(text.value_or(std::string()), !text);
+      }
+    }
     return env;
   }
 

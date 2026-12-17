@@ -118,8 +118,8 @@ namespace fast_fs_hash {
         // extensions.objectFormat, which git reads from the repository's own config alone
         GitConfig config;
         GitReads reads;
-        const std::string noHome;
-        GitConfigScope scope{.home = noHome, .gitDir = this->gitDir, .commonDir = this->commonDir};
+        const GitEnv none;
+        GitConfigScope scope{.env = none, .gitDir = this->gitDir, .commonDir = this->commonDir};
         git_config_read_(this->commonDir + "/config", config, reads, scope, GitConfigRole::REPOSITORY);
         this->oidSize = config.sha256 ? 32 : 20;
       }

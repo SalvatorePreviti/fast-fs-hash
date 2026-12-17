@@ -43,7 +43,6 @@ namespace fast_fs_hash {
     std::vector<std::string> folders;  // unless everything
     std::string indexFile;  // empty: the one git reads
     bool replaced = true;  // git reads refs/replace
-    bool attributes = true;  // no variable sets config a file's attributes follow
   };
 
   class GitTreeDiff : NonCopyable {
@@ -448,7 +447,7 @@ namespace fast_fs_hash {
       std::vector<Content> out(names.size(), Content::UNKNOWN);
       GitRepository & repository = this->repository_;
       if (
-        !this->options_.attributes || !this->objects_.settings->hasTree() ||
+        !this->objects_.settings->hasTree() ||
         (!this->options_.toIndex && !this->objects_.readIndex(repository, this->options_.indexFile))
       ) {
         return out;

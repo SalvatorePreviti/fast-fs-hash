@@ -993,9 +993,9 @@ describe("GitRepository.status", () => {
 
     expect({
       home: attributedAs("~/attributes", GIT_ENV),
-      noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
+      noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: undefined, USERPROFILE: undefined }),
       absolute: attributedAs(attributes, GIT_ENV),
-    }).toEqual({ home: "unknown", noHome: "modified", absolute: "unknown" });
+    }).toEqual({ home: "unknown", noHome: "unknown", absolute: "unknown" });
   });
 
   it("answers unknown for an index holding an extension git must not skip", () => {
@@ -1512,7 +1512,6 @@ describe("GitRepository.status", () => {
       ),
     });
     const told = { "a.log": "ignored", "a.txt": "untracked", "t.log": "clean" };
-    const untold = { "a.log": "unknown", "a.txt": "unknown", "t.log": "clean" };
     const none = { "a.log": "unknown", "a.txt": "unknown", "t.log": "unknown" };
     const ask = (dir: string, options: GitStatusOptions & GitRepositoryOptions = {}) => {
       const answer = statuses(dir, names, { ...options, ignored: true });
@@ -1553,12 +1552,12 @@ describe("GitRepository.status", () => {
       headless: ask(headless),
     }).toEqual({
       refused: [none, none, none],
-      optionalNoHome: untold,
+      optionalNoHome: none,
       told,
       otherEnv: told,
-      byEnv: none,
-      byCommandLine: none,
-      otherHome: untold,
+      byEnv: { ...told, "a.txt": "ignored" },
+      byCommandLine: told,
+      otherHome: isWindows ? none : told,
       laterFormat: none,
       bare: none,
       elsewhere: none,
@@ -1594,6 +1593,11 @@ describe("GitRepository.status", () => {
       };
       const none = { "run.sh": "unknown", "a.log": "unknown", "a.txt": "unknown" };
       const status = "?? a.txt\n!! a.log\n";
+      const modeOff = {
+        git: status,
+        off: { "run.sh": "clean", "a.log": "untracked", "a.txt": "untracked" },
+        on: { "run.sh": "clean", "a.log": "ignored", "a.txt": "untracked" },
+      };
 
       expect({
         modeOn: asked(""),
@@ -1608,8 +1612,8 @@ describe("GitRepository.status", () => {
           on: { "run.sh": "modified", "a.log": "ignored", "a.txt": "untracked" },
         },
         byLink: { git: status, off: none, on: none },
-        otherHome: { git: status, off: none, on: none },
-        byPrefix: { git: status, off: none, on: none },
+        otherHome: modeOff,
+        byPrefix: modeOff,
         noEndQuote: { git: 128, off: none, on: none },
       });
     },

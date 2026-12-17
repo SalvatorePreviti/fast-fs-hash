@@ -751,7 +751,9 @@ describe("GitRepository.refs, refList and worktrees", () => {
     }
     writeFileSync(join(gitDir, "config"), config);
     const named = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.ignorecase", GIT_CONFIG_VALUE_0: "true" };
-    expect(new GitRepository({ root: dir, env: envOf(named) }).worktreesSync()).toBeNull();
+    const ordered = new GitRepository({ root: dir, env: envOf(named) }).worktreesSync();
+    expect(ordered).toEqual(gitTrees(dir, envOf(named)));
+    expect(ordered).not.toEqual(gitTrees(dir, ENV));
   });
 
   it.runIf(process.platform === "darwin")("compose a decomposed name as git for macOS does", () => {
