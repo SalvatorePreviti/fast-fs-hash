@@ -13,6 +13,7 @@
 #include "tree/count-files-binding.h"
 #include "tree/clone-tree-binding.h"
 #include "git/git-history-binding.h"
+#include "git/git-lines-binding.h"
 #include "git/git-repository-binding.h"
 #include "io/normalize-paths-binding.h"
 #include "tree/prune-files-binding.h"
@@ -140,6 +141,7 @@ namespace {
     // A git repository read without a git process
     fast_fs_hash::git_repository_exports(exports);
     fast_fs_hash::git_history_exports(exports);
+    exports.Set("gitLines", Napi::Function::New(env, fast_fs_hash::bindGitLines));
 
     // A file, link or folder copied whole to a new path
     exports.Set("cloneTree", Napi::Function::New(env, fast_fs_hash::bindCloneTree));

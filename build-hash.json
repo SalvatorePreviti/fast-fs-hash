@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "326fe339516ebad93eaab61756a01dcdae98f3a78a3bdea3d4ff1fe4cb1a8f2f",
+      "sha256": "c91415d76f023de1402f9fe2abed3ad2ef5cc7e6fb3995b632970fff6fe55819",
       "bytes": 104863,
       "lines": 3027
     },
@@ -24,7 +24,7 @@
   },
   "source": {
     "_description": "Source files by category. Discovered via glob, sorted alphabetically.",
-    "files": 191,
+    "files": 193,
     "ts": {
       "core/functions.ts": {
         "sha256": "61be75b0dbd6de7d8a98f5fdbb166352b9656a33b4049490a934f57ecfb0a3fd",
@@ -32,9 +32,9 @@
         "lines": 209
       },
       "core/init-native.ts": {
-        "sha256": "63ea9202606aa42c968b79375a872a41c20da37d7120cd23b1af6b96f5c3c511",
-        "bytes": 31464,
-        "lines": 757
+        "sha256": "8d5358bdba83a2001500990b2f51026764df5d8368c5b2cecdbeb1701abe9f17",
+        "bytes": 31760,
+        "lines": 764
       },
       "core/public-types.ts": {
         "sha256": "43f561f6e63757eeae0ef3c985bd41740ff3d91463a89bb622b05a88091234d9",
@@ -179,9 +179,9 @@
         "lines": 178
       },
       "binding.cpp": {
-        "sha256": "5c6140406dd2abed03f417bf1d2852ec1d45e67164337a738ead922f8a0a3259",
-        "bytes": 11347,
-        "lines": 206
+        "sha256": "6e878c5c9b0837d11f021a181d98197215abf983f5da25afa8c4c7ec16c79b3b",
+        "bytes": 11465,
+        "lines": 208
       },
       "core/AddonData.h": {
         "sha256": "9a5b4ace274d92194dec7c470ee23d33c6d60e01b1bb537e2ef3201c40d39158",
@@ -417,6 +417,16 @@
         "sha256": "90e9018c6b957874e072daf509c783df64d37f93968d4ff74399404491b044e7",
         "bytes": 15655,
         "lines": 399
+      },
+      "git/git-lines-binding.h": {
+        "sha256": "7d7b2498000e72a6883c714702df1a7e3f9528f72693b7457cb90a771242138f",
+        "bytes": 1666,
+        "lines": 52
+      },
+      "git/git-lines-core.h": {
+        "sha256": "db4ac2f36a2920d97da7996708029f874d28162ec26dcdb42f2266ac82c7a342",
+        "bytes": 38176,
+        "lines": 958
       },
       "git/git-objects-core.h": {
         "sha256": "6563a6eab671a17ce85d80b7ae4502d633aa1f33e83e388986a17ca97f66bfb1",

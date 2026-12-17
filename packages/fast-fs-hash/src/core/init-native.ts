@@ -491,6 +491,13 @@ export interface BindingExportNative {
     isDir: boolean | undefined,
     follow: boolean,
   ): boolean;
+  /** The lines two texts differ in as git diff tells them, null for one past git's size; `hunks`: four numbers each. */
+  gitLines(
+    this: void,
+    from: Uint8Array,
+    to: Uint8Array,
+    hunks: boolean,
+  ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. */
   gitRepositoryCreate(this: void, root: string, env: NativeGitRepositoryEnv, revalidate: boolean): NativeGitRepository;
   /** null where git fails or only git can tell, as every call's answer. */
