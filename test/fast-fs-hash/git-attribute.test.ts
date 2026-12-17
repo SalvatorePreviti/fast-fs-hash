@@ -269,6 +269,8 @@ describe("GitRepository.attribute", () => {
     const config = tree({ "home/.config/git/attributes": "* x=config\n" });
     const optional = tree({ attrs: "* x=optional\n" }, named(":(optional)attrs"));
     const missing = tree({ "xdg/git/attributes": "* x=default\n" }, named(":(optional)attrs")); // as if unset
+    const installed = tree({ "sys/bin/git": "\u{7f}ELF", "sys/attrs": "* x=prefix\n" }, named("%(prefix)/attrs"));
+    chmodSync(join(installed, "sys/bin/git"), 0o755);
 
     expect({
       home: ask(home, ["a"], "x"),
@@ -277,8 +279,9 @@ describe("GitRepository.attribute", () => {
       config: ask(config, ["a"], "x", { ...envOf(config), XDG_CONFIG_HOME: undefined }),
       optional: ask(optional, ["a"], "x"),
       missing: ask(missing, ["a"], "x"),
-      user: ask(tree({}, named("~someone/attrs")), ["a"], "x"),
-      prefix: ask(tree({}, named("%(prefix)/attrs")), ["a"], "x"),
+      user: ask(tree({}, named("~no such user/attrs")), ["a"], "x"),
+      prefix: ask(installed, ["a"], "x", { ...envOf(installed), PATH: join(installed, "sys/bin") }),
+      nowhere: ask(installed, ["a"], "x", { ...envOf(installed), PATH: "" }),
     }).toEqual({
       home: ["home"],
       relative: ["top"],
@@ -287,7 +290,8 @@ describe("GitRepository.attribute", () => {
       optional: ["optional"],
       missing: ["default"],
       user: [null],
-      prefix: [null],
+      prefix: [isWindows ? null : "prefix"],
+      nowhere: [null],
     });
   });
 
@@ -351,14 +355,18 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, names, "x")).toEqual(["unspecified", null, null, "info"]);
   });
 
-  it.each(["~someone/attrs", "%(prefix)/attrs"])("leaves status() unknown under core.attributesFile %s", (file) => {
-    const dir = tree({ "a.txt": "one\n" });
-    gitAdd(dir, "a.txt"); // before the config: git stops at a home it cannot find
-    appendFileSync(join(dir, ".git/config"), `\tattributesFile = ${file}\n`);
-    writeFileSync(join(dir, "a.txt"), "two more\n");
+  it.each(["~no such user/attrs", "%(prefix)/attrs"])(
+    "leaves status() unknown under core.attributesFile %s",
+    (file) => {
+      const dir = tree({ "a.txt": "one\n" });
+      gitAdd(dir, "a.txt"); // before the config: git stops at a home it cannot find
+      appendFileSync(join(dir, ".git/config"), `\tattributesFile = ${file}\n`);
+      writeFileSync(join(dir, "a.txt"), "two more\n");
 
-    expect(new GitRepository({ root: dir, env: envOf(dir) }).statusSync([join(dir, "a.txt")])).toEqual(["unknown"]);
-  });
+      const env = { ...envOf(dir), PATH: "" }; // no git there to tell its prefix
+      expect(new GitRepository({ root: dir, env }).statusSync([join(dir, "a.txt")])).toEqual(["unknown"]);
+    },
+  );
 
   it("answers null for every path when the top's .gitattributes, which may define macros, is only in the index", () => {
     const dir = tree({ ".gitattributes": "[attr]m x=macro\n", ".git/info/attributes": "* x=line m\n" });
@@ -396,7 +404,7 @@ describe("GitRepository.attribute", () => {
     expect(new GitRepository(options).statusSync([join(dir, "a.txt")])).toEqual(["unknown"]);
   });
 
-  it("answers null where the environment's own config can decide, and not for other config", () => {
+  it("follows the environment's own config, and answers null where it names a tree", () => {
     const dir = tree({ more: "*.txt x\n" });
     const set = (key: string, value: string) => ({
       ...envOf(dir),
@@ -408,7 +416,7 @@ describe("GitRepository.attribute", () => {
     const told = execFileSync("git", ["check-attr", "x", "a.txt"], { cwd: dir, env, encoding: "utf8" });
 
     expect(told).toBe("a.txt: x: set\n");
-    expect(ask(dir, ["a.txt"], "x", env)).toEqual([null]);
+    expect(ask(dir, ["a.txt"], "x", env)).toEqual(["set"]);
     expect(ask(dir, ["a.txt"], "x", set("attr.tree", "HEAD"))).toEqual([null]);
     expect(ask(dir, ["a.txt"], "x", { ...envOf(dir), GIT_ATTR_SOURCE: "HEAD" })).toEqual([null]);
     expect(ask(dir, ["a.txt"], "x", { ...envOf(dir), GIT_CONFIG_PARAMETERS: "'attr.tree'='HEAD'" })).toEqual([null]);

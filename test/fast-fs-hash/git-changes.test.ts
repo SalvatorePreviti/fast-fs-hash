@@ -96,6 +96,12 @@ function printed(dir: string, { untracked = "normal", folders = [] }: GitChanges
 const changed = (dir: string, options?: GitChangesOptions, env = ENV) =>
   lines(new GitRepository({ root: dir, env }).changesSync(options));
 
+/** ENV and the config `key` = `value` set in it: counted, or as `git -c` hands it on. */
+const configured = (key: string, value: string, parameters = false): typeof ENV =>
+  parameters
+    ? { ...ENV, GIT_CONFIG_PARAMETERS: `'${key}'='${value}'` }
+    : { ...ENV, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: value };
+
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
   mkdirSync(TMP_DIR, { recursive: true });
@@ -280,6 +286,19 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
       expect(changed(join(dir, "deep/1"), { untracked })).toEqual(expected);
     });
 
+    it.skipIf(isWindows).each([
+      ["core.fileMode", "false"],
+      ["core.excludesFile", "~/names"],
+    ])("follows %s = %s of the environment", (key, value) => {
+      writeFileSync(join(TMP_DIR, "names"), "new.file\nnew-mixed\n");
+      const before = printed(dir);
+      for (const env of [configured(key, value), configured(key, value, true)]) {
+        const expected = printed(dir, {}, env);
+        expect(expected).not.toEqual(before);
+        expect(changed(dir, {}, env)).toEqual(expected);
+      }
+    });
+
     it.each<[folders: string[], untracked?: GitUntrackedMode]>([
       [["deep", "many/7", "swapped", "staged"]],
       [["a", "becomes-folder", "conflict/"], "all"],
@@ -385,6 +404,15 @@ describe("GitRepository.changes: submodules", () => {
     const env = { ...ENV, GIT_DIR: join(dir, ".git"), GIT_WORK_TREE: dir, GIT_INDEX_FILE: join(dir, ".git/index") };
     const asked = { untracked, folders: ["sub/outer", "sub/hidden"] };
     expect(lines(await new GitRepository({ root: dir, env }).changes(asked))).toEqual(printed(dir, asked, env));
+    // The config of the environment, which git status hands the one it starts in a submodule
+    const names = join(TMP_DIR, `names${seq++}`);
+    writeFileSync(names, "new\n");
+    const ignoring = configured("core.excludesFile", names);
+    const ignored = printed(dir, { untracked }, ignoring);
+    expect(changed(dir, { untracked }, ignoring)).toEqual(ignored);
+    expect(ignored.join() === expected.join()).toBe(untracked === "no");
+    expect(changed(dir, { untracked }, configured("diff.ignoreSubmodules", "all"))).toBeNull();
+    expect(changed(dir, { untracked }, configured("submodule.clean.ignore", "none"))).toBeNull();
     const own = untracked === "no" ? [] : ["all", "new"];
     const dirty = ["commit", "dirty", "outer", ...own].map((name) => ` M sub/${name}`);
     expect(expected).toEqual(expect.arrayContaining([...dirty, " D sub/deleted", " T sub/file", "M  sub/staged"]));
@@ -424,11 +452,7 @@ describe("GitRepository.changes: what only git can tell", () => {
   });
 
   it.each([
-    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "diff.ignoreSubmodules", GIT_CONFIG_VALUE_0: "all" }],
-    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.fileMode", GIT_CONFIG_VALUE_0: "false" }],
-    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "attr.tree", GIT_CONFIG_VALUE_0: "HEAD" }],
-    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "status.showUntrackedFiles", GIT_CONFIG_VALUE_0: "no" }],
-    [{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "submodule.x.ignore", GIT_CONFIG_VALUE_0: "all" }],
+    [{ GIT_CONFIG_COUNT: "x" }],
     [{ GIT_REFERENCE_BACKEND: "files" }],
     [{ GIT_REPLACE_REF_BASE: "refs/other" }],
     [{ GIT_ATTR_SOURCE: "HEAD" }],

@@ -21,7 +21,7 @@
 
 #ifdef __linux__
 
-#  include "watch/backends/LoopFdBackend.h"  // known_ + classifyFile_ (base); poll_* / watch_classify_dir / watch_diff via PollBackend
+#  include "watch/backends/LoopFdBackend.h"  // known_ + classifyFile_ (base); poll_* / watch_classify_dir / watch_diff via watch-walk.h, watch-classify.h
 
 #  include <sys/inotify.h>
 #  include <dirent.h>
@@ -30,6 +30,7 @@
 #  include <sys/stat.h>
 
 #  include <algorithm>
+#  include <cerrno>
 #  include <unordered_map>
 
 namespace fast_fs_hash {
@@ -124,9 +125,11 @@ namespace fast_fs_hash {
         if (((event->mask & IN_MOVE_SELF) != 0U) && this->namesWatch_(base, event->wd)) {
           return;  // a move from a name the inode had before this path joined its watch
         }
-        // Re-walked and diffed, not deleted: a followed link, and a watcher root (moved away and back, its files
-        // unchanged: what is really gone is the diff's). `base` is the caller's copy.
-        this->removeSubtree_(base, out, this->followedLink_(base) || this->isRoot_(base));
+        // Re-walked and diffed, not deleted: a followed link, a watcher root (moved away and back, its files unchanged:
+        // what is really gone is the diff's), and anything below a root away, as no path tells what it was.
+        const bool rewatch =
+          this->isRoot_(base) || this->followedLink_(base) || this->askRoot_(base, true) == RootAnswer::Gone;
+        this->removeSubtree_(base, out, rewatch);
         this->w_->rootLost(base);
         return;
       }
@@ -317,12 +320,44 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** Listed files `members` into `out` (readMember_), each not found read again unless its root is Gone: each root is
+     *  asked once, after every first read, so that its answer is never older than a read it explains. */
+    void readMembers_(const std::vector<std::string> & members, std::unordered_map<std::string, FileMeta> & out) {
+      std::vector<const std::string *> missing;
+      for (const std::string & member : members) {
+        this->readMember_(member, out);
+        if (!out.contains(member)) {
+          missing.push_back(&member);
+        }
+      }
+      RootsSeen seen;
+      for (const std::string * member : missing) {
+        if (this->askRoot_(*member, false, &seen) != RootAnswer::Gone) {
+          this->readMember_(*member, out);
+        }
+      }
+    }
+
+    /** A folder or link listed below a root, then not found by its path (no watch call takes a folder's descriptor):
+     *  whether to read it once more, as its root resolves and may be back only since. A root away is walked again at
+     * the next check (askRoot_). */
+    bool rootBack_(const std::string & path) { return this->askRoot_(path, true) == RootAnswer::Back; }
+
     /** inotify_add_watch on `path`; record the wd↔path mapping. */
     void watchPath_(const std::string & path) {
       if (this->atLimit_ || (this->dirToWd_.contains(path))) {
         return;  // past the limit the walk goes on unwatched: the poll taking over starts from its baseline
       }
-      const int watchDesc = ::inotify_add_watch(this->fd_, path.c_str(), WATCH_MASK);
+      const auto add = [&] {
+        return ::inotify_add_watch(this->fd_, path.c_str(), WATCH_MASK);
+      };
+      int watchDesc = add();
+      if (watchDesc < 0 && errno == ENOENT && !this->isRoot_(path)) {
+        if (!this->rootBack_(path)) {
+          return;
+        }
+        watchDesc = add();
+      }
       if (watchDesc < 0) {
         if (this->reportWatchFailure_(errno, "inotify_add_watch", path)) {  // ENOSPC: fs.inotify.max_user_watches
           this->atLimit_ = true;
@@ -356,6 +391,7 @@ namespace fast_fs_hash {
       std::unordered_set<std::string> reachedMembers;  // with files listed: those the rules let the walk meet
       WatchWalkScope scope = this->treeRoots_ ? watch_walk_scope(*this->treeRoots_, path) : WatchWalkScope();
       scope.stop = &this->walksStopped_;  // ends at cancelWalks
+      scope.openAgain = &this->openAgain_;
       const auto walk = [&] {
         return watch_scan_root_each(
           path,
@@ -406,14 +442,16 @@ namespace fast_fs_hash {
       }
       if (listsMembers && !this->walksStopped_.load(std::memory_order_relaxed)) {
         // A listed file under `path` the rules hid from the walk is read as reArm_ reads it, so every walk keeps it.
-        std::unordered_map<std::string, FileMeta> listed;
+        std::vector<std::string> unreached;
         for (const std::string & member : *this->members_) {
           // a listed member under the folder walked
           // NOLINTNEXTLINE(readability-suspicious-call-argument)
           if (member != path && watch_root_covers(path, member) && !reachedMembers.contains(member)) {
-            this->readMember_(member, listed);
+            unreached.push_back(member);
           }
         }
+        std::unordered_map<std::string, FileMeta> listed;
+        this->readMembers_(unreached, listed);
         for (const auto & kv : listed) {
           onFile(kv.first, kv.second);
         }
@@ -501,11 +539,13 @@ namespace fast_fs_hash {
             });
           }
         }
+        std::vector<std::string> unread;
         for (const std::string & member : *this->members_) {
           if (!fresh.contains(member)) {  // one a tree walk mapped keeps the walk's meta
-            this->readMember_(member, fresh);
+            unread.push_back(member);
           }
         }
+        this->readMembers_(unread, fresh);
       }
       for (const auto & kv : before) {
         if (!this->wdToDirs_.contains(kv.first)) {
@@ -558,16 +598,18 @@ namespace fast_fs_hash {
           fresh.emplace(path, meta);
         }
         if (DIR * dirStream = ::opendir(path.c_str())) {
+          std::vector<std::string> found;
           std::string child = watch_below_prefix(path);
           const size_t prefix = child.size();
           while (const struct dirent * entry = ::readdir(dirStream)) {
             child.resize(prefix);
             child += entry->d_name;
             if (this->members_->contains(child)) {
-              this->readMember_(child, fresh);
+              found.push_back(child);
             }
           }
           ::closedir(dirStream);
+          this->readMembers_(found, fresh);
         }
         return;
       }

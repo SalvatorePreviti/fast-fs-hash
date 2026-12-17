@@ -5,7 +5,7 @@
  * Offline snapshot / since support: `writeWatchSnapshot` serializes a root's
  * file tree (path + stat meta) to a file; `getWatchEventsSince` re-scans and
  * diffs against a saved snapshot, returning a coalesced batch. Both run on the
- * ThreadPool via AddonWorker and reuse the poll scan (backends/PollBackend.h).
+ * ThreadPool via AddonWorker and reuse the poll scan (watch-walk.h).
  *
  * Change detection is stat-meta based (size/mtime/ino) — the same signal the
  * poll/FSEvents backends use, more accurate than mtime-only.
@@ -15,7 +15,7 @@
 #include "core/glob.h"
 #include "io/FfshFile.h"
 #include "watch/WatchTypes.h"
-#include "watch/backends/PollBackend.h"
+#include "watch/watch-walk.h"
 
 #include <string>
 #include <unordered_map>

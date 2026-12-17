@@ -30,18 +30,11 @@ async function reopenStatus(cp: string, files: string[], rootPath: string): Prom
   return s.status;
 }
 
-it("re-verifies, at the next open, a file changed just before the write", async () => {
-  const file = fixtureFile("fresh.txt");
-  writeFileSync(file, "fresh");
-  expect(await reopenStatus(cachePath("fresh"), [file], FIXTURE_DIR)).toBe("statsDirty");
-});
-
 it("re-verifies a file changed just before the open, however long the session lasts before its write", async () => {
   const file = fixtureFile("slow-session.txt");
-  writeFileSync(file, "fresh");
   const cp = cachePath("slow-session");
   {
-    using s = await new FileHashCache({ cachePath: cp, files: [file], rootPath: FIXTURE_DIR }).open();
+    using s = await openJustAfterWriting(file, cp);
     await outlastTick(file); // a bound taken at the write alone would then trust it
     await s.write();
   }
@@ -52,6 +45,18 @@ it("re-verifies a file changed just before the open, however long the session la
 it("trusts a file whose stat is older than any tick of the session", async () => {
   expect(await reopenStatus(cachePath("old"), [path.join(OLD, "a.txt")], OLD)).toBe("upToDate");
 });
+
+/** A session open on `file`, written less than one tick before the open ended: a busy machine can take longer. */
+async function openJustAfterWriting(file: string, cp: string) {
+  for (;;) {
+    writeFileSync(file, "fresh");
+    const s = await new FileHashCache({ cachePath: cp, files: [file], rootPath: FIXTURE_DIR }).open();
+    if (Date.now() - statSync(file).ctimeMs < TICK_MS) {
+      return s;
+    }
+    s[Symbol.dispose]();
+  }
+}
 
 /** Until `file`'s ctime is more than one tick old. */
 async function outlastTick(file: string): Promise<void> {

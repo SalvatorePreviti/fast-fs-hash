@@ -115,7 +115,6 @@ interface Answers {
   readonly status: string;
 }
 
-const TREE_METHODS = ["tracked", "untracked", "attribute", "ignored", "status"] as const;
 const NO_ANSWER: Answers = {
   config: null,
   head: null,
@@ -214,6 +213,9 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     git(A, "worktree", "add", "-q", "-b", "side", LINKED);
     git(TMP_DIR, "clone", "-q", "--bare", ...init.filter((option) => option.startsWith("--ref")), A, BARE);
     copyFileSync(`${B}/.git/index`, `${A}/.git/other-index`);
+    put(`${PARENT}/rules`, "*.b\n");
+    put(`${PARENT}/attrs`, "* mark=every other=1\n");
+    put(`${PARENT}/more`, `[own]\n\tname = more\n[core]\n\texcludesFile = ${PARENT}/rules\n`);
   });
 
   type Row = [name: string, root: string, env: Env, top: string, nulls?: readonly (keyof Answers)[] | "all"];
@@ -255,9 +257,26 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
       A,
       { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.ignoreCase", GIT_CONFIG_VALUE_0: "false" },
       A,
-      TREE_METHODS,
     ],
-    ["GIT_CONFIG_PARAMETERS", A, { GIT_CONFIG_PARAMETERS: "'a.b=c'" }, A, [...TREE_METHODS, "config", "shortId"]],
+    ["GIT_CONFIG_PARAMETERS", A, { GIT_CONFIG_PARAMETERS: "'a.b=c'" }, A],
+    [
+      "GIT_CONFIG_PARAMETERS with rules, attributes and an abbreviation",
+      A,
+      {
+        GIT_CONFIG_PARAMETERS: `'core.excludesFile'='${PARENT}/rules' 'core.attributesFile=${PARENT}/attrs' 'core.abbrev=9'`,
+      },
+      A,
+    ],
+    ["GIT_CONFIG_PARAMETERS with an include", A, { GIT_CONFIG_PARAMETERS: `'include.path'='${PARENT}/more'` }, A],
+    ["GIT_CONFIG_PARAMETERS with core.bare", A, { GIT_CONFIG_PARAMETERS: "'core.bare'" }, A],
+    ["GIT_CONFIG_PARAMETERS git refuses", A, { GIT_CONFIG_PARAMETERS: "a.b=c" }, A],
+    ["GIT_CONFIG_COUNT git refuses", A, { GIT_CONFIG_COUNT: "1" }, A],
+    [
+      "GIT_CONFIG_COUNT with a relative include",
+      A,
+      { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "include.path", GIT_CONFIG_VALUE_0: "more" },
+      A,
+    ],
   ])("answers as git does, or not at all: %s", async (_name, root, more, top, nulls = []) => {
     const env = { ...ENV, ...more };
     const file = `${top}/f.txt`;

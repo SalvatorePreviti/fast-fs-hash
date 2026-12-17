@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import type { GitRepositoryOptions, GitStatusOptions } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
@@ -102,8 +103,9 @@ function statuses(
   return Object.fromEntries(names.map((name, i) => [name, answers[i]!]));
 }
 
-/** Files of five kinds in three folders, half of them .psd, each committed, then left, touched or written again. */
-function kinds(): { dir: string; names: string[] } {
+/** Files of five kinds in three folders below each of `tops`, half of them .psd, each committed, then left, touched or
+ *  written again. */
+function kinds(tops: readonly string[] = [""]): { dir: string; names: string[] } {
   const now = [
     ["kept", "one\n"],
     ["touched", "one\n"],
@@ -111,14 +113,15 @@ function kinds(): { dir: string; names: string[] } {
     ["other", "two\n"],
     ["crlf", "one\r\n"],
   ] as const;
-  const files = ["", "sub/", "sub/deep/"].flatMap((folder) =>
+  const folders = tops.flatMap((top) => ["", "sub/", "sub/deep/"].map((folder) => top + folder));
+  const files = folders.flatMap((folder) =>
     now.flatMap(([kind, text]) => [".txt", ".psd"].map((ext) => ({ name: folder + kind + ext, text }))),
   );
   const names = files.map((each) => each.name);
   const dir = repo({
     ...Object.fromEntries(names.map((name) => [name, "one\n"])),
-    ".gitattributes": "# none\n",
-    "sub/.gitattributes": "# none\n",
+    ...Object.fromEntries(tops.map((top) => [`${top}.gitattributes`, "# none\n"])),
+    ...Object.fromEntries(tops.map((top) => [`${top}sub/.gitattributes`, "# none\n"])),
   });
   for (const each of files.filter((one) => !one.name.includes("kept"))) {
     writeFileSync(join(dir, each.name), each.text);
@@ -126,16 +129,41 @@ function kinds(): { dir: string; names: string[] } {
   return { dir, names };
 }
 
+const execGit = promisify(execFile);
+
 /**
- * What status() owes each of `names` by git's own answers: its status, but unknown for a changed-looking file whose
- * attributes (git check-attr) or core.autocrlf may have git convert its content: any named filter counts.
+ * What status() owes each of `names` by git's own answers, under each of `configs`, which differ in how they treat line
+ * ends alone: its status, but unknown for a changed-looking file whose attributes (git check-attr, asked once for all)
+ * or core.autocrlf may have git convert its content: any named filter counts.
  */
-function gitSays(dir: string, names: string[], env: Record<string, string | undefined>, autocrlf: boolean) {
-  const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).split("\0");
-  // Without the lock it would write the stats it reads into the index.
-  const modified = new Set(run("--no-optional-locks", "status", "--porcelain", "-z").map((line) => line.slice(3)));
+async function gitSays(
+  dir: string,
+  names: string[],
+  configs: readonly { env: Record<string, string | undefined>; autocrlf: boolean }[],
+): Promise<Record<string, string>[]> {
+  const run = async (env: Record<string, string | undefined>, ...args: string[]) =>
+    (await execGit("git", args, { cwd: dir, env, encoding: "utf8" })).stdout.split("\0");
   const asked = ["filter", "ident", "working-tree-encoding", "text", "crlf", "eol"];
-  const fields = run("check-attr", "-z", ...asked, "--", ...names);
+  // Without the lock git status would write the stats it reads into the index.
+  const [fields, ...statuses] = await Promise.all([
+    run(configs[0]!.env, "check-attr", "-z", ...asked, "--", ...names),
+    ...configs.map((config) => run(config.env, "--no-optional-locks", "status", "--porcelain", "-z")),
+  ]);
+  return configs.map((config, i) => {
+    const modified = new Set(statuses[i]!.map((line) => line.slice(3)));
+    return convertedStates(names, asked, fields, modified, config.autocrlf);
+  });
+}
+
+/** The status of each of `names`, by the fields check-attr printed of the attributes `asked` and the names git calls
+ *  modified. */
+function convertedStates(
+  names: readonly string[],
+  asked: readonly string[],
+  fields: readonly string[],
+  modified: ReadonlySet<string>,
+  autocrlf: boolean,
+): Record<string, string> {
   const none = new Set(["unspecified", "unset", "set"]);
   const asIs = new Set(["unspecified", "unset", "", "utf-8", "utf8"]); // git's git_path_check_encoding
   const says = names.map((name, i): [string, string] => {
@@ -526,11 +554,8 @@ describe("GitRepository.status", () => {
     });
   });
 
-  it("answers each file by its own attributes as git resolves them, unknown only for a named filter, ident, an encoding or a CR", () => {
-    const { dir, names } = kinds();
-    const config = join(TMP_DIR, "config");
+  it("answers each file by its own attributes as git resolves them, unknown only for a named filter, ident, an encoding or a CR", async () => {
     const user = join(TMP_DIR, "user-attributes");
-    const env = { ...GIT_ENV, GIT_CONFIG_GLOBAL: config };
     const info = ".git/info/attributes";
     const files: Record<string, Record<string, string>> = {
       none: {},
@@ -559,31 +584,50 @@ describe("GitRepository.status", () => {
       eol: { "": "*.txt eol=lf\n*.psd eol=native\n", "sub/": "*.psd -text eol=crlf\n" },
       "the old crlf": { "": "*.txt crlf\n*.psd -text crlf\n", "sub/": "*.txt -crlf\n*.psd crlf=auto\n" },
     };
-    const configs = {
-      "": "",
-      "core.autocrlf true": "autocrlf = true",
-      "core.autocrlf input": "autocrlf = Input", // a word git reads in any letters
-      "core.eol": "eol = crlf\nautocrlf = false",
-    };
+    const configs = [
+      "autocrlf = false",
+      "autocrlf = true",
+      "autocrlf = Input", // a word git reads in any letters
+      "eol = crlf\nautocrlf = false",
+    ].map((line, i) => {
+      const config = join(TMP_DIR, `config${i}`);
+      const head = `[core]\nattributesFile = ${user.replaceAll("\\", "/")}\nsafecrlf = false\n`;
+      writeFileSync(config, `${head}${line}\n`);
+      return {
+        env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: config },
+        autocrlf: /^autocrlf = (?:true|Input)/.test(line),
+        line,
+      };
+    });
+    // Rules of the work tree's top alone are its whole state; the other sets are each a folder of one work tree
+    const needsTop = (texts: Record<string, string>) =>
+      "user" in texts || info in texts || Boolean(texts[""]?.includes("[attr]"));
+    const sets = Object.entries(files);
+    const inFolders = sets.filter(([, texts]) => !needsTop(texts));
+    const alone = kinds();
+    const together = kinds(inFolders.map((_, i) => `set${i}/`));
+    const states = [
+      { ...together, sets: inFolders.map(([, texts], i): [string, Record<string, string>] => [`set${i}/`, texts]) },
+      ...sets.filter(([, texts]) => needsTop(texts)).map(([, texts]) => ({ ...alone, sets: [["", texts]] as const })),
+    ];
+    expect([inFolders.length, states.length]).toEqual([17, 6]);
     const seen = new Set<string>();
-    for (const [set, line] of Object.entries(configs)) {
-      writeFileSync(
-        config,
-        `[core]\nattributesFile = ${user.replaceAll("\\", "/")}\nsafecrlf = false\n${line || "autocrlf = false"}\n`,
-      );
-      for (const [name, texts] of Object.entries(files)) {
-        writeFileSync(user, texts.user ?? "");
-        writeFileSync(join(dir, info), texts[info] ?? "");
-        writeFileSync(join(dir, ".gitattributes"), texts[""] ?? "# none\n");
-        writeFileSync(join(dir, "sub", ".gitattributes"), texts["sub/"] ?? "# none\n");
-
-        const paths = names.map((each) => join(dir, each));
-        const answers = new GitRepository({ root: dir, env }).statusSync(paths);
-        const expected = gitSays(dir, names, env, line.startsWith("autocrlf"));
-        expect(Object.fromEntries(names.map((each, i) => [each, answers[i]])), `${name} ${set}`).toEqual(expected);
-        for (const answer of answers) {
-          seen.add(answer);
-        }
+    for (const { dir, names, sets: laid } of states) {
+      writeFileSync(user, laid[0]![1].user ?? "");
+      writeFileSync(join(dir, info), laid[0]![1][info] ?? "");
+      for (const [top, texts] of laid) {
+        writeFileSync(join(dir, top, ".gitattributes"), texts[""] ?? "# none\n");
+        writeFileSync(join(dir, top, "sub", ".gitattributes"), texts["sub/"] ?? "# none\n");
+      }
+      const paths = names.map((name) => join(dir, name));
+      const answers = configs.map((config) => new GitRepository({ root: dir, env: config.env }).statusSync(paths));
+      const expected = await gitSays(dir, names, configs);
+      for (const [i, { line }] of configs.entries()) {
+        const ours = Object.fromEntries(names.map((name, k) => [name, answers[i]![k]]));
+        expect(ours, `${JSON.stringify(laid.map(([, texts]) => texts))} ${line}`).toEqual(expected[i]);
+      }
+      for (const answer of answers.flat()) {
+        seen.add(answer);
       }
     }
     expect([...seen].sort()).toEqual(["clean", "modified", "unknown"]);
@@ -949,9 +993,9 @@ describe("GitRepository.status", () => {
 
     expect({
       home: attributedAs("~/attributes", GIT_ENV),
-      noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: "" }),
+      noHome: attributedAs("~/attributes", { ...GIT_ENV, HOME: undefined, USERPROFILE: undefined }),
       absolute: attributedAs(attributes, GIT_ENV),
-    }).toEqual({ home: "unknown", noHome: "modified", absolute: "unknown" });
+    }).toEqual({ home: "unknown", noHome: "unknown", absolute: "unknown" });
   });
 
   it("answers unknown for an index holding an extension git must not skip", () => {
@@ -1468,7 +1512,6 @@ describe("GitRepository.status", () => {
       ),
     });
     const told = { "a.log": "ignored", "a.txt": "untracked", "t.log": "clean" };
-    const untold = { "a.log": "unknown", "a.txt": "unknown", "t.log": "clean" };
     const none = { "a.log": "unknown", "a.txt": "unknown", "t.log": "unknown" };
     const ask = (dir: string, options: GitStatusOptions & GitRepositoryOptions = {}) => {
       const answer = statuses(dir, names, { ...options, ignored: true });
@@ -1509,12 +1552,12 @@ describe("GitRepository.status", () => {
       headless: ask(headless),
     }).toEqual({
       refused: [none, none, none],
-      optionalNoHome: untold,
+      optionalNoHome: none,
       told,
       otherEnv: told,
-      byEnv: none,
-      byCommandLine: none,
-      otherHome: untold,
+      byEnv: { ...told, "a.txt": "ignored" },
+      byCommandLine: told,
+      otherHome: isWindows ? none : told,
       laterFormat: none,
       bare: none,
       elsewhere: none,
@@ -1550,6 +1593,11 @@ describe("GitRepository.status", () => {
       };
       const none = { "run.sh": "unknown", "a.log": "unknown", "a.txt": "unknown" };
       const status = "?? a.txt\n!! a.log\n";
+      const modeOff = {
+        git: status,
+        off: { "run.sh": "clean", "a.log": "untracked", "a.txt": "untracked" },
+        on: { "run.sh": "clean", "a.log": "ignored", "a.txt": "untracked" },
+      };
 
       expect({
         modeOn: asked(""),
@@ -1564,8 +1612,8 @@ describe("GitRepository.status", () => {
           on: { "run.sh": "modified", "a.log": "ignored", "a.txt": "untracked" },
         },
         byLink: { git: status, off: none, on: none },
-        otherHome: { git: status, off: none, on: none },
-        byPrefix: { git: status, off: none, on: none },
+        otherHome: modeOff,
+        byPrefix: modeOff,
         noEndQuote: { git: 128, off: none, on: none },
       });
     },

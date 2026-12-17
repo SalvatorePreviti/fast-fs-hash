@@ -77,6 +77,8 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   objects: string | undefined;
   /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
   alternates: string | undefined;
+  /** GIT_CONFIG_PARAMETERS, then the keys and values GIT_CONFIG_COUNT counts, in turn; `null`: git fails on these. */
+  config: readonly string[] | null | undefined;
 }
 
 /** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */
@@ -159,8 +161,6 @@ export type NativeGitDiffTreesArgs = [
   folders: readonly string[] | undefined,
   /** Whether git reads `refs/replace`. */
   replaced: boolean,
-  /** Whether the config files alone decide a file's attributes. */
-  attributes: boolean,
 ];
 
 /** One gitShortId call's. */
@@ -168,8 +168,6 @@ export type NativeGitShortIdArgs = [
   id: string,
   /** 0 = `core.abbrev`'s. */
   length: number,
-  /** Each `core.abbrev` the environment sets, after the config files'. */
-  abbrevs: readonly string[],
 ];
 
 /** What gitInfo gives: folders absolute and `/`-separated, `top` null without a work tree. */
@@ -551,8 +549,8 @@ export interface BindingExportNative {
   gitRefListSync(this: void, repository: NativeGitRepository, prefix: string): string | null;
   /** Per work tree its path, head, branch, marks (b: bare, d: detached, p: prunable, l: locked) and lock reason, each
    *  ended by NUL. */
-  gitWorktrees(this: void, repository: NativeGitRepository, envDecides: boolean): Promise<string | null>;
-  gitWorktreesSync(this: void, repository: NativeGitRepository, envDecides: boolean): string | null;
+  gitWorktrees(this: void, repository: NativeGitRepository): Promise<string | null>;
+  gitWorktreesSync(this: void, repository: NativeGitRepository): string | null;
   /** A line per revision: its id, empty for none, `?` where only git can tell. */
   gitResolve(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
   gitResolveSync(this: void, ...args: NativeGitRevisions): Buffer | null;

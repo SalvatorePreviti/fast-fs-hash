@@ -313,12 +313,17 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
   it("of several thousand names", () => {
     const many = repo(...init);
     const names = Array.from({ length: 4000 }, (_unused, at) => `refs/heads/${at % 7}/${at % 3 ? "x-" : "x/"}${at}`);
-    execFileSync("git", ["update-ref", "--stdin"], {
-      cwd: many.dir,
-      env: ENV,
-      input: names.map((name) => `create ${name} ${many.oid}\n`).join(""),
-    });
-    git(many.dir, "pack-refs", "--all");
+    if (init.includes("--ref-format=reftable")) {
+      execFileSync("git", ["update-ref", "--stdin"], {
+        cwd: many.dir,
+        env: ENV,
+        input: names.map((name) => `create ${name} ${many.oid}\n`).join(""),
+      });
+    } else {
+      // git makes a file and a lock per ref before it packs them: minutes on a busy disk
+      const lines = [...names].sort().map((name) => `${many.oid} ${name}\n`);
+      writeFileSync(join(many.git, "packed-refs"), `# pack-refs with: peeled fully-peeled sorted \n${lines.join("")}`);
+    }
 
     const listed = new GitRepository({ root: many.dir, env: ENV }).refListSync();
     expect(listed).toHaveLength(names.length + 1);
@@ -751,7 +756,9 @@ describe("GitRepository.refs, refList and worktrees", () => {
     }
     writeFileSync(join(gitDir, "config"), config);
     const named = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.ignorecase", GIT_CONFIG_VALUE_0: "true" };
-    expect(new GitRepository({ root: dir, env: envOf(named) }).worktreesSync()).toBeNull();
+    const ordered = new GitRepository({ root: dir, env: envOf(named) }).worktreesSync();
+    expect(ordered).toEqual(gitTrees(dir, envOf(named)));
+    expect(ordered).not.toEqual(gitTrees(dir, ENV));
   });
 
   it.runIf(process.platform === "darwin")("compose a decomposed name as git for macOS does", () => {

@@ -365,8 +365,12 @@ describe("GitRepository.untracked", () => {
     ["no git directory", (top) => rmSync(join(top, ".git", "HEAD"))],
     ["a work tree elsewhere", configure("[core]\n\tworktree = ../a\n")],
     ["an empty core.worktree", configure("[core]\n\tworktree =\n")],
-    ["rules under another user's home", configure("[core]\n\texcludesFile = ~nobody/ignore\n")],
-    ["rules where git is installed", configure("[core]\n\texcludesFile = %(prefix)/ignore\n")],
+    ["rules under the home of no user", configure("[core]\n\texcludesFile = ~no such user/ignore\n")],
+    [
+      "rules where a git not on PATH is installed",
+      configure("[core]\n\texcludesFile = %(prefix)/ignore\n"),
+      { env: { ...ENV, PATH: "", GIT_CONFIG_NOSYSTEM: "1" } },
+    ],
     ["a GIT_CONFIG_NOSYSTEM that is no boolean", () => {}, { env: { ...ENV, GIT_CONFIG_NOSYSTEM: "maybe" } }],
     ["a bare repository", configure("[core]\n\tbare = true\n")],
     ["ignored entries with no rules", () => {}, { ignored: true, excludeStandard: false }],
@@ -387,19 +391,6 @@ describe("GitRepository.untracked", () => {
       },
       { folders: ["C/in"] },
     ],
-    [
-      "config the environment counts",
-      () => {},
-      {
-        env: {
-          ...ENV,
-          GIT_CONFIG_COUNT: "1",
-          GIT_CONFIG_KEY_0: "core.excludesFile",
-          GIT_CONFIG_VALUE_0: join(TMP_DIR, "gone"),
-        },
-      },
-    ],
-    ["config git -c hands on", () => {}, { env: { ...ENV, GIT_CONFIG_PARAMETERS: "'core.ignorecase'='true'" } }],
     ["an absolute folder", () => {}, { folders: ["/gone"] }],
     ["a folder through ..", () => {}, { folders: ["a/../gone"] }],
     ["an empty folder name", () => {}, { folders: [""] }],
@@ -449,9 +440,10 @@ describe("GitRepository.untracked", () => {
   it("lists without the standard rules where only git can tell which file holds them", () => {
     const top = copy("commit");
     configure("[core]\n\texcludesFile = %(prefix)/ignore\n")(top);
-    const options = { excludeStandard: false };
-    expect(split(new GitRepository({ root: top, env: ENV, ...options }).untrackedSync({ ...options }))).toEqual(
-      listed(top, options),
+    const env = { ...ENV, PATH: "", GIT_CONFIG_NOSYSTEM: "1" };
+    expect(new GitRepository({ root: top, env }).untrackedSync()).toBeNull();
+    expect(split(new GitRepository({ root: top, env }).untrackedSync({ excludeStandard: false }))).toEqual(
+      listed(top, { excludeStandard: false }),
     );
   });
 

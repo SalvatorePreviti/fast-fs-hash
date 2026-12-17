@@ -765,7 +765,7 @@ namespace fast_fs_hash {
     /** treeLists_ for an event at `path` that came as `resolved`: a tree reached its folder through no link when the
      *  folder's resolved path is the tree root's with the same names below, so no folder is read (one replaced by a
      *  link since has its own event). */
-    bool treeListsEvent_(const std::string & path, std::string_view resolved) const {
+    bool treeListsEvent_(const std::string & path, std::string_view resolved) {
       if (std::ranges::binary_search(*this->treeRoots_, path)) {
         return true;
       }
@@ -793,7 +793,7 @@ namespace fast_fs_hash {
           return false;
         }
       }
-      return watch_tree_reaches(this->ignoreOrEmpty(), true, *this->treeRoots_, folder, true);
+      return watch_tree_reaches(this->ignoreOrEmpty(), true, *this->treeRoots_, folder, true, watch_entry_kind);
     }
 
     /** A structural folder change queues the folder for a scoped post-batch rescan (which also emits its

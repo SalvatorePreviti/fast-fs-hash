@@ -73,11 +73,11 @@ namespace fast_fs_hash {
     if (bare || !place.linked()) {
       return bare;
     }
-    const std::string none;
+    const GitEnv none;
     GitReads reads;
     GitConfig config;
     GitConfigEntries entries{.of = GitConfigFiles::FORMAT};
-    GitConfigScope scope{.home = none, .gitDir = place.commonDir, .commonDir = place.commonDir, .entries = &entries};
+    GitConfigScope scope{.env = none, .gitDir = place.commonDir, .commonDir = place.commonDir, .entries = &entries};
     git_config_read_(place.commonDir + "/config.worktree", config, reads, scope, GitConfigRole::WORKTREE);
     return entries.bare.value_or(false);
   }
@@ -127,8 +127,8 @@ namespace fast_fs_hash {
 
   /** The work trees of `repository`, the main one first, each as its path, head, branch,
    * marks (b: bare, d: detached, p: prunable, l: locked) and lock reason, all ended by NUL; none where only git can
-   * tell. `envDecides`: the environment itself sets config, which is not read. */
-  inline std::optional<std::string> git_worktrees_run(GitRepository & repository, bool envDecides) {
+   * tell. */
+  inline std::optional<std::string> git_worktrees_run(GitRepository & repository) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
     if (settings == nullptr || !settings->opens()) {
       return std::nullopt;
@@ -169,9 +169,6 @@ namespace fast_fs_hash {
       return a.path < b.path;
     };
     if (!std::is_sorted(trees.begin() + 1, trees.end(), byBytes)) {  // the two orders differ: core.ignoreCase decides
-      if (envDecides) {
-        return std::nullopt;
-      }
       const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL);
       if (whole == nullptr || whole->config.ignoreCase != 1) {
         sort(false);

@@ -617,10 +617,11 @@ for (const backend of WATCH_BACKENDS) {
       const recreated = await step();
       writeFileSync(join(target, "b.txt"), "22");
 
-      expect({ appeared, written, replaced, writtenAfterReplace, removed, recreated, last: await step() }).toEqual({
+      // A scan between the rename and the new file sees neither, and tells both.
+      expect([["update L/a.txt"], ["create L/a.txt", "delete L/a.txt"]]).toContainEqual(replaced);
+      expect({ appeared, written, writtenAfterReplace, removed, recreated, last: await step() }).toEqual({
         appeared: ["create L/a.txt"],
         written: ["update L/a.txt"],
-        replaced: ["update L/a.txt"],
         writtenAfterReplace: ["update L/a.txt"],
         removed: ["delete L/a.txt"],
         recreated: ["create L/b.txt"],

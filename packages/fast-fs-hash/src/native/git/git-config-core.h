@@ -46,7 +46,7 @@ namespace fast_fs_hash {
     const GitEnv & env = repository.env;
     std::shared_ptr<const GitSettings> settings = repository.openWhole(of);
     if (
-      settings == nullptr || settings->misplaced ||
+      settings == nullptr ||
       (of == GitConfigFiles::ALL && !env.hasConfigSystemFile && !env.noSystem && repository.systemUnknown())
     ) {
       return nullptr;

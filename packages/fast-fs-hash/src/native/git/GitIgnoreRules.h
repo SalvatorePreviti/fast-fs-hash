@@ -202,8 +202,7 @@ namespace fast_fs_hash {
         GitConfigEntries entries;
         git_read_configs_(this->env_, this->system_, this->xdgGit_, config, reads, gitDir, commonDir, &entries);
         files->failed = entries.failed;
-        files->told = !entries.failed && entries.opens(config.versioned) &&
-          git_rules_config_(entries.list, this->env_.home) == GitRulesConfig::TAKEN;
+        files->told = !entries.failed && entries.opens(config.versioned) && config.rules == GitRulesConfig::TAKEN;
         this->readTop_(*files, folder, commonDir, config);
       }
       if (files->top || !pruned) {
@@ -221,7 +220,6 @@ namespace fast_fs_hash {
       const std::optional<std::string> file = git_core_file_(
         config.hasExcludesFile ? &config.excludesFile : nullptr,
         this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore",
-        this->env_.home,
         top,
         files.reads
       );
@@ -231,11 +229,12 @@ namespace fast_fs_hash {
       }
     }
 
-    /** The lines of `path`: none of a file not there or that may not be read, as git. */
+    /** The lines of `path`: none of a file not there or that may not be read, as git, which fails on a folder named
+     *  for rules, but not on a .gitignore (`noFollow`) that is one. */
     static std::shared_ptr<const IgnoreRules> rules_(GitFolderFiles & files, const std::string & path, bool noFollow) {
       std::string text;
       const GitFileRead got = files.reads.read(path, text, noFollow);
-      if (got == GitFileRead::OTHER && git_stamp_(path, noFollow).present) [[unlikely]] {
+      if (got == GitFileRead::OTHER && git_stamp_(path, noFollow, !noFollow).present) [[unlikely]] {
         files.failed = true;
         files.told = false;
       }

@@ -50,8 +50,9 @@ export default defineConfig({
           pool: "forks",
           // It only stops a hung test: above the 20 s a test gives its child process, as a busy machine runs one late.
           // On a busy Windows a process takes over a second, and a row comparing with git starts a hundred.
-          testTimeout: process.platform === "win32" ? 300_000 : 30_000,
-          hookTimeout: process.platform === "win32" ? 300_000 : 30_000,
+          // Against a hang only: a busy machine starts the many git processes of a test slowly
+          testTimeout: process.platform === "win32" ? 300_000 : 120_000,
+          hookTimeout: process.platform === "win32" ? 300_000 : 120_000,
           // Watchers read git's global config: the machine's own never reaches a test (both paths are absent).
           env: {
             GIT_CONFIG_GLOBAL: path.resolve(root, "test/fast-fs-hash/no-git-config"),

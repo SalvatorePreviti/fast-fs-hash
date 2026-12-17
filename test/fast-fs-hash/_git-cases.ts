@@ -1,0 +1,422 @@
+import { execFile, execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
+
+import type {
+  GitConfigEntry,
+  GitConfigOptions,
+  GitDiffTreesOptions,
+  GitFileStatus,
+  GitRef,
+  GitTrackedOptions,
+  GitUntrackedOptions,
+  GitWorktree,
+} from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
+import { expect } from "vite-plus/test";
+
+import { gitIs } from "./_git-version";
+import { tmpRoot } from "./_tmp-root";
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** Where a question is asked: the folder git is started in, default the repository's, and its environment. */
+interface Asked {
+  readonly root?: string;
+  readonly env?: Env;
+}
+
+/** git init's options for git 2's formats and for git 3's, where the installed git knows the second (2.45). */
+export const FORMATS: readonly [name: string, init: readonly string[]][] = gitIs(45)
+  ? [
+      ["git 2's formats", ["--object-format=sha1", "--ref-format=files"]],
+      ["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]],
+    ]
+  : [["git 2's formats", []]];
+
+/** The states a letter of `git diff --name-status` stands for. */
+const DIFF_STATES: Readonly<Record<string, GitFileStatus>> = {
+  M: "modified",
+  T: "modified",
+  A: "added",
+  D: "deleted",
+  U: "unmerged",
+};
+
+const UNTRACKED_FORMS: readonly GitUntrackedOptions[] = [
+  {},
+  { directory: true },
+  { ignored: true },
+  { ignored: true, directory: true },
+  { excludeStandard: false },
+  { excludeStandard: false, directory: true },
+];
+
+const pathspecs = (folders: readonly string[] | undefined): string[] =>
+  folders === undefined ? [] : ["--", ...folders.map((name) => `:(top,literal)${name}`)];
+
+const namesOf = (listed: Buffer): string[] => listed.toString().split("\0").slice(0, -1);
+
+const zeroEnded = (names: readonly string[]): string => names.map((name) => `${name}\0`).join("");
+
+/**
+ * The repositories of one test file, and the questions asked both of git and of GitRepository there, git's answer being
+ * the one expected. git is started with no config but the repository's own and that of an empty home.
+ */
+export class GitCases {
+  /** The file's folder, `/`-separated; its home is `home` in it. */
+  public readonly dir: string;
+  public readonly env: Env;
+  #made = 0;
+
+  public constructor(name: string) {
+    const dir = tmpRoot(name).replaceAll("\\", "/");
+    this.dir = dir;
+    this.env = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+      HOME: `${dir}/home`,
+      XDG_CONFIG_HOME: `${dir}/home/xdg`,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_ATTR_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "a",
+      GIT_AUTHOR_EMAIL: "a@b.c",
+      GIT_COMMITTER_NAME: "a",
+      GIT_COMMITTER_EMAIL: "a@b.c",
+      GIT_AUTHOR_DATE: "1700000000 +0000",
+      GIT_COMMITTER_DATE: "1700000000 +0000",
+    };
+    this.clean();
+    mkdirSync(`${dir}/home`, { recursive: true });
+  }
+
+  public clean(): void {
+    rmSync(this.dir, { recursive: true, force: true });
+  }
+
+  /** What git prints, its last line end cut; throws where it fails. */
+  public git(cwd: string, ...args: string[]): string {
+    return this.gitIn(cwd, undefined, ...args);
+  }
+
+  /** {@link git} reading `input`. Without the upkeep a commit leaves running. */
+  public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
+    const all = ["-c", "maintenance.auto=false", ...args];
+    return execFileSync("git", all, { cwd, env: this.env, input, maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] })
+      .toString()
+      .trimEnd();
+  }
+
+  /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. */
+  public ask(cwd: string, args: readonly string[], env: Env = this.env, input = ""): Promise<Buffer | null> {
+    return new Promise((done, failed) => {
+      const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
+      const options = { cwd, env: own, encoding: "buffer", maxBuffer: 1 << 28 } as const;
+      const child = execFile("git", args, options, (error, out) => {
+        if (error !== null && typeof error.code !== "number") {
+          failed(error);
+        } else {
+          done(error === null || error.code === 1 ? out : null);
+        }
+      });
+      // git may end before it has read all, where it fails
+      child.stdin!.on("error", () => {});
+      child.stdin!.end(input);
+    });
+  }
+
+  /** A new repository on the branch main. */
+  public init(...options: string[]): string {
+    const dir = `${this.dir}/r${this.#made++}`;
+    this.git(this.dir, "init", "-q", "-b", "main", ...options, dir);
+    return dir;
+  }
+
+  /** A new repository whose one commit holds `files`. */
+  public repo(files: Readonly<Record<string, string | Buffer>>, ...options: string[]): string {
+    const dir = this.init(...options);
+    this.puts(dir, files);
+    this.git(dir, "add", "-A");
+    this.git(dir, "commit", "-q", "--allow-empty", "-m", "c");
+    return dir;
+  }
+
+  public puts(dir: string, files: Readonly<Record<string, string | Buffer>>): void {
+    for (const [name, text] of Object.entries(files)) {
+      const file = isAbsolute(name) ? name : join(dir, name);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+    }
+  }
+
+  /** Commits everything there is, and gives the commit's id. */
+  public commit(dir: string): string {
+    this.git(dir, "add", "-A");
+    this.git(dir, "commit", "-q", "--allow-empty", "-m", "c");
+    return this.git(dir, "rev-parse", "HEAD");
+  }
+
+  /** Stores `text` as a blob, and gives its id. */
+  public blob(dir: string, text: string | Buffer): string {
+    return this.gitIn(dir, text, "hash-object", "-w", "--no-filters", "--stdin");
+  }
+
+  public repository(root: string, env: Env = this.env): GitRepository {
+    return new GitRepository({ root, env });
+  }
+
+  /** The state of each of `names` by what git diff and git ls-files list; null where git fails. git diff may write the
+   *  stats it read to the index, so GitRepository is asked first. */
+  public async states(
+    dir: string,
+    names: readonly string[],
+    ignored = false,
+    env: Env = this.env,
+  ): Promise<GitFileStatus[] | null> {
+    const diff = ["diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-status", "-z"];
+    const others = ["ls-files", "-z", "--others"];
+    const [changes, entries, untracked, left] = await Promise.all([
+      this.ask(dir, diff, env),
+      this.ask(dir, ["ls-files", "-z"], env),
+      this.ask(dir, others, env),
+      ignored ? this.ask(dir, [...others, "--ignored", "--exclude-standard"], env) : Buffer.alloc(0),
+    ]);
+    if (changes === null || entries === null || untracked === null || left === null) {
+      return null;
+    }
+    const changed = new Map<string, GitFileStatus>();
+    const fields = namesOf(changes);
+    for (let i = 0; i < fields.length; i += 2) {
+      // An unmerged file that also differs from its own side is listed twice
+      if (changed.get(fields[i + 1]!) !== "unmerged") {
+        changed.set(fields[i + 1]!, DIFF_STATES[fields[i]!]!);
+      }
+    }
+    const tracked = new Set(namesOf(entries));
+    const folders = new Set(Array.from(tracked).flatMap((name) => parents(name)));
+    const unknown = new Set(namesOf(untracked));
+    const out = new Set(namesOf(left));
+    return names.map((name) => {
+      const state = changed.get(name);
+      if (state !== undefined) {
+        return state;
+      }
+      if (tracked.has(name)) {
+        return "clean";
+      }
+      if (unknown.has(name)) {
+        return out.has(name) ? "ignored" : "untracked";
+      }
+      return folders.has(name) ? "tracked" : "unknown";
+    });
+  }
+
+  /**
+   * Expects the state `expected` gives each name, git's and GitRepository's, `"unknown"` being one git lists nowhere.
+   * Those of `left`, git's answers too, are the ones GitRepository documents it leaves to git.
+   */
+  public async expectStates(
+    dir: string,
+    expected: Readonly<Record<string, GitFileStatus>>,
+    options: { readonly ignored?: boolean; readonly left?: Readonly<Record<string, GitFileStatus>> } & Asked = {},
+  ): Promise<void> {
+    const { ignored = false, left = {}, env = this.env, root = dir } = options;
+    const all = { ...expected, ...left };
+    const names = Object.keys(all);
+    const paths = names.map((name) => `${dir}/${name}`);
+    const ours = this.repository(root, env).statusSync(paths, { ignored });
+    const says = await this.states(dir, names, ignored, env);
+    const rows = (states: readonly GitFileStatus[] | null) => states?.map((state, i) => [names[i], state]) ?? null;
+    expect(rows(says), "git").toEqual(rows(Object.values(all)));
+    expect(rows(ours), "ours").toEqual(names.map((name) => [name, name in left ? "unknown" : expected[name]]));
+  }
+
+  /** Expects git's tracked names, with and without their entries, and gives them. */
+  public async expectTracked(dir: string, options: GitTrackedOptions = {}, asked: Asked = {}): Promise<string[]> {
+    const { root = dir, env = this.env } = asked;
+    const forms = [options, { ...options, stage: true }];
+    const says = await Promise.all(
+      forms.map((form) =>
+        this.ask(dir, ["ls-files", "-z", ...(form.stage ? ["-s"] : []), ...pathspecs(options.folders)], env),
+      ),
+    );
+    const repository = this.repository(root, env);
+    const texts = says.map((said) => said?.toString() ?? null);
+    expect(forms.map((form) => repository.trackedSync(form)?.toString() ?? null)).toEqual(texts);
+    return says[0] === null ? [] : namesOf(says[0]!);
+  }
+
+  /** Expects the entries git compares with nothing on disk, and gives them. */
+  public async expectUnchecked(dir: string): Promise<string[]> {
+    const tagged = namesOf((await this.ask(dir, ["ls-files", "-z", "-v"]))!);
+    const names = tagged.filter((line) => /^(?:[a-z]|S)/.test(line)).map((line) => line.slice(2));
+    expect(this.repository(dir).trackedSync({ unchecked: true })?.toString()).toEqual(zeroEnded(names));
+    return names;
+  }
+
+  /** Expects git's untracked names in every form of the list, and gives those of each form. */
+  public async expectUntracked(dir: string, folders?: readonly string[], asked: Asked = {}): Promise<string[][]> {
+    const { root = dir, env = this.env } = asked;
+    const says = await Promise.all(UNTRACKED_FORMS.map((form) => this.ask(dir, untrackedArgs(form, folders), env)));
+    const repository = this.repository(root, env);
+    const rows = (lists: readonly (Buffer | null)[]) =>
+      lists.map((list, i) => [JSON.stringify(UNTRACKED_FORMS[i]), list?.toString() ?? null]);
+    const ours = UNTRACKED_FORMS.map((form) => repository.untrackedSync(folders ? { ...form, folders } : form));
+    expect(rows(ours), `in ${folders?.join() ?? "every folder"}`).toEqual(rows(says));
+    return says.map((said) => (said === null ? [] : namesOf(said)));
+  }
+
+  /** Expects git's list of the changes between two trees, or a tree and the index, and gives git's. */
+  public async expectDiff(dir: string, options: GitDiffTreesOptions, asked: Asked = {}): Promise<string | null> {
+    const { root = dir, env = this.env } = asked;
+    const said = await this.ask(root, diffArgs(options), env);
+    const text = said?.toString("latin1") ?? null;
+    const ours = this.repository(root, env).diffTreesSync(options)?.toString("latin1") ?? null;
+    expect(ours, JSON.stringify(options)).toEqual(text);
+    return text;
+  }
+
+  /** The state of the attribute `name` git gives each path, relative to `root`. */
+  public async attributes(root: string, paths: readonly string[], name: string, env: Env = this.env) {
+    const said = await this.ask(root, ["check-attr", "-z", "--stdin", name], env, zeroEnded(paths));
+    return said === null ? null : namesOf(said).filter((_, i) => i % 3 === 2);
+  }
+
+  /** Expects git's states of the attribute `name`, and gives them by path. */
+  public async expectAttributes(
+    root: string,
+    paths: readonly string[],
+    name = "k",
+    env: Env = this.env,
+  ): Promise<Record<string, string>> {
+    const says = (await this.attributes(root, paths, name, env))!;
+    const ours = this.repository(root, env).attributeSync(
+      paths.map((path) => `${root}/${path}`),
+      name,
+    );
+    const rows = (states: readonly (string | null)[]) => states.map((state, i) => [paths[i], state]);
+    expect(rows(ours), name).toEqual(rows(says));
+    return Object.fromEntries(paths.map((path, i) => [path, says[i]!]));
+  }
+
+  /** Expects of each path, relative to `root`, whether git check-ignore --no-index says it is, and gives those. */
+  public async expectIgnored(root: string, paths: readonly string[], env: Env = this.env): Promise<string[]> {
+    const said = await this.ask(root, ["check-ignore", "--no-index", "-z", "--stdin"], env, zeroEnded(paths));
+    const ignored = new Set(namesOf(said!));
+    const ours = this.repository(root, env).isIgnoredSync(paths.map((path) => `${root}/${path}`));
+    expect(paths.map((path, i) => [path, ours[i]])).toEqual(paths.map((path) => [path, ignored.has(path)]));
+    return paths.filter((path) => ignored.has(path));
+  }
+
+  /** The entries git config lists; null where git fails. */
+  public async configEntries(
+    root: string,
+    local: GitConfigOptions["local"] = false,
+    env: Env = this.env,
+  ): Promise<GitConfigEntry[] | null> {
+    const scope = local === "worktree" || local === false ? [] : ["--local", "--includes"];
+    const said = await this.ask(root, ["config", ...scope, "--list", "-z"], env);
+    return (
+      said &&
+      namesOf(said).map((entry): GitConfigEntry => {
+        const end = entry.indexOf("\n");
+        return end < 0 ? [entry, null] : [entry.slice(0, end), entry.slice(end + 1)];
+      })
+    );
+  }
+
+  /** Expects the object git finds by each name, and its list of the refs below each prefix; gives the last list. */
+  public async expectRefs(
+    root: string,
+    names: readonly string[],
+    prefixes: readonly string[] = ["refs/"],
+    env: Env = this.env,
+  ): Promise<GitRef[]> {
+    const repository = this.repository(root, env);
+    const ours = repository.refsSync(names);
+    const [found, ...lists] = await Promise.all([
+      this.ask(root, ["cat-file", "--batch-check=%(objectname)", "-z"], env, zeroEnded(names)),
+      ...prefixes.map((prefix) => this.refList(root, prefix, env)),
+    ]);
+    const oids = found?.toString().split("\n");
+    expect(ours?.map((ref, i) => [names[i], ref?.oid ?? null])).toEqual(
+      oids && names.map((name, i) => [name, oids[i]!.includes(" ") ? null : oids[i]]),
+    );
+    expect(prefixes.map((prefix) => [prefix, repository.refListSync({ prefix })])).toEqual(
+      prefixes.map((prefix, i) => [prefix, lists[i]]),
+    );
+    return lists.at(-1) ?? [];
+  }
+
+  /** The refs git for-each-ref lists at and below `prefix`; null where it fails. */
+  public async refList(root: string, prefix: string, env: Env = this.env): Promise<GitRef[] | null> {
+    const format = "--format=%(objectname) %(refname) %(symref)";
+    const said = await this.ask(root, ["for-each-ref", format, ...(prefix ? [prefix] : [])], env);
+    return (
+      said &&
+      said
+        .toString()
+        .split("\n")
+        .slice(0, -1)
+        .map((line) => {
+          const [oid, name, target] = line.split(" ");
+          return { name: name!, oid: oid!, target: target || null };
+        })
+    );
+  }
+
+  /** Expects git's list of the work trees, asked in `root`, and gives it. */
+  public async expectWorktrees(root: string, env: Env = this.env): Promise<GitWorktree[]> {
+    const said = await this.ask(root, ["worktree", "list", "--porcelain", "-z"], env);
+    const trees = said && said.toString().split("\0\0").slice(0, -1).map(worktreeOf);
+    expect(this.repository(root, env).worktreesSync(), root).toEqual(trees);
+    return trees ?? [];
+  }
+}
+
+function parents(name: string): string[] {
+  const parts = name.split("/").slice(0, -1);
+  return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+}
+
+function untrackedArgs(form: GitUntrackedOptions, folders: readonly string[] | undefined): string[] {
+  const args = ["ls-files", "-z", "--others"];
+  if (form.excludeStandard !== false) {
+    args.push("--exclude-standard");
+  }
+  if (form.ignored) {
+    args.push("--ignored");
+  }
+  if (form.directory) {
+    args.push("--directory");
+  }
+  return args.concat(pathspecs(folders));
+}
+
+function diffArgs({ from, to, format = "raw", filter, renames, folders }: GitDiffTreesOptions): string[] {
+  const args = ["diff", format === "raw" ? "--raw" : `--${format}`, "--no-abbrev", "-z", "--ignore-submodules=none"];
+  args.push(...(renames ? ["-M", "-l0"] : ["--no-renames"]));
+  if (filter !== undefined) {
+    args.push(`--diff-filter=${filter}`);
+  }
+  return args.concat(to === undefined ? ["--cached", from] : [from, to], pathspecs(folders));
+}
+
+/** A work tree of git worktree list, its lines each ended by a NUL. */
+function worktreeOf(record: string): GitWorktree {
+  const fields = new Map(
+    record.split("\0").map((line): [string, string] => {
+      const end = line.indexOf(" ");
+      return end < 0 ? [line, ""] : [line.slice(0, end), line.slice(end + 1)];
+    }),
+  );
+  const head = fields.get("HEAD");
+  return {
+    path: fields.get("worktree")!,
+    head: head === undefined || /^0+$/.test(head) ? null : head,
+    branch: fields.get("branch") ?? null,
+    bare: fields.has("bare"),
+    detached: fields.has("detached"),
+    locked: fields.get("locked") ?? null,
+    prunable: fields.has("prunable"),
+  };
+}

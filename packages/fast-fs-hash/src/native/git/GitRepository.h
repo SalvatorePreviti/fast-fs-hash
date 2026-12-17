@@ -57,13 +57,15 @@ namespace fast_fs_hash {
     GitConfig config;
     GitConfigEntries entries;
     std::string top;  // where git puts the work tree, its links followed; empty: none
-    bool misplaced = false;  // core.worktree leads to no folder
-    GitRulesConfig rulesConfig = GitRulesConfig::UNTOLD;  // of every entry's read
+    bool misplaced = false;  // core.worktree leads to no folder: git fails
+    GitRulesConfig rulesConfig = GitRulesConfig::REFUSED;  // of every entry's read
     std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
     GitReads reads;
 
     /** Whether git opens the repository, as far as this read tells. */
-    bool opens() const noexcept { return !this->entries.failed && this->entries.opens(this->config.versioned); }
+    bool opens() const noexcept {
+      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.versioned);
+    }
 
     /** Whether the work tree is the folder the repository was found by: one put elsewhere is not looked into. `/` never
      *  is one, as for git_work_tree_tops. */
@@ -198,6 +200,7 @@ namespace fast_fs_hash {
       settings->place = at;
       settings->entries.of = files;
       static const GitSystemFiles none;
+      const bool inside = place.treeless && place.root == place.gitDir;
       const bool dotGit = place.root == place.top && place.spelled != place.top && place.gitDir == place.top + "/.git";
       git_read_configs_(
         this->env,
@@ -208,7 +211,10 @@ namespace fast_fs_hash {
         place.gitDir,
         place.commonDir,
         &settings->entries,
-        dotGit ? place.spelled + "/.git" : std::string()
+        inside     ? this->asked
+          : dotGit ? place.spelled + "/.git"
+                   : std::string(),
+        inside
       );
       if (place.named || (!config.bare && !config.worktree)) {
         settings->top = place.top;
@@ -219,7 +225,7 @@ namespace fast_fs_hash {
         settings->misplaced = settings->top.empty();
       }
       if (files == GitConfigFiles::ALL) {
-        settings->rulesConfig = git_rules_config_(settings->entries.list, this->env.home);
+        settings->rulesConfig = config.rules;
         settings->rules = std::make_shared<GitIgnoreRules>(
           this->env,
           this->system(),
@@ -402,7 +408,7 @@ namespace fast_fs_hash {
   /** `repository`'s into `out`; false where git fails or only git can tell. */
   inline bool git_info_run(GitRepository & repository, GitInfo & out) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens() || settings->misplaced) {
+    if (settings == nullptr || !settings->opens()) {
       return false;
     }
     const GitPlace & place = *settings->place;
