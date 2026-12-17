@@ -36,11 +36,12 @@ namespace fast_fs_hash {
       return this->resolve_(revision, oid, means, given);
     }
 
-    /** The commit `revision` is or leads to; NONE too where it leads to another object. */
-    GitFound commit(std::string_view revision, uint32_t & commit) {
+    /** The commit `revision` is or leads to; NONE too where it leads to another object. `means`: of a
+     *  short id. */
+    GitFound commit(std::string_view revision, uint32_t & commit, Means means) {
       uint8_t oid[GIT_OID_MAX];
       bool given = false;
-      const GitFound found = this->resolve_(revision, oid, Means::COMMIT, given);
+      const GitFound found = this->resolve_(revision, oid, means, given);
       return found == GitFound::YES ? this->commits_.peel(oid, given, commit) : found;
     }
 

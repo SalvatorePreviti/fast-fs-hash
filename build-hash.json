@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "6405733086e9d77d95093881a5d813c918cb6136fb2d9016c39a0ba6b7435d03",
+      "sha256": "ef69fc453e7679d166c734f085e689a4ad8d6d395d1eaa3e6c91e6ce848324be",
       "bytes": 102191,
       "lines": 2929
     },
@@ -174,9 +174,9 @@
         "lines": 178
       },
       "binding.cpp": {
-        "sha256": "804b487b18f9b2b9860137d8065a57894d5c8f828b2c7f4b14899203b1ac33f0",
-        "bytes": 16168,
-        "lines": 286
+        "sha256": "1154cdb7a2fdd29e723ff23a3f4996ee2314181fc7c28cea82a6b750add364e9",
+        "bytes": 16258,
+        "lines": 290
       },
       "core/AddonData.h": {
         "sha256": "9a5b4ace274d92194dec7c470ee23d33c6d60e01b1bb537e2ef3201c40d39158",
@@ -409,9 +409,9 @@
         "lines": 481
       },
       "git/git-history-binding.h": {
-        "sha256": "ffdff5820d709fb6b2a2ef5df559940044fce699e2baa5ac28625239952ae7a4",
-        "bytes": 12902,
-        "lines": 318
+        "sha256": "c80a751038fb1ff5962289055b6a99fad05c328e1234af3d184686cd645ccc84",
+        "bytes": 13247,
+        "lines": 325
       },
       "git/git-history-core.h": {
         "sha256": "4d800d3ce404f1d0305d1f1804edbd6da66d826264889a7b8b142b9c469832ab",
@@ -469,9 +469,9 @@
         "lines": 171
       },
       "git/git-revision-core.h": {
-        "sha256": "14ea1663fa8684afaf3f813c1ff3212dd718d195ebfb229b702210980e058ebd",
-        "bytes": 10984,
-        "lines": 283
+        "sha256": "00cdedbd12b696a9feacfd78069d7b75da7622c5a00bd503468878024a2136f2",
+        "bytes": 11021,
+        "lines": 284
       },
       "git/git-short-id-core.h": {
         "sha256": "5b560ead66922768d623a3f70b87527fc4e70db031bf93179b241c89ce5d7622",

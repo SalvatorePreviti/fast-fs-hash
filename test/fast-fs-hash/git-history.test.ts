@@ -4,9 +4,13 @@ import { join } from "node:path";
 
 import type { GitTreeListOptions } from "fast-fs-hash/git-history";
 import {
+  gitAheadBehindSync,
+  gitIsAncestorSync,
   gitLogSync,
+  gitMergeBasesSync,
   gitRead,
   gitReadSync,
+  gitRefsMergedSync,
   gitResolve,
   gitResolveSync,
   gitTree,
@@ -189,6 +193,15 @@ describe.each(FORMATS)("gitResolve, in %s", (_, formats) => {
     expect(chosen).toBeGreaterThan(10);
     const commit = shared.find((digits) => parsed(dir, `${digits}^0`) !== null)!;
     expect(gitLogSync({ ...at(dir), from: commit })).toEqual(git.lines(dir, "log", "--format=%H", commit));
+    const counts = git.line(dir, "rev-list", "--left-right", "--count", `${commit}...b499`).split("\t").map(Number);
+    expect(gitAheadBehindSync(commit, "b499", at(dir))).toEqual({ ahead: counts[0], behind: counts[1] });
+    // these take no such id, whatever it could only mean
+    expect(git.ask(dir, ["merge-base", "--all", commit, "b499"])).toBeNull();
+    expect(gitMergeBasesSync(commit, "b499", at(dir))).toBeNull();
+    expect(git.ask(dir, ["merge-base", "--is-ancestor", commit, "b499"])).toBeNull();
+    expect(gitIsAncestorSync(commit, "b499", at(dir))).toBeNull();
+    expect(git.ask(dir, ["for-each-ref", `--merged=${commit}`])).toBeNull();
+    expect(gitRefsMergedSync({ ...at(dir), mergedInto: commit })).toBeNull();
   });
 
   it("reads a linked work tree and a bare repository, found from a folder in it too", () => {

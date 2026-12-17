@@ -67,11 +67,16 @@ namespace fast_fs_hash {
 
     /** The commit each of `names` means into `out`; false where one means none. `others`: one that means another
      *  object is left out, as git log does. */
-    bool commitsOf(const std::vector<std::string> & names, std::vector<uint32_t> & out, bool others = false) const {
+    bool commitsOf(
+      const std::vector<std::string> & names,
+      std::vector<uint32_t> & out,
+      GitRevisions::Means means,
+      bool others = false
+    ) const {
       for (const std::string & name : names) {
         uint32_t commit = 0;
         uint8_t oid[GIT_OID_MAX];
-        const GitFound found = this->revisions_->commit(name, commit);
+        const GitFound found = this->revisions_->commit(name, commit, means);
         if (found == GitFound::YES) {
           out.push_back(commit);
         } else if (
@@ -173,14 +178,15 @@ namespace fast_fs_hash {
     };
   }
 
-  /** A query about two commits, (…, left, right). */
-  template <auto Ask>
+  /** A query about two commits, (…, left, right). `MEANS`: of a short id; merge-base and --merged take one of several
+   *  objects for none, where a range takes the one commit. */
+  template <auto Ask, GitRevisions::Means MEANS = GitRevisions::Means::ANY>
   static GitHistoryQuery git_pair_call_(const Napi::CallbackInfo & info) {
     return [names = std::vector<std::string>{
               git_text_(info[GIT_HISTORY_ENV_END]), git_text_(info[GIT_HISTORY_ENV_END + 1])
             }](const GitHistoryRepository & git, std::string & out) {
       std::vector<uint32_t> two;
-      return git.commitsOf(names, two) && Ask(git, two[0], two[1], out);
+      return git.commitsOf(names, two, MEANS) && Ask(git, two[0], two[1], out);
     };
   }
 
@@ -227,7 +233,8 @@ namespace fast_fs_hash {
       GitLogOptions options{.firstParent = firstParent, .limit = limit, .message = filtered ? &filter : nullptr};
       std::vector<uint32_t> commits;
       if (
-        !git.commitsOf(from, options.from, true) || !git.commitsOf(without, options.without, true) ||
+        !git.commitsOf(from, options.from, GitRevisions::Means::COMMIT, true) ||
+        !git.commitsOf(without, options.without, GitRevisions::Means::COMMIT, true) ||
         !git_log_(git.commits(), options, commits)
       ) {
         return false;
@@ -243,7 +250,7 @@ namespace fast_fs_hash {
             name = git_text_(info[GIT_HISTORY_ENV_END + 1])](const GitHistoryRepository & git, std::string & out) {
       uint32_t commit = 0;
       std::string refs;
-      if (git.revisions().commit(name, commit) != GitFound::YES) {
+      if (git.revisions().commit(name, commit, GitRevisions::Means::ANY) != GitFound::YES) {
         return false;
       }
       git.refs().list(prefix, refs);

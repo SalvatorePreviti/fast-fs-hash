@@ -210,9 +210,13 @@ namespace {
       exports.Set(
         "gitIsAncestorSync", Napi::Function::New(env, bindGitHistorySync<git_pair_call_<git_is_ancestor_ask_>>)
       );
-      exports.Set("gitAheadBehind", Napi::Function::New(env, bindGitHistory<git_pair_call_<git_ahead_behind_ask_>>));
       exports.Set(
-        "gitAheadBehindSync", Napi::Function::New(env, bindGitHistorySync<git_pair_call_<git_ahead_behind_ask_>>)
+        "gitAheadBehind",
+        Napi::Function::New(env, bindGitHistory<git_pair_call_<git_ahead_behind_ask_, GitRevisions::Means::COMMIT>>)
+      );
+      exports.Set(
+        "gitAheadBehindSync",
+        Napi::Function::New(env, bindGitHistorySync<git_pair_call_<git_ahead_behind_ask_, GitRevisions::Means::COMMIT>>)
       );
       exports.Set("gitLog", Napi::Function::New(env, bindGitHistory<git_log_call_>));
       exports.Set("gitLogSync", Napi::Function::New(env, bindGitHistorySync<git_log_call_>));
