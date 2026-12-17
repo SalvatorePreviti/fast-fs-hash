@@ -486,11 +486,23 @@ namespace fast_fs_hash {
       }
       std::unordered_map<std::string, FileMeta> before;
       if (anyOld) {
-        for (auto it = this->known_.begin(); it != this->known_.end();) {
-          if (unit_covering_(outer, it->first) != nullptr) {
-            before.insert(this->known_.extract(it++));
-          } else {
-            ++it;
+        // A root that was a file and is one has its own entry alone: an atomic save of it passes over no tree's.
+        const bool files = std::ranges::all_of(outer, [this](const std::string & path) {
+          const auto it = this->known_.find(path);
+          FileMeta now;
+          return it != this->known_.end() && !it->second.isDir && poll_stat_file(path.c_str(), now, true);
+        });
+        if (files) {
+          for (const std::string & path : outer) {
+            before.insert(this->known_.extract(path));
+          }
+        } else {
+          for (auto it = this->known_.begin(); it != this->known_.end();) {
+            if (unit_covering_(outer, it->first) != nullptr) {
+              before.insert(this->known_.extract(it++));
+            } else {
+              ++it;
+            }
           }
         }
         this->unwatchUnder_(outer);
@@ -742,6 +754,7 @@ namespace fast_fs_hash {
     /** Rebuild the baseline `known_` set (emits nothing); `links`: the links the walk followed or found dangling. */
     void baselineKnown_(WalkLinks * links = nullptr) {
       this->known_.clear();
+      std::vector<std::string> missing;
       if (this->treeRoots_ && !this->treeRoots_->empty()) {
         watch_scan_roots(
           *this->treeRoots_,
@@ -751,8 +764,12 @@ namespace fast_fs_hash {
           this->directories_,
           false,
           links,
-          &this->walksStopped_
+          &this->walksStopped_,
+          &missing
         );
+      }
+      for (const std::string & root : missing) {
+        this->w_->rootAway(root);
       }
       if (this->members_) {
         this->scanMembers_(this->known_);
@@ -846,8 +863,8 @@ namespace fast_fs_hash {
     }
 
     /** The roots a read found not resolving (keepRoot_), walked again and diffed where they resolve at this check: one
-     *  back unchanged moved nothing the presence check sees. One still gone is the presence check's (a root back
-     * between this stat and the presence stat is missed: a race). On the backend's thread, at its resolutions. */
+     *  back unchanged moved nothing the presence check sees. One still gone is the presence check's (rootAway). On the
+     *  backend's thread, at its resolutions. */
     void rewalkKeptRoots_(std::vector<RawEvent> & out) {
       if (this->keptRoots_.empty()) [[likely]] {
         return;
@@ -855,11 +872,31 @@ namespace fast_fs_hash {
       std::vector<std::string> back;
       back.swap(this->keptRoots_);  // the walk below may record a root gone again
       std::erase_if(back, [this](const std::string & root) {
-        return !this->isRoot_(root) ||
-          !watch_resolves(root.c_str());  // a retarget's, or still gone: the presence check's
+        if (!this->isRoot_(root)) {
+          return true;  // a retarget's
+        }
+        const bool gone = !watch_resolves(root.c_str());
+        if (gone) {
+          this->w_->rootAway(root);
+        }
+        return gone;
       });
       if (!back.empty()) {
         this->refilter_(outermost_(back), out);
+      }
+    }
+
+    /** A rebuild's `read` of root `root`, whether it found it: not resolving, the next check moves it (rootAway); back
+     *  only since, or one that cannot be read, it is read again, once. */
+    template <typename Read>
+    void readRoot_(const std::string & root, const Read & read) {
+      if (read()) [[likely]] {
+        return;
+      }
+      if (watch_resolves(root.c_str())) {
+        read();
+      } else {
+        this->w_->rootAway(root);
       }
     }
 

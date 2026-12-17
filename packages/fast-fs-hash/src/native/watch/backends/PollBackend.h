@@ -2327,6 +2327,20 @@ namespace fast_fs_hash {
     return moved;
   }
 
+  inline void Watcher::takeRootsAway_() {
+    std::vector<std::string> away;
+    {
+      const std::scoped_lock lk(this->inboxMu_);
+      away.swap(this->rootsAway_);
+    }
+    for (const std::string & root : away) {
+      const auto it = this->presence_.find(root);
+      if (it != this->presence_.end() && it->second.kind != WatchRootKind::Absent) {
+        it->second.lost = true;
+      }
+    }
+  }
+
   inline void Watcher::checkPresence_(bool barrier) {
     if (this->closing_) {
       return;
@@ -2334,6 +2348,7 @@ namespace fast_fs_hash {
     if (this->backend_) {
       this->backend_->checkResolutions(barrier);
     }
+    this->takeRootsAway_();
     std::vector<std::string> moved;
     for (auto & kv : this->presence_) {
       if (watch_presence_step_(kv.first, kv.second)) {

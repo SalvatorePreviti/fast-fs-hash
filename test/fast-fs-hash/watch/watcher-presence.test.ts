@@ -759,6 +759,30 @@ for (const backend of WATCH_BACKENDS) {
       });
     });
 
+    it("reports what changed once a root's parent is swapped for a folder already holding a root", async () => {
+      const base = freshDir();
+      const root = join(base, "p", "root");
+      mkdirSync(root, { recursive: true });
+      mkdirSync(join(base, "p-new", "root"), { recursive: true });
+      writeFileSync(join(root, "a.txt"), "1");
+      writeFileSync(join(base, "p-new", "root", "b.txt"), "1");
+      const batches = await startCollect(opts({ paths: root }));
+      const w = watchers[watchers.length - 1];
+      const step = stepper(batches, base);
+
+      renameSync(join(base, "p"), join(base, "p-old"));
+      renameSync(join(base, "p-new"), join(base, "p"));
+      await w.flush();
+      const swapped = step();
+      writeFileSync(join(root, "b.txt"), "22");
+      await w.flush();
+
+      expect({ swapped, written: step() }).toEqual({
+        swapped: ["create p/root/b.txt", "delete p/root/a.txt"],
+        written: ["update p/root/b.txt"],
+      });
+    });
+
     it("watches a root again once its parent is moved away after a change inside it was delivered", async () => {
       const base = freshDir();
       const root = join(base, "p", "root");

@@ -100,9 +100,9 @@ namespace fast_fs_hash {
     /** The stream stays: added members are baselined, removed ones forgotten. */
     void onMembersChanged() override { this->switch_(nullptr); }
 
-    /** The stream follows paths: a root replaced in place needs nothing. One whose realpath moved (removed, created, a
-     *  link retargeted) streams under its new physical path, its tree rescanned and diffed (with followSymlinks, from
-     *  the outermost root over it); with files listed every root, trees' and members' folders, is re-walked. */
+    /** The tree of each moved root is rescanned and diffed (with followSymlinks, from the outermost root over it): a
+     *  folder above it renamed sent no event. The stream follows paths, so only a root whose realpath moved needs a new
+     *  one; with files listed every root, trees' and members' folders, is streamed and walked again. */
     void onPresenceChanged(const std::vector<std::string> & moved, bool /*targetsChanged*/) override {
       this->switch_(&moved);
     }
@@ -578,7 +578,14 @@ namespace fast_fs_hash {
       this->rootRealIds_.clear();
       this->rootRealIds_.reserve(this->rootReal_.size());
       struct stat st;
-      for (const std::string & real : this->rootReal_) {
+      for (size_t i = 0; i < this->rootReal_.size(); ++i) {
+        std::string & real = this->rootReal_[i];
+        if (real.empty()) [[unlikely]] {
+          const std::string & root = (*this->roots_)[i];
+          this->readRoot_(root, [&] {
+            return watch_realpath(root.c_str(), real);
+          });
+        }
         const bool named = !real.empty() && ::lstat(real.c_str(), &st) == 0;
         this->rootRealIds_.emplace_back(
           named ? static_cast<uint64_t>(st.st_dev) : 0, named ? static_cast<uint64_t>(st.st_ino) : 0
@@ -1053,8 +1060,9 @@ namespace fast_fs_hash {
         self->rediffMembers_(*old.members);
         rewalked = false;
       } else {
-        if (newStream) {
-          unitsWalked = self->rediffUnits_(old.roots, oldReal, out, nullptr, walkLinks);
+        if (newStream || call->moved != nullptr) {
+          unitsWalked =
+            self->rediffUnits_(old.roots, newStream ? oldReal : self->rootReal_, out, call->moved, walkLinks);
           std::ranges::sort(unitsWalked);  // refollow_ reads them in string order
           unitsOnly = walkLinks != nullptr;
         }
