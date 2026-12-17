@@ -816,19 +816,19 @@ namespace fast_fs_hash {
 
     static void deliver_async_cb_(uv_async_t * handle) { static_cast<Watcher *>(handle->data)->drainInbox_(); }
 
-    /** Replace the backend by a PollBackend seeded with its baseline (defined in PollBackend.h). */
+    /** Replace the backend by a PollBackend seeded with its baseline (defined in Watcher_impl.h). */
     void swapToPoll_();
 
     /** On the thread meeting barrier `seq` (`backend`'s, owning its baseline): the baseline serialized
-     *  for each snapshot asked at or before it (defined in PollBackend.h). */
+     *  for each snapshot asked at or before it (defined in Watcher_impl.h). */
     void takeSnapshots_(uint64_t seq, IWatchBackend * backend);
 
     /** Loop thread: each ask's promise resolved with its snapshot (a Buffer) or its paths (getWatched), or rejected
-     *  once closing (defined in PollBackend.h). */
+     *  once closing (defined in Watcher_impl.h). */
     void settleSnapshots_(Napi::Env env, std::vector<SnapshotAsk> & due) const;
 
     /** On the start task, before the backend's baseline: the snapshot read and parsed into restore_, or reported
-     *  through onError (defined in PollBackend.h). */
+     *  through onError (defined in Watcher_impl.h). */
     void loadSnapshot_();
 
     /** `baseline` diffed against restore_ under the paths both watch, pushed to the core; restore_ freed. */
@@ -995,7 +995,7 @@ namespace fast_fs_hash {
     std::vector<std::string> refreshPresence_();
 
     /** Stat every root; let the backend rewatch every root that moved (onPresenceChanged), which reports what
-     *  changed, the root's own path included. Defined in PollBackend.h. */
+     *  changed, the root's own path included. Defined in Watcher_impl.h. */
     void checkPresence_(bool barrier);
 
     /** Each root rootAway() named is moved by this check, but one recorded absent: its return moves it, and a root

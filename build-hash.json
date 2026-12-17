@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "218f95c7ae2fd07bdc8d007e1372ddb8aa3a13e7cf9f637a344c7f010bf081fb",
+      "sha256": "25f7d29cf3502d0fee0d372113348248ada0e8b6962fb41f9160305b44a557fb",
       "bytes": 102237,
       "lines": 2930
     },
@@ -24,7 +24,7 @@
   },
   "source": {
     "_description": "Source files by category. Discovered via glob, sorted alphabetically.",
-    "files": 186,
+    "files": 189,
     "ts": {
       "core/functions.ts": {
         "sha256": "61be75b0dbd6de7d8a98f5fdbb166352b9656a33b4049490a934f57ecfb0a3fd",
@@ -749,8 +749,8 @@
         "lines": 146
       },
       "watch/WatchSnapshot.h": {
-        "sha256": "0625bf4ad38205668bd6e7da442e8b4afb3b1cf2e6b36b471cf2ba7be9f492b6",
-        "bytes": 5569,
+        "sha256": "275e23474f115181907816b588f8f0e6a3de8934de5ba2bdf0a83f0a8901d23c",
+        "bytes": 5549,
         "lines": 168
       },
       "watch/WatchSnapshotFormat.h": {
@@ -764,9 +764,14 @@
         "lines": 289
       },
       "watch/Watcher.h": {
-        "sha256": "e98789ea89c83600225fee69b8fe1f329ed23e0281e43fcd4a208d4935e9b03e",
-        "bytes": 75462,
+        "sha256": "d18d14243c6c4590c5f2f52eabe379ac6b12f2e37719808fece58850aea2292f",
+        "bytes": 75467,
         "lines": 1625
+      },
+      "watch/Watcher_impl.h": {
+        "sha256": "edff952b13da60e32eb9cdd00de3a0071f86902652abbdab3097698781b8f3e7",
+        "bytes": 13217,
+        "lines": 350
       },
       "watch/backends/FSEventsBackend.h": {
         "sha256": "ae224f4abf7da0f73883eac326787bd68049fc29d43091719e594b0ab40491a0",
@@ -774,13 +779,13 @@
         "lines": 1292
       },
       "watch/backends/InotifyBackend.h": {
-        "sha256": "5617419fbca50a07be3b65f4681ec86a255cc65693b99c3fc632c0b87bd361f3",
-        "bytes": 27570,
+        "sha256": "07277105b082017cf0e6ebf54a49adb296a7d89f25105f2b4a90806c44eb2e34",
+        "bytes": 27589,
         "lines": 628
       },
       "watch/backends/KqueueBackend.h": {
-        "sha256": "91182503c400d4d296f917c972b3cac497ef7a81c22698a121e485020a0f2d29",
-        "bytes": 44878,
+        "sha256": "5af0c150b25590912b34b4b268059d325aaca349246af3b6eedce327aaf2ac90",
+        "bytes": 44879,
         "lines": 990
       },
       "watch/backends/LoopFdBackend.h": {
@@ -789,14 +794,14 @@
         "lines": 231
       },
       "watch/backends/PollBackend.h": {
-        "sha256": "de1f0f5e987f6f517169cc3c092639973b4028efcff75f017f9eeddb98dcb40b",
-        "bytes": 97151,
-        "lines": 2385
+        "sha256": "865acb1093081e40b1a5d6762ac23d9870a92b356694064349bb1caeb20ab522",
+        "bytes": 18412,
+        "lines": 419
       },
       "watch/backends/SnapshotBackendBase.h": {
-        "sha256": "5be086b89d2d724b71f723744f925767a633645a36884a609d59928c394b6961",
-        "bytes": 77911,
-        "lines": 1793
+        "sha256": "c40b442b1a96df8af1473138ccfc0303fb0e9d437763da78ddc5594ae5f1886c",
+        "bytes": 77918,
+        "lines": 1795
       },
       "watch/backends/WatchBackendBase.h": {
         "sha256": "eeec03be74a0dd539de5b14d2937409bfa00265fbf156ac54d4b2a43ed2fc9ae",
@@ -804,14 +809,24 @@
         "lines": 207
       },
       "watch/backends/Win32Backend.h": {
-        "sha256": "be865df5a46faee4b69b1e81b7b7316379d4a220a0d2c586c4d290ed0718581c",
-        "bytes": 53634,
+        "sha256": "74f39129b0ccd5b5f4f3d4d6e9df883ee0ad70fb77e1b4a942c80410f6c7fb13",
+        "bytes": 53635,
         "lines": 1205
       },
       "watch/watch-binding.h": {
-        "sha256": "b19901c041926e48e2a32fbe8e24674f6296bad127dd52ddd118d1e55904350f",
-        "bytes": 23436,
-        "lines": 571
+        "sha256": "04db84365aee8b021ba87a5adf2d97b31512c93914e885c3774e4d30d11e42a2",
+        "bytes": 23468,
+        "lines": 572
+      },
+      "watch/watch-classify.h": {
+        "sha256": "d1a6497e8555450b786f30865975aa3b504e32e6bb293cd8a074ade7ece4b005",
+        "bytes": 15921,
+        "lines": 406
+      },
+      "watch/watch-walk.h": {
+        "sha256": "876d39ec34617d43f546fc3a3fcaa15689329f937ef51d5e2a34d122380714e8",
+        "bytes": 51042,
+        "lines": 1284
       }
     },
     "deps": {
