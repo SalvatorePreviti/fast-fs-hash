@@ -1,7 +1,7 @@
 /**
- * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env) gives the
- * handle each call takes first. A call is one type, which its Sync function runs here and its other one on the pool;
- * paths are absolute and `/`-separated, null answers where only git can tell.
+ * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env, revalidate)
+ * gives the handle each call takes first. A call is one type, which its Sync function runs here and its other one on
+ * the pool; paths are absolute and `/`-separated, null answers where only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REPOSITORY_BINDING_H
