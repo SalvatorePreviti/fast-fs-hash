@@ -1,5 +1,13 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
+/** Writes `size` as the one the SHA-1 index of version 2 at `path` records for its first entry (the checksum left as it
+ *  is: git does not check it). */
+export function setFirstIndexedSize(path: string, size: number): void {
+  const index = readFileSync(path);
+  index.writeUInt32BE(size, 12 + 36);
+  writeFileSync(path, index);
+}
+
 /** Puts an extension of two bytes before the checksum (git does not check it) of the SHA-1 index at `path`: git skips
  *  an unknown one whose signature starts with a capital, and refuses the index for another. */
 export function addIndexExtension(path: string, signature: string): void {

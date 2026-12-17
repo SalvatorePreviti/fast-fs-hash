@@ -827,6 +827,14 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** A rebuild's root: its nodes opened, its metas into known_ (readRoot_). */
+    void addRoot_(const std::string & root) {
+      this->readRoot_(root, [&] {
+        this->add_(root, nullptr, this->known_);
+        return this->atLimit_ || this->byPath_.contains(root);
+      });
+    }
+
     void removeAll_() {
       for (const auto & kv : this->byFd_) {  // every vnode, a replaced one too
         closeNodeFd_(kv.first);
@@ -876,7 +884,7 @@ namespace fast_fs_hash {
         if (this->byPath_.contains(*root)) {
           this->unlinkFromParent_(*root);  // a member folder now a root: its members are added below
         } else {
-          this->add_(*root, nullptr, this->known_);
+          this->addRoot_(*root);
         }
       }
       // After the added roots: a parent that is one of them has its node now.
@@ -922,7 +930,7 @@ namespace fast_fs_hash {
           return lhs->size() > rhs->size();
         });
         for (const std::string * root : order) {
-          this->add_(*root, nullptr, this->known_);
+          this->addRoot_(*root);
         }
       }
     }

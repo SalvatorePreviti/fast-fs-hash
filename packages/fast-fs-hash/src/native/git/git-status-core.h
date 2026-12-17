@@ -18,6 +18,7 @@
 #include "io/FfshFile.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -217,9 +218,24 @@ namespace fast_fs_hash {
     bool exec = false;
   };
 
-  /** `path`'s stat into `st`: GIT_STATUS_CLEAN for a file or a symlink, else its answer: deleted when absent or a
-   *  folder (its files are untracked) or behind a symlinked folder (another folder's file), unknown when it cannot be
-   *  read or is another kind (a FIFO, a socket). */
+  /** A tracked file's answer where a folder is now: its files are untracked, but git compares a repository's commit. */
+  inline uint8_t git_status_folder_(const std::string & path) {
+    return git_exists_(path + "/.git") ? GIT_STATUS_UNKNOWN : GIT_STATUS_DELETED;
+  }
+
+  /** Whether `oid` is the empty blob's. */
+  inline bool git_is_empty_blob_(const uint8_t * oid, size_t oidSize) {
+    static constexpr std::array<uint8_t, 20> SHA1{0xe6, 0x9d, 0xe2, 0x9b, 0xb2, 0xd1, 0xd6, 0x43, 0x4b, 0x8b,
+                                                  0x29, 0xae, 0x77, 0x5a, 0xd8, 0xc2, 0xe4, 0x8c, 0x53, 0x91};
+    static constexpr std::array<uint8_t, 32> SHA256{0x47, 0x3a, 0x0f, 0x4c, 0x3b, 0xe8, 0xa9, 0x36, 0x81, 0xa2, 0x67,
+                                                    0xe3, 0xb1, 0xe9, 0xa7, 0xdc, 0xda, 0x11, 0x85, 0x43, 0x6f, 0xe1,
+                                                    0x41, 0xf7, 0x74, 0x91, 0x20, 0xa3, 0x03, 0x72, 0x18, 0x13};
+    return std::memcmp(oid, oidSize == SHA1.size() ? SHA1.data() : SHA256.data(), oidSize) == 0;
+  }
+
+  /** `path`'s stat into `st`: GIT_STATUS_CLEAN for a file or a symlink, else its answer: deleted when absent or behind
+   *  a symlinked folder (another folder's file), git_status_folder_'s for a folder, unknown when it cannot be read or
+   *  is another kind (a FIFO, a socket). */
   inline uint8_t git_status_lstat_(const std::string & path, GitStatusFolders & folders, GitWorkStat & st) {
 #ifdef _WIN32
     std::wstring w;
@@ -234,7 +250,7 @@ namespace fast_fs_hash {
     }
     st.link = link == 1;
     if (!st.link && (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-      return GIT_STATUS_DELETED;  // a junction too: git reads it as a folder
+      return git_status_folder_(path);  // a junction too: git reads it as a folder
     }
     if (const uint8_t above = folders.read(path.substr(0, path.rfind('/'))); above != GIT_STATUS_CLEAN) {
       return above;
@@ -267,7 +283,7 @@ namespace fast_fs_hash {
       return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
     }
     if (S_ISDIR(s.st_mode)) {
-      return GIT_STATUS_DELETED;
+      return git_status_folder_(path);
     }
     if (ask) {
       if (const uint8_t above = folders.read(path.substr(0, path.rfind('/'))); above != GIT_STATUS_CLEAN) {
@@ -605,7 +621,7 @@ namespace fast_fs_hash {
           }
           const auto folder = range(rel.substr(0, slash + 1));
           if (!folder.empty() && (folder.front().entry.mode() >> 12) == GIT_MODE_TYPE_FOLDER) {
-            code = GIT_STATUS_CLEAN;  // under a sparse index's folder, outside the sparse checkout
+            code = GIT_STATUS_UNKNOWN;  // under a sparse index's folder: only its tree object names its files
             break;
           }
         }
@@ -646,13 +662,13 @@ namespace fast_fs_hash {
         out[i] = GIT_STATUS_CLEAN;
         continue;
       }
-      if ((entry.extended & 0x2000) != 0) {
-        out[i] = GIT_STATUS_ADDED;  // intent-to-add
-        continue;
-      }
       GitWorkStat st;
       if (const uint8_t read = git_status_lstat_(path, folders, st); read != GIT_STATUS_CLEAN) {
         out[i] = read;
+        continue;
+      }
+      if ((entry.extended & 0x2000) != 0) {
+        out[i] = GIT_STATUS_ADDED;  // intent-to-add
         continue;
       }
       // A symlink git keeps as a plain file under core.symlinks false: its content is the link's target.
@@ -677,8 +693,11 @@ namespace fast_fs_hash {
           entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
       }
       const uint32_t indexedSize = entry.field(9);
-      const bool resized = indexedSize != static_cast<uint32_t>(st.size);
-      if (!changed && !resized && indexSec > entry.field(2)) {
+      const auto low = static_cast<uint32_t>(st.size);
+      const bool resized = indexedSize != (low == 0 && st.size != 0 ? 0x80000000U : low);  // git's: 0 says racy
+      // Size 0 of a blob not empty: git saw the file as new as its index, and has its content compared.
+      const bool untrusted = indexedSize == 0 && !git_is_empty_blob_(entry.oid, oidSize);
+      if (!changed && !resized && !untrusted && indexSec > entry.field(2)) {
         out[i] = GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
         continue;
       }

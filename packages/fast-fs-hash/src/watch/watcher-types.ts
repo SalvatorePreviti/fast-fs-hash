@@ -5,14 +5,14 @@
  *   skip-worktree but, in a sparse checkout, for a file that is on disk.
  * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
  * - `"added"`: added with `git add -N` (intent to add).
- * - `"deleted"`: in the index, gone from disk (or a folder now, or behind a folder that is now a symlink).
+ * - `"deleted"`: in the index, gone from disk (or a plain folder now, or behind a folder that is now a symlink).
  * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
  * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
  * - `"unmerged"`: a conflict.
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
  * - `"unknown"`: ask git. Outside the work tree, in a submodule, a nested repository or a `.git` folder; not in the
  *   index and behind a symlinked folder; a folder, FIFO or socket with no entry below; the submodule itself; on no
- *   disk or index.
+ *   disk or index; below a folder a sparse index holds as one entry.
  *   Or the index cannot be read; or a tracked file whose stat git does not trust cannot be read, is no file or symlink
  *   (a FIFO), or is one whose attributes may have git convert it first: a named `filter`, its driver configured or
  *   not, `ident`, a `working-tree-encoding` but UTF-8, or a CR under `text`, `eol`, `crlf` or `core.autocrlf`. Where

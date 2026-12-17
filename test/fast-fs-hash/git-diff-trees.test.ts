@@ -8,11 +8,10 @@ import { gitDiffTrees, gitDiffTreesSync, gitShortId, gitShortIdSync } from "fast
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { numbers } from "./_git-untracked-tree";
+import { gitIs } from "./_git-version";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-diff-trees");
-const [major, minor] = execFileSync("git", ["version"], { encoding: "utf8" }).match(/\d+/g)!.map(Number);
-const gitIs = (least: number) => major! > 2 || (major === 2 && minor! >= least);
 
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });

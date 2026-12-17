@@ -297,7 +297,10 @@ namespace fast_fs_hash {
       }
       for (const auto & root : *this->roots_) {
         if (!std::ranges::binary_search(oldRoots, root)) {
-          this->watchPath_(root);
+          this->readRoot_(root, [&] {
+            this->watchPath_(root);
+            return this->atLimit_ || this->dirToWd_.contains(root);
+          });
         }
       }
       for (const auto & member : oldMembers) {
@@ -471,23 +474,31 @@ namespace fast_fs_hash {
 
       std::unordered_map<std::string, FileMeta> fresh;
       RootsSeen seen;
-      // A root an overflow's walk could not watch, as removeSubtree_ leaves it. A rebuild's was just stat'ed by the
-      // presence check, and one lost again at each rebuild would rebuild for ever.
-      const auto settle = [&](const std::string & root) {
-        if (out != nullptr && !this->dirToWd_.contains(root)) [[unlikely]] {
+      const auto watchRoot = [&](const std::string & root, const auto & watch) {
+        if (out == nullptr) {
+          this->readRoot_(root, [&] {
+            watch();
+            return this->atLimit_ || this->dirToWd_.contains(root);
+          });
+          return;
+        }
+        watch();
+        if (!this->dirToWd_.contains(root)) [[unlikely]] {  // as removeSubtree_ leaves one its walk could not watch
           this->w_->rootLost(root);
           this->rootMissing_(root, seen);
         }
       };
       for (const auto & root : *this->treeRoots_) {
-        this->silentWalk_(root, fresh);
-        settle(root);
+        watchRoot(root, [&] {
+          this->silentWalk_(root, fresh);
+        });
       }
       if (this->members_) {
         for (const auto & root : *this->roots_) {
           if (!std::binary_search(this->treeRoots_->begin(), this->treeRoots_->end(), root)) {
-            this->watchPath_(root);  // a member's folder: its own watch reports its members
-            settle(root);
+            watchRoot(root, [&] {
+              this->watchPath_(root);  // a member's folder: its own watch reports its members
+            });
           }
         }
         for (const std::string & member : *this->members_) {
