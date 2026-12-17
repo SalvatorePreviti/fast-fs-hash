@@ -15,6 +15,7 @@
 #include "git/git-attribute-binding.h"
 #include "git/git-config-binding.h"
 #include "git/git-diff-binding.h"
+#include "git/git-history-binding.h"
 #include "git/git-list-binding.h"
 #include "git/git-refs-binding.h"
 #include "git/git-status-binding.h"
@@ -193,6 +194,30 @@ namespace {
       exports.Set("gitRefListSync", Napi::Function::New(env, bindGitRefsSync<git_ref_list_call_>));
       exports.Set("gitWorktrees", Napi::Function::New(env, bindGitRefs<git_worktrees_call_>));
       exports.Set("gitWorktreesSync", Napi::Function::New(env, bindGitRefsSync<git_worktrees_call_>));
+
+      // Revisions, objects, trees and history, no git process
+      exports.Set("gitResolve", Napi::Function::New(env, bindGitHistory<git_resolve_call_>));
+      exports.Set("gitResolveSync", Napi::Function::New(env, bindGitHistorySync<git_resolve_call_>));
+      exports.Set("gitRead", Napi::Function::New(env, bindGitHistory<git_read_call_>));
+      exports.Set("gitReadSync", Napi::Function::New(env, bindGitHistorySync<git_read_call_>));
+      exports.Set("gitTree", Napi::Function::New(env, bindGitHistory<git_tree_call_>));
+      exports.Set("gitTreeSync", Napi::Function::New(env, bindGitHistorySync<git_tree_call_>));
+      exports.Set("gitMergeBases", Napi::Function::New(env, bindGitHistory<git_pair_call_<git_merge_bases_ask_>>));
+      exports.Set(
+        "gitMergeBasesSync", Napi::Function::New(env, bindGitHistorySync<git_pair_call_<git_merge_bases_ask_>>)
+      );
+      exports.Set("gitIsAncestor", Napi::Function::New(env, bindGitHistory<git_pair_call_<git_is_ancestor_ask_>>));
+      exports.Set(
+        "gitIsAncestorSync", Napi::Function::New(env, bindGitHistorySync<git_pair_call_<git_is_ancestor_ask_>>)
+      );
+      exports.Set("gitAheadBehind", Napi::Function::New(env, bindGitHistory<git_pair_call_<git_ahead_behind_ask_>>));
+      exports.Set(
+        "gitAheadBehindSync", Napi::Function::New(env, bindGitHistorySync<git_pair_call_<git_ahead_behind_ask_>>)
+      );
+      exports.Set("gitLog", Napi::Function::New(env, bindGitHistory<git_log_call_>));
+      exports.Set("gitLogSync", Napi::Function::New(env, bindGitHistorySync<git_log_call_>));
+      exports.Set("gitRefsMerged", Napi::Function::New(env, bindGitHistory<git_refs_merged_call_>));
+      exports.Set("gitRefsMergedSync", Napi::Function::New(env, bindGitHistorySync<git_refs_merged_call_>));
     }
 
     // A file, link or folder copied whole to a new path

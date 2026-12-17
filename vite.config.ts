@@ -14,6 +14,7 @@ const ffhSrc = (file: string) => path.resolve(root, "packages/fast-fs-hash/src",
  */
 const fastFsHashAlias = {
   // Internal, not a package export — reached only by its own white-box tests.
+  "fast-fs-hash/git-history": ffhSrc("git/git-history.ts"),
   "fast-fs-hash/lease": ffhSrc("lease/lease.ts"),
   "fast-fs-hash": ffhSrc("index.ts"),
 };

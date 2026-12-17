@@ -160,6 +160,15 @@ namespace fast_fs_hash {
 #endif
   };
 
+  /** Whether git reads `name`, a file's or with a `/` at its end a folder's, as that one from the top and no other. */
+  inline bool git_names_from_top_(const std::string & name, GitNameComposer & composer) {
+    const std::string framed = "/" + name + (name.ends_with('/') ? "" : "/");
+    std::string composed = name;
+    return !name.empty() && name.find('\0') == std::string::npos && framed.find("//") == std::string::npos &&
+      framed.find("/./") == std::string::npos && framed.find("/../") == std::string::npos &&
+      composer.compose(composed) && composed == name;
+  }
+
   /** A folder asked for, its trailing `/` dropped, as git would match it; false when it is no name from the top. */
   inline bool git_folder_name_(std::string & folder, GitNameComposer & composer) {
     while (folder.ends_with('/') && folder.size() > 1) {

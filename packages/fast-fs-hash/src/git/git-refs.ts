@@ -64,7 +64,7 @@ export interface GitWorktree {
 type Env = Readonly<Record<string, string | undefined>>;
 
 /** null where env names how the refs are stored. */
-function repositoryArgs(options: GitRefsOptions | undefined, env: Env): NativeGitRepositoryArgs | null {
+export function repositoryArgs(options: GitRefsOptions | undefined, env: Env): NativeGitRepositoryArgs | null {
   const root = rootOf(options);
   return env.GIT_REFERENCE_BACKEND === undefined
     ? [root, env.GIT_DIR, env.GIT_COMMON_DIR, env.GIT_CEILING_DIRECTORIES, env.GIT_DISCOVERY_ACROSS_FILESYSTEM]
@@ -91,11 +91,11 @@ function refsOf(text: string | null): (GitRef | null)[] | null {
   );
 }
 
-function refListOf(text: string | null): GitRef[] | null {
+export function refListOf(text: string | null): GitRef[] | null {
   return text?.split("\n").slice(0, -1).map(refOf) ?? null;
 }
 
-const DEFAULT_PREFIX = "refs/";
+export const DEFAULT_PREFIX = "refs/";
 const WORKTREE_FIELDS = 5;
 
 function worktreesOf(text: string | null): GitWorktree[] | null {

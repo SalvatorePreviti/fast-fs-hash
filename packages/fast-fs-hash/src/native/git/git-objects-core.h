@@ -421,6 +421,92 @@ namespace fast_fs_hash {
       return false;
     }
 
+    /** Whether the object `oid` is there, read or not. */
+    bool has(const uint8_t * oid) {
+      if (this->isEmptyTree_(oid) || (!this->packsListed_ && this->hasLoose_(oid))) {
+        return true;
+      }
+      if (!this->packsListed_) {
+        this->listPacks_();
+      }
+      if (this->hasPacked_(oid) || this->hasLoose_(oid)) {
+        return true;
+      }
+      this->listPacks_();  // a repack may have moved it since
+      return this->hasPacked_(oid);
+    }
+
+    /** Asked after a miss: whether git would find the object nowhere either, as each folder it reads is read here and
+     * no other repository has promised any. */
+    bool complete() const noexcept { return this->whole_ && !this->promised_; }
+
+    /** The objects folders, the repository's own first. */
+    std::vector<std::string> folders() const {
+      std::vector<std::string> paths;
+      for (const Folder & folder : this->folders_) {
+        paths.push_back(folder.path);
+      }
+      return paths;
+    }
+
+    /** The ids that start with the hex digits `start`, 2 or more, each once and in order, one after the other into
+     *  `out`; false where not every object can be listed. */
+    bool matches(std::string_view start, std::vector<uint8_t> & out) {
+      const size_t size = this->oidSize_;
+      uint8_t least[GIT_OID_MAX] = {};
+      std::string full(start);
+      full.resize(size * 2, '0');
+      if (start.size() < 2 || !git_parse_oid_(full, size, least)) {
+        return false;
+      }
+      const auto starts = [&](const uint8_t * oid) noexcept {
+        return std::memcmp(oid, least, start.size() / 2) == 0 &&
+          (start.size() % 2 == 0 || (oid[start.size() / 2] ^ least[start.size() / 2]) < 16);
+      };
+      std::vector<std::string> found;
+      const auto take = [&](const uint8_t * oid) {
+        found.emplace_back(reinterpret_cast<const char *>(oid), size);
+      };
+      const auto packed = [&](const auto & index) {
+        uint32_t at = 0;
+        index.find(least, at);
+        for (; at < index.count() && starts(index.name(at)); ++at) {
+          take(index.name(at));
+        }
+      };
+      std::string shard;
+      git_append_hex_(shard, least, 1);
+      this->listPacks_();
+      for (const Folder & folder : this->folders_) {
+        if (folder.multi) {
+          packed(folder.index);
+        }
+        for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
+          if (!folder.packs[i]->hasIndex()) {
+            return false;
+          }
+          packed(*folder.packs[i]);
+        }
+        const bool listed = git_list_names_(folder.path + "/" + shard, [&](std::string_view name) {
+          uint8_t oid[GIT_OID_MAX];
+          if (git_parse_oid_(std::string(shard).append(name), size, oid) && starts(oid)) {
+            take(oid);
+          }
+        });
+        if (!listed) {
+          return false;
+        }
+      }
+      std::ranges::sort(found);
+      const auto again = std::ranges::unique(found);
+      found.erase(again.begin(), again.end());
+      out.clear();
+      for (const std::string & oid : found) {
+        out.insert(out.end(), oid.begin(), oid.end());
+      }
+      return this->whole_;
+    }
+
     /** How many digits of `oid` git prints to tell it from every other object: `least`, or (0) as many as git takes for
      *  this many objects, and more while another shares them. 0 where only git can tell. */
     size_t shortest(const uint8_t * oid, size_t least) {
@@ -528,15 +614,20 @@ namespace fast_fs_hash {
     // Room in which the first bytes of any deflate stream fit, even those of a block stored as it was.
     static constexpr size_t START_ROOM = size_t{65} << 10;
 
-    /** `sizeOnly`: as readSize. */
-    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
+    /** git knows it without storing it. */
+    bool isEmptyTree_(const uint8_t * oid) const noexcept {
       static constexpr uint8_t EMPTY_TREE[] = {0x4b, 0x82, 0x5d, 0xc6, 0x42, 0xcb, 0x6e, 0xb9, 0xa0, 0x60,
                                                0xe5, 0x4b, 0xf8, 0xd6, 0x92, 0x88, 0xfb, 0xee, 0x49, 0x04};
       static constexpr uint8_t EMPTY_TREE_SHA256[] = {0x6e, 0xf1, 0x9b, 0x41, 0x22, 0x5c, 0x53, 0x69, 0xf1, 0xc1, 0x04,
                                                       0xd4, 0x5d, 0x8d, 0x85, 0xef, 0xa9, 0xb0, 0x57, 0xb5, 0x3b, 0x14,
                                                       0xb4, 0xb9, 0xb9, 0x39, 0xdd, 0x74, 0xde, 0xcc, 0x53, 0x21};
-      if (std::memcmp(oid, this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256, this->oidSize_) == 0) {
-        out = GitObject{.type = GIT_OBJECT_TREE};  // git knows it without storing it
+      return std::memcmp(oid, this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256, this->oidSize_) == 0;
+    }
+
+    /** `sizeOnly`: as readSize. */
+    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
+      if (this->isEmptyTree_(oid)) {
+        out = GitObject{.type = GIT_OBJECT_TREE};
         return true;
       }
       if (this->inflater_ == nullptr) [[unlikely]] {
@@ -621,6 +712,8 @@ namespace fast_fs_hash {
             packs.emplace_back(name);
           } else if (name.ends_with(".idx") && !std::ranges::binary_search(covered, name)) {
             indexes.emplace_back(name);
+          } else if (name.ends_with(".promisor")) {
+            this->promised_ = true;
           }
         });
         std::ranges::sort(packs);
@@ -631,6 +724,34 @@ namespace fast_fs_hash {
         }
         this->whole_ = this->whole_ && listed;
       }
+    }
+
+    bool hasPacked_(const uint8_t * oid) {
+      return std::ranges::any_of(this->folders_, [oid](Folder & folder) {
+        if (folder.multi && folder.index.offsetOf(oid).second != GitPack::NOT_HERE) {
+          return true;
+        }
+        for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
+          if (folder.packs[i]->offsetOf(oid) != GitPack::NOT_HERE) {
+            return true;
+          }
+        }
+        return false;
+      });
+    }
+
+    bool hasLoose_(const uint8_t * oid) const {
+      return std::ranges::any_of(this->folders_, [&](const Folder & folder) {
+        return git_exists_(this->loosePath_(folder, oid));
+      });
+    }
+
+    std::string loosePath_(const Folder & folder, const uint8_t * oid) const {
+      std::string path = folder.path + "/";
+      git_append_hex_(path, oid, 1);
+      path += '/';
+      git_append_hex_(path, oid + 1, this->oidSize_ - 1);
+      return path;
     }
 
     bool readPacked_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
@@ -839,11 +960,8 @@ namespace fast_fs_hash {
     }
 
     bool readLoose_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
-      std::string hex;
-      git_append_hex_(hex, oid, this->oidSize_);
-      hex.insert(2, 1, '/');
       for (const Folder & folder : this->folders_) {
-        const FileMap map((folder.path + "/").append(hex));
+        const FileMap map(this->loosePath_(folder, oid));
         if (map.size() != 0 && this->inflateLoose_(map, out, sizeOnly)) {
           return true;
         }
@@ -956,6 +1074,7 @@ namespace fast_fs_hash {
     size_t oidSize_;
     std::vector<Folder> folders_;
     bool whole_ = true;  // every objects folder git reads is in folders_ and was listed
+    bool promised_ = false;  // a partial clone: git fetches an object it misses
     bool packsListed_ = false;
     std::vector<Known> known_;
     size_t knownBytes_ = 0;

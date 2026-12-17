@@ -155,13 +155,7 @@ namespace fast_fs_hash {
     bool readFolders_() {
       GitNameComposer composer(true);
       for (const std::string & folder : this->options_.folders) {
-        const std::string framed = "/" + folder + (folder.ends_with('/') ? "" : "/");
-        std::string composed = folder;
-        if (
-          folder.empty() || folder.find('\0') != std::string::npos || framed.find("//") != std::string::npos ||
-          framed.find("/./") != std::string::npos || framed.find("/../") != std::string::npos ||
-          !composer.compose(composed) || composed != folder
-        ) {
+        if (!git_names_from_top_(folder, composer)) {
           return false;
         }
         const bool slashed = folder.ends_with('/');
