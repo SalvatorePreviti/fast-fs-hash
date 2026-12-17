@@ -289,12 +289,9 @@ namespace fast_fs_hash {
 
     explicit GitUntrackedIndex(bool fold) : names_(0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}) {}
 
-    /** False for a split or sparse index, for names that are one where the repository folds case, for one of `spelled`
+    /** False for a sparse index, for names that are one where the repository folds case, for one of `spelled`
      *  spelled otherwise, and (`rules`) for a .gitignore on disk for a sparse checkout only to leave out. */
     bool read(const GitIndexTable & index, bool rules, const GitNameSet & spelled) {
-      if (index.split()) {
-        return false;
-      }
       const std::vector<GitIndexTable::Entry> & entries = index.entries();
       this->names_.reserve(entries.size() + (entries.size() / 8));
       this->above_.reserve(entries.size());
@@ -304,7 +301,7 @@ namespace fast_fs_hash {
       for (const GitIndexTable::Entry & entry : entries) {
         const std::string_view name = entry.text();
         const uint32_t type = entry.mode >> 12;
-        if (name.empty() || type == GIT_MODE_TYPE_FOLDER) {
+        if (type == GIT_MODE_TYPE_FOLDER) {
           return false;
         }
         const size_t slash = name.rfind('/');

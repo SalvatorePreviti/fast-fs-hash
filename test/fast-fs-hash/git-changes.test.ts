@@ -461,7 +461,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(changed(dir, { folders: ["a"] }, { ...ENV, ...env })).toBeNull();
   });
 
-  it("has no answer for a file touched that git converts, objects replaced, a split index, a HEAD or an index that does not read", () => {
+  it("has no answer for a file touched that git converts, objects replaced, a HEAD or an index that does not read", () => {
     const copied = (change: (top: string) => void, env = ENV) => {
       const top = join(TMP_DIR, `r${seq++}`);
       cpSync(dir, top, { recursive: true });
@@ -469,7 +469,6 @@ describe("GitRepository.changes: what only git can tell", () => {
       return changed(top, { untracked: "no", folders: ["a", "c"] }, env);
     };
     expect(copied(() => {})).toEqual([""]);
-    expect(copied((top) => git(top, ["update-index", "--split-index"]))).toBeNull();
     const replace = (top: string) => git(top, ["update-ref", `refs/replace/${"1".repeat(40)}`, "HEAD"]);
     expect(copied(replace)).toBeNull();
     expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).toEqual([""]);

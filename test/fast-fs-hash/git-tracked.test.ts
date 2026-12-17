@@ -315,7 +315,6 @@ describe("GitRepository.tracked", () => {
   const untellable: Case[] = [
     ["an index cut short after its first entry", alter((index) => index.subarray(0, 12 + 72 + 20))],
     ["a bare repository", configure("[core]\n\tbare = true\n")],
-    ["a split index", (top) => void git(top, ["update-index", "--split-index"])],
     [
       "a sparse index",
       (top) => {

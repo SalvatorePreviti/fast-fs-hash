@@ -69,7 +69,7 @@ namespace fast_fs_hash {
       }
       GitIndexLink link;
       return this->parse_(this->map_, this->entries_, &link) &&
-        (link.shared.empty() || this->join_(gitDir + "/sharedindex." + link.shared, link));
+        (link.shared.empty() ? !this->nameless_ : this->join_(gitDir + "/sharedindex." + link.shared, link));
     }
 
     const std::vector<Entry> & entries() const noexcept { return this->entries_; }
@@ -85,8 +85,8 @@ namespace fast_fs_hash {
       return out;
     }
 
-    /** Whether part of it is in a shared index. */
-    bool split() const noexcept { return this->sharedMap_.size() != 0; }
+    /** The size of what it was read from. */
+    size_t bytes() const noexcept { return this->map_.size() + this->sharedMap_.size(); }
 
     /** The whole index's folder, NONE when it has none. */
     uint32_t root() const noexcept { return this->folders_.empty() ? NONE : 0; }
@@ -176,6 +176,12 @@ namespace fast_fs_hash {
             return false;
           }
           at = start + taken;
+        }
+        if (name.empty()) [[unlikely]] {
+          if (link == nullptr) {
+            return false;
+          }
+          this->nameless_ = true;
         }
         entry.name = name.data();
         entry.size = static_cast<uint32_t>(name.size());
@@ -309,16 +315,19 @@ namespace fast_fs_hash {
           entry.size = shared[i].size;
         }
       }
+      const size_t added = joined.size();
       for (size_t i = replacing; i < this->entries_.size(); ++i) {
         if (this->entries_[i].size == 0) {
           return false;
         }
         joined.push_back(this->entries_[i]);
       }
-      std::ranges::sort(joined, [](const Entry & left, const Entry & right) {
-        const int order = left.text().compare(right.text());
-        return order != 0 ? order < 0 : left.stage < right.stage;
-      });
+      std::ranges::inplace_merge(
+        joined, joined.begin() + static_cast<ptrdiff_t>(added), [](const Entry & left, const Entry & right) {
+          const int order = left.text().compare(right.text());
+          return order != 0 ? order < 0 : left.stage < right.stage;
+        }
+      );
       this->entries_ = std::move(joined);
       return true;
     }
@@ -326,6 +335,7 @@ namespace fast_fs_hash {
     size_t oidSize_ = 0;
     FileMap map_;
     FileMap sharedMap_;
+    bool nameless_ = false;  // an entry of a split index replaces a shared one, whose name it has
     std::vector<Entry> entries_;
     std::vector<Folder> folders_;  // each before those below it
     std::vector<uint32_t> below_;  // the folders directly below each, together

@@ -152,7 +152,7 @@ namespace fast_fs_hash {
       const GitIndexTable & index = this->objects_.index;
       if (
         !this->objects_.open(this->repository_, settings, this->options_.replaced) ||
-        !this->objects_.readIndex(this->repository_, std::string()) || index.split()
+        !this->objects_.readIndex(this->repository_, std::string())
       ) {
         return false;
       }

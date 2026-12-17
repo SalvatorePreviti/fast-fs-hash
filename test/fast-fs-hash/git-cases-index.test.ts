@@ -31,6 +31,7 @@ async function expectIndex(dir: string): Promise<void> {
     cases.expectTracked(dir),
     cases.expectUnchecked(dir),
     cases.expectUntracked(dir),
+    cases.expectChanges(dir),
     cases.expectDiff(dir, { from: cases.git(dir, "rev-parse", "HEAD") }),
   ]);
 }
@@ -253,13 +254,33 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     const states = { a: "untracked", b: "clean", "d/c": "clean", e: "modified", n: "clean", u: "untracked" } as const;
     await cases.expectStates(dir, states);
     expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("D\0a\0M\0b\0A\0n\0");
-    expect([cases.repository(dir).trackedSync(), cases.repository(dir).untrackedSync()]).toEqual([null, null]);
+    await expectIndex(dir);
+    expect(await cases.expectTracked(dir, { folders: ["d/", "n"] })).toEqual(["d/c", "n"]);
+    expect(await cases.expectChanges(dir, ["b", "e"])).toEqual(["M  b", " M e"]);
 
     cases.git(dir, "add", "a");
     cases.git(dir, "update-index", "--assume-unchanged", "e");
-    cases.git(dir, "update-index", "--index-version", "4");
     await cases.expectStates(dir, { ...states, a: "clean", e: "clean" });
     expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("M\0b\0A\0n\0");
+    await expectIndex(dir);
+
+    const ids = ["a\n", "b\n", "c\n"].map((text) => cases.blob(dir, text));
+    const stages = ids.map((id, i) => `100644 ${id} ${i + 1}\td/c\n`).join("");
+    cases.gitIn(dir, `0 ${"0".repeat(ids[0]!.length)}\td/c\n${stages}`, "update-index", "--index-info");
+    expect(cases.git(dir, "rev-parse", "--shared-index-path")).toBe(shared);
+    expect(await cases.expectTracked(dir)).toEqual(["a", "b", "d/c", "d/c", "d/c", "e", "n"]);
+    await expectIndex(dir);
+    cases.git(dir, "add", "d/c");
+
+    // Each name after the one before it, in both files
+    cases.git(dir, "update-index", "--index-version", "4"); // git writes the index whole again
+    cases.git(dir, "update-index", "--split-index");
+    cases.puts(dir, { "d/b": "x\n", "d/cc": "x\n" });
+    cases.git(dir, "add", "d/b", "d/cc");
+    expect(cases.git(dir, "rev-parse", "--shared-index-path")).toMatch(/sharedindex\.[0-9a-f]+$/);
+    expect(readFileSync(`${dir}/.git/index`)[7]).toBe(4);
+    expect(await cases.expectTracked(dir)).toEqual(["a", "b", "d/b", "d/c", "d/cc", "e", "n"]);
+    await expectIndex(dir);
 
     cases.git(dir, "update-index", "--no-split-index");
     await cases.expectStates(dir, { ...states, a: "clean", e: "clean" });
@@ -276,6 +297,7 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     const from = cases.git(dir, "rev-parse", "HEAD");
     await cases.expectStates(linked, { a: "clean", b: "modified", c: "clean" });
     expect(await cases.expectDiff(linked, { from, format: "name-status" })).toBe("A\0c\0");
+    await expectIndex(linked);
 
     const gitDir = cases.git(linked, "rev-parse", "--absolute-git-dir");
     for (const name of readdirSync(gitDir).filter((each) => each.startsWith("sharedindex."))) {
@@ -284,6 +306,9 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     expect(await cases.states(linked, ["a"])).toBe(null);
     expect(cases.repository(linked).statusSync([`${linked}/a`])).toEqual(["unknown"]);
     expect(await cases.expectDiff(linked, { from })).toBe(null);
+    expect(await cases.expectTracked(linked)).toEqual([]);
+    const gone = cases.repository(linked);
+    expect([gone.trackedSync(), gone.untrackedSync(), gone.changesSync()]).toEqual([null, null, null]);
   });
 });
 

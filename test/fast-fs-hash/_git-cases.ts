@@ -9,6 +9,7 @@ import type {
   GitFileStatus,
   GitRef,
   GitTrackedOptions,
+  GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
 } from "fast-fs-hash";
@@ -51,6 +52,8 @@ const UNTRACKED_FORMS: readonly GitUntrackedOptions[] = [
   { excludeStandard: false },
   { excludeStandard: false, directory: true },
 ];
+
+const UNTRACKED_MODES: readonly GitUntrackedMode[] = ["all", "normal", "no"];
 
 const pathspecs = (folders: readonly string[] | undefined): string[] =>
   folders === undefined ? [] : ["--", ...folders.map((name) => `:(top,literal)${name}`)];
@@ -263,6 +266,23 @@ export class GitCases {
     const ours = UNTRACKED_FORMS.map((form) => repository.untrackedSync(folders ? { ...form, folders } : form));
     expect(rows(ours), `in ${folders?.join() ?? "every folder"}`).toEqual(rows(says));
     return says.map((said) => (said === null ? [] : namesOf(said)));
+  }
+
+  /** Expects what git status prints with each mode of untracked files, and gives the entries of "all". */
+  public async expectChanges(dir: string, folders?: readonly string[], asked: Asked = {}): Promise<string[]> {
+    const { root = dir, env = this.env } = asked;
+    const status = ["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames"];
+    const says = await Promise.all(
+      UNTRACKED_MODES.map((untracked) =>
+        this.ask(dir, [...status, `--untracked-files=${untracked}`, "--", ...(folders ?? [])], env),
+      ),
+    );
+    const repository = this.repository(root, env);
+    const rows = (lists: readonly (Buffer | null)[]) =>
+      lists.map((list, i) => [UNTRACKED_MODES[i], list && namesOf(list)]);
+    const ours = UNTRACKED_MODES.map((untracked) => repository.changesSync({ untracked, folders }));
+    expect(rows(ours), `changes in ${folders?.join() ?? "every folder"}`).toEqual(rows(says));
+    return says[0] ? namesOf(says[0]) : [];
   }
 
   /** Expects git's list of the changes between two trees, or a tree and the index, and gives git's. */

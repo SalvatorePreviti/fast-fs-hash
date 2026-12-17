@@ -391,7 +391,7 @@ export class GitRepository {
   /**
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name. `null` also where the index cannot be
-   * read, is split or sparse, or holds what this library does not know; a config file cannot be read or parsed, or has
+   * read, is sparse, or holds what this library does not know; a config file cannot be read or parsed, or has
    * an include only git can follow; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
    *
    * @example

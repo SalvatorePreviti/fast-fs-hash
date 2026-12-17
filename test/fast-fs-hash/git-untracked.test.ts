@@ -351,7 +351,6 @@ describe("GitRepository.untracked", () => {
       void git(top, ["update-index", ...args]);
   const configure = (text: string) => (top: string) => appendFileSync(join(top, ".git", "config"), text);
   const untellable: [string, (top: string) => void, (GitUntrackedOptions & GitRepositoryOptions)?][] = [
-    ["a split index", update("--split-index")],
     [
       "a sparse index",
       (top) => {

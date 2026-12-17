@@ -9,6 +9,7 @@
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
+#include "git/git-index-core.h"
 #include "git/git-index-entries.h"
 #include "git/git-untracked-core.h"
 
@@ -50,32 +51,34 @@ namespace fast_fs_hash {
     }
 
     /** Whether an entry is one asked for, or lies below one; a submodule's is a folder's too. */
-    bool hold(const std::string & name, bool gitlink) {
+    bool hold(std::string_view name, bool gitlink) {
       const size_t end = name.rfind('/') + 1;  // 0 at the top
-      const std::string_view folder = std::string_view(name).substr(0, end);
+      const std::string_view folder = name.substr(0, end);
       if (folder != this->folder_) {
         this->folder_ = folder;
         this->held_ = false;
         for (size_t at = folder.find('/'); !this->held_ && at != std::string_view::npos;
              at = folder.find('/', at + 1)) {
-          this->held_ = this->names_.contains(std::string(folder.substr(0, at + 1)));
+          this->held_ = this->names_.contains(folder.substr(0, at + 1));
         }
       }
-      return this->held_ || this->names_.contains(name) || (gitlink && this->names_.contains(name + '/'));
+      return this->held_ || this->names_.contains(name) || (gitlink && this->names_.contains(std::string(name) + '/'));
     }
 
    private:
-    std::unordered_set<std::string> names_;  // each with its `/`, and without where a file may have it
+    GitNameSet names_{
+      0, GitStatusNameHash{false}, GitStatusNameEqual{false}
+    };  // each with its `/`, and without where a file may have it
     std::string folder_;  // the last entry's, its `/` kept
     bool held_ = false;
   };
 
   /** `entry`'s mode, object id and stage as git ls-files -s prints them before its name. */
-  inline void git_stage_fields_(const GitIndexEntry & entry, size_t oidSize, std::string & out) {
+  inline void git_stage_fields_(const GitIndexTable::Entry & entry, size_t oidSize, std::string & out) {
     constexpr std::string_view HEX = "0123456789abcdef";
-    char text[6 + 1 + (2 * sizeof(entry.oid)) + 3];
+    char text[6 + 1 + (2 * GIT_OID_MAX) + 3];
     char * to = text;
-    const uint32_t mode = entry.mode();
+    const uint32_t mode = entry.mode;
     for (int shift = 15; shift >= 0; shift -= 3) {
       *to++ = static_cast<char>('0' + ((mode >> shift) & 7U));
     }
@@ -100,37 +103,34 @@ namespace fast_fs_hash {
     ) {
       return false;
     }
-    const std::string index = repository.indexFile(*settings, options.indexFile);
-    if (!git_stamp_(index, false).present) {
-      return !index.empty() && git_entry_kind_(index) == GitEntryKind::GONE;  // holds nothing, as git reads it
-    }
+    const std::string path = repository.indexFile(*settings, options.indexFile);
     const size_t oidSize = settings->oidSize();
-    GitIndexEntries entries(index, oidSize);
-    GitUncheckedEntries unchecked(settings->top, settings->config);
-    if (entries.valid()) {
-      out.reserve(static_cast<size_t>(entries.reader().size()));  // more than versions 2 and 3 list
+    GitIndexTable index;
+    if (path.empty() || !index.read(path, settings->place->gitDir, oidSize)) {
+      return false;
     }
-    while (entries.next()) {
-      const std::string & name = entries.name();
-      const GitIndexEntry & entry = entries.entry();
-      const uint32_t type = entry.mode() >> 12;
-      // A split index's, a sparse one's folder, or flags no git so far writes
-      if (name.empty() || type == GIT_MODE_TYPE_FOLDER || (entry.extended & ~0x6000U) != 0) {
+    GitUncheckedEntries unchecked(settings->top, settings->config);
+    std::string file;
+    out.reserve(index.bytes());  // more than versions 2 and 3 list
+    for (const GitIndexTable::Entry & entry : index.entries()) {
+      const std::string_view name = entry.text();
+      const uint32_t type = entry.mode >> 12;
+      // A sparse index's folder, or flags no git so far writes
+      if (type == GIT_MODE_TYPE_FOLDER || (entry.extended & ~0x6000U) != 0) [[unlikely]] {
         return false;
       }
       if (!options.everything && !folders.hold(name, type == GIT_MODE_TYPE_GITLINK)) {
         continue;
       }
-      if (options.unchecked && !unchecked.holds(name, entry)) {
+      if (options.unchecked && !unchecked.holds(file.assign(name), index.fields(entry))) {
         continue;
       }
       if (options.stage) {
         git_stage_fields_(entry, oidSize, out);
       }
-      out.append(name.c_str(), name.size() + 1);  // its NUL too
+      out.append(name).append(1, '\0');
     }
-    GitIndexLink link;
-    return entries.valid() && git_index_link_(entries, oidSize, link) && link.shared.empty();
+    return true;
   }
 
 }  // namespace fast_fs_hash
