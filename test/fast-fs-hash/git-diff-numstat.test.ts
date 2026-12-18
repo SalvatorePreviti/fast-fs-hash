@@ -250,8 +250,6 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     const staged = { to: INDEX, format: "numstat" } as const;
     expect(await cases.diff(dir, staged)).toBe("0\t0\tu\x0012\t20\ty\x00");
     expect(cases.repository(dir).diffSync(staged)).toBeNull();
-    // a filter with a `*` that lists none of them: git writes nothing, and counts nothing
-    expect(await counted(dir, { to: INDEX, filter: "A*" })).toEqual([]);
   });
 
   it("gives null where a path's diff driver names an algorithm other than git's default", async () => {
@@ -332,6 +330,9 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(
       await cases.expectDiff(dir, { from: first, to: second, filter: "R", format: "numstat", renames: true }),
     ).toBe("0\t0\t\0moved-from\0moved-to\0");
+    // a `*` listing none: git writes and counts nothing, where counting would have no answer
+    cases.git(dir, "config", "core.bigFileThreshold", "512m");
+    expect(await counted(dir, { from: first, to: second, filter: "X*" })).toEqual([]);
   });
 
   it("gives null where git's config or a conversion decides the counts, where raw still answers", async () => {

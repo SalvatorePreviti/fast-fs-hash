@@ -1029,7 +1029,7 @@ namespace fast_fs_hash {
             return false;
           }
           std::shared_ptr<const uint8_t> kept(bytes, bytes.get() + at);
-          if (sizeOnly && room / 2 > size) {  // its callers keep it: in its size alone, not the room guessed
+          if (sizeOnly && room / 2 > size) {  // its callers keep it: in its size alone where that can be allocated
             const std::shared_ptr<uint8_t> exact = git_new_bytes_(size);
             if (exact) [[likely]] {  // else the room, as a copy is for memory alone
               std::memcpy(exact.get(), bytes.get() + at, size);

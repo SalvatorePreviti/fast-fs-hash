@@ -2,18 +2,18 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "e043e478fa320eca75101337967f948ec80148bb0b9ba00115be2284b650d5d8",
+      "sha256": "a7b43a88dc6a345274d8a588cc1f099b09f273299641fbc6cfba6b4db1ebd8a9",
       "bytes": 105546,
       "lines": 3049
     },
     "index.d.cts": {
-      "sha256": "297b835200e2b325f2459c335aa59f21a156e5913d51dc2c4bb09784d2f22677",
-      "bytes": 183555,
+      "sha256": "e81f756519adcc83898b7e422265375a4bfa832cb288ae995948552559e4d0bf",
+      "bytes": 183548,
       "lines": 3227
     },
     "index.d.ts": {
-      "sha256": "297b835200e2b325f2459c335aa59f21a156e5913d51dc2c4bb09784d2f22677",
-      "bytes": 183555,
+      "sha256": "e81f756519adcc83898b7e422265375a4bfa832cb288ae995948552559e4d0bf",
+      "bytes": 183548,
       "lines": 3227
     },
     "index.mjs": {
@@ -92,8 +92,8 @@
         "lines": 35
       },
       "git/GitRepository.ts": {
-        "sha256": "c1a7b573edba4736d0e2541f4f5bc26e1e637bd0e63cf79b8109739953bcc5c4",
-        "bytes": 40295,
+        "sha256": "dcf8cce8cec67e60508e051af822aa8af5119794dd070685a20f9d4e83633088",
+        "bytes": 40288,
         "lines": 922
       },
       "git/git-env.ts": {
@@ -379,9 +379,9 @@
         "lines": 1246
       },
       "git/git-diff-core.h": {
-        "sha256": "0eccb90129fa761bef8e7c5bc6326b48d4775f4a1df658e95439b8d3a7841546",
-        "bytes": 37660,
-        "lines": 947
+        "sha256": "9571df6ee0c185e72439bfecd3a311ec30589f5245564b1df54d5ee43193c392",
+        "bytes": 38144,
+        "lines": 954
       },
       "git/git-env-binding.h": {
         "sha256": "eeb1a3f4d3a59ca21e13647994182c639a89d90c4f271fe125fb43eb375d210d",
@@ -429,8 +429,8 @@
         "lines": 958
       },
       "git/git-objects-core.h": {
-        "sha256": "e8a847c1cc99e178fb8f3b632d1870f9fb985382780c3300ecdc9bf433cba328",
-        "bytes": 43644,
+        "sha256": "64a916b91863a53123b10c7d5cf059ccce8a11f920c1d7f76f9cd65d5293b77a",
+        "bytes": 43650,
         "lines": 1143
       },
       "git/git-packed-refs-core.h": {
