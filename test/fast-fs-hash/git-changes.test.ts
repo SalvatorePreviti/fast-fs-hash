@@ -382,7 +382,7 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     },
   );
 
-  it("lists in name order, as git status does, whatever diff.orderFile says", () => {
+  it("lists in name order, as git status does, where diff.orderFile names a file", () => {
     const dir = init(...format);
     put(dir, { "a.c": "1\n", "b.h": "1\n", "c.c": "1\n" });
     commitAll(dir);

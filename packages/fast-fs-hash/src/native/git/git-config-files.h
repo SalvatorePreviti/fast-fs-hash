@@ -335,11 +335,6 @@ namespace fast_fs_hash {
     }
     const std::string file = relative ? top + "/" + named : named;
     if (optional && (file.empty() || !reads.entry(file).present)) {
-      if (!file.empty()) {
-        // what decides missing from failing, for a revalidation: the folder above, and a link's target
-        reads.kind(file.substr(0, std::min(file.find_last_of("/\\"), file.size())));
-        reads.link(file);
-      }
       if (!file.empty() && !git_stat_missing_(file)) {
         return std::nullopt;  // git fails, as on a path through a file
       }

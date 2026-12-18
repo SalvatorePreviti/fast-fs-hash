@@ -468,6 +468,9 @@ describe("GitRepository.diff: where objects are", () => {
     git(dir, ["clone", "-q", "--bare", dir, bare]);
     same(bare, { from, to });
     expect(new GitRepository({ root: bare, env: ENV }).diffSync({ from, to: INDEX })).toBeNull();
+    git(bare, ["config", "diff.orderFile", "ord"]); // from the folder git runs in, which only git knows
+    expect(new GitRepository({ root: bare, env: ENV }).diffSync({ from, to })).toBeNull();
+    git(bare, ["config", "--unset", "diff.orderFile"]);
 
     mkdirSync(join(dir, "some/folder"), { recursive: true });
     const inside = new GitRepository({ root: join(dir, "some/folder"), env: ENV }).diffSync({ from, to });

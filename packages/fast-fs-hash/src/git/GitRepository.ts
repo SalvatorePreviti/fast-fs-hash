@@ -601,10 +601,11 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
-   * - git fails on a value of `diff.orderFile`, `diff.algorithm` or `diff.submodule`: one bare, `diff.algorithm` naming
-   *   none git has (any of its entries), `diff.orderFile` naming no file git reads where a change is found (but one
-   *   missing behind `:(optional)`), any of its entries; also where that file is from the home or git's install
-   *   folder, or relative with no work tree. Git's failure on the other `diff.*` values it refuses is not checked;
+   * - git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` the config files read here hold
+   *   (any entry bare, `diff.algorithm` naming none git has, `diff.orderFile` an `:(optional)` path whose stat fails
+   *   but for its absence), or on the last `diff.orderFile` naming no file git reads, where a change is found; also
+   *   where an entry of `diff.orderFile` is from the home or git's install folder, or relative with no work tree.
+   *   Git's failure on the other `diff.*` values it refuses is not checked;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`, or that

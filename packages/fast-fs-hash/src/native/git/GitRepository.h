@@ -140,6 +140,9 @@ namespace fast_fs_hash {
     }
 
     /** Whether another file than system() names may be the system's config: git_system_unknown_. */
+    /** Whether the system config git reads is known: named by the environment, turned off, or told by git on PATH. */
+    bool systemKnown() { return this->env.hasConfigSystemFile || this->env.noSystem || !this->systemUnknown(); }
+
     bool systemUnknown() {
       std::call_once(this->unknownOnce_, [this] {
         this->systemUnknown_ = git_system_unknown_(this->system().git);

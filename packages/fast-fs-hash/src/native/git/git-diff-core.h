@@ -612,20 +612,10 @@ namespace fast_fs_hash {
     std::atomic<bool> failed_{false};
   };
 
-  /** Reads the patterns of the diff.orderFile `value` into `config`; false where git fails on the value or only git
-   *  can tell. */
-  inline bool git_diff_order_(const GitSettings & settings, const std::string & value, GitDiffConfig & config) {
-    GitReads reads;
-    const std::optional<std::string> path =
-      value.empty() ? std::string() : git_core_file_(&value, std::string(), settings.top, reads);
-    if (!path) {
-      return false;
-    }
+  /** Reads the patterns of the order file at `path` into `config`, or marks it unread where git fails to read it. */
+  inline void git_diff_order_(const std::string & path, GitDiffConfig & config) {
     std::string text;
-    if ((value.empty() || !path->empty()) && reads.read(*path, text) != GitFileRead::READ) {
-      config.orderUnread = true;
-      return true;
-    }
+    config.orderUnread = git_read_(path, text) != GitFileRead::READ;
     std::vector<std::string> & order = config.order;
     // a line each, but an empty one and one starting with '#'
     for (size_t at = 0; at < text.size();) {
@@ -638,22 +628,20 @@ namespace fast_fs_hash {
       }
       at = end + 1;
     }
-    return true;
   }
 
-  /** The config git diff reads; nullopt where git fails on it (a value it refuses, an orderFile it cannot read) or
-   *  only git can tell. */
+  /** The config git diff reads; nullopt where git fails at an entry (a value it refuses, an `:(optional)` path whose
+   *  stat fails) or only git can tell (`~`, `%(prefix)/`, a relative path with no work tree). */
   inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository) {
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
     if (settings == nullptr) {
       return std::nullopt;
     }
     GitDiffConfig config;
-    const GitEnv & env = repository.env;
-    const bool system = env.hasConfigSystemFile || env.noSystem || !repository.systemUnknown();
     bool myers = true;
     bool threshold = false;
-    const std::string * orderFile = nullptr;
+    std::optional<std::string> orderPath;
+    bool orderRead = false;  // the last entry names a file to read: '' too, which git fails to read
     for (const auto & [key, value] : settings->entries.list) {
       if (key == "core.bigfilethreshold") {
         threshold = true;  // files past it binary, which no default here is
@@ -669,10 +657,11 @@ namespace fast_fs_hash {
         config.indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
       } else if (key == "diff.orderfile") {
         GitReads reads;
-        if (!value || !git_core_file_(&*value, std::string(), settings->top, reads)) {
+        orderPath = value ? git_core_file_(&*value, std::string(), settings->top, reads) : std::nullopt;
+        if (!orderPath) {
           return std::nullopt;  // git fails on it, wherever it stands, or only git expands it
         }
-        orderFile = &*value;
+        orderRead = value->empty() || !orderPath->empty();
       } else if (key == "diff.submodule") {
         if (!value) {
           return std::nullopt;  // git fails on a bare one
@@ -686,9 +675,9 @@ namespace fast_fs_hash {
         }  // another: git warns and keeps the last
       }
     }
-    config.countsDefault = system && !threshold && myers;
-    if (orderFile != nullptr && !git_diff_order_(*settings, *orderFile, config)) {
-      return std::nullopt;
+    config.countsDefault = repository.systemKnown() && !threshold && myers;
+    if (orderRead) {
+      git_diff_order_(*orderPath, config);
     }
     return config;
   }

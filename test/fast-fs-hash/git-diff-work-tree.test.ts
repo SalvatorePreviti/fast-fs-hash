@@ -474,11 +474,19 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     symlinkSync("loop", join(dir, ".git/loop"));
     expect(await named(":(optional).git/through"), "optional, a link through a file").toBeNull();
     expect(await named(":(optional).git/loop"), "optional, a link to itself").toBeNull();
+    symlinkSync("nowhere", join(dir, ".git/dangle"));
+    expect(await named(":(optional).git/dangle"), "optional, a link to nothing: missing").toBe(byName);
+    cases.git(dir, "config", "diff.orderFile", ".git/ord");
+    cases.git(dir, "config", "--add", "diff.orderFile", ":(optional).git/miss");
+    expect(await cases.expectDiff(dir, { ...two, format: "name-only" }), "a later optional one missing unsets").toBe(
+      byName,
+    );
+    cases.git(dir, "config", "--unset-all", "diff.orderFile");
     expect(await named(""), "empty").toBeNull();
-    cases.puts(dir, { ".git/comments": "# none\n\n", ".git/range": "[c-b]*\nsub[/]y*\n" });
+    cases.puts(dir, { ".git/comments": "# none\n\n", ".git/range": "[c-b]*\nsub[/]y*\nsub[/-0]z*\n" });
     expect(await named(".git/comments"), "comments alone").toBe(byName);
     // git's wildmatch: a reversed range is its first character, and a bracket takes a `/` here
-    expect(await named(".git/range")).toBe("sub/y.c\0a.c\0b.h\0m.txt\0old\0sub/z.h\0zz-new\0");
+    expect(await named(".git/range")).toBe("sub/y.c\0sub/z.h\0a.c\0b.h\0m.txt\0old\0zz-new\0");
     cases.puts(dir, { "~/ord": "*.h\n" }); // read from the top were `~` not the home
     expect(await named("~/ord"), "the home's").toBeNull();
     cases.git(dir, "config", "diff.orderFile", ".git/none");
@@ -526,7 +534,29 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       await refused(`a bare diff.${key}`);
       cases.git(dir, "config", "--unset-all", `diff.${key}`);
     }
-    // no git on PATH to tell where the system's config is: only the formats that count, which read it, have no answer
+    cases.puts(dir, { "q[": "1\n", ".git/brackets": "q[\n" });
+    cases.git(dir, "add", "q[");
+    cases.git(dir, "config", "diff.orderFile", ".git/brackets");
+    expect(await cases.expectDiff(dir, { format: "name-only" }), "an unclosed bracket matches nothing").toBe("a\0q[\0");
+    cases.git(dir, "config", "--unset", "diff.orderFile");
+    const own = readFileSync(join(dir, ".git", "config"));
+    appendFileSync(join(dir, ".git", "config"), "[broken\n");
+    expect(() => cases.git(dir, "diff", "--raw"), "a config git cannot parse").toThrow(/bad config line/);
+    for (const form of every) {
+      expect(cases.repository(dir).diffSync(form), `a config git cannot parse: ${JSON.stringify(form)}`).toBeNull();
+    }
+    writeFileSync(join(dir, ".git", "config"), own);
+    appendFileSync(join(dir, ".git", "config"), Buffer.from([...Buffer.from("[user]\n\tname = "), 0xe9, 0x0a]));
+    for (const form of every) {
+      expect(await cases.expectDiff(dir, form), "Latin-1 in user.name").not.toBeNull();
+    }
+  });
+
+  it("has no answer for the formats that count where no git on PATH tells where the system's config is", async () => {
+    const dir = made(texts("a"), init);
+    cases.puts(dir, { a: "b\n" });
+    const every = [...FORMS, { format: "hunks" } as const];
+    // only the formats that count read that file: the others answer as git with no system file
     const unknown = new GitRepository({
       root: dir,
       env: { ...cases.env, PATH: "/nonexistent", GIT_CONFIG_NOSYSTEM: undefined },
@@ -536,10 +566,6 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       expect(unknown.diffSync(form), `system config unknown: ${JSON.stringify(form)}`).toEqual(
         form.format === "numstat" || form.format === "raw-numstat" || form.format === "hunks" ? null : known,
       );
-    }
-    appendFileSync(join(dir, ".git", "config"), Buffer.from([...Buffer.from("[user]\n\tname = "), 0xe9, 0x0a]));
-    for (const form of every) {
-      expect(await cases.expectDiff(dir, form), "Latin-1 in user.name").not.toBeNull();
     }
   });
 
