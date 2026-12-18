@@ -64,6 +64,12 @@ namespace fast_fs_hash {
   struct GitCall {
     static constexpr bool WALK = false;
 
+    /** Whether `call` may wait for the disk long: then it waits for the pool's walk limit. */
+    template <typename Self>
+    static bool walks(const Self & /*call*/) noexcept {
+      return Self::WALK;
+    }
+
     /** What is wrong with the arguments after the handle; null: nothing. */
     static const char * refusal(const Napi::CallbackInfo & /*info*/) { return nullptr; }
   };
@@ -270,6 +276,7 @@ namespace fast_fs_hash {
     options.everything = !info[9].IsArray();
     options.folders = git_texts_(info[9]);
     options.replaced = info[10].ToBoolean();
+    options.historyElsewhere = info[11].ToBoolean();
   }
 
   /** (handle, id, length) */
@@ -314,6 +321,9 @@ namespace fast_fs_hash {
     using GitBytesCall::GitBytesCall;
 
     static const char * refusal(const Napi::CallbackInfo & /*info*/) { return nullptr; }
+
+    /** Against the work tree it walks as changes() does; two trees or a tree and the index read no folder. */
+    static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }
   };
 
   /** gitRepositoryCreate(root, env, revalidate) → the handle, which a worker shares; reads no file */

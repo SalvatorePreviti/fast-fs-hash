@@ -78,6 +78,20 @@ namespace fast_fs_hash {
 
     FfshFile() noexcept = default;
 
+    /** `path` opened for reading only where it is a regular file: a FIFO, a socket or a device put in its place is
+     *  never waited on. */
+    static FfshFile open_regular(const char * path) noexcept {
+      FfshFile file;
+      const int fd = open_eintr_(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      struct stat st;
+      if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        file.fd = fd;
+      } else if (fd >= 0) {
+        ::close(fd);
+      }
+      return file;
+    }
+
     ~FfshFile() noexcept { this->close_locked_(); }
 
     FfshFile(FfshFile && other) noexcept : fd(other.fd), locked_(other.locked_) {

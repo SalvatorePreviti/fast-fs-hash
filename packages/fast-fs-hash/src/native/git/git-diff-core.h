@@ -52,6 +52,7 @@ namespace fast_fs_hash {
     std::vector<std::string> folders;  // unless everything
     std::string indexFile;  // empty: the one git reads
     bool replaced = true;  // git reads refs/replace
+    bool historyElsewhere = false;  // refs or parents read elsewhere: only full ids of this hash answer
   };
 
   /** HEAD's commit in hex into `oid`, empty before the first one; false where only git can tell. */
@@ -70,6 +71,10 @@ namespace fast_fs_hash {
   inline bool git_diff_resolve_(const GitRepositoryObjects & objects, GitDiffOptions & options) {
     uint8_t oid[GIT_OID_MAX];
     const bool named = !options.from.empty();
+    const bool two = options.side == GitDiffSide::REVISION;
+    if (options.historyElsewhere) {  // two full ids need neither a ref nor a parent
+      return named && !options.mergeBase && objects.id(options.from, oid) && (!two || objects.id(options.to, oid));
+    }
     if (!named) {
       if (!git_head_(*objects.settings, options.from)) {
         return false;
@@ -79,7 +84,6 @@ namespace fast_fs_hash {
         return options.fromNothing;
       }
     }
-    const bool two = options.side == GitDiffSide::REVISION;
     if (!options.mergeBase && objects.id(options.from, oid) && (!two || objects.id(options.to, oid))) {
       return true;
     }

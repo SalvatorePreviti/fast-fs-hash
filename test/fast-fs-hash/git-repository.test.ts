@@ -107,6 +107,7 @@ interface Answers {
   readonly refs: string[] | null;
   readonly worktree: string | null;
   readonly diff: string | null;
+  readonly workDiff: string | null;
   readonly shortId: string | null;
   readonly tracked: string | null;
   readonly untracked: string | null;
@@ -121,6 +122,7 @@ const NO_ANSWER: Answers = {
   refs: null,
   worktree: null,
   diff: null,
+  workDiff: null,
   shortId: null,
   tracked: null,
   untracked: null,
@@ -145,13 +147,14 @@ async function gitAnswers(root: string, env: Env, file: string): Promise<Answers
     const answer = await said(root, env, "check-ignore", "-q", "--no-index", "--", `${dirname(file)}/${name}`);
     return answer.code === 0 ? true : answer.code === 1 ? false : null;
   };
-  const [config, head, refs, trees, diff, short, tracked, untracked, attribute, status, ...ignored] = await Promise.all(
-    [
+  const [config, head, refs, trees, diff, workDiff, short, tracked, untracked, attribute, status, ...ignored] =
+    await Promise.all([
       text("config", "--list", "-z"),
       text("rev-parse", "HEAD"),
       text("for-each-ref", "--format=%(refname)"),
       text("worktree", "list", "--porcelain"),
       text("diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--cached", "HEAD", "--"),
+      text("diff", "--raw", "--no-abbrev", "-z", "--no-renames", "HEAD", "--"),
       text("rev-parse", "--short", "HEAD"),
       text("ls-files", "-z", "--full-name", ":/"),
       text("ls-files", "-z", "-o", "--exclude-standard", "--full-name", ":/"),
@@ -159,8 +162,7 @@ async function gitAnswers(root: string, env: Env, file: string): Promise<Answers
       text("status", "--porcelain", "--", file),
       ignores("x.a"),
       ignores("x.b"),
-    ],
-  );
+    ]);
   return {
     config:
       config
@@ -174,6 +176,7 @@ async function gitAnswers(root: string, env: Env, file: string): Promise<Answers
     refs: refs?.split("\n").slice(0, -1) ?? null,
     worktree: trees === null ? null : trees.slice("worktree ".length, trees.indexOf("\n")),
     diff,
+    workDiff,
     shortId: short?.trim() ?? null,
     tracked,
     untracked,
@@ -191,6 +194,7 @@ function ownAnswers(root: string, env: Env, file: string, id: string): Answers {
     refs: repository.refListSync()?.map((ref) => ref.name) ?? null,
     worktree: repository.worktreesSync()?.[0]?.path ?? null,
     diff: repository.diffSync({ from: id, to: { index: true } })?.toString() ?? null,
+    workDiff: repository.diffSync({ from: id })?.toString() ?? null,
     shortId: repository.shortIdSync(id),
     tracked: repository.trackedSync()?.toString() ?? null,
     untracked: repository.untrackedSync()?.toString() ?? null,
@@ -243,7 +247,7 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     ["GIT_INDEX_FILE, relative to the top", A, { GIT_INDEX_FILE: ".git/other-index" }, A],
     ["GIT_INDEX_FILE naming no file", A, { GIT_INDEX_FILE: `${A}/none` }, A],
     ["GIT_OBJECT_DIRECTORY", A, { GIT_OBJECT_DIRECTORY: `${A}/.git/objects` }, A],
-    ["GIT_OBJECT_DIRECTORY, relative", A, { GIT_OBJECT_DIRECTORY: ".git/objects" }, A, ["diff", "shortId"]],
+    ["GIT_OBJECT_DIRECTORY, relative", A, { GIT_OBJECT_DIRECTORY: ".git/objects" }, A, ["diff", "workDiff", "shortId"]],
     ["GIT_OBJECT_DIRECTORY naming no folder", A, { GIT_OBJECT_DIRECTORY: `${A}/none` }, A, ["config"]],
     ["GIT_CEILING_DIRECTORIES above the top", `${A}`, { GIT_CEILING_DIRECTORIES: TMP_DIR }, A],
     [

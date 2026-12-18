@@ -15,15 +15,15 @@
 
 namespace fast_fs_hash {
 
-  /** `Call`: `run(repository, pool)` on the thread, then `result(env)` for JS; `WALK`: it may wait for the disk long.
-   */
+  /** `Call`: `run(repository, pool)` on the thread, then `result(env)` for JS; `Call::walks(call)`: it may wait for
+   *  the disk long. */
   template <typename Call>
   class GitRepositoryWorker final : public AddonWorker {
    public:
     GitRepositoryWorker(
       Napi::Env env, Napi::Promise::Deferred deferred, std::shared_ptr<GitRepository> repository, Call call
     ) :
-      AddonWorker(env, deferred, Call::WALK), repository_(std::move(repository)), call_(std::move(call)) {}
+      AddonWorker(env, deferred, Call::walks(call)), repository_(std::move(repository)), call_(std::move(call)) {}
 
    protected:
     void Execute() override {

@@ -150,6 +150,9 @@ namespace fast_fs_hash {
 
     FfshFile() noexcept = default;
 
+    /** As POSIX's: a path in a work tree is never a pipe on Windows (those live under \\.\pipe\), so a plain open. */
+    static FfshFile open_regular(const char * path) noexcept { return FfshFile(path); }
+
     ~FfshFile() noexcept {
       if (this->fd >= 0) {
         close_fd(this->fd);

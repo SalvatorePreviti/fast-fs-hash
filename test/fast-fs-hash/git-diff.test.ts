@@ -1062,7 +1062,7 @@ describe("GitRepository.diff: where only git can tell", () => {
     expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from: id, to: empty })).toBeNull();
   });
 
-  it("a filter of both cases; a letter or a format git has not, or a side that is no text, is an error", () => {
+  it("a filter of both cases; a letter or a format git has not, or a `to` neither text nor { index: true }, is an error", () => {
     const dir = made().dir;
     const options = { root: dir, env: ENV, from: "1".repeat(40), to: "1".repeat(40) };
     expect(new GitRepository({ ...options }).diffSync({ ...options, filter: "Ad" })).toBeNull();
@@ -1075,9 +1075,9 @@ describe("GitRepository.diff: where only git can tell", () => {
         TypeError,
       );
     }
-    const atIndex = { ...options, from: line(dir, "rev-parse", "main") };
-    expect(new GitRepository({ ...atIndex }).diffSync({ ...atIndex, to: JSON.parse("null") })).toEqual(
-      new GitRepository({ ...atIndex }).diffSync({ ...atIndex, to: undefined }),
+    const atWorkTree = { ...options, from: line(dir, "rev-parse", "main") };
+    expect(new GitRepository({ ...atWorkTree }).diffSync({ ...atWorkTree, to: JSON.parse("null") })).toEqual(
+      new GitRepository({ ...atWorkTree }).diffSync({ ...atWorkTree, to: undefined }),
     );
   });
 });

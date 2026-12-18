@@ -165,6 +165,8 @@ export type NativeGitDiffArgs = [
   folders: readonly string[] | undefined,
   /** Whether git reads `refs/replace`. */
   replaced: boolean,
+  /** Whether refs or history may be read elsewhere: then only full ids of the repository's hash answer. */
+  historyElsewhere: boolean,
 ];
 
 /** One gitShortId call's. */

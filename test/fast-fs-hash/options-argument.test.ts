@@ -59,6 +59,16 @@ describe("a call whose options name the path", () => {
     await expect(repository.diff({ folders })).rejects.toThrow(TypeError);
   });
 
+  it("takes null options as none in diff, as changes does", async () => {
+    const repository = new GitRepository();
+    // @ts-expect-error deliberate wrong type
+    expect(repository.diffSync(null)).toEqual(repository.diffSync());
+    // @ts-expect-error deliberate wrong type
+    expect(await repository.diff(null)).toEqual(await repository.diff());
+    // @ts-expect-error deliberate wrong type
+    expect(repository.changesSync(null)).toEqual(repository.changesSync());
+  });
+
   it.each(["HEAD", null])("throws a TypeError for names that is %j, never finding nothing", async (names) => {
     const repository = new GitRepository();
     // @ts-expect-error deliberate wrong type

@@ -183,7 +183,7 @@ namespace fast_fs_hash {
       uint8_t unasked = GIT_UNTRACKED_NORMAL;
       if (
         settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN ||
-        !untrackedIn_(*settings, unasked)
+        (!this->forDiff_ && !untrackedIn_(*settings, unasked))  // git diff reads no status.*
       ) {
         return false;
       }

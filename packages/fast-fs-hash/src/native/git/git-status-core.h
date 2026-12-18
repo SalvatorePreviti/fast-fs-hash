@@ -390,7 +390,7 @@ namespace fast_fs_hash {
       sha.update(target.data(), static_cast<size_t>(got));
 #endif
     } else {
-      FfshFile file(path.c_str());
+      FfshFile file = FfshFile::open_regular(path.c_str());
       if (!file) {
         return GIT_BLOB_FAILED;
       }

@@ -278,8 +278,6 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
   return NATIVE_INDEX;
 }
 
-const isFullId = (revision: string | undefined): boolean => /^(?:[\da-f]{40}|[\da-f]{64})$/i.test(revision ?? "");
-
 /**
  * The git repository a folder is in, read without a git process: each method answers as the git command it names,
  * started in `root`, or `null` where git would fail or only git can tell, never a guess. Nothing is read before the
@@ -600,8 +598,9 @@ export class GitRepository {
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or names a
    *   driver. The scores are those of git 2.44 and later.
    *
-   * Against the work tree, `null` as {@link changes} too, whatever is configured of submodules, and where
-   * - `HEAD` has no commit yet;
+   * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
+   * read, whatever is configured of submodules, and where
+   * - `from` is left out or `mergeBase` asked, and `HEAD` has no commit yet;
    * - a filter, an encoding or a CRLF line end converts a file whose content is needed: one whose stat is not the
    *   index's or that `from` has otherwise than the index, or with `renames` any added one where another is deleted;
    * - a submodule is unmerged, or a file changes while it is read.
@@ -824,24 +823,23 @@ export class GitRepository {
     return refsElsewhere || objectsElsewhere ? null : [untracked, folders, replaced];
   }
 
-  #diffArgs(options: GitDiffOptions = {}): NativeGitDiffArgs | null {
+  #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
     const folders = foldersOf(options);
-    const { from, to, mergeBase = false, untracked = false, renames = false } = options;
-    const format = GIT_DIFF_FORMATS.indexOf(options.format ?? "raw");
+    const from = options?.from;
+    const to = options?.to;
+    const mergeBase = options?.mergeBase ?? false;
+    const format = GIT_DIFF_FORMATS.indexOf(options?.format ?? "raw");
     if (format < 0) {
-      throw new TypeError(`diff: no such format: ${options.format}`);
+      throw new TypeError(`diff: no such format: ${options?.format}`);
     }
     if (typeof (from ?? "") !== "string") {
       throw new TypeError("diff: from must be a string");
     }
     const side = diffSide(to);
-    const filter = diffFilter(options.filter ?? "");
+    const filter = diffFilter(options?.filter ?? "");
     const { refsElsewhere, historyElsewhere, objectsElsewhere, replaced } = this.#env;
-    // Two full ids need neither a ref nor a parent
-    const named = mergeBase || !isFullId(from) || (typeof to === "string" && !isFullId(to));
     if (
       objectsElsewhere ||
-      (named && historyElsewhere) ||
       (side === NATIVE_WORK_TREE && refsElsewhere) || // a submodule's HEAD
       filter === null ||
       from === ""
@@ -849,7 +847,21 @@ export class GitRepository {
       return null;
     }
     const revision = typeof to === "string" ? to : undefined;
-    return [from ?? undefined, side, revision, mergeBase, untracked, format, filter, renames, folders, replaced];
+    const untracked = options?.untracked ?? false;
+    const renames = options?.renames ?? false;
+    return [
+      from ?? undefined,
+      side,
+      revision,
+      mergeBase,
+      untracked,
+      format,
+      filter,
+      renames,
+      folders,
+      replaced,
+      historyElsewhere,
+    ];
   }
 
   #shortIdArgs(id: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs | null {

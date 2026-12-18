@@ -439,6 +439,19 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(await cases.expectDiff(dir, { from: "HEAD", to: INDEX })).toBeNull();
     expect(await cases.expectDiff(dir, {})).toBeNull();
     expect(cases.repository(dir).diffSync({ to: INDEX, mergeBase: true })).toBeNull();
+
+    // a full id names no ref: git diff answers it whatever HEAD is
+    const id = cases.git(dir, "commit-tree", cases.git(dir, "write-tree").trim(), "-m", "apart").trim();
+    expect(await cases.expectDiff(dir, { from: id, untracked: true })).toMatch(/ A\0y\0$/);
+  });
+
+  it("answers as git diff, which reads no status.showUntrackedFiles, where git status refuses it", async () => {
+    const dir = made(texts("a"), init);
+    cases.puts(dir, { a: "changed\n" });
+    for (const value of ["bogus", "true"]) {
+      cases.git(dir, "config", "status.showUntrackedFiles", value);
+      expect(await cases.expectDiff(dir, {}), value).toMatch(/ M\0a\0$/);
+    }
   });
 
   it("answers for a converted file as long as its content is not needed", async () => {
@@ -494,6 +507,14 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     cases.git(dir, "replace", "HEAD", cases.git(dir, "commit-tree", "-m", "r", "HEAD^{tree}"));
     expect(ask()).toBeNull();
     expect(ask({ GIT_NO_REPLACE_OBJECTS: "1" })).toBe("");
+
+    // where refs may be elsewhere, only a full id of the repository's hash answers: a shorter one may be a ref's name
+    const head = cases.git(dir, "rev-parse", "HEAD").trim();
+    const elsewhere = { GIT_REFERENCE_BACKEND: "files", GIT_NO_REPLACE_OBJECTS: "1" };
+    expect(ask(elsewhere, { from: head, to: INDEX })).toBe("");
+    // in a SHA-256 repository, 40 digits: the length of a SHA-1 id
+    expect(ask(elsewhere, { from: head.slice(0, head.length === 64 ? 40 : 20), to: INDEX })).toBeNull();
+    expect(ask(elsewhere, { to: INDEX })).toBeNull();
   });
 
   it("answers the same for many files, several calls at once, and writes nothing", async () => {

@@ -337,7 +337,7 @@ namespace fast_fs_hash {
 
     /** The file of `record`, still of the id it was given. */
     bool readBlob_(const GitDiffRecord & record, GitObject & blob) {
-      FfshFile file(this->pathOf_(record).c_str());
+      FfshFile file = FfshFile::open_regular(this->pathOf_(record).c_str());
       if (!file || record.size > GIT_OBJECT_MAX) {
         return false;
       }
@@ -376,7 +376,6 @@ namespace fast_fs_hash {
     GitRepository & repository, const GitDiffOptions & options, ThreadPool * pool, std::string & out
   ) {
     if (options.side == GitDiffSide::WORK_TREE) {
-      ThreadPool::long_task();
       return pool != nullptr && GitWorkDiff(repository, options, *pool).run(out);
     }
     GitRepositoryObjects objects;
