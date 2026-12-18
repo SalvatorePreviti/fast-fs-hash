@@ -401,6 +401,16 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     git(dir, ["config", "core.excludesFile", ":(optional)"]);
     expect(printed(dir)).toEqual([""]);
     expect(changed(dir)).toEqual([""]);
+    // a path through a file fails git; once that file is a folder without it, it is missing: the default file is read
+    put(dir, { "a.c": "1\n" });
+    git(dir, ["config", "core.excludesFile", ":(optional)a.c/x"]);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    expect(() => printed(dir)).toThrow();
+    expect(repository.changesSync()).toBeNull();
+    rmSync(join(dir, "a.c"));
+    mkdirSync(join(dir, "a.c"));
+    expect(printed(dir)).toEqual([""]);
+    expect(lines(repository.changesSync())).toEqual([""]);
   });
 
   it("gives nothing of a work tree as committed, the main one or a linked one", () => {

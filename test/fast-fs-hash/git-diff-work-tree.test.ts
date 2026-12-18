@@ -503,6 +503,17 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     };
     await refused("diff.orderFile=.git/none, a change found");
     cases.git(dir, "config", "--unset", "diff.orderFile");
+    cases.puts(dir, { ".git/ord": "a\n" });
+    for (const earlier of [":(optional)a/x", "~nosuchuserxyz/ord"]) {
+      cases.git(dir, "config", "diff.orderFile", earlier);
+      cases.git(dir, "config", "--add", "diff.orderFile", ".git/ord");
+      await refused(`an earlier diff.orderFile=${earlier}`);
+      cases.git(dir, "config", "--unset-all", "diff.orderFile");
+    }
+    appendFileSync(join(dir, ".git", "config"), "[diff]\n\torderFile\n");
+    cases.git(dir, "config", "--add", "diff.orderFile", ".git/ord");
+    await refused("an earlier bare diff.orderFile");
+    cases.git(dir, "config", "--unset-all", "diff.orderFile");
     cases.git(dir, "config", "diff.algorithm", "foo");
     cases.git(dir, "config", "--add", "diff.algorithm", "myers"); // git dies on the first, wherever it stands
     await refused("diff.algorithm=foo");
@@ -514,6 +525,17 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       appendFileSync(join(dir, ".git", "config"), `[diff]\n\t${key}\n`);
       await refused(`a bare diff.${key}`);
       cases.git(dir, "config", "--unset-all", `diff.${key}`);
+    }
+    // no git on PATH to tell where the system's config is: only the formats that count, which read it, have no answer
+    const unknown = new GitRepository({
+      root: dir,
+      env: { ...cases.env, PATH: "/nonexistent", GIT_CONFIG_NOSYSTEM: undefined },
+    });
+    for (const form of every) {
+      const known = cases.repository(dir).diffSync(form);
+      expect(unknown.diffSync(form), `system config unknown: ${JSON.stringify(form)}`).toEqual(
+        form.format === "numstat" || form.format === "raw-numstat" || form.format === "hunks" ? null : known,
+      );
     }
     appendFileSync(join(dir, ".git", "config"), Buffer.from([...Buffer.from("[user]\n\tname = "), 0xe9, 0x0a]));
     for (const form of every) {

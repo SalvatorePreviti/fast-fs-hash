@@ -793,8 +793,7 @@ A submodule is compared as with `--ignore-submodules=untracked`, git's own defau
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
 where git fails on a value of `diff.orderFile`, `diff.algorithm` or `diff.submodule` (one bare, an algorithm git has
 not, an order file git cannot read where a change is found, but a missing `:(optional)` one; git's failure on its other `diff.*` values is not
-checked), where no `git` on `PATH` tells where the system's config is (`GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
-unset), where a revision names no object there is (a partial clone),
+checked), where a revision names no object there is (a partial clone),
 where `git replace` replaced one unless `GIT_NO_REPLACE_OBJECTS` is set, where there is no merge base or more than one,
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
@@ -802,7 +801,9 @@ index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but 
 file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
-renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, for
+renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where
+no `git` on `PATH` tells where the system's config is (never told on Windows; `GIT_CONFIG_SYSTEM` and
+`GIT_CONFIG_NOSYSTEM` unset), for
 a file so converted, and for a submodule with no commit checked out or checked out at the old side's commit;
 `"hunks"` also where `diff.indentHeuristic` is false, and for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).

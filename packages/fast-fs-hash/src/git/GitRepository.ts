@@ -603,10 +603,8 @@ export class GitRepository {
    * - a revision is none {@link resolve} tells, or leads to no tree;
    * - git fails on a value of `diff.orderFile`, `diff.algorithm` or `diff.submodule`: one bare, `diff.algorithm` naming
    *   none git has (any of its entries), `diff.orderFile` naming no file git reads where a change is found (but one
-   *   missing behind `:(optional)`); also where that file is from the home or git's install folder, or relative with
-   *   no work tree, or no `git` on `PATH` tells where the system's config is, `GIT_CONFIG_SYSTEM` and
-   *   `GIT_CONFIG_NOSYSTEM` unset.
-   *   Git's failure on the other `diff.*` values it refuses is not checked;
+   *   missing behind `:(optional)`), any of its entries; also where that file is from the home or git's install
+   *   folder, or relative with no work tree. Git's failure on the other `diff.*` values it refuses is not checked;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`, or that
@@ -622,9 +620,10 @@ export class GitRepository {
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell, or whose driver's `diff.<driver>.binary` is neither a boolean nor `auto`; there
    *   is no work tree; `diff.algorithm`, or that of the driver of a file counted, of the old path of one renamed, or of
-   *   an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all; for `"hunks"`,
-   *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
-   *   `diff`.
+   *   an unmerged one, is other than `myers` or `default`, `core.bigFileThreshold` is set at all, or no `git` on `PATH`
+   *   tells where the system's config is (never told on Windows), `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset;
+   *   for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule`
+   *   git knows is `diff`.
    *
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
    * read, whatever is configured of submodules, and where

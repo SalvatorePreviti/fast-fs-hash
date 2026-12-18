@@ -275,7 +275,37 @@ namespace fast_fs_hash {
   /** Whether `path`, a link followed, is missing as git's is_missing_file reads it: its stat fails for ENOENT alone. */
   inline bool git_stat_missing_(const std::string & path) {
 #ifdef _WIN32
-    return !git_exists_(path);
+    // git for Windows' stat: a link followed; ENOTDIR where the nearest folder above is a file
+    // (has_valid_directory_prefix)
+    std::wstring wide;
+    if (!git_wide_(path, wide)) {
+      return false;
+    }
+    const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES) {
+      if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+        return false;
+      }
+      const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+      HANDLE handle =
+        ::CreateFileW(wide.c_str(), 0, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+      if (handle != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(handle);
+        return false;
+      }
+      const DWORD error = ::GetLastError();
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    const DWORD error = ::GetLastError();
+    if (error != ERROR_PATH_NOT_FOUND) {
+      return error == ERROR_FILE_NOT_FOUND;
+    }
+    const size_t slash = wide.find_last_of(L"/\\");
+    if (slash == std::wstring::npos || slash == 0) {
+      return true;
+    }
+    const DWORD above = ::GetFileAttributesW(wide.substr(0, slash).c_str());
+    return above == INVALID_FILE_ATTRIBUTES || (above & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) != 0;
 #else
     struct stat st{};
     return ::stat(path.c_str(), &st) != 0 && errno == ENOENT;
