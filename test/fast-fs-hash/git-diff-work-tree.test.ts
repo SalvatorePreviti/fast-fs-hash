@@ -470,6 +470,10 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(await named(":(optional).git/none"), "optional, missing").toBe(byName);
     expect(await named(":(optional)"), "optional, empty").toBe(byName);
     expect(await named(":(optional)a.c/x"), "optional, through a file").toBeNull();
+    symlinkSync("../a.c/x", join(dir, ".git/through"));
+    symlinkSync("loop", join(dir, ".git/loop"));
+    expect(await named(":(optional).git/through"), "optional, a link through a file").toBeNull();
+    expect(await named(":(optional).git/loop"), "optional, a link to itself").toBeNull();
     expect(await named(""), "empty").toBeNull();
     cases.puts(dir, { ".git/comments": "# none\n\n", ".git/range": "[c-b]*\nsub[/]y*\n" });
     expect(await named(".git/comments"), "comments alone").toBe(byName);
@@ -486,13 +490,19 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
 
   it("has no answer in any format where git diff refuses a value of its config, and reads past text no key of its own", async () => {
     const dir = made(texts("a"), init);
-    cases.puts(dir, { a: "b\n" });
     const every = [...FORMS, { format: "hunks" } as const];
+    cases.git(dir, "config", "diff.orderFile", ".git/none");
+    for (const form of every) {
+      expect(await cases.expectDiff(dir, form), "no change: git reads no order file").toBe("");
+    }
+    cases.puts(dir, { a: "b\n" });
     const refused = async (why: string) => {
       for (const form of every) {
         expect(await cases.expectDiff(dir, form), `${why}: ${JSON.stringify(form)}`).toBeNull();
       }
     };
+    await refused("diff.orderFile=.git/none, a change found");
+    cases.git(dir, "config", "--unset", "diff.orderFile");
     cases.git(dir, "config", "diff.algorithm", "foo");
     cases.git(dir, "config", "--add", "diff.algorithm", "myers"); // git dies on the first, wherever it stands
     await refused("diff.algorithm=foo");

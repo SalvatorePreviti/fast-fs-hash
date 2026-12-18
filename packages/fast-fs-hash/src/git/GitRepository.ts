@@ -468,7 +468,6 @@ export class GitRepository {
    * - a submodule checked out has no commit yet or cannot be answered for itself, or config or `.gitmodules` may have
    *   git pass over what became of one (`diff.ignoreSubmodules`, `submodule.NAME.ignore`);
    * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `no`, `normal` and `all`;
-   * - git fails on a value of `diff.orderFile`, `diff.algorithm` or `diff.submodule`, as {@link diff} lists;
    * - `HEAD`, its commit or a tree does not read, or the repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes.
    *
@@ -588,8 +587,8 @@ export class GitRepository {
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
-   * patterns order the changes as git's, `diff.<driver>.binary`, `diff.algorithm` and `diff.submodule`, whose values
-   * git refuses give `null` in every format, and, by the formats that count, `diff.algorithm` and
+   * patterns order the changes as git's, `diff.algorithm` and `diff.submodule`, whose values git refuses give `null` in
+   * every format, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
    * `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for `"hunks"`
    * `diff.indentHeuristic` and `diff.submodule`. Two trees cost
    * what their change costs, as folders equal on both sides are not read; the index is read whole, and against the
@@ -603,9 +602,10 @@ export class GitRepository {
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
    * - git fails on a value of `diff.orderFile`, `diff.algorithm` or `diff.submodule`: one bare, `diff.algorithm` naming
-   *   none git has (any of its entries), `diff.orderFile` naming no file git reads (but one missing behind
-   *   `:(optional)`); also where that file is from the home or git's install folder, or relative with no work tree,
-   *   or no `git` on `PATH` tells where the system's config is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset.
+   *   none git has (any of its entries), `diff.orderFile` naming no file git reads where a change is found (but one
+   *   missing behind `:(optional)`); also where that file is from the home or git's install folder, or relative with
+   *   no work tree, or no `git` on `PATH` tells where the system's config is, `GIT_CONFIG_SYSTEM` and
+   *   `GIT_CONFIG_NOSYSTEM` unset.
    *   Git's failure on the other `diff.*` values it refuses is not checked;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;

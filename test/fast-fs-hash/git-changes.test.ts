@@ -382,7 +382,7 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     },
   );
 
-  it("lists in name order, as git status does, whatever diff.orderFile says, with no answer where git status dies on git diff's config", () => {
+  it("lists in name order, as git status does, whatever diff.orderFile says", () => {
     const dir = init(...format);
     put(dir, { "a.c": "1\n", "b.h": "1\n", "c.c": "1\n" });
     commitAll(dir);
@@ -392,18 +392,15 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     git(dir, ["config", "diff.orderFile", ".git/ord"]);
     expect(printed(dir, { untracked: "no" })).toEqual(["MM a.c", "M  b.h", ""]);
     expect(changed(dir, { untracked: "no" })).toEqual(["MM a.c", "M  b.h", ""]);
-    for (const [key, value] of [
-      ["diff.orderFile", ".git/none"],
-      ["diff.algorithm", "foo"],
-    ]) {
-      const env = configured(key, value);
-      expect(() => printed(dir, {}, env), `${key}=${value}`).toThrow();
-      expect(new GitRepository({ root: dir, env }).changesSync(), `${key}=${value}`).toBeNull();
-    }
-    git(dir, ["config", "--unset", "diff.orderFile"]);
-    appendFileSync(join(dir, ".git", "config"), "[diff]\n\tsubmodule\n");
-    expect(() => printed(dir), "a bare diff.submodule").toThrow();
-    expect(new GitRepository({ root: dir, env: ENV }).changesSync(), "a bare diff.submodule").toBeNull();
+  });
+
+  it("reads git's default excludes file where core.excludesFile is an empty :(optional)", () => {
+    const dir = init(...format);
+    put(dir, { "x.log": "1\n", "../xdg/git/ignore": "*.log\n" });
+    onTestFinished(() => rmSync(join(TMP_DIR, "xdg"), { recursive: true, force: true }));
+    git(dir, ["config", "core.excludesFile", ":(optional)"]);
+    expect(printed(dir)).toEqual([""]);
+    expect(changed(dir)).toEqual([""]);
   });
 
   it("gives nothing of a work tree as committed, the main one or a linked one", () => {

@@ -272,6 +272,16 @@ namespace fast_fs_hash {
 #endif
   }
 
+  /** Whether `path`, a link followed, is missing as git's is_missing_file reads it: its stat fails for ENOENT alone. */
+  inline bool git_stat_missing_(const std::string & path) {
+#ifdef _WIN32
+    return !git_exists_(path);
+#else
+    struct stat st{};
+    return ::stat(path.c_str(), &st) != 0 && errno == ENOENT;
+#endif
+  }
+
   /** Whether a ref file's `text` starts with an object id. */
   inline bool git_is_oid_(std::string_view text) noexcept {
     return text.size() >= 40 && text.find_first_not_of("0123456789abcdefABCDEF") >= 40;

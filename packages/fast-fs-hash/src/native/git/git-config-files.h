@@ -334,8 +334,8 @@ namespace fast_fs_hash {
       return std::nullopt;  // from the folder git runs in
     }
     const std::string file = relative ? top + "/" + named : named;
-    if (optional && !file.empty() && !reads.entry(file).present) {
-      if (reads.kind(file) == GitEntryKind::UNREADABLE) {
+    if (optional && (file.empty() || !reads.entry(file).present)) {
+      if (!file.empty() && !git_stat_missing_(file)) {
         return std::nullopt;  // git fails, as on a path through a file
       }
       return unset;

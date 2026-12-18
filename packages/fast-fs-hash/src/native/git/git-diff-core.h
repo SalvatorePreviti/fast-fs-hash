@@ -57,8 +57,8 @@ namespace fast_fs_hash {
 
   /** The diff.* config git diff reads that this library follows. */
   struct GitDiffConfig {
-    std::vector<std::string>
-      order;  // diff.orderFile's patterns as wildmatch reads them, empty for one matching nothing
+    std::vector<std::string> order;  // diff.orderFile's patterns as wildmatch reads them, empty: none
+    bool orderUnread = false;  // diff.orderFile names a file git fails to read, once a change is listed
     bool countsDefault = true;  // diff.algorithm myers or default, core.bigFileThreshold unset
     bool indentHeuristic = true;
     GitDiffSubmodule submodule = GitDiffSubmodule::SHORT;
@@ -612,19 +612,21 @@ namespace fast_fs_hash {
     std::atomic<bool> failed_{false};
   };
 
-  /** Reads the patterns of the diff.orderFile `value` into `order`; false where git fails or only git can tell. */
-  inline bool git_diff_order_(
-    const GitSettings & settings, const std::string & value, std::vector<std::string> & order
-  ) {
-    if (value.empty()) {
-      return false;  // git fails to read ''
-    }
+  /** Reads the patterns of the diff.orderFile `value` into `config`; false where git fails on the value or only git
+   *  can tell. */
+  inline bool git_diff_order_(const GitSettings & settings, const std::string & value, GitDiffConfig & config) {
     GitReads reads;
-    const std::optional<std::string> path = git_core_file_(&value, std::string(), settings.top, reads);
-    std::string text;
-    if (!path || (!path->empty() && reads.read(*path, text) != GitFileRead::READ)) {
-      return false;  // git fails
+    const std::optional<std::string> path =
+      value.empty() ? std::string() : git_core_file_(&value, std::string(), settings.top, reads);
+    if (!path) {
+      return false;
     }
+    std::string text;
+    if ((value.empty() || !path->empty()) && reads.read(*path, text) != GitFileRead::READ) {
+      config.orderUnread = true;
+      return true;
+    }
+    std::vector<std::string> & order = config.order;
     // a line each, but an empty one and one starting with '#'
     for (size_t at = 0; at < text.size();) {
       const size_t end = std::min(text.find('\n', at), text.size());
@@ -679,7 +681,7 @@ namespace fast_fs_hash {
       }
     }
     config.countsDefault = !threshold && myers;
-    if (orderFile != nullptr && (!*orderFile || !git_diff_order_(*settings, **orderFile, config.order))) {
+    if (orderFile != nullptr && (!*orderFile || !git_diff_order_(*settings, **orderFile, config))) {
       return std::nullopt;  // git fails on a bare one
     }
     return config;
@@ -725,6 +727,11 @@ namespace fast_fs_hash {
       if (!GitRenames(*objects.store, changes, contents, disk).run()) {
         return false;
       }
+    }
+    if (config.orderUnread && std::ranges::any_of(changes.list, [](const GitDiffRecord & r) {
+          return !r.moved;
+        })) {
+      return false;  // git fails reading the order file, before it filters
     }
     if (!GitDiffWriter::writesAny(options.filter, changes)) {
       return true;  // nothing written, nothing counted
@@ -782,7 +789,9 @@ namespace fast_fs_hash {
 
     /** The answer into `out`, its lines counted on `pool` (null: on this thread); false where only git can tell. */
     bool run(std::string & out, ThreadPool * pool, const GitDiffConfig & config) {
-      if (this->options_.renames || git_diff_counts_(this->options_.format) || !config.order.empty()) {
+      if (
+        this->options_.renames || git_diff_counts_(this->options_.format) || !config.order.empty() || config.orderUnread
+      ) {
         GitDiffRecords changes;
         return this->collect(changes) &&
           git_diff_write_(this->repository_, this->objects_, this->options_, config, changes, nullptr, pool, out);

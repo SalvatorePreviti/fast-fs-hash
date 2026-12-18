@@ -529,8 +529,7 @@ namespace fast_fs_hash {
   inline bool git_changes_run(
     GitRepository & repository, const GitChangesOptions & options, ThreadPool * pool, std::string & out
   ) {
-    // git status dies on git diff's config as git diff does
-    return pool != nullptr && git_diff_config_(repository) && GitChanges(repository, options, *pool).run(out);
+    return pool != nullptr && GitChanges(repository, options, *pool).run(out);
   }
 
 }  // namespace fast_fs_hash
