@@ -160,9 +160,8 @@ namespace fast_fs_hash {
     /** `source`: what a renamed one was renamed from; `format`: the options', or one of raw-numstat's two. */
     void write(const GitDiffRecord & record, std::string_view name, std::string_view source, uint8_t format) {
       const std::string & filter = this->options_.filter;
-      const bool listed = filter.empty() || filter.find(record.status) != std::string::npos;
-      this->listed_ = this->listed_ || listed;
-      if (!listed && filter.find('*') == std::string::npos) {
+      this->listed_ = this->listed_ || filter.empty() || filter.find(record.status) != std::string::npos;
+      if (!writes(filter, record.status)) {
         return;
       }
       std::string & out = this->out_;
@@ -228,12 +227,14 @@ namespace fast_fs_hash {
     bool listed_ = false;  // the filter let one through
   };
 
-  /** What the attribute `diff` makes of each file's content. */
+  /** What the attribute `diff` makes of each regular file's content; `otherAlgorithm`, where given, set where a
+   *  name's driver has diff.<name>.algorithm other than git's default, which git then counts all later files with. */
   inline std::vector<GitRenames::Content> git_diff_contents_(
     GitRepository & repository,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
-    const std::vector<std::string> & names
+    const std::vector<std::string> & names,
+    bool * otherAlgorithm = nullptr
   ) {
     using Content = GitRenames::Content;
     std::vector<Content> out(names.size(), Content::UNKNOWN);
@@ -244,17 +245,30 @@ namespace fast_fs_hash {
     if (settings == nullptr) {
       return out;
     }
-    // A driver's diff.<name>.binary, the last one set: unset, the content tells
-    std::unordered_map<std::string_view, Content> drivers;
+    // A driver's diff.<name>.binary (true, false or auto: the content tells, as unset) and diff.<name>.algorithm,
+    // the last one set of each
+    struct Driver {
+      Content binary = Content::AUTO;
+      bool otherAlgorithm = false;
+    };
+    std::unordered_map<std::string_view, Driver> drivers;
     for (const auto & [key, value] : settings->entries.list) {
       static constexpr std::string_view SECTION = "diff.";
-      static constexpr std::string_view NAME = ".binary";
-      if (key.size() > SECTION.size() + NAME.size() && key.starts_with(SECTION) && key.ends_with(NAME)) {
-        const std::string_view driver =
-          std::string_view(key).substr(SECTION.size(), key.size() - SECTION.size() - NAME.size());
-        drivers[driver] = !git_config_is_bool_(value)                           ? Content::UNKNOWN
-          : git_config_bool_(value.value_or(std::string()), !value.has_value()) ? Content::BINARY
-                                                                                : Content::TEXT;
+      const std::string_view rest = std::string_view(key).substr(std::min(key.size(), SECTION.size()));
+      const size_t dot = rest.rfind('.');
+      if (!key.starts_with(SECTION) || dot == std::string_view::npos || dot == 0) {
+        continue;
+      }
+      const std::string_view name = rest.substr(dot + 1);
+      const std::string text = value.value_or(std::string());
+      if (name == "binary") {
+        drivers[rest.substr(0, dot)].binary = value.has_value() && git_config_is_word_(text, "auto") ? Content::AUTO
+          : !git_config_is_bool_(value)                                                              ? Content::UNKNOWN
+          : git_config_bool_(text, !value.has_value())                                               ? Content::BINARY
+                                                                                                     : Content::TEXT;
+      } else if (name == "algorithm") {
+        drivers[rest.substr(0, dot)].otherAlgorithm =
+          !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
       }
     }
     const std::string & top = settings->place->top;
@@ -274,7 +288,10 @@ namespace fast_fs_hash {
           : unspecified                         ? Content::AUTO
           : is == nullptr                       ? Content::UNKNOWN
           : driver == drivers.end()             ? Content::AUTO  // a driver that does not say
-                                                : driver->second;
+                                                : driver->second.binary;
+        if (otherAlgorithm != nullptr && driver != drivers.end() && driver->second.otherAlgorithm) {
+          *otherAlgorithm = true;
+        }
       }
     }
     return out;
@@ -319,7 +336,11 @@ namespace fast_fs_hash {
       for (const GitDiffRecord & record : records) {
         names.emplace_back(this->changes_.nameOf(record));
       }
-      this->contents_ = git_diff_contents_(this->repository_, this->objects_, this->options_, names);
+      bool otherAlgorithm = false;
+      this->contents_ = git_diff_contents_(this->repository_, this->objects_, this->options_, names, &otherAlgorithm);
+      if (otherAlgorithm) {
+        return false;
+      }
       for (Item & item : this->items_) {
         if (!this->weigh_(item)) {
           return false;
@@ -358,9 +379,12 @@ namespace fast_fs_hash {
     struct Item {
       uint32_t record;
       uint64_t weight = 0;  // both sides' bytes
-      GitObject from;  // as far as finding its size read it
+      GitObject from;  // as far as finding its size read it, while within HELD_MAX
       GitObject to;
     };
+
+    // The bytes items keep from weighing, before any is counted: past it, read again when counted
+    static constexpr uint64_t HELD_MAX = uint64_t{32} << 20;
 
     /** Whether the config leaves the counts to git's default: diff.algorithm myers, core.bigFileThreshold unset. */
     bool defaults_() {
@@ -402,6 +426,12 @@ namespace fast_fs_hash {
             return false;
           }
           item.weight += object.size;
+          if (object.bytes != nullptr) {  // read whole as small: kept while all kept stay within HELD_MAX
+            this->held_ += object.size;
+            if (this->held_ > HELD_MAX) {
+              object.bytes = nullptr;
+            }
+          }
         }
       }
       item.weight += record.disk ? record.size : 0;
@@ -415,9 +445,8 @@ namespace fast_fs_hash {
         return true;
       }
       if (gitlink_(record, to) && !(to && record.disk)) {
-        static constexpr uint8_t ZEROS[GIT_OID_MAX]{};
         line = "Subproject commit ";
-        git_append_hex_(line, to ? (record.unnamed ? ZEROS : record.to) : record.from, this->objects_.oidSize);
+        git_append_hex_(line, to ? record.to : record.from, this->objects_.oidSize);
         line += '\n';
         text = line;
         return true;
@@ -460,7 +489,12 @@ namespace fast_fs_hash {
       if (record.disk && gitlink_(record, true) && gitlink_(record, false) && from == to) {
         return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
       }
-      record.binary = binary_(fromContent, from) || binary_(toContent, to);
+      // git loads a diff driver only for a regular file: a link or a submodule is binary by its content alone
+      const auto content = [](Content attribute, uint32_t mode) {
+        return (mode & 0170000U) == 0100000U ? attribute : Content::AUTO;
+      };
+      record.binary =
+        binary_(content(fromContent, record.fromMode), from) || binary_(content(toContent, record.toMode), to);
       GitLineDiff & lines = this->lines_[thread];
       if (!record.binary && !lines.run(from, to, false)) {
         return false;
@@ -472,6 +506,7 @@ namespace fast_fs_hash {
       return true;
     }
 
+    uint64_t held_ = 0;  // weigh_'s, within HELD_MAX
     GitRepository & repository_;
     GitRepositoryObjects & objects_;
     const GitDiffOptions & options_;

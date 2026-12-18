@@ -167,6 +167,78 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(await cases.expectDiff(dir, { from: first, to: second, format: "numstat" }), "git fails").toBeNull();
   });
 
+  it.skipIf(isWindows)(
+    "takes a link or a submodule for binary by its content, as git loads no diff driver for them, and binary=auto as unset",
+    async () => {
+      const dir = cases.init(...init);
+      cases.puts(dir, {
+        ".gitattributes": "lnk -diff\ndrv diff=on\nsub -diff\nau diff=au\nauz diff=au\n",
+        au: "a\n",
+        auz: "x\0a\n",
+      });
+      cases.git(dir, "config", "diff.on.binary", "true");
+      cases.git(dir, "config", "diff.au.binary", "AUTO");
+      symlinkSync("t1", join(dir, "lnk"));
+      symlinkSync("t1", join(dir, "drv"));
+      const commitId = (n: number) => String(n).repeat(init.includes("--object-format=sha256") ? 64 : 40);
+      // a gitlink staged after add -A, which would take it out, with no folder on disk
+      const withLink = (n: number) => {
+        age(dir);
+        cases.git(dir, "add", "-A");
+        cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${commitId(n)},sub`);
+        cases.git(dir, "commit", "-qm", "c");
+        return cases.git(dir, "rev-parse", "HEAD");
+      };
+      const first = withLink(1);
+      for (const name of ["lnk", "drv"]) {
+        rmSync(join(dir, name));
+        symlinkSync("t2", join(dir, name));
+      }
+      cases.puts(dir, { au: "bb\n", auz: "x\0bb\n" }); // sizes apart: the stat the index trusts tells them
+      const second = withLink(2);
+
+      expect(await counted(dir, { from: first, to: second })).toEqual([
+        "1\t1\tau",
+        "-\t-\tauz",
+        "1\t1\tdrv",
+        "1\t1\tlnk",
+        "1\t1\tsub",
+        "1\t1\tau",
+        "-\t-\tauz",
+        "1\t1\tdrv",
+        "1\t1\tlnk",
+        "1\t1\tsub",
+      ]);
+    },
+  );
+
+  it("gives null where a path's diff driver names an algorithm other than git's default", async () => {
+    const dir = cases.init(...init);
+    const text = `${"a\n".repeat(23)}b\n${"a\n".repeat(10)}`;
+    cases.puts(dir, { ".gitattributes": "x diff=alg\n", x: text, y: text });
+    const first = commit(dir);
+    const moved = `${"a\n".repeat(3)}b\n${"a\n".repeat(22)}`;
+    cases.puts(dir, { x: moved, y: moved });
+    const second = commit(dir);
+    const two = { from: first, to: second } as const;
+    const repository = cases.repository(dir);
+
+    for (const [value, told] of [
+      ["patience", false],
+      ["histogram", false],
+      ["Myers", true],
+      ["default", true],
+    ] as const) {
+      cases.git(dir, "config", "diff.alg.algorithm", value);
+      await cases.expectDiff(dir, two);
+      if (told) {
+        expect(await counted(dir, two), value).toEqual(["1\t9\tx", "1\t9\ty", "1\t9\tx", "1\t9\ty"]);
+      } else {
+        expect(repository.diffSync({ ...two, format: "numstat" }), value).toBeNull();
+      }
+    }
+  });
+
   it("counts a submodule by the commit checked out, null where that is the old side's", async () => {
     const inner = cases.repo({ f: "1\n" }, ...init);
     cases.puts(inner, { f: "2\n" });

@@ -795,7 +795,10 @@ where `git replace` replaced one unless `GIT_NO_REPLACE_OBJECTS` is set, where t
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
-file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, are also `null` where `diff.algorithm` is other than `myers` or `core.bigFileThreshold` is set, for a file so converted, and for a submodule with no commit checked out or checked out at the old side's commit.
+file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, are also `null` in a repository with no work tree, where
+`diff.algorithm` is other than `myers` or `default` or a file's diff driver names another algorithm, where
+`core.bigFileThreshold` is set, for a file so converted, and for a submodule with no commit checked out or checked out at
+the old side's commit.
 
 ### Dispose
 
