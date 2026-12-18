@@ -105,7 +105,7 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
 ];
 
 /** GitDiffFormat by the native format code. */
-const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = ["raw", "name-only", "name-status"];
+const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = ["raw", "name-only", "name-status", "numstat", "raw-numstat"];
 
 /** GitUntrackedMode by the native code. */
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
@@ -579,9 +579,11 @@ export class GitRepository {
    * The files that differ between a tree and the work tree, the index or another tree, byte for byte as `git diff`
    * prints them at the top, in the order of their names; empty when nothing differs:
    * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
-   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees. Git's `diff.*` config is
-   * not read. Two trees cost what their change costs, as folders equal on both sides are not read; the index is read
-   * whole, and against the work tree each file it has is asked for its stat.
+   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat` or
+   * `--raw --numstat` in place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but
+   * by those formats `diff.algorithm` and `diff.<driver>.binary`. Two trees cost what their change costs, as folders
+   * equal on both sides are not read; the index is read whole, and against the work tree each file it has is asked for
+   * its stat. Counting lines reads both sides of each change listed, on several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -597,14 +599,18 @@ export class GitRepository {
    * - a name in `folders` is empty, absolute, or holds `.`, `..` or `//`; on macOS, also one whose letters are apart
    *   from their accents, as git joins them;
    * - for the index: there is no work tree, or the index cannot be read;
-   * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or names a
-   *   driver. The scores are those of git 2.44 and later.
+   * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or whose
+   *   driver's `diff.<driver>.binary` is no boolean. The scores are those of git 2.44 and later;
+   * - counting lines: the same of any file counted; `diff.algorithm` is set to other than `myers` or `default`, or
+   *   `core.bigFileThreshold` is set at all.
    *
    * Against the work tree, `null` as {@link changes} too, whatever is configured of submodules, and where
    * - `HEAD` has no commit yet;
    * - a filter, an encoding or a CRLF line end converts a file whose content is needed: one whose stat is not the
    *   index's or that `from` has otherwise than the index, or with `renames` any added one where another is deleted;
-   * - a submodule is unmerged, or a file changes while it is read.
+   * - a submodule is unmerged, or a file changes while it is read;
+   * - counting lines: a filter, an encoding or a CRLF line end converts a file listed, or a submodule listed has no
+   *   commit checked out, or the commit the old side has (then git leaves it out, or counts its changes inside).
    *
    * @example
    * ```ts

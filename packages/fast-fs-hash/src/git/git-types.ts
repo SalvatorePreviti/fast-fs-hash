@@ -176,8 +176,11 @@ export interface GitWorktree {
 /** How {@link GitRepository.diff} lists a change, each field ended by a NUL, as `git diff -z` prints it:
  *  - `"raw"`: `:<mode> <mode> <id> <id> <status>`, the ids in full, then the name (`--raw --no-abbrev`);
  *  - `"name-only"`: the name;
- *  - `"name-status"`: the status, then the name. */
-export type GitDiffFormat = "raw" | "name-only" | "name-status";
+ *  - `"name-status"`: the status, then the name;
+ *  - `"numstat"`: the lines added and removed, `-` and `-` for a binary file, then the name, or an empty field, the old
+ *    name and the new one (`--numstat`);
+ *  - `"raw-numstat"`: every `"raw"` change, then every `"numstat"` one (`--raw --numstat`). */
+export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat";
 
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {

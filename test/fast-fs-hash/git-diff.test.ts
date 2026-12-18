@@ -179,7 +179,7 @@ function kinds(idSize = 40): [Files, Files] {
   return [from, to];
 }
 
-const FORMATS: GitDiffFormat[] = ["raw", "name-only", "name-status"];
+const FORMATS: GitDiffFormat[] = ["raw", "name-only", "name-status", "numstat", "raw-numstat"];
 
 /** A history whose trees and files are each a small change of the one before: git stores them as chains of deltas. */
 function history(seed: number, commits: number): Files[] {
@@ -433,6 +433,7 @@ describe("GitRepository.diff: where objects are", () => {
     expect(from).toHaveLength(64);
     same(dir, { from, to });
     same(dir, { from, to, renames: true });
+    same(dir, { from, to, renames: true, format: "raw-numstat" });
     git(dir, ["read-tree", from]);
     same(dir, { from: to, to: INDEX });
     const empty = git(dir, ["hash-object", "-t", "tree", "--stdin"], "").toString().trim();
@@ -808,10 +809,13 @@ describe("GitRepository.diff: renames", () => {
       const env = set(key, "/x");
       expect(new GitRepository({ root: dir, env }).diffSync({ from, to, renames: true }), key).toBeNull();
     }
-    // a driver by the name git check-attr prints for an attribute set, unset or not there
+    // a driver, by the name git check-attr prints for an attribute set, unset or not there too: its content tells,
+    // unless diff.<driver>.binary says
     for (const driver of ["mine", "set", "unset", "unspecified"]) {
       writeFileSync(join(dir, ".gitattributes"), `*.txt diff=${driver}\n`);
-      expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, renames: true }), driver).toBeNull();
+      expect(/R\d+/.exec(same(dir, { from, to, renames: true }))?.[0], driver).toBe(scores[0]);
+      const binary = set(`diff.${driver}.binary`, "true");
+      expect(/R\d+/.exec(same(dir, { from, to, renames: true }, binary))?.[0], driver).toBe(scores[2]);
     }
   });
 

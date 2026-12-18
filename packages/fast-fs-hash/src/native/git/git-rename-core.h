@@ -40,9 +40,13 @@ namespace fast_fs_hash {
     uint64_t size = 0;  // with `disk`: the file's
     uint32_t source = NONE;  // an added file's: the record it was renamed from
     uint32_t score = 0;
+    uint32_t added = 0;  // the lines the new side adds, once counted
+    uint32_t removed = 0;
     char status = 0;
     bool moved = false;  // a deleted file's: it is the source of a rename
     bool disk = false;  // its new side is the work tree's file, which no object may hold
+    bool unnamed = false;  // `to` is known here but git shows zeros, not having worked it out
+    bool binary = false;  // once counted: git counts no lines of it
   };
 
   /** Changes in the order of their paths. */

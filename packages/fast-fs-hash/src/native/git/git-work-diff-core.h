@@ -31,6 +31,11 @@
 #include <string_view>
 #include <vector>
 
+#ifndef _WIN32
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
+
 namespace fast_fs_hash {
 
   /** The mode git gives the file of stat `st`; `indexed`: its index entry's, 0 for none. */
@@ -81,7 +86,9 @@ namespace fast_fs_hash {
       const auto disk = [this](const GitDiffRecord & record, GitObject & blob) {
         return this->readBlob_(record, blob);
       };
-      return git_diff_write_(this->repository_, this->work_.objects(), this->options_, this->changes_, disk, out);
+      return git_diff_write_(
+        this->repository_, this->work_.objects(), this->options_, this->changes_, disk, &this->pool_, out
+      );
     }
 
     /** The crew's. */
@@ -165,7 +172,8 @@ namespace fast_fs_hash {
       this->unnamed_.push_back(static_cast<uint32_t>(this->changes_.list.size() - 1));
     }
 
-    /** A submodule at another commit than the index's: git hashes the text it would print of it, of no commit. */
+    /** A submodule at another commit than the index's: git hashes the text it would print of it, of no commit; its
+     *  lines are those of the commit checked out. */
     void addMoved_(std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry) {
       const size_t oidSize = this->work_.objects().oidSize;
       const std::string text = "Subproject commit " + std::string(oidSize * 2, '0') + "\n";
@@ -176,6 +184,7 @@ namespace fast_fs_hash {
       uint8_t oid[GIT_OID_MAX];
       sha.final(oid);
       this->addUnnamed_(name, staged, entry, GIT_MODE_GITLINK, oid);
+      this->changes_.list.back().disk = true;
     }
 
     /** What the index has and the disk changes, or the index changes itself (`staged`). */
@@ -293,7 +302,8 @@ namespace fast_fs_hash {
     /** Whether git, to find renames, hashes every file added. */
     bool pairs_() const noexcept { return this->options_.renames && this->adds_ && this->deletes_; }
 
-    /** The new side of `file`'s record; its status is left 0 where it is the old one. */
+    /** The new side of `file`'s record, its id where git or the counts need it; its status is left 0 where it is the
+     *  old one. */
     bool readFile_(GitEntryJudge & judge, const File & file) {
       GitDiffRecord & record = this->changes_.list[file.record];
       const std::string path = this->pathOf_(record);
@@ -306,7 +316,7 @@ namespace fast_fs_hash {
       record.disk = true;
       const bool compared = file.compared && record.fromMode == record.toMode;
       const bool named = record.fromMode == 0 && this->pairs_();
-      if (compared || named) {
+      if (compared || named || git_diff_counts_(this->options_.format)) {
         uint8_t oid[GIT_OID_MAX];
         const size_t oidSize = this->work_.objects().oidSize;
         if (!judge.blob(path, st, oid)) {
@@ -315,9 +325,8 @@ namespace fast_fs_hash {
         if (compared && std::memcmp(oid, record.from, oidSize) == 0) {
           return true;
         }
-        if (named) {
-          std::memcpy(record.to, oid, oidSize);
-        }
+        std::memcpy(record.to, oid, oidSize);
+        record.unnamed = !named;
       }
       record.status = git_diff_status_(record.fromMode, record.toMode);
       return true;
@@ -326,24 +335,29 @@ namespace fast_fs_hash {
     void settle_() {
       for (const uint32_t i : this->unnamed_) {
         GitDiffRecord & record = this->changes_.list[i];
-        if (record.fromMode != 0 || !this->pairs_()) {
-          std::memset(record.to, 0, GIT_OID_MAX);
-        }
+        record.unnamed = record.fromMode != 0 || !this->pairs_();
       }
       std::erase_if(this->changes_.list, [](const GitDiffRecord & record) noexcept {
         return record.status == 0;
       });
     }
 
-    /** The file of `record`, still of the id it was given. */
+    /** The file of `record`, a link's target, still of the id it was given; of a submodule, the text git compares, of
+     *  the commit checked out there. */
     bool readBlob_(const GitDiffRecord & record, GitObject & blob) {
-      FfshFile file(this->pathOf_(record).c_str());
-      if (!file || record.size > GIT_OBJECT_MAX) {
+      const std::string path = this->pathOf_(record);
+      if ((record.toMode >> 12) == GIT_MODE_TYPE_GITLINK) {
+        return this->readSubmodule_(path, blob);
+      }
+      if (record.size > GIT_OBJECT_MAX) {
         return false;
       }
       const auto size = static_cast<size_t>(record.size);
-      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);
-      if (!bytes || file.read_at_most(bytes.get(), size + 1) != static_cast<int64_t>(size)) {
+      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);  // one byte more: a longer content is told
+      if (!bytes) {
+        return false;
+      }
+      if (!readBytes_(path, bytes.get(), size)) {
         return false;
       }
       const size_t oidSize = this->work_.objects().oidSize;
@@ -355,6 +369,41 @@ namespace fast_fs_hash {
       sha.final(oid);
       blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
       return std::memcmp(oid, record.to, oidSize) == 0;
+    }
+
+    /** The `size` bytes of the file `path`, a link's target for a link, into `bytes`, which has one more: a longer
+     *  content is told. */
+    static bool readBytes_(const std::string & path, uint8_t * bytes, size_t size) {
+#ifndef _WIN32  // there GitEntryJudge::blob gives a link no id, which no read then matches
+      struct stat st{};
+      if (::lstat(path.c_str(), &st) != 0) {
+        return false;
+      }
+      if (S_ISLNK(st.st_mode)) {
+        return ::readlink(path.c_str(), reinterpret_cast<char *>(bytes), size + 1) == static_cast<ssize_t>(size);
+      }
+#endif
+      FfshFile file(path.c_str());
+      return file && file.read_at_most(bytes, size + 1) == static_cast<int64_t>(size);
+    }
+
+    /** "Subproject commit <id>\n" of the repository at `path`, by its HEAD, as git hashes it for a line count; false
+     *  where it has no commit, which git fails on. */
+    bool readSubmodule_(const std::string & path, GitObject & blob) {
+      GitRepository repository(path, git_submodule_env_(this->repository_.env), true);
+      const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::WORKTREE);
+      std::string head;
+      if (settings == nullptr || !git_head_(*settings, head) || head.empty()) {
+        return false;
+      }
+      const std::string text = "Subproject commit " + head + "\n";
+      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(text.size());
+      if (!bytes) {
+        return false;
+      }
+      std::memcpy(bytes.get(), text.data(), text.size());
+      blob = {.bytes = bytes, .size = text.size(), .type = GIT_OBJECT_BLOB};
+      return true;
     }
 
     GitRepository & repository_;
@@ -382,7 +431,7 @@ namespace fast_fs_hash {
     GitRepositoryObjects objects;
     GitDiffOptions named = options;
     return objects.open(repository, repository.open(GitConfigFiles::WORKTREE), options.replaced) &&
-      git_diff_resolve_(objects, named) && GitTreeDiff(repository, objects, named).run(out);
+      git_diff_resolve_(objects, named) && GitTreeDiff(repository, objects, named).run(out, pool);
   }
 
 }  // namespace fast_fs_hash

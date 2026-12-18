@@ -2,19 +2,19 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "a82a22e240790883c914aa9347adc22199d6ceb6208c483c2311d366fb7e3b00",
-      "bytes": 105591,
-      "lines": 3043
+      "sha256": "364d0b9bf339de942f2bc06391bad5c4ab8977a6611e66da5be1fbce23a0137b",
+      "bytes": 105619,
+      "lines": 3045
     },
     "index.d.cts": {
-      "sha256": "d49e1ba8db61127f18a3b97626b129f862c1da167be87200f712a00d53940c1f",
-      "bytes": 181586,
-      "lines": 3210
+      "sha256": "97915c23b63b9c469601746859b3bbecdf68597419fb9b051742762dbb27a6c1",
+      "bytes": 182550,
+      "lines": 3219
     },
     "index.d.ts": {
-      "sha256": "d49e1ba8db61127f18a3b97626b129f862c1da167be87200f712a00d53940c1f",
-      "bytes": 181586,
-      "lines": 3210
+      "sha256": "97915c23b63b9c469601746859b3bbecdf68597419fb9b051742762dbb27a6c1",
+      "bytes": 182550,
+      "lines": 3219
     },
     "index.mjs": {
       "sha256": "2cfd13e0fb9c4001a1b67044dbb10c92f43f713b214507dab4f68a0e354a7c5e",
@@ -92,9 +92,9 @@
         "lines": 35
       },
       "git/GitRepository.ts": {
-        "sha256": "d7679a3eb5d7768c822ef36b5897e767ddf963970f628acd0e6c1797559c9b30",
-        "bytes": 38734,
-        "lines": 897
+        "sha256": "ca02ee5f67d8c4919d43c2bcc825bfa9621ff7d3d5185b3854444b2236dee32d",
+        "bytes": 39428,
+        "lines": 903
       },
       "git/git-env.ts": {
         "sha256": "2ee950673e22c553d5f074b4f3778cfc28a5ab705774281437e9461f0d042175",
@@ -102,9 +102,9 @@
         "lines": 101
       },
       "git/git-types.ts": {
-        "sha256": "5d0b848ff4a89286fe8963982c3c701a718dcc2587b6f1f22369d81f6f295106",
-        "bytes": 13361,
-        "lines": 255
+        "sha256": "9b6029d3112b0a9afacd73c25a204fffd2047097006d2540f7ad76a3c921e097",
+        "bytes": 13645,
+        "lines": 258
       },
       "hash/XxHash128Stream.ts": {
         "sha256": "004de38b1d23a31b05019f5e9d58ed6c8c9fe5b19696890d9731bafc2e0c25b8",
@@ -354,9 +354,9 @@
         "lines": 535
       },
       "git/git-changes-core.h": {
-        "sha256": "fd0f0f48f43ff68276b62e8f5247695c3dcffbd491ff754538334c06ff83ad32",
-        "bytes": 20866,
-        "lines": 533
+        "sha256": "a303f9e36ef9290b1259234a06a17d1730420eef7d9027e8dd1100eed02ff02d",
+        "bytes": 21097,
+        "lines": 538
       },
       "git/git-commit-graph-core.h": {
         "sha256": "4cabbec5dc4c444cde3deab836baf4ae7777f585260bb8f7bbefba2823cbd8db",
@@ -379,9 +379,9 @@
         "lines": 1246
       },
       "git/git-diff-core.h": {
-        "sha256": "040a1cb3c4fd722b69f81bf6034bb8f5d51c560e1fc0bdfd931ff9f34d756cfd",
-        "bytes": 22977,
-        "lines": 612
+        "sha256": "a546f9978d44c2e80293db66e4eb5b6a3806a1b16685c7a1ce3964b513ccd153",
+        "bytes": 34156,
+        "lines": 881
       },
       "git/git-env-binding.h": {
         "sha256": "eeb1a3f4d3a59ca21e13647994182c639a89d90c4f271fe125fb43eb375d210d",
@@ -449,9 +449,9 @@
         "lines": 396
       },
       "git/git-rename-core.h": {
-        "sha256": "8645414fad9cef292df94d640740d1a6597a1f98b6a333834ac4eebb8f005df5",
-        "bytes": 14543,
-        "lines": 411
+        "sha256": "e931e45620e6156ab3774ab40c7beed3d649bbc34c59f542f010e68ed514a5bb",
+        "bytes": 14803,
+        "lines": 415
       },
       "git/git-repository-binding.h": {
         "sha256": "726dd4fa55adf73456e8a20dda703fb0f96ae307da7d5fed684ad07ff0361fd3",
@@ -494,9 +494,9 @@
         "lines": 1081
       },
       "git/git-work-diff-core.h": {
-        "sha256": "40b9fc9153315b8499d84f3a26f6c7d6bf0ccf33c122358dccfc058df31ecb83",
-        "bytes": 15422,
-        "lines": 391
+        "sha256": "c24080797ada3f759cf3c1d4616534680297acc9eb0ccfdcf4ef979daf5966b1",
+        "bytes": 17555,
+        "lines": 440
       },
       "git/git-worktrees-core.h": {
         "sha256": "00967694b00c543ada510e192d08b04221b4231b4428cef0b3adbeb379a0e20d",

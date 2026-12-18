@@ -48,6 +48,18 @@ namespace fast_fs_hash {
     bool replaced = true;  // git reads refs/replace
   };
 
+  /** The environment git gives what it runs in the submodule checked out under `env`'s work tree: the repository of
+   *  the `.git` there, nothing of the superproject's own. */
+  inline GitEnv git_submodule_env_(GitEnv env) {
+    env.gitDir = ".git";
+    env.commonDir.reset();
+    env.workTree.reset();
+    env.indexFile.reset();
+    env.objects.reset();
+    env.alternates.clear();
+    return env;
+  }
+
   /** One call's answer. Or what one of git diff against the work tree is made from (GitWorkDiff): then a tree stands in
    *  HEAD's place, what the index changes of it is kept as records, and the letters are those below too. */
   class GitChanges : NonCopyable {
@@ -162,7 +174,7 @@ namespace fast_fs_hash {
 
     bool head_() {
       GitTreeDiff tree(this->repository_, this->objects_, this->diff_);
-      return this->forDiff_ ? tree.collect(this->records_) : tree.run(this->staged_);
+      return this->forDiff_ ? tree.collect(this->records_) : tree.run(this->staged_, nullptr);
     }
 
     GitEntryJudge & judge_(int thread) {
@@ -372,14 +384,7 @@ namespace fast_fs_hash {
       if (git_realpath_(above) != above) {
         return false;
       }
-      GitEnv env = this->repository_.env;
-      env.gitDir = ".git";
-      env.commonDir.reset();
-      env.workTree.reset();
-      env.indexFile.reset();
-      env.objects.reset();
-      env.alternates.clear();
-      GitRepository repository(path, std::move(env), true);
+      GitRepository repository(path, git_submodule_env_(this->repository_.env), true);
       GitChangesOptions options{.untracked = GIT_UNTRACKED_NO};
       if (!this->forDiff_ && this->options_.untracked != GIT_UNTRACKED_NO) {
         const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
