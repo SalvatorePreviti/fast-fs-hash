@@ -587,10 +587,11 @@ export class GitRepository {
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but
-   * `diff.<driver>.binary` and, by those formats, `diff.algorithm` and `diff.<driver>.algorithm`, which give `null`
-   * but for git's default algorithm. Two trees cost what their change costs, as folders equal on both sides are not
-   * read; the index is read whole, and against the work tree each file it has is asked for
-   * its stat. Counting lines reads both sides of each change listed, on several threads.
+   * `diff.orderFile`, whose patterns order the changes as git's, `diff.<driver>.binary` and, by those formats,
+   * `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default algorithm. Two trees cost
+   * what their change costs, as folders equal on both sides are not read; the index is read whole, and against the
+   * work tree each file it has is asked for its stat. Counting lines reads both sides of each change listed, on
+   * several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -598,6 +599,7 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
+   * - `diff.orderFile` names no file git reads, or one from the home or git's install folder;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`, or that

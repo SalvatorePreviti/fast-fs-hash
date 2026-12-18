@@ -431,6 +431,41 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     await none({ from: "main", mergeBase: true });
   });
 
+  it("orders the changes as diff.orderFile does, in every format, and has no answer where git reads no such file", async () => {
+    const dir = made({ ...texts("a.c", "b.h", "sub/z.h", "sub/y.c", "m.txt"), old: text("old") }, init);
+    const first = cases.git(dir, "rev-parse", "HEAD");
+    cases.puts(dir, { "a.c": "2\n", "b.h": "2\n", "sub/z.h": "2\n", "sub/y.c": "2\n", "m.txt": "2\n" });
+    renameSync(join(dir, "old"), join(dir, "zz-new"));
+    // a comment and an empty line, then patterns whose `*` crosses `/`, and a folder's name for what is in it
+    cases.puts(dir, { ".git/ord": "# headers first\n\n*.h\nsub\n", ".git/new-first": "z*\n" });
+    cases.git(dir, "config", "diff.orderFile", ".git/ord");
+    const every = [...FORMS, { format: "hunks" } as const];
+    for (const form of every) {
+      await cases.expectDiff(dir, form);
+    }
+    cases.git(dir, "add", "-A");
+    for (const form of every) {
+      await cases.expectDiff(dir, { ...form, to: INDEX });
+    }
+    cases.git(dir, "commit", "-qm", "2");
+    for (const form of every) {
+      await cases.expectDiff(dir, { ...form, from: first, to: "HEAD" });
+    }
+    const two = { from: first, to: "HEAD" } as const;
+    expect(await cases.expectDiff(dir, { ...two, format: "name-only" })).toBe(
+      "b.h\0sub/z.h\0sub/y.c\0a.c\0m.txt\0old\0zz-new\0",
+    );
+    cases.git(dir, "config", "diff.orderFile", ".git/new-first"); // a renamed one by its new name
+    expect(await cases.expectDiff(dir, { ...two, format: "name-status", renames: true })).toBe(
+      "R100\0old\0zz-new\0M\0a.c\0M\0b.h\0M\0m.txt\0M\0sub/y.c\0M\0sub/z.h\0",
+    );
+    cases.git(dir, "config", "diff.orderFile", ".git/none");
+    expect(await cases.expectDiff(dir, two), "no such file").toBeNull();
+    cases.git(dir, "config", "--unset", "diff.orderFile");
+    appendFileSync(join(dir, ".git", "config"), "[diff]\n\torderFile\n");
+    expect(await cases.expectDiff(dir, two), "a bare key").toBeNull();
+  });
+
   it("has all the index holds as added before the first commit, and no answer for the work tree", async () => {
     const dir = cases.init(...init);
     cases.puts(dir, { x: "x\n", y: "y\n" });

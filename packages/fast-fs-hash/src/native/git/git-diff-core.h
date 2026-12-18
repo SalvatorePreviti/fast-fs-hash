@@ -21,6 +21,7 @@
 #include "git/git-repository-core.h"
 #include "git/git-revision-core.h"
 #include "git/git-untracked-core.h"
+#include "wildmatch.h"
 
 #include <algorithm>
 #include <array>
@@ -618,6 +619,65 @@ namespace fast_fs_hash {
     std::atomic<bool> failed_{false};
   };
 
+  /** The patterns of git's diff.orderFile, in order: none where it is unset; nullopt where git fails or only git can
+   *  tell where the file is. */
+  inline std::optional<std::vector<std::string>> git_diff_order_(GitRepository & repository) {
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+    if (settings == nullptr) {
+      return std::nullopt;
+    }
+    const std::optional<std::string> * named = nullptr;
+    for (const auto & [key, value] : settings->entries.list) {
+      if (key == "diff.orderfile") {
+        named = &value;
+      }
+    }
+    std::vector<std::string> order;
+    if (named == nullptr) {
+      return order;
+    }
+    const std::optional<std::string> & value = *named;
+    if (!value || value->starts_with('~') || value->starts_with("%(prefix)/")) {
+      return std::nullopt;  // git fails on a bare one; the others it expands
+    }
+    if (!git_absolute_(*value) && settings->top.empty()) {
+      return std::nullopt;  // relative to a work tree there is none of
+    }
+    std::string text;
+    if (!git_read_file_(git_absolute_(*value) ? *value : settings->top + "/" + *value, text)) {
+      return std::nullopt;  // git fails
+    }
+    // a line each, but an empty one and one starting with '#'
+    for (size_t at = 0; at < text.size();) {
+      const size_t end = std::min(text.find('\n', at), text.size());
+      if (end > at && text[at] != '#') {
+        order.emplace_back(text, at, end - at);
+      }
+      at = end + 1;
+    }
+    return order;
+  }
+
+  /** Where git's diff.orderFile puts `name`: the first pattern it or a folder above it matches, a `*` crossing `/`;
+   *  after them all where none does. */
+  inline size_t git_diff_rank_(const std::vector<std::string> & order, std::string_view name) {
+    std::string path;
+    for (size_t i = 0; i < order.size(); ++i) {
+      path.assign(name);
+      for (;;) {
+        if (::wildmatch(order[i].c_str(), path.c_str(), 0) == WM_MATCH) {
+          return i;
+        }
+        const size_t slash = path.rfind('/');
+        if (slash == std::string::npos) {
+          break;
+        }
+        path.resize(slash);
+      }
+    }
+    return order.size();
+  }
+
   /** Writes `changes`, all there are, into `out`, those that are renames as such where the options ask, the lines
    *  counted where the format has them (on `pool`, null: on this thread); false where only git can tell. `disk`:
    *  GitRenames'. */
@@ -625,6 +685,7 @@ namespace fast_fs_hash {
     GitRepository & repository,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
+    const std::vector<std::string> & order,
     GitDiffRecords & changes,
     const GitRenames::DiskReader & disk,
     ThreadPool * pool,
@@ -648,17 +709,30 @@ namespace fast_fs_hash {
     ) {
       return false;
     }
+    std::vector<uint32_t> listed;  // in git's order: diff.orderFile's, then the names'
+    for (uint32_t i = 0; i < changes.list.size(); ++i) {
+      if (!changes.list[i].moved) {
+        listed.push_back(i);
+      }
+    }
+    if (!order.empty()) {
+      std::vector<size_t> ranks(changes.list.size());
+      for (const uint32_t i : listed) {
+        ranks[i] = git_diff_rank_(order, changes.nameOf(changes.list[i]));
+      }
+      std::ranges::stable_sort(listed, {}, [&](uint32_t i) {
+        return ranks[i];
+      });
+    }
     GitDiffWriter writer(options, objects.oidSize, out);
     const auto pass = [&](uint8_t format) {
-      for (size_t i = 0; i < changes.list.size(); ++i) {
+      for (const uint32_t i : listed) {
         const GitDiffRecord & record = changes.list[i];
-        if (!record.moved) {
-          const bool renamed = record.source != GitDiffRecord::NONE;
-          const std::string_view source = renamed ? changes.nameOf(changes.list[record.source]) : std::string_view();
-          writer.write(
-            record, changes.nameOf(record), source, format, hunks.empty() ? std::span<const GitHunk>() : hunks[i]
-          );
-        }
+        const bool renamed = record.source != GitDiffRecord::NONE;
+        const std::string_view source = renamed ? changes.nameOf(changes.list[record.source]) : std::string_view();
+        writer.write(
+          record, changes.nameOf(record), source, format, hunks.empty() ? std::span<const GitHunk>() : hunks[i]
+        );
       }
     };
     if (options.format == GIT_DIFF_RAW_NUMSTAT) {
@@ -681,10 +755,14 @@ namespace fast_fs_hash {
 
     /** The answer into `out`, its lines counted on `pool` (null: on this thread); false where only git can tell. */
     bool run(std::string & out, ThreadPool * pool) {
-      if (this->options_.renames || git_diff_counts_(this->options_.format)) {
+      const std::optional<std::vector<std::string>> order = git_diff_order_(this->repository_);
+      if (!order) {
+        return false;
+      }
+      if (this->options_.renames || git_diff_counts_(this->options_.format) || !order->empty()) {
         GitDiffRecords changes;
         return this->collect(changes) &&
-          git_diff_write_(this->repository_, this->objects_, this->options_, changes, nullptr, pool, out);
+          git_diff_write_(this->repository_, this->objects_, this->options_, *order, changes, nullptr, pool, out);
       }
       GitDiffWriter writer(this->options_, this->store_->oidSize(), out);
       this->writer_ = &writer;

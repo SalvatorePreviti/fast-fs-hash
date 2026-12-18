@@ -83,11 +83,15 @@ namespace fast_fs_hash {
         return false;
       }
       this->settle_();
+      const std::optional<std::vector<std::string>> order = git_diff_order_(this->repository_);
+      if (!order) {
+        return false;
+      }
       const auto disk = [this](const GitDiffRecord & record, GitObject & blob) {
         return this->readBlob_(record, blob);
       };
       return git_diff_write_(
-        this->repository_, this->work_.objects(), this->options_, this->changes_, disk, &this->pool_, out
+        this->repository_, this->work_.objects(), this->options_, *order, this->changes_, disk, &this->pool_, out
       );
     }
 
