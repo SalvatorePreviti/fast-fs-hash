@@ -32,6 +32,8 @@ const FORMS: readonly GitDiffOptions[] = [
   { format: "name-only", untracked: true },
   { untracked: true },
   { untracked: true, renames: true },
+  { format: "numstat" },
+  { format: "raw-numstat", untracked: true, renames: true },
 ];
 
 /** Twelve lines that name the file, for two to be no rename of each other. */

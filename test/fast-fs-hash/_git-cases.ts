@@ -425,7 +425,8 @@ function untrackedArgs(form: GitUntrackedOptions, folders: readonly string[] | u
 
 export function diffArgs(options: GitDiffOptions): string[] {
   const { from = "HEAD", mergeBase, to, format = "raw", filter, renames, folders } = options;
-  const args = ["diff", format === "raw" ? "--raw" : `--${format}`, "--no-abbrev", "-z"];
+  const flags = format === "raw-numstat" ? ["--raw", "--numstat"] : [format === "raw" ? "--raw" : `--${format}`];
+  const args = ["diff", ...flags, "--no-abbrev", "-z"];
   args.push("--no-ext-diff", "--no-textconv", "--ignore-submodules=untracked");
   args.push(...(mergeBase ? ["--merge-base"] : []));
   args.push(...(renames ? ["-M", "-l0"] : ["--no-renames"]));
