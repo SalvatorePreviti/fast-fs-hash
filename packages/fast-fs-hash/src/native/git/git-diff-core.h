@@ -613,21 +613,17 @@ namespace fast_fs_hash {
   };
 
   /** Reads the patterns of the diff.orderFile `value` into `order`; false where git fails or only git can tell. */
-  inline bool git_diff_order_(const GitSettings & settings, std::string_view value, std::vector<std::string> & order) {
-    constexpr std::string_view optional = ":(optional)";
-    const bool maybe = value.starts_with(optional);
-    const std::string named(value.substr(maybe ? optional.size() : 0));
-    if (named.starts_with('~') || named.starts_with("%(prefix)/")) {
-      return false;  // git expands them
+  inline bool git_diff_order_(
+    const GitSettings & settings, const std::string & value, std::vector<std::string> & order
+  ) {
+    if (value.empty()) {
+      return false;  // git fails to read ''
     }
-    if (!git_absolute_(named) && settings.top.empty()) {
-      return false;  // relative to a work tree there is none of
-    }
-    const std::string path = git_absolute_(named) ? named : settings.top + "/" + named;
+    GitReads reads;
+    const std::optional<std::string> path = git_core_file_(&value, std::string(), settings.top, reads);
     std::string text;
-    const GitFileRead got = git_read_(path, text);
-    if (got != GitFileRead::READ) {
-      return maybe && git_is_absent_(got, path);  // git fails, but on an optional one missing
+    if (!path || (!path->empty() && reads.read(*path, text) != GitFileRead::READ)) {
+      return false;  // git fails
     }
     // a line each, but an empty one and one starting with '#'
     for (size_t at = 0; at < text.size();) {
@@ -646,19 +642,25 @@ namespace fast_fs_hash {
   /** The config git diff reads; nullopt where git fails on it (a value it refuses, an orderFile it cannot read) or
    *  only git can tell. */
   inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository) {
-    const std::shared_ptr<const GitSettings> settings = git_config_run(repository, GitConfigFiles::ALL);
+    const std::shared_ptr<const GitSettings> settings = git_config_open_(repository, GitConfigFiles::ALL);
     if (settings == nullptr) {
       return std::nullopt;
     }
     GitDiffConfig config;
-    std::optional<std::string> algorithm = "myers";
+    bool myers = true;
     bool threshold = false;
     const std::optional<std::string> * orderFile = nullptr;
     for (const auto & [key, value] : settings->entries.list) {
       if (key == "core.bigfilethreshold") {
         threshold = true;  // files past it binary, which no default here is
       } else if (key == "diff.algorithm") {
-        algorithm = value;
+        const auto is = [&](std::string_view word) {
+          return value && git_config_is_word_(*value, word);
+        };
+        myers = is("myers") || is("default");
+        if (!myers && !is("minimal") && !is("patience") && !is("histogram")) {
+          return std::nullopt;  // git fails on a bare one or another name, wherever it stands
+        }
       } else if (key == "diff.indentheuristic") {
         config.indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
       } else if (key == "diff.orderfile") {
@@ -676,13 +678,7 @@ namespace fast_fs_hash {
         }  // another: git warns and keeps the last
       }
     }
-    const auto is = [&](std::string_view word) {
-      return git_config_is_word_(*algorithm, word);
-    };
-    if (!algorithm || !(is("myers") || is("default") || is("minimal") || is("patience") || is("histogram"))) {
-      return std::nullopt;  // git fails on a bare one or another name
-    }
-    config.countsDefault = !threshold && (is("myers") || is("default"));
+    config.countsDefault = !threshold && myers;
     if (orderFile != nullptr && (!*orderFile || !git_diff_order_(*settings, **orderFile, config.order))) {
       return std::nullopt;  // git fails on a bare one
     }

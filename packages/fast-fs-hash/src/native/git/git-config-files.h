@@ -314,9 +314,9 @@ namespace fast_fs_hash {
     return GitExpanded::DONE;
   }
 
-  /** The file core.excludesFile or core.attributesFile names (`value` as GitConfig holds it, null when unset) for the
-   *  tree at `top`, a relative one's folder. `unset` when it is unset, or missing behind git's `:(optional)` (asked of
-   *  `reads`: it may appear). Empty: none; nullopt: only git resolves it, or fails. */
+  /** The file a pathname config (core.excludesFile, diff.orderFile; `value` as GitConfig holds it, null when unset)
+   *  names for the tree at `top`. `unset` when unset or missing behind `:(optional)` (asked of `reads`). Empty: none;
+   *  nullopt: git fails, or only git resolves it (`~`, `%(prefix)/`, a relative one with no `top`). */
   inline std::optional<std::string> git_core_file_(
     const std::string * value, const std::string & unset, const std::string & top, GitReads & reads
   ) {
@@ -329,8 +329,15 @@ namespace fast_fs_hash {
     if (named.starts_with('~') || named.starts_with("%(prefix)/")) {
       return std::nullopt;  // not expanded
     }
-    const std::string file = named.empty() || git_absolute_(named) ? named : top + "/" + named;
+    const bool relative = !named.empty() && !git_absolute_(named);
+    if (relative && top.empty()) {
+      return std::nullopt;  // from the folder git runs in
+    }
+    const std::string file = relative ? top + "/" + named : named;
     if (optional && !file.empty() && !reads.entry(file).present) {
+      if (reads.kind(file) == GitEntryKind::UNREADABLE) {
+        return std::nullopt;  // git fails, as on a path through a file
+      }
       return unset;
     }
     return file;

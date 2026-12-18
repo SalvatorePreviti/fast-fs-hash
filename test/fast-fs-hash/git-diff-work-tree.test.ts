@@ -468,6 +468,9 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(await named(join(dir, ".git/ord")), "an absolute path").toBe(ordered);
     expect(await named(":(optional).git/ord"), "optional, there").toBe(ordered);
     expect(await named(":(optional).git/none"), "optional, missing").toBe(byName);
+    expect(await named(":(optional)"), "optional, empty").toBe(byName);
+    expect(await named(":(optional)a.c/x"), "optional, through a file").toBeNull();
+    expect(await named(""), "empty").toBeNull();
     cases.puts(dir, { ".git/comments": "# none\n\n", ".git/range": "[c-b]*\nsub[/]y*\n" });
     expect(await named(".git/comments"), "comments alone").toBe(byName);
     // git's wildmatch: a reversed range is its first character, and a bracket takes a `/` here
@@ -481,20 +484,30 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(await cases.expectDiff(dir, two), "a bare key").toBeNull();
   });
 
-  it("has no answer in any format where git diff refuses a value of its config", async () => {
+  it("has no answer in any format where git diff refuses a value of its config, and reads past text no key of its own", async () => {
     const dir = made(texts("a"), init);
     cases.puts(dir, { a: "b\n" });
+    const every = [...FORMS, { format: "hunks" } as const];
+    const refused = async (why: string) => {
+      for (const form of every) {
+        expect(await cases.expectDiff(dir, form), `${why}: ${JSON.stringify(form)}`).toBeNull();
+      }
+    };
     cases.git(dir, "config", "diff.algorithm", "foo");
-    for (const form of FORMS) {
-      expect(await cases.expectDiff(dir, form), "diff.algorithm=foo").toBeNull();
-    }
+    cases.git(dir, "config", "--add", "diff.algorithm", "myers"); // git dies on the first, wherever it stands
+    await refused("diff.algorithm=foo");
+    cases.git(dir, "config", "--unset-all", "diff.algorithm");
     cases.git(dir, "config", "diff.algorithm", "Patience"); // git reads its name in any case
     expect(await cases.expectDiff(dir, {})).toContain("a");
     cases.git(dir, "config", "--unset", "diff.algorithm");
     for (const key of ["submodule", "algorithm", "orderFile"]) {
       appendFileSync(join(dir, ".git", "config"), `[diff]\n\t${key}\n`);
-      expect(await cases.expectDiff(dir, {}), `a bare diff.${key}`).toBeNull();
+      await refused(`a bare diff.${key}`);
       cases.git(dir, "config", "--unset-all", `diff.${key}`);
+    }
+    appendFileSync(join(dir, ".git", "config"), Buffer.from([...Buffer.from("[user]\n\tname = "), 0xe9, 0x0a]));
+    for (const form of every) {
+      expect(await cases.expectDiff(dir, form), "Latin-1 in user.name").not.toBeNull();
     }
   });
 
