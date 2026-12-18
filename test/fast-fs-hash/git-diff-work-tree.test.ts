@@ -483,6 +483,12 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     );
     cases.git(dir, "config", "--unset-all", "diff.orderFile");
     expect(await named(""), "empty").toBeNull();
+    cases.git(dir, "config", "diff.orderFile", ".git/none");
+    cases.git(dir, "config", "--add", "diff.orderFile", ".git/ord");
+    expect(await cases.expectDiff(dir, { ...two, format: "name-only" }), "an earlier one missing, the last read").toBe(
+      ordered,
+    );
+    cases.git(dir, "config", "--unset-all", "diff.orderFile");
     cases.puts(dir, { ".git/comments": "# none\n\n", ".git/range": "[c-b]*\nsub[/]y*\nsub[/-0]z*\n" });
     expect(await named(".git/comments"), "comments alone").toBe(byName);
     // git's wildmatch: a reversed range is its first character, and a bracket takes a `/` here

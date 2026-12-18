@@ -640,8 +640,7 @@ namespace fast_fs_hash {
     GitDiffConfig config;
     bool myers = true;
     bool threshold = false;
-    std::optional<std::string> orderPath;
-    bool orderRead = false;  // the last entry names a file to read: '' too, which git fails to read
+    std::optional<std::string> orderPath;  // the last entry's file to read: '' too, which git fails to read
     for (const auto & [key, value] : settings->entries.list) {
       if (key == "core.bigfilethreshold") {
         threshold = true;  // files past it binary, which no default here is
@@ -657,11 +656,12 @@ namespace fast_fs_hash {
         config.indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
       } else if (key == "diff.orderfile") {
         GitReads reads;
-        orderPath = value ? git_core_file_(&*value, std::string(), settings->top, reads) : std::nullopt;
-        if (!orderPath) {
+        std::optional<std::string> path =
+          value ? git_core_file_(&*value, std::string(), settings->top, reads) : std::nullopt;
+        if (!path) {
           return std::nullopt;  // git fails on it, wherever it stands, or only git expands it
         }
-        orderRead = value->empty() || !orderPath->empty();
+        orderPath = value->empty() || !path->empty() ? std::move(path) : std::nullopt;  // else unset
       } else if (key == "diff.submodule") {
         if (!value) {
           return std::nullopt;  // git fails on a bare one
@@ -676,7 +676,7 @@ namespace fast_fs_hash {
       }
     }
     config.countsDefault = repository.systemKnown() && !threshold && myers;
-    if (orderRead) {
+    if (orderPath) {
       git_diff_order_(*orderPath, config);
     }
     return config;
