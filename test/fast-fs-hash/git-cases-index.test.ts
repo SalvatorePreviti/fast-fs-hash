@@ -1,6 +1,7 @@
 import {
   chmodSync,
   linkSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -55,25 +56,17 @@ describe.each([
       "far/z": text,
     });
     cases.git(dir, "sparse-checkout", "set", "--cone", kind, "in");
+    expect(cases.git(dir, "ls-files", "--sparse", "far", "out").split("\n")).toEqual(
+      isSparse ? ["far/", "out/"] : ["far/z", "out/a", "out/s/b", "out/s/t/c"],
+    );
     return dir;
-  }
-
-  /** Below a folder that is one entry, GitRepository leaves every file to git. */
-  function expectOutside(
-    dir: string,
-    inside: Record<string, GitFileStatus>,
-    outside: Record<string, GitFileStatus>,
-    ignored = false,
-  ): Promise<void> {
-    return isSparse
-      ? cases.expectStates(dir, inside, { left: outside, ignored })
-      : cases.expectStates(dir, { ...inside, ...outside }, { ignored });
   }
 
   it("never calls a file written by hand outside the cone clean: changed, new, put back, or gone", async () => {
     const dir = sparse();
     const inside = { top: "clean", "in/a": "clean", "in/s/b": "clean" } as const;
-    await expectOutside(dir, inside, {
+    await cases.expectStates(dir, {
+      ...inside,
       "out/a": "clean",
       "out/s/b": "clean",
       "out/s/t/c": "clean",
@@ -81,23 +74,48 @@ describe.each([
       "out/gone": "unknown",
       "out/s/gone": "unknown",
       "out/s": "tracked",
+      out: "tracked",
     });
+    await expectIndex(dir);
+    for (const folders of [["out"], ["out/s"], ["far/", "in/a"], ["out/s/t/c", "top"], ["o"]]) {
+      await cases.expectTracked(dir, { folders });
+      await cases.expectChanges(dir, folders);
+    }
 
-    cases.puts(dir, { "in/a": "2\n", "out/a": "2\n", "out/s/new": "x\n", "out/n.log": "x\n", "far/z": "1\n" });
+    cases.puts(dir, { "in/a": "2\n", "out/a": "2\n", "out/s/new": "x\n", "out/n.log": "x\n" });
     cases.puts(dir, { ".git/info/exclude": "*.log\n" });
-    await expectOutside(
-      dir,
-      { ...inside, "in/a": "modified" },
-      {
-        "out/a": "modified",
-        "out/s/b": "clean",
-        "out/s/new": "untracked",
-        "out/n.log": "ignored",
-        "far/z": "clean",
-        "out/a/below": "unknown",
-      },
-      true,
+    const after = {
+      ...inside,
+      "in/a": "modified",
+      "out/a": "modified",
+      "out/s/b": "clean",
+      "out/s/new": "untracked",
+      "out/n.log": "ignored",
+      "far/z": "clean",
+      "out/a/below": "unknown",
+    } as const;
+    await cases.expectStates(dir, after, { ignored: true });
+    await expectIndex(dir);
+    expect(await cases.expectUnchecked(dir)).toEqual(["far/z", "out/s/b", "out/s/t/c"]);
+    for (const folders of [["out"], ["out/s"], ["far/", "in/a"], ["out/s/t/c", "top"]]) {
+      await cases.expectTracked(dir, { folders });
+      await cases.expectChanges(dir, folders);
+      await cases.expectUntracked(dir, folders);
+    }
+
+    // git expands the whole index as it reads it while a folder outside the cone is on disk;
+    // the file keeps far/ as one entry.
+    expect(cases.git(dir, "-c", "sparse.expectFilesOutsideOfPatterns=true", "ls-files", "--sparse", "far")).toBe(
+      isSparse ? "far/" : "far/z",
     );
+
+    // Put back as it was: git diff saves the index without the marks of the files on disk.
+    cases.puts(dir, { "far/z": "1\n" });
+    await cases.expectStates(dir, after, { ignored: true });
+    cases.git(dir, "config", "sparse.expectFilesOutsideOfPatterns", "true");
+    cases.git(dir, "update-index", "--skip-worktree", "out/a", "far/z");
+    await cases.expectStates(dir, { ...after, "out/a": "clean" }, { ignored: true });
+    await expectIndex(dir);
   });
 
   it("tells what is staged outside the cone: a new file, one meant to be added, a conflict, one removed", async () => {
@@ -111,6 +129,7 @@ describe.each([
     cases.git(dir, "reset", "-q");
     cases.git(dir, "add", "--sparse", "-N", "out/new");
     await cases.expectStates(dir, { "out/new": "added", "out/a": "clean" });
+    await expectIndex(dir);
     unlinkSync(`${dir}/out/new`);
     await cases.expectStates(dir, { "out/new": "deleted" });
     expect(await cases.expectDiff(dir, { from })).toBe("");
@@ -120,10 +139,12 @@ describe.each([
     const stages = [1, 2].map((stage) => `100644 ${other} ${stage}\tfar/z\n`).join("");
     cases.gitIn(dir, `0 ${"0".repeat(40)}\tfar/z\n${stages}`, "update-index", "--index-info");
     await cases.expectStates(dir, { "far/z": "unmerged" });
+    await expectIndex(dir);
     expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("U\0far/z\0");
 
     cases.git(dir, "read-tree", "HEAD");
     cases.git(dir, "rm", "-q", "--sparse", "--cached", "out/s/b");
+    await expectIndex(dir);
     expect(await cases.expectDiff(dir, { from, format: "name-status" })).toBe("D\0out/s/b\0");
   });
 
@@ -148,6 +169,77 @@ describe.each([
       "M\0out/a\0",
       "",
     ]);
+  });
+});
+
+describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => {
+  /** The cone holds `p/in`: `p/a` and `p/z`, at its sides, and `far` are one entry each. */
+  function sparse(): string {
+    const names = ["top", "far/z", "p/f", "p/a/1", "p/a/b/2", "p/in/x", "p/z/3"];
+    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "p/in");
+    expect(cases.git(dir, "ls-files", "--sparse").split("\n")).toEqual([
+      "far/",
+      "p/a/",
+      "p/f",
+      "p/in/x",
+      "p/z/",
+      "top",
+    ]);
+    return dir;
+  }
+
+  it("expands a folder that comes first or last in another one, and one in one that is on disk", async () => {
+    const dir = sparse();
+    expect(await cases.expectTracked(dir)).toEqual(["far/z", "p/a/1", "p/a/b/2", "p/f", "p/in/x", "p/z/3", "top"]);
+    cases.puts(dir, { "p/in/new": "", "p/new": "", "q/new": "" });
+    await expectIndex(dir);
+
+    cases.puts(dir, { "p/a/1": "1\n", "p/a/new": "", "p/a/c/new": "" });
+    await cases.expectStates(dir, {
+      "p/a/1": "modified",
+      "p/a/b/2": "clean",
+      "p/a/b": "tracked",
+      "p/a/new": "untracked",
+    });
+    await expectIndex(dir);
+    rmSync(`${dir}/p/a`, { recursive: true });
+    mkdirSync(`${dir}/p/a`);
+    await expectIndex(dir);
+  });
+
+  it.skipIf(isWindows)("takes a file, or a link to a folder of the same names, in place of a folder", async () => {
+    const dir = sparse();
+    cases.puts(dir, { far: "x\n", "p/z": "x\n" });
+    await cases.expectStates(dir, { far: "untracked", "far/z": "clean", "p/z": "untracked", "p/z/3": "clean" });
+    await expectIndex(dir);
+    unlinkSync(`${dir}/far`);
+    cases.puts(dir, { "p/in/z": "far/z\n" });
+    symlinkSync("p/in", `${dir}/far`);
+    await cases.expectStates(dir, { "far/z": "deleted", "p/z/3": "clean" });
+    await expectIndex(dir);
+  });
+
+  it("answers where the trees can be read alone, and not from replaced ones", async () => {
+    const dir = sparse();
+    const out = cases.git(dir, "rev-parse", "HEAD:far");
+    const other = cases.gitIn(dir, `100644 blob ${cases.blob(dir, "o\n")}\tother\n`, "mktree");
+    cases.git(dir, "replace", out, other);
+    const all = (env = cases.env) => {
+      const repository = cases.repository(dir, env);
+      return [repository.trackedSync()?.toString() ?? null, ...repository.statusSync([`${dir}/far/z`, `${dir}/top`])];
+    };
+    const names = "far/z\0p/a/1\0p/a/b/2\0p/f\0p/in/x\0p/z/3\0top\0";
+    expect(all()).toEqual([null, "unknown", "clean"]);
+    expect(all({ ...cases.env, GIT_NO_REPLACE_OBJECTS: "1" })).toEqual([names, "clean", "clean"]);
+    cases.git(dir, "replace", "-d", out);
+    expect(all({ ...cases.env, GIT_REPLACE_REF_BASE: "refs/other" })).toEqual([null, "unknown", "clean"]);
+    expect(all()).toEqual([names, "clean", "clean"]);
+
+    const loose = `${dir}/.git/objects/${out.slice(0, 2)}/${out.slice(2)}`;
+    rmSync(loose, { force: true });
+    expect(all()).toEqual([null, "unknown", "clean"]);
+    expect(await cases.expectTracked(dir, { folders: ["p"] })).toEqual(["p/a/1", "p/a/b/2", "p/f", "p/in/x", "p/z/3"]);
   });
 });
 

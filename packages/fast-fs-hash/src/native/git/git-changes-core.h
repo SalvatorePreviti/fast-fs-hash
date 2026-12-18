@@ -152,7 +152,8 @@ namespace fast_fs_hash {
       const GitIndexTable & index = this->objects_.index;
       if (
         !this->objects_.open(this->repository_, settings, this->options_.replaced) ||
-        !this->objects_.readIndex(this->repository_, std::string())
+        !this->objects_.readIndex(this->repository_, std::string()) ||
+        (index.sparse() && !this->objects_.index.expand(*this->objects_.store, GitFoldersOnDisk{settings->top}))
       ) {
         return false;
       }
@@ -186,9 +187,11 @@ namespace fast_fs_hash {
       for (uint32_t i = 0; i < entries.size(); ++i) {
         const GitIndexTable::Entry & entry = entries[i];
         const uint32_t type = entry.mode >> 12;
-        // A sparse index's folder, or flags no git so far writes
-        if (type == GIT_MODE_TYPE_FOLDER || (entry.extended & ~0x6000U) != 0) {
-          return false;
+        if (type == GIT_MODE_TYPE_FOLDER) [[unlikely]] {
+          continue;  // not on disk
+        }
+        if ((entry.extended & ~0x6000U) != 0) {
+          return false;  // flags no git so far writes
         }
         if (!this->options_.everything && !folders.hold(std::string(entry.text()), type == GIT_MODE_TYPE_GITLINK)) {
           this->open_(i);

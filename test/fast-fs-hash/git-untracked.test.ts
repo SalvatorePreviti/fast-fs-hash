@@ -351,13 +351,6 @@ describe("GitRepository.untracked", () => {
       void git(top, ["update-index", ...args]);
   const configure = (text: string) => (top: string) => appendFileSync(join(top, ".git", "config"), text);
   const untellable: [string, (top: string) => void, (GitUntrackedOptions & GitRepositoryOptions)?][] = [
-    [
-      "a sparse index",
-      (top) => {
-        git(top, ["reset", "-q", "--hard"]);
-        git(top, ["sparse-checkout", "set", "--cone", "--sparse-index", "a"]);
-      },
-    ],
     ["a .gitignore read from the index", update("--skip-worktree", "a/.gitignore")],
     ["an index extension git must not skip", (top) => addIndexExtension(join(top, ".git", "index"), "zzzz")],
     ["an index that is none", (top) => writeFileSync(join(top, ".git", "index"), "DIRC, or not")],

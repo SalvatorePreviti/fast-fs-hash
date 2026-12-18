@@ -72,6 +72,7 @@ function configOf(env: GitVariables): string[] | null | undefined {
 }
 
 export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
+  const replaced = env.GIT_NO_REPLACE_OBJECTS === undefined;
   return {
     native: {
       ...gitEnv(env),
@@ -81,6 +82,7 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       indexFile: env.GIT_INDEX_FILE,
       objects: env.GIT_OBJECT_DIRECTORY,
       alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
+      replaced: replaced && env.GIT_REPLACE_REF_BASE !== undefined ? null : replaced,
       config: configOf(env),
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
@@ -95,6 +97,6 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       env.GIT_REPLACE_REF_BASE !== undefined ||
       env.GIT_GRAFT_FILE !== undefined ||
       env.GIT_SHALLOW_FILE !== undefined,
-    replaced: env.GIT_NO_REPLACE_OBJECTS === undefined,
+    replaced,
   };
 }

@@ -715,24 +715,26 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 
 #### Git status of named files
 
-| Answer        | Meaning                                                                                                                                                   |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                          |
-| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit                                                                              |
-| `"added"`     | added with `git add -N`                                                                                                                                   |
-| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                |
-| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                      |
-| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                 |
-| `"unmerged"`  | a conflict                                                                                                                                                |
-| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                           |
-| `"unknown"`   | only git can tell: in or at another repository, a file git may convert first (a `filter`, line ends), a folder a sparse index holds as one, and all above |
+| Answer        | Meaning                                                                                                                                                        |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                               |
+| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit                                                                                   |
+| `"added"`     | added with `git add -N`                                                                                                                                        |
+| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                     |
+| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                           |
+| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                      |
+| `"unmerged"`  | a conflict                                                                                                                                                     |
+| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                |
+| `"unknown"`   | only git can tell: in or at another repository, a file git may convert first (a `filter`, line ends), in a sparse index's folder it cannot read, and all above |
 
 A file is read only when its size and time cannot tell. Paths are spelled as `root` is: below another spelling of the
 work tree, as by a link, one is `"unknown"`.
 
 #### Git tracked and untracked files
 
-Both give names from the top of the work tree in byte order, each ended by a NUL:
+Both give names from the top of the work tree in byte order, each ended by a NUL. A folder a sparse index holds as one
+entry is read from its tree, by `untracked` only where something is on disk at its name; `null` where that tree
+cannot be read (a partial clone, `git replace`):
 
 ```ts
 const names = (await repository.tracked({ folders: ["src"] }))?.toString().split("\0").slice(0, -1);
@@ -1938,7 +1940,10 @@ const js = await dirStats("dist", { recursive: true, extensions: "js" });
 console.log(`${(Number(js.bytes) / 1e6).toFixed(1)} MB across ${js.files} files`);
 
 // What it takes on disk, as `du -sk` counts it: `diskBytes` is a bigint too, absent on Windows
-const { diskBytes, unreadable } = await dirStats(["dist", "node_modules"], { recursive: true, diskBytes: true });
+const { diskBytes, unreadable } = await dirStats(["dist", "node_modules"], {
+  recursive: true,
+  diskBytes: true,
+});
 
 // Counts alone, with no size read
 const counts = await dirStats("src", { recursive: true, bytes: false });

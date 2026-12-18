@@ -315,19 +315,6 @@ describe("GitRepository.tracked", () => {
   const untellable: Case[] = [
     ["an index cut short after its first entry", alter((index) => index.subarray(0, 12 + 72 + 20))],
     ["a bare repository", configure("[core]\n\tbare = true\n")],
-    [
-      "a sparse index",
-      (top) => {
-        git(top, ["read-tree", "--empty"]);
-        for (const name of ["kept", "left"]) {
-          mkdirSync(join(top, name));
-          writeFileSync(join(top, name, "f"), "");
-        }
-        git(top, ["add", "kept", "left"]);
-        git(top, ["commit", "-qm", "s"]);
-        git(top, ["sparse-checkout", "set", "--cone", "--sparse-index", "kept"]);
-      },
-    ],
     ["a work tree elsewhere", configure("[core]\n\tworktree = ../a\n")],
     ["a home named by a relative path", () => {}, { env: { ...ENV, HOME: "home" } }],
     ["an absolute folder", () => {}, { folders: ["/n"] }],

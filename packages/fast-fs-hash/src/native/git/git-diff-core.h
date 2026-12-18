@@ -253,10 +253,10 @@ namespace fast_fs_hash {
           return false;
         }
         item.mode = GIT_MODE_FOLDER;
-        if (entry.mode == GIT_MODE_FOLDER) {  // a sparse index's
+        if (entry.mode == GIT_MODE_FOLDER && slash + 1 == rest.size()) {  // a sparse index's
           item.oid = entry.oid;
           ++side.low;
-          return slash + 1 == rest.size();
+          return true;
         }
         const std::string_view folder = entry.text().substr(0, prefix + slash + 1);
         const auto holds = [&](const GitIndexTable::Entry & other) noexcept {

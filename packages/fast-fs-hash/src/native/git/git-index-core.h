@@ -88,6 +88,67 @@ namespace fast_fs_hash {
     /** The size of what it was read from. */
     size_t bytes() const noexcept { return this->map_.size() + this->sharedMap_.size(); }
 
+    /** Whether it holds a folder as one entry. */
+    bool sparse() const noexcept { return this->sparse_; }
+
+    /** Puts in place of each folder held as one entry what its tree holds, marked skip-worktree as git marks it.
+     *  `wants` says by its name, `/` at the end, whether a folder is opened, one in an opened folder too: any other is
+     *  one entry. False, the entries as they were, when a tree does not read. */
+    template <typename Wants>
+    bool expand(GitObjectStore & objects, const Wants & wants) {
+      struct Open {
+        GitObject tree;
+        const uint8_t * at;
+        const uint8_t * end;
+        size_t prefix;
+      };
+      std::vector<Entry> expanded;
+      expanded.reserve(this->entries_.size());
+      std::vector<Open> open;
+      std::string name;
+      const auto enter = [&](const uint8_t * oid) {
+        GitObject tree;
+        if (open.size() > GIT_TREE_DEPTH_MAX || !objects.read(oid, tree) || tree.type != GIT_OBJECT_TREE) {
+          return false;
+        }
+        const uint8_t * const at = tree.bytes.get();
+        const uint8_t * const end = at + tree.size;
+        open.push_back({.tree = std::move(tree), .at = at, .end = end, .prefix = name.size()});
+        return true;
+      };
+      for (const Entry & entry : this->entries_) {
+        if (entry.mode != GIT_MODE_FOLDER || !wants(entry.text())) [[likely]] {
+          expanded.push_back(entry);
+          continue;
+        }
+        name = entry.text();
+        if (!enter(entry.oid)) {
+          return false;
+        }
+        while (!open.empty()) {
+          Open & folder = open.back();
+          if (folder.at == folder.end) {
+            open.pop_back();
+            continue;
+          }
+          GitTreeEntry file;
+          if (!git_next_tree_entry_(folder.at, folder.end, this->oidSize_, file)) {
+            return false;
+          }
+          name.resize(folder.prefix);
+          name += file.name;
+          name.append(file.mode == GIT_MODE_FOLDER ? 1 : 0, '/');
+          if (file.mode != GIT_MODE_FOLDER || !wants(std::string_view(name))) {
+            expanded.push_back(this->unchecked_(name, file));
+          } else if (!enter(file.oid)) {
+            return false;
+          }
+        }
+      }
+      this->entries_ = std::move(expanded);
+      return true;
+    }
+
     /** The whole index's folder, NONE when it has none. */
     uint32_t root() const noexcept { return this->folders_.empty() ? NONE : 0; }
     const Folder & folder(uint32_t at) const noexcept { return this->folders_[at]; }
@@ -183,6 +244,12 @@ namespace fast_fs_hash {
           }
           this->nameless_ = true;
         }
+        if (entry.mode == GIT_MODE_FOLDER) [[unlikely]] {
+          if (!name.ends_with('/')) {
+            return false;
+          }
+          this->sparse_ = true;
+        }
         entry.name = name.data();
         entry.size = static_cast<uint32_t>(name.size());
         entries.push_back(entry);
@@ -212,20 +279,49 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** `left` and `right` as one name, kept as long as this. */
-    std::string_view join_(std::string_view left, std::string_view right) {
-      const size_t size = left.size() + right.size();
+    /** `size` bytes, kept as long as this. */
+    char * take_(size_t size) {
       if (this->roomLeft_ < size) {
         static constexpr size_t BLOCK = 64 * 1024;
         this->roomLeft_ = std::max(size, BLOCK);
         this->room_ = this->blocks_.emplace_back(new char[this->roomLeft_]).get();
       }
-      char * const name = this->room_;
-      std::copy(left.begin(), left.end(), name);
-      std::copy(right.begin(), right.end(), name + left.size());
+      char * const at = this->room_;
       this->room_ += size;
       this->roomLeft_ -= size;
+      return at;
+    }
+
+    /** `left` and `right` as one name, kept as long as this. */
+    std::string_view join_(std::string_view left, std::string_view right) {
+      const size_t size = left.size() + right.size();
+      char * const name = this->take_(size);
+      std::copy(left.begin(), left.end(), name);
+      std::copy(right.begin(), right.end(), name + left.size());
       return {name, size};
+    }
+
+    /** `file` of a tree as the entry `name`, its stat all 0 but the mode, as fields() reads one. */
+    Entry unchecked_(std::string_view name, const GitTreeEntry & file) {
+      constexpr size_t STAT = sizeof(GitIndexEntry::stat);
+      char * const at = this->take_(STAT + this->oidSize_ + name.size());
+      std::memset(at, 0, STAT);
+      for (size_t i = 0; i < 4; ++i) {
+        at[24 + i] = static_cast<char>((file.mode >> (24 - (8 * i))) & 0xFFU);
+      }
+      char * const oid = at + STAT;
+      std::memcpy(oid, file.oid, this->oidSize_);
+      char * const text = oid + this->oidSize_;
+      std::copy(name.begin(), name.end(), text);
+      return {
+        .name = text,
+        .size = static_cast<uint32_t>(name.size()),
+        .mode = file.mode,
+        .oid = reinterpret_cast<const uint8_t *>(oid),
+        .flags = 0x4000,
+        .extended = 0x4000,
+        .stage = 0,
+      };
     }
 
     bool parseFolders_(const uint8_t * at, const uint8_t * end) {
@@ -335,6 +431,7 @@ namespace fast_fs_hash {
     size_t oidSize_ = 0;
     FileMap map_;
     FileMap sharedMap_;
+    bool sparse_ = false;
     bool nameless_ = false;  // an entry of a split index replaces a shared one, whose name it has
     std::vector<Entry> entries_;
     std::vector<Folder> folders_;  // each before those below it

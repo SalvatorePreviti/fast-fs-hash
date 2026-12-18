@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -112,6 +113,50 @@ namespace fast_fs_hash {
 
    private:
     bool indexRead_ = false;
+  };
+
+  /** GitIndexTable::expand's `wants` for what is asked of the work tree at `top`: a folder not there holds nothing git
+   *  would compare or list, and git itself opens the others alone. */
+  struct GitFoldersOnDisk {
+    const std::string & top;
+
+    bool operator()(std::string_view folder) const {
+      folder.remove_suffix(1);  // a file or a symlink in its place counts too
+      return git_entry_kind_(std::string(this->top).append(1, '/').append(folder)) != GitEntryKind::GONE;
+    }
+  };
+
+  /** The objects an index leads to for what it does not hold itself, opened when the first is needed. */
+  class GitIndexObjects : NonCopyable {
+   public:
+    GitIndexObjects(const GitRepository & repository, std::shared_ptr<const GitSettings> settings) :
+      repository_(repository), settings_(std::move(settings)) {}
+
+    /** GitIndexTable::expand; false too where only git can read the objects. */
+    template <typename Wants>
+    bool expand(GitIndexTable & index, const Wants & wants) {
+      if (!index.sparse()) [[likely]] {
+        return true;
+      }
+      GitObjectStore * const store = this->store_();
+      return store != nullptr && index.expand(*store, wants);
+    }
+
+   private:
+    GitObjectStore * store_() {
+      if (!this->asked_) {
+        this->asked_ = true;
+        const std::optional<bool> & replaced = this->repository_.env.replaced;
+        this->opened_ = replaced && this->objects_.open(this->repository_, std::move(this->settings_), *replaced);
+      }
+      return this->opened_ ? this->objects_.store.get() : nullptr;
+    }
+
+    const GitRepository & repository_;
+    std::shared_ptr<const GitSettings> settings_;
+    GitRepositoryObjects objects_;
+    bool asked_ = false;
+    bool opened_ = false;
   };
 
 }  // namespace fast_fs_hash

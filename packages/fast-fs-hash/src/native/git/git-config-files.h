@@ -61,6 +61,7 @@ namespace fast_fs_hash {
     std::optional<std::string> indexFile;  // GIT_INDEX_FILE
     std::optional<std::string> objects;  // GIT_OBJECT_DIRECTORY
     std::string alternates;  // GIT_ALTERNATE_OBJECT_DIRECTORIES
+    std::optional<bool> replaced = true;  // git reads refs/replace; none: other refs in their place
     std::string configSystemFile;  // GIT_CONFIG_SYSTEM, when hasConfigSystemFile
     bool hasConfigSystemFile = false;
     bool noSystem = false;  // GIT_CONFIG_NOSYSTEM

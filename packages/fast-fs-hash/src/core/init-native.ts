@@ -77,6 +77,8 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   objects: string | undefined;
   /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
   alternates: string | undefined;
+  /** Whether git reads refs/replace; `null`: it reads other refs in their place. */
+  replaced: boolean | null;
   /** GIT_CONFIG_PARAMETERS, then the keys and values GIT_CONFIG_COUNT counts, in turn; `null`: git fails on these. */
   config: readonly string[] | null | undefined;
 }

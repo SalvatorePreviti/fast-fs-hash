@@ -485,7 +485,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     }
   });
 
-  it.runIf(gitIs(37))("answers for a sparse checkout, but not from a sparse index", () => {
+  it.runIf(gitIs(37))("answers for a sparse checkout, from a sparse index too", () => {
     const top = join(TMP_DIR, `r${seq++}`);
     cpSync(dir, top, { recursive: true });
     git(top, ["update-index", "--refresh"]); // a copied file whose stat is not the index's is left in place
@@ -494,7 +494,8 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(changed(top)).toEqual(["?? a/new", ""]);
     expect(printed(top)).toEqual(["?? a/new", ""]);
     git(top, ["sparse-checkout", "reapply", "--sparse-index"]);
-    expect(changed(top, { untracked: "no" })).toBeNull();
+    expect(git(top, ["ls-files", "--sparse"]).toString()).toContain("/\n");
+    expect(changed(top)).toEqual(["?? a/new", ""]);
   });
 
   it("refuses a mode git has not", async () => {

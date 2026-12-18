@@ -51,6 +51,8 @@ namespace fast_fs_hash {
       .indexFile = place("indexFile"),
       .objects = place("objects"),
       .alternates = str(value.Get("alternates")),
+      .replaced =
+        value.Get("replaced").IsNull() ? std::nullopt : std::optional(value.Get("replaced").ToBoolean().Value()),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_bool_(noSystem, false),

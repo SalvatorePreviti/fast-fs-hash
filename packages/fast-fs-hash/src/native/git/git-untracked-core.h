@@ -16,6 +16,7 @@
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-index-core.h"
+#include "git/git-repository-core.h"
 #include "git/git-status-core.h"
 #include "tree/count-files-core.h"
 
@@ -289,7 +290,7 @@ namespace fast_fs_hash {
 
     explicit GitUntrackedIndex(bool fold) : names_(0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}) {}
 
-    /** False for a sparse index, for names that are one where the repository folds case, for one of `spelled`
+    /** False for names that are one where the repository folds case, for one of `spelled`
      *  spelled otherwise, and (`rules`) for a .gitignore on disk for a sparse checkout only to leave out. */
     bool read(const GitIndexTable & index, bool rules, const GitNameSet & spelled) {
       const std::vector<GitIndexTable::Entry> & entries = index.entries();
@@ -299,24 +300,28 @@ namespace fast_fs_hash {
       std::string_view folder;  // the last entry's, its `/` kept
       uint32_t current = 0;
       for (const GitIndexTable::Entry & entry : entries) {
-        const std::string_view name = entry.text();
+        std::string_view name = entry.text();
         const uint32_t type = entry.mode >> 12;
-        if (type == GIT_MODE_TYPE_FOLDER) {
-          return false;
-        }
+        const bool collapsed =
+          type == GIT_MODE_TYPE_FOLDER;  // not on disk (GitFoldersOnDisk): the walk never asks of it
+        name.remove_suffix(collapsed ? 1 : 0);
         const size_t slash = name.rfind('/');
         const size_t base = slash == std::string_view::npos ? 0 : slash + 1;
         if (rules && (entry.extended & 0x4000) != 0 && name.substr(base) == ".gitignore") {
           return false;
         }
-        const uint8_t flags = type == GIT_MODE_TYPE_GITLINK ? ENTRY | GITLINK : ENTRY;
-        const auto [it, added] = this->names_.try_emplace(name, Held{.flags = flags});
-        if (!added) {
-          uint8_t & held = it->second.flags;
-          if (it->first != name || ((held & ENTRY) != 0 && held != ((held & FOLDER) | flags))) {
-            return false;
+        bool added = false;
+        if (!collapsed) [[likely]] {
+          const uint8_t flags = type == GIT_MODE_TYPE_GITLINK ? ENTRY | GITLINK : ENTRY;
+          const auto [it, isNew] = this->names_.try_emplace(name, Held{.flags = flags});
+          added = isNew;
+          if (!added) {
+            uint8_t & held = it->second.flags;
+            if (it->first != name || ((held & ENTRY) != 0 && held != ((held & FOLDER) | flags))) {
+              return false;
+            }
+            held |= flags;
           }
-          held |= flags;
         }
         if (base != folder.size() || !name.starts_with(folder)) {
           folder = name.substr(0, base);
@@ -509,6 +514,7 @@ namespace fast_fs_hash {
       const std::string path = this->repository_.indexFile(*settings, this->options_.indexFile);
       GitIndexTable index;  // its names are read until the walk ends
       return !path.empty() && index.read(path, settings->place->gitDir, settings->oidSize()) &&
+        GitIndexObjects(this->repository_, settings).expand(index, GitFoldersOnDisk{settings->top}) &&
         this->take(std::move(settings), index) && this->list(nullptr, out);
     }
 

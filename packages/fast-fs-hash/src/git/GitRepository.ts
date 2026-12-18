@@ -390,9 +390,11 @@ export class GitRepository {
 
   /**
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
-   * each ended by a NUL, an unmerged one once per stage, a submodule as one name. `null` also where the index cannot be
-   * read, is sparse, or holds what this library does not know; a config file cannot be read or parsed, or has
-   * an include only git can follow; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
+   * each ended by a NUL, an unmerged one once per stage, a submodule as one name; a folder a sparse index holds as one
+   * entry, by the files of its tree, as git expands it. `null` also where the index cannot be read or holds what this
+   * library does not know; such a tree cannot be read here (an object missing, as in a partial clone, or replaced by
+   * `git replace` unless `GIT_NO_REPLACE_OBJECTS` is set); a config file cannot be read or parsed, or has an include
+   * only git can follow; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
    *
    * @example
    * ```ts
@@ -414,7 +416,8 @@ export class GitRepository {
   /**
    * The untracked entries, byte for byte as `git ls-files -z --others --exclude-standard` prints them at the top: names
    * from there in byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder)
-   * ending in `/`. `null` as {@link tracked}, and where
+   * ending in `/`. `null` as {@link tracked} (but for a folder a sparse index holds as one
+   * entry, whose tree is read only where something is on disk at its name), and where
    * - the index marks a `.gitignore` skip-worktree or, under `core.ignoreCase`, holds two names that differ only in
    *   case;
    * - a folder the walk enters cannot be read or, on Windows, is a junction;

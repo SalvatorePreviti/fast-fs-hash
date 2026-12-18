@@ -717,7 +717,7 @@ describe("GitRepository.status", () => {
   it.each([
     ["git 2", ["--object-format=sha1"]],
     ...(gitIs(45) ? [["git 3", ["--object-format=sha256", "--ref-format=reftable"]] as const] : []),
-  ] as const)("leaves to git what a sparse index holds as one folder, in %s's formats", (_, init) => {
+  ] as const)("answers for what a sparse index holds as one folder, in %s's formats", (_, init) => {
     const committed = ["in/a.txt", "out/changed.txt", "out/gone.txt", "out/deep/b.txt"];
     const sparse = repo(Object.fromEntries(committed.map((name) => [name, "one\n"])), init);
     git(sparse, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
@@ -725,7 +725,15 @@ describe("GitRepository.status", () => {
     writeFileSync(join(sparse, "out", "changed.txt"), "two\n");
     writeFileSync(join(sparse, "out", "new.txt"), "new\n");
     const names = [...committed, "out/new.txt", "out/nowhere.txt", "out/deep"];
-    const answers = { ...Object.fromEntries(names.map((name) => [name, "unknown"])), "in/a.txt": "clean" };
+    const answers = {
+      "in/a.txt": "clean",
+      "out/changed.txt": "modified",
+      "out/gone.txt": "clean",
+      "out/deep/b.txt": "clean",
+      "out/new.txt": "untracked",
+      "out/nowhere.txt": "unknown",
+      "out/deep": "tracked",
+    };
 
     expect(statuses(sparse, names)).toEqual(answers);
     expect(statuses(sparse, ["out", ...names])).toEqual({ out: "tracked", ...answers }); // its folder asked too

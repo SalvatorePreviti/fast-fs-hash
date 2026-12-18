@@ -15,11 +15,14 @@
 #include "git/git-attribute-core.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
+#include "git/git-index-core.h"
 #include "git/git-index-entries.h"
+#include "git/git-repository-core.h"
 #include "io/FfshFile.h"
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -81,11 +84,13 @@ namespace fast_fs_hash {
     using is_transparent = void;
     bool fold;
     size_t operator()(std::string_view name) const noexcept {
+      if (!this->fold) {
+        return std::hash<std::string_view>{}(name);
+      }
       uint64_t hash = 14695981039346656037ULL;
       for (const char byte : name) {
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
-        hash = (hash ^ static_cast<unsigned char>(this->fold && byte >= 'A' && byte <= 'Z' ? byte | 0x20 : byte)) *
-          1099511628211ULL;
+        hash = (hash ^ static_cast<unsigned char>(byte >= 'A' && byte <= 'Z' ? byte | 0x20 : byte)) * 1099511628211ULL;
       }
       return static_cast<size_t>(hash);
     }
@@ -94,7 +99,7 @@ namespace fast_fs_hash {
     using is_transparent = void;
     bool fold;
     bool operator()(std::string_view one, std::string_view two) const noexcept {
-      return !git_status_less_(one, two, this->fold) && !git_status_less_(two, one, this->fold);
+      return this->fold ? !git_status_less_(one, two, true) && !git_status_less_(two, one, true) : one == two;
     }
   };
 
@@ -559,19 +564,20 @@ namespace fast_fs_hash {
 
     const std::string indexPath = repository.indexFile(*settings);
     const GitFileStamp indexStamp = git_stamp_(indexPath, false);
+    GitIndexTable index;
+    if (indexPath.empty() || !index.read(indexPath, gitDir, oidSize)) {
+      return;  // an index it cannot read: unknown
+    }
+    const bool indexAbsent = index.entries().empty();
+    // Where a tree does not read, the folder stays one entry and the paths below it unknown.
+    GitIndexObjects(repository, settings).expand(index, [&expanded](std::string_view folder) {
+      return expanded.contains(folder.substr(0, folder.size() - 1));
+    });
     std::vector<GitStatusEntry> entries;
-    bool indexAbsent = false;
-    if (!indexStamp.present) {
-      if (indexPath.empty() || git_exists_(indexPath)) {
-        return;  // an index it cannot read: unknown
+    for (const GitIndexTable::Entry & entry : index.entries()) {
+      if (wanted.contains(entry.text())) {
+        entries.push_back(GitStatusEntry{.name = std::string(entry.text()), .entry = index.fields(entry)});
       }
-      indexAbsent = true;
-    } else if (!git_index_each_(indexPath, gitDir, oidSize, [&](const std::string & name, const GitIndexEntry & entry) {
-                 if (wanted.contains(name)) {
-                   entries.push_back(GitStatusEntry{.name = name, .entry = entry});
-                 }
-               })) {
-      return;
     }
     std::ranges::stable_sort(entries, [fold](const GitStatusEntry & left, const GitStatusEntry & right) {
       return git_status_less_(left.name, right.name, fold);
@@ -683,17 +689,17 @@ namespace fast_fs_hash {
       for (const size_t i : holders) {
         below.emplace(rels[i], false);
       }
-      if (git_index_each_(indexPath, gitDir, oidSize, [&](const std::string & name, const GitIndexEntry & /*entry*/) {
-            for (size_t slash = name.find('/'); slash != std::string::npos; slash = name.find('/', slash + 1)) {
-              if (const auto it = below.find(std::string_view(name.data(), slash)); it != below.end()) {
-                it->second = true;
-              }
-            }
-          })) {
-        for (const size_t i : holders) {
-          if (below.find(rels[i])->second) {
-            out[i] = GIT_STATUS_TRACKED;
+      for (const GitIndexTable::Entry & entry : index.entries()) {
+        const std::string_view name = entry.text();
+        for (size_t slash = name.find('/'); slash != std::string_view::npos; slash = name.find('/', slash + 1)) {
+          if (const auto it = below.find(name.substr(0, slash)); it != below.end()) {
+            it->second = true;
           }
+        }
+      }
+      for (const size_t i : holders) {
+        if (below.find(rels[i])->second) {
+          out[i] = GIT_STATUS_TRACKED;
         }
       }
     }

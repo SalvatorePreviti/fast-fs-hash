@@ -11,8 +11,10 @@
 #include "git/git-files.h"
 #include "git/git-index-core.h"
 #include "git/git-index-entries.h"
+#include "git/git-repository-core.h"
 #include "git/git-untracked-core.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -65,6 +67,13 @@ namespace fast_fs_hash {
       return this->held_ || this->names_.contains(name) || (gitlink && this->names_.contains(std::string(name) + '/'));
     }
 
+    /** Whether an entry below `folder`, `/` at its end, may be one asked for. */
+    bool reach(std::string_view folder) {
+      return this->hold(folder, false) || std::ranges::any_of(this->names_, [folder](const std::string & name) {
+               return name.starts_with(folder);
+             });
+    }
+
    private:
     GitNameSet names_{
       0, GitStatusNameHash{false}, GitStatusNameEqual{false}
@@ -109,15 +118,23 @@ namespace fast_fs_hash {
     if (path.empty() || !index.read(path, settings->place->gitDir, oidSize)) {
       return false;
     }
+    GitIndexObjects objects(repository, settings);
+    if (!objects.expand(index, [&](std::string_view folder) {
+          return options.everything || folders.reach(folder);
+        })) {
+      return false;
+    }
     GitUncheckedEntries unchecked(settings->top, settings->config);
     std::string file;
     out.reserve(index.bytes());  // more than versions 2 and 3 list
     for (const GitIndexTable::Entry & entry : index.entries()) {
       const std::string_view name = entry.text();
       const uint32_t type = entry.mode >> 12;
-      // A sparse index's folder, or flags no git so far writes
-      if (type == GIT_MODE_TYPE_FOLDER || (entry.extended & ~0x6000U) != 0) [[unlikely]] {
-        return false;
+      if (type == GIT_MODE_TYPE_FOLDER) [[unlikely]] {
+        continue;  // nothing in it is asked for
+      }
+      if ((entry.extended & ~0x6000U) != 0) [[unlikely]] {
+        return false;  // flags no git so far writes
       }
       if (!options.everything && !folders.hold(name, type == GIT_MODE_TYPE_GITLINK)) {
         continue;

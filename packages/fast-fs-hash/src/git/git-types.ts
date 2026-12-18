@@ -49,9 +49,9 @@ export interface GitRepositoryInfo {
  * - `"unmerged"`: a conflict.
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in or at another repository; neither on disk nor in the
- *   index; below a folder a sparse index holds as one entry; a folder or a FIFO with no entry below it; a file git may
- *   convert first (a `filter`, `ident`, an encoding, line ends); or the index, or what decides the file's attributes,
- *   cannot be read.
+ *   index; below a folder a sparse index holds as one entry whose tree cannot be read here; a folder or a FIFO with no
+ *   entry below it; a file git may convert first (a `filter`, `ident`, an encoding, line ends); or the index, or what
+ *   decides the file's attributes, cannot be read.
  */
 export type GitFileStatus =
   | "clean"
