@@ -356,10 +356,14 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0@@ -1 +1 @@\n");
     cases.git(dir, "config", "diff.submodule", "log");
     await cases.expectDiff(dir, { format: "numstat" });
-    expect(cases.repository(dir).diffSync({ format: "hunks" }), "git lists the commits, no hunk").toBeNull();
-    for (const options of [{ from: "HEAD~1" }, { from: "HEAD", to: "HEAD~1" }]) {
-      expect(cases.repository(dir).diffSync({ ...options, format: "hunks" }), "added, removed").toBeNull();
-    }
+    // git lists the submodule's commits in place of its hunk
+    expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0");
+    expect(await cases.expectDiff(dir, { from: "HEAD~1", format: "hunks" })).toBe(
+      "A\0.gitmodules\0@@ -0,0 +1,3 @@\nA\0s\0",
+    );
+    expect(await cases.expectDiff(dir, { from: "HEAD", to: "HEAD~1", format: "hunks" })).toBe(
+      "D\0.gitmodules\0@@ -1,3 +0,0 @@\nD\0s\0",
+    );
     cases.git(dir, "config", "diff.submodule", "diff");
     expect(cases.repository(dir).diffSync({ format: "hunks" }), "diff.submodule=diff").toBeNull();
     // git warns of a value it does not know and keeps the last; it fails on a bare key
@@ -375,14 +379,23 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "config", "diff.submodule", "short");
     await cases.expectDiff(dir, { format: "hunks" });
     appendFileSync(join(dir, ".git", "config"), "[diff]\n\tsubmodule\n");
-    expect(await cases.diff(dir, { format: "hunks" }), "a bare diff.submodule").toBeNull();
-    expect(cases.repository(dir).diffSync({ format: "hunks" })).toBeNull();
+    expect(await cases.diff(dir, { format: "numstat" }), "a bare diff.submodule").toBeNull();
+    uncounted(dir, {}, "a bare diff.submodule");
     cases.git(dir, "config", "--unset-all", "diff.submodule");
     cases.git(dir, "add", "s");
     cases.git(sub, "checkout", "-q", "main"); // HEAD's commit again, not the index's
     expect(await cases.expectDiff(dir, {})).toContain("s");
     expect(await cases.diff(dir, { format: "numstat" }), "git leaves it out, or counts changes inside it").toBe("");
     uncounted(dir, {});
+    // made a file: git lists the submodule's commits for the old side, the file's lines for the new
+    cases.git(dir, "rm", "-qf", "--cached", "s");
+    rmSync(sub, { recursive: true, force: true });
+    cases.puts(dir, { s: "file\n" });
+    cases.git(dir, "add", "s");
+    cases.git(dir, "config", "diff.submodule", "log");
+    expect(await cases.expectDiff(dir, { format: "hunks" })).toContain("T\0s\0@@ -0,0 +1 @@\n");
+    cases.git(dir, "config", "diff.submodule", "short");
+    expect(await cases.expectDiff(dir, { format: "hunks" })).toContain("T\0s\0@@ -1 +0,0 @@\n@@ -0,0 +1 @@\n");
   });
 
   it("filters as git diff --diff-filter does, a `*` too", async () => {
@@ -444,6 +457,9 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(await cases.expectDiff(dir, { ...two, format: "hunks" })).toBe("M\0a\0@@ -1,0 +2 @@\n");
     cases.git(dir, "config", "--unset", "diff.indentHeuristic");
     cases.git(dir, "config", "--unset", "diff.submodule");
+    appendFileSync(join(dir, ".git", "config"), "[diff]\n\tindentHeuristic\n"); // true, as git reads a bare key
+    await cases.expectDiff(dir, { ...two, format: "hunks" });
+    cases.git(dir, "config", "--unset", "diff.indentHeuristic");
 
     cases.git(dir, "config", "filter.up.clean", "tr a-z A-Z");
     const untracked = { untracked: true } as const;

@@ -381,8 +381,18 @@ namespace fast_fs_hash {
       if (this->items_.empty()) {
         return true;
       }
-      if (!this->defaults_()) {
+      const std::optional<Submodule> submodule = this->defaults_();
+      if (!submodule) {
         return false;
+      }
+      if (this->hunks_ != nullptr) {
+        for (const Item & item : this->items_) {
+          const GitDiffRecord & record = records[item.record];
+          if (*submodule == Submodule::DIFF && (gitlink_(record, false) || gitlink_(record, true))) {
+            return false;  // git -p shows the diff inside it
+          }
+        }
+        this->submoduleLog_ = *submodule == Submodule::LOG;
       }
       std::vector<std::string> names;
       names.reserve(records.size());
@@ -444,17 +454,22 @@ namespace fast_fs_hash {
     // copy could be made), before any is counted: past it, read again when counted
     static constexpr uint64_t HELD_MAX = uint64_t{32} << 20;
 
-    /** Whether the config leaves the counts to git's default: diff.algorithm myers, core.bigFileThreshold unset. */
-    bool defaults_() {
+    /** How git -p shows a submodule (diff.submodule): its hunk, the commits, or the diff inside it. */
+    enum class Submodule : uint8_t { SHORT, LOG, DIFF };
+
+    /** How diff.submodule shows a submodule, where the config leaves the counts and the hunks to what this reads:
+     *  diff.algorithm myers, core.bigFileThreshold unset, for hunks diff.indentHeuristic true; nullopt elsewhere. */
+    std::optional<Submodule> defaults_() {
       const std::shared_ptr<const GitSettings> settings = git_config_run(this->repository_, GitConfigFiles::ALL);
       if (settings == nullptr) {
-        return false;
+        return std::nullopt;
       }
+      Submodule submodule = Submodule::SHORT;
       std::optional<std::string> algorithm = "myers";
       bool indentHeuristic = true;
       for (const auto & [key, value] : settings->entries.list) {
         if (key == "core.bigfilethreshold") {
-          return false;  // files past it binary, which no default here is
+          return std::nullopt;  // files past it binary, which no default here is
         }
         if (key == "diff.algorithm") {
           algorithm = value;
@@ -465,19 +480,20 @@ namespace fast_fs_hash {
         }
         if (key == "diff.submodule") {
           if (!value) {
-            return false;  // git fails on a bare one
+            return std::nullopt;  // git fails on a bare one
           }
-          if (*value == "log" || *value == "diff") {
-            this->submoduleShort_ = false;
-          } else if (*value == "short") {
-            this->submoduleShort_ = true;
+          if (*value == "short" || *value == "log" || *value == "diff") {
+            submodule = *value == "short" ? Submodule::SHORT : *value == "log" ? Submodule::LOG : Submodule::DIFF;
           }  // another: git warns and keeps the last
         }
       }
-      if (this->hunks_ != nullptr && !indentHeuristic) {
-        return false;
+      if (
+        (this->hunks_ != nullptr && !indentHeuristic) ||
+        !(algorithm && (git_config_is_word_(*algorithm, "myers") || git_config_is_word_(*algorithm, "default")))
+      ) {
+        return std::nullopt;
       }
-      return algorithm && (git_config_is_word_(*algorithm, "myers") || git_config_is_word_(*algorithm, "default"));
+      return submodule;
     }
 
     /** Whether the side's bytes come from an object. */
@@ -563,9 +579,6 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      if (this->hunks_ != nullptr && !this->submoduleShort_ && (gitlink_(record, false) || gitlink_(record, true))) {
-        return false;  // git -p lists the submodule's commits or its own diff
-      }
       if (record.disk && gitlink_(record, true) && gitlink_(record, false) && from == to) {
         return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
       }
@@ -576,12 +589,15 @@ namespace fast_fs_hash {
       const bool fromBinary = binary_(content(fromContent, record.fromMode), from);
       const bool toBinary = binary_(content(toContent, record.toMode), to);
       record.binary = fromBinary || toBinary;
+      // the sides git -p heads no hunk of: binary, or a submodule whose commits it lists
+      const bool fromHeadless = fromBinary || (this->submoduleLog_ && gitlink_(record, false));
+      const bool toHeadless = toBinary || (this->submoduleLog_ && gitlink_(record, true));
       GitLineDiff & lines = this->lines_[thread];
       if (this->hunks_ != nullptr && record.status == 'T') {
-        // git -U0 shows the old file deleted and the new one added, each binary or not alone
+        // git -U0 shows the old file deleted and the new one added, each alone
         std::vector<GitHunk> & hunks = (*this->hunks_)[item.record];
         for (const bool added : {false, true}) {
-          if (!(added ? toBinary : fromBinary)) {
+          if (!(added ? toHeadless : fromHeadless)) {
             if (!lines.run(added ? std::string_view() : from, added ? to : std::string_view(), true)) {
               return false;
             }
@@ -592,7 +608,7 @@ namespace fast_fs_hash {
         if (!record.binary && !lines.run(from, to, this->hunks_ != nullptr)) {
           return false;
         }
-        if (this->hunks_ != nullptr && !record.binary) {
+        if (this->hunks_ != nullptr && !fromHeadless && !toHeadless) {
           (*this->hunks_)[item.record] = lines.hunks;
         }
       }
@@ -610,7 +626,7 @@ namespace fast_fs_hash {
     GitDiffRecords & changes_;
     const GitRenames::DiskReader & disk_;
     std::vector<std::vector<GitHunk>> * hunks_;
-    bool submoduleShort_ = true;  // diff.submodule short, git's default
+    bool submoduleLog_ = false;  // hunks: diff.submodule log, which lists a submodule's commits
     std::vector<Item> items_;
     std::vector<Content> contents_;  // of each record's name
     std::mutex store_;  // the object store's reads, one at a time

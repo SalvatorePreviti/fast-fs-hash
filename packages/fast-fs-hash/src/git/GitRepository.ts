@@ -588,7 +588,8 @@ export class GitRepository {
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but
    * `diff.orderFile`, whose patterns order the changes as git's, `diff.<driver>.binary` and, by those formats,
-   * `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default algorithm. Two trees cost
+   * `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for
+   * `"hunks"` `diff.indentHeuristic` and `diff.submodule`. Two trees cost
    * what their change costs, as folders equal on both sides are not read; the index is read whole, and against the
    * work tree each file it has is asked for its stat. Counting lines reads both sides of each change listed, on
    * several threads.
@@ -615,8 +616,9 @@ export class GitRepository {
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell, or whose driver's `diff.<driver>.binary` is neither a boolean nor `auto`; there
    *   is no work tree; `diff.algorithm`, or that of the driver of a file counted, of the old path of one renamed, or of
-   *   an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all; for `"hunks"`,
-   *   `diff.indentHeuristic` is false, or a submodule is counted and `diff.submodule` is other than `short`.
+   *   an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all;
+   *   `diff.submodule` is bare; for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the
+   *   last value of `diff.submodule` git knows is `diff`.
    *
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
    * read, whatever is configured of submodules, and where

@@ -800,8 +800,9 @@ file that a filter, an encoding or a CRLF rule converts would decide. The format
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
 renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, for
-a file so converted, and for a submodule with no commit checked out or checked out at the old side's commit; `"hunks"`
-also where `diff.indentHeuristic` is false, and for a submodule where `diff.submodule` is other than `short`.
+a file so converted, and for a submodule with no commit checked out or checked out at the old side's commit; a bare
+`diff.submodule`; `"hunks"` also where `diff.indentHeuristic` is false, and for a submodule where the last value of
+`diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
 
 ### Dispose
 
