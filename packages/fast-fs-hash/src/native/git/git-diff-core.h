@@ -326,11 +326,14 @@ namespace fast_fs_hash {
     /** False where only git can tell: then some records may be counted, others not. */
     bool run(ThreadPool * pool) {
       const std::vector<GitDiffRecord> & records = this->changes_.list;
+      std::vector<uint32_t> written;  // each takes its old path's driver's algorithm in git, an unmerged one too
       for (uint32_t i = 0; i < records.size(); ++i) {
         const GitDiffRecord & record = records[i];
-        // git counts nothing of an unmerged one: 0 and 0
-        if (!record.moved && record.status != 'U' && GitDiffWriter::writes(this->options_.filter, record.status)) {
-          this->items_.push_back({.record = i});
+        if (!record.moved && GitDiffWriter::writes(this->options_.filter, record.status)) {
+          written.push_back(i);
+          if (record.status != 'U') {  // git counts nothing of an unmerged one: 0 and 0
+            this->items_.push_back({.record = i});
+          }
         }
       }
       if (this->items_.empty()) {
@@ -346,10 +349,10 @@ namespace fast_fs_hash {
       }
       std::vector<bool> otherAlgorithm;
       this->contents_ = git_diff_contents_(this->repository_, this->objects_, this->options_, names, &otherAlgorithm);
-      for (const Item & item : this->items_) {
+      for (const uint32_t i : written) {
         // git takes the algorithm of the old path's driver, then keeps it for every file counted after
-        const uint32_t source = records[item.record].source;
-        if (otherAlgorithm[source == GitDiffRecord::NONE ? item.record : source]) {
+        const uint32_t source = records[i].source;
+        if (otherAlgorithm[source == GitDiffRecord::NONE ? i : source]) {
           return false;
         }
       }
@@ -438,16 +441,10 @@ namespace fast_fs_hash {
             return false;
           }
           item.weight += object.size;
-          if (object.bytes != nullptr) {  // read whole as small, in more room: kept in its size alone, within HELD_MAX
-            if (this->held_ + object.size > HELD_MAX) {
+          if (object.bytes != nullptr) {  // read whole as small: kept within HELD_MAX
+            this->held_ += object.size;
+            if (this->held_ > HELD_MAX) {
               object.bytes = nullptr;
-            } else {
-              const std::shared_ptr<uint8_t> bytes = git_new_bytes_(object.size);
-              if (bytes != nullptr) {
-                std::memcpy(bytes.get(), object.bytes.get(), object.size);
-                this->held_ += object.size;
-              }
-              object.bytes = bytes;
             }
           }
         }

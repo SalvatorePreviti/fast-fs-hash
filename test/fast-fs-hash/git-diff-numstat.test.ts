@@ -212,6 +212,46 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     },
   );
 
+  it("takes the algorithm of a renamed file's old path's driver, as git does", async () => {
+    const dir = cases.init(...init);
+    const text = `${"a\n".repeat(23)}b\n${"a\n".repeat(10)}`;
+    const moved = `${"a\n".repeat(3)}b\n${"a\n".repeat(22)}`;
+    cases.puts(dir, { ".gitattributes": "x diff=alg\nw2 diff=alg\n", x: text, w: text });
+    cases.git(dir, "config", "diff.alg.algorithm", "patience");
+    const first = commit(dir);
+    rmSync(join(dir, "x"));
+    rmSync(join(dir, "w"));
+    cases.puts(dir, { z: moved, w2: moved });
+    const second = commit(dir);
+    const renamed = { from: first, to: second, renames: true, format: "numstat" } as const;
+    expect(await cases.diff(dir, renamed), "git counts x to z by x's patience").toContain("12\t20\t\x00x\x00z\x00");
+    expect(cases.repository(dir).diffSync(renamed)).toBeNull();
+    cases.puts(dir, { ".gitattributes": "w2 diff=alg\n" });
+    // w2's patience is a new path's: git counts with myers
+    expect(await counted(dir, { from: first, to: second, filter: "R" })).toEqual(["1\t9\tw w2", "1\t9\tx z"]);
+  });
+
+  it("gives null where an unmerged file's driver names another algorithm, as git counts the files after it with it", async () => {
+    const dir = cases.init(...init);
+    const text = `${"a\n".repeat(23)}b\n${"a\n".repeat(10)}`;
+    const moved = `${"a\n".repeat(3)}b\n${"a\n".repeat(22)}`;
+    cases.puts(dir, { ".gitattributes": "u diff=alg\n", u: "base\n", y: text });
+    cases.git(dir, "config", "diff.alg.algorithm", "patience");
+    commit(dir);
+    cases.git(dir, "checkout", "-qb", "side");
+    cases.puts(dir, { u: "on the side\n" }); // sizes apart: the stat the index trusts tells them
+    commit(dir);
+    cases.git(dir, "checkout", "-q", "-");
+    cases.puts(dir, { u: "on main\n" });
+    commit(dir);
+    expect(() => cases.git(dir, "merge", "side"), "u conflicts").toThrow();
+    cases.puts(dir, { y: moved });
+    cases.git(dir, "add", "y");
+    const staged = { to: INDEX, format: "numstat" } as const;
+    expect(await cases.diff(dir, staged)).toBe("0\t0\tu\x0012\t20\ty\x00");
+    expect(cases.repository(dir).diffSync(staged)).toBeNull();
+  });
+
   it("gives null where a path's diff driver names an algorithm other than git's default", async () => {
     const dir = cases.init(...init);
     const text = `${"a\n".repeat(23)}b\n${"a\n".repeat(10)}`;

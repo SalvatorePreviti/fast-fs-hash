@@ -602,8 +602,10 @@ export class GitRepository {
    * - for the index: there is no work tree, or the index cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or whose
    *   driver's `diff.<driver>.binary` is neither a boolean nor `auto`. The scores are those of git 2.44 and later;
-   * - counting lines: the same of any regular file counted; there is no work tree; `diff.algorithm`, or that of the
-   *   driver of a file counted, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all.
+   * - counting lines: any file counted, or the source of one renamed, whose `diff` attribute {@link attribute} cannot
+   *   tell, or whose driver's `diff.<driver>.binary` is neither a boolean nor `auto`; there is no work tree;
+   *   `diff.algorithm`, or that of the driver of a file listed, is other than `myers` or `default`, or
+   *   `core.bigFileThreshold` is set at all.
    *
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
    * read, whatever is configured of submodules, and where
@@ -661,10 +663,10 @@ export class GitRepository {
    * `undefined`: only git can tell, as for `@{1}`, `:/text`, `HEAD:./a`, a short id of several objects, or an object
    * that does not read.
    *
-   * `null` for the whole, here and in each method that takes a revision ({@link diff} answers, though commits are
-   * grafted or a graft or shallow file is named, where `mergeBase` is not asked and `from`, and `to` when a revision,
-   * are full ids), also where commits are grafted; the repository replaces objects (`git replace`), unless the
-   * environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
+   * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
+   * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,
+   * `from` and a revision `to` full ids), also where commits are grafted; the repository replaces objects (`git
+   * replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
    * `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE` or `GIT_REFERENCE_BACKEND`.
    *
    * @example
