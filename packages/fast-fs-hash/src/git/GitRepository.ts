@@ -660,9 +660,9 @@ export class GitRepository {
    * `undefined`: only git can tell, as for `@{1}`, `:/text`, `HEAD:./a`, a short id of several objects, or an object
    * that does not read.
    *
-   * `null` for the whole, here and in each method that takes a revision ({@link diff} answers full ids where grafts or
-   * a shallow file are named), also where commits are grafted; the repository
-   * replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
+   * `null` for the whole, here and in each method that takes a revision ({@link diff} answers two full ids where
+   * commits are grafted or a graft or shallow file is named), also where commits are grafted; the repository replaces
+   * objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
    * `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE` or `GIT_REFERENCE_BACKEND`.
    *
    * @example

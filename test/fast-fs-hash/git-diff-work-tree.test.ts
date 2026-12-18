@@ -492,7 +492,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id })).toBeNull();
     // git fails on a backend it does not know, and reads refs/replace through one it knows
     expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBeNull();
-    expect(ask({ GIT_REFERENCE_BACKEND: "files" }, { from: id, to: "HEAD" })).toBeNull();
+    expect(ask({ GIT_REFERENCE_BACKEND: "files" }, { from: id, to: id })).toBeNull();
     expect(cases.repository(join(dir, ".git")).diffSync()).toBeNull();
 
     rmSync(join(dir, "a"));

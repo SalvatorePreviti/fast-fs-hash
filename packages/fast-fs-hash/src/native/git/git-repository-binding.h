@@ -63,10 +63,7 @@ namespace fast_fs_hash {
   /** What every call has: each adds `run` and `result`, and is made from its function's arguments. */
   struct GitCall {
     /** Whether `call` may wait for the disk long: then it waits for the pool's walk limit. */
-    template <typename Self>
-    static bool walks(const Self & /*call*/) noexcept {
-      return false;
-    }
+    static bool walks(const GitCall & /*call*/) noexcept { return false; }
 
     /** What is wrong with the arguments after the handle; null: nothing. */
     static const char * refusal(const Napi::CallbackInfo & /*info*/) { return nullptr; }

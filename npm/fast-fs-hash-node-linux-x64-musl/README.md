@@ -792,9 +792,9 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The answer is `null` where a revision names no object there is (a partial clone),
 where `git replace` replaced one unless `GIT_NO_REPLACE_OBJECTS` is set, where there is no merge base or more than one,
-where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where `from` is left out or
-`mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without `mergeBase`, which then compares the
-index with nothing, and against the work tree where `changes()` is, or where the content of a
+where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
+index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
+`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
 file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, are also `null` where `diff.algorithm` is other than `myers` or `core.bigFileThreshold` is set, for a file so converted, and for a submodule with no commit checked out or checked out at the old side's commit.
 
 ### Dispose
