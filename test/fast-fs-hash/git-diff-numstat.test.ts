@@ -360,7 +360,14 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     for (const options of [{ from: "HEAD~1" }, { from: "HEAD", to: "HEAD~1" }]) {
       expect(cases.repository(dir).diffSync({ ...options, format: "hunks" }), "added, removed").toBeNull();
     }
+    cases.git(dir, "config", "diff.submodule", "diff");
+    expect(cases.repository(dir).diffSync({ format: "hunks" }), "diff.submodule=diff").toBeNull();
     // git warns of a value it does not know and keeps the last; it fails on a bare key
+    cases.git(dir, "config", "--add", "diff.submodule", "Short");
+    expect(cases.repository(dir).diffSync({ format: "hunks" }), "diff, then Short").toBeNull();
+    cases.git(dir, "config", "--add", "diff.submodule", "short");
+    await cases.expectDiff(dir, { format: "hunks" });
+    cases.git(dir, "config", "--unset-all", "diff.submodule");
     cases.git(dir, "config", "diff.submodule", "Log");
     expect(await cases.expectDiff(dir, { from: "HEAD~1", format: "hunks" })).toBe(
       "A\0.gitmodules\0@@ -0,0 +1,3 @@\nA\0s\0@@ -0,0 +1 @@\n",
