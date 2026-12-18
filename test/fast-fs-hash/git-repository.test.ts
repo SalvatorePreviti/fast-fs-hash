@@ -226,7 +226,7 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     ["GIT_DIR of another repository", A, { GIT_DIR: `${B}/.git` }, A],
     ["GIT_DIR, relative", A, { GIT_DIR: "../b/.git" }, A],
     // the index holds a .gitattributes that is not on disk there
-    ["GIT_DIR, asked below the top", `${A}/sub`, { GIT_DIR: `${A}/.git` }, `${A}/sub`, ["attribute"]],
+    ["GIT_DIR, asked below the top", `${A}/sub`, { GIT_DIR: `${A}/.git` }, `${A}/sub`],
     ["GIT_DIR naming a .git file", A, { GIT_DIR: `${LINKED}/.git` }, A],
     ["GIT_DIR naming a bare repository", A, { GIT_DIR: BARE }, A, ["tracked", "diff"]],
     ["GIT_DIR empty", A, { GIT_DIR: "" }, A, ["config"]],

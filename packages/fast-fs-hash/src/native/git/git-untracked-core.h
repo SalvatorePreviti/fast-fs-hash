@@ -285,14 +285,14 @@ namespace fast_fs_hash {
       std::string_view name;  // from the top; the top's is empty
       uint32_t above = 0;
       uint32_t names = 0;  // the entries and folders directly in it
+      uint32_t marked = NONE;  // the entry of its .gitignore, marked skip-worktree
       bool hasGitignore = false;
     };
 
     explicit GitUntrackedIndex(bool fold) : names_(0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}) {}
 
-    /** False for names that are one where the repository folds case, for one of `spelled`
-     *  spelled otherwise, and (`rules`) for a .gitignore on disk for a sparse checkout only to leave out. */
-    bool read(const GitIndexTable & index, bool rules, const GitNameSet & spelled) {
+    /** False for names that are one where the repository folds case, and for one of `spelled` spelled otherwise. */
+    bool read(const GitIndexTable & index, const GitNameSet & spelled) {
       const std::vector<GitIndexTable::Entry> & entries = index.entries();
       this->names_.reserve(entries.size() + (entries.size() / 8));
       this->above_.reserve(entries.size());
@@ -307,9 +307,6 @@ namespace fast_fs_hash {
         name.remove_suffix(collapsed ? 1 : 0);
         const size_t slash = name.rfind('/');
         const size_t base = slash == std::string_view::npos ? 0 : slash + 1;
-        if (rules && (entry.extended & 0x4000) != 0 && name.substr(base) == ".gitignore") {
-          return false;
-        }
         bool added = false;
         if (!collapsed) [[likely]] {
           const uint8_t flags = type == GIT_MODE_TYPE_GITLINK ? ENTRY | GITLINK : ENTRY;
@@ -339,7 +336,12 @@ namespace fast_fs_hash {
         this->above_.push_back(current);
         Folder & in = this->folders_[current];
         in.names += added ? 1 : 0;
-        in.hasGitignore = in.hasGitignore || GitStatusNameEqual{true}(name.substr(base), ".gitignore");
+        if (!collapsed && GitStatusNameEqual{true}(name.substr(base), ".gitignore")) [[unlikely]] {
+          in.hasGitignore = true;
+          if ((entry.extended & 0x4000) != 0 && name.substr(base) == ".gitignore") {
+            in.marked = static_cast<uint32_t>(&entry - entries.data());
+          }
+        }
       }
       return true;
     }
@@ -513,14 +515,19 @@ namespace fast_fs_hash {
       }
       const std::string path = this->repository_.indexFile(*settings, this->options_.indexFile);
       GitIndexTable index;  // its names are read until the walk ends
+      GitIndexObjects objects(this->repository_, settings);
       return !path.empty() && index.read(path, settings->place->gitDir, settings->oidSize()) &&
-        GitIndexObjects(this->repository_, settings).expand(index, GitFoldersOnDisk{settings->top}) &&
-        this->take(std::move(settings), index) && this->list(nullptr, out);
+        objects.expand(index, GitFoldersOnDisk{settings->top}) && this->take(std::move(settings), index, objects) &&
+        this->list(nullptr, out);
     }
 
-    /** `index`, kept by the caller while this lists, as the walk asks it; false where only git can tell. */
-    bool take(std::shared_ptr<const GitSettings> settings, const GitIndexTable & index) {
+    /** `index` and its `objects`, kept by the caller while this lists, as the walk asks them; false where only git can
+     *  tell. */
+    bool take(std::shared_ptr<const GitSettings> settings, const GitIndexTable & index, GitIndexObjects & objects) {
       this->settings_ = std::move(settings);
+      this->table_ = &index;
+      this->objects_ = &objects;
+      this->unchecked_.emplace(this->settings_->top, this->settings_->config);
       if (
         (this->options_.ignored && !this->options_.excludeStandard) ||  // git refuses it
         !this->settings_->hasTree() || this->settings_->rulesConfig != GitRulesConfig::TAKEN
@@ -535,7 +542,7 @@ namespace fast_fs_hash {
         return false;
       }
       this->index_ = std::make_unique<GitUntrackedIndex>(this->fold_);
-      return this->index_->read(index, this->options_.excludeStandard, spelled);
+      return this->index_->read(index, spelled);
     }
 
     const GitUntrackedIndex & index() const noexcept { return *this->index_; }
@@ -551,6 +558,9 @@ namespace fast_fs_hash {
           return false;
         }
         this->ignore_->folderFrames(top, frames);
+        if (!this->indexRules_(top, 0, frames)) {
+          return false;
+        }
       }
       Folder & start = this->folders_.emplace_back();
       start.at.tracked = !this->index_->empty();
@@ -753,9 +763,8 @@ namespace fast_fs_hash {
           return false;  // git lists `path` itself
         }
       }
-      this->readRules_(path, true, at);
       entered = true;
-      return true;
+      return this->readRules_(path, true, held.folder, at);
     }
 
     /** Whether git takes `folder`, which may hold a .git, for another repository (setup.c is_nonbare_repository_dir).
@@ -789,16 +798,65 @@ namespace fast_fs_hash {
       return !frames.empty() && this->rules_.ruled(path.c_str(), &base, 1, frames.data(), frames.size(), isFolder);
     }
 
-    /** `folder`'s own .gitignore added to what judges its entries. */
-    void readRules_(const std::string & folder, bool hasGitignore, Judge & at) {
-      if (!hasGitignore || at.excluded || !this->ignore_) {
-        return;
+    /** `folder`'s own .gitignore, `held` the folder in the index's, added to what judges its entries; false where only
+     *  git can read it. */
+    bool readRules_(const std::string & folder, bool hasGitignore, uint32_t held, Judge & at) {
+      const bool marked = held != NONE && this->index_->folders()[held].marked != NONE;
+      if ((!hasGitignore && !marked) || at.excluded || !this->ignore_) {
+        return true;
       }
       std::vector<GitFrame> frames = this->frames_[at.frames];
-      if (this->ignore_->listed(folder, false, true, frames)) {
+      const size_t above = frames.size();
+      if (hasGitignore) {
+        this->ignore_->listed(folder, false, true, frames);
+      }
+      if (marked && !this->indexRules_(folder, held, frames)) {
+        return false;
+      }
+      if (frames.size() != above) {
         this->frames_.push_back(std::move(frames));
         at.frames = static_cast<uint32_t>(this->frames_.size() - 1);
       }
+      return true;
+    }
+
+    /** Adds to `frames` the rules of a .gitignore marked skip-worktree that `folder` holds in the index alone; false
+     *  where only git can read them. */
+    bool indexRules_(const std::string & folder, uint32_t held, std::vector<GitFrame> & frames) {
+      const uint32_t marked = this->index_->folders()[held].marked;
+      if (marked == NONE) [[likely]] {
+        return true;
+      }
+      const GitIndexTable::Entry & entry = this->table_->entries()[marked];
+      const std::string name(entry.text());
+      const std::string path = folder + (folder.ends_with('/') ? "" : "/") + ".gitignore";
+      // git looks for the folder as the disk spells it
+      if (
+        path.compare(this->relative_(), std::string::npos, name) != 0 ||
+        !this->unchecked_->skipped(name, this->table_->fields(entry))
+      ) {
+        return true;
+      }
+      std::string text;
+      const GitIndexCopy copy = git_index_copy_(
+        path,
+        name,
+        [this](const std::string & file, std::string & into) {
+          return this->objects_->copy(*this->table_, file, into);
+        },
+        text
+      );
+      if (copy == GitIndexCopy::READ) {
+        frames.push_back(
+          GitFrame{
+            .rules = git_parse_rules_(text),
+            .base = static_cast<uint32_t>(path.rfind('/') + 1),
+            .top = frames.back().top,
+            .fold = frames.back().fold,
+          }
+        );
+      }
+      return copy != GitIndexCopy::UNKNOWN;
     }
 
     void add_(std::string_view name, uint32_t folder, bool isFolder, bool listed, bool listable) {
@@ -944,8 +1002,9 @@ namespace fast_fs_hash {
         }
         return true;
       }
-      if (index != 0) {
-        this->readRules_(path, listing.hasGitignore, folder.at);  // the top's come with its frames
+      // The top's come with its frames
+      if (index != 0 && !this->readRules_(path, listing.hasGitignore, folder.held, folder.at)) {
+        return false;
       }
       const Judge at = folder.at;  // `folder` moves as entries are found
       folder.itemsBegin = static_cast<uint32_t>(this->items_.size());
@@ -1047,6 +1106,9 @@ namespace fast_fs_hash {
     bool fold_ = false;  // core.ignoreCase
     bool precompose_ = false;
     std::vector<std::string> asked_;  // options_.folders, composed and sorted, a trailing `/` kept
+    const GitIndexTable * table_ = nullptr;  // the caller's
+    GitIndexObjects * objects_ = nullptr;  // the caller's
+    std::optional<GitUncheckedEntries> unchecked_;
     std::unique_ptr<GitUntrackedIndex> index_;
     const GitFullFolders * full_ = nullptr;
     std::unique_ptr<GitIgnoreCache> ignore_;  // null: no rules

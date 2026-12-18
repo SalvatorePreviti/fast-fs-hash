@@ -318,7 +318,7 @@ describe("GitRepository.attribute", () => {
     },
   );
 
-  it("answers null only where git would read a .gitattributes from the index", () => {
+  it("answers alike where git reads a .gitattributes from the index", () => {
     const dir = tree({
       "a/.gitattributes": "* x=index\n",
       "a/b/.gitattributes": "near x=disk\n",
@@ -330,15 +330,17 @@ describe("GitRepository.attribute", () => {
     unlinkSync(join(dir, "a", ".gitattributes"));
 
     expect(before).toEqual(["info", "disk", "index", "index", "unspecified"]);
-    expect(ask(dir, names, "x")).toEqual(["info", "disk", null, null, "unspecified"]);
+    expect(ask(dir, names, "x")).toEqual(before);
   });
 
-  it("answers null in a folder a sparse index collapses, unless info/attributes decides", () => {
+  it("reads the .gitattributes of a folder a sparse index collapses", () => {
     const dir = tree({
       "in/a": "",
       "out/b": "",
       "out/sub/c": "",
+      "out/d/.gitattributes/f": "",
       "out/.gitattributes": "* x=tree\n",
+      "out/sub/.gitattributes": "c x=sub\n",
       ".git/info/attributes": "info x=info\n",
     });
     const git = (...args: string[]) =>
@@ -351,8 +353,8 @@ describe("GitRepository.attribute", () => {
     git("commit", "-qm", "c");
     git("sparse-checkout", "set", "--cone", "--sparse-index", "in");
 
-    const names = ["in/a", "out/b", "out/sub/c", "out/info"];
-    expect(ask(dir, names, "x")).toEqual(["unspecified", null, null, "info"]);
+    const names = ["in/a", "out/b", "out/sub/c", "out/sub/e", "out/info", "out/d/x"];
+    expect(ask(dir, names, "x")).toEqual(["unspecified", "tree", "sub", "tree", "info", "tree"]);
   });
 
   it.each(["~no such user/attrs", "%(prefix)/attrs"])(
@@ -368,12 +370,12 @@ describe("GitRepository.attribute", () => {
     },
   );
 
-  it("answers null for every path when the top's .gitattributes, which may define macros, is only in the index", () => {
+  it("takes the macros of the top's .gitattributes that is only in the index", () => {
     const dir = tree({ ".gitattributes": "[attr]m x=macro\n", ".git/info/attributes": "* x=line m\n" });
     gitAdd(dir, ".gitattributes");
     unlinkSync(join(dir, ".gitattributes"));
 
-    expect(ask(dir, ["a", "b/c"], "x")).toEqual([null, null]);
+    expect(ask(dir, ["a", "b/c"], "x")).toEqual(["macro", "macro"]);
   });
 
   it("answers null outside the work tree, at its top, for a computed attribute, and with an index it cannot read or an extension there git must not skip", () => {

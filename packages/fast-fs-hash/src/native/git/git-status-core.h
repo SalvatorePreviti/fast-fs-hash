@@ -219,16 +219,6 @@ namespace fast_fs_hash {
     return git_exists_(path + "/.git") ? GIT_STATUS_UNKNOWN : GIT_STATUS_DELETED;
   }
 
-  /** Whether `oid` is the empty blob's. */
-  inline bool git_is_empty_blob_(const uint8_t * oid, size_t oidSize) {
-    static constexpr std::array<uint8_t, 20> SHA1{0xe6, 0x9d, 0xe2, 0x9b, 0xb2, 0xd1, 0xd6, 0x43, 0x4b, 0x8b,
-                                                  0x29, 0xae, 0x77, 0x5a, 0xd8, 0xc2, 0xe4, 0x8c, 0x53, 0x91};
-    static constexpr std::array<uint8_t, 32> SHA256{0x47, 0x3a, 0x0f, 0x4c, 0x3b, 0xe8, 0xa9, 0x36, 0x81, 0xa2, 0x67,
-                                                    0xe3, 0xb1, 0xe9, 0xa7, 0xdc, 0xda, 0x11, 0x85, 0x43, 0x6f, 0xe1,
-                                                    0x41, 0xf7, 0x74, 0x91, 0x20, 0xa3, 0x03, 0x72, 0x18, 0x13};
-    return std::memcmp(oid, oidSize == SHA1.size() ? SHA1.data() : SHA256.data(), oidSize) == 0;
-  }
-
   /** `path`'s stat into `st`: GIT_STATUS_CLEAN for a file or a symlink, else its answer: deleted when absent or behind
    *  a symlinked folder (another folder's file), git_status_folder_'s for a folder, unknown when it cannot be read or
    *  is another kind (a FIFO, a socket). */
@@ -368,7 +358,12 @@ namespace fast_fs_hash {
 
     /** Fastest asked in the index's order: a folder not on disk is looked for once. */
     bool holds(const std::string & name, const GitIndexEntry & entry) {
-      return (entry.flags & 0x8000) != 0 || ((entry.extended & 0x4000) != 0 && !(this->drops_ && this->onDisk_(name)));
+      return (entry.flags & 0x8000) != 0 || this->skipped(name, entry);
+    }
+
+    /** Whether it is marked skip-worktree, a mark git drops for a file on disk in a sparse checkout. */
+    bool skipped(const std::string & name, const GitIndexEntry & entry) {
+      return (entry.extended & 0x4000) != 0 && !(this->drops_ && this->onDisk_(name));
     }
 
    private:
@@ -417,13 +412,13 @@ namespace fast_fs_hash {
     GitStatusFolders folders;
     GitUncheckedEntries unchecked;
 
-    /** `index`: its stamp, taken before it was read; `inIndex`: GitAttributeValues'. */
+    /** `index`: its stamp, taken before it was read; `inIndex`: each .gitattributes'. */
     GitEntryJudge(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
       const GitFileStamp & index,
-      GitAttributeValues::InIndex inIndex
+      GitInIndex inIndex
     ) :
       folders(top),
       unchecked(top, settings.config),
@@ -501,7 +496,7 @@ namespace fast_fs_hash {
     GitRepository & repository_;
     const GitSettings & settings_;
     const std::string & top_;
-    GitAttributeValues::InIndex inIndex_;
+    GitInIndex inIndex_;
     const uint64_t indexSec_;
     std::optional<GitConversions> conversions_;  // once a file's content must tell
   };
@@ -570,7 +565,8 @@ namespace fast_fs_hash {
     }
     const bool indexAbsent = index.entries().empty();
     // Where a tree does not read, the folder stays one entry and the paths below it unknown.
-    GitIndexObjects(repository, settings).expand(index, [&expanded](std::string_view folder) {
+    GitIndexObjects objects(repository, settings);
+    objects.expand(index, [&expanded](std::string_view folder) {
       return expanded.contains(folder.substr(0, folder.size() - 1));
     });
     std::vector<GitStatusEntry> entries;
@@ -593,28 +589,44 @@ namespace fast_fs_hash {
       );
     };
 
-    GitEntryJudge judge(repository, *settings, top, indexStamp, [&](const std::string & name) {
-      return std::ranges::any_of(range(name), [](const GitStatusEntry & named) {
-        return (named.entry.mode() >> 12) == GIT_MODE_TYPE_FILE;
-      });
+    GitEntryJudge judge(repository, *settings, top, indexStamp, [&](const std::string & name, std::string & text) {
+      const GitIndexCopy copy = objects.copy(index, name, text);
+      // git looks for the name as it spells the path: one the index spells otherwise is git's to tell.
+      return copy == GitIndexCopy::NONE &&
+          std::ranges::any_of(
+               range(name),
+               [&name](const GitStatusEntry & named) {
+                 return named.name != name;
+               }
+          )
+        ? GitIndexCopy::UNKNOWN
+        : copy;
     });
-    const uint64_t call = settings->rules->begin();
-    // A skip-worktree .gitignore's rules are in the index's blob: git reads them there when no file holds them.
-    const bool anyInIndex = ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
-                              return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
-                            });
-    const auto rulesInIndex = [&range](const std::string & rel) {
-      for (size_t end = 0;; ++end) {
-        const auto found = range(rel.substr(0, end) + ".gitignore");
-        if (!found.empty() && (found.front().entry.extended & 0x4000) != 0) {
-          return true;
+    std::optional<GitIgnoreRules> indexed;  // not to keep: they hold what this index does
+    if (ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
+          return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
+        })) {
+      indexed.emplace(
+        repository.env,
+        repository.system(),
+        repository.xdgGit,
+        settings->place->spelled,
+        settings->place->commonDir,
+        config,
+        settings->rulesConfig == GitRulesConfig::TAKEN,
+        false,
+        [&](const std::string & name, std::string & text) {
+          const auto found = range(name);
+          const auto at = std::ranges::find(found, name, &GitStatusEntry::name);
+          if (at == found.end()) {
+            return found.empty() ? GitIndexCopy::NONE : GitIndexCopy::UNKNOWN;
+          }
+          return judge.unchecked.skipped(name, at->entry) ? objects.copy(index, name, text) : GitIndexCopy::NONE;
         }
-        end = rel.find('/', end);
-        if (end == std::string::npos) {
-          return false;
-        }
-      }
-    };
+      );
+    }
+    GitIgnoreRules & rules = indexed ? *indexed : *settings->rules;
+    const uint64_t call = rules.begin();
 
     std::vector<size_t> holders;  // untracked candidates that are anything but a regular file, or absent
     for (size_t i = 0; i < paths.size(); ++i) {
@@ -650,8 +662,7 @@ namespace fast_fs_hash {
               holders.push_back(i);
             }
             if (ignored && code == GIT_STATUS_UNTRACKED) {
-              const uint8_t answer =
-                anyInIndex && rulesInIndex(rel) ? GIT_IGNORED_UNKNOWN : settings->rules->of(path, call, false);
+              const uint8_t answer = rules.of(path, call, false);
               code = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
                 : answer == GIT_IGNORED_NO     ? GIT_STATUS_UNTRACKED
                                                : GIT_STATUS_UNKNOWN;

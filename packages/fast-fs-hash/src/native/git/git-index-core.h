@@ -168,6 +168,22 @@ namespace fast_fs_hash {
       return found != end && this->folders_[*found].name == name ? *found : NONE;
     }
 
+    /** The entry git reads in place of the file `name`: its own, or one side of a conflict. Null: none; one of mode
+     *  GIT_MODE_FOLDER: a folder held as one entry, which may hold it. */
+    const Entry * copyOf(std::string_view name) const noexcept {
+      auto at = std::ranges::lower_bound(this->entries_, name, {}, &Entry::text);
+      if (at == this->entries_.end() || at->text() != name) {
+        const Entry * const last = at == this->entries_.begin() ? nullptr : &*(at - 1);
+        return last != nullptr && last->mode == GIT_MODE_FOLDER && name.starts_with(last->text()) ? last : nullptr;
+      }
+      for (; at != this->entries_.end() && at->text() == name; ++at) {
+        if (at->stage == 0 || at->stage == 2) {
+          return at->mode >> 12 == GIT_MODE_TYPE_GITLINK ? nullptr : &*at;
+        }
+      }
+      return nullptr;
+    }
+
     /** Whether the file `name` is in it, or may be in a folder a sparse index collapses. */
     bool mayHold(std::string_view name) const noexcept {
       const auto at = std::ranges::upper_bound(this->entries_, name, {}, &Entry::text);

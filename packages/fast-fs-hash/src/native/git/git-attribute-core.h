@@ -11,7 +11,8 @@
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
-#include "git/git-index-entries.h"
+#include "git/git-index-core.h"
+#include "git/git-repository-core.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -21,7 +22,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -141,7 +141,7 @@ namespace fast_fs_hash {
   /** An attributes file read: its text (empty when it has none), and its lines that may set an attribute asked. */
   struct GitAttributeFile {
     std::string text;
-    bool onlyGit = false;  // git reads another copy, from the index
+    bool onlyGit = false;  // git reads the index's copy, which this cannot
     std::vector<GitAttributeRule> rules;
   };
 
@@ -149,16 +149,12 @@ namespace fast_fs_hash {
    * each folder's file from the path's folder up to the top, then `outer_` from its last to its first. */
   class GitAttributeValues : NonCopyable {
    public:
-    /** Whether the index holds, or may hold, a file (a symlink's blob, its target, sets no attribute) of this name
-     *  from the top. */
-    using InIndex = std::function<bool(const std::string & name)>;
-
     /** `top`: the work tree's as the paths asked spell it. */
     GitAttributeValues(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
-      InIndex inIndex,
+      GitInIndex inIndex,
       std::vector<std::string_view> names
     ) :
       top_(top),
@@ -298,8 +294,9 @@ namespace fast_fs_hash {
       this->key_.assign(path, 0, len).append("/.gitattributes");
       const auto [it, added] = this->folders_.try_emplace(this->key_);
       if (added && !git_read_file_(this->key_, it->second.text, true)) {
-        it->second.text.clear();
-        it->second.onlyGit = this->inIndex_(this->key_.substr(this->top_.size() + 1));
+        const std::string name = this->key_.substr(this->top_.size() + 1);
+        it->second.onlyGit =
+          git_index_copy_(this->key_, name, this->inIndex_, it->second.text) == GitIndexCopy::UNKNOWN;
       }
       return {it->second, added};
     }
@@ -371,7 +368,7 @@ namespace fast_fs_hash {
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its query's stack only
     const std::string & top_;
     const GitConfig & config_;
-    InIndex inIndex_;
+    GitInIndex inIndex_;
     size_t asked_;  // the first slots
     size_t undecided_ = 0;  // of them, for the path being resolved
     bool folderAsked_ = false;  // that path is a folder's
@@ -396,10 +393,7 @@ namespace fast_fs_hash {
    public:
     /** `top`, `inIndex`: GitAttributeValues'. */
     GitConversions(
-      GitRepository & repository,
-      const GitSettings & settings,
-      const std::string & top,
-      GitAttributeValues::InIndex inIndex
+      GitRepository & repository, const GitSettings & settings, const std::string & top, GitInIndex inIndex
     ) :
       values_(
         repository,
@@ -482,37 +476,19 @@ namespace fast_fs_hash {
     if (settings == nullptr || !settings->hasTree() || settings->rulesConfig == GitRulesConfig::REFUSED) {
       return;
     }
-    const std::string index = repository.indexFile(*settings);
-    std::unordered_set<std::string> indexed;
-    std::unordered_set<std::string> sparse;  // a sparse index's folders, `/` at the end: what they hold it does not say
-    if (
-      !git_index_each_(
-        index,
-        settings->place->gitDir,
-        settings->oidSize(),
-        [&](const std::string & entryName, const GitIndexEntry & entry) {
-          if (entryName.ends_with(".gitattributes") && (entry.mode() >> 12) == GIT_MODE_TYPE_FILE) {
-            indexed.insert(entryName);
-          } else if ((entry.mode() >> 12) == GIT_MODE_TYPE_FOLDER) {
-            sparse.insert(entryName);
-          }
-        }
-      ) &&
-      (index.empty() || git_exists_(index))
-    ) {
+    const std::string path = repository.indexFile(*settings);
+    GitIndexTable index;
+    if (path.empty() || !index.read(path, settings->place->gitDir, settings->oidSize())) {
       return;  // an index it cannot read
     }
+    const std::string & top = settings->place->spelled;
+    GitIndexObjects objects(repository, settings);
     GitAttributeValues values(
       repository,
       *settings,
-      settings->place->spelled,
-      [&](const std::string & file) {
-        bool found = indexed.contains(file);
-        for (size_t slash = file.find('/'); !found && !sparse.empty() && slash != std::string::npos;
-             slash = file.find('/', slash + 1)) {
-          found = sparse.contains(file.substr(0, slash + 1));
-        }
-        return found;
+      top,
+      [&](const std::string & file, std::string & text) {
+        return objects.copy(index, file, text);
       },
       {name}
     );

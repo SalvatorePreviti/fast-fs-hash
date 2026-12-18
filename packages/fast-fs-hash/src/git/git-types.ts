@@ -71,9 +71,9 @@ export interface GitStatusOptions {
    * `core.excludesFile` leave out, as `git status --ignored` marks it. One below an ignored folder is ignored too; a
    * tracked file keeps its own state, whatever the rules say. Default `false`.
    *
-   * An untracked file answers `"unknown"` where only git can tell its rules: a `.gitignore` above it is marked
-   * skip-worktree; its name is not ASCII under `core.precomposeUnicode`; or {@link GitRepository.isIgnored} answers
-   * `null` for it.
+   * A `.gitignore` marked skip-worktree that is not on disk is read from the index, as git reads it. An untracked file
+   * answers `"unknown"` where only git can tell its rules: such a `.gitignore` above it cannot be read there; its name
+   * is not ASCII under `core.precomposeUnicode`; or {@link GitRepository.isIgnored} answers `null` for it.
    */
   ignored?: boolean | undefined;
 }

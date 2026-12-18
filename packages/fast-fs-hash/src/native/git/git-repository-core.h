@@ -17,7 +17,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -126,7 +128,8 @@ namespace fast_fs_hash {
     }
   };
 
-  /** The objects an index leads to for what it does not hold itself, opened when the first is needed. */
+  /** The objects an index leads to for what it does not hold itself, opened when the first is needed. For any thread,
+   * but that none asks while the index expands. */
   class GitIndexObjects : NonCopyable {
    public:
     GitIndexObjects(const GitRepository & repository, std::shared_ptr<const GitSettings> settings) :
@@ -142,7 +145,71 @@ namespace fast_fs_hash {
       return store != nullptr && index.expand(*store, wants);
     }
 
+    /** GitInIndex, from `index`. */
+    GitIndexCopy copy(const GitIndexTable & index, const std::string & name, std::string & text) {
+      const GitIndexTable::Entry * const entry = index.copyOf(name);
+      if (entry == nullptr) [[likely]] {
+        return GitIndexCopy::NONE;
+      }
+      text.clear();
+      const std::scoped_lock lock(this->mutex_);
+      GitObjectStore * const store = this->store_();
+      if (store == nullptr) {
+        return GitIndexCopy::UNKNOWN;
+      }
+      uint8_t oid[GIT_OID_MAX];
+      std::memcpy(oid, entry->oid, store->oidSize());
+      if (entry->mode == GIT_MODE_FOLDER) {
+        // A folder a sparse index holds as one: git reads the file from its tree.
+        const GitIndexCopy found = this->find_(*store, std::string_view(name).substr(entry->size), oid);
+        if (found != GitIndexCopy::READ) {
+          return found;
+        }
+      }
+      if (git_is_empty_blob_(oid, store->oidSize())) {
+        return GitIndexCopy::READ;  // git holds it without a file
+      }
+      GitObject blob;
+      if (!store->read(oid, blob) || blob.type != GIT_OBJECT_BLOB) {
+        return GitIndexCopy::UNKNOWN;
+      }
+      text.assign(reinterpret_cast<const char *>(blob.bytes.get()), blob.size);
+      return GitIndexCopy::READ;
+    }
+
    private:
+    /** The blob at `path` below the tree `oid`, into `oid`: READ, NONE where no file is there. */
+    static GitIndexCopy find_(GitObjectStore & store, std::string_view path, uint8_t * oid) {
+      GitObject tree;
+      for (;;) {
+        if (!store.read(oid, tree) || tree.type != GIT_OBJECT_TREE) {
+          return GitIndexCopy::UNKNOWN;
+        }
+        const std::string_view part = path.substr(0, path.find('/'));
+        const uint8_t * at = tree.bytes.get();
+        const uint8_t * const end = at + tree.size;
+        GitTreeEntry entry;
+        do {
+          if (at == end) {
+            return GitIndexCopy::NONE;
+          }
+          if (!git_next_tree_entry_(at, end, store.oidSize(), entry)) {
+            return GitIndexCopy::UNKNOWN;
+          }
+        } while (entry.name != part);
+        std::memcpy(oid, entry.oid, store.oidSize());
+        if (part.size() == path.size()) {
+          const uint32_t type = entry.mode >> 12;
+          return type == GIT_MODE_TYPE_FOLDER || type == GIT_MODE_TYPE_GITLINK ? GitIndexCopy::NONE
+                                                                               : GitIndexCopy::READ;
+        }
+        if (entry.mode != GIT_MODE_FOLDER) {
+          return GitIndexCopy::NONE;
+        }
+        path.remove_prefix(part.size() + 1);
+      }
+    }
+
     GitObjectStore * store_() {
       if (!this->asked_) {
         this->asked_ = true;
@@ -154,6 +221,7 @@ namespace fast_fs_hash {
 
     const GitRepository & repository_;
     std::shared_ptr<const GitSettings> settings_;
+    std::mutex mutex_;  // the rest
     GitRepositoryObjects objects_;
     bool asked_ = false;
     bool opened_ = false;

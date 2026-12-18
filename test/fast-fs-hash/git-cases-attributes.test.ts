@@ -183,7 +183,7 @@ describe("GitRepository.attribute", () => {
     }
   });
 
-  it("reads the file on disk in a conflict, and leaves to git one gone from disk", async () => {
+  it("reads the file on disk in a conflict, and our side's in the index once it is gone", async () => {
     const dir = cases.repo({ ".gitattributes": "x k=base\n" });
     cases.git(dir, "checkout", "-q", "-b", "other");
     cases.puts(dir, { ".gitattributes": "x k=other\n" });
@@ -194,7 +194,7 @@ describe("GitRepository.attribute", () => {
     expect(() => cases.git(dir, "merge", "-q", "other")).toThrow();
     expect(await cases.expectAttributes(dir, ["x", "y"])).toEqual({ x: "other", y: "unspecified" });
     unlinkSync(`${dir}/.gitattributes`);
-    expect(cases.repository(dir).attributeSync([`${dir}/x`], "k")).toEqual([null]);
+    expect(await cases.expectAttributes(dir, ["x", "y"])).toEqual({ x: "main", y: "unspecified" });
   });
 
   it("answers by the repository asked, its own rules alone in one nested, and from a folder below the top", async () => {

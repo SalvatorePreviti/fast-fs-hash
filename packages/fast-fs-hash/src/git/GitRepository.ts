@@ -349,11 +349,12 @@ export class GitRepository {
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
    * exist, and is a folder's with a `/` at its end), as `git check-attr` prints it: `"set"`, `"unset"`,
    * `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside the work tree, its
-   * top too, an attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk,
-   * `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. On Windows
-   * also where no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file
-   * is not looked for there. For every path where a config file cannot be read or parsed, or has an include only git
-   * can follow.
+   * top too, an attribute git computes (`builtin_…`), a `.gitattributes` read from the index that cannot be read
+   * there, `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. As git, it reads from the
+   * index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index holds as one
+   * entry the one of its tree. On Windows also where no line nearer than the system's attributes file decides, unless
+   * `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every path where a config file cannot be read
+   * or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
@@ -418,8 +419,8 @@ export class GitRepository {
    * from there in byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder)
    * ending in `/`. `null` as {@link tracked} (but for a folder a sparse index holds as one
    * entry, whose tree is read only where something is on disk at its name), and where
-   * - the index marks a `.gitignore` skip-worktree or, under `core.ignoreCase`, holds two names that differ only in
-   *   case;
+   * - a `.gitignore` marked skip-worktree and not on disk, which git reads from the index, cannot be read there or,
+   *   under `core.ignoreCase`, the index holds two names that differ only in case;
    * - a folder the walk enters cannot be read or, on Windows, is a junction;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
    * - a name in `folders` is a symlink, is spelled otherwise than on disk or in the index, or lies in a submodule or in
@@ -573,7 +574,8 @@ export class GitRepository {
    *   from their accents, as git joins them;
    * - for the index: there is no work tree, or the index cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or names a
-   *   driver. The scores are those of git 2.44 and later.
+   *   driver; between two trees, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44
+   *   and later.
    *
    * @example
    * ```ts

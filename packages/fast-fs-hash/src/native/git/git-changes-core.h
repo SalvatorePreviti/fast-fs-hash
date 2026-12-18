@@ -134,8 +134,12 @@ namespace fast_fs_hash {
       std::optional<GitEntryJudge> & judge = this->judges_[static_cast<size_t>(thread)];
       if (!judge) {
         judge.emplace(
-          this->repository_, this->settings_(), this->settings_().top, this->stamp_, [this](const std::string & name) {
-            return this->objects_.index.mayHold(name);
+          this->repository_,
+          this->settings_(),
+          this->settings_().top,
+          this->stamp_,
+          [this](const std::string & name, std::string & text) {
+            return this->copies_->copy(this->objects_.index, name, text);
           }
         );
       }
@@ -153,7 +157,8 @@ namespace fast_fs_hash {
       if (
         !this->objects_.open(this->repository_, settings, this->options_.replaced) ||
         !this->objects_.readIndex(this->repository_, std::string()) ||
-        (index.sparse() && !this->objects_.index.expand(*this->objects_.store, GitFoldersOnDisk{settings->top}))
+        !this->copies_.emplace(this->repository_, settings)
+           .expand(this->objects_.index, GitFoldersOnDisk{settings->top})
       ) {
         return false;
       }
@@ -165,7 +170,7 @@ namespace fast_fs_hash {
       this->diff_.fromNothing = head.kind != GitRefValue::Kind::OID;
       this->diff_.from = this->diff_.fromNothing ? std::string() : std::move(head.oid);
       if (this->options_.untracked != GIT_UNTRACKED_NO) {
-        if (!this->walk_.take(settings, index)) {
+        if (!this->walk_.take(settings, index, *this->copies_)) {
           return false;
         }
         if (GitFullFolders::told(settings->top, settings->config.ignoreCase == 1)) {
@@ -440,6 +445,7 @@ namespace fast_fs_hash {
     const GitUntrackedOptions others_;
     GitRepositoryObjects objects_;
     GitFileStamp stamp_;  // the index's, before it is read
+    std::optional<GitIndexObjects> copies_;  // of any thread's, as objects_ is the merge's alone
     GitUntrackedWalk walk_;
     std::optional<GitFullFolders> full_;  // where the volume tells which folders the walk may pass over
     std::vector<uint32_t> asked_;  // of the index's entries

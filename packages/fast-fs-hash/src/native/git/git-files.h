@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -171,6 +172,16 @@ namespace fast_fs_hash {
     DENIED,
     OTHER,  // a folder, a device, with `noFollow` a symlink, or a failure
   };
+
+  /** What an index holds in place of a file that does not open. */
+  enum class GitIndexCopy : uint8_t {
+    NONE,
+    READ,
+    UNKNOWN,  // one only git can read
+  };
+
+  /** The index's copy of the file `name`, from the top, into `text` when READ. */
+  using GitInIndex = std::function<GitIndexCopy(const std::string & name, std::string & text)>;
 
   /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened). `noFollow`: git reads a
    *  tree's `.gitignore` only when it is a regular file. POSIX, given `folderFd`: `path` is relative to that folder. */
@@ -778,6 +789,24 @@ namespace fast_fs_hash {
 
   inline uint64_t git_be64_(const uint8_t * bytes) noexcept {
     return (static_cast<uint64_t>(git_be32_(bytes)) << 32) | git_be32_(bytes + 4);
+  }
+
+  /** The copy git reads in place of `path`, a rules or attributes file, `name` from the top: `inIndex`'s where `path`
+   *  does not open, a symlink too, but none where a folder has its name. */
+  inline GitIndexCopy git_index_copy_(
+    const std::string & path, const std::string & name, const GitInIndex & inIndex, std::string & text
+  ) {
+    text.clear();
+    const GitIndexCopy copy = inIndex(name, text);
+    if (copy == GitIndexCopy::NONE) [[likely]] {
+      return copy;
+    }
+    std::string own;
+    if (git_entry_kind_(path) == GitEntryKind::FOLDER || git_read_file_(path, own, true)) {
+      text.clear();
+      return GitIndexCopy::NONE;
+    }
+    return copy;
   }
 
 }  // namespace fast_fs_hash

@@ -838,7 +838,7 @@ describe("GitRepository.diffTrees: renames", () => {
     }
   });
 
-  it.runIf(gitIs(37))("tells no attribute from a folder a sparse index collapses", () => {
+  it.runIf(gitIs(37))("reads the attributes of a folder a sparse index collapses", () => {
     const dir = init();
     const state = (name: string, end: string): Files =>
       new Map([
@@ -849,7 +849,7 @@ describe("GitRepository.diffTrees: renames", () => {
     git(dir, ["reset", "-q", "--hard"]);
     git(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "in"]);
     expect(line(dir, "ls-files", "-s", "--sparse")).toMatch(/^040000 .*\tout\/$/m);
-    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, to, renames: true })).toBeNull();
+    expect(same(dir, { from, to, renames: true })).toMatch(/ R\d+$/m);
     git(dir, ["sparse-checkout", "disable"]);
     expect(same(dir, { from, to, renames: true })).toMatch(/ R\d+$/m);
   });
@@ -866,11 +866,11 @@ describe("GitRepository.diffTrees: renames", () => {
     git(dir, ["read-tree", to], undefined, env);
     add(ENV);
     expect(same(dir, { from, renames: true }, env)).toMatch(/ R\d+$/m);
-    expect(new GitRepository({ root: dir, env: ENV }).diffTreesSync({ from, renames: true })).toBeNull();
+    expect(same(dir, { from, renames: true })).not.toMatch(/ R\d+$/m);
     git(dir, ["read-tree", to]);
     add(env);
-    expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, renames: true })).toBeNull();
-    expect(new GitRepository({ root: dir, env }).diffTreesSync({ from, to, renames: true })).toBeNull();
+    expect(same(dir, { from, renames: true }, env)).not.toMatch(/ R\d+$/m);
+    expect(same(dir, { from, to, renames: true }, env)).toMatch(/ R\d+$/m); // git reads no index between two trees
   });
 });
 

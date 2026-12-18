@@ -667,15 +667,16 @@ describe("GitRepository.status", () => {
     });
   });
 
-  it("answers unknown only below a folder whose .gitattributes is in the index alone, and for every file under attr.tree", () => {
+  it("answers alike below a folder whose .gitattributes is in the index alone, and unknown for every file under attr.tree", () => {
     const dir = kinds().dir;
-    unlinkSync(join(dir, "sub", ".gitattributes"));
     const names = ["other.txt", "sub/other.txt", "sub/deep/other.txt", "sub/kept.txt"];
+    const onDisk = statuses(dir, names);
+    unlinkSync(join(dir, "sub", ".gitattributes"));
     const below = statuses(dir, names);
     git(dir, "config", "attr.tree", "HEAD");
 
     expect([below, statuses(dir, names)]).toEqual([
-      { "other.txt": "modified", "sub/other.txt": "unknown", "sub/deep/other.txt": "unknown", "sub/kept.txt": "clean" },
+      onDisk,
       { "other.txt": "unknown", "sub/other.txt": "unknown", "sub/deep/other.txt": "unknown", "sub/kept.txt": "clean" },
     ]);
   });
@@ -1466,7 +1467,7 @@ describe("GitRepository.status", () => {
     }
   });
 
-  it("answers unknown, asked for ignored, only below a folder whose .gitignore git reads from the index", () => {
+  it("answers as git, asked for ignored, below a folder whose .gitignore git reads from the index", () => {
     const dir = repo({ "in/a.txt": "1", "out/.gitignore": "*.gen\n", "out/sub/a.txt": "1" });
     git(dir, "update-index", "--skip-worktree", "out/.gitignore");
     rmSync(join(dir, "out", ".gitignore"));
@@ -1487,9 +1488,9 @@ describe("GitRepository.status", () => {
       },
       answers: {
         "in/b.gen": "untracked",
-        "out/b.gen": "unknown",
-        "out/sub/b.gen": "unknown",
-        "out/sub/b.txt": "unknown",
+        "out/b.gen": "ignored",
+        "out/sub/b.gen": "ignored",
+        "out/sub/b.txt": "untracked",
         "out/.gitignore": "clean",
         "out/sub/a.txt": "clean",
       },

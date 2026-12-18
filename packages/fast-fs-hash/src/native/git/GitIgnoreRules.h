@@ -57,7 +57,8 @@ namespace fast_fs_hash {
    * once read a file once. */
   class GitIgnoreRules : NonCopyable {
    public:
-    /** `top`: the work tree's, as the paths asked spell it; `told`: only git can tell the rules of `config` if not. */
+    /** `top`: the work tree's, as the paths asked spell it; `told`: only git can tell the rules of `config` if not;
+     *  `inIndex`: each .gitignore git reads there when none opens, for rules of one call only. */
     GitIgnoreRules(
       const GitEnv & env,
       const GitSystemFiles & system,
@@ -66,7 +67,8 @@ namespace fast_fs_hash {
       const std::string & commonDir,
       const GitConfig & config,
       bool told,
-      bool revalidate
+      bool revalidate,
+      GitInIndex inIndex = {}
     ) :
       env_(env),
       system_(system),
@@ -75,7 +77,8 @@ namespace fast_fs_hash {
       commonDir_(commonDir),
       config_(config),
       told_(told),
-      revalidate_(revalidate) {}
+      revalidate_(revalidate),
+      inIndex_(std::move(inIndex)) {}
 
     /** A new call's number, by which of() knows what was asked of the disk since. Past KEPT_MAX folders it forgets
      * them, unless they are to stay as read. */
@@ -207,6 +210,15 @@ namespace fast_fs_hash {
       }
       if (files->top || !pruned) {
         files->gitignore = rules_(*files, folder + "/.gitignore", true);
+        if (files->gitignore == nullptr && this->inIndex_) [[unlikely]] {
+          const std::string path = folder + "/.gitignore";
+          std::string text;
+          switch (git_index_copy_(path, path.substr(this->top_.size() + 1), this->inIndex_, text)) {
+            case GitIndexCopy::READ: files->gitignore = git_parse_rules_(text); break;
+            case GitIndexCopy::UNKNOWN: files->told = false; break;
+            case GitIndexCopy::NONE: break;
+          }
+        }
       }
       return files;
     }
@@ -252,6 +264,7 @@ namespace fast_fs_hash {
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
     const bool told_;
     const bool revalidate_;
+    const GitInIndex inIndex_;
     const IgnoreSet none_;  // no rules but git's
     std::mutex mutex_;  // the two below
     uint64_t calls_ = 0;

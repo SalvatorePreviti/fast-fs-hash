@@ -351,7 +351,6 @@ describe("GitRepository.untracked", () => {
       void git(top, ["update-index", ...args]);
   const configure = (text: string) => (top: string) => appendFileSync(join(top, ".git", "config"), text);
   const untellable: [string, (top: string) => void, (GitUntrackedOptions & GitRepositoryOptions)?][] = [
-    ["a .gitignore read from the index", update("--skip-worktree", "a/.gitignore")],
     ["an index extension git must not skip", (top) => addIndexExtension(join(top, ".git", "index"), "zzzz")],
     ["an index that is none", (top) => writeFileSync(join(top, ".git", "index"), "DIRC, or not")],
     ["no git directory", (top) => rmSync(join(top, ".git", "HEAD"))],
@@ -477,13 +476,14 @@ describe("GitRepository.untracked", () => {
     expect(await new GitRepository(options).untracked(options)).toBeNull();
   });
 
-  it("reads past a .gitignore marked skip-worktree without the standard rules", () => {
+  it("reads a .gitignore marked skip-worktree with the standard rules and without", () => {
     const top = copy("commit");
     update("--skip-worktree", "a/.gitignore")(top);
-    const options = { excludeStandard: false };
-    expect(split(new GitRepository({ ...options, root: top, env: ENV }).untrackedSync({ ...options }))).toEqual(
-      listed(top, options),
-    );
+    for (const options of [{ excludeStandard: false }, {}]) {
+      expect(split(new GitRepository({ ...options, root: top, env: ENV }).untrackedSync({ ...options }))).toEqual(
+        listed(top, options),
+      );
+    }
   });
 
   it.skipIf(isWindows || process.getuid?.() === 0)(

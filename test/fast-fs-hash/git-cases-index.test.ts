@@ -18,6 +18,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
 import { setFirstIndexedSize } from "./_git-index";
+import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-cases-index");
 const isWindows = process.platform === "win32";
@@ -241,6 +242,170 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     expect(all()).toEqual([null, "unknown", "clean"]);
     expect(await cases.expectTracked(dir, { folders: ["p"] })).toEqual(["p/a/1", "p/a/b/2", "p/f", "p/in/x", "p/z/3"]);
   });
+});
+
+describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_name, init) => {
+  it("reads a .gitattributes from the index while none opens", async () => {
+    const dir = cases.repo(
+      {
+        ".gitattributes": "[attr]m k=macro\n*.m m\nt k=top\n",
+        "a/.gitattributes": "x k=index\n",
+        "a/x": "1\n",
+        "a/b/.gitattributes": "y k=disk\n",
+        "e/.gitattributes": "",
+        "e/x": "1\n",
+      },
+      ...init,
+    );
+    const names = ["t", "z.m", "a/x", "a/b/x", "a/b/y", "a/b/z.m", "a/t", "e/x", "e/t"];
+    const says = {
+      t: "top",
+      "z.m": "macro",
+      "a/x": "index",
+      "a/b/x": "index",
+      "a/b/y": "disk",
+      "a/b/z.m": "macro",
+      "a/t": "top",
+      "e/x": "unspecified",
+      "e/t": "top",
+    };
+    const near = { ...says, "a/x": "unspecified", "a/b/x": "unspecified" };
+    const file = `${dir}/a/.gitattributes`;
+    expect(await cases.expectAttributes(dir, names)).toEqual(says);
+
+    for (const name of [".gitattributes", "a/.gitattributes", "e/.gitattributes"]) {
+      unlinkSync(`${dir}/${name}`);
+    }
+    cases.puts(dir, { "a/x": "22\n", "a/new": "" });
+    expect(await cases.expectAttributes(dir, names)).toEqual(says);
+    await cases.expectStates(dir, { "a/x": "modified", "e/x": "clean", "a/.gitattributes": "deleted" });
+    await expectIndex(dir);
+
+    cases.git(dir, "update-index", "--skip-worktree", "a/.gitattributes");
+    expect(await cases.expectAttributes(dir, names)).toEqual(says);
+    mkdirSync(file);
+    expect(await cases.expectAttributes(dir, names)).toEqual(near);
+    rmSync(file, { recursive: true });
+    cases.git(dir, "update-index", "--no-skip-worktree", "a/.gitattributes");
+
+    // In a conflict our side's, and none without one.
+    const [base, ours, theirs] = ["base", "ours", "theirs"].map((side) => cases.blob(dir, `x k=${side}\n`));
+    const none = "0".repeat(base!.length);
+    const stages = (...sides: [string, number][]) => {
+      const lines = sides.map(([blob, stage]) => `100644 ${blob} ${stage}\ta/.gitattributes\n`);
+      cases.gitIn(dir, `0 ${none}\ta/.gitattributes\n${lines.join("")}`, "update-index", "--index-info");
+    };
+    stages([base!, 1], [ours!, 2], [theirs!, 3]);
+    expect(await cases.expectAttributes(dir, names)).toEqual({ ...says, "a/x": "ours", "a/b/x": "ours" });
+    stages([base!, 1], [theirs!, 3]);
+    expect(await cases.expectAttributes(dir, names)).toEqual(near);
+
+    // Where the blob is gone git takes no line; a repository that lacks one is git's to judge.
+    stages([ours!, 0]);
+    rmSync(`${dir}/.git/objects/${ours!.slice(0, 2)}/${ours!.slice(2)}`, { force: true });
+    const asked = ["a/x", "a/b/y", "t"].map((name) => `${dir}/${name}`);
+    expect(cases.repository(dir).attributeSync(asked, "k")).toEqual([null, "disk", "top"]);
+  });
+
+  it("reads a .gitignore marked skip-worktree from the index while none opens, and no other one", async () => {
+    const dir = cases.repo(
+      {
+        ".gitignore": "*.top\n",
+        "a/.gitignore": "*.gen\n!keep.gen\n",
+        "a/x": "1\n",
+        "a/b/x": "1\n",
+        "c/.gitignore": "n\n",
+      },
+      ...init,
+    );
+    cases.puts(dir, { "1.top": "", "1.gen": "", "a/1.gen": "", "a/keep.gen": "", "a/n": "", "c/n": "" });
+    cases.puts(dir, { "a/b/1.gen": "", "a/b/1.top": "", "a/new/1.gen": "", "a/new/n": "", "a/gen/1.gen": "" });
+    const file = `${dir}/a/.gitignore`;
+    const expectRules = async (top: boolean, a: boolean, c: boolean) => {
+      const state = (ignored: boolean) => (ignored ? "ignored" : "untracked");
+      await cases.expectStates(
+        dir,
+        {
+          "1.top": state(top),
+          "1.gen": "untracked",
+          "a/1.gen": state(a),
+          "a/keep.gen": "untracked",
+          "a/n": "untracked",
+          "a/b/1.gen": state(a),
+          "a/b/1.top": state(top),
+          "a/new/1.gen": state(a),
+          "a/new/n": "untracked",
+          "c/n": state(c),
+        },
+        { ignored: true },
+      );
+      for (const folders of [undefined, ["a"], ["a/b", "c"]]) {
+        await cases.expectUntracked(dir, folders);
+        await cases.expectChanges(dir, folders);
+      }
+    };
+    await expectRules(true, true, true);
+    for (const name of [".gitignore", "a/.gitignore", "c/.gitignore"]) {
+      unlinkSync(`${dir}/${name}`);
+    }
+    await expectRules(false, false, false);
+    cases.git(dir, "update-index", "--assume-unchanged", "c/.gitignore");
+    cases.git(dir, "update-index", "--skip-worktree", "a/.gitignore");
+    await expectRules(false, true, false);
+    cases.git(dir, "update-index", "--skip-worktree", ".gitignore");
+    await expectRules(true, true, false);
+
+    cases.puts(dir, { "a/.gitignore": "" });
+    await expectRules(true, false, false);
+    unlinkSync(file);
+    mkdirSync(file);
+    await expectRules(true, false, false);
+    rmSync(file, { recursive: true });
+    if (!isWindows) {
+      symlinkSync("x", file);
+      await expectRules(true, true, false);
+      unlinkSync(file);
+    }
+
+    const blob = cases.git(dir, "rev-parse", ":a/.gitignore");
+    rmSync(`${dir}/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`);
+    const repository = cases.repository(dir);
+    expect(repository.untrackedSync()).toBeNull();
+    expect(repository.changesSync()).toBeNull();
+    expect(repository.statusSync([`${dir}/a/n`, `${dir}/1.top`], { ignored: true })).toEqual(["unknown", "ignored"]);
+  });
+
+  it.each(["--no-sparse-index", "--sparse-index"])(
+    "reads the rules of a folder outside a sparse checkout, %s",
+    async (kind) => {
+      const files = { "in/x": "1\n", "out/.gitignore": "*.gen\n", "out/s/.gitignore": "n\n", "out/s/x": "1\n" };
+      const dir = cases.repo({ ...files, "out/.gitattributes": "x k=out\n" }, ...init);
+      cases.git(dir, "sparse-checkout", "set", "--cone", kind, "in");
+      if (gitIs(43)) {
+        // Before, git told no attribute from a folder held as one entry.
+        expect(await cases.expectAttributes(dir, ["in/x", "out/x", "out/s/x"])).toEqual({
+          "in/x": "unspecified",
+          "out/x": "out",
+          "out/s/x": "out",
+        });
+      }
+      cases.puts(dir, { "out/1.gen": "", "out/n": "", "out/s/1.gen": "", "out/s/n": "" });
+      const states = {
+        "out/1.gen": "ignored",
+        "out/n": "untracked",
+        "out/s/1.gen": "ignored",
+        "out/s/n": "ignored",
+      } as const;
+      await cases.expectStates(dir, states, { ignored: true });
+      await expectIndex(dir);
+      await cases.expectChanges(dir, ["out/s"]);
+      if (!isWindows) {
+        symlinkSync("n", `${dir}/out/s/.gitignore`); // there, so git drops the mark
+        await cases.expectStates(dir, { ...states, "out/s/n": "untracked" }, { ignored: true });
+        await expectIndex(dir);
+      }
+    },
+  );
 });
 
 it("GitRepository tells files of one folder in and out of a sparse checkout by patterns", async () => {

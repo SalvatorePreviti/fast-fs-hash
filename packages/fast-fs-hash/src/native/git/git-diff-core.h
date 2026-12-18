@@ -451,10 +451,7 @@ namespace fast_fs_hash {
       using Content = GitRenames::Content;
       std::vector<Content> out(names.size(), Content::UNKNOWN);
       GitRepository & repository = this->repository_;
-      if (
-        !this->objects_.settings->hasTree() ||
-        (!this->options_.toIndex && !this->objects_.readIndex(repository, this->options_.indexFile))
-      ) {
+      if (!this->objects_.settings->hasTree()) {
         return out;
       }
       const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
@@ -462,8 +459,10 @@ namespace fast_fs_hash {
         return out;
       }
       const std::string & top = settings->place->top;
-      const auto inIndex = [this](const std::string & name) {
-        return this->index_.mayHold(name);
+      GitIndexObjects objects(repository, settings);
+      // git reads the index's copy only where it compares with the index; it reads no index between two trees.
+      const auto inIndex = [this, &objects](const std::string & name, std::string & text) {
+        return this->options_.toIndex ? objects.copy(this->index_, name, text) : GitIndexCopy::NONE;
       };
       GitAttributeValues values(repository, *settings, top, inIndex, {"diff"});
       for (size_t i = 0; i < names.size(); ++i) {
