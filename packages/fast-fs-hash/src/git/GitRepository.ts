@@ -604,8 +604,8 @@ export class GitRepository {
    *   driver's `diff.<driver>.binary` is neither a boolean nor `auto`. The scores are those of git 2.44 and later;
    * - counting lines: any file counted, or the source of one renamed, whose `diff` attribute {@link attribute} cannot
    *   tell, or whose driver's `diff.<driver>.binary` is neither a boolean nor `auto`; there is no work tree;
-   *   `diff.algorithm`, or that of the driver of a file listed, is other than `myers` or `default`, or
-   *   `core.bigFileThreshold` is set at all.
+   *   `diff.algorithm`, or that of the driver of a file counted, of the old path of one renamed, or, while another is
+   *   counted, of an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all.
    *
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
    * read, whatever is configured of submodules, and where

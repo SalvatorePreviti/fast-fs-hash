@@ -152,15 +152,20 @@ namespace fast_fs_hash {
     GitDiffWriter(const GitDiffOptions & options, size_t oidSize, std::string & out) :
       options_(options), oidSize_(oidSize), out_(out) {}
 
+    /** Whether `filter` lists a change of `status`: a `*` then writes every change. */
+    static bool lists(const std::string & filter, char status) noexcept {
+      return filter.empty() || filter.find(status) != std::string::npos;
+    }
+
     /** Whether a change of `status` may be written: `filter` lists it, or has a `*`. */
     static bool writes(const std::string & filter, char status) noexcept {
-      return filter.empty() || filter.find(status) != std::string::npos || filter.find('*') != std::string::npos;
+      return lists(filter, status) || filter.find('*') != std::string::npos;
     }
 
     /** `source`: what a renamed one was renamed from; `format`: the options', or one of raw-numstat's two. */
     void write(const GitDiffRecord & record, std::string_view name, std::string_view source, uint8_t format) {
       const std::string & filter = this->options_.filter;
-      this->listed_ = this->listed_ || filter.empty() || filter.find(record.status) != std::string::npos;
+      this->listed_ = this->listed_ || lists(filter, record.status);
       if (!writes(filter, record.status)) {
         return;
       }
@@ -327,14 +332,19 @@ namespace fast_fs_hash {
     bool run(ThreadPool * pool) {
       const std::vector<GitDiffRecord> & records = this->changes_.list;
       std::vector<uint32_t> written;  // each takes its old path's driver's algorithm in git, an unmerged one too
+      bool listed = false;  // under a `*`, git writes nothing where the filter lists none
       for (uint32_t i = 0; i < records.size(); ++i) {
         const GitDiffRecord & record = records[i];
         if (!record.moved && GitDiffWriter::writes(this->options_.filter, record.status)) {
           written.push_back(i);
+          listed = listed || GitDiffWriter::lists(this->options_.filter, record.status);
           if (record.status != 'U') {  // git counts nothing of an unmerged one: 0 and 0
             this->items_.push_back({.record = i});
           }
         }
+      }
+      if (!listed) {
+        return true;
       }
       if (this->items_.empty()) {
         return true;
@@ -398,7 +408,8 @@ namespace fast_fs_hash {
       GitObject to;
     };
 
-    // The bytes items keep from weighing, before any is counted: past it, read again when counted
+    // The sizes of the bytes items keep from weighing, each held in at most twice its size (the store's), before any
+    // is counted: past it, read again when counted
     static constexpr uint64_t HELD_MAX = uint64_t{32} << 20;
 
     /** Whether the config leaves the counts to git's default: diff.algorithm myers, core.bigFileThreshold unset. */
@@ -441,10 +452,11 @@ namespace fast_fs_hash {
             return false;
           }
           item.weight += object.size;
-          if (object.bytes != nullptr) {  // read whole as small: kept within HELD_MAX
-            this->held_ += object.size;
-            if (this->held_ > HELD_MAX) {
+          if (object.bytes != nullptr) {  // read whole as small: kept while their sizes stay within HELD_MAX
+            if (this->held_ + object.size > HELD_MAX) {
               object.bytes = nullptr;
+            } else {
+              this->held_ += object.size;
             }
           }
         }
@@ -521,7 +533,7 @@ namespace fast_fs_hash {
       return true;
     }
 
-    uint64_t held_ = 0;  // the bytes items keep, weigh_'s
+    uint64_t held_ = 0;  // the sizes of the bytes items keep, weigh_'s
     GitRepository & repository_;
     GitRepositoryObjects & objects_;
     const GitDiffOptions & options_;

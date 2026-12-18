@@ -250,6 +250,8 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     const staged = { to: INDEX, format: "numstat" } as const;
     expect(await cases.diff(dir, staged)).toBe("0\t0\tu\x0012\t20\ty\x00");
     expect(cases.repository(dir).diffSync(staged)).toBeNull();
+    // a filter with a `*` that lists none of them: git writes nothing, and counts nothing
+    expect(await counted(dir, { to: INDEX, filter: "A*" })).toEqual([]);
   });
 
   it("gives null where a path's diff driver names an algorithm other than git's default", async () => {
