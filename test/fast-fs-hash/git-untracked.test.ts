@@ -385,14 +385,6 @@ describe("GitRepository.untracked", () => {
     ["an absolute folder", () => {}, { folders: ["/gone"] }],
     ["a folder through ..", () => {}, { folders: ["a/../gone"] }],
     ["an empty folder name", () => {}, { folders: [""] }],
-    [
-      "a folder in a submodule",
-      (top) => {
-        mkdirSync(join(top, "sub", "in"), { recursive: true });
-        git(top, ["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`]);
-      },
-      { folders: ["sub/in"] },
-    ],
   ];
   if (!isWindows) {
     untellable.push(["a symlink asked for", (top) => symlinkSync("a", join(top, "link")), { folders: ["link"] }]);

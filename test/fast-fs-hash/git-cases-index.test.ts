@@ -763,3 +763,17 @@ it.each(FORMATS)("GitRepository tells every kind of conflict one merge leaves: %
   await cases.expectStates(dir, { both: "modified", add: "clean" });
   await expectIndex(dir);
 });
+
+it("GitRepository lists nothing asked for below a submodule, as git", async () => {
+  const inner = cases.repo({ "x/a": "1\n", b: "1\n" });
+  const dir = cases.repo({ top: "1\n" });
+  cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "sub");
+  cases.git(dir, "commit", "-qm", "s");
+  cases.puts(dir, { "sub/x/new": "n\n", "sub/new": "n\n", "sub/x/a": "2\n", new: "n\n" });
+  for (const folders of [["sub/x"], ["sub/x/a"], ["sub/new"], ["sub/x", "new"], ["sub"]]) {
+    await cases.expectTracked(dir, { folders });
+    await cases.expectUntracked(dir, folders);
+    await cases.expectChanges(dir, folders);
+  }
+  expect(await cases.expectChanges(dir, ["sub/x", "new"])).toEqual(["?? new"]);
+});

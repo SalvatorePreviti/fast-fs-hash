@@ -423,8 +423,9 @@ export class GitRepository {
    *   under `core.ignoreCase`, the index holds two names that differ only in case;
    * - a folder the walk enters cannot be read or, on Windows, is a junction;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
-   * - a name in `folders` is a symlink, is spelled otherwise than on disk or in the index, or lies in a submodule or in
-   *   a folder git may list whole (a nested repository, an ignored one with `ignored` and `directory`).
+   * - a name in `folders` is a symlink, is spelled otherwise than on disk or in the index, or lies in a folder git may
+   *   list whole (a nested repository, an ignored one with `ignored` and `directory`). One below a submodule lists
+   *   nothing, as git lists nothing of a submodule's files.
    * @throws TypeError when `folders` is no array.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {

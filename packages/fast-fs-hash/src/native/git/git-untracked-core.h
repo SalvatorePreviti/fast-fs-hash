@@ -748,7 +748,7 @@ namespace fast_fs_hash {
       bool exact = false;
       const GitUntrackedIndex::Held held = this->heldAt_(path.c_str() + this->relative_(), at, exact);
       if ((held.flags & GitUntrackedIndex::GITLINK) != 0) {
-        return false;
+        return true;  // git lists nothing of a submodule's files
       }
       at.tracked = (held.flags & GitUntrackedIndex::FOLDER) != 0;
       at.excluded = at.excluded || this->ruledOut_(path, at, true);
