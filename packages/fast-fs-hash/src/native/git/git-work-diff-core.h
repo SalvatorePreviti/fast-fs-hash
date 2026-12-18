@@ -298,7 +298,7 @@ namespace fast_fs_hash {
       GitDiffRecord & record = this->changes_.list[file.record];
       const std::string path = this->pathOf_(record);
       GitWorkStat st;
-      if (git_status_lstat_(path, judge.folders, st) != GIT_STATUS_CLEAN) {
+      if (git_status_lstat_(path, judge.folders, st, nullptr) != GIT_STATUS_CLEAN) {
         return false;  // gone, or another kind, since it was listed
       }
       record.toMode = git_work_mode_(st, file.mode, this->settings_().config);

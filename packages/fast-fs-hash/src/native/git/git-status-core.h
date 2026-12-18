@@ -33,6 +33,9 @@
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
+#ifdef __APPLE__
+#  include <sys/attr.h>
+#endif
 
 namespace fast_fs_hash {
 
@@ -105,7 +108,7 @@ namespace fast_fs_hash {
     explicit GitStatusFolders(const std::string & top) : topLen_(top.size()) {}
 
     /** GIT_STATUS_CLEAN where `folder` (the top or below it) and those above it are folders, GIT_STATUS_DELETED where
-     * one is a symlink or gone, GIT_STATUS_UNKNOWN where one cannot be read. */
+     * one is a symlink, a file or gone, GIT_STATUS_UNKNOWN where one cannot be read. */
     uint8_t read(const std::string & folder) {
       if (folder.size() <= this->topLen_) {
         return GIT_STATUS_CLEAN;
@@ -134,13 +137,16 @@ namespace fast_fs_hash {
         return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
       }
       const uint8_t link = git_win_link_(wide, attributes);  // 0: a junction too, a folder to git
-      return link == 0 ? GIT_STATUS_CLEAN : link == 1 ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+      if (link == 0) {
+        return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? GIT_STATUS_CLEAN : GIT_STATUS_DELETED;
+      }
+      return link == 1 ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
 #else
       struct stat st{};
       if (::lstat(folder.c_str(), &st) != 0) {
         return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
       }
-      return S_ISLNK(st.st_mode) ? GIT_STATUS_DELETED : GIT_STATUS_CLEAN;
+      return S_ISDIR(st.st_mode) ? GIT_STATUS_CLEAN : GIT_STATUS_DELETED;
 #endif
     }
 
@@ -224,10 +230,66 @@ namespace fast_fs_hash {
     return std::memcmp(oid, oidSize == SHA1.size() ? SHA1.data() : SHA256.data(), oidSize) == 0;
   }
 
+#ifdef FSOPT_NOFOLLOW_ANY
+  /** lstat at its cost, with two things more: into `found`, `path`'s last name as the disk has it, which the volume may
+   *  fold to the one asked, and into `names`, of a folder, how many names it holds (UINT32_MAX: the volume keeps none).
+   *  -1 as lstat; also, with ELOOP, where a folder on the way is a symlink, and with EINVAL where any of it is not
+   * told. */
+  inline int git_lstat_apple_(const char * path, struct stat & st, std::string & found, uint32_t & names) {
+    struct attrlist asked{};
+    asked.bitmapcount = ATTR_BIT_MAP_COUNT;
+    asked.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME |
+      ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID;
+    asked.dirattr = ATTR_DIR_ENTRYCOUNT;
+    asked.fileattr = ATTR_FILE_DATALENGTH;
+    struct __attribute__((aligned(4), packed)) {
+      uint32_t length;
+      attribute_set_t returned;
+      attrreference_t name;
+      struct timespec mtime;
+      struct timespec ctime;
+      uint32_t uid;
+      uint32_t gid;
+      uint32_t mode;
+      uint64_t ino;
+      union __attribute__((packed)) {
+        uint32_t names;  // a folder's
+        off_t size;
+      };
+      char text[1024];
+    } told;
+    found.clear();
+    names = UINT32_MAX;
+    if (::getattrlist(path, &asked, &told, sizeof(told), FSOPT_NOFOLLOW_ANY) != 0) {
+      return -1;
+    }
+    const bool folder = S_ISDIR(told.mode);
+    if (told.returned.commonattr != asked.commonattr || (!folder && told.returned.fileattr != asked.fileattr)) {
+      errno = EINVAL;
+      return -1;
+    }
+    st.st_mode = static_cast<mode_t>(told.mode);
+    st.st_mtimespec = told.mtime;
+    st.st_ctimespec = told.ctime;
+    st.st_uid = told.uid;
+    st.st_gid = told.gid;
+    st.st_ino = told.ino;
+    if (!folder) {
+      st.st_size = told.size;
+    } else if (told.returned.dirattr == asked.dirattr) {
+      names = told.names;
+    }
+    found.assign(reinterpret_cast<const char *>(&told.name) + told.name.attr_dataoffset, told.name.attr_length - 1);
+    return 0;
+  }
+#endif
+
   /** `path`'s stat into `st`: GIT_STATUS_CLEAN for a file or a symlink, else its answer: deleted when absent or behind
    *  a symlinked folder (another folder's file), git_status_folder_'s for a folder, unknown when it cannot be read or
-   *  is another kind (a FIFO, a socket). */
-  inline uint8_t git_status_lstat_(const std::string & path, GitStatusFolders & folders, GitWorkStat & st) {
+   *  is another kind (a FIFO, a socket). `found`: its last name on disk, empty where that costs more. */
+  inline uint8_t git_status_lstat_(
+    const std::string & path, GitStatusFolders & folders, GitWorkStat & st, [[maybe_unused]] std::string * found
+  ) {
 #ifdef _WIN32
     std::wstring w;
     WIN32_FILE_ATTRIBUTE_DATA d;
@@ -261,7 +323,9 @@ namespace fast_fs_hash {
     struct stat s{};
 #  ifdef AT_SYMLINK_NOFOLLOW_ANY
     // macOS: no folder on the way is a symlink, at lstat's cost. ELOOP: one is, perhaps above the top; EINVAL: too old.
-    int failed = ::fstatat(AT_FDCWD, path.c_str(), &s, AT_SYMLINK_NOFOLLOW_ANY);
+    uint32_t names = 0;
+    int failed = found == nullptr ? ::fstatat(AT_FDCWD, path.c_str(), &s, AT_SYMLINK_NOFOLLOW_ANY)
+                                  : git_lstat_apple_(path.c_str(), s, *found, names);
     const bool ask = failed != 0 && (errno == ELOOP || errno == EINVAL);
     if (ask) {
       failed = ::lstat(path.c_str(), &s);
@@ -438,14 +502,14 @@ namespace fast_fs_hash {
 #endif
 
     /** `entry`, of stage 0 and no submodule's, against the file `path`: GIT_STATUS_CLEAN, _MODIFIED, _RETYPED, _ADDED
-     *  (git add --intent-to-add), _DELETED, or _UNKNOWN where only git can tell. */
-    uint8_t of(const std::string & path, const GitIndexEntry & entry) {
+     *  (git add --intent-to-add), _DELETED, or _UNKNOWN where only git can tell. `found`: git_status_lstat_'s. */
+    uint8_t of(const std::string & path, const GitIndexEntry & entry, std::string * found = nullptr) {
       const GitConfig & config = this->settings_.config;
       const size_t oidSize = this->settings_.oidSize();
       const uint32_t type = entry.mode() >> 12;
       GitWorkStat st;
       this->touched = false;
-      if (const uint8_t read = git_status_lstat_(path, this->folders, st); read != GIT_STATUS_CLEAN) {
+      if (const uint8_t read = git_status_lstat_(path, this->folders, st, found); read != GIT_STATUS_CLEAN) {
         return read;
       }
       if ((entry.extended & 0x2000) != 0) {

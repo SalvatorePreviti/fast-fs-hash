@@ -751,8 +751,9 @@ const left = await repository.untracked({ ignored: true, directory: true });
 
 #### Git changes in the work tree
 
-`changes()` reads the index once, then at the same time compares `HEAD` with it, asks the disk for each file it has and
-looks for untracked ones. On macOS a folder that holds no other name than the index has there is not opened.
+`changes()` reads the index once, then at the same time compares `HEAD` with it and asks the disk for each file it has,
+and looks for untracked files. On macOS a folder that has the index's names, all of them and no other, is usually not
+opened.
 
 ```ts
 const changes = await repository.changes({ untracked: "all", folders: ["packages/a"] });
@@ -788,11 +789,11 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                   |
 | `folders`   | everything    | files and folders, literal names from the top; `[]` lists nothing                              |
 
-A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says. The answer
-is `null` where a revision names no object there is (a partial clone), where `git replace` replaced one unless
-`GIT_NO_REPLACE_OBJECTS` is set, where there is no merge base or more than one, where `filter` mixes letters of both
-cases, and against the work tree where `changes()` is, or where the content of a file that a filter, an encoding or a
-CRLF rule converts would decide.
+A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
+whose stat alone moved is left out. The answer is `null` where a revision names no object there is (a partial clone),
+where `git replace` replaced one unless `GIT_NO_REPLACE_OBJECTS` is set, where there is no merge base or more than one,
+where `filter` mixes letters of both cases, and against the work tree where `changes()` is, or where the content of a
+file that a filter, an encoding or a CRLF rule converts would decide.
 
 ### Dispose
 
