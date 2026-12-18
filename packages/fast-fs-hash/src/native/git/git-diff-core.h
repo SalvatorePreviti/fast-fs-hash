@@ -227,17 +227,21 @@ namespace fast_fs_hash {
     bool listed_ = false;  // the filter let one through
   };
 
-  /** What the attribute `diff` makes of each regular file's content; `otherAlgorithm`, where given, set where a
-   *  name's driver has diff.<name>.algorithm other than git's default, which git then counts all later files with. */
+  /** What the attribute `diff` makes of each name's content where it is a regular file (git loads no driver for
+   *  another: its callers take the content alone there); `otherAlgorithm`, where given, each name's flag: its driver
+   *  may set diff.<name>.algorithm other than git's default, or the attribute cannot be told. */
   inline std::vector<GitRenames::Content> git_diff_contents_(
     GitRepository & repository,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
     const std::vector<std::string> & names,
-    bool * otherAlgorithm = nullptr
+    std::vector<bool> * otherAlgorithm = nullptr
   ) {
     using Content = GitRenames::Content;
     std::vector<Content> out(names.size(), Content::UNKNOWN);
+    if (otherAlgorithm != nullptr) {
+      otherAlgorithm->assign(names.size(), true);
+    }
     if (!objects.settings->hasTree() || !objects.readIndex(repository, options.indexFile)) {
       return out;
     }
@@ -282,15 +286,19 @@ namespace fast_fs_hash {
         const auto * const is = state.data();  // the address: `diff=set` names a driver git's config describes
         const bool unspecified =
           is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !repository.system().attributesUnknown);
-        const auto driver = is == nullptr ? drivers.end() : drivers.find(state);
-        out[i] = is == GIT_ATTRIBUTE_SET.data() ? Content::TEXT
-          : is == GIT_ATTRIBUTE_UNSET.data()    ? Content::BINARY
-          : unspecified                         ? Content::AUTO
-          : is == nullptr                       ? Content::UNKNOWN
-          : driver == drivers.end()             ? Content::AUTO  // a driver that does not say
-                                                : driver->second.binary;
-        if (otherAlgorithm != nullptr && driver != drivers.end() && driver->second.otherAlgorithm) {
-          *otherAlgorithm = true;
+        const bool set = is == GIT_ATTRIBUTE_SET.data();
+        const bool unset = is == GIT_ATTRIBUTE_UNSET.data();
+        // a driver only for a value: set, unset and unspecified name none, whatever a driver of their text says
+        const auto driver = is == nullptr || set || unset || unspecified ? drivers.end() : drivers.find(state);
+        out[i] = set                ? Content::TEXT
+          : unset                   ? Content::BINARY
+          : unspecified             ? Content::AUTO
+          : is == nullptr           ? Content::UNKNOWN
+          : driver == drivers.end() ? Content::AUTO  // a driver that does not say
+                                    : driver->second.binary;
+        if (otherAlgorithm != nullptr) {
+          (*otherAlgorithm)[i] =
+            out[i] == Content::UNKNOWN || (driver != drivers.end() && driver->second.otherAlgorithm);
         }
       }
     }
@@ -336,10 +344,14 @@ namespace fast_fs_hash {
       for (const GitDiffRecord & record : records) {
         names.emplace_back(this->changes_.nameOf(record));
       }
-      bool otherAlgorithm = false;
+      std::vector<bool> otherAlgorithm;
       this->contents_ = git_diff_contents_(this->repository_, this->objects_, this->options_, names, &otherAlgorithm);
-      if (otherAlgorithm) {
-        return false;
+      for (const Item & item : this->items_) {
+        // git takes the algorithm of the old path's driver, then keeps it for every file counted after
+        const uint32_t source = records[item.record].source;
+        if (otherAlgorithm[source == GitDiffRecord::NONE ? item.record : source]) {
+          return false;
+        }
       }
       for (Item & item : this->items_) {
         if (!this->weigh_(item)) {
@@ -426,10 +438,16 @@ namespace fast_fs_hash {
             return false;
           }
           item.weight += object.size;
-          if (object.bytes != nullptr) {  // read whole as small: kept while all kept stay within HELD_MAX
-            this->held_ += object.size;
-            if (this->held_ > HELD_MAX) {
+          if (object.bytes != nullptr) {  // read whole as small, in more room: kept in its size alone, within HELD_MAX
+            if (this->held_ + object.size > HELD_MAX) {
               object.bytes = nullptr;
+            } else {
+              const std::shared_ptr<uint8_t> bytes = git_new_bytes_(object.size);
+              if (bytes != nullptr) {
+                std::memcpy(bytes.get(), object.bytes.get(), object.size);
+                this->held_ += object.size;
+              }
+              object.bytes = bytes;
             }
           }
         }
@@ -506,7 +524,7 @@ namespace fast_fs_hash {
       return true;
     }
 
-    uint64_t held_ = 0;  // weigh_'s, within HELD_MAX
+    uint64_t held_ = 0;  // the bytes items keep, weigh_'s
     GitRepository & repository_;
     GitRepositoryObjects & objects_;
     const GitDiffOptions & options_;

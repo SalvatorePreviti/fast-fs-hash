@@ -579,9 +579,9 @@ export class GitRepository {
    * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat` or
    * `--raw --numstat` in place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but
-   * by those formats `diff.algorithm` and `diff.<driver>.binary` and `.algorithm`, which give `null` but for git's
-   * default algorithm. Two trees cost what their change costs, as folders
-   * equal on both sides are not read; the index is read whole, and against the work tree each file it has is asked for
+   * `diff.<driver>.binary` and, by those formats, `diff.algorithm` and `diff.<driver>.algorithm`, which give `null`
+   * but for git's default algorithm. Two trees cost what their change costs, as folders equal on both sides are not
+   * read; the index is read whole, and against the work tree each file it has is asked for
    * its stat. Counting lines reads both sides of each change listed, on several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
@@ -601,9 +601,9 @@ export class GitRepository {
    *   from their accents, as git joins them;
    * - for the index: there is no work tree, or the index cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or whose
-   *   driver's `diff.<driver>.binary` is no boolean. The scores are those of git 2.44 and later;
-   * - counting lines: the same of any file counted; `diff.algorithm` is set to other than `myers` or `default`, or
-   *   `core.bigFileThreshold` is set at all.
+   *   driver's `diff.<driver>.binary` is neither a boolean nor `auto`. The scores are those of git 2.44 and later;
+   * - counting lines: the same of any regular file counted; there is no work tree; `diff.algorithm`, or that of the
+   *   driver of a file counted, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all.
    *
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
    * read, whatever is configured of submodules, and where
@@ -661,9 +661,10 @@ export class GitRepository {
    * `undefined`: only git can tell, as for `@{1}`, `:/text`, `HEAD:./a`, a short id of several objects, or an object
    * that does not read.
    *
-   * `null` for the whole, here and in each method that takes a revision ({@link diff} answers where each side named is
-   * a full id, though commits are grafted or a graft or shallow file is named), also where commits are grafted; the
-   * repository replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
+   * `null` for the whole, here and in each method that takes a revision ({@link diff} answers, though commits are
+   * grafted or a graft or shallow file is named, where `mergeBase` is not asked and `from`, and `to` when a revision,
+   * are full ids), also where commits are grafted; the repository replaces objects (`git replace`), unless the
+   * environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
    * `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE` or `GIT_REFERENCE_BACKEND`.
    *
    * @example

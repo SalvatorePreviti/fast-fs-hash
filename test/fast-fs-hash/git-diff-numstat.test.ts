@@ -237,6 +237,23 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
         expect(repository.diffSync({ ...two, format: "numstat" }), value).toBeNull();
       }
     }
+    cases.git(dir, "config", "diff.alg.algorithm", "patience");
+    // git counts x with its driver's patience, then y with it too
+    expect(await cases.diff(dir, { ...two, format: "numstat" })).toBe("12\t20\tx\x0012\t20\ty\x00");
+    // a driver no file counted names: git's default
+    cases.git(dir, "config", "--rename-section", "diff.alg", "diff.unused");
+    expect(await counted(dir, two)).toEqual(["1\t9\tx", "1\t9\ty", "1\t9\tx", "1\t9\ty"]);
+    // `diff` set names no driver, whatever one of the name "set" says
+    cases.git(dir, "config", "diff.set.algorithm", "patience");
+    cases.puts(dir, { ".gitattributes": "x diff\n" });
+    expect(await counted(dir, two)).toEqual(["1\t9\tx", "1\t9\ty", "1\t9\tx", "1\t9\ty"]);
+    // a file the filter leaves out is not counted, nor is its driver's algorithm taken
+    cases.puts(dir, { ".gitattributes": "x diff=alg\n" });
+    cases.git(dir, "config", "diff.alg.algorithm", "patience");
+    rmSync(join(dir, "x"));
+    cases.puts(dir, { y: text });
+    const third = commit(dir);
+    expect(await counted(dir, { from: second, to: third, filter: "M" })).toEqual(["9\t1\ty", "9\t1\ty"]);
   });
 
   it("counts a submodule by the commit checked out, null where that is the old side's", async () => {
