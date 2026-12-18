@@ -17,6 +17,8 @@ const COUNTED: readonly GitDiffOptions[] = [
   { format: "numstat", renames: true },
   { format: "raw-numstat" },
   { format: "raw-numstat", renames: true, untracked: true },
+  { format: "hunks" },
+  { format: "hunks", renames: true, untracked: true },
 ];
 
 /** Every file of `dir` but git's own as old as 2023: git then trusts the stat its index has of it. */
@@ -110,6 +112,16 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
         "1\t0\tmany/39",
       ]) {
         expect(rows).toContain(row);
+      }
+      // each file's hunks as -U0 heads them: none for a binary one or a mode alone, a type change as two
+      const hunks = await cases.expectDiff(dir, { from: first, to: second, format: "hunks" });
+      for (const records of [
+        "M\0empty-before\0@@ -0,0 +1 @@\n",
+        "M\0mode\0D\0moved-from\0@@ -1,4 +0,0 @@\n",
+        "M\0nul-7999\0M\0nul-8000\0@@ -1,0 +2 @@\n",
+        "M\0text\0@@ -2 +2 @@\n@@ -3,0 +4 @@\nT\0to-link\0@@ -1 +0,0 @@\n@@ -0,0 +1 @@\n",
+      ]) {
+        expect(hunks).toContain(records);
       }
       await counted(dir, { from: second, to: first });
       expect(
@@ -250,6 +262,28 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     const staged = { to: INDEX, format: "numstat" } as const;
     expect(await cases.diff(dir, staged)).toBe("0\t0\tu\x0012\t20\ty\x00");
     expect(cases.repository(dir).diffSync(staged)).toBeNull();
+  });
+
+  it("lists an unmerged file with no hunks in the index, as git diff -U0 heads none, and its markers against HEAD", async () => {
+    const dir = cases.init(...init);
+    cases.puts(dir, { u: "base\n", y: "y\n" });
+    commit(dir);
+    cases.git(dir, "checkout", "-qb", "side");
+    cases.puts(dir, { u: "on the side\n" }); // sizes apart: the stat the index trusts tells them
+    commit(dir);
+    cases.git(dir, "checkout", "-q", "-");
+    cases.puts(dir, { u: "on main\n" });
+    commit(dir);
+    expect(() => cases.git(dir, "merge", "side"), "u conflicts").toThrow();
+    cases.puts(dir, { y: "y\nz\n" });
+    cases.git(dir, "add", "y");
+    expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBe("U\0u\0M\0y\0@@ -1,0 +2 @@\n");
+    cases.puts(dir, { y: "y\nz\nw\n" });
+    age(dir);
+    // against HEAD, u is its file with the conflict's markers: one line before HEAD's, three after
+    expect(await cases.expectDiff(dir, { format: "hunks" })).toBe(
+      "M\0u\0@@ -0,0 +1 @@\n@@ -1,0 +3,3 @@\nM\0y\0@@ -1,0 +2,2 @@\n",
+    );
   });
 
   it("gives null where a path's diff driver names an algorithm other than git's default", async () => {

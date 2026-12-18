@@ -766,16 +766,16 @@ const staged = await repository.diff({ to: { index: true }, format: "name-status
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
-| Option      | Default       | Meaning                                                                                        |
-| ----------- | ------------- | ---------------------------------------------------------------------------------------------- |
-| `from`      | `"HEAD"`      | the old side, a revision                                                                       |
-| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`           |
-| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                              |
-| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N` |
-| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"` or `"raw-numstat"` (lines added, removed) |
-| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                  |
-| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                   |
-| `folders`   | everything    | files and folders, literal names from the top; `[]` lists nothing                              |
+| Option      | Default       | Meaning                                                                                                   |
+| ----------- | ------------- | --------------------------------------------------------------------------------------------------------- |
+| `from`      | `"HEAD"`      | the old side, a revision                                                                                  |
+| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                      |
+| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                         |
+| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`            |
+| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"` |
+| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                             |
+| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                              |
+| `folders`   | everything    | files and folders, literal names from the top; `[]` lists nothing                                         |
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The answer is `null` where a revision names no object there is (a partial clone),
@@ -783,7 +783,8 @@ where `git replace` replaced one unless `GIT_NO_REPLACE_OBJECTS` is set, where t
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
-file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, are also `null`, where a file is counted, in a repository with
+file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
+`git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
 renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, for
 a file so converted, and for a submodule with no commit checked out or checked out at

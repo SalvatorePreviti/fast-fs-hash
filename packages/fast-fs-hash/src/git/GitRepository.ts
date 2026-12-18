@@ -105,7 +105,14 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
 ];
 
 /** GitDiffFormat by the native format code. */
-const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = ["raw", "name-only", "name-status", "numstat", "raw-numstat"];
+const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
+  "raw",
+  "name-only",
+  "name-status",
+  "numstat",
+  "raw-numstat",
+  "hunks",
+];
 
 /** GitUntrackedMode by the native code. */
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
@@ -577,8 +584,9 @@ export class GitRepository {
    * The files that differ between a tree and the work tree, the index or another tree, byte for byte as `git diff`
    * prints them at the top, in the order of their names; empty when nothing differs:
    * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
-   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat` or
-   * `--raw --numstat` in place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but
+   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
+   * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
+   * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but
    * `diff.<driver>.binary` and, by those formats, `diff.algorithm` and `diff.<driver>.algorithm`, which give `null`
    * but for git's default algorithm. Two trees cost what their change costs, as folders equal on both sides are not
    * read; the index is read whole, and against the work tree each file it has is asked for

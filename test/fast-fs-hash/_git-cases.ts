@@ -274,7 +274,11 @@ export class GitCases {
     // From a copy of the index: git diff rewrites it where only a file's stat moved, GIT_OPTIONAL_LOCKS=0 or not
     const own = options.to === undefined ? await this.#copied(dir, env, options.untracked === true) : env;
     const said = await this.ask(root, diffArgs(options), own);
-    return said?.toString("latin1") ?? null;
+    if (options.format !== "hunks" || said === null) {
+      return said?.toString("latin1") ?? null;
+    }
+    const patch = await this.ask(root, patchArgs(options), own);
+    return patch === null ? null : withHunks(said.toString("latin1"), patch.toString("latin1"));
   }
 
   /** `env` with a copy of the index of `dir`, its `untracked` files in it by `git add --intent-to-add`. */
@@ -425,7 +429,10 @@ function untrackedArgs(form: GitUntrackedOptions, folders: readonly string[] | u
 
 export function diffArgs(options: GitDiffOptions): string[] {
   const { from = "HEAD", mergeBase, to, format = "raw", filter, renames, folders } = options;
-  const flags = format === "raw-numstat" ? ["--raw", "--numstat"] : [format === "raw" ? "--raw" : `--${format}`];
+  const flags =
+    format === "raw-numstat"
+      ? ["--raw", "--numstat"]
+      : [format === "raw" ? "--raw" : format === "hunks" ? "--name-status" : `--${format}`];
   const args = ["diff", ...flags, "--no-abbrev", "-z"];
   args.push("--no-ext-diff", "--no-textconv", "--ignore-submodules=untracked");
   args.push(...(mergeBase ? ["--merge-base"] : []));
@@ -437,6 +444,39 @@ export function diffArgs(options: GitDiffOptions): string[] {
     args.push("--cached");
   }
   return args.concat(from, typeof to === "string" ? to : [], folders === undefined ? "--" : pathspecs(folders));
+}
+
+/** git diff -U0's arguments for the options, its hunk headers the hunks format's. */
+function patchArgs(options: GitDiffOptions): string[] {
+  const args = diffArgs(options).filter((arg) => arg !== "--name-status" && arg !== "-z");
+  args.splice(1, 0, "-p", "-U0", "--inter-hunk-context=0", "--no-color");
+  return args;
+}
+
+/**
+ * Each name-status record, then the hunk headers of its part of the patch, up to the function name: the patch shows a
+ * type change as two parts, a deletion and an addition.
+ */
+function withHunks(records: string, patch: string): string {
+  const parts = patch.split(/^(?=diff --git |\* Unmerged path )/m).filter((part) => part !== "");
+  const fields = records.split("\0");
+  let out = "";
+  let part = 0;
+  for (let i = 0; i + 1 < fields.length;) {
+    const status = fields[i]!;
+    const end = i + (/^[RC]/.test(status) ? 3 : 2);
+    out += fields.slice(i, end).join("\0") + "\0";
+    i = end;
+    for (const text of parts.slice(part, (part += status === "T" ? 2 : 1))) {
+      for (const line of text.split("\n")) {
+        const head = /^@@ -\S+ \+\S+ @@/.exec(line);
+        if (head !== null) {
+          out += `${head[0]}\n`;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /** A work tree of git worktree list, its lines each ended by a NUL. */
