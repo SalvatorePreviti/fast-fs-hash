@@ -21,6 +21,7 @@
 #include "git/git-repository-core.h"
 #include "git/git-revision-core.h"
 #include "git/git-untracked-core.h"
+#include "core/glob.h"
 #include "wildmatch.h"
 
 #include <algorithm>
@@ -50,6 +51,18 @@ namespace fast_fs_hash {
 
   /** Whether `format` counts lines. */
   inline constexpr bool git_diff_counts_(uint8_t format) noexcept { return format >= GIT_DIFF_NUMSTAT; }
+
+  /** How git -p shows a submodule (diff.submodule): its hunk, its commits, or the diff inside it. */
+  enum class GitDiffSubmodule : uint8_t { SHORT, LOG, DIFF };
+
+  /** The diff.* config git diff reads that this library follows. */
+  struct GitDiffConfig {
+    std::vector<std::string>
+      order;  // diff.orderFile's patterns as wildmatch reads them, empty for one matching nothing
+    bool countsDefault = true;  // diff.algorithm myers or default, core.bigFileThreshold unset
+    bool indentHeuristic = true;
+    GitDiffSubmodule submodule = GitDiffSubmodule::SHORT;
+  };
 
   /** What git diff compares a tree with: each value is the JS side's number for it. */
   enum class GitDiffSide : uint8_t { WORK_TREE, INDEX, REVISION };
@@ -359,11 +372,18 @@ namespace fast_fs_hash {
       GitRepository & repository,
       GitRepositoryObjects & objects,
       const GitDiffOptions & options,
+      const GitDiffConfig & config,
       GitDiffRecords & changes,
       const GitRenames::DiskReader & disk,
       std::vector<std::vector<GitHunk>> * hunks
     ) :
-      repository_(repository), objects_(objects), options_(options), changes_(changes), disk_(disk), hunks_(hunks) {}
+      repository_(repository),
+      objects_(objects),
+      options_(options),
+      config_(config),
+      changes_(changes),
+      disk_(disk),
+      hunks_(hunks) {}
 
     /** False where only git can tell: then some records may be counted, others not. */
     bool run(ThreadPool * pool) {
@@ -381,18 +401,16 @@ namespace fast_fs_hash {
       if (this->items_.empty()) {
         return true;
       }
-      const std::optional<Submodule> submodule = this->defaults_();
-      if (!submodule) {
+      const GitDiffConfig & config = this->config_;
+      if (!config.countsDefault || (this->hunks_ != nullptr && !config.indentHeuristic)) {
         return false;
       }
-      if (this->hunks_ != nullptr) {
+      if (this->hunks_ != nullptr && config.submodule == GitDiffSubmodule::DIFF) {
         for (const Item & item : this->items_) {
-          const GitDiffRecord & record = records[item.record];
-          if (*submodule == Submodule::DIFF && (gitlink_(record, false) || gitlink_(record, true))) {
+          if (gitlink_(records[item.record], false) || gitlink_(records[item.record], true)) {
             return false;  // git -p shows the diff inside it
           }
         }
-        this->submoduleLog_ = *submodule == Submodule::LOG;
       }
       std::vector<std::string> names;
       names.reserve(records.size());
@@ -453,48 +471,6 @@ namespace fast_fs_hash {
     // The sizes of the bytes items keep from weighing (each held in at most twice its size where the store's exact
     // copy could be made), before any is counted: past it, read again when counted
     static constexpr uint64_t HELD_MAX = uint64_t{32} << 20;
-
-    /** How git -p shows a submodule (diff.submodule): its hunk, the commits, or the diff inside it. */
-    enum class Submodule : uint8_t { SHORT, LOG, DIFF };
-
-    /** How diff.submodule shows a submodule, where the config leaves the counts and the hunks to what this reads:
-     *  diff.algorithm myers, core.bigFileThreshold unset, for hunks diff.indentHeuristic true; nullopt elsewhere. */
-    std::optional<Submodule> defaults_() {
-      const std::shared_ptr<const GitSettings> settings = git_config_run(this->repository_, GitConfigFiles::ALL);
-      if (settings == nullptr) {
-        return std::nullopt;
-      }
-      Submodule submodule = Submodule::SHORT;
-      std::optional<std::string> algorithm = "myers";
-      bool indentHeuristic = true;
-      for (const auto & [key, value] : settings->entries.list) {
-        if (key == "core.bigfilethreshold") {
-          return std::nullopt;  // files past it binary, which no default here is
-        }
-        if (key == "diff.algorithm") {
-          algorithm = value;
-        }
-        // the patch's own: where a hunk slides, and a submodule's commits listed in place of its hunk
-        if (key == "diff.indentheuristic") {
-          indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
-        }
-        if (key == "diff.submodule") {
-          if (!value) {
-            return std::nullopt;  // git fails on a bare one
-          }
-          if (*value == "short" || *value == "log" || *value == "diff") {
-            submodule = *value == "short" ? Submodule::SHORT : *value == "log" ? Submodule::LOG : Submodule::DIFF;
-          }  // another: git warns and keeps the last
-        }
-      }
-      if (
-        (this->hunks_ != nullptr && !indentHeuristic) ||
-        !(algorithm && (git_config_is_word_(*algorithm, "myers") || git_config_is_word_(*algorithm, "default")))
-      ) {
-        return std::nullopt;
-      }
-      return submodule;
-    }
 
     /** Whether the side's bytes come from an object. */
     static bool stored_(const GitDiffRecord & record, bool to) noexcept {
@@ -590,8 +566,9 @@ namespace fast_fs_hash {
       const bool toBinary = binary_(content(toContent, record.toMode), to);
       record.binary = fromBinary || toBinary;
       // the sides git -p heads no hunk of: binary, or a submodule whose commits it lists
-      const bool fromHeadless = fromBinary || (this->submoduleLog_ && gitlink_(record, false));
-      const bool toHeadless = toBinary || (this->submoduleLog_ && gitlink_(record, true));
+      const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;
+      const bool fromHeadless = fromBinary || (commits && gitlink_(record, false));
+      const bool toHeadless = toBinary || (commits && gitlink_(record, true));
       GitLineDiff & lines = this->lines_[thread];
       if (this->hunks_ != nullptr && record.status == 'T') {
         // git -U0 shows the old file deleted and the new one added, each alone
@@ -623,10 +600,10 @@ namespace fast_fs_hash {
     GitRepository & repository_;
     GitRepositoryObjects & objects_;
     const GitDiffOptions & options_;
+    const GitDiffConfig & config_;
     GitDiffRecords & changes_;
     const GitRenames::DiskReader & disk_;
     std::vector<std::vector<GitHunk>> * hunks_;
-    bool submoduleLog_ = false;  // hunks: diff.submodule log, which lists a submodule's commits
     std::vector<Item> items_;
     std::vector<Content> contents_;  // of each record's name
     std::mutex store_;  // the object store's reads, one at a time
@@ -635,43 +612,81 @@ namespace fast_fs_hash {
     std::atomic<bool> failed_{false};
   };
 
-  /** The patterns of git's diff.orderFile, in order: none where it is unset; nullopt where git fails or only git can
-   *  tell where the file is. */
-  inline std::optional<std::vector<std::string>> git_diff_order_(GitRepository & repository) {
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-    if (settings == nullptr) {
-      return std::nullopt;
+  /** Reads the patterns of the diff.orderFile `value` into `order`; false where git fails or only git can tell. */
+  inline bool git_diff_order_(const GitSettings & settings, std::string_view value, std::vector<std::string> & order) {
+    constexpr std::string_view optional = ":(optional)";
+    const bool maybe = value.starts_with(optional);
+    const std::string named(value.substr(maybe ? optional.size() : 0));
+    if (named.starts_with('~') || named.starts_with("%(prefix)/")) {
+      return false;  // git expands them
     }
-    const std::optional<std::string> * named = nullptr;
-    for (const auto & [key, value] : settings->entries.list) {
-      if (key == "diff.orderfile") {
-        named = &value;
-      }
+    if (!git_absolute_(named) && settings.top.empty()) {
+      return false;  // relative to a work tree there is none of
     }
-    std::vector<std::string> order;
-    if (named == nullptr) {
-      return order;
-    }
-    const std::optional<std::string> & value = *named;
-    if (!value || value->starts_with('~') || value->starts_with("%(prefix)/")) {
-      return std::nullopt;  // git fails on a bare one; the others it expands
-    }
-    if (!git_absolute_(*value) && settings->top.empty()) {
-      return std::nullopt;  // relative to a work tree there is none of
-    }
+    const std::string path = git_absolute_(named) ? named : settings.top + "/" + named;
     std::string text;
-    if (!git_read_file_(git_absolute_(*value) ? *value : settings->top + "/" + *value, text)) {
-      return std::nullopt;  // git fails
+    const GitFileRead got = git_read_(path, text);
+    if (got != GitFileRead::READ) {
+      return maybe && git_is_absent_(got, path);  // git fails, but on an optional one missing
     }
     // a line each, but an empty one and one starting with '#'
     for (size_t at = 0; at < text.size();) {
       const size_t end = std::min(text.find('\n', at), text.size());
       if (end > at && text[at] != '#') {
-        order.emplace_back(text, at, end - at);
+        std::string & pattern = order.emplace_back();
+        if (!IgnorePattern::normalize(std::string_view(text).substr(at, end - at), pattern, false)) {
+          pattern.clear();  // matches nothing, as in git
+        }
       }
       at = end + 1;
     }
-    return order;
+    return true;
+  }
+
+  /** The config git diff reads; nullopt where git fails on it (a value it refuses, an orderFile it cannot read) or
+   *  only git can tell. */
+  inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository) {
+    const std::shared_ptr<const GitSettings> settings = git_config_run(repository, GitConfigFiles::ALL);
+    if (settings == nullptr) {
+      return std::nullopt;
+    }
+    GitDiffConfig config;
+    std::optional<std::string> algorithm = "myers";
+    bool threshold = false;
+    const std::optional<std::string> * orderFile = nullptr;
+    for (const auto & [key, value] : settings->entries.list) {
+      if (key == "core.bigfilethreshold") {
+        threshold = true;  // files past it binary, which no default here is
+      } else if (key == "diff.algorithm") {
+        algorithm = value;
+      } else if (key == "diff.indentheuristic") {
+        config.indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
+      } else if (key == "diff.orderfile") {
+        orderFile = &value;
+      } else if (key == "diff.submodule") {
+        if (!value) {
+          return std::nullopt;  // git fails on a bare one
+        }
+        if (*value == "short") {
+          config.submodule = GitDiffSubmodule::SHORT;
+        } else if (*value == "log") {
+          config.submodule = GitDiffSubmodule::LOG;
+        } else if (*value == "diff") {
+          config.submodule = GitDiffSubmodule::DIFF;
+        }  // another: git warns and keeps the last
+      }
+    }
+    const auto is = [&](std::string_view word) {
+      return git_config_is_word_(*algorithm, word);
+    };
+    if (!algorithm || !(is("myers") || is("default") || is("minimal") || is("patience") || is("histogram"))) {
+      return std::nullopt;  // git fails on a bare one or another name
+    }
+    config.countsDefault = !threshold && (is("myers") || is("default"));
+    if (orderFile != nullptr && (!*orderFile || !git_diff_order_(*settings, **orderFile, config.order))) {
+      return std::nullopt;  // git fails on a bare one
+    }
+    return config;
   }
 
   /** Where git's diff.orderFile puts `name`: the first pattern it or a folder above it matches, a `*` crossing `/`;
@@ -701,7 +716,7 @@ namespace fast_fs_hash {
     GitRepository & repository,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
-    const std::vector<std::string> & order,
+    const GitDiffConfig & config,
     GitDiffRecords & changes,
     const GitRenames::DiskReader & disk,
     ThreadPool * pool,
@@ -721,7 +736,7 @@ namespace fast_fs_hash {
     std::vector<std::vector<GitHunk>> hunks(options.format == GIT_DIFF_HUNKS ? changes.list.size() : 0);
     if (
       git_diff_counts_(options.format) &&
-      !GitDiffCounts(repository, objects, options, changes, disk, hunks.empty() ? nullptr : &hunks).run(pool)
+      !GitDiffCounts(repository, objects, options, config, changes, disk, hunks.empty() ? nullptr : &hunks).run(pool)
     ) {
       return false;
     }
@@ -731,10 +746,10 @@ namespace fast_fs_hash {
         listed.push_back(i);
       }
     }
-    if (!order.empty()) {
+    if (!config.order.empty()) {
       std::vector<size_t> ranks(changes.list.size());
       for (const uint32_t i : listed) {
-        ranks[i] = git_diff_rank_(order, changes.nameOf(changes.list[i]));
+        ranks[i] = git_diff_rank_(config.order, changes.nameOf(changes.list[i]));
       }
       std::ranges::stable_sort(listed, {}, [&](uint32_t i) {
         return ranks[i];
@@ -770,15 +785,11 @@ namespace fast_fs_hash {
       index_(objects.index) {}
 
     /** The answer into `out`, its lines counted on `pool` (null: on this thread); false where only git can tell. */
-    bool run(std::string & out, ThreadPool * pool) {
-      const std::optional<std::vector<std::string>> order = git_diff_order_(this->repository_);
-      if (!order) {
-        return false;
-      }
-      if (this->options_.renames || git_diff_counts_(this->options_.format) || !order->empty()) {
+    bool run(std::string & out, ThreadPool * pool, const GitDiffConfig & config) {
+      if (this->options_.renames || git_diff_counts_(this->options_.format) || !config.order.empty()) {
         GitDiffRecords changes;
         return this->collect(changes) &&
-          git_diff_write_(this->repository_, this->objects_, this->options_, *order, changes, nullptr, pool, out);
+          git_diff_write_(this->repository_, this->objects_, this->options_, config, changes, nullptr, pool, out);
       }
       GitDiffWriter writer(this->options_, this->store_->oidSize(), out);
       this->writer_ = &writer;

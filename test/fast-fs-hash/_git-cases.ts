@@ -458,7 +458,9 @@ function patchArgs(options: GitDiffOptions): string[] {
  * type change as two parts, a deletion and an addition.
  */
 function withHunks(records: string, patch: string): string {
-  const parts = patch.split(/^(?=diff --git |\* Unmerged path |Submodule )/m).filter((part) => part !== "");
+  const parts = patch
+    .split(/^(?=diff --git |\* Unmerged path |Submodule \S+ [0-9a-f]+\.\.)/m)
+    .filter((part) => part !== "");
   const fields = records.split("\0");
   let out = "";
   let part = 0;

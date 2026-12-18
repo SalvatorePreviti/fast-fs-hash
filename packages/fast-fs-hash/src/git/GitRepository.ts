@@ -582,7 +582,7 @@ export class GitRepository {
 
   /**
    * The files that differ between a tree and the work tree, the index or another tree, byte for byte as `git diff`
-   * prints them at the top, in the order of their names; empty when nothing differs:
+   * prints them at the top, in git's order: `diff.orderFile`'s, else their names'; empty when nothing differs:
    * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
@@ -600,7 +600,10 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
-   * - `diff.orderFile` names no file git reads, or one from the home or git's install folder;
+   * - git diff fails on its config: `diff.orderFile`, `diff.algorithm` or `diff.submodule` bare, `diff.algorithm`
+   *   naming none git has, or `diff.orderFile` naming no file git reads (but one missing behind `:(optional)`);
+   *   also where that file is from the home or git's install folder, or no `git` on `PATH` tells where the system's
+   *   config is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`, or that
@@ -616,9 +619,9 @@ export class GitRepository {
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell, or whose driver's `diff.<driver>.binary` is neither a boolean nor `auto`; there
    *   is no work tree; `diff.algorithm`, or that of the driver of a file counted, of the old path of one renamed, or of
-   *   an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all;
-   *   `diff.submodule` is bare; for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the
-   *   last value of `diff.submodule` git knows is `diff`.
+   *   an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all; for `"hunks"`,
+   *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
+   *   `diff`.
    *
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
    * read, whatever is configured of submodules, and where

@@ -382,6 +382,18 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     },
   );
 
+  it("lists in name order, as git status does, whatever diff.orderFile says", () => {
+    const dir = init(...format);
+    put(dir, { "a.c": "1\n", "b.h": "1\n", "c.c": "1\n" });
+    commitAll(dir);
+    put(dir, { "a.c": "22\n", "b.h": "22\n" });
+    git(dir, ["add", "a.c", "b.h"]);
+    put(dir, { "a.c": "333\n", ".git/ord": "*.h\n" });
+    git(dir, ["config", "diff.orderFile", ".git/ord"]);
+    expect(printed(dir, { untracked: "no" })).toEqual(["MM a.c", "M  b.h", ""]);
+    expect(changed(dir, { untracked: "no" })).toEqual(["MM a.c", "M  b.h", ""]);
+  });
+
   it("gives nothing of a work tree as committed, the main one or a linked one", () => {
     const dir = init(...format);
     put(dir, { "a/b/c": "1\n", "a/d": "1\n", e: "1\n" });

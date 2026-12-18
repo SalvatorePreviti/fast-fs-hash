@@ -69,8 +69,9 @@ namespace fast_fs_hash {
     bool anchored = false;  // a `/` before the end: matched against the whole relative path, else its last name
 
     /** A git pattern as wildmatch reads it onto `norm`, rewritten where the two read it apart: a `**` not between
-     *  slashes is a plain `*`. False when it never matches: brackets no character matches. */
-    static bool normalize(std::string_view text, std::string & norm) {
+     *  slashes is a plain `*`. False when it never matches: brackets no character matches. `pathname`: git matches
+     *  it with WM_PATHNAME, where a bracket takes no `/`. */
+    static bool normalize(std::string_view text, std::string & norm, bool pathname = true) {
       const size_t n = text.size();
       norm.reserve(n);
       for (size_t i = 0; i < n;) {
@@ -88,7 +89,7 @@ namespace fast_fs_hash {
           norm.append(j - i >= 2 && bounded ? "**" : "*");
           i = j;
         } else if (cur == '[') {
-          const size_t len = bracket_(text.substr(i), norm);
+          const size_t len = bracket_(text.substr(i), norm, pathname);
           if (len == 0) {
             return false;
           }
@@ -166,10 +167,10 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** The bracket expression starting `text` onto `out` as normalize does: no `/` among its members (git never matches
-     *  one), a reversed range its first character, the others cut at IGNORE_RANGE_ENDS. Its length in `text`; 0 when
-     *  nothing matches it: unclosed, an unknown class, or left with no member. */
-    static size_t bracket_(std::string_view text, std::string & out) {
+    /** The bracket expression starting `text` onto `out` as normalize does: with `pathname` no `/` among its members
+     *  (git never matches one), a reversed range its first character, the others cut at IGNORE_RANGE_ENDS. Its length
+     *  in `text`; 0 when nothing matches it: unclosed, an unknown class, or left with no member. */
+    static size_t bracket_(std::string_view text, std::string & out, bool pathname) {
       const size_t n = text.size();
       const bool negated = n > 1 && (text[1] == '!' || text[1] == '^');
       const size_t start = out.size();
@@ -214,12 +215,12 @@ namespace fast_fs_hash {
         auto low = static_cast<unsigned char>(from);
         const auto high = static_cast<unsigned char>(last);
         if (single) {
-          if (low != '/') {
+          if (low != '/' || !pathname) {
             out.append({'\\', from});
           }
           continue;
         }
-        if (low == '/') {
+        if (low == '/' && pathname) {
           if (high == '/') {
             continue;
           }
