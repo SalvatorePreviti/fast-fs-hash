@@ -1,0 +1,957 @@
+/**
+ * git-lines-core.h — the lines two texts differ in, as git diff's default algorithm finds them: the counts of
+ * --numstat and the hunks of -U0.
+ *
+ * Myers, "An O(ND) Difference Algorithm and Its Variations" (1986), in linear space, with what git's figures show
+ * beyond it: lines left out of the search, a cost limit on it, and the indent heuristic for a hunk that can slide.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_LINES_CORE_H
+#define _FAST_FS_HASH_GIT_LINES_CORE_H
+
+#include "core/includes.h"
+#include "core/NonCopyable.h"
+
+#include <algorithm>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string_view>
+#include <vector>
+
+#if defined(__SSE2__) || defined(_M_X64)
+#  include <emmintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#  include <arm_neon.h>
+#endif
+
+namespace fast_fs_hash {
+
+  /** The numbers of a @@ line: a side with a count of 0 names the line before the change, 0 the text's start. */
+  struct GitHunk {
+    uint32_t oldStart;
+    uint32_t oldCount;
+    uint32_t newStart;
+    uint32_t newCount;
+  };
+
+  /** Which of the 64 bytes at `at` are LFs, the first one's bit the lowest. */
+  static FSH_FORCE_INLINE uint64_t git_lf_mask(const char * at) noexcept {
+#if defined(__SSE2__) || defined(_M_X64)
+    const __m128i lf = _mm_set1_epi8('\n');
+    uint64_t mask = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+      const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(at + (i * 16)));
+      mask |= static_cast<uint64_t>(static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(bytes, lf)))) << (i * 16);
+    }
+    return mask;
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    static constexpr uint8_t BITS[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const auto * const bytes = reinterpret_cast<const uint8_t *>(at);
+    const uint8x16_t bits = vld1q_u8(BITS);
+    const uint8x16_t lf = vdupq_n_u8('\n');
+    const uint8x16_t a = vandq_u8(vceqq_u8(vld1q_u8(bytes), lf), bits);
+    const uint8x16_t b = vandq_u8(vceqq_u8(vld1q_u8(bytes + 16), lf), bits);
+    const uint8x16_t c = vandq_u8(vceqq_u8(vld1q_u8(bytes + 32), lf), bits);
+    const uint8x16_t d = vandq_u8(vceqq_u8(vld1q_u8(bytes + 48), lf), bits);
+    const uint8x16_t all = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(c, d));
+    return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(all, all)), 0);
+#else
+    uint64_t mask = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+      mask |= static_cast<uint64_t>(at[i] == '\n') << i;
+    }
+    return mask;
+#endif
+  }
+
+  /** Calls `fn(begin, end)` for each line of data[at, end), its LF in it; the last one may have none. */
+  template <typename Fn>
+  static FSH_FORCE_INLINE void git_each_line(const char * data, uint32_t at, uint32_t end, Fn fn) {
+    uint32_t begin = at;
+    for (; end - at >= 64; at += 64) {
+      for (uint64_t mask = git_lf_mask(data + at); mask != 0; mask &= mask - 1) {
+        const uint32_t next = at + static_cast<uint32_t>(std::countr_zero(mask)) + 1;
+        fn(begin, next);
+        begin = next;
+      }
+    }
+    while (begin < end) {
+      const auto * const lf = static_cast<const char *>(std::memchr(data + at, '\n', end - at));
+      at = lf != nullptr ? static_cast<uint32_t>(lf - data) + 1 : end;
+      fn(begin, at);
+      begin = at;
+      if (at == end) {
+        break;
+      }
+    }
+  }
+
+  static inline uint32_t git_count_lines(const char * data, uint32_t at, uint32_t end) noexcept {
+    uint32_t lines = at < end && data[end - 1] != '\n' ? 1 : 0;
+    for (; end - at >= 64; at += 64) {
+      lines += static_cast<uint32_t>(std::popcount(git_lf_mask(data + at)));
+    }
+    for (; at < end; ++at) {
+      lines += data[at] == '\n' ? 1U : 0U;
+    }
+    return lines;
+  }
+
+  /** How many of the first `size` bytes at `a` and `b` are the same. */
+  static inline uint32_t git_same_head(const char * a, const char * b, uint32_t size) noexcept {
+    uint32_t n = 0;
+    for (uint64_t x[4], y[4]; size - n >= 32; n += 32) {
+      std::memcpy(x, a + n, 32);
+      std::memcpy(y, b + n, 32);
+      if (((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3])) != 0) [[unlikely]] {
+        break;
+      }
+    }
+    while (n < size && a[n] == b[n]) {
+      ++n;
+    }
+    return n;
+  }
+
+  /** How many of the `size` bytes before `aEnd` and `bEnd` are the same, from the last one back. */
+  static inline uint32_t git_same_tail(const char * aEnd, const char * bEnd, uint32_t size) noexcept {
+    uint32_t n = 0;
+    for (uint64_t x[4], y[4]; size - n >= 32; n += 32) {
+      std::memcpy(x, aEnd - n - 32, 32);
+      std::memcpy(y, bEnd - n - 32, 32);
+      if (((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3])) != 0) [[unlikely]] {
+        break;
+      }
+    }
+    while (n < size && *(aEnd - n - 1) == *(bEnd - n - 1)) {
+      ++n;
+    }
+    return n;
+  }
+
+  /**
+   * Compares two texts by lines. One object compares any number of pairs, one at a time, and keeps its memory between
+   * them: up to about 110 bytes for each line from the first one that differs to the last.
+   */
+  class GitLineDiff : NonCopyable {
+   public:
+    /** The largest text compared: git takes a larger one for binary, core.bigFileThreshold being at its default. */
+    static constexpr size_t MAX_SIZE = size_t{512} << 20;
+
+    uint32_t removed = 0;
+    uint32_t added = 0;
+    /** In order, after a run asked for them. */
+    std::vector<GitHunk> hunks;
+
+    /** Whether git takes the pair for binary, where no attribute says what it is. */
+    static bool isBinary(std::string_view from, std::string_view to) noexcept {
+      static constexpr size_t LOOKED_AT = 8000;
+      const auto nul = [](std::string_view text) {
+        return !text.empty() && std::memchr(text.data(), 0, std::min(text.size(), LOOKED_AT)) != nullptr;
+      };
+      return nul(from) || nul(to);
+    }
+
+    /**
+     * Counts the lines of `from` that `to` lacks into `removed`, those it adds into `added`: git diff --numstat's.
+     * With `wanted`, the hunks too and the counts are those of git diff -U0, which compares less of the texts' equal
+     * ends and so differs from the first now and then. False for a text past MAX_SIZE.
+     */
+    bool run(std::string_view from, std::string_view to, bool wanted) {
+      this->removed = 0;
+      this->added = 0;
+      this->hunks.clear();
+      if (from.size() > MAX_SIZE || to.size() > MAX_SIZE) [[unlikely]] {
+        return false;
+      }
+      this->wanted_ = wanted;
+      Side & a = this->sides_[0];
+      Side & b = this->sides_[1];
+      a.data = from.data();
+      b.data = to.data();
+      a.size = static_cast<uint32_t>(from.size());
+      b.size = static_cast<uint32_t>(to.size());
+      if (!this->cut_()) {
+        return true;
+      }
+      if (a.begin == a.end || b.begin == b.end) {
+        a.lines = git_count_lines(a.data, a.begin, a.end);
+        b.lines = git_count_lines(b.data, b.begin, b.end);
+        if (wanted) {
+          this->starts_(a);
+          this->starts_(b);
+        }
+        this->changeAll_();
+      } else {
+        this->number_();
+        if (this->select_()) {
+          this->search_();
+          if (wanted) {
+            group_(a);
+            group_(b);
+          }
+        } else {
+          this->changeAll_();
+        }
+      }
+      if (wanted) {
+        this->settle_(a, b);
+        this->settle_(b, a);
+        this->tell_();
+      }
+      return true;
+    }
+
+   private:
+    /** Changed lines side by side in one text, after `at` unchanged ones counted from the first compared line. */
+    struct Group {
+      int32_t at;
+      int32_t size;
+    };
+
+    /** A text: the lines of data[begin, end) are compared, all before and after being the other's too. */
+    struct Side {
+      const char * data = nullptr;
+      uint32_t size = 0;
+      uint32_t begin = 0;
+      uint32_t end = 0;
+      uint32_t lines = 0;  // compared
+      std::vector<uint32_t> starts;  // of each compared line, and the end
+      std::vector<uint32_t> ids;  // of each compared line
+      std::vector<uint32_t> kept;  // the ids searched
+      std::vector<uint32_t> keptAt;  // the line of each
+      std::vector<uint8_t> changed;  // by compared line
+      std::vector<Group> groups;
+    };
+
+    /** All lines of one text. */
+    struct Line {
+      uint64_t hash;
+      uint32_t first;  // of sides_[side]
+      uint32_t size;
+      uint32_t side;
+      uint32_t count[2];  // compared ones in each text
+      uint32_t common;  // in the parts both texts share, where that tells something
+    };
+
+    struct Slot {
+      uint32_t tag;
+      uint32_t line;  // in lines_ + 1; 0: free
+    };
+
+    /** A part of both kept lists, to compare. */
+    struct Box {
+      int32_t x0;
+      int32_t x1;
+      int32_t y0;
+      int32_t y1;
+      bool whole;  // searched whatever it costs: it is known to cost little
+    };
+
+    /** Where a box is cut in two, from its corner, and which half is searched whole. */
+    struct Cut {
+      int32_t x;
+      int32_t y;
+      bool headWhole;
+      bool tailWhole;
+    };
+
+    static constexpr int32_t LONG_RUN = 20;  // equal lines in a row
+    static constexpr int32_t WELL_REACHED = 4;  // a point is worth a cut at so many lines per unit of cost
+    static constexpr int32_t MIN_COST = 256;  // no search stops before it
+    static constexpr uint32_t MANY_MAX = 1024;
+    static constexpr int32_t AROUND = 100;  // lines looked at on each side of a frequent one
+    static constexpr uint32_t FREQUENT_SHARE =
+      3;  // a frequent line is left out when so many times fewer than the lacked
+    static constexpr uint32_t DROP_LACKED =
+      (2 * FREQUENT_SHARE) + 1;  // the least lacked lines for that, itself counted twice
+
+    /** The power of two git takes for a square root. */
+    static uint32_t root_(uint32_t n) noexcept { return 1U << ((std::bit_width(n) + 1) / 2); }
+
+    /** Leaves the lines both texts start and end with out of both; false when nothing else is there. */
+    bool cut_() {
+      Side & a = this->sides_[0];
+      Side & b = this->sides_[1];
+      const uint32_t least = std::min(a.size, b.size);
+      uint32_t head = git_same_head(a.data, b.data, least);
+      if (head == a.size && head == b.size) {
+        return false;
+      }
+      uint32_t tail = git_same_tail(a.data + a.size, b.data + b.size, this->wanted_ ? least : least - head);
+      if (this->wanted_) {
+        // git diff -U0 drops the whole KiBs of the equal end, but for their first line.
+        const uint32_t dropped = tail / 1024 * 1024;
+        const char * const from = a.data + a.size - dropped;
+        const auto * const lf = dropped != 0 ? static_cast<const char *>(std::memchr(from, '\n', dropped)) : nullptr;
+        if (lf != nullptr) {
+          const uint32_t cut = dropped - static_cast<uint32_t>(lf + 1 - from);
+          a.size -= cut;
+          b.size -= cut;
+          tail -= cut;
+        }
+      }
+      const uint32_t left = std::min(a.size, b.size);
+      head = std::min(head, left);
+      while (head != 0 && a.data[head - 1] != '\n') {
+        --head;
+      }
+      tail = std::min(tail, left - head);
+      const uint32_t aTail = a.size - tail;
+      const uint32_t bTail = b.size - tail;
+      if (tail != 0 && ((aTail != head && a.data[aTail - 1] != '\n') || (bTail != head && b.data[bTail - 1] != '\n'))) {
+        const auto * const lf = static_cast<const char *>(std::memchr(a.data + aTail, '\n', tail));
+        tail = lf != nullptr ? tail - static_cast<uint32_t>(lf + 1 - (a.data + aTail)) : 0;
+      }
+      a.begin = head;
+      b.begin = head;
+      a.end = a.size - tail;
+      b.end = b.size - tail;
+      return true;
+    }
+
+    /** Each compared line changed. */
+    void changeAll_() {
+      for (Side & side : this->sides_) {
+        side.groups.clear();
+        if (side.lines != 0) {
+          side.groups.push_back({.at = 0, .size = static_cast<int32_t>(side.lines)});
+        }
+      }
+      this->removed = this->sides_[0].lines;
+      this->added = this->sides_[1].lines;
+    }
+
+    static void starts_(Side & side) {
+      side.starts.resize(size_t{side.lines} + 1);
+      uint32_t * out = side.starts.data();
+      git_each_line(side.data, side.begin, side.end, [&](uint32_t begin, uint32_t /*end*/) {
+        *out++ = begin;
+      });
+      *out = side.end;
+    }
+
+    /** Gives equal lines one id in both texts, and counts each in both. */
+    void number_() {
+      uint32_t total = 0;
+      for (Side & side : this->sides_) {
+        side.lines = git_count_lines(side.data, side.begin, side.end);
+        total += side.lines;
+      }
+      const size_t slots = std::bit_ceil((size_t{total} * 3 / 2) + 1);
+      this->slots_.assign(slots, Slot{});
+      this->lines_.clear();
+      for (uint32_t s = 0; s < 2; ++s) {
+        Side & side = this->sides_[s];
+        starts_(side);
+        side.ids.resize(side.lines);
+        const uint32_t * const starts = side.starts.data();
+        uint32_t * const ids = side.ids.data();
+        const Side & from = this->sides_[0];
+        uint32_t after =
+          UINT32_MAX;  // the line of `from` after the last one's equal, the likeliest to be the next one's
+        for (uint32_t i = 0; i < side.lines; ++i) {
+          const char * const at = side.data + starts[i];
+          const uint32_t size = starts[i + 1] - starts[i];
+          if (after < from.lines && sameText_(from, after, at, size)) [[likely]] {
+            ids[i] = from.ids[after++];
+            ++this->lines_[ids[i]].count[s];
+            continue;
+          }
+          const uint64_t hash = XXH3_64bits(at, size);
+          Slot & slot = this->slot_(hash, at, size);
+          if (slot.line == 0) {
+            this->lines_.push_back(Line{.hash = hash, .first = i, .size = size, .side = s, .count = {}, .common = 0});
+            slot = Slot{.tag = static_cast<uint32_t>(hash >> 32), .line = static_cast<uint32_t>(this->lines_.size())};
+          }
+          ids[i] = slot.line - 1;
+          Line & line = this->lines_[slot.line - 1];
+          ++line.count[s];
+          after = s != 0 && line.side == 0 ? line.first + 1 : UINT32_MAX;
+        }
+      }
+    }
+
+    static FSH_FORCE_INLINE bool sameText_(const Side & side, uint32_t i, const char * at, uint32_t size) noexcept {
+      const uint32_t begin = side.starts[i];
+      return side.starts[i + 1] - begin == size && std::memcmp(side.data + begin, at, size) == 0;
+    }
+
+    /** The slot of a line, or the free one it would take. */
+    Slot & slot_(uint64_t hash, const char * at, uint32_t size) noexcept {
+      Slot * const slots = this->slots_.data();
+      const size_t mask = this->slots_.size() - 1;
+      const auto tag = static_cast<uint32_t>(hash >> 32);
+      for (size_t i = static_cast<size_t>(hash) & mask;; i = (i + 1) & mask) {
+        Slot & slot = slots[i];
+        if (slot.line == 0) {
+          return slot;
+        }
+        if (slot.tag == tag) [[likely]] {
+          const Line & line = this->lines_[slot.line - 1];
+          if (line.hash == hash && sameText_(this->sides_[line.side], line.first, at, size)) [[likely]] {
+            return slot;
+          }
+        }
+      }
+    }
+
+    /** Takes the lines to search into `kept`, the others being changed; false when the texts share none. */
+    bool select_() {
+      bool shared = false;
+      uint32_t alone[2] = {0, 0};  // the compared lines of each text the other's compared ones lack
+      for (const Line & line : this->lines_) {
+        shared |= line.count[0] != 0 && line.count[1] != 0;
+        alone[0] += line.count[1] == 0 ? line.count[0] : 0;
+        alone[1] += line.count[0] == 0 ? line.count[1] : 0;
+      }
+      if (!shared) {
+        return false;
+      }
+      const bool drops = std::max(alone[0], alone[1]) >= DROP_LACKED;
+      const uint32_t common = alone[0] + alone[1] != 0 ? this->countCommon_(drops) : 0;
+      for (uint32_t s = 0; s < 2; ++s) {
+        this->keep_(s, drops ? std::min(root_(this->sides_[s].lines + common), MANY_MAX) : UINT32_MAX);
+      }
+      return true;
+    }
+
+    /** A cheap hash of a line's size and last 8 bytes, its high bits the good ones. */
+    static FSH_FORCE_INLINE uint64_t key_(const char * data, uint32_t begin, uint32_t end) noexcept {
+      const uint32_t size = end - begin;
+      uint64_t last = 0;
+      if (end >= 8) [[likely]] {
+        std::memcpy(&last, data + end - 8, 8);
+        last = size < 8 ? last >> (64 - (size * 8)) : last;
+      } else {
+        std::memcpy(&last, data + begin, size);
+      }
+      return (last ^ (size * 0x9E3779B97F4A7C15ULL)) * 0xD6E8FEB86659FD93ULL;
+    }
+
+    /**
+     * Counts the known lines in the texts' equal ends, those of one text alone only unless `all`, and gives how many
+     * lines these ends have.
+     */
+    uint32_t countCommon_(bool all) {
+      const size_t bits = std::bit_ceil(std::max<size_t>(this->lines_.size(), 64) * 8);
+      const int shift = 64 - std::countr_zero(bits);
+      this->filter_.assign(bits / 64, 0);
+      uint64_t * const filter = this->filter_.data();
+      for (const Line & line : this->lines_) {
+        if (all || line.count[0] == 0 || line.count[1] == 0) {
+          const Side & side = this->sides_[line.side];
+          const uint64_t bit = key_(side.data, side.starts[line.first], side.starts[line.first + 1]) >> shift;
+          filter[bit / 64] |= uint64_t{1} << (bit % 64);
+        }
+      }
+      const char * const data = this->sides_[0].data;
+      uint32_t common = 0;
+      const auto count = [&](uint32_t begin, uint32_t end) {
+        ++common;
+        const uint64_t bit = key_(data, begin, end) >> shift;
+        if ((filter[bit / 64] >> (bit % 64) & 1) != 0) [[unlikely]] {
+          const Slot & slot = this->slot_(XXH3_64bits(data + begin, end - begin), data + begin, end - begin);
+          if (slot.line != 0) {
+            ++this->lines_[slot.line - 1].common;
+          }
+        }
+      };
+      git_each_line(data, 0, this->sides_[0].begin, count);
+      git_each_line(data, this->sides_[0].end, this->sides_[0].size, count);
+      return common;
+    }
+
+    /**
+     * Keeps the lines of one text the other holds, but for those it holds `many` times or more with mostly lines it
+     * lacks around them.
+     */
+    void keep_(uint32_t s, uint32_t many) {
+      Side & side = this->sides_[s];
+      const Line * const lines = this->lines_.data();
+      const uint32_t * const ids = side.ids.data();
+      const auto n = static_cast<int32_t>(side.lines);
+      side.changed.assign(this->wanted_ ? side.lines : 0, 0);
+      side.kept.resize(side.lines);
+      side.keptAt.resize(this->wanted_ ? side.lines : 0);
+      const auto held = [&](int32_t i) {
+        const Line & line = lines[ids[i]];
+        return line.count[1 - s] + line.common;
+      };
+      uint32_t kept = 0;
+      uint32_t dropped = 0;
+      int32_t runEnd = 0;  // of the run of lines lacked or frequent, the last one met
+      std::vector<uint32_t> & lacked = this->lacked_;  // before each line of that run
+      int32_t runBegin = 0;
+      for (int32_t i = 0; i < n; ++i) {
+        const uint32_t count = held(i);
+        bool drops = count == 0;
+        if (count >= many) [[unlikely]] {
+          if (i >= runEnd) {
+            runBegin = i;
+            while (runBegin > 0 && i - runBegin < AROUND && this->rare_(held(runBegin - 1), many)) {
+              --runBegin;
+            }
+            lacked.clear();
+            uint32_t sum = 0;
+            for (runEnd = runBegin; runEnd < n; ++runEnd) {
+              const uint32_t of = held(runEnd);
+              if (!this->rare_(of, many)) {
+                break;
+              }
+              lacked.push_back(sum);
+              sum += of == 0 ? 1U : 0U;
+            }
+            lacked.push_back(sum);
+          }
+          const int32_t from = std::max(runBegin, i - AROUND);
+          const int32_t to = std::min(runEnd, i + AROUND + 1);
+          const uint32_t before = lacked[i - runBegin] - lacked[from - runBegin];
+          const uint32_t after = lacked[to - runBegin] - lacked[i - runBegin];
+          const uint32_t frequent = static_cast<uint32_t>(to - from) - before - after + 1;
+          drops = before != 0 && after != 0 && frequent * FREQUENT_SHARE < before + after;
+        }
+        if (drops) {
+          ++dropped;
+          if (this->wanted_) {
+            side.changed[i] = 1;
+          }
+        } else {
+          side.kept[kept] = ids[i];
+          if (this->wanted_) {
+            side.keptAt[kept] = static_cast<uint32_t>(i);
+          }
+          ++kept;
+        }
+      }
+      side.kept.resize(kept);
+      (s == 0 ? this->removed : this->added) += dropped;
+    }
+
+    /** Whether a line held `count` times by the other text may be left out of the search. */
+    static bool rare_(uint32_t count, uint32_t many) noexcept { return count == 0 || count >= many; }
+
+    /** Marks the kept lines [from, to) of a text as changed. */
+    void change_(uint32_t s, int32_t from, int32_t to) {
+      (s == 0 ? this->removed : this->added) += static_cast<uint32_t>(to - from);
+      if (this->wanted_) {
+        Side & side = this->sides_[s];
+        for (int32_t i = from; i < to; ++i) {
+          side.changed[side.keptAt[i]] = 1;
+        }
+      }
+    }
+
+    void search_() {
+      this->x_ = this->sides_[0].kept.data();
+      this->y_ = this->sides_[1].kept.data();
+      const auto n = static_cast<int32_t>(this->sides_[0].kept.size());
+      const auto m = static_cast<int32_t>(this->sides_[1].kept.size());
+      this->limit_ = std::max(static_cast<int32_t>(root_(static_cast<uint32_t>(n + m + 3))), MIN_COST);
+      // A box searched whole is one a search of at most that cost has crossed, so none reaches further.
+      this->middle_ = std::min(this->limit_, std::max(n, m)) + 2;
+      for (auto & reached : this->reached_) {
+        reached.resize((static_cast<size_t>(this->middle_) * 2) + 1);
+      }
+      this->boxes_.clear();
+      this->boxes_.push_back({.x0 = 0, .x1 = n, .y0 = 0, .y1 = m, .whole = false});
+      while (!this->boxes_.empty()) {
+        Box box = this->boxes_.back();
+        this->boxes_.pop_back();
+        while (box.x0 < box.x1 && box.y0 < box.y1 && this->x_[box.x0] == this->y_[box.y0]) {
+          ++box.x0;
+          ++box.y0;
+        }
+        while (box.x0 < box.x1 && box.y0 < box.y1 && this->x_[box.x1 - 1] == this->y_[box.y1 - 1]) {
+          --box.x1;
+          --box.y1;
+        }
+        if (box.x0 == box.x1 || box.y0 == box.y1) {
+          this->change_(0, box.x0, box.x1);
+          this->change_(1, box.y0, box.y1);
+          continue;
+        }
+        const Cut cut = this->divide_(box);
+        const int32_t x = box.x0 + cut.x;
+        const int32_t y = box.y0 + cut.y;
+        this->boxes_.push_back({.x0 = x, .x1 = box.x1, .y0 = y, .y1 = box.y1, .whole = cut.tailWhole});
+        this->boxes_.push_back({.x0 = box.x0, .x1 = x, .y0 = box.y0, .y1 = y, .whole = cut.headWhole});
+      }
+    }
+
+    /** The diagonals x - y a search of cost `cost` can be on, in a box `n` by `m`: every second one from low to high.
+     */
+    static int32_t low_(int32_t cost, int32_t m) noexcept { return cost <= m ? -cost : ((cost - m) & 1) - m; }
+    static int32_t high_(int32_t cost, int32_t n) noexcept { return cost <= n ? cost : n - ((cost - n) & 1); }
+
+    /** Searches a box from both its corners at once until the two meet, or git would have stopped. */
+    Cut divide_(const Box & box) {
+      this->reached_[0][this->middle_] = 0;
+      this->reached_[1][this->middle_] = 0;
+      for (int32_t cost = 1;; ++cost) {
+        Cut cut{.x = 0, .y = 0, .headWhole = true, .tailWhole = true};
+        bool ran = false;
+        if (this->advance_<false>(box, cost, ran, cut) || this->advance_<true>(box, cost, ran, cut)) {
+          return cut;
+        }
+        if (box.whole) {
+          continue;
+        }
+        if (
+          ran && cost > MIN_COST && (this->landmark_<false>(box, cost, cut) || this->landmark_<true>(box, cost, cut))
+        ) {
+          return cut;
+        }
+        if (cost >= this->limit_) [[unlikely]] {
+          return this->furthest_(box, cost);
+        }
+      }
+    }
+
+    /**
+     * Moves one search on by a cost of 1, each diagonal as far as equal lines go. TAIL's is that of the box turned
+     * round, from its last corner. True when it meets the other: `cut` is where. `ran`: it crossed a long equal run.
+     */
+    template <bool TAIL>
+    bool advance_(const Box & box, int32_t cost, bool & ran, Cut & cut) noexcept {
+      const int32_t n = box.x1 - box.x0;
+      const int32_t m = box.y1 - box.y0;
+      const int32_t low = low_(cost, m);
+      const int32_t high = high_(cost, n);
+      int32_t * const reached = this->reached_[TAIL ? 1 : 0].data() + this->middle_;
+      const int32_t * const other = this->reached_[TAIL ? 0 : 1].data() + this->middle_;
+      const uint32_t * const xs = TAIL ? this->x_ + box.x1 - 1 : this->x_ + box.x0;
+      const uint32_t * const ys = TAIL ? this->y_ + box.y1 - 1 : this->y_ + box.y0;
+      static constexpr ptrdiff_t STEP = TAIL ? -1 : 1;
+      if (cost <= m) {
+        reached[low - 1] = -1;
+      }
+      if (cost <= n) {
+        reached[high + 1] = -1;
+      }
+      // The two can meet here when the other's last cost and this one add up to the parity of n - m.
+      const int32_t turned = n - m;
+      const bool meets = ((turned & 1) != 0) != TAIL;
+      const int32_t otherCost = TAIL ? cost : cost - 1;
+      const int32_t otherLow = low_(otherCost, m);
+      const int32_t otherHigh = high_(otherCost, n);
+      // Both go from the box's highest diagonal down: of two meetings at one cost the first counts.
+      for (int32_t i = low; i <= high; i += 2) {
+        const int32_t k = TAIL ? i : low + high - i;
+        const int32_t start = reached[k - 1] >= reached[k + 1] ? reached[k - 1] + 1 : reached[k + 1];
+        int32_t x = start;
+        int32_t y = x - k;
+        while (x < n && y < m && xs[x * STEP] == ys[y * STEP]) {
+          ++x;
+          ++y;
+        }
+        ran |= x - start > LONG_RUN;
+        reached[k] = x;
+        if (meets && turned - k >= otherLow && turned - k <= otherHigh && x + other[turned - k] >= n) {
+          cut.x = TAIL ? n - x : x;
+          cut.y = TAIL ? m - y : y;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /** Where one search went furthest for its cost right after a long equal run; false when nowhere far enough. */
+    template <bool TAIL>
+    bool landmark_(const Box & box, int32_t cost, Cut & cut) const noexcept {
+      const int32_t n = box.x1 - box.x0;
+      const int32_t m = box.y1 - box.y0;
+      const int32_t low = low_(cost, m);
+      const int32_t high = high_(cost, n);
+      const int32_t * const reached = this->reached_[TAIL ? 1 : 0].data() + this->middle_;
+      const uint32_t * const xs = TAIL ? this->x_ + box.x1 - 1 : this->x_ + box.x0;
+      const uint32_t * const ys = TAIL ? this->y_ + box.y1 - 1 : this->y_ + box.y0;
+      static constexpr ptrdiff_t STEP = TAIL ? -1 : 1;
+      int32_t best = WELL_REACHED * cost;
+      bool found = false;
+      for (int32_t i = low; i <= high; i += 2) {
+        const int32_t k = TAIL ? i : low + high - i;
+        const int32_t x = reached[k];
+        const int32_t y = x - k;
+        const int32_t worth = x + y - std::abs(k);
+        if (worth <= best || x < LONG_RUN || x >= n || y < LONG_RUN || y >= m) {
+          continue;
+        }
+        int32_t run = 0;
+        while (run < LONG_RUN && xs[(x - 1 - run) * STEP] == ys[(y - 1 - run) * STEP]) {
+          ++run;
+        }
+        if (run == LONG_RUN) {
+          best = worth;
+          cut = {.x = TAIL ? n - x : x, .y = TAIL ? m - y : y, .headWhole = !TAIL, .tailWhole = TAIL};
+          found = true;
+        }
+      }
+      return found;
+    }
+
+    /** The furthest point of both searches. */
+    Cut furthest_(const Box & box, int32_t cost) const noexcept {
+      const int32_t n = box.x1 - box.x0;
+      const int32_t m = box.y1 - box.y0;
+      const int32_t low = low_(cost, m);
+      const int32_t high = high_(cost, n);
+      int32_t far[2] = {-1, -1};
+      int32_t at[2] = {0, 0};
+      for (unsigned s = 0; s < 2; ++s) {
+        const int32_t * const reached = this->reached_[s].data() + this->middle_;
+        for (int32_t i = low; i <= high; i += 2) {
+          const int32_t k = s != 0 ? i : low + high - i;
+          const int32_t x = std::min({reached[k], n, m + k});
+          if (x + x - k > far[s]) {
+            far[s] = x + x - k;
+            at[s] = x;
+          }
+        }
+      }
+      const bool tail = far[0] <= far[1];
+      const int32_t x = at[tail ? 1 : 0];
+      const int32_t y = far[tail ? 1 : 0] - x;
+      return {.x = tail ? n - x : x, .y = tail ? m - y : y, .headWhole = !tail, .tailWhole = tail};
+    }
+
+    static void group_(Side & side) {
+      side.groups.clear();
+      const uint8_t * const changed = side.changed.data();
+      int32_t at = 0;
+      for (uint32_t i = 0; i < side.lines; ++i) {
+        if (changed[i] == 0) {
+          ++at;
+        } else if (!side.groups.empty() && side.groups.back().at == at) {
+          ++side.groups.back().size;
+        } else {
+          side.groups.push_back({.at = at, .size = 1});
+        }
+      }
+    }
+
+    /** A line by its number from the first compared one, negative in the equal head; empty past the text's ends. */
+    std::string_view line_(const Side & side, int32_t i) {
+      if (i >= 0 && static_cast<uint32_t>(i) < side.lines) [[likely]] {
+        return {side.data + side.starts[i], side.starts[i + 1] - side.starts[i]};
+      }
+      if (i < 0) {
+        std::vector<uint32_t> & before = this->before_;
+        const auto wanted = static_cast<size_t>(-static_cast<int64_t>(i));
+        while (before.size() <= wanted) {
+          uint32_t begin = before.back();
+          if (begin == 0) {
+            return {};
+          }
+          for (--begin; begin != 0 && side.data[begin - 1] != '\n';) {
+            --begin;
+          }
+          before.push_back(begin);
+        }
+        return {side.data + before[wanted], before[wanted - 1] - before[wanted]};
+      }
+      std::vector<uint32_t> & after = this->after_;
+      const size_t wanted = static_cast<uint32_t>(i) - side.lines;
+      const char * const data = side.data + side.end;
+      const uint32_t size = side.size - side.end;
+      while (after.size() <= wanted + 1) {
+        const uint32_t begin = after.back();
+        if (begin == size) {
+          return {};
+        }
+        const auto * const lf = static_cast<const char *>(std::memchr(data + begin, '\n', size - begin));
+        after.push_back(lf != nullptr ? static_cast<uint32_t>(lf - data) + 1 : size);
+      }
+      return {data + after[wanted], after[wanted + 1] - after[wanted]};
+    }
+
+    bool sameLine_(const Side & side, int32_t i, int32_t j) {
+      const std::string_view line = this->line_(side, i);
+      return !line.empty() && line == this->line_(side, j);
+    }
+
+    /**
+     * Slides each group to where git shows it: joined with those it can reach, then beside a change of the other text,
+     * else where its ends fit the indentation best, the lowest of equal places.
+     */
+    void settle_(Side & side, const Side & other) {
+      this->before_.assign(1, side.begin);
+      this->after_.assign(1, 0);
+      std::vector<Group> & groups = side.groups;
+      size_t kept = 0;
+      size_t beside = 0;  // the first group of the other text after this one's lowest place
+      int32_t above = 0;  // changed lines before the group
+      for (size_t next = 0; next < groups.size();) {
+        Group group = groups[next++];
+        int32_t top = 0;
+        int32_t size = 0;
+        do {
+          size = group.size;
+          while (this->sameLine_(side, above + group.at - 1, above + group.at + group.size - 1)) {
+            --group.at;
+            if (kept != 0 && groups[kept - 1].at == group.at) {
+              --kept;
+              group.size += groups[kept].size;
+              above -= groups[kept].size;
+            }
+          }
+          top = group.at;
+          while (this->sameLine_(side, above + group.at + group.size, above + group.at)) {
+            ++group.at;
+            if (next < groups.size() && groups[next].at == group.at) {
+              group.size += groups[next++].size;
+            }
+          }
+        } while (size != group.size);
+        if (top != group.at) {
+          while (beside < other.groups.size() && other.groups[beside].at <= group.at) {
+            ++beside;
+          }
+          // Two groups joined may not reach as low as the first one alone did.
+          while (beside != 0 && other.groups[beside - 1].at > group.at) [[unlikely]] {
+            --beside;
+          }
+          group.at = beside != 0 && other.groups[beside - 1].at >= top ? other.groups[beside - 1].at
+                                                                       : this->bestPlace_(side, group, above, top);
+        }
+        groups[kept++] = group;
+        above += group.size;
+      }
+      groups.resize(kept);
+    }
+
+    /** How well a text reads when cut before a line: the lower the better. */
+    struct Fit {
+      int32_t indent = 0;
+      int32_t penalty = 0;
+    };
+
+    int32_t bestPlace_(const Side & side, const Group & group, int32_t above, int32_t top) {
+      static constexpr int32_t MAX_SLIDE = 100;
+      static constexpr int32_t INDENT_WEIGHT = 60;
+      int32_t best = 0;
+      Fit bestFit;
+      const int32_t first = std::max({top, group.at - group.size - 1, group.at - MAX_SLIDE});
+      for (int32_t at = first; at <= group.at; ++at) {
+        Fit fit;
+        this->addFit_(side, above + at + group.size, fit);
+        this->addFit_(side, above + at, fit);
+        const int32_t deeper = fit.indent > bestFit.indent ? 1 : (fit.indent < bestFit.indent ? -1 : 0);
+        if (at == first || (INDENT_WEIGHT * deeper) + fit.penalty <= bestFit.penalty) {
+          best = at;
+          bestFit = fit;
+        }
+      }
+      return best;
+    }
+
+    /** The blank lines from line `i` on, `step` by `step`, and the indentation of the first one after them. */
+    struct Blanks {
+      int32_t count = 0;
+      int32_t indent = -1;  // -1: the text ends
+    };
+
+    Blanks blanks_(const Side & side, int32_t i, int32_t step) {
+      static constexpr int32_t MAX_BLANKS = 20;
+      Blanks out;
+      for (std::string_view line; !(line = this->line_(side, i)).empty(); i += step) {
+        out.indent = indentOf_(line);
+        if (out.indent >= 0) {
+          break;
+        }
+        if (++out.count == MAX_BLANKS) {
+          out.indent = 0;
+          break;
+        }
+      }
+      return out;
+    }
+
+    /** The columns a line is indented by; -1 for a blank one. */
+    static int32_t indentOf_(std::string_view line) noexcept {
+      static constexpr int32_t MAX_INDENT = 200;
+      int32_t columns = 0;
+      for (const char c : line) {
+        if (c == ' ') {
+          ++columns;
+        } else if (c == '\t') {
+          columns += 8 - (columns % 8);
+        } else if (c != '\n' && c != '\r') {
+          return columns;
+        }
+        if (columns >= MAX_INDENT) {
+          return MAX_INDENT;
+        }
+      }
+      return -1;
+    }
+
+    /** Adds how a cut before line `i` reads; the weights are git's, tuned on people's choices. */
+    void addFit_(const Side & side, int32_t i, Fit & fit) {
+      const std::string_view line = this->line_(side, i);
+      const int32_t own = line.empty() ? -1 : indentOf_(line);
+      const Blanks before = this->blanks_(side, i - 1, -1);
+      const Blanks after = line.empty() ? Blanks{} : this->blanks_(side, i + 1, 1);
+      const int32_t blanksAfter = own < 0 ? after.count + 1 : 0;
+      const int32_t blanks = before.count + blanksAfter;
+      const int32_t indent = own < 0 ? after.indent : own;
+      fit.indent += indent;
+      fit.penalty += (blanksAfter * 6) - (blanks * 30);
+      if (line.empty()) {
+        fit.penalty += 21;
+      }
+      if (before.indent < 0) {
+        fit.penalty += before.count == 0 ? 1 : 0;
+      } else if (indent > before.indent) {
+        fit.penalty += blanks != 0 ? 10 : -4;
+      } else if (indent >= 0 && indent < before.indent) {
+        const bool block = after.indent > indent;  // the line after is deeper: it opens one
+        fit.penalty += blanks != 0 ? 17 : (block ? 24 : 23);
+      }
+    }
+
+    /** Pairs both texts' groups into hunks. */
+    void tell_() {
+      const std::vector<Group> & olds = this->sides_[0].groups;
+      const std::vector<Group> & news = this->sides_[1].groups;
+      const uint32_t head = git_count_lines(this->sides_[0].data, 0, this->sides_[0].begin);
+      uint32_t oldSum = 0;
+      uint32_t newSum = 0;
+      for (size_t i = 0, j = 0; i < olds.size() || j < news.size();) {
+        const bool isOld = i < olds.size() && (j == news.size() || olds[i].at <= news[j].at);
+        const bool isNew = j < news.size() && (i == olds.size() || news[j].at <= olds[i].at);
+        const uint32_t at = head + static_cast<uint32_t>(isOld ? olds[i].at : news[j].at);
+        const uint32_t oldCount = isOld ? static_cast<uint32_t>(olds[i++].size) : 0;
+        const uint32_t newCount = isNew ? static_cast<uint32_t>(news[j++].size) : 0;
+        this->hunks.push_back({
+          .oldStart = at + oldSum + (oldCount != 0 ? 1U : 0U),
+          .oldCount = oldCount,
+          .newStart = at + newSum + (newCount != 0 ? 1U : 0U),
+          .newCount = newCount,
+        });
+        oldSum += oldCount;
+        newSum += newCount;
+      }
+    }
+
+    Side sides_[2];
+    bool wanted_ = false;  // the hunks are
+    std::vector<Line> lines_;  // by id
+    std::vector<Slot> slots_;
+    std::vector<uint64_t> filter_;  // a bit per key_ of a known line
+    std::vector<uint32_t> lacked_;
+    const uint32_t * x_ = nullptr;  // both texts' kept ids
+    const uint32_t * y_ = nullptr;
+    int32_t limit_ = 0;  // the cost git stops a search at
+    int32_t middle_ = 0;  // of reached_: the diagonal 0
+    std::vector<int32_t> reached_[2];  // how far each search is on each diagonal
+    std::vector<Box> boxes_;
+    std::vector<uint32_t> before_;  // where the last lines of the equal head begin, from its end back
+    std::vector<uint32_t> after_;  // where the first lines of the equal tail begin, from its start
+  };
+}  // namespace fast_fs_hash
+
+#endif

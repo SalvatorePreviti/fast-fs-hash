@@ -1,0 +1,51 @@
+/**
+ * git-lines-binding.h — gitLines(from, to, hunks): the line comparison on two buffers, for its tests.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_LINES_BINDING_H
+#define _FAST_FS_HASH_GIT_LINES_BINDING_H
+
+#include "core/napi-args.h"
+#include "core/napi-helpers.h"
+#include "git/git-lines-core.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+
+namespace fast_fs_hash {
+
+  /** (from, to, hunks) → { binary, removed, added, hunks: four numbers each } | null where only git can tell */
+  static Napi::Value bindGitLines(const Napi::CallbackInfo & info) {
+    const Napi::Env env = info.Env();
+    uint8_t * from = nullptr;
+    uint8_t * to = nullptr;
+    size_t fromSize = 0;
+    size_t toSize = 0;
+    if (
+      !fsh_get_bytes(env, info[0], "gitLines: from must be a Uint8Array", from, fromSize) ||
+      !fsh_get_bytes(env, info[1], "gitLines: to must be a Uint8Array", to, toSize)
+    ) [[unlikely]] {
+      return env.Undefined();
+    }
+    const std::string_view a(reinterpret_cast<char *>(from), fromSize);
+    const std::string_view b(reinterpret_cast<char *>(to), toSize);
+    GitLineDiff diff;
+    if (!diff.run(a, b, arg_bool_(info, 2))) [[unlikely]] {
+      return env.Null();
+    }
+    auto hunks = Napi::Uint32Array::New(env, diff.hunks.size() * 4);
+    if (!diff.hunks.empty()) {
+      std::memcpy(hunks.Data(), diff.hunks.data(), diff.hunks.size() * sizeof(GitHunk));
+    }
+    auto out = Napi::Object::New(env);
+    out.Set("binary", GitLineDiff::isBinary(a, b));
+    out.Set("removed", diff.removed);
+    out.Set("added", diff.added);
+    out.Set("hunks", hunks);
+    return out;
+  }
+}  // namespace fast_fs_hash
+
+#endif
