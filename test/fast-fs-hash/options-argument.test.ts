@@ -1,5 +1,11 @@
 import { GitRepository, watch, Watcher } from "fast-fs-hash";
-import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+
+import { GitCases } from "./_git-cases";
+
+const cases = new GitCases("options-argument");
+
+afterAll(() => cases.clean());
 
 describe("a call whose options name the path", () => {
   it.each([
@@ -60,13 +66,20 @@ describe("a call whose options name the path", () => {
   });
 
   it("takes null options as none in diff, as changes does", async () => {
-    const repository = new GitRepository();
+    const dir = cases.init();
+    cases.puts(dir, { a: "a\n" });
+    cases.git(dir, "add", "a");
+    cases.git(dir, "commit", "-qm", "c");
+    cases.puts(dir, { a: "b\n" });
+    const repository = cases.repository(dir);
+    const modified = /^:100644 100644 [\da-f]+ 0+ M\0a\0$/;
+
     // @ts-expect-error deliberate wrong type
-    expect(repository.diffSync(null)).toEqual(repository.diffSync());
+    expect(repository.diffSync(null)?.toString()).toMatch(modified);
     // @ts-expect-error deliberate wrong type
-    expect(await repository.diff(null)).toEqual(await repository.diff());
+    expect((await repository.diff(null))?.toString()).toMatch(modified);
     // @ts-expect-error deliberate wrong type
-    expect(repository.changesSync(null)).toEqual(repository.changesSync());
+    expect(repository.changesSync(null)?.toString()).toBe(" M a\0");
   });
 
   it.each(["HEAD", null])("throws a TypeError for names that is %j, never finding nothing", async (names) => {

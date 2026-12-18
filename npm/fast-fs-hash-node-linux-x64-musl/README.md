@@ -705,8 +705,8 @@ There is no answer where
 - `root` is no folder or in no repository, or the repository has a format or an extension this library does not read;
 - `GIT_COMMON_DIR` names another repository's directory, `core.worktree` leads to no folder, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` but between two revisions: there is no work tree, or `core.worktree` puts it
-  elsewhere than where its `.git` is;
+- for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` against the work tree: there is no
+  work tree, or `core.worktree` puts it elsewhere than where its `.git` is; for `diff` to the index: there is no work tree;
 - for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an
   include only git can follow.
 
@@ -769,7 +769,7 @@ const dirty = changes && changes.length > 0; // null: ask git
 
 `diff()` compares a commit or a tree with the work tree, the index or another one. Against the work tree it reads the
 index once, then at the same time compares the tree with it and asks the disk for each file it has, and reads only files
-whose size or time is not the index's. Two commits cost what their change costs, not the repository: a folder equal on both sides is not read.
+whose stat does not show them unchanged, as git's does. Two commits cost what their change costs, not the repository: a folder equal on both sides is not read.
 
 ```ts
 const branch = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
@@ -792,8 +792,9 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The answer is `null` where a revision names no object there is (a partial clone),
 where `git replace` replaced one unless `GIT_NO_REPLACE_OBJECTS` is set, where there is no merge base or more than one,
-where `filter` mixes letters of both cases, where `HEAD` has no commit yet but for `{ index: true }`, which then
-compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
+where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where `from` is left out or
+`mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without `mergeBase`, which then compares the
+index with nothing, and against the work tree where `changes()` is, or where the content of a
 file that a filter, an encoding or a CRLF rule converts would decide.
 
 ### Dispose

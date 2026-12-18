@@ -62,12 +62,10 @@ namespace fast_fs_hash {
 
   /** What every call has: each adds `run` and `result`, and is made from its function's arguments. */
   struct GitCall {
-    static constexpr bool WALK = false;
-
     /** Whether `call` may wait for the disk long: then it waits for the pool's walk limit. */
     template <typename Self>
     static bool walks(const Self & /*call*/) noexcept {
-      return Self::WALK;
+      return false;
     }
 
     /** What is wrong with the arguments after the handle; null: nothing. */
@@ -99,7 +97,7 @@ namespace fast_fs_hash {
 
   /** (handle, paths[], ignored) → string, an index into the JS side's GIT_STATUS_NAMES per character */
   struct GitStatusCall : GitCall {
-    static constexpr bool WALK = true;
+    static bool walks(const GitStatusCall & /*call*/) noexcept { return true; }
 
     explicit GitStatusCall(const Napi::CallbackInfo & info) :
       paths(git_texts_(info[1])), ignored(info[2].ToBoolean()) {}
@@ -117,7 +115,7 @@ namespace fast_fs_hash {
 
   /** (handle, paths[]) → string, a GIT_IGNORED_* per character */
   struct GitIgnoredCall : GitCall {
-    static constexpr bool WALK = true;
+    static bool walks(const GitIgnoredCall & /*call*/) noexcept { return true; }
 
     explicit GitIgnoredCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])) {}
 
@@ -133,7 +131,7 @@ namespace fast_fs_hash {
 
   /** (handle, paths[], name) → (string | null)[] */
   struct GitAttributeCall : GitCall {
-    static constexpr bool WALK = true;
+    static bool walks(const GitAttributeCall & /*call*/) noexcept { return true; }
 
     static const char * refusal(const Napi::CallbackInfo & info) {
       return info[2].IsString() && git_attribute_name_valid(info[2].As<Napi::String>().Utf8Value())
@@ -263,7 +261,8 @@ namespace fast_fs_hash {
     options.replaced = info[3].ToBoolean();
   }
 
-  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, refs/replace read) */
+  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, refs/replace read, history
+   *  elsewhere) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
     options.from = git_text_(info[1]);
     options.side = static_cast<GitDiffSide>(info[2].ToNumber().Uint32Value());
@@ -288,11 +287,7 @@ namespace fast_fs_hash {
   /** A call whose answer is the bytes `Run` writes → Buffer | null */
   template <typename Options, auto Run, bool walk>
   struct GitBytesCall : GitCall {
-    static constexpr bool WALK = walk;
-
-    static const char * refusal(const Napi::CallbackInfo & info) {
-      return walk || info[1].IsString() ? nullptr : "git: an id must be a string";
-    }
+    static bool walks(const GitBytesCall & /*call*/) noexcept { return walk; }
 
     explicit GitBytesCall(const Napi::CallbackInfo & info) { git_options_from_js_(info, this->options); }
 
@@ -316,11 +311,15 @@ namespace fast_fs_hash {
   using GitTrackedCall = GitBytesCall<GitTrackedOptions, git_tracked_run, true>;
   using GitUntrackedCall = GitBytesCall<GitUntrackedOptions, git_untracked_run, true>;
   using GitChangesCall = GitBytesCall<GitChangesOptions, git_changes_run, true>;
-  using GitShortIdCall = GitBytesCall<GitShortIdOptions, git_short_id_run, false>;
-  struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false> {
+  struct GitShortIdCall : GitBytesCall<GitShortIdOptions, git_short_id_run, false> {
     using GitBytesCall::GitBytesCall;
 
-    static const char * refusal(const Napi::CallbackInfo & /*info*/) { return nullptr; }
+    static const char * refusal(const Napi::CallbackInfo & info) {
+      return info[1].IsString() ? nullptr : "git: an id must be a string";
+    }
+  };
+  struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false> {
+    using GitBytesCall::GitBytesCall;
 
     /** Against the work tree it walks as changes() does; two trees or a tree and the index read no folder. */
     static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }

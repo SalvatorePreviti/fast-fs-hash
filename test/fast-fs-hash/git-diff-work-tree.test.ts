@@ -488,7 +488,9 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const id = cases.git(dir, "rev-parse", "HEAD");
     expect(ask({ GIT_GRAFT_FILE: "x" }, { from: id })).toBe("");
     expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id })).toBeNull();
-    expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBe("");
+    // git fails on a backend it does not know, and reads refs/replace through one it knows
+    expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBeNull();
+    expect(ask({ GIT_REFERENCE_BACKEND: "files" }, { from: id, to: "HEAD" })).toBeNull();
     expect(cases.repository(join(dir, ".git")).diffSync()).toBeNull();
 
     rmSync(join(dir, "a"));
@@ -508,9 +510,9 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(ask()).toBeNull();
     expect(ask({ GIT_NO_REPLACE_OBJECTS: "1" })).toBe("");
 
-    // where refs may be elsewhere, only a full id of the repository's hash answers: a shorter one may be a ref's name
+    // where grafts are named, only a full id of the repository's hash answers: a shorter one needs the names resolved
     const head = cases.git(dir, "rev-parse", "HEAD").trim();
-    const elsewhere = { GIT_REFERENCE_BACKEND: "files", GIT_NO_REPLACE_OBJECTS: "1" };
+    const elsewhere = { GIT_GRAFT_FILE: "x", GIT_NO_REPLACE_OBJECTS: "1" };
     expect(ask(elsewhere, { from: head, to: INDEX })).toBe("");
     // in a SHA-256 repository, 40 digits: the length of a SHA-1 id
     expect(ask(elsewhere, { from: head.slice(0, head.length === 64 ? 40 : 20), to: INDEX })).toBeNull();

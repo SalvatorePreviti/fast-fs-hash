@@ -182,7 +182,7 @@ export type GitDiffFormat = "raw" | "name-only" | "name-status";
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {
   /** The old side: a revision, a commit's, a tag's or a tree's. Default `"HEAD"`; where that has no commit yet,
-   *  `to: { index: true }` lists all the index holds as added, and other sides have no answer. */
+   *  `to: { index: true }` without `mergeBase` lists all the index holds as added, and other sides have no answer. */
   from?: string | undefined;
   /** `--merge-base`: the old side is the best common ancestor of `from` and of `to`, or `HEAD` where `to` is no
    *  revision. Default `false`. */

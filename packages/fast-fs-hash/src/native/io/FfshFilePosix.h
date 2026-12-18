@@ -82,7 +82,7 @@ namespace fast_fs_hash {
      *  never waited on. */
     static FfshFile open_regular(const char * path) noexcept {
       FfshFile file;
-      const int fd = open_eintr_(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      const int fd = open_rd(path, O_NONBLOCK);
       struct stat st;
       if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
         file.fd = fd;
@@ -728,15 +728,16 @@ namespace fast_fs_hash {
       return openat_eintr_(dir_fd, rel_path, O_RDONLY | O_CLOEXEC);
     }
 
-    static int open_rd(const char * path) noexcept {
+    /** `extra`: flags beside O_RDONLY | O_CLOEXEC (and O_NOATIME where it is allowed). */
+    static int open_rd(const char * path, int extra = 0) noexcept {
 #  ifdef __linux__
-      int fileFd = open_eintr_(path, O_RDONLY | O_CLOEXEC | O_NOATIME);
+      int fileFd = open_eintr_(path, O_RDONLY | O_CLOEXEC | O_NOATIME | extra);
       if (fileFd < 0 && errno == EPERM) [[unlikely]] {
-        fileFd = open_eintr_(path, O_RDONLY | O_CLOEXEC);
+        fileFd = open_eintr_(path, O_RDONLY | O_CLOEXEC | extra);
       }
       return fileFd;
 #  else
-      return open_eintr_(path, O_RDONLY | O_CLOEXEC);
+      return open_eintr_(path, O_RDONLY | O_CLOEXEC | extra);
 #  endif
     }
 

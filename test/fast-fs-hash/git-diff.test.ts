@@ -1062,7 +1062,7 @@ describe("GitRepository.diff: where only git can tell", () => {
     expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from: id, to: empty })).toBeNull();
   });
 
-  it("a filter of both cases; a letter or a format git has not, or a `to` neither text nor { index: true }, is an error", () => {
+  it("a filter of both cases; a letter or a format git has not, or a `to` neither text, { index: true } nor null, is an error", () => {
     const dir = made().dir;
     const options = { root: dir, env: ENV, from: "1".repeat(40), to: "1".repeat(40) };
     expect(new GitRepository({ ...options }).diffSync({ ...options, filter: "Ad" })).toBeNull();

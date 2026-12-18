@@ -591,6 +591,8 @@ export class GitRepository {
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`, or that
    *   sets `GIT_REPLACE_REF_BASE`, `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative `GIT_OBJECT_DIRECTORY`;
+   * - the environment sets `GIT_REFERENCE_BACKEND`; or `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is
+   *   asked or a side is no full id of the repository's hash;
    * - `filter` holds letters of both cases, which git's versions read apart;
    * - a name in `folders` is empty, absolute, or holds `.`, `..` or `//`; on macOS, also one whose letters are apart
    *   from their accents, as git joins them;
@@ -611,8 +613,8 @@ export class GitRepository {
    * const changed = list?.toString().split("\0").slice(0, -1);
    * const staged = await repository.diff({ to: { index: true } });
    * ```
-   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one
-   *  nor `{ index: true }`, or `folders` no array.
+   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
+   *  `{ index: true }` nor null, or `folders` no array.
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
     const args = this.#diffArgs(options);
@@ -652,7 +654,8 @@ export class GitRepository {
    * `undefined`: only git can tell, as for `@{1}`, `:/text`, `HEAD:./a`, a short id of several objects, or an object
    * that does not read.
    *
-   * `null` for the whole, here and in each method that takes a revision, also where commits are grafted; the repository
+   * `null` for the whole, here and in each method that takes a revision ({@link diff} answers full ids where grafts or
+   * a shallow file are named), also where commits are grafted; the repository
    * replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
    * `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE` or `GIT_REFERENCE_BACKEND`.
    *
@@ -840,7 +843,7 @@ export class GitRepository {
     const { refsElsewhere, historyElsewhere, objectsElsewhere, replaced } = this.#env;
     if (
       objectsElsewhere ||
-      (side === NATIVE_WORK_TREE && refsElsewhere) || // a submodule's HEAD
+      refsElsewhere || // refs where this does not read: refs/replace among them, and a submodule's HEAD
       filter === null ||
       from === ""
     ) {
