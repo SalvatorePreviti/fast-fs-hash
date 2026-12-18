@@ -173,18 +173,29 @@ export interface GitWorktree {
   readonly prunable: boolean;
 }
 
-/** How {@link GitRepository.diffTrees} lists a change, each field ended by a NUL, as `git diff -z` prints it:
+/** How {@link GitRepository.diff} lists a change, each field ended by a NUL, as `git diff -z` prints it:
  *  - `"raw"`: `:<mode> <mode> <id> <id> <status>`, the ids in full, then the name (`--raw --no-abbrev`);
  *  - `"name-only"`: the name;
- *  - `"name-status"`: the status, then the name. */
-export type GitDiffFormat = "raw" | "name-only" | "name-status";
+ *  - `"name-status"`: the status, then the name;
+ *  - `"numstat"`: the lines added and removed, `-` and `-` for a binary file, then the name, or an empty field, the old
+ *    name and the new one (`--numstat`);
+ *  - `"raw-numstat"`: every `"raw"` change, then every `"numstat"` one (`--raw --numstat`). */
+export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat";
 
-/** Options for {@link GitRepository.diffTrees}. */
-export interface GitDiffTreesOptions {
-  /** The old side: the full id of a commit, a tag or a tree. */
-  from: string;
-  /** The new side, as `from`. Default the index, as `git diff --cached <from>`. */
-  to?: string | undefined;
+/** Options for {@link GitRepository.diff}. */
+export interface GitDiffOptions {
+  /** The old side: a revision, a commit's, a tag's or a tree's. Default `"HEAD"`; where that has no commit yet,
+   *  `to: { index: true }` without `mergeBase` lists all the index holds as added, and other sides have no answer. */
+  from?: string | undefined;
+  /** `--merge-base`: the old side is the best common ancestor of `from` and of `to`, or `HEAD` where `to` is no
+   *  revision. Default `false`. */
+  mergeBase?: boolean | undefined;
+  /** The new side: a revision, as `from`, or `{ index: true }`, what is staged, as `git diff --cached`. Default the
+   *  work tree. */
+  to?: string | { readonly index: true } | undefined;
+  /** In the work tree: the files git neither tracks nor ignores are added ones, as after `git add --intent-to-add` of
+   *  them. Default `false`. */
+  untracked?: boolean | undefined;
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`). With a `*`, every

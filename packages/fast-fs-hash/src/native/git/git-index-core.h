@@ -24,6 +24,28 @@
 
 namespace fast_fs_hash {
 
+#ifdef _WIN32
+  /** An index file's bytes, read: git could not replace one that is mapped. None when it cannot be read. */
+  class GitIndexBytes {
+   public:
+    GitIndexBytes() = default;
+    explicit GitIndexBytes(const std::string & path) {
+      if (!git_read_file_(path, this->bytes_)) {
+        this->bytes_.clear();
+      }
+    }
+
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    const uint8_t * data() const noexcept { return reinterpret_cast<const uint8_t *>(this->bytes_.data()); }
+    size_t size() const noexcept { return this->bytes_.size(); }
+
+   private:
+    std::string bytes_;
+  };
+#else
+  using GitIndexBytes = FileMap;
+#endif
+
   /** git's index (gitformat-index(5), versions 2 to 4, split or sparse) as a tree is compared with it: its entries in
    *  order, and the id of each folder it knows to be unchanged since that tree was written. */
   class GitIndexTable : NonCopyable {
@@ -56,7 +78,7 @@ namespace fast_fs_hash {
     /** The index at `path`, a split one's shared part in `gitDir`; false when it cannot be read whole. */
     bool read(const std::string & path, const std::string & gitDir, size_t oidSize) {
       this->oidSize_ = oidSize;
-      this->map_ = FileMap(path);
+      this->map_ = GitIndexBytes(path);
       if (this->map_.size() == 0) {
         if (git_exists_(path)) {
           return false;
@@ -197,7 +219,7 @@ namespace fast_fs_hash {
 
    private:
     /** `link`: null for a shared index, which has neither one nor folders of its own. */
-    bool parse_(const FileMap & map, std::vector<Entry> & entries, GitIndexLink * link) {
+    bool parse_(const GitIndexBytes & map, std::vector<Entry> & entries, GitIndexLink * link) {
       const uint8_t * at = map.data();
       if (map.size() < 12 + this->oidSize_ || std::memcmp(at, "DIRC", 4) != 0) {
         return false;
@@ -406,7 +428,7 @@ namespace fast_fs_hash {
     /** The entries of the shared index at `path` with what this one, read as its own, deletes, replaces and adds. */
     bool join_(const std::string & path, const GitIndexLink & link) {
       std::vector<Entry> shared;
-      this->sharedMap_ = FileMap(path);
+      this->sharedMap_ = GitIndexBytes(path);
       if (!this->parse_(this->sharedMap_, shared, nullptr)) {
         return false;
       }
@@ -445,8 +467,8 @@ namespace fast_fs_hash {
     }
 
     size_t oidSize_ = 0;
-    FileMap map_;
-    FileMap sharedMap_;
+    GitIndexBytes map_;
+    GitIndexBytes sharedMap_;
     bool sparse_ = false;
     bool nameless_ = false;  // an entry of a split index replaces a shared one, whose name it has
     std::vector<Entry> entries_;

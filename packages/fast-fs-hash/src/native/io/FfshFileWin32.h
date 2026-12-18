@@ -150,6 +150,17 @@ namespace fast_fs_hash {
 
     FfshFile() noexcept = default;
 
+    /** `path` opened for reading only where it is a file on disk: a device name (`con`, `aux`, `com1`) opens the
+     *  device, which is never read. */
+    static FfshFile open_regular(const char * path) noexcept {
+      FfshFile file(path);
+      if (file && ::GetFileType(reinterpret_cast<HANDLE>(::_get_osfhandle(file.fd))) != FILE_TYPE_DISK) {
+        close_fd(file.fd);
+        file.fd = -1;
+      }
+      return file;
+    }
+
     ~FfshFile() noexcept {
       if (this->fd >= 0) {
         close_fd(this->fd);

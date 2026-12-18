@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { FORMATS, GitCases, INDEX } from "./_git-cases";
 
-const cases = new GitCases("git-cases-diff-trees");
+const cases = new GitCases("git-cases-diff");
 
 afterAll(() => cases.clean());
 
@@ -43,14 +43,14 @@ async function expectBothWays(
   return Buffer.from(status!, "latin1").toString().replaceAll("\0", " ").trimEnd();
 }
 
-describe.each(FORMATS)("GitRepository.diffTrees, %s", (_name, init) => {
+describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
   it("orders a name that is a file on one side and a folder on the other beside those that sort between", async () => {
     const dir = cases.init(...init);
     const from = treeOf(dir, plain(["a", "a-b", "a.c", "b/x", "b-c", "b0"]));
     const to = treeOf(dir, [...plain(["a/z", "a-b", "a.c", "b", "b-c", "b0"]), ...plain(["a/y/x", "a0"], "2\n")]);
     const folders = [["a"], ["a/"], ["b"], ["b/"], ["b/x"], ["a", "b"], ["a-b", "a"], ["a/y"], ["a/z/"]];
     expect(await expectBothWays(dir, from, to, folders)).toBe("D a A a/y/x A a/z A a0 A b D b/x");
-    expect(await cases.expectDiff(dir, { from })).toContain("a/y/x");
+    expect(await cases.expectDiff(dir, { from, to: INDEX })).toContain("a/y/x");
   });
 
   it("takes the folders asked as whole names: a start of one, a file as a folder, a submodule, stars", async () => {
@@ -187,15 +187,15 @@ describe.each(FORMATS)("GitRepository.diffTrees, %s", (_name, init) => {
     ] as const) {
       cases.git(dir, "config", key, value);
     }
-    const index = await cases.expectDiff(dir, { from });
+    const index = await cases.expectDiff(dir, { from, to: INDEX });
     expect(index).toBe(before);
     for (const root of ["d", ".git", ".git/objects"]) {
       const repository = cases.repository(`${dir}/${root}`);
-      expect(repository.diffTreesSync({ from, to })?.toString("latin1")).toBe(before);
-      expect(repository.diffTreesSync({ from })?.toString("latin1") ?? null).toBe(root === "d" ? index : null);
+      expect(repository.diffSync({ from, to })?.toString("latin1")).toBe(before);
+      expect(repository.diffSync({ from, to: INDEX })?.toString("latin1") ?? null).toBe(root === "d" ? index : null);
     }
     const folders = ["d"];
-    const below = cases.repository(`${dir}/d`).diffTreesSync({ from, to, folders })?.toString("latin1");
+    const below = cases.repository(`${dir}/d`).diffSync({ from, to, folders })?.toString("latin1");
     expect(below).toBe(await cases.expectDiff(dir, { from, to, folders }));
   });
 });

@@ -178,7 +178,7 @@ namespace fast_fs_hash {
   /** macOS O(1) entry count via getattrlist(ATTR_DIR_ENTRYCOUNT). Returns false
    *  (→ caller enumerates) when the path is missing or the volume doesn't supply
    *  the attribute (network / FAT / …). Counts every entry except "."/"..". */
-  inline bool count_dir_entrycount_apple_(const char * path, uint32_t & out, uint32_t options = 0) noexcept {
+  inline bool count_dir_entrycount_apple_(const char * path, uint32_t & out) noexcept {
     struct attrlist attrs;
     memset(&attrs, 0, sizeof(attrs));
     attrs.bitmapcount = ATTR_BIT_MAP_COUNT;
@@ -191,7 +191,7 @@ namespace fast_fs_hash {
       uint32_t entrycount;
     } buf;
 
-    if (::getattrlist(path, &attrs, &buf, sizeof(buf), options) != 0) {
+    if (::getattrlist(path, &attrs, &buf, sizeof(buf), 0) != 0) {
       return false;  // missing / inaccessible
     }
     if ((buf.returned.dirattr & ATTR_DIR_ENTRYCOUNT) == 0) {

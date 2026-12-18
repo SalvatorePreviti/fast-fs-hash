@@ -104,7 +104,7 @@ export type {
   GitConfigEntry,
   GitConfigOptions,
   GitDiffFormat,
-  GitDiffTreesOptions,
+  GitDiffOptions,
   GitFileStatus,
   GitLogOptions,
   GitObject,

@@ -1,28 +1,39 @@
 /**
  * git-diff-core.h — what changed between two trees, or a tree and the index, as git diff lists it, without a git
- * process: folders of one id are never read.
+ * process: folders of one id are never read. How any list of changes is written, the work tree's too.
  */
 
 #ifndef _FAST_FS_HASH_GIT_DIFF_CORE_H
 #define _FAST_FS_HASH_GIT_DIFF_CORE_H
 
 #include "core/NonCopyable.h"
+#include "core/ThreadPool.h"
+#include "core/WalkCrew.h"
 #include "git/GitRepository.h"
 #include "git/git-attribute-core.h"
+#include "git/git-config-core.h"
 #include "git/git-files.h"
+#include "git/git-history-core.h"
+#include "git/git-lines-core.h"
 #include "git/git-objects-core.h"
+#include "git/git-refs-core.h"
 #include "git/git-rename-core.h"
 #include "git/git-repository-core.h"
+#include "git/git-revision-core.h"
 #include "git/git-untracked-core.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -31,12 +42,22 @@ namespace fast_fs_hash {
   // GitDiffOptions::format: each value's index in the JS side's GIT_DIFF_FORMATS.
   inline constexpr uint8_t GIT_DIFF_RAW = 0;
   inline constexpr uint8_t GIT_DIFF_NAME_STATUS = 2;
+  inline constexpr uint8_t GIT_DIFF_NUMSTAT = 3;
+  inline constexpr uint8_t GIT_DIFF_RAW_NUMSTAT = 4;  // the raw lines, then the numstat ones
+
+  /** Whether `format` counts lines. */
+  inline constexpr bool git_diff_counts_(uint8_t format) noexcept { return format >= GIT_DIFF_NUMSTAT; }
+
+  /** What git diff compares a tree with: each value is the JS side's number for it. */
+  enum class GitDiffSide : uint8_t { WORK_TREE, INDEX, REVISION };
 
   struct GitDiffOptions {
-    std::string from;
-    std::string to;
+    std::string from;  // empty: HEAD, or nothing where git diff --cached compares with that, before the first commit
+    std::string to;  // of a REVISION
     bool fromNothing = false;  // in place of `from`: a HEAD with no commit yet
-    bool toIndex = false;
+    GitDiffSide side = GitDiffSide::WORK_TREE;
+    bool mergeBase = false;  // of `from` and `to`, or HEAD, in place of `from`
+    bool untracked = false;  // in the WORK_TREE: the files git neither tracks nor ignores are added ones
     uint8_t format = GIT_DIFF_RAW;
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
     bool renames = false;
@@ -44,7 +65,539 @@ namespace fast_fs_hash {
     std::vector<std::string> folders;  // unless everything
     std::string indexFile;  // empty: the one git reads
     bool replaced = true;  // git reads refs/replace
+    bool historyElsewhere = false;  // grafts or a shallow file named elsewhere: only full ids of this hash answer
   };
+
+  /** HEAD's commit in hex into `oid`, empty before the first one; false where only git can tell. */
+  inline bool git_head_(const GitSettings & settings, std::string & oid) {
+    GitRefStore refs(settings);
+    GitResolvedRef head = refs.resolve("HEAD");
+    if (refs.failed() || head.kind == GitRefValue::Kind::ABSENT) {
+      return false;
+    }
+    oid = head.kind == GitRefValue::Kind::OID ? std::move(head.oid) : std::string();
+    return true;
+  }
+
+  /** Puts full ids in place of the names in `options`, the merge base's where it is asked for; false where git diff
+   *  fails on them or only git can tell. */
+  inline bool git_diff_resolve_(const GitRepositoryObjects & objects, GitDiffOptions & options) {
+    uint8_t oid[GIT_OID_MAX];
+    const bool named = !options.from.empty();
+    const bool two = options.side == GitDiffSide::REVISION;
+    if (options.historyElsewhere) {  // full ids need no parent, nor a ref to be read
+      return named && !options.mergeBase && objects.id(options.from, oid) && (!two || objects.id(options.to, oid));
+    }
+    if (!named) {
+      if (!git_head_(*objects.settings, options.from)) {
+        return false;
+      }
+      if (options.from.empty()) {
+        options.fromNothing = options.side == GitDiffSide::INDEX && !options.mergeBase;
+        return options.fromNothing;
+      }
+    }
+    if (!options.mergeBase && objects.id(options.from, oid) && (!two || objects.id(options.to, oid))) {
+      return true;
+    }
+    const GitSettings & settings = *objects.settings;
+    GitRefStore refs(settings);
+    GitCommitTable commits(*objects.store);
+    GitRevisions revisions(refs, *objects.store, commits);
+    if (!commits.open(settings.place->commonDir, settings.config.commitGraph)) {
+      return false;
+    }
+    const auto resolve = [&](std::string & revision) {
+      if (revisions.resolve(revision, oid) != GitFound::YES) {
+        return false;
+      }
+      revision.clear();
+      git_append_hex_(revision, oid, objects.oidSize);
+      return true;
+    };
+    if (!resolve(options.from) || (two && !resolve(options.to))) {
+      return false;
+    }
+    if (!options.mergeBase) {
+      return true;
+    }
+    std::string other = options.to;
+    if (!two && !git_head_(settings, other)) {
+      return false;
+    }
+    uint32_t left = 0;
+    uint32_t right = 0;
+    const auto commitOf = [&](const std::string & id, uint32_t & commit) {
+      return objects.id(id, oid) && commits.peel(oid, GitGraphWord::LED_TO, commit) == GitFound::YES;
+    };
+    std::vector<uint32_t> bases;
+    if (
+      !commitOf(options.from, left) || !commitOf(other, right) || !git_merge_bases_(commits, left, right, bases) ||
+      bases.size() != 1  // git fails for none and for several
+    ) {
+      return false;
+    }
+    options.from.clear();
+    git_append_hex_(options.from, commits.id(bases.front()), objects.oidSize);
+    return true;
+  }
+
+  inline char git_diff_status_(uint32_t fromMode, uint32_t toMode) noexcept {
+    return fromMode == 0 ? 'A' : toMode == 0 ? 'D' : ((fromMode ^ toMode) & 0170000U) != 0 ? 'T' : 'M';
+  }
+
+  /** Changes as git diff prints them, one after the other. */
+  class GitDiffWriter : NonCopyable {
+   public:
+    GitDiffWriter(const GitDiffOptions & options, size_t oidSize, std::string & out) :
+      options_(options), oidSize_(oidSize), out_(out) {}
+
+    /** Whether `filter` lists a change of `status`: a `*` then writes every change. */
+    static bool lists(const std::string & filter, char status) noexcept {
+      return filter.empty() || filter.find(status) != std::string::npos;
+    }
+
+    /** Whether a change of `status` may be written: `filter` lists it, or has a `*`. */
+    static bool writes(const std::string & filter, char status) noexcept {
+      return lists(filter, status) || filter.find('*') != std::string::npos;
+    }
+
+    /** Whether git writes any of `changes`: under a `*`, none where the filter lists none. */
+    static bool writesAny(const std::string & filter, const GitDiffRecords & changes) noexcept {
+      return filter.find('*') == std::string::npos ||
+        std::ranges::any_of(changes.list, [&](const GitDiffRecord & record) {
+               return !record.moved && lists(filter, record.status);
+             });
+    }
+
+    /** `source`: what a renamed one was renamed from; `format`: the options', or one of raw-numstat's two. */
+    void write(const GitDiffRecord & record, std::string_view name, std::string_view source, uint8_t format) {
+      const std::string & filter = this->options_.filter;
+      this->listed_ = this->listed_ || lists(filter, record.status);
+      if (!writes(filter, record.status)) {
+        return;
+      }
+      std::string & out = this->out_;
+      if (format == GIT_DIFF_NUMSTAT) {
+        if (record.binary) {
+          out += "-\t-\t";
+        } else {
+          out += std::to_string(record.added);
+          out += '\t';
+          out += std::to_string(record.removed);
+          out += '\t';
+        }
+        if (record.status == 'R') {
+          out += '\0';
+          out += source;
+          out += '\0';
+        }
+        out += name;
+        out += '\0';
+        return;
+      }
+      if (format == GIT_DIFF_RAW) {
+        char modes[32];
+        out.append(
+          modes, static_cast<size_t>(std::snprintf(modes, sizeof(modes), ":%06o %06o ", record.fromMode, record.toMode))
+        );
+        git_append_hex_(out, record.from, this->oidSize_);
+        out += ' ';
+        static constexpr uint8_t ZEROS[GIT_OID_MAX]{};
+        git_append_hex_(out, record.unnamed ? ZEROS : record.to, this->oidSize_);
+        out += ' ';
+      }
+      if (format == GIT_DIFF_RAW || format == GIT_DIFF_NAME_STATUS) {
+        out += record.status;
+        if (record.status == 'R') {
+          const uint32_t percent = record.score * 100 / GIT_SCORE_MAX;
+          out += static_cast<char>('0' + (percent / 100));
+          out += static_cast<char>('0' + (percent / 10 % 10));
+          out += static_cast<char>('0' + (percent % 10));
+          out += '\0';
+          out += source;
+        }
+        out += '\0';
+      }
+      out += name;
+      out += '\0';
+    }
+
+    /** To call after the last one; false for more than a Buffer is to hold. Two trees stream their changes here, so
+     *  only now is it known whether a `*` filter listed one (writesAny tells it ahead for collected ones). */
+    bool close() {
+      if (!this->listed_ && this->options_.filter.find('*') != std::string::npos) {
+        this->out_.clear();
+      }
+      return this->out_.size() <= GIT_OBJECT_MAX;
+    }
+
+    size_t size() const noexcept { return this->out_.size(); }
+
+   private:
+    const GitDiffOptions & options_;
+    const size_t oidSize_;
+    std::string & out_;
+    bool listed_ = false;  // the filter listed one
+  };
+
+  /** What the attribute `diff` makes of each name's content where it is a regular file (git loads no driver for
+   *  another: its callers take the content alone there); `otherAlgorithm`, where given, each name's flag: its driver
+   *  may set diff.<name>.algorithm other than git's default, or the attribute cannot be told. */
+  inline std::vector<GitRenames::Content> git_diff_contents_(
+    GitRepository & repository,
+    GitRepositoryObjects & objects,
+    const GitDiffOptions & options,
+    const std::vector<std::string> & names,
+    std::vector<bool> * otherAlgorithm = nullptr
+  ) {
+    using Content = GitRenames::Content;
+    std::vector<Content> out(names.size(), Content::UNKNOWN);
+    if (otherAlgorithm != nullptr) {
+      otherAlgorithm->assign(names.size(), true);
+    }
+    // git reads the index's copy of a .gitattributes where it reads the index; between two revisions it reads none.
+    const bool indexed = options.side != GitDiffSide::REVISION;
+    if (!objects.settings->hasTree() || (indexed && !objects.readIndex(repository, options.indexFile))) {
+      return out;
+    }
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+    if (settings == nullptr) {
+      return out;
+    }
+    // A driver's diff.<name>.binary (true, false or auto: the content tells, as unset) and diff.<name>.algorithm,
+    // the last one set of each
+    struct Driver {
+      Content binary = Content::AUTO;
+      bool otherAlgorithm = false;
+    };
+    std::unordered_map<std::string_view, Driver> drivers;
+    for (const auto & [key, value] : settings->entries.list) {
+      static constexpr std::string_view SECTION = "diff.";
+      const std::string_view rest = std::string_view(key).substr(std::min(key.size(), SECTION.size()));
+      const size_t dot = rest.rfind('.');
+      if (!key.starts_with(SECTION) || dot == std::string_view::npos || dot == 0) {
+        continue;
+      }
+      const std::string_view name = rest.substr(dot + 1);
+      const std::string text = value.value_or(std::string());
+      if (name == "binary") {
+        drivers[rest.substr(0, dot)].binary = value.has_value() && git_config_is_word_(text, "auto") ? Content::AUTO
+          : !git_config_is_bool_(value)                                                              ? Content::UNKNOWN
+          : git_config_bool_(text, !value.has_value())                                               ? Content::BINARY
+                                                                                                     : Content::TEXT;
+      } else if (name == "algorithm") {
+        drivers[rest.substr(0, dot)].otherAlgorithm =
+          !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
+      }
+    }
+    const std::string & top = settings->place->top;
+    GitIndexObjects copies(repository, settings);
+    const auto inIndex = [&](const std::string & name, std::string & text) {
+      return indexed ? copies.copy(objects.index, name, text) : GitIndexCopy::NONE;
+    };
+    GitAttributeValues values(repository, *settings, top, inIndex, {"diff"});
+    for (size_t i = 0; i < names.size(); ++i) {
+      if (values.resolve(top + "/" + names[i])) {
+        const std::string_view state = values.state(0);
+        const auto * const is = state.data();  // the address: `diff=set` names a driver git's config describes
+        const bool unspecified =
+          is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !repository.system().attributesUnknown);
+        const bool set = is == GIT_ATTRIBUTE_SET.data();
+        const bool unset = is == GIT_ATTRIBUTE_UNSET.data();
+        // a driver only for a value: set, unset and unspecified name none, whatever a driver of their text says
+        const auto driver = is == nullptr || set || unset || unspecified ? drivers.end() : drivers.find(state);
+        out[i] = set                ? Content::TEXT
+          : unset                   ? Content::BINARY
+          : unspecified             ? Content::AUTO
+          : is == nullptr           ? Content::UNKNOWN
+          : driver == drivers.end() ? Content::AUTO  // a driver that does not say
+                                    : driver->second.binary;
+        if (otherAlgorithm != nullptr) {
+          (*otherAlgorithm)[i] =
+            out[i] == Content::UNKNOWN || (driver != drivers.end() && driver->second.otherAlgorithm);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The lines each change written adds and removes, into its record, as git diff --numstat counts them. */
+  class GitDiffCounts : NonCopyable {
+   public:
+    /** A change to count, or (NONE) the first task: all of them. */
+    struct Task {
+      uint32_t item = GitDiffRecord::NONE;
+    };
+
+    /** `disk`: GitRenames'. */
+    GitDiffCounts(
+      GitRepository & repository,
+      GitRepositoryObjects & objects,
+      const GitDiffOptions & options,
+      GitDiffRecords & changes,
+      const GitRenames::DiskReader & disk
+    ) :
+      repository_(repository), objects_(objects), options_(options), changes_(changes), disk_(disk) {}
+
+    /** False where only git can tell: then some records may be counted, others not. */
+    bool run(ThreadPool * pool) {
+      const std::vector<GitDiffRecord> & records = this->changes_.list;
+      std::vector<uint32_t> written;  // each takes its old path's driver's algorithm in git, an unmerged one too
+      for (uint32_t i = 0; i < records.size(); ++i) {
+        const GitDiffRecord & record = records[i];
+        if (!record.moved && GitDiffWriter::writes(this->options_.filter, record.status)) {
+          written.push_back(i);
+          if (record.status != 'U') {  // git counts nothing of an unmerged one: 0 and 0
+            this->items_.push_back({.record = i});
+          }
+        }
+      }
+      if (this->items_.empty()) {
+        return true;
+      }
+      if (!this->defaults_()) {
+        return false;
+      }
+      std::vector<std::string> names;
+      names.reserve(records.size());
+      for (const GitDiffRecord & record : records) {
+        names.emplace_back(this->changes_.nameOf(record));
+      }
+      std::vector<bool> otherAlgorithm;
+      this->contents_ = git_diff_contents_(this->repository_, this->objects_, this->options_, names, &otherAlgorithm);
+      for (const uint32_t i : written) {
+        // git takes the algorithm of the old path's driver, then keeps it for every file counted after
+        const uint32_t source = records[i].source;
+        if (otherAlgorithm[source == GitDiffRecord::NONE ? i : source]) {
+          return false;
+        }
+      }
+      for (Item & item : this->items_) {
+        if (!this->weigh_(item)) {
+          return false;
+        }
+      }
+      std::ranges::sort(this->items_, {}, &Item::weight);  // the largest last, which a crew takes first
+      if (pool == nullptr) {
+        for (uint32_t i = static_cast<uint32_t>(this->items_.size()); i-- > 0;) {
+          this->visit({.item = i}, 0);
+        }
+      } else {
+        ThreadPool::long_task();
+        this->crew_ = new Crew(*pool, *this);  // gone with its last thread
+        this->crew_->run({Task{}});
+      }
+      return !this->failed_.load(std::memory_order_relaxed);
+    }
+
+    /** The crew's. */
+    void visit(const Task & task, int thread) noexcept {
+      if (task.item == GitDiffRecord::NONE) {
+        std::vector<Task> tasks(this->items_.size());
+        for (uint32_t i = 0; i < tasks.size(); ++i) {
+          tasks[i].item = i;
+        }
+        this->crew_->push(tasks);
+      } else if (!this->failed_.load(std::memory_order_relaxed) && !this->count_(this->items_[task.item], thread)) {
+        this->failed_.store(true, std::memory_order_relaxed);
+      }
+    }
+
+   private:
+    using Content = GitRenames::Content;
+    using Crew = WalkCrew<GitDiffCounts, Task, 5>;
+
+    struct Item {
+      uint32_t record;
+      uint64_t weight = 0;  // both sides' bytes
+      GitObject from;  // as far as finding its size read it, while within HELD_MAX
+      GitObject to;
+    };
+
+    // The sizes of the bytes items keep from weighing (each held in at most twice its size where the store's exact
+    // copy could be made), before any is counted: past it, read again when counted
+    static constexpr uint64_t HELD_MAX = uint64_t{32} << 20;
+
+    /** Whether the config leaves the counts to git's default: diff.algorithm myers, core.bigFileThreshold unset. */
+    bool defaults_() {
+      const std::shared_ptr<const GitSettings> settings = git_config_run(this->repository_, GitConfigFiles::ALL);
+      if (settings == nullptr) {
+        return false;
+      }
+      std::optional<std::string> algorithm = "myers";
+      for (const auto & [key, value] : settings->entries.list) {
+        if (key == "core.bigfilethreshold") {
+          return false;  // files past it binary, which no default here is
+        }
+        if (key == "diff.algorithm") {
+          algorithm = value;
+        }
+      }
+      return algorithm && (git_config_is_word_(*algorithm, "myers") || git_config_is_word_(*algorithm, "default"));
+    }
+
+    /** Whether the side's bytes come from an object. */
+    static bool stored_(const GitDiffRecord & record, bool to) noexcept {
+      const uint32_t mode = to ? record.toMode : record.fromMode;
+      return mode != 0 && (mode >> 12) != GIT_MODE_TYPE_GITLINK && !(to && record.disk);
+    }
+
+    /** Whether the side is a submodule's commit. */
+    static bool gitlink_(const GitDiffRecord & record, bool to) noexcept {
+      return ((to ? record.toMode : record.fromMode) >> 12) == GIT_MODE_TYPE_GITLINK;
+    }
+
+    /** `item`'s weight, finding the size of each side an object holds. */
+    bool weigh_(Item & item) {
+      const GitDiffRecord & record = this->changes_.list[item.record];
+      GitObjectStore & store = *this->objects_.store;
+      for (const bool to : {false, true}) {
+        GitObject & object = to ? item.to : item.from;
+        if (stored_(record, to)) {
+          if (!store.readSize(to ? record.to : record.from, object)) {
+            return false;
+          }
+          item.weight += object.size;
+          if (object.bytes != nullptr) {  // read whole as small: kept while their sizes stay within HELD_MAX
+            if (this->held_ + object.size > HELD_MAX) {
+              object.bytes = nullptr;
+            } else {
+              this->held_ += object.size;
+            }
+          }
+        }
+      }
+      item.weight += record.disk ? record.size : 0;
+      return true;
+    }
+
+    /** A side's text into `text`, held by `object` or by `line` (a submodule's); false where only git can tell. */
+    bool read_(const GitDiffRecord & record, bool to, GitObject & object, std::string & line, std::string_view & text) {
+      const uint32_t mode = to ? record.toMode : record.fromMode;
+      if (mode == 0) {
+        return true;
+      }
+      if (gitlink_(record, to) && !(to && record.disk)) {
+        line = "Subproject commit ";
+        git_append_hex_(line, to ? record.to : record.from, this->objects_.oidSize);
+        line += '\n';
+        text = line;
+        return true;
+      }
+      if (!object.bytes) {
+        if (to && record.disk) {
+          if (!this->disk_(record, object)) {
+            return false;
+          }
+        } else {
+          const std::scoped_lock lock(this->store_);
+          if (!this->objects_.store->read(to ? record.to : record.from, object)) {
+            return false;
+          }
+        }
+      }
+      text = object.text();
+      return object.type == GIT_OBJECT_BLOB;
+    }
+
+    /** Whether git takes a side for binary: so its path's `diff` attribute says, else a NUL in its first bytes. */
+    static bool binary_(Content content, std::string_view text) noexcept {
+      return content == Content::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
+    }
+
+    bool count_(Item & item, int thread) {
+      GitDiffRecord & record = this->changes_.list[item.record];
+      const Content fromContent = this->contents_[record.source == GitDiffRecord::NONE ? item.record : record.source];
+      const Content toContent = this->contents_[item.record];
+      std::string fromLine;
+      std::string toLine;
+      std::string_view from;
+      std::string_view to;
+      if (
+        fromContent == Content::UNKNOWN || toContent == Content::UNKNOWN ||
+        !this->read_(record, false, item.from, fromLine, from) || !this->read_(record, true, item.to, toLine, to)
+      ) {
+        return false;
+      }
+      if (record.disk && gitlink_(record, true) && gitlink_(record, false) && from == to) {
+        return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
+      }
+      // git loads a diff driver only for a regular file: a link or a submodule is binary by its content alone
+      const auto content = [](Content attribute, uint32_t mode) {
+        return (mode & 0170000U) == 0100000U ? attribute : Content::AUTO;
+      };
+      record.binary =
+        binary_(content(fromContent, record.fromMode), from) || binary_(content(toContent, record.toMode), to);
+      GitLineDiff & lines = this->lines_[thread];
+      if (!record.binary && !lines.run(from, to, false)) {
+        return false;
+      }
+      record.added = record.binary ? 0 : lines.added;
+      record.removed = record.binary ? 0 : lines.removed;
+      item.from = GitObject();
+      item.to = GitObject();
+      return true;
+    }
+
+    uint64_t held_ = 0;  // the sizes of the bytes items keep, weigh_'s
+    GitRepository & repository_;
+    GitRepositoryObjects & objects_;
+    const GitDiffOptions & options_;
+    GitDiffRecords & changes_;
+    const GitRenames::DiskReader & disk_;
+    std::vector<Item> items_;
+    std::vector<Content> contents_;  // of each record's name
+    std::mutex store_;  // the object store's reads, one at a time
+    std::array<GitLineDiff, Crew::THREADS> lines_;  // a thread's
+    Crew * crew_ = nullptr;
+    std::atomic<bool> failed_{false};
+  };
+
+  /** Writes `changes`, all there are, into `out`, those that are renames as such where the options ask, the lines
+   *  counted where the format has them (on `pool`, null: on this thread); false where only git can tell. `disk`:
+   *  GitRenames'. */
+  inline bool git_diff_write_(
+    GitRepository & repository,
+    GitRepositoryObjects & objects,
+    const GitDiffOptions & options,
+    GitDiffRecords & changes,
+    const GitRenames::DiskReader & disk,
+    ThreadPool * pool,
+    std::string & out
+  ) {
+    if (options.renames) {
+      const auto contents = [&](const std::vector<std::string> & names) {
+        return git_diff_contents_(repository, objects, options, names);
+      };
+      if (!GitRenames(*objects.store, changes, contents, disk).run()) {
+        return false;
+      }
+    }
+    if (!GitDiffWriter::writesAny(options.filter, changes)) {
+      return true;  // nothing written, nothing counted
+    }
+    if (git_diff_counts_(options.format) && !GitDiffCounts(repository, objects, options, changes, disk).run(pool)) {
+      return false;
+    }
+    GitDiffWriter writer(options, objects.oidSize, out);
+    const auto pass = [&](uint8_t format) {
+      for (const GitDiffRecord & record : changes.list) {
+        if (!record.moved) {
+          const bool renamed = record.source != GitDiffRecord::NONE;
+          const std::string_view source = renamed ? changes.nameOf(changes.list[record.source]) : std::string_view();
+          writer.write(record, changes.nameOf(record), source, format);
+        }
+      }
+    };
+    if (options.format == GIT_DIFF_RAW_NUMSTAT) {
+      pass(GIT_DIFF_RAW);
+      pass(GIT_DIFF_NUMSTAT);
+    } else {
+      pass(options.format);
+    }
+    return writer.close();
+  }
 
   class GitTreeDiff : NonCopyable {
    public:
@@ -55,56 +608,22 @@ namespace fast_fs_hash {
       store_(objects.store.get()),
       index_(objects.index) {}
 
-    /** The answer into `out`; false where only git can tell. */
-    bool run(std::string & out) {
-      const GitDiffOptions & options = this->options_;
-      uint8_t from[GIT_OID_MAX];
-      uint8_t to[GIT_OID_MAX];
-      Frame first{.whole = options.everything};
-      if (
-        !this->readFolders_() ||
-        (!options.fromNothing &&
-         (!this->objects_.id(options.from, from) || !this->store_->readTree(from, first.from.object, from)))
-      ) {
-        return false;
+    /** The answer into `out`, its lines counted on `pool` (null: on this thread); false where only git can tell. */
+    bool run(std::string & out, ThreadPool * pool) {
+      if (this->options_.renames || git_diff_counts_(this->options_.format)) {
+        GitDiffRecords changes;
+        return this->collect(changes) &&
+          git_diff_write_(this->repository_, this->objects_, this->options_, changes, nullptr, pool, out);
       }
-      if (!options.fromNothing) {
-        setTree_(first.from);
-      }
-      bool same = false;
-      if (options.toIndex) {
-        if (!this->objects_.readIndex(this->repository_, options.indexFile)) {
-          return false;
-        }
-        first.to.kind = Side::Kind::INDEX;
-        first.to.high = static_cast<uint32_t>(this->index_.entries().size());
-        first.to.folder = this->index_.root();
-        if (first.to.folder != GitIndexTable::NONE) {
-          const GitIndexTable::Folder & all = this->index_.folder(first.to.folder);
-          same =
-            !options.fromNothing && all.oid != nullptr && all.entries == first.to.high && this->sameOid_(all.oid, from);
-        }
-      } else {
-        if (!this->objects_.id(options.to, to) || !this->store_->readTree(to, first.to.object, to)) {
-          return false;
-        }
-        setTree_(first.to);
-        same = this->sameOid_(from, to);
-      }
-      this->out_ = &out;
-      if (same) {
-        return true;
-      }
-      if (!this->walk_(std::move(first))) {
-        return false;
-      }
-      if (options.renames && !this->writeRenamed_()) {
-        return false;
-      }
-      if (!this->listed_ && options.filter.find('*') != std::string::npos) {
-        out.clear();
-      }
-      return out.size() <= GIT_OBJECT_MAX;
+      GitDiffWriter writer(this->options_, this->store_->oidSize(), out);
+      this->writer_ = &writer;
+      return this->compare_() && writer.close();
+    }
+
+    /** Every change into `changes`, whatever the filter; false where only git can tell. */
+    bool collect(GitDiffRecords & changes) {
+      this->changes_ = &changes;
+      return this->compare_();
     }
 
    private:
@@ -148,6 +667,44 @@ namespace fast_fs_hash {
       std::string name;
       bool folder;  // ended in `/`: matches no file
     };
+
+    bool compare_() {
+      const GitDiffOptions & options = this->options_;
+      uint8_t from[GIT_OID_MAX];
+      uint8_t to[GIT_OID_MAX];
+      Frame first{.whole = options.everything};
+      if (
+        !this->readFolders_() ||
+        (!options.fromNothing &&
+         (!this->objects_.id(options.from, from) || !this->store_->readTree(from, first.from.object, from)))
+      ) {
+        return false;
+      }
+      if (!options.fromNothing) {
+        setTree_(first.from);
+      }
+      bool same = false;
+      if (options.side == GitDiffSide::INDEX) {
+        if (!this->objects_.readIndex(this->repository_, options.indexFile)) {
+          return false;
+        }
+        first.to.kind = Side::Kind::INDEX;
+        first.to.high = static_cast<uint32_t>(this->index_.entries().size());
+        first.to.folder = this->index_.root();
+        if (first.to.folder != GitIndexTable::NONE) {
+          const GitIndexTable::Folder & all = this->index_.folder(first.to.folder);
+          same =
+            !options.fromNothing && all.oid != nullptr && all.entries == first.to.high && this->sameOid_(all.oid, from);
+        }
+      } else {
+        if (!this->objects_.id(options.to, to) || !this->store_->readTree(to, first.to.object, to)) {
+          return false;
+        }
+        setTree_(first.to);
+        same = this->sameOid_(from, to);
+      }
+      return same || this->walk_(std::move(first));
+    }
 
     static void setTree_(Side & side) noexcept {
       side.kind = Side::Kind::TREE;
@@ -365,9 +922,8 @@ namespace fast_fs_hash {
 
     /** A file changed, its path in path_. */
     bool take_(const Item & from, const Item & to) {
-      GitDiffRecord record;
-      record.name = this->names_.size();
-      record.nameSize = this->path_.size();
+      GitDiffRecord alone;
+      GitDiffRecord & record = this->changes_ == nullptr ? alone : this->changes_->add(this->path_);
       record.fromMode = from.mode;
       record.toMode = to.unmerged ? 0 : to.mode;
       if (from.mode != 0) {
@@ -376,108 +932,12 @@ namespace fast_fs_hash {
       if (record.toMode != 0) {
         std::memcpy(record.to, to.oid, this->store_->oidSize());
       }
-      record.status = to.unmerged                 ? 'U'
-        : from.mode == 0                          ? 'A'
-        : to.mode == 0                            ? 'D'
-        : ((from.mode ^ to.mode) & 0170000U) != 0 ? 'T'
-                                                  : 'M';
-      if (this->options_.renames) {
-        this->names_ += this->path_;
-        this->records_.push_back(record);
-      } else {
-        this->write_(record, this->path_, {});
+      record.status = to.unmerged ? 'U' : git_diff_status_(from.mode, to.mode);
+      if (this->changes_ != nullptr) {
+        return this->changes_->names.size() <= GIT_OBJECT_MAX;
       }
-      return this->names_.size() + this->out_->size() <= GIT_OBJECT_MAX;
-    }
-
-    void write_(const GitDiffRecord & record, std::string_view name, std::string_view source) {
-      const std::string & filter = this->options_.filter;
-      const bool listed = filter.empty() || filter.find(record.status) != std::string::npos;
-      this->listed_ = this->listed_ || listed;
-      if (!listed && filter.find('*') == std::string::npos) {
-        return;
-      }
-      std::string & out = *this->out_;
-      if (this->options_.format == GIT_DIFF_RAW) {
-        char modes[32];
-        out.append(
-          modes, static_cast<size_t>(std::snprintf(modes, sizeof(modes), ":%06o %06o ", record.fromMode, record.toMode))
-        );
-        git_append_hex_(out, record.from, this->store_->oidSize());
-        out += ' ';
-        git_append_hex_(out, record.to, this->store_->oidSize());
-        out += ' ';
-      }
-      if (this->options_.format == GIT_DIFF_RAW || this->options_.format == GIT_DIFF_NAME_STATUS) {
-        out += record.status;
-        if (record.status == 'R') {
-          const uint32_t percent = record.score * 100 / GIT_SCORE_MAX;
-          out += static_cast<char>('0' + (percent / 100));
-          out += static_cast<char>('0' + (percent / 10 % 10));
-          out += static_cast<char>('0' + (percent % 10));
-          out += '\0';
-          out += source;
-        }
-        out += '\0';
-      }
-      out += name;
-      out += '\0';
-    }
-
-    bool writeRenamed_() {
-      const auto contents = [this](const std::vector<std::string> & names) {
-        return this->contentsOf_(names);
-      };
-      if (!GitRenames(*this->store_, this->records_, this->names_, contents).run()) {
-        return false;
-      }
-      const auto nameOf = [this](const GitDiffRecord & record) {
-        return std::string_view(this->names_).substr(record.name, record.nameSize);
-      };
-      for (const GitDiffRecord & record : this->records_) {
-        if (!record.moved) {
-          this->write_(
-            record,
-            nameOf(record),
-            record.source == GitDiffRecord::NONE ? std::string_view() : nameOf(this->records_[record.source])
-          );
-        }
-      }
-      return true;
-    }
-
-    /** What the attribute `diff` makes of each file's content. */
-    std::vector<GitRenames::Content> contentsOf_(const std::vector<std::string> & names) {
-      using Content = GitRenames::Content;
-      std::vector<Content> out(names.size(), Content::UNKNOWN);
-      GitRepository & repository = this->repository_;
-      if (!this->objects_.settings->hasTree()) {
-        return out;
-      }
-      const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-      if (settings == nullptr) {
-        return out;
-      }
-      const std::string & top = settings->place->top;
-      GitIndexObjects objects(repository, settings);
-      // git reads the index's copy only where it compares with the index; it reads no index between two trees.
-      const auto inIndex = [this, &objects](const std::string & name, std::string & text) {
-        return this->options_.toIndex ? objects.copy(this->index_, name, text) : GitIndexCopy::NONE;
-      };
-      GitAttributeValues values(repository, *settings, top, inIndex, {"diff"});
-      for (size_t i = 0; i < names.size(); ++i) {
-        if (values.resolve(top + "/" + names[i])) {
-          const std::string_view state = values.state(0);
-          const auto * const is = state.data();  // the address: `diff=set` names a driver git's config describes
-          const bool unspecified =
-            is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !repository.system().attributesUnknown);
-          out[i] = is == GIT_ATTRIBUTE_SET.data() ? Content::TEXT
-            : is == GIT_ATTRIBUTE_UNSET.data()    ? Content::BINARY
-            : unspecified                         ? Content::AUTO
-                                                  : Content::UNKNOWN;
-        }
-      }
-      return out;
+      this->writer_->write(record, this->path_, {}, this->options_.format);
+      return this->writer_->size() <= GIT_OBJECT_MAX;
     }
 
     const GitDiffOptions & options_;
@@ -487,18 +947,9 @@ namespace fast_fs_hash {
     const GitIndexTable & index_;
     std::vector<Asked> asked_;
     std::string path_;
-    std::string names_;  // the records'
-    std::vector<GitDiffRecord> records_;  // with renames: the changes in order, written once their sources are known
-    std::string * out_ = nullptr;
-    bool listed_ = false;  // the filter let one through
+    GitDiffWriter * writer_ = nullptr;  // where the changes go, or
+    GitDiffRecords * changes_ = nullptr;
   };
-
-  /** options' answer into `out`; false where only git can tell. */
-  inline bool git_diff_run(GitRepository & repository, const GitDiffOptions & options, std::string & out) {
-    GitRepositoryObjects objects;
-    return objects.open(repository, repository.open(GitConfigFiles::WORKTREE), options.replaced) &&
-      GitTreeDiff(repository, objects, options).run(out);
-  }
 
 }  // namespace fast_fs_hash
 

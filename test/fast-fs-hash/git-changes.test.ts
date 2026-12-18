@@ -346,6 +346,42 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     expect(changed(dir)).toEqual(expected);
   });
 
+  // Where the volume folds them, the index's names are found all the same
+  it.each(["all", "normal"] as const)(
+    "finds a file or folder renamed to a name a volume may fold to its own: %s",
+    (untracked) => {
+      const dir = init(...format);
+      git(dir, ["config", "core.ignoreCase", "true"]);
+      put(dir, {
+        "in/fix": "1\n",
+        "in/other": "1\n",
+        "Kit/a": "1\n",
+        "s/strasse": "1\n",
+        "t/gross/a": "1\n",
+        "u/a": "1\n",
+        "v/Up/a": "1\n",
+      });
+      commitAll(dir);
+      for (const [from, to] of [
+        ["in/fix", "in/\u{fb01}x"],
+        ["Kit", "\u{212a}it"],
+        ["s/strasse", "s/stra\u{df}e"],
+        ["t/gross", "t/gro\u{df}"],
+        ["u/a", "u/A"],
+        ["v/Up", "v/uP"],
+      ] as const) {
+        renameSync(join(dir, from), join(dir, "moving"));
+        renameSync(join(dir, "moving"), join(dir, to));
+      }
+      put(dir, { "v/uP/new": "1\n" });
+      const expected = printed(dir, { untracked });
+      expect(expected).toEqual(expect.arrayContaining(["?? in/\u{fb01}x", "?? s/stra\u{df}e"]));
+      expect(changed(dir, { untracked })).toEqual(expected);
+      const folders = ["in", "s/"];
+      expect(changed(dir, { untracked, folders })).toEqual(printed(dir, { untracked, folders }));
+    },
+  );
+
   it("gives nothing of a work tree as committed, the main one or a linked one", () => {
     const dir = init(...format);
     put(dir, { "a/b/c": "1\n", "a/d": "1\n", e: "1\n" });
@@ -370,14 +406,24 @@ describe("GitRepository.changes: submodules", () => {
     put(module, { file: "1\n", "in/file": "1\n" });
     commitAll(module);
     dir = init();
-    const names = ["all", "clean", "commit", "deleted", "dirty", "emptied", "file", "hidden", "new", "no-git", "outer"];
-    for (const name of [...names, "outer/inner", "staged"]) {
-      cpSync(module, join(dir, "sub", name), { recursive: true });
+    const embed = (...names: readonly string[]) => {
+      for (const name of names) {
+        cpSync(module, join(dir, "sub", name), { recursive: true });
+      }
+    };
+    embed("all", "clean", "commit", "deleted", "emptied", "file", "hidden", "no-git", "outer", "outer/inner", "staged");
+    embed("becomes-file/in", "becomes-link/in");
+    // Their repository in .git/modules, a `.git` file and core.worktree between them
+    for (const name of ["dirty", "new", "same"]) {
+      git(dir, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", module, `sub/${name}`]);
     }
     git(join(dir, "sub/outer"), ["add", "inner"]);
     commitIn("sub/outer");
-    put(dir, { ".gitmodules": '[submodule "clean"]\n\tpath = sub/clean\n\turl = ./x\n' });
+    appendFileSync(join(dir, ".gitmodules"), '[submodule "clean"]\n\tpath = sub/clean\n\turl = ./x\n');
     commitAll(dir);
+
+    embed("intended", "intended-dirty", "intended-file", "intended-gone");
+    git(dir, ["add", "-N", "sub"]);
 
     commitIn("sub/commit");
     commitIn("sub/staged");
@@ -387,14 +433,20 @@ describe("GitRepository.changes: submodules", () => {
       "sub/beside": "1\n",
       "sub/dirty/in/file": "2\n",
       "sub/hidden/new": "1\n",
+      "sub/intended-dirty/file": "2\n",
       "sub/new/new": "1\n",
       "sub/outer/inner/file": "2\n",
     });
     appendFileSync(join(dir, "sub/all/.git/config"), "[status]\n\tshowUntrackedFiles = all\n");
     appendFileSync(join(dir, "sub/hidden/.git/config"), "[status]\n\tshowUntrackedFiles = no\n");
-    remove(dir, "sub/deleted", "sub/emptied", "sub/file", "sub/no-git/.git");
+    renameSync(join(dir, "sub/becomes-link"), join(dir, "sub/moved"));
+    remove(dir, "sub/becomes-file", "sub/deleted", "sub/emptied", "sub/file", "sub/no-git/.git");
+    remove(dir, "sub/intended-file", "sub/intended-gone");
     mkdirSync(join(dir, "sub/emptied"));
-    put(dir, { "sub/file": "1\n" });
+    put(dir, { "sub/becomes-file": "1\n", "sub/file": "1\n", "sub/intended-file": "1\n" });
+    if (!isWindows) {
+      symlinkSync("moved", join(dir, "sub/becomes-link"));
+    }
   });
 
   it.each(MODES)("prints what git status does with untracked files: %s", async (untracked) => {
@@ -414,9 +466,30 @@ describe("GitRepository.changes: submodules", () => {
     expect(changed(dir, { untracked }, configured("diff.ignoreSubmodules", "all"))).toBeNull();
     expect(changed(dir, { untracked }, configured("submodule.clean.ignore", "none"))).toBeNull();
     const own = untracked === "no" ? [] : ["all", "new"];
-    const dirty = ["commit", "dirty", "outer", ...own].map((name) => ` M sub/${name}`);
-    expect(expected).toEqual(expect.arrayContaining([...dirty, " D sub/deleted", " T sub/file", "M  sub/staged"]));
-    expect(expected).toHaveLength(dirty.length + (untracked === "no" ? 4 : 5));
+    const beside = [
+      "becomes-file",
+      ...(isWindows ? [] : ["becomes-link"]),
+      "beside",
+      untracked === "all" ? "moved/in/" : "moved/",
+    ];
+    expect(expected).toEqual([
+      ...own.slice(0, 1).map((name) => ` M sub/${name}`),
+      " D sub/becomes-file/in",
+      " D sub/becomes-link/in",
+      " M sub/commit",
+      " D sub/deleted",
+      " M sub/dirty",
+      " T sub/file",
+      " A sub/intended",
+      " A sub/intended-dirty",
+      " A sub/intended-file",
+      " D sub/intended-gone",
+      ...own.slice(1).map((name) => ` M sub/${name}`),
+      " M sub/outer",
+      "M  sub/staged",
+      ...(untracked === "no" ? [] : beside.map((name) => `?? sub/${name}`)),
+      "",
+    ]);
   });
 
   it("leaves to git a submodule with no commit, and those config may have it pass over", () => {
@@ -429,16 +502,35 @@ describe("GitRepository.changes: submodules", () => {
       [config, '[submodule "clean"]\n\tignore = none\n'],
       [config, "[diff]\n\tignoreSubmodules = dirty\n"],
       [join(dir, "sub/all/.git/config"), "[status]\n\tshowUntrackedFiles = false\n"],
+      [join(dir, "sub/all/.git/config"), "[status]\n\tshowUntrackedFiles = bogus\n"],
       [join(dir, "sub/clean/.git/HEAD"), "ref: refs/heads/none\n"],
     ] as const) {
       const held = readFileSync(file, "utf8");
       writeFileSync(file, file.endsWith("HEAD") ? text : held + text);
       expect(changed(dir), text).toBeNull();
+      expect(changed(dir, { untracked: "no" }), text).toBeNull();
       writeFileSync(file, held);
       expect(changed(dir), text).toEqual(before);
     }
     rmSync(modules);
     expect(changed(dir)).toBeNull();
+  });
+
+  it("leaves to git a submodule gone or replaced that config may have it pass over", () => {
+    const top = init();
+    put(top, { "sub/file": "1\n" });
+    git(join(top, "sub"), ["init", "-q"]);
+    commitAll(join(top, "sub"));
+    commitAll(top);
+    remove(top, "sub");
+    const ignoring = configured("diff.ignoreSubmodules", "all");
+    for (const letter of ["D", "T"]) {
+      expect(printed(top)).toEqual([` ${letter} sub`, ""]);
+      expect(changed(top)).toEqual([` ${letter} sub`, ""]);
+      expect(printed(top, {}, ignoring)).toEqual([""]);
+      expect(changed(top, {}, ignoring)).toBeNull();
+      put(top, { sub: "1\n" });
+    }
   });
 });
 
@@ -459,6 +551,14 @@ describe("GitRepository.changes: what only git can tell", () => {
   ])("has no answer in the environment %j", (env) => {
     expect(changed(dir, { folders: ["a"] })).toEqual([""]);
     expect(changed(dir, { folders: ["a"] }, { ...ENV, ...env })).toBeNull();
+  });
+
+  it.each(MODES)("has no answer where git refuses status.showUntrackedFiles, untracked files: %s", (untracked) => {
+    const env = configured("status.showUntrackedFiles", "bogus");
+    expect(() => printed(dir, { untracked }, env)).toThrow("Invalid untracked files mode");
+    expect(changed(dir, { untracked }, env)).toBeNull();
+    const all = configured("status.showUntrackedFiles", "all");
+    expect(changed(dir, { untracked }, all)).toEqual(printed(dir, { untracked }, all));
   });
 
   it("has no answer for a file touched that git converts, objects replaced, a HEAD or an index that does not read", () => {

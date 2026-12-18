@@ -1028,11 +1028,15 @@ namespace fast_fs_hash {
           if (got != at + size) [[unlikely]] {
             return false;
           }
-          out = GitObject{
-            .bytes = std::shared_ptr<const uint8_t>(bytes, bytes.get() + at),
-            .size = size,
-            .type = static_cast<uint8_t>(type + 1)
-          };
+          std::shared_ptr<const uint8_t> kept(bytes, bytes.get() + at);
+          if (sizeOnly && room / 2 > size) {  // its callers keep it: in its size alone where that can be allocated
+            const std::shared_ptr<uint8_t> exact = git_new_bytes_(size);
+            if (exact) [[likely]] {  // else the room, as a copy is for memory alone
+              std::memcpy(exact.get(), bytes.get() + at, size);
+              kept = exact;
+            }
+          }
+          out = GitObject{.bytes = std::move(kept), .size = size, .type = static_cast<uint8_t>(type + 1)};
           return true;
         }
         if (at + size <= room) [[unlikely]] {

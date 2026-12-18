@@ -1,0 +1,568 @@
+import { execFileSync } from "node:child_process";
+import {
+  appendFileSync,
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+
+import type { GitDiffOptions } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { FORMATS, GitCases, INDEX } from "./_git-cases";
+
+const cases = new GitCases("git-diff-work-tree");
+const isWindows = process.platform === "win32";
+
+afterAll(() => cases.clean());
+
+const FORMS: readonly GitDiffOptions[] = [
+  {},
+  { renames: true },
+  { format: "name-status" },
+  { format: "name-only", untracked: true },
+  { untracked: true },
+  { untracked: true, renames: true },
+  { format: "numstat" },
+  { format: "raw-numstat", untracked: true, renames: true },
+];
+
+/** Twelve lines that name the file, for two to be no rename of each other. */
+const text = (name: string, lines = 12) => Array.from({ length: lines }, (_, i) => `${name} line ${i}\n`).join("");
+
+const texts = (...names: readonly string[]) => Object.fromEntries(names.map((name) => [name, text(name)]));
+
+/** Every file of `dir` but git's own as old as `seconds` since 1970: git then trusts the stat its index has of it. */
+function age(dir: string, seconds = 1_700_000_000): void {
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    const file = join(entry.parentPath, entry.name);
+    if (entry.isFile() && !`${file.replaceAll("\\", "/")}/`.includes("/.git/")) {
+      utimesSync(file, seconds, seconds);
+    }
+  }
+}
+
+/** A repository whose one commit holds `files`, all of them trusted by their stat. */
+function made(files: Readonly<Record<string, string | Buffer>>, init: readonly string[]): string {
+  const dir = cases.init(...init);
+  cases.puts(dir, files);
+  age(dir);
+  cases.git(dir, "add", "-A");
+  cases.git(dir, "commit", "-q", "--allow-empty", "-m", "c");
+  return dir;
+}
+
+/** Expects git's answer in each form of the options, and gives the statuses and names of those with the untracked. */
+async function every(dir: string, options: GitDiffOptions = {}): Promise<string[]> {
+  await Promise.all(FORMS.map((form) => cases.expectDiff(dir, { ...options, ...form })));
+  return statuses(dir, { untracked: true, ...options });
+}
+
+/** The answer's statuses and names, checked against git's. */
+async function statuses(dir: string, options: GitDiffOptions): Promise<string[]> {
+  const fields = (await cases.expectDiff(dir, { ...options, format: "name-status" }))!.split("\0").slice(0, -1);
+  const lines: string[] = [];
+  for (let i = 0; i < fields.length;) {
+    const size = fields[i]!.startsWith("R") ? 3 : 2;
+    lines.push(fields.slice(i, i + size).join(" "));
+    i += size;
+  }
+  return lines;
+}
+
+/** Of a raw answer, the statuses of the files whose new id is all zeros though they are there. */
+async function unnamed(dir: string, options: GitDiffOptions = {}): Promise<string[]> {
+  const fields = (await cases.expectDiff(dir, options))!.split("\0");
+  return fields.flatMap((field, i) =>
+    /^:\d+ (?!0{6})\d+ \w+ 0+ \w/.test(field) ? [`${field.at(-1)} ${fields[i + 1]}`] : [],
+  );
+}
+
+const fifo = (path: string) => execFileSync("mkfifo", [path]);
+
+describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, init) => {
+  it("lists what the index and the disk change of HEAD, each name once", async () => {
+    const dir = made(
+      {
+        ...texts("stay", "mod", "staged", "back", "gone", "tofolder", "itahead", "uncached", "uncached-mod", "both"),
+        ...texts("dir/x", "dir/y", "deep/1/2/same", "deep/1/2/mod", "a-b", "a.c", "a/b"),
+        ".gitignore": "*.log\n",
+      },
+      init,
+    );
+    expect(await every(dir)).toEqual([]);
+
+    cases.puts(dir, { mod: "x", staged: "s", back: "r", both: "1", added: "a", "added-gone": "b", "added-mod": "c" });
+    cases.puts(dir, { "deep/1/2/mod": "m" });
+    cases.git(dir, "add", "staged", "back", "both", "added", "added-gone", "added-mod");
+    cases.puts(dir, {
+      back: text("back"),
+      both: "22",
+      "added-mod": "cc",
+      intended: "i",
+      "intended-gone": "g",
+      new: "n",
+    });
+    cases.git(dir, "rm", "-q", "--cached", "itahead", "uncached", "uncached-mod");
+    cases.git(dir, "add", "-N", "itahead", "intended", "intended-gone");
+    appendFileSync(join(dir, "uncached-mod"), "more\n");
+    for (const name of ["added-gone", "intended-gone", "gone", "tofolder", "dir", "a"]) {
+      rmSync(join(dir, name), { recursive: true });
+    }
+    cases.puts(dir, { "tofolder/inner": "i\n", dir: "now a file\n", a: "a\n", "x.log": "ignored\n" });
+
+    expect(await every(dir)).toEqual([
+      "A a",
+      "D a/b",
+      "A added",
+      "A added-mod",
+      "M both",
+      "M deep/1/2/mod",
+      "A dir",
+      "D dir/x",
+      "D dir/y",
+      "D gone",
+      "A intended",
+      "M mod",
+      "A new",
+      "M staged",
+      "D tofolder",
+      "A tofolder/inner",
+      "M uncached-mod",
+    ]);
+    expect(await statuses(dir, { filter: "D" })).toEqual([
+      "D a/b",
+      "D dir/x",
+      "D dir/y",
+      "D gone",
+      "D tofolder",
+      "D uncached",
+      "D uncached-mod",
+    ]);
+    await Promise.all(
+      ["A*", "a", "M", "U*"].map((filter) => cases.expectDiff(dir, { untracked: true, renames: true, filter })),
+    );
+    for (const folders of [["a"], ["dir/"], ["dir"], ["deep/1", "new"], ["uncached", "none"], ["tofolder"]]) {
+      await every(dir, { folders });
+    }
+    expect(cases.repository(dir).diffSync({ untracked: true, folders: [] })?.toString()).toBe("");
+    for (const root of [join(dir, "deep/1"), dir]) {
+      const answer = cases.repository(root).diffSync({ untracked: true })?.toString("latin1");
+      expect(answer).toBe(await cases.diff(dir, { untracked: true }));
+    }
+  });
+
+  it("gives the index's id where the stat is the index's, and zeros where it is not", async () => {
+    const dir = made(texts("same", "touched", "modified", "second", "only-touched"), init);
+    cases.puts(dir, { same: "1\n", touched: "2\n", modified: "3\n", second: "4\n" });
+    age(dir);
+    cases.git(dir, "config", "core.trustctime", "false");
+    cases.git(dir, "add", "-A");
+    utimesSync(join(dir, "touched"), 1_700_000_100, 1_700_000_100);
+    utimesSync(join(dir, "only-touched"), 1_700_000_100, 1_700_000_100);
+    utimesSync(join(dir, "second"), 1_700_000_000.25, 1_700_000_000.25); // the same second, to git
+    cases.puts(dir, { modified: "33\n" });
+    expect(await unnamed(dir)).toEqual(["M modified", "M touched"]);
+    const listed = ["M modified", "M same", "M second", "M touched"];
+    expect(await every(dir)).toEqual(listed);
+    cases.git(dir, "config", "diff.autoRefreshIndex", "false"); // git then lists what only another stat tells apart
+    expect(cases.repository(dir).diffSync({ format: "name-status" })?.toString()).toBe(
+      listed.map((line) => `${line.replace(" ", "\0")}\0`).join(""),
+    );
+  });
+
+  it("gives added files their id once git has looked for renames, which takes a deleted one", async () => {
+    const dir = made({ ...texts("a/one", "a/two", "a/three", "a/four"), "a/s1": "same\n", "a/s2": "same\n" }, init);
+    mkdirSync(join(dir, "b"));
+    cases.puts(dir, { staged: "s\n", "b/un": "unlike\n" });
+    cases.git(dir, "add", "staged");
+    utimesSync(join(dir, "staged"), 1, 1);
+    expect(await unnamed(dir, { untracked: true, renames: true })).toEqual(["A b/un", "A staged"]);
+
+    cases.git(dir, "mv", "a/one", "b/one");
+    cases.git(dir, "mv", "a/two", "b/two");
+    for (const name of ["three", "four"]) {
+      renameSync(join(dir, "a", name), join(dir, "b", name));
+    }
+    appendFileSync(join(dir, "b/two"), "tail\n");
+    appendFileSync(join(dir, "b/four"), "tail\n");
+    writeFileSync(join(dir, "a/s2"), "modified\n");
+    renameSync(join(dir, "a/s1"), join(dir, "b/s1"));
+    expect(await unnamed(dir, { untracked: true, renames: true })).toEqual(["M a/s2"]);
+    expect(await every(dir, { renames: true })).toEqual([
+      "M a/s2",
+      "R097 a/four b/four",
+      "R100 a/one b/one",
+      "R100 a/s1 b/s1",
+      "R100 a/three b/three",
+      "R096 a/two b/two",
+      "A b/un",
+      "A staged",
+    ]);
+    expect(await statuses(dir, { renames: true, filter: "R" })).toEqual(["R100 a/one b/one", "R096 a/two b/two"]);
+  });
+
+  it("compares the file on disk where the index is unmerged", async () => {
+    const names = ["both", "ours-gone", "theirs-gone", "as-ours", "folder", "lost"];
+    const dir = made(texts(...names), init);
+    cases.git(dir, "checkout", "-q", "-b", "other");
+    for (const name of names) {
+      appendFileSync(join(dir, name), "theirs\n");
+    }
+    cases.puts(dir, { "added-twice": "theirs\n" });
+    cases.git(dir, "rm", "-qf", "theirs-gone");
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-qm", "theirs");
+    cases.git(dir, "checkout", "-q", "main");
+    for (const name of names) {
+      appendFileSync(join(dir, name), "ours\n");
+    }
+    cases.puts(dir, { "added-twice": "ours\n" });
+    cases.git(dir, "rm", "-qf", "ours-gone");
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-qm", "ours");
+    expect(() => cases.git(dir, "merge", "other")).toThrow();
+    cases.puts(dir, { "as-ours": `${text("as-ours")}ours\n` });
+    rmSync(join(dir, "folder"));
+    rmSync(join(dir, "lost"));
+    cases.puts(dir, { "folder/in": "i\n" });
+
+    const expected = ["M added-twice", "M both", "D folder", "A folder/in", "D lost", "A ours-gone"];
+    expect(await every(dir)).toEqual(expected);
+    expect(await every(dir, { from: "other" })).toContain("A theirs-gone");
+    expect(await statuses(dir, { to: INDEX })).toContain("U both");
+    if (!isWindows) {
+      cases.git(dir, "config", "core.fileMode", "false");
+      chmodSync(join(dir, "both"), 0o755);
+      expect(await every(dir)).toEqual(expected);
+      const id = cases.git(dir, "rev-parse", "HEAD:both");
+      for (const modes of [
+        ["100644", "100755", "100644"],
+        ["100755", "100644", "100644"],
+        ["120000", "100755", "100644"],
+      ]) {
+        const stages = modes.map((mode, i) => `${mode} ${id} ${i + 1}\tboth\n`).join("");
+        cases.git(dir, "rm", "-q", "--cached", "both");
+        execFileSync("git", ["update-index", "--index-info"], { cwd: dir, env: cases.env, input: stages });
+        await every(dir);
+      }
+    }
+  });
+
+  it("has what is marked unchanged or left out of a sparse checkout as the index has it", async () => {
+    const names = ["assumed", "assumed-gone", "skipped", "skipped-there", "plain"];
+    const dir = made(texts(...names), init);
+    cases.puts(dir, { "new-assumed": "1\n", "new-skipped": "2\n" });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "update-index", "--assume-unchanged", "assumed", "assumed-gone", "new-assumed");
+    cases.git(dir, "update-index", "--skip-worktree", "skipped", "skipped-there", "new-skipped");
+    cases.puts(dir, { assumed: "x", "skipped-there": "x", "new-assumed": "11\n" });
+    for (const name of ["assumed-gone", "skipped", "new-skipped"]) {
+      rmSync(join(dir, name));
+    }
+    expect(await every(dir)).toEqual(["A new-assumed", "A new-skipped"]);
+    expect(await unnamed(dir)).toEqual([]);
+    cases.git(dir, "config", "core.sparseCheckout", "true");
+    expect(await every(dir)).toEqual(["A new-assumed", "A new-skipped", "M skipped-there"]);
+  });
+
+  it.skipIf(isWindows)("gives the modes git would add, and no change of one it does not trust", async () => {
+    const dir = cases.init(...init);
+    cases.puts(dir, texts("plain", "run", "typed", "link-to-file", "linked"));
+    chmodSync(join(dir, "run"), 0o755);
+    symlinkSync("plain", join(dir, "link"));
+    age(dir);
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-qm", "c");
+    chmodSync(join(dir, "plain"), 0o755);
+    chmodSync(join(dir, "run"), 0o644);
+    rmSync(join(dir, "typed"));
+    symlinkSync("run", join(dir, "typed"));
+    cases.puts(dir, { new: "n\n" });
+    chmodSync(join(dir, "new"), 0o755);
+    symlinkSync("nowhere", join(dir, "new-link"));
+    expect(await every(dir)).toEqual(["A new", "A new-link", "M plain", "M run", "T typed"]);
+    cases.git(dir, "add", "plain");
+    chmodSync(join(dir, "plain"), 0o644); // HEAD's again, under another stat
+    expect(await every(dir)).toEqual(["A new", "A new-link", "M run", "T typed"]);
+
+    cases.git(dir, "config", "core.fileMode", "false");
+    expect(await every(dir)).toEqual(["A new", "A new-link", "M plain", "T typed"]);
+    cases.git(dir, "config", "core.symlinks", "false");
+    rmSync(join(dir, "link"));
+    cases.puts(dir, { link: "plain" });
+    expect(await statuses(dir, {})).not.toContain("T link");
+    cases.puts(dir, { link: "other" });
+    expect(await every(dir)).toContain("M link");
+    cases.git(dir, "config", "core.symlinks", "true");
+    expect(await every(dir)).toContain("T link");
+  });
+
+  it("lists a submodule for its commit and the changes in it, not for its untracked files", async () => {
+    const inner = made({ f: "1\n" }, init);
+    cases.puts(inner, { f: "2\n" });
+    cases.git(inner, "commit", "-qam", "2");
+    const dir = made({ ".gitattributes": "", g: "g\n" }, init);
+    const from = cases.git(dir, "rev-parse", "HEAD");
+    const names = [
+      "clean",
+      "dirty",
+      "untracked",
+      "moved",
+      "gone",
+      "empty",
+      "ignoring",
+      "file",
+      "staged",
+      "staged-dirty",
+    ];
+    for (const name of names) {
+      cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner, `s/${name}`);
+    }
+    cases.git(dir, "commit", "-qm", "submodules");
+    expect(await every(dir)).toEqual([]);
+
+    const within = (name: string) => join(dir, "s", name);
+    for (const name of ["dirty", "ignoring", "staged-dirty"]) {
+      cases.puts(within(name), { f: "changed\n" });
+    }
+    cases.puts(within("untracked"), { u: "u\n" });
+    cases.git(within("moved"), "checkout", "-q", "HEAD~1");
+    for (const name of ["staged", "staged-dirty"]) {
+      cases.git(within(name), "checkout", "-q", "-m", "HEAD~1");
+      cases.git(dir, "add", `s/${name}`);
+    }
+    for (const name of ["gone", "empty", "file"]) {
+      rmSync(within(name), { recursive: true });
+    }
+    mkdirSync(within("empty"));
+    writeFileSync(within("file"), "file\n");
+    cases.git(dir, "config", "-f", ".gitmodules", "submodule.s/ignoring.ignore", "all");
+    cases.git(dir, "config", "diff.ignoreSubmodules", "all");
+
+    expect(await every(dir)).toEqual([
+      "M .gitmodules",
+      "M s/dirty",
+      "T s/file",
+      "D s/gone",
+      "M s/ignoring",
+      "M s/moved",
+      "M s/staged",
+      "M s/staged-dirty",
+    ]);
+    expect(await unnamed(dir)).toEqual(["M .gitmodules", "T s/file", "M s/moved"]);
+    rmSync(join(dir, "g")); // so that git hashes what is added, the text of a submodule too
+    expect(await unnamed(dir, { from })).toEqual(["A .gitmodules", "A s/file", "A s/moved"]);
+    expect(await unnamed(dir, { from, renames: true })).toEqual([]);
+    expect(await every(dir, { from })).toContain("A s/moved");
+  });
+
+  it("lists an untracked repository as a submodule, whatever is in it", async () => {
+    const dir = made({ g: "g\n", "n.x": "n.x\n", "n-x": "n-x\n" }, init);
+    for (const name of ["n", "deep/n", "none-yet"]) {
+      mkdirSync(join(dir, name), { recursive: true });
+      cases.git(join(dir, name), "init", "-q", ...init);
+      cases.puts(join(dir, name), { i: "i\n" });
+    }
+    cases.git(join(dir, "n"), "add", "i");
+    cases.git(join(dir, "n"), "commit", "-qm", "c");
+    cases.puts(dir, { "n.x": "1", "n-x": "1" });
+    expect(await every(dir)).toEqual(["A deep/n", "A n", "M n-x", "M n.x", "A none-yet"]);
+    rmSync(join(dir, "g"));
+    expect(await unnamed(dir, { untracked: true, renames: true })).toEqual(["M n-x", "M n.x"]);
+  });
+
+  it("compares any revision, a merge base, the index and two revisions", async () => {
+    const dir = made(texts("f", "sub/g"), init);
+    cases.git(dir, "tag", "-am", "t", "base");
+    cases.git(dir, "checkout", "-q", "-b", "other");
+    cases.puts(dir, { theirs: "o\n" });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-qm", "theirs");
+    cases.git(dir, "checkout", "-q", "main");
+    cases.git(dir, "branch", "index", "other"); // a name a ref may have
+    cases.puts(dir, { ours: "m\n" });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-qm", "ours");
+    cases.puts(dir, { f: "w\n", staged: "s\n" });
+    cases.git(dir, "add", "staged");
+
+    const short = cases.git(dir, "rev-parse", "--short", "other");
+    for (const from of ["HEAD", "@", "HEAD~1", "base", "other", short, "main^{tree}", "refs/heads/other", "index"]) {
+      for (const to of [undefined, INDEX, "main", "other~1"]) {
+        await cases.expectDiff(dir, { from, to });
+      }
+    }
+    expect(await statuses(dir, { from: "HEAD:sub", to: "base:sub" })).toEqual([]);
+    expect(await statuses(dir, {})).toEqual(["M f", "A staged"]);
+    expect(await statuses(dir, { from: "other" })).toEqual(["M f", "A ours", "A staged", "D theirs"]);
+    const mergeBase = { from: "other", mergeBase: true };
+    expect(await statuses(dir, mergeBase)).toEqual(["M f", "A ours", "A staged"]);
+    expect(await statuses(dir, { ...mergeBase, to: INDEX })).toEqual(["A ours", "A staged"]);
+    expect(await statuses(dir, { ...mergeBase, to: "main" })).toEqual(["A ours"]);
+    expect(await statuses(dir, { ...mergeBase, from: "main", to: "other" })).toEqual(["A theirs"]);
+    expect(await statuses(dir, { mergeBase: true, to: "other" })).toEqual(["A theirs"]);
+
+    // Nothing git compares: no such name, no commit to start at, no merge base, several
+    const none = async (options: GitDiffOptions) => expect(await cases.expectDiff(dir, options)).toBeNull();
+    await none({ from: "nowhere" });
+    await none({ to: "nowhere" });
+    await none({ from: "" });
+    await none({ from: cases.git(dir, "rev-parse", "HEAD").replace(/./g, "0") });
+    await none({ from: "other^{tree}", mergeBase: true });
+    cases.git(dir, "stash", "push", "-qm", "diff");
+    cases.git(dir, "checkout", "-q", "-b", "cross", "main");
+    cases.git(dir, "merge", "-q", "-m", "x", "other");
+    cases.git(dir, "checkout", "-q", "other");
+    cases.git(dir, "merge", "-q", "-m", "y", "main");
+    await none({ from: "cross", mergeBase: true });
+    await none({ from: "cross", to: "other", mergeBase: true });
+    cases.git(dir, "checkout", "-q", "--orphan", "apart");
+    cases.git(dir, "commit", "-qm", "apart");
+    await none({ from: "main", mergeBase: true });
+  });
+
+  it("has all the index holds as added before the first commit, and no answer for the work tree", async () => {
+    const dir = cases.init(...init);
+    cases.puts(dir, { x: "x\n", y: "y\n" });
+    cases.git(dir, "add", "x");
+    const said = await cases.ask(dir, ["diff", "--cached", "--raw", "--no-abbrev", "-z"]);
+    expect(said!.toString()).toMatch(/ A\0x\0$/);
+    expect(cases.repository(dir).diffSync({ to: INDEX })).toEqual(said);
+    expect(await cases.expectDiff(dir, { from: "HEAD", to: INDEX })).toBeNull();
+    expect(await cases.expectDiff(dir, {})).toBeNull();
+    expect(cases.repository(dir).diffSync({ to: INDEX, mergeBase: true })).toBeNull();
+
+    // a full id names no ref: git diff answers it whatever HEAD is
+    const id = cases.git(dir, "commit-tree", cases.git(dir, "write-tree").trim(), "-m", "apart").trim();
+    expect(await cases.expectDiff(dir, { from: id, untracked: true })).toMatch(/ A\0y\0$/);
+  });
+
+  it("answers as git diff, which reads no status.showUntrackedFiles, where git status refuses it", async () => {
+    const dir = made(texts("a"), init);
+    cases.puts(dir, { a: "changed\n" });
+    for (const value of ["bogus", "true"]) {
+      cases.git(dir, "config", "status.showUntrackedFiles", value);
+      expect(await cases.expectDiff(dir, {}), value).toMatch(/ M\0a\0$/);
+    }
+  });
+
+  it("answers for a converted file as long as its content is not needed", async () => {
+    const attributes = "*.up filter=up\n*.t text\n*.bin -text\n";
+    const dir = made({ ".gitattributes": attributes, "a.up": "a\n", "a.t": "1\n2\n", "a.bin": "1\r\n" }, init);
+    cases.git(dir, "config", "filter.up.clean", "tr a-z A-Z");
+    cases.puts(dir, { "b.up": "b\n", "b.t": "1\r\n", "b.bin": "2\r\n" });
+    expect(await statuses(dir, { untracked: true })).toEqual(["A b.bin", "A b.t", "A b.up"]);
+    await cases.expectDiff(dir, { untracked: true, renames: true });
+
+    const repository = cases.repository(dir);
+    rmSync(join(dir, "a.bin"));
+    expect(await statuses(dir, { untracked: true })).toEqual(["D a.bin", "A b.bin", "A b.t", "A b.up"]);
+    expect(repository.diffSync({ untracked: true, renames: true })).toBeNull();
+    rmSync(join(dir, "b.up"));
+    expect(repository.diffSync({ untracked: true, renames: true }), "a CR to convert").toBeNull();
+    rmSync(join(dir, "b.t"));
+    await cases.expectDiff(dir, { untracked: true, renames: true });
+    cases.puts(dir, { "a.up": "aa\n" });
+    expect(repository.diffSync()).toBeNull();
+  });
+
+  it.skipIf(isWindows)("gives null where only git can tell", async () => {
+    const dir = made({ ...texts("a", "b"), "s/c": "c\n" }, init);
+    const ask = (env: Record<string, string> = {}, options?: GitDiffOptions) =>
+      cases
+        .repository(dir, { ...cases.env, ...env })
+        .diffSync(options)
+        ?.toString() ?? null;
+    expect(ask()).toBe("");
+    for (const name of ["GIT_REFERENCE_BACKEND", "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_ATTR_SOURCE"]) {
+      expect(ask({ [name]: "x" }), name).toBeNull();
+    }
+    const id = cases.git(dir, "rev-parse", "HEAD");
+    expect(ask({ GIT_GRAFT_FILE: "x" }, { from: id })).toBe("");
+    expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id })).toBeNull();
+    // git fails on a backend it does not know, and reads refs/replace through one it knows
+    expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBeNull();
+    expect(ask({ GIT_REFERENCE_BACKEND: "files" }, { from: id, to: id })).toBeNull();
+    expect(cases.repository(join(dir, ".git")).diffSync()).toBeNull();
+
+    rmSync(join(dir, "a"));
+    fifo(join(dir, "a"));
+    expect(ask()).toBeNull();
+    rmSync(join(dir, "a"));
+    cases.git(dir, "init", "-q", "a");
+    expect(ask()).toBeNull();
+    rmSync(join(dir, "a"), { recursive: true });
+    cases.git(dir, "checkout", "-q", "--", "a");
+    expect(ask()).toBe("");
+    cases.git(dir, "update-index", "--split-index");
+    expect(await cases.expectDiff(dir, {})).toBe(""); // a split index is read as a whole one
+    cases.git(dir, "update-index", "--no-split-index");
+    expect(ask()).toBe("");
+    cases.git(dir, "replace", "HEAD", cases.git(dir, "commit-tree", "-m", "r", "HEAD^{tree}"));
+    expect(ask()).toBeNull();
+    expect(ask({ GIT_NO_REPLACE_OBJECTS: "1" })).toBe("");
+
+    // where grafts are named, only a full id of the repository's hash answers: a shorter one needs the names resolved
+    const head = cases.git(dir, "rev-parse", "HEAD").trim();
+    const elsewhere = { GIT_GRAFT_FILE: "x", GIT_NO_REPLACE_OBJECTS: "1" };
+    expect(ask(elsewhere, { from: head, to: INDEX })).toBe("");
+    // in a SHA-256 repository, 40 digits: the length of a SHA-1 id
+    expect(ask(elsewhere, { from: head.slice(0, head.length === 64 ? 40 : 20), to: INDEX })).toBeNull();
+    expect(ask(elsewhere, { to: INDEX })).toBeNull();
+  });
+
+  it("answers the same for many files, several calls at once, and writes nothing", async () => {
+    const numbers = Array.from({ length: 400 }, (_, i) => i);
+    const files = Object.fromEntries(numbers.map((i) => [`d${i % 20}/f${i}`, text(`file ${i}`)]));
+    const dir = made(files, init);
+    for (const i of numbers) {
+      const name = join(dir, `d${i % 20}/f${i}`);
+      if (i % 4 === 0) {
+        const moved = join(dir, `moved${i % 3}/g${i}`);
+        mkdirSync(dirname(moved), { recursive: true });
+        renameSync(name, moved);
+        appendFileSync(moved, i % 8 === 0 ? "" : "more\n");
+      } else if (i % 4 === 1) {
+        appendFileSync(name, "more\n");
+      }
+    }
+    const index = join(dir, ".git/index");
+    const before = [readFileSync(index), lstatSync(index, { bigint: true }).mtimeNs];
+    const options = { untracked: true, renames: true };
+    const kinds = new Map<string, number>();
+    for (const line of await statuses(dir, options)) {
+      const kind = line.slice(0, 2);
+      kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    }
+    expect(kinds).toEqual(new Map(Object.entries({ R1: 50, R0: 50, "M ": 100 })));
+    const expected = await cases.diff(dir, options);
+    const repository = cases.repository(dir);
+    const answers = await Promise.all(numbers.slice(0, 8).map(() => repository.diff(options)));
+    expect(answers.map((answer) => answer?.toString("latin1"))).toEqual(answers.map(() => expected));
+    expect([readFileSync(index), lstatSync(index, { bigint: true }).mtimeNs]).toEqual(before);
+  });
+});
+
+describe("GitRepository.diff, its arguments", () => {
+  it("throws a TypeError for a from or a to of another kind", async () => {
+    const repository = new GitRepository({ root: cases.dir });
+    for (const to of [1, true, [], {}, { index: false }, { index: "x" }]) {
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.diffSync({ to }), JSON.stringify(to)).toThrow(TypeError);
+    }
+    // @ts-expect-error deliberate wrong type
+    await expect(repository.diff({ from: 1 })).rejects.toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => repository.diffSync("HEAD")).toThrow(TypeError);
+  });
+});
