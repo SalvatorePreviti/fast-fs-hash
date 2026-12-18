@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "a9d7edf56fe237709486ac60cd6e2ef283fb9893e8615c30786aad25b2d5bf27",
+      "sha256": "8a58da61dd5f9e5e1d4b71cf1bebfc6a04235abc66bc13168e0315a7961893de",
       "bytes": 105556,
       "lines": 3050
     },
@@ -379,9 +379,9 @@
         "lines": 1246
       },
       "git/git-diff-core.h": {
-        "sha256": "3241c6a6539125c986e5b9121b7049bf35b821a5d64c11f3ae942f9439d45deb",
-        "bytes": 41127,
-        "lines": 1021
+        "sha256": "7b85955d43689487b45a294dfc24e87c15c14e55a1d5adee1478193c87f560b6",
+        "bytes": 41370,
+        "lines": 1028
       },
       "git/git-env-binding.h": {
         "sha256": "eeb1a3f4d3a59ca21e13647994182c639a89d90c4f271fe125fb43eb375d210d",

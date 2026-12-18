@@ -463,7 +463,14 @@ namespace fast_fs_hash {
           indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
         }
         if (key == "diff.submodule") {
-          this->submoduleShort_ = value && git_config_is_word_(*value, "short");
+          if (!value) {
+            return false;  // git fails on a bare one
+          }
+          if (*value == "log" || *value == "diff") {
+            this->submoduleShort_ = false;
+          } else if (*value == "short") {
+            this->submoduleShort_ = true;
+          }  // another: git warns and keeps the last
         }
       }
       if (this->hunks_ != nullptr && !indentHeuristic) {

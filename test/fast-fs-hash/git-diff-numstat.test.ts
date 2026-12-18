@@ -1,4 +1,4 @@
-import { chmodSync, readdirSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import { appendFileSync, chmodSync, readdirSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 
 import type { GitDiffOptions } from "fast-fs-hash";
@@ -357,9 +357,20 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "config", "diff.submodule", "log");
     await cases.expectDiff(dir, { format: "numstat" });
     expect(cases.repository(dir).diffSync({ format: "hunks" }), "git lists the commits, no hunk").toBeNull();
+    for (const options of [{ from: "HEAD~1" }, { from: "HEAD", to: "HEAD~1" }]) {
+      expect(cases.repository(dir).diffSync({ ...options, format: "hunks" }), "added, removed").toBeNull();
+    }
+    // git warns of a value it does not know and keeps the last; it fails on a bare key
+    cases.git(dir, "config", "diff.submodule", "Log");
+    expect(await cases.expectDiff(dir, { from: "HEAD~1", format: "hunks" })).toBe(
+      "A\0.gitmodules\0@@ -0,0 +1,3 @@\nA\0s\0@@ -0,0 +1 @@\n",
+    );
     cases.git(dir, "config", "diff.submodule", "short");
     await cases.expectDiff(dir, { format: "hunks" });
-    cases.git(dir, "config", "--unset", "diff.submodule");
+    appendFileSync(join(dir, ".git", "config"), "[diff]\n\tsubmodule\n");
+    expect(await cases.diff(dir, { format: "hunks" }), "a bare diff.submodule").toBeNull();
+    expect(cases.repository(dir).diffSync({ format: "hunks" })).toBeNull();
+    cases.git(dir, "config", "--unset-all", "diff.submodule");
     cases.git(dir, "add", "s");
     cases.git(sub, "checkout", "-q", "main"); // HEAD's commit again, not the index's
     expect(await cases.expectDiff(dir, {})).toContain("s");
