@@ -17,7 +17,6 @@
 #include "git/git-files.h"
 #include "git/git-index-core.h"
 #include "git/git-status-core.h"
-#include "tree/count-files-core.h"
 
 #include <algorithm>
 #include <atomic>
@@ -290,7 +289,7 @@ namespace fast_fs_hash {
     explicit GitUntrackedIndex(bool fold) : names_(0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}) {}
 
     /** False for a split or sparse index, for names that are one where the repository folds case, for one of `spelled`
-     *  spelled otherwise, and (`rules`) for a .gitignore on disk for a sparse checkout only to leave out. */
+     *  spelled otherwise, and (`rules`) for a .gitignore git reads from the index. */
     bool read(const GitIndexTable & index, bool rules, const GitNameSet & spelled) {
       if (index.split()) {
         return false;
@@ -402,19 +401,13 @@ namespace fast_fs_hash {
     std::vector<uint32_t> above_;  // each entry's folder
   };
 
-  inline bool git_is_ascii_(std::string_view text) noexcept {
-    return std::ranges::all_of(text, [](char byte) {
-      return (byte & 0x80) == 0;
-    });
-  }
-
   /** Which folders hold on disk the names the index has in them and no other, so nothing untracked: the walk need not
-   *  open those. Told by a folder's number of names where the volume keeps it, and by every entry found in its place.
-   */
+   *  open those. Told by a folder's number of names where the volume keeps it, and by every entry found in its place
+   *  under that very name, not one the volume folds to it. */
   class GitFullFolders : NonCopyable {
    public:
     explicit GitFullFolders(const GitUntrackedIndex & index) :
-      index_(index), more_(new std::atomic<bool>[index.folders().size()]()) {}
+      index_(index), taken_(index.folders().size()), more_(new std::atomic<bool>[index.folders().size()]()) {}
 
     /** Whether the number tells: one name a file, as the index's names are told apart the way the volume does. */
     static bool told([[maybe_unused]] const std::string & top, [[maybe_unused]] bool fold) noexcept {
@@ -425,32 +418,50 @@ namespace fast_fs_hash {
 #endif
     }
 
+    /** The folders above the index's `entry`th are to be asked of the disk: the walk opens any other it comes to. */
+    void take(uint32_t entry) {
+      for (uint32_t at = this->index_.above(entry); !this->taken_[at]; at = this->index_.folders()[at].above) {
+        this->taken_[at] = true;
+        this->asked_.push_back(at);
+      }
+    }
+
+    /** How many take() gave. */
+    size_t size() const noexcept { return this->asked_.size(); }
+
     /** `folder` is to be opened; from any thread, as ask(). */
     void open(uint32_t folder) noexcept { this->more_[folder].store(true, std::memory_order_relaxed); }
 
-    /** Opens those from `low` to `high` that hold another number of names than the index has in them, and the one
-     *  above each that is no folder or may be spelled otherwise on disk. */
+    /** Whether `found`, a name on disk, is the last of `path`. */
+    static bool named(std::string_view found, std::string_view path) noexcept {
+      return found == path.substr(path.rfind('/') + 1);
+    }
+
+    /** Opens those from `low` to `high` of size() that hold another number of names than the index has in them, and the
+     *  one above each that is no folder or has another name on disk. */
     void ask([[maybe_unused]] const std::string & top, uint32_t low, uint32_t high) {
 #ifdef FSOPT_NOFOLLOW_ANY
       std::string path = top;
+      std::string found;
 #endif
       for (uint32_t i = low; i < high; ++i) {
 #ifdef FSOPT_NOFOLLOW_ANY
-        const GitUntrackedIndex::Folder & folder = this->index_.folders()[i];
+        const GitUntrackedIndex::Folder & folder = this->index_.folders()[this->asked_[i]];
         path.resize(top.size());
         if (!folder.name.empty()) {
           path.append("/").append(folder.name);
         }
+        struct stat st;
         uint32_t names = 0;
-        const bool known = count_dir_entrycount_apple_(path.c_str(), names, FSOPT_NOFOLLOW_ANY);
+        const bool known = git_lstat_apple_(path.c_str(), st, found, names) == 0 && S_ISDIR(st.st_mode);
         if (!known || names != folder.names) {
-          this->open(i);
+          this->open(this->asked_[i]);
         }
-        if (!known || !git_is_ascii_(folder.name.substr(folder.name.rfind('/') + 1))) {
+        if (!known || (!folder.name.empty() && !named(found, folder.name))) {
           this->open(folder.above);
         }
 #else
-        this->open(i);
+        this->open(this->asked_[i]);
 #endif
       }
     }
@@ -459,8 +470,8 @@ namespace fast_fs_hash {
     void settle() {
       const std::vector<GitUntrackedIndex::Folder> & folders = this->index_.folders();
       std::vector<bool> led(folders.size());
-      for (uint32_t i = 1; i < folders.size(); ++i) {
-        for (uint32_t at = i; this->more_[i].load(std::memory_order_relaxed) && at != 0 && !led[at];
+      for (const uint32_t folder : this->asked_) {
+        for (uint32_t at = folder; this->more_[folder].load(std::memory_order_relaxed) && at != 0 && !led[at];
              at = folders[at].above) {
           led[at] = true;
           this->leads_.emplace_back(folders[at].above, at);
@@ -486,12 +497,15 @@ namespace fast_fs_hash {
     }
 
     bool full(uint32_t folder) const noexcept {
-      return folder != GitUntrackedIndex::NONE && !this->more_[folder].load(std::memory_order_relaxed);
+      return folder != GitUntrackedIndex::NONE && this->taken_[folder] &&
+        !this->more_[folder].load(std::memory_order_relaxed);
     }
 
    private:
     const GitUntrackedIndex & index_;
-    std::unique_ptr<std::atomic<bool>[]> more_;
+    std::vector<bool> taken_;
+    std::vector<uint32_t> asked_;  // those taken
+    std::unique_ptr<std::atomic<bool>[]> more_;  // to open
     std::vector<std::pair<uint32_t, uint32_t>> leads_;  // a folder, and one in it to open or that leads to one; sorted
   };
 

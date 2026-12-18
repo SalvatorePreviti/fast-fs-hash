@@ -1,6 +1,6 @@
 /**
  * git-attribute-core.h — a work tree's attributes files read in git's order (attr.c), at each query, keeping nothing:
- * the reader git_status_run (what a conversion may change) and git_attribute_run (an attribute's value) share.
+ * the reader GitEntryJudge (what a conversion may change) and git_attribute_run (an attribute's value) share.
  */
 
 #ifndef _FAST_FS_HASH_GIT_ATTRIBUTE_CORE_H

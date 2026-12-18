@@ -441,7 +441,8 @@ export class GitRepository {
    * default has it, its own untracked files too. `null` as {@link untracked} (but for `indexFile`), and where
    * - {@link status} says `"unknown"` of a tracked file, or a FIFO or a repository is in the place of one;
    * - a submodule checked out has no commit yet or cannot be answered for itself, or config or `.gitmodules` may have
-   *   git pass over its changes (`diff.ignoreSubmodules`, `submodule.NAME.ignore`);
+   *   git pass over what became of one (`diff.ignoreSubmodules`, `submodule.NAME.ignore`);
+   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `no`, `normal` and `all`;
    * - `HEAD`, its commit or a tree does not read, or the repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes.
    *

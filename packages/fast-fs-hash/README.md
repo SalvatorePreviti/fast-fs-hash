@@ -739,8 +739,9 @@ const left = await repository.untracked({ ignored: true, directory: true });
 
 #### Git changes in the work tree
 
-`changes()` reads the index once, then at the same time compares `HEAD` with it, asks the disk for each file it has and
-looks for untracked ones. On macOS a folder that holds no other name than the index has there is not opened.
+`changes()` reads the index once, then at the same time compares `HEAD` with it and asks the disk for each file it has,
+and looks for untracked files. On macOS a folder that has the index's names, all of them and no other, is usually not
+opened.
 
 ```ts
 const changes = await repository.changes({ untracked: "all", folders: ["packages/a"] });
