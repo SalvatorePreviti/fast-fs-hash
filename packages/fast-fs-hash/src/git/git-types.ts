@@ -182,7 +182,8 @@ export interface GitWorktree {
  *  - `"raw-numstat"`: every `"raw"` change, then every `"numstat"` one (`--raw --numstat`);
  *  - `"hunks"`: each `"name-status"` change, then a line for each hunk as `git diff -U0 --inter-hunk-context=0`
  *    heads it, up to the function name: `@@ -<start>[,<count>] +<start>[,<count>] @@\n`. None for a binary file, a
- *    mode alone or an unmerged one; a type change has those of the old file deleted, then of the new one added. */
+ *    mode alone or an unmerged one in the index; a type change has those of the old file deleted, then of the new one
+ *    added. */
 export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks";
 
 /** Options for {@link GitRepository.diff}. */

@@ -148,7 +148,6 @@ namespace fast_fs_hash {
     return fromMode == 0 ? 'A' : toMode == 0 ? 'D' : ((fromMode ^ toMode) & 0170000U) != 0 ? 'T' : 'M';
   }
 
-  /** Changes as git diff prints them, one after the other. */
   /** A hunk side as git heads it: the count left out where it is 1. */
   inline void git_diff_range_(std::string & out, uint32_t start, uint32_t count) {
     out += std::to_string(start);
@@ -158,6 +157,7 @@ namespace fast_fs_hash {
     }
   }
 
+  /** Changes as git diff prints them, one after the other. */
   class GitDiffWriter : NonCopyable {
    public:
     GitDiffWriter(const GitDiffOptions & options, size_t oidSize, std::string & out) :
@@ -344,7 +344,8 @@ namespace fast_fs_hash {
     return out;
   }
 
-  /** The lines each change written adds and removes, into its record, as git diff --numstat counts them. */
+  /** The lines each change written adds and removes, into its record, as git diff --numstat counts them; or, with
+   *  `hunks`, the hunks of git diff -p -U0, the records' counts then -U0's. */
   class GitDiffCounts : NonCopyable {
    public:
     /** A change to count, or (NONE) the first task: all of them. */
@@ -449,6 +450,7 @@ namespace fast_fs_hash {
         return false;
       }
       std::optional<std::string> algorithm = "myers";
+      bool indentHeuristic = true;
       for (const auto & [key, value] : settings->entries.list) {
         if (key == "core.bigfilethreshold") {
           return false;  // files past it binary, which no default here is
@@ -456,6 +458,16 @@ namespace fast_fs_hash {
         if (key == "diff.algorithm") {
           algorithm = value;
         }
+        // the patch's own: where a hunk slides, and a submodule's commits listed in place of its hunk
+        if (key == "diff.indentheuristic") {
+          indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
+        }
+        if (key == "diff.submodule") {
+          this->submoduleShort_ = value && git_config_is_word_(*value, "short");
+        }
+      }
+      if (this->hunks_ != nullptr && !indentHeuristic) {
+        return false;
       }
       return algorithm && (git_config_is_word_(*algorithm, "myers") || git_config_is_word_(*algorithm, "default"));
     }
@@ -543,6 +555,9 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
+      if (this->hunks_ != nullptr && !this->submoduleShort_ && (gitlink_(record, false) || gitlink_(record, true))) {
+        return false;  // git -p lists the submodule's commits or its own diff
+      }
       if (record.disk && gitlink_(record, true) && gitlink_(record, false) && from == to) {
         return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
       }
@@ -587,6 +602,7 @@ namespace fast_fs_hash {
     GitDiffRecords & changes_;
     const GitRenames::DiskReader & disk_;
     std::vector<std::vector<GitHunk>> * hunks_;
+    bool submoduleShort_ = true;  // diff.submodule short, git's default
     std::vector<Item> items_;
     std::vector<Content> contents_;  // of each record's name
     std::mutex store_;  // the object store's reads, one at a time

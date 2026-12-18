@@ -613,7 +613,8 @@ export class GitRepository {
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell, or whose driver's `diff.<driver>.binary` is neither a boolean nor `auto`; there
    *   is no work tree; `diff.algorithm`, or that of the driver of a file counted, of the old path of one renamed, or of
-   *   an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all.
+   *   an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all; for `"hunks"`,
+   *   `diff.indentHeuristic` is false, or a submodule is counted and `diff.submodule` is other than `short`.
    *
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
    * read, whatever is configured of submodules, and where

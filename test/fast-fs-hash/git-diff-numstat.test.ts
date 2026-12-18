@@ -51,6 +51,13 @@ async function counted(dir: string, options: GitDiffOptions = {}): Promise<strin
   return rows;
 }
 
+/** Expects null of every format that counts lines. */
+function uncounted(dir: string, options: GitDiffOptions, why?: string): void {
+  for (const format of ["numstat", "raw-numstat", "hunks"] as const) {
+    expect(cases.repository(dir).diffSync({ ...options, format }), `${why ?? ""} ${format}`).toBeNull();
+  }
+}
+
 const nul = (before: number) => `${"a".repeat(before)}\0\n`;
 
 describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) => {
@@ -68,11 +75,13 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
         "to-link": "t\n",
         "nul-7999": nul(7999),
         "nul-8000": nul(8000),
+        "binary-to-link": nul(10),
         "empty-before": "",
         large: "line\n".repeat(50_000),
         "moved-from": "one\ntwo\nthree\nfour\n",
       });
       symlinkSync("t1", join(dir, "link"));
+      symlinkSync("l", join(dir, "link-to-binary"));
       const first = commit(dir);
 
       cases.puts(dir, {
@@ -92,6 +101,10 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       symlinkSync("t2", join(dir, "link"));
       rmSync(join(dir, "to-link"));
       symlinkSync("t", join(dir, "to-link"));
+      rmSync(join(dir, "binary-to-link"));
+      symlinkSync("b", join(dir, "binary-to-link"));
+      rmSync(join(dir, "link-to-binary"));
+      cases.puts(dir, { "link-to-binary": nul(10) });
       chmodSync(join(dir, "mode"), 0o755);
       const second = commit(dir);
 
@@ -116,9 +129,10 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       // each file's hunks as -U0 heads them: none for a binary one or a mode alone, a type change as two
       const hunks = await cases.expectDiff(dir, { from: first, to: second, format: "hunks" });
       for (const records of [
-        "M\0empty-before\0@@ -0,0 +1 @@\n",
+        "T\0binary-to-link\0@@ -0,0 +1 @@\nM\0empty-before\0@@ -0,0 +1 @@\n",
         "M\0mode\0D\0moved-from\0@@ -1,4 +0,0 @@\n",
         "M\0nul-7999\0M\0nul-8000\0@@ -1,0 +2 @@\n",
+        "T\0link-to-binary\0@@ -1 +0,0 @@\nM\0many/0\0@@ -1,0 +2 @@\n",
         "M\0text\0@@ -2 +2 @@\n@@ -3,0 +4 @@\nT\0to-link\0@@ -1 +0,0 @@\n@@ -0,0 +1 @@\n",
       ]) {
         expect(hunks).toContain(records);
@@ -237,7 +251,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     const second = commit(dir);
     const renamed = { from: first, to: second, renames: true, format: "numstat" } as const;
     expect(await cases.diff(dir, renamed), "git counts x to z by x's patience").toContain("12\t20\t\x00x\x00z\x00");
-    expect(cases.repository(dir).diffSync(renamed)).toBeNull();
+    uncounted(dir, renamed);
     cases.puts(dir, { ".gitattributes": "w2 diff=alg\n" });
     // w2's patience is a new path's: git counts with myers
     expect(await counted(dir, { from: first, to: second, filter: "R" })).toEqual(["1\t9\tw w2", "1\t9\tx z"]);
@@ -261,7 +275,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "add", "y");
     const staged = { to: INDEX, format: "numstat" } as const;
     expect(await cases.diff(dir, staged)).toBe("0\t0\tu\x0012\t20\ty\x00");
-    expect(cases.repository(dir).diffSync(staged)).toBeNull();
+    uncounted(dir, staged);
   });
 
   it("lists an unmerged file with no hunks in the index, as git diff -U0 heads none, and its markers against HEAD", async () => {
@@ -295,7 +309,6 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.puts(dir, { x: moved, y: moved });
     const second = commit(dir);
     const two = { from: first, to: second } as const;
-    const repository = cases.repository(dir);
 
     for (const [value, told] of [
       ["patience", false],
@@ -308,7 +321,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       if (told) {
         expect(await counted(dir, two), value).toEqual(["1\t9\tx", "1\t9\ty", "1\t9\tx", "1\t9\ty"]);
       } else {
-        expect(repository.diffSync({ ...two, format: "numstat" }), value).toBeNull();
+        uncounted(dir, two, value);
       }
     }
     cases.git(dir, "config", "diff.alg.algorithm", "patience");
@@ -340,11 +353,18 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     const sub = join(dir, "s");
     cases.git(sub, "checkout", "-q", "HEAD~1");
     expect(await counted(dir)).toEqual(["1\t1\ts", "1\t1\ts"]);
+    expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0@@ -1 +1 @@\n");
+    cases.git(dir, "config", "diff.submodule", "log");
+    await cases.expectDiff(dir, { format: "numstat" });
+    expect(cases.repository(dir).diffSync({ format: "hunks" }), "git lists the commits, no hunk").toBeNull();
+    cases.git(dir, "config", "diff.submodule", "short");
+    await cases.expectDiff(dir, { format: "hunks" });
+    cases.git(dir, "config", "--unset", "diff.submodule");
     cases.git(dir, "add", "s");
     cases.git(sub, "checkout", "-q", "main"); // HEAD's commit again, not the index's
     expect(await cases.expectDiff(dir, {})).toContain("s");
     expect(await cases.diff(dir, { format: "numstat" }), "git leaves it out, or counts changes inside it").toBe("");
-    expect(cases.repository(dir).diffSync({ format: "numstat" })).toBeNull();
+    uncounted(dir, {});
   });
 
   it("filters as git diff --diff-filter does, a `*` too", async () => {
@@ -392,21 +412,30 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       if (told) {
         expect(await counted(dir, two), `${key}=${value}`).toContain("1\t0\ta");
       } else {
-        expect(repository.diffSync({ ...two, format: "numstat" }), `${key}=${value}`).toBeNull();
+        uncounted(dir, two, `${key}=${value}`);
       }
       cases.git(dir, "config", "--unset", key);
     }
     expect(await counted(dir, two)).toEqual(["1\t0\ta", "1\t0\ta"]);
+    // the patch's own config: where a hunk slides, which leaves the counts alone; a submodule's, with none here
+    cases.git(dir, "config", "diff.indentHeuristic", "false");
+    await cases.expectDiff(dir, { ...two, format: "numstat" });
+    expect(repository.diffSync({ ...two, format: "hunks" }), "diff.indentHeuristic=false").toBeNull();
+    cases.git(dir, "config", "diff.indentHeuristic", "true");
+    cases.git(dir, "config", "diff.submodule", "log");
+    expect(await cases.expectDiff(dir, { ...two, format: "hunks" })).toBe("M\0a\0@@ -1,0 +2 @@\n");
+    cases.git(dir, "config", "--unset", "diff.indentHeuristic");
+    cases.git(dir, "config", "--unset", "diff.submodule");
 
     cases.git(dir, "config", "filter.up.clean", "tr a-z A-Z");
     const untracked = { untracked: true } as const;
     cases.puts(dir, { "new.t": "1\r\n2\r\n" });
     await cases.expectDiff(dir, untracked);
-    expect(repository.diffSync({ ...untracked, format: "numstat" }), "a CR an EOL rule converts").toBeNull();
+    uncounted(dir, untracked, "a CR an EOL rule converts");
     cases.puts(dir, { "new.t": "1\n2\n" });
     expect(await counted(dir, untracked)).toContain("2\t0\tnew.t");
     cases.puts(dir, { "new.up": "n\n" });
     await cases.expectDiff(dir, untracked);
-    expect(repository.diffSync({ ...untracked, format: "numstat" }), "a filter").toBeNull();
+    uncounted(dir, untracked, "a filter");
   });
 });
