@@ -660,6 +660,20 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect([child.signal, child.stdout, child.stderr]).toEqual([null, '[["clean"],["clean"]]\n', "said\nsaid\n"]);
   });
 
+  it("reads a program's environment as the first is needed, and again after clear()", async () => {
+    const root = filtered({ "filter.x.clean": '[ "$CASE" = upper ] && tr a-z A-Z || cat' }, [["f", "ABC\n", "abc\n"]]);
+    const given = { ...env, CASE: "none" };
+    const repository = cases.repository(root, given);
+    const file = [`${root}/f`];
+    given.CASE = "upper";
+    expect(await Promise.all([repository.status(file), repository.status(file)])).toEqual([["clean"], ["clean"]]);
+    given.CASE = "none";
+    const underWay = repository.status(file);
+    repository.clear();
+    expect(await underWay).toEqual(["clean"]);
+    expect(repository.statusSync(file)).toEqual(["modified"]);
+  });
+
   it("gives a program a worker's own environment", async () => {
     const root = filtered({ "filter.x.clean": 'cat >/dev/null; printf "$FROM_WORKER"' }, [["f", "its own", "x\n"]]);
     const code = `

@@ -330,7 +330,8 @@ namespace fast_fs_hash {
   };
 
   /** gitRepositoryCreate(root, env, revalidate, programs) → the handle, which a worker shares; reads no file.
-   *  `programs`: git_programs_from_js' */
+   *  `programs`: whether a filter's program may be started (never on Windows), once bindGitRepositoryPrograms gave it
+   *  its environment. */
   static Napi::Value bindGitRepositoryCreate(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!info[0].IsString() || !info[1].IsObject()) {
@@ -338,13 +339,33 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
     GitEnv environment = git_env_from_js(info[1].As<Napi::Object>());
-    environment.programs = git_programs_from_js(info[3]);
+#ifndef _WIN32
+    if (info[3].ToBoolean()) {
+      environment.programs = std::make_shared<GitProgramEnv>();
+    }
+#endif
     auto * handle = new GitRepositoryHandle(
       std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), info[2].ToBoolean())
     );
     return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env, GitRepositoryHandle * owned) {
       delete owned;
     });
+  }
+
+  /** gitRepositoryPrograms(repository, read) → whether a call had no answer for want of the environment of a filter's
+   *  program, which `read` then gives (git_programs_from_js). */
+  static Napi::Value bindGitRepositoryPrograms(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    if (!info[0].IsExternal() || !info[1].IsFunction()) {
+      Napi::TypeError::New(env, "GitRepository: not a repository's handle").ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    const auto & programs = (**info[0].As<Napi::External<GitRepositoryHandle>>().Data()).env.programs;
+    const bool wanted = programs != nullptr && programs->wanted();
+    if (wanted) {
+      programs->give(git_programs_from_js(info[1].As<Napi::Function>().Call({})));
+    }
+    return Napi::Boolean::New(env, wanted);
   }
 
   template <typename Call>
@@ -390,6 +411,7 @@ namespace fast_fs_hash {
 
   static void git_repository_exports(Napi::Object & exports) {
     exports.Set("gitRepositoryCreate", Napi::Function::New(exports.Env(), bindGitRepositoryCreate));
+    exports.Set("gitRepositoryPrograms", Napi::Function::New(exports.Env(), bindGitRepositoryPrograms));
     git_export_<GitInfoCall>(exports, "gitInfo");
     git_export_<GitStatusCall>(exports, "gitStatus");
     git_export_<GitIgnoredCall>(exports, "gitIgnored");

@@ -47,6 +47,7 @@ import type {
 
 const {
   gitRepositoryCreate,
+  gitRepositoryPrograms,
   gitAheadBehind,
   gitAheadBehindSync,
   gitAttribute,
@@ -103,6 +104,8 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "tracked",
   "ignored",
 ];
+
+const UNKNOWN = String.fromCharCode(GIT_STATUS_NAMES.indexOf("unknown"));
 
 /** GitDiffFormat by the native format code. */
 const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
@@ -393,6 +396,8 @@ export class GitRepository {
   readonly #filters: boolean;
   #env: GitRepositoryEnv;
   #native: NativeGitRepository;
+  /** Whether {@link #native} has the environment a filter's program gets. */
+  #given = false;
 
   /** @throws TypeError when a path is given in place of the options. */
   public constructor(options?: GitRepositoryOptions) {
@@ -400,9 +405,8 @@ export class GitRepository {
     this.#variables = options?.env;
     this.#revalidate = options?.revalidate ?? true;
     this.#filters = options?.filters ?? true;
-    const env = this.#variables ?? process.env;
-    this.#env = gitRepositoryEnv(env);
-    this.#native = this.#create(env);
+    this.#env = gitRepositoryEnv(this.#variables ?? process.env);
+    this.#native = this.#create();
   }
 
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
@@ -410,14 +414,46 @@ export class GitRepository {
    *  `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what
    *  they have. */
   public clear(): void {
-    const env = this.#variables ?? process.env;
-    this.#env = gitRepositoryEnv(env);
-    this.#native = this.#create(env);
+    this.#env = gitRepositoryEnv(this.#variables ?? process.env);
+    this.#native = this.#create();
+    this.#given = false;
   }
 
-  #create(env: GitVariables): NativeGitRepository {
-    const programs = this.#filters && programEnv(env);
-    return gitRepositoryCreate(this.root, this.#env.native, this.#revalidate, programs);
+  #create(): NativeGitRepository {
+    return gitRepositoryCreate(this.root, this.#env.native, this.#revalidate, this.#filters);
+  }
+
+  /** What `call` answers, asked again where a filter's program must tell a file: few repositories have one, so its
+   *  environment, the whole one, is read at the first need. */
+  async #ask<A extends unknown[], T extends string | Buffer | null>(
+    call: (native: NativeGitRepository, ...args: A) => Promise<T>,
+    ...args: A
+  ): Promise<T> {
+    const native = this.#native;
+    const given = this.#given;
+    const answer = await call(native, ...args);
+    return this.#lacked(answer, native, given) ? call(native, ...args) : answer;
+  }
+
+  /** {@link #ask} on the JS thread. */
+  #askSync<A extends unknown[], T extends string | Buffer | null>(
+    call: (native: NativeGitRepository, ...args: A) => T,
+    ...args: A
+  ): T {
+    const native = this.#native;
+    const given = this.#given;
+    const answer = call(native, ...args);
+    return this.#lacked(answer, native, given) ? call(native, ...args) : answer;
+  }
+
+  /** Whether `answer` lacks what a filter's program tells, as `native` had no environment for it: it has now. */
+  #lacked(answer: string | Buffer | null, native: NativeGitRepository, given: boolean): boolean {
+    if (given || !(answer === null || (typeof answer === "string" && answer.includes(UNKNOWN)))) {
+      return false;
+    }
+    const lacked = gitRepositoryPrograms(native, () => programEnv(this.#variables ?? process.env));
+    this.#given ||= lacked && native === this.#native;
+    return lacked;
   }
 
   /** Where the repository is and what it is, as `git rev-parse` tells. */
@@ -441,7 +477,7 @@ export class GitRepository {
     const names = paths.map(askedPath);
     return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
-      : statusesOf(await gitStatus(this.#native, names, options?.ignored ?? false));
+      : statusesOf(await this.#ask(gitStatus, names, options?.ignored ?? false));
   }
 
   /** {@link status} on the JS thread. */
@@ -449,7 +485,7 @@ export class GitRepository {
     const names = paths.map(askedPath);
     return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
-      : statusesOf(gitStatusSync(this.#native, names, options?.ignored ?? false));
+      : statusesOf(this.#askSync(gitStatusSync, names, options?.ignored ?? false));
   }
 
   /**
@@ -582,13 +618,13 @@ export class GitRepository {
    */
   public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
     const args = this.#changesArgs(options);
-    return args && gitChanges(this.#native, ...args);
+    return args && this.#ask(gitChanges, ...args);
   }
 
   /** {@link changes} on the JS thread. */
   public changesSync(options?: GitChangesOptions): Buffer | null {
     const args = this.#changesArgs(options);
-    return args && gitChangesSync(this.#native, ...args);
+    return args && this.#askSync(gitChangesSync, ...args);
   }
 
   /**
@@ -747,13 +783,13 @@ export class GitRepository {
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
     const args = this.#diffArgs(options);
-    return args && gitDiff(this.#native, ...args);
+    return args && this.#ask(gitDiff, ...args);
   }
 
   /** {@link diff} on the JS thread. */
   public diffSync(options?: GitDiffOptions): Buffer | null {
     const args = this.#diffArgs(options);
-    return args && gitDiffSync(this.#native, ...args);
+    return args && this.#askSync(gitDiffSync, ...args);
   }
 
   /**

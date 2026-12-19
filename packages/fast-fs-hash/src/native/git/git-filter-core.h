@@ -144,10 +144,11 @@ namespace fast_fs_hash {
   ) {
     const GitEnv & env = repository.env;
     const GitPlace & place = *settings.place;
+    const std::shared_ptr<const std::string> given = env.programs->get();  // there is one, as the file has a GitFilter
     std::vector<std::string> out;
     std::string commands;  // git's own
     path = _PATH_DEFPATH;  // where there is none
-    for (std::string_view left = *env.programs; !left.empty();) {
+    for (std::string_view left = *given; !left.empty();) {
       const std::string_view each = left.substr(0, left.find('\0'));
       left.remove_prefix(std::min(each.size() + 1, left.size()));
       const std::string_view name = each.substr(0, each.find('='));

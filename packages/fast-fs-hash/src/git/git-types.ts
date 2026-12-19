@@ -9,8 +9,8 @@ export interface GitRepositoryOptions {
   /** A folder of the repository (relative: against the working directory), in its work tree or its git directory: the
    *  one git would be started in. Default the working directory. */
   root?: string | undefined;
-  /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}. Default
-   *  `process.env`. */
+  /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}; what a
+   *  filter's program gets of it, as the first one is needed after that. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
    *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}. Default `true`.
