@@ -315,8 +315,8 @@ namespace fast_fs_hash {
   }
 
   /** The file a pathname config (core.excludesFile, diff.orderFile; `value` as GitConfig holds it, null when unset)
-   *  names for the tree at `top`. `unset` when unset or missing behind `:(optional)` (asked of `reads`). Empty: none;
-   *  nullopt: git fails, or only git resolves it (`~`, `%(prefix)/`, a relative one with no `top`). */
+   *  names for the tree at `top`: `unset` when unset or missing behind `:(optional)`, else named, a device too. Empty:
+   *  none; nullopt: git fails (a stat failing), or only git resolves it (`~`, `%(prefix)/`, relative with no `top`). */
   inline std::optional<std::string> git_core_file_(
     const std::string * value, const std::string & unset, const std::string & top, GitReads & reads
   ) {
@@ -335,10 +335,11 @@ namespace fast_fs_hash {
     }
     const std::string file = relative ? top + "/" + named : named;
     if (optional && (file.empty() || !reads.entry(file).present)) {
-      if (!file.empty() && !git_stat_missing_(file)) {
-        return std::nullopt;  // git fails, as on a path through a file
+      const GitStat stat = file.empty() ? GitStat::MISSING : git_stat_(file);
+      if (stat != GitStat::THERE) {
+        return stat == GitStat::MISSING ? std::optional(unset)
+                                        : std::nullopt;  // git fails, as on a path through a file
       }
-      return unset;
     }
     return file;
   }
@@ -469,7 +470,9 @@ namespace fast_fs_hash {
     const std::string & commonDir;
     std::string spelled;  // gitDir as the caller spells the top holding it, or itself; empty: no other way
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
-    bool inside = false;  // git starts in gitDir, which it then names `.`
+    // gitDir as git names it where not by its realpath (GIT_DIR, `.` where git starts in it), made absolute from the
+    // folder git runs in, its links not followed; `spelled` then the same from the folder asked. Empty: none
+    std::string named;
     /** `hasconfig:remote.*.url:` matches against these, every remote URL of the config (null: not read yet). */
     const std::vector<std::string> * remoteUrls = nullptr;
     /** While the URLs are read: each one goes here, every `hasconfig:` condition taken as true, as git reads them. */
@@ -491,7 +494,7 @@ namespace fast_fs_hash {
 
   /** git-config(1)'s `gitdir:` (`fold`: `gitdir/i:`) condition, as git's include_by_gitdir: a leading tilde the home's
    *  realpath, a leading dot the config file's folder, a relative pattern any folder's, a trailing `/` everything under
-   *  it, matched against the git directory's realpath, then its absolute spelling (`/.` at its end: git starts there).
+   *  it, matched against the git directory's realpath, then its absolute spelling (GitConfigScope::named).
    */
   inline bool git_include_by_gitdir_(
     std::string pattern, bool fold, const std::string & configPath, GitReads & reads, const GitConfigScope & scope
@@ -536,9 +539,9 @@ namespace fast_fs_hash {
     if (matches(reads.real(scope.gitDir))) {
       return true;
     }
-    if (scope.inside) {
-      const bool held = matches(scope.gitDir + "/.");
-      if (held != matches(scope.spelled + "/.")) {
+    if (!scope.named.empty()) {
+      const bool held = matches(scope.named);
+      if (held != matches(scope.spelled)) {
         scope.refuse();  // git has the folder's spelling from PWD, as below
         return false;
       }
@@ -672,8 +675,7 @@ namespace fast_fs_hash {
   /** Whether git goes on without the config file at `path`, whose read came to `got`: none is there, it is the null
    *  device, or it is `userFile`, one of the user's own, and not theirs to read. */
   inline bool git_config_skipped_(GitFileRead got, const std::string & path, bool userFile) {
-    return git_is_absent_(got, path) || (userFile && got == GitFileRead::DENIED) ||
-      (got == GitFileRead::OTHER && git_realpath_(path) == "/dev/null");
+    return git_is_absent_(got, path) || (userFile && got == GitFileRead::DENIED) || git_null_device_(got, path);
   }
 
   /** Takes the entries of one source of the config into a GitConfig and the scope's entries: a file's, or (`path`
@@ -1120,10 +1122,15 @@ namespace fast_fs_hash {
         GitConfig unused;
         GitConfigEntries unlisted;
         GitConfigScope apart{
-          .env = env, .gitDir = gitDir, .commonDir = commonDir, .spelled = scope.spelled, .inside = scope.inside
+          .env = env, .gitDir = gitDir, .commonDir = commonDir, .spelled = scope.spelled, .named = scope.named
         };
         apart.entries = &unlisted;
         git_read_env_(env, unused, reads, apart);
+        if (apart.wantsUrls) {  // as git_read_configs_: every remote URL first, each hasconfig: condition taken as true
+          std::vector<std::string> urls;
+          apart.collectUrls = &urls;
+          git_read_env_(env, unused, reads, apart);
+        }
         entries.failed = entries.failed || unlisted.failed;
       }
       return;
@@ -1155,7 +1162,7 @@ namespace fast_fs_hash {
   }
 
   /** A top's config as git reads it (git_read_configs_once_), a hasconfig:remote.*.url condition met by every remote
-   *  URL of the config first; every entry goes to `entries` when given. `spelled`, `inside`: GitConfigScope's. */
+   *  URL of the config first; every entry goes to `entries` when given. `spelled`, `named`: GitConfigScope's. */
   inline void git_read_configs_(
     const GitEnv & env,
     const GitSystemFiles & system,
@@ -1166,14 +1173,14 @@ namespace fast_fs_hash {
     const std::string & commonDir,
     GitConfigEntries * entries = nullptr,
     const std::string & spelled = std::string(),
-    bool inside = false
+    const std::string & named = std::string()
   ) {
     if (env.config.refused && entries != nullptr) {
       entries->failed = true;
       return;
     }
     GitConfigScope scope{
-      .env = env, .gitDir = gitDir, .commonDir = commonDir, .spelled = spelled, .inside = inside, .entries = entries
+      .env = env, .gitDir = gitDir, .commonDir = commonDir, .spelled = spelled, .named = named, .entries = entries
     };
     const size_t mark = reads.size();
     git_read_configs_once_(env, system, xdgGit, config, reads, scope, gitDir, commonDir);
@@ -1187,7 +1194,7 @@ namespace fast_fs_hash {
         .gitDir = gitDir,
         .commonDir = commonDir,
         .spelled = spelled,
-        .inside = inside,
+        .named = named,
         .collectUrls = &urls,
       };
       GitConfigEntries unlisted;

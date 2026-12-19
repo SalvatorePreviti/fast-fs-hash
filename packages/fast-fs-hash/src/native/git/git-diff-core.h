@@ -615,7 +615,8 @@ namespace fast_fs_hash {
   /** Reads the patterns of the order file at `path` into `config`, or marks it unread where git fails to read it. */
   inline void git_diff_order_(const std::string & path, GitDiffConfig & config) {
     std::string text;
-    config.orderUnread = git_read_(path, text) != GitFileRead::READ;
+    const GitFileRead got = git_read_(path, text);
+    config.orderUnread = got != GitFileRead::READ && !git_null_device_(got, path);
     std::vector<std::string> & order = config.order;
     // a line each, but an empty one and one starting with '#'
     for (size_t at = 0; at < text.size();) {

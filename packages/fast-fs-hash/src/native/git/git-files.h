@@ -272,43 +272,54 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** Whether `path`, a link followed, is missing as git's is_missing_file reads it: its stat fails for ENOENT alone. */
-  inline bool git_stat_missing_(const std::string & path) {
+  /** What git's stat of a path gives, a link followed: is_missing_file takes ENOENT alone for missing. */
+  enum class GitStat : uint8_t {
+    THERE,
+    MISSING,
+    FAILED,  // another error: git fails on it
+  };
+
+  inline GitStat git_stat_(const std::string & path) {
 #ifdef _WIN32
     // git for Windows' stat: a link followed; ENOTDIR where the nearest folder above is a file
     // (has_valid_directory_prefix)
     std::wstring wide;
     if (!git_wide_(path, wide)) {
-      return false;
+      return GitStat::FAILED;
     }
     const DWORD attributes = ::GetFileAttributesW(wide.c_str());
     if (attributes != INVALID_FILE_ATTRIBUTES) {
       if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
-        return false;
+        return GitStat::THERE;
       }
       const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
       HANDLE handle =
         ::CreateFileW(wide.c_str(), 0, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
       if (handle != INVALID_HANDLE_VALUE) {
         ::CloseHandle(handle);
-        return false;
+        return GitStat::THERE;
       }
       const DWORD error = ::GetLastError();
-      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GitStat::MISSING : GitStat::FAILED;
     }
     const DWORD error = ::GetLastError();
     if (error != ERROR_PATH_NOT_FOUND) {
-      return error == ERROR_FILE_NOT_FOUND;
+      return error == ERROR_FILE_NOT_FOUND ? GitStat::MISSING : GitStat::FAILED;
     }
     const size_t slash = wide.find_last_of(L"/\\");
     if (slash == std::wstring::npos || slash == 0) {
-      return true;
+      return GitStat::MISSING;
     }
     const DWORD above = ::GetFileAttributesW(wide.substr(0, slash).c_str());
-    return above == INVALID_FILE_ATTRIBUTES || (above & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) != 0;
+    return above == INVALID_FILE_ATTRIBUTES || (above & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) != 0
+      ? GitStat::MISSING
+      : GitStat::FAILED;
 #else
     struct stat st{};
-    return ::stat(path.c_str(), &st) != 0 && errno == ENOENT;
+    if (::stat(path.c_str(), &st) == 0) {
+      return GitStat::THERE;
+    }
+    return errno == ENOENT ? GitStat::MISSING : GitStat::FAILED;
 #endif
   }
 
@@ -379,6 +390,13 @@ namespace fast_fs_hash {
     return std::string(real, got.name.attr_length - 1);
   }
 #endif
+
+  inline std::string git_realpath_(const std::string & path);
+
+  /** Whether a read of `path` that came to `got` met the null device, which git reads as an empty file. */
+  inline bool git_null_device_(GitFileRead got, const std::string & path) {
+    return got == GitFileRead::OTHER && git_realpath_(path) == "/dev/null";
+  }
 
   /** `path`'s realpath, or empty when it does not resolve. */
   inline std::string git_realpath_(const std::string & path) {

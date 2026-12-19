@@ -470,6 +470,10 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(await named(":(optional).git/none"), "optional, missing").toBe(byName);
     expect(await named(":(optional)"), "optional, empty").toBe(byName);
     expect(await named(":(optional)a.c/x"), "optional, through a file").toBeNull();
+    if (!isWindows) {
+      expect(await named("/dev/null"), "the null device: an empty file").toBe(byName);
+      expect(await named(":(optional)/dev/null"), "optional, the null device").toBe(byName);
+    }
     symlinkSync("../a.c/x", join(dir, ".git/through"));
     symlinkSync("loop", join(dir, ".git/loop"));
     expect(await named(":(optional).git/through"), "optional, a link through a file").toBeNull();
