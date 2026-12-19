@@ -29,6 +29,12 @@ addon target from `CMakeLists.txt`, like `deps/lz4/lz4.c`.
 ## Updating
 
 Re-copy `wildmatch.c`, `wildmatch.h`, and `LICENSE` from the upstream repo, then
-redo the one local change: `**/` looks for its next `/` from where the match has
+redo the two local changes.
+
+A star that tried every place left to it ends the stars before it that could only
+give it some of these again (`NO_LATER_NAME`, `NO_LATER_PATH`): upstream tries
+each, which takes a pattern of twelve stars past any time on a name of 200 bytes.
+
+`**/` looks for its next `/` from where the match has
 come to (`strchr(string, '/')`), where upstream starts again at the beginning
 (`strchr(stringstart, '/')`) and lets `a/c/**/c/d` match `a/c/d`, as git does not.

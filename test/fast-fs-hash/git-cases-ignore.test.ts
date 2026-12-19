@@ -230,6 +230,31 @@ describe("GitRepository.isIgnored", () => {
     expect(JSON.parse(r.stdout)).toEqual([[null], [null], [true]]);
   });
 
+  it("ends on patterns of many stars, each tried at no more places than the name has", () => {
+    const dir = cases.init();
+    const long = "a".repeat(200);
+    const stars = "a*".repeat(12);
+    const folders = "**/a/".repeat(12);
+    // Tried at every place for every star, each takes over 10^15 steps
+    const rules = [`${stars}b`, `${stars}/b`, `/w/${stars}`, `${folders}b`, `${stars}c`];
+    cases.puts(dir, { ".gitignore": `${rules.join("\n")}\n` });
+    const names = [long, `w/${long}/x`, `${"a/".repeat(100)}x`, `${long}c`];
+    const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
+    const own = spawnSync(process.execPath, [helper, JSON.stringify({ mode: "ignored-here", dir, names })], {
+      cwd: dir,
+      encoding: "utf8",
+      env: cases.env,
+      timeout: 20_000,
+    });
+    const said = spawnSync("git", ["check-ignore", "--no-index", ...names], {
+      cwd: dir,
+      encoding: "utf8",
+      env: cases.env,
+    });
+    expect([own.signal, own.stdout && JSON.parse(own.stdout)]).toEqual([null, [false, true, false, true]]);
+    expect(said.stdout).toBe(`${names[1]}\n${names[3]}\n`);
+  });
+
   it("finds no rule in a file of UTF-16, with a mark or in big-endian order", async () => {
     const dir = cases.init();
     const text = Buffer.from(`${BOM}out/\n*.log\n`, "utf16le");
