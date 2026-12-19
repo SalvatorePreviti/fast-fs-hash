@@ -134,6 +134,7 @@ describe("a repository of another owner", () => {
       await expectOpened(dir, { ...cases.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: value }, opens, value);
     }
     await expectOpened(dir, { ...cases.env, GIT_DIR: ".git", GIT_TEST_ASSUME_DIFFERENT_OWNER: "maybe" }, true);
+    await expectOpened(dir, { ...cases.env, SUDO_UID: "1" }, true, "SUDO_UID, which counts for root alone");
   });
 
   it("is named by the top of its work tree, by its folder where it has none", async () => {
@@ -312,12 +313,8 @@ describe("a config value git refuses", () => {
   const OPENS = but("local", "config");
   const SETTINGS = but("local", "config", "ignored");
   const REVISIONS = ["refs", "resolve", "shortId", "read", ...WALKS, ...DIFFS.filter((name) => name !== "status")];
-  const HOOKS = but(
-    ...ALL.filter(
-      (name) =>
-        ![...WALKS, ...DIFFS].includes(name) &&
-        !["resolve", "local", "ignored", "untracked", "attribute"].includes(name),
-    ),
+  const HOOKS = ALL.filter((name) =>
+    [...WALKS, ...DIFFS, "resolve", "local", "ignored", "untracked", "attribute"].includes(name),
   );
 
   /** The names of the questions git fails on, and those GitRepository gives no answer to, of `asked`. */
@@ -445,6 +442,7 @@ describe("a config value git refuses", () => {
         ["color.status.added", ["changes"], ["rd"], ["normal"]],
         ["color.grep.match", ["log"], ["rd"], ["white"]],
         ["color.grep.unheardOf", ["log"], ["white"], []],
+        ["color.grep.x.match", ["log"], ["white"], []],
       ],
     ],
     [
@@ -566,13 +564,24 @@ describe("a config value git refuses", () => {
     cases.puts(dir, { "nested/.gitignore": "*.o\n" });
     const own = readFileSync(`${dir}/nested/.git/config`, "utf8");
     const ignored = () => cases.repository(dir).isIgnoredSync([`${dir}/nested/x.o`]);
-    for (const key of ["core.fileMode", "advice.rmHints", "core.abbrev"]) {
-      writeFileSync(`${dir}/nested/.git/config`, own + entry(key, "maybe"));
+    const nobody = "~no-user-of-this-name/x";
+    for (const [key, value] of [
+      ["core.fileMode", "maybe"],
+      ["advice.rmHints", "maybe"],
+      ["core.abbrev", "maybe"],
+      ["core.attributesFile", nobody],
+    ] as const) {
+      writeFileSync(`${dir}/nested/.git/config`, own + entry(key, value));
       expect(await cases.ask(dir, ["check-ignore", "--no-index", "nested/x.o"]), key).not.toBeNull();
       expect(ignored(), key).toEqual([true]);
     }
-    writeFileSync(`${dir}/nested/.git/config`, own + entry("core.ignoreCase", "maybe"));
-    expect(ignored()).toEqual([null]);
+    for (const [key, value] of [
+      ["core.ignoreCase", "maybe"],
+      ["core.excludesFile", nobody],
+    ] as const) {
+      writeFileSync(`${dir}/nested/.git/config`, own + entry(key, value));
+      expect(ignored(), key).toEqual([null]);
+    }
   });
 
   it("counts in a boolean of the environment too, where git asks for it", async () => {
@@ -754,6 +763,28 @@ describe("a damaged file", () => {
     mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
     symlinkSync("nowhere", `${dir}/.git/refs/heads/a`);
     expect(await asked(dir, ["refs/heads/a", "main"], ["refs/heads/", "refs/heads/a"], "a link")).toBe("01 21");
+  });
+
+  it.skipIf(isWindows)("that is a link to a name is read by that name, and listed as its folder lists it", async () => {
+    const dir = cases.init();
+    cases.commit(dir);
+    cases.git(dir, "branch", "a");
+    cases.commit(dir);
+    cases.git(dir, "pack-refs", "--all");
+    mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
+    const names = ["refs/heads/a", "refs/heads/b"];
+    const prefixes = ["refs/heads/", "refs/heads/a", "refs/heads/b", "refs/heads/a/"];
+    for (const [to, said] of [
+      ["refs/heads/main", "11 2100"], // as core.preferSymlinkRefs writes a symbolic ref
+      ["refs/heads/none", "00 2100"],
+      ["a", "00 2100"], // a to itself, b to it
+    ] as const) {
+      for (const name of names) {
+        rmSync(`${dir}/.git/${name}`, { force: true });
+        symlinkSync(to, `${dir}/.git/${name}`);
+      }
+      expect(await asked(dir, names, prefixes, to)).toBe(said);
+    }
   });
 
   it.skipIf(isWindows)("of packed refs is none where a name is too long for a file's: git lists it alone", async () => {

@@ -349,11 +349,11 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `git -c` hands the commands it runs) add to the config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
- *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees`, the methods on revisions but `shortId`, `@{upstream}`
- *   and `@{push}`, and `config({ local: true })` judge the repository's own files and the environment's entries alone,
- *   not the user's, the system's nor an included file's. Not judged: `filter.*` and `core.bigFileThreshold`, which git
- *   reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a
- *   `diff.orderFile` git cannot read.
+ *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
+ *   `@{upstream}`, `@{push}` and a short id of several objects, judge the repository's own files and the environment's
+ *   entries alone, not the user's, the system's nor an included file's; `config({ local: true })` judges included ones.
+ *   Not judged: `filter.*` and `core.bigFileThreshold`, which git reads as it converts a file; how deep a tree
+ *   `core.maxTreeDepth` allows; and, for `status` and `changes`, a `diff.orderFile` git cannot read.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
  * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
@@ -577,9 +577,9 @@ export class GitRepository {
    * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
    *   told on Windows;
    * - the environment sets `GIT_CONFIG`, or names a home or a config file by a relative path;
-   * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`, one of
-   *   `extensions`, or one its format does not take, which git lists; with `local`, `core.hooksPath` too. Any other it
-   *   refuses is listed, as git does;
+   * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
+   *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,
+   *   `core.hooksPath` too. Any other it refuses is listed, as git does;
    * - a key or a value is not valid UTF-8, which a string cannot hold.
    *
    * @example

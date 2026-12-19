@@ -705,9 +705,9 @@ There is no answer where
   include only git can follow;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
-  `info`, the refs, `worktrees`, the methods on revisions but `shortId`, `@{upstream}` and `@{push}`, and
-  `config({ local: true })` judge the repository's own files and the environment's entries alone, so a bad value of the
-  user's config goes unseen there.
+  `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`, `@{upstream}`, `@{push}` and a short id
+  of several objects, judge the repository's own files and the environment's entries alone, so a bad value of the user's
+  config goes unseen there; `config({ local: true })` judges included files too.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.

@@ -105,6 +105,8 @@ namespace fast_fs_hash {
   inline constexpr std::string_view GIT_DRIVER_FLAGS = "cachetextconv trustexitcode";
   inline constexpr std::string_view GIT_DRIVER_TEXTS = "command funcname xfuncname textconv wordregex algorithm";
   inline constexpr std::string_view GIT_GREP_COLORS = "color.grep.";
+  inline constexpr std::string_view GIT_GREP_BELOW =
+    "color.grep..";  // any section below it, where git takes no key: its "*" is none
   inline constexpr std::string_view GIT_DIFF_SLOTS =
     "plain context meta frag old new commit whitespace func oldmoved oldmovedalternative oldmoveddimmed "
     "oldmovedalternativedimmed newmoved newmovedalternative newmoveddimmed newmovedalternativedimmed contextdimmed "
@@ -129,7 +131,8 @@ namespace fast_fs_hash {
     {"core.", "askpass checkroundtripencoding editor fsync fsyncmethod", GIT_READS_DEFAULT, GitValueKind::TEXT},
     {"core.", "whitespace", GIT_READS_DEFAULT, GitValueKind::SPACE},
     {"core.", "commentchar commentstring", GIT_READS_DEFAULT, GitValueKind::LINE},
-    {"core.", "attributesfile excludesfile", GIT_READS_DEFAULT | GIT_READS_RULES, GitValueKind::PATH},
+    {"core.", "attributesfile", GIT_READS_DEFAULT, GitValueKind::PATH},
+    {"core.", "excludesfile", GIT_READS_DEFAULT | GIT_READS_RULES, GitValueKind::PATH},
     {"core.", "abbrev", GIT_READS_DEFAULT, GitValueKind::ABBREV},
     {"core.", "compression loosecompression", GIT_READS_DEFAULT, GitValueKind::LEVEL},
     {"core.", "commitgraph multipackindex usereplacerefs", GIT_READS_SETTINGS, GitValueKind::BOOL},
@@ -164,6 +167,7 @@ namespace fast_fs_hash {
     {"color.advice.", "hint reset", GIT_READS_DEFAULT, GitValueKind::COLOR},
     {"color.decorate.", "branch remotebranch tag stash head grafted", GIT_READS_LOG, GitValueKind::COLOR},
     {"color.diff.", GIT_DIFF_SLOTS, GIT_READS_DIFF, GitValueKind::COLOR},
+    {GIT_GREP_BELOW, "*", GIT_READS_LOG, GitValueKind::TEXT},
     {GIT_GREP_COLORS,
      "match context filename function linenumber column matchcontext matchselected selected separator",
      GIT_READS_LOG,
@@ -294,6 +298,8 @@ namespace fast_fs_hash {
       prefix = GIT_DRIVER_PREFIX;
     } else if (prefix.starts_with("remote.")) {
       prefix = "remote.";
+    } else if (prefix.starts_with(GIT_GREP_COLORS) && prefix != GIT_GREP_COLORS) {
+      prefix = GIT_GREP_BELOW;
     }
     const auto * const found = std::ranges::lower_bound(GIT_REFUSED_KEYS, prefix, {}, &GitRefusedKey::prefix);
     const bool known = found != GIT_REFUSED_KEYS.end() && found->prefix == prefix;
@@ -470,7 +476,7 @@ namespace fast_fs_hash {
     void take(std::span<const GitRefusedKey> section, std::string_view key, const Given & given, const GitEnv & env) {
       const auto found = std::ranges::lower_bound(section, key, {}, &GitRefusedKey::key);
       if (found == section.end() || found->key != key) {
-        if (!section.empty() && section.front().prefix == GIT_GREP_COLORS) {
+        if (!section.empty() && section.front().prefix.starts_with(GIT_GREP_COLORS)) {
           this->every_ |= GIT_READS_LOG;  // git takes no other slot
         }
         return;
