@@ -154,29 +154,19 @@ namespace fast_fs_hash {
       return folder.size() <= this->topLen_ ? GIT_STATUS_CLEAN : this->of_(folder).answer;
     }
 
-    /** Whether git looks for untracked files in `folder`, below the top: `enters(folder)`, of one read() finds. */
+    /** Whether git looks for untracked files in `folder`, below the top: `enters(folder)`, of one read() finds. One of
+     *  its own (`holds`) git finds only where it can list it. */
     template <typename Enters>
-    bool entered(const std::string & folder, const Enters & enters) {
+    bool entered(const std::string & folder, const Enters & enters, bool holds) {
       Folder & known = this->of_(folder);
       if (!known.entered) {
         known.entered = known.answer == GIT_STATUS_CLEAN && enters(folder);
       }
-      return *known.entered;
+      return *known.entered && (!holds || listed_(folder, known));
     }
 
-    /** Whether git can list `folder`, the top or one entered() was asked of. Its mode tells, but an ACL that denies it
-     *  is not seen: access() costs as much as ten stats, so it is asked only where the mode does not let the user. */
-    bool listed(const std::string & folder) {
-      const auto [it, added] = this->folders_.try_emplace(folder);
-      Folder & known = it->second;
-      if (added) {
-        readOne_(folder, known);
-      }
-      if (!known.listed) {
-        known.listed = git_listable_(folder) == GitEntryKind::FOLDER;
-      }
-      return *known.listed;
-    }
+    /** Whether git can list `top`. */
+    bool listed(const std::string & top) { return listed_(top, this->top_); }
 
    private:
     struct Folder {
@@ -197,38 +187,31 @@ namespace fast_fs_hash {
       return known;
     }
 
-    static void readOne_(const std::string & folder, Folder & known) {
+    static bool listed_([[maybe_unused]] const std::string & folder, [[maybe_unused]] Folder & known) {
 #ifdef _WIN32
-      known.listed = true;  // only an ACL denies it
-      std::wstring wide;
-      if (!git_wide_(folder, wide)) {
-        known.answer = GIT_STATUS_UNKNOWN;
-        return;
-      }
-      const DWORD attributes = ::GetFileAttributesW(wide.c_str());
-      if (attributes == INVALID_FILE_ATTRIBUTES) {
-        known.answer = git_failed_status_(git_failed_kind_(::GetLastError()));
-        return;
-      }
-      const uint8_t link = git_win_link_(wide, attributes);  // 0: a junction too, a folder to git
-      known.answer = link == 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? GIT_STATUS_CLEAN
-        : link <= 1                                                            ? GIT_STATUS_DELETED
-                                                                               : GIT_STATUS_UNKNOWN;
+      return true;  // only an ACL denies it, and telling costs an open
 #else
-      struct stat st{};
-      if (::lstat(folder.c_str(), &st) != 0) {
-        known.answer = git_failed_status_(git_failed_kind_(errno));
-        return;
+      if (!known.listed) {
+        known.listed = git_listable_(folder) == GitEntryKind::FOLDER;
       }
-      known.answer = S_ISDIR(st.st_mode) ? GIT_STATUS_CLEAN : GIT_STATUS_DELETED;
-      const mode_t reads = st.st_uid == ::geteuid() ? S_IRUSR : S_IRUSR | S_IRGRP | S_IROTH;
-      if ((st.st_mode & reads) == reads) {
-        known.listed = true;
-      }
+      return *known.listed;
 #endif
     }
 
+    void readOne_(const std::string & folder, Folder & known) const {
+      bool lists = false;
+      const GitEntryKind kind = git_folder_kind_(folder, this->user_, lists);
+      known.answer = kind == GitEntryKind::FOLDER || kind == GitEntryKind::JUNCTION ? GIT_STATUS_CLEAN
+        : kind == GitEntryKind::FILE || kind == GitEntryKind::OTHER                 ? GIT_STATUS_DELETED
+                                                                                    : git_failed_status_(kind);
+      if (lists) {
+        known.listed = true;
+      }
+    }
+
     size_t topLen_;
+    uint32_t user_ = git_user_();
+    Folder top_;
     std::unordered_map<std::string, Folder> folders_;
   };
 
@@ -272,12 +255,12 @@ namespace fast_fs_hash {
       if (slash == std::string::npos) {
         break;
       }
-      if (!folders.entered(path.substr(0, slash), enters)) {
+      if (!folders.entered(path.substr(0, slash), enters, path.find('/', slash + 1) == std::string::npos)) {
         return GIT_STATUS_UNKNOWN;  // git lists the link, or a nested repository's folder
       }
       start = slash + 1;
     }
-    return folders.listed(path.substr(0, path.rfind('/'))) ? GIT_STATUS_UNTRACKED : GIT_STATUS_UNKNOWN;
+    return path.rfind('/') != top.size() || folders.listed(top) ? GIT_STATUS_UNTRACKED : GIT_STATUS_UNKNOWN;
   }
 
   /** A work tree entry's stat in the fields git's index records, as git reads them (git for Windows' lstat there). */

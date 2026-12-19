@@ -722,11 +722,61 @@ namespace fast_fs_hash {
 #endif
   }
 
+  /** The user git reads as; a system call, so asked once for many folders. */
+  inline uint32_t git_user_() noexcept {
+#ifndef _WIN32
+    return ::geteuid();
+#else
+    return 0;
+#endif
+  }
+
+  /** What `path` is, a symlink not followed, at lstat's cost. `lists`: a folder that git can list, as its owner and
+   *  mode tell where no ACL may say otherwise; access() is to tell where not. `user`: git_user_()'s. */
+  inline GitEntryKind git_folder_kind_(const std::string & path, [[maybe_unused]] uint32_t user, bool & lists) {
+    lists = false;
+#ifdef __APPLE__
+    struct attrlist asked{};
+    asked.bitmapcount = ATTR_BIT_MAP_COUNT;
+    asked.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OWNERID | ATTR_CMN_ACCESSMASK | ATTR_CMN_EXTENDED_SECURITY;
+    asked.dirattr = ATTR_DIR_ENTRYCOUNT;
+    struct __attribute__((aligned(4), packed)) {
+      uint32_t length;
+      attribute_set_t returned;
+      uint32_t uid;
+      uint32_t mode;
+      uint32_t more[8];  // an ACL is cut off: that there is one is enough
+    } told;
+    if (::getattrlist(path.c_str(), &asked, &told, sizeof(told), FSOPT_NOFOLLOW) != 0) {
+      return errno == EINVAL || errno == ENOTSUP ? git_entry_kind_(path) : git_failed_kind_(errno);
+    }
+    constexpr attrgroup_t OWNED = ATTR_CMN_OWNERID | ATTR_CMN_ACCESSMASK;
+    if ((told.returned.commonattr & OWNED) != OWNED) {
+      return git_entry_kind_(path);
+    }
+    // A volume that keeps no count of names is another system's, or far away: its modes may be made up
+    lists = (told.returned.commonattr & ATTR_CMN_EXTENDED_SECURITY) == 0 &&
+      (told.returned.dirattr & ATTR_DIR_ENTRYCOUNT) != 0 && (told.mode & S_IRUSR) != 0 && told.uid == user;
+    return git_mode_kind_(static_cast<mode_t>(told.mode));
+#elif defined(__linux__)
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0) {
+      return git_failed_kind_(errno);
+    }
+    lists = S_ISDIR(st.st_mode) && (st.st_mode & S_IRUSR) != 0 && st.st_uid == user;  // no ACL limits an owner
+    return git_mode_kind_(st.st_mode);
+#else
+    return git_entry_kind_(path);
+#endif
+  }
+
   /** FOLDER where git can list the folder `path`, else why not. */
   inline GitEntryKind git_listable_(const std::string & path) {
 #ifndef _WIN32
-    // Half the cost of opening it
-    return ::faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) == 0 ? GitEntryKind::FOLDER : git_failed_kind_(errno);
+    bool lists = false;
+    git_folder_kind_(path, git_user_(), lists);
+    return lists || ::faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) == 0 ? GitEntryKind::FOLDER
+                                                                               : git_failed_kind_(errno);
 #else
     std::wstring wide;
     if (!git_wide_(path, wide)) {

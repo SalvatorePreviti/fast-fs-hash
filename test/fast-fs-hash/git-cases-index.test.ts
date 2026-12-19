@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -1057,9 +1058,16 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
     return dir;
   }
 
-  async function expectClosed(dir: string, mode: number): Promise<void> {
-    const modes = (to: number) => CLOSED.forEach((name) => chmodSync(`${dir}/${name}`, to));
-    modes(mode);
+  /** `closed`: a mode, or an entry of macOS' access control lists. */
+  async function expectClosed(dir: string, closed: number | string): Promise<void> {
+    const paths = CLOSED.map((name) => `${dir}/${name}`);
+    const modes = (to: number) => paths.forEach((path) => chmodSync(path, to));
+    const namesAlone = closed === 0o444 || closed === "everyone deny search";
+    if (typeof closed === "number") {
+      modes(closed);
+    } else {
+      execFileSync("/bin/chmod", ["+a", closed, ...paths]);
+    }
     try {
       for (const folders of [undefined, ["shut"], ["u"], ["t"], ["t/kept"], ["nest"], ["shut/q"], ["u/shut/z"]]) {
         await cases.expectUntracked(dir, folders);
@@ -1070,7 +1078,7 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
         for (const format of ["raw", "name-status", "numstat", "hunks"] as const) {
           await cases.expectDiff(dir, { format, folders });
         }
-        if (mode !== 0o444) {
+        if (!namesAlone) {
           await cases.expectDiff(dir, { folders, untracked: true }); // git add fails where it sees but a file's name
         }
       }
@@ -1086,7 +1094,7 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
       expect(await repository.changes()).toEqual(repository.changesSync());
       expect(await repository.diff()).toEqual(repository.diffSync());
       await cases.expectIgnored(dir, ["shut/q", "shut/q.o", "ig/q", "t/kept", "nest/f", "nest/f.o"]);
-      if (mode !== 0o444) {
+      if (!namesAlone) {
         const names = ["shut/q", "shut/in/z", "u/shut/z", "ig/q", "u/v", "new"];
         const listed = names.map((name) => cases.git(dir, "ls-files", "--others", "-z", "--", name) === `${name}\0`);
         expect(repository.statusSync(names.map((name) => `${dir}/${name}`))).toEqual(
@@ -1094,6 +1102,9 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
         );
       }
     } finally {
+      if (typeof closed === "string") {
+        execFileSync("/bin/chmod", ["-N", ...paths]);
+      }
       modes(0o755);
     }
   }
@@ -1102,15 +1113,21 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
     ["it may not enter", 0],
     ["it may list alone", 0o444],
     ["it may enter alone", 0o111],
-  ])("passes over one %s as git does", async (_title, mode) => {
+    ...(process.platform === "darwin"
+      ? ([
+          ["an access control list denies it to list", "everyone deny list"],
+          ["an access control list denies it to enter", "everyone deny search"],
+        ] as const)
+      : []),
+  ] as const)("passes over one %s as git does", async (_title, closed) => {
     const dir = closable();
-    await expectClosed(dir, mode);
+    await expectClosed(dir, closed);
     cases.git(dir, "reset", "-q", "--hard");
     cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
     const linked = `${dir}-l`;
     cases.puts(linked, { "shut/q": "", "ig/q": "", "u/shut/z": "", "nest/f": "", "t/kept": "2\n" });
     cases.git(linked, "update-index", "--split-index");
-    await expectClosed(linked, mode);
+    await expectClosed(linked, closed);
   });
 
   it.skipIf(isWindows || process.getuid?.() === 0)("status() says unknown there, and the rest as ever", () => {
