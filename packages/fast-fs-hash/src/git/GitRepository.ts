@@ -397,10 +397,11 @@ export class GitRepository {
   /**
    * Whether git's ignore rules (`.gitignore`, `info/exclude`, `core.excludesFile`) leave out each of `paths` (relative:
    * against the working directory), tracked or not, as `git check-ignore --no-index` tells; in a nested repository by
-   * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file, and one given
-   * with a `/` at its end for a folder, whatever is there. `null` outside the work tree, below a file, a symlink or a
-   * `.git` that is no repository's, where an ignore file fails to be read, and for every path where a config file
-   * cannot be read or parsed, or has an include only git can follow.
+   * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
+   * with a `/` at its end is a folder whatever is there and, as git also judges it, that path with its `/`: `x/` is
+   * ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. `null` outside the work tree,
+   * below a file, a symlink or a `.git` that is no repository's, where an ignore file fails to be read, and for every
+   * path where a config file cannot be read or parsed, or has an include only git can follow.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(askedPath);

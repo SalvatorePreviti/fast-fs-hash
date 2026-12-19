@@ -88,6 +88,63 @@ describe("GitRepository.isIgnored", () => {
     expect(await cases.expectIgnored(dir, all)).toEqual(ignored);
   });
 
+  it("judges a folder asked with a `/` at its end also as the path with its `/`, by the rules above and its own", async () => {
+    const dir = cases.init();
+    for (const name of ["inner", "nest", "keepnest"]) {
+      cases.git(dir, "init", "-q", name);
+    }
+    cases.puts(dir, {
+      ".gitignore":
+        "all/*\ngone/*\nfile/*\nglob/**\n**/deep/*\ndirs/*/\ngonedirs/*/\nfiledirs/*/\nneg/*\n!neg/\nover/*\nnest/*\n",
+      ".git/info/exclude": "excluded/*\n",
+      "all/f": "",
+      file: "",
+      "glob/f": "",
+      "in/deep/f": "",
+      "dirs/f": "",
+      filedirs: "",
+      "neg/f": "",
+      "b/.gitignore": "*\n!x\n",
+      "b/x/f": "",
+      "own/.gitignore": "*\n",
+      "own2/.gitignore": "/*\n",
+      "ownd/.gitignore": "*/\n",
+      "ownnot/.gitignore": "*.c\n",
+      "over/.gitignore": "!*\n",
+      "excluded/f": "",
+      "inner/.gitignore": "*\n",
+      "keepnest/.git/info/exclude": "*\n",
+      "left/.git": "gitdir: ../none\n",
+      "left/.gitignore": "*\n",
+    });
+    const names = ["all", "all/", "all/f", "gone/", "file/", "glob/", "in/deep/", "deep/", "dirs/", "gonedirs/"];
+    names.push("filedirs/", "neg", "neg/", "b/x", "b/x/", "own", "own/", "own2/", "ownd/", "ownnot/", "over/");
+    names.push("excluded/", "inner", "inner/", "nest/", "keepnest/", "left/");
+    expect(await cases.expectIgnored(dir, names)).toEqual([
+      "all/",
+      "all/f",
+      "gone/",
+      "file/",
+      "glob/",
+      "in/deep/",
+      "deep/",
+      "dirs/",
+      "neg/",
+      "b/x/",
+      "own/",
+      "own2/",
+      "ownd/",
+      "excluded/",
+      "inner/",
+      "nest/",
+      "left/",
+    ]);
+    // A folder-only line of its own alone, none above
+    const lone = cases.init();
+    cases.puts(lone, { "ownd/.gitignore": "*/\n" });
+    expect(await cases.expectIgnored(lone, ["ownd", "ownd/", "gone/"])).toEqual(["ownd/"]);
+  });
+
   it("finds no rule in a file of UTF-16, with a mark or in big-endian order", async () => {
     const dir = cases.init();
     const text = Buffer.from(`${BOM}out/\n*.log\n`, "utf16le");
