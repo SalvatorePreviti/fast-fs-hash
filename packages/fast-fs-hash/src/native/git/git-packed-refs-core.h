@@ -94,12 +94,12 @@ namespace fast_fs_hash {
     bool refresh(const GitFileStamp & stamp) {
       if (stamp != this->stamp_) {
         this->stamp_ = stamp;
-        this->valid_ = this->load_();
+        this->loaded_ = this->load_();
       }
-      return this->valid_;
+      return this->valid_ = this->loaded_;
     }
 
-    /** Whether each line read so far was one git reads. */
+    /** Whether each line read since refresh() was one git reads. */
     bool valid() const noexcept { return this->valid_; }
 
     /** How many names are to be asked: for enough of them the file is read whole, at once. */
@@ -270,6 +270,7 @@ namespace fast_fs_hash {
     uint64_t start_ = 0;
     uint64_t end_ = 0;
     size_t names_ = 1;
+    bool loaded_ = true;
     bool valid_ = true;
   };
 

@@ -26,6 +26,7 @@ function gitAt(dir: string, seconds: number, ...args: string[]): string {
     env,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: 60_000,
   }).trimEnd();
 }
 
@@ -69,6 +70,45 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
     ]);
     const named = cases.repository(dir).resolveSync(["main@{1}", "@{3}", "main@{99}^{blob}", "main@{0}^{blob}"]);
     expect(named).toEqual([ids[2], ids[0], null, ids[3]]);
+  });
+
+  it("are none past the end of a log, whatever path follows", async () => {
+    const dir = logged(init).dir;
+    cases.puts(dir, Object.fromEntries(["never}", "a1}", "5 days}", "now}", "plain"].map((file) => [file, file])));
+    const top = cases.commit(dir);
+    const asked = ["main", "HEAD", "@", ""].flatMap((ref) =>
+      ["0", "1", "99", START].flatMap((place) =>
+        ["never}", "a1}", "5 days}", "now}", "plain"].map((path) => `${ref}@{${place}}:${path}`),
+      ),
+    );
+    expect(await expectRevisions(dir, asked)).toContain(cases.git(dir, "rev-parse", `${top}:plain`));
+    cases.git(dir, "reflog", "expire", "--expire=all", "--all");
+    await expectRevisions(dir, asked);
+  });
+
+  it("read the first log git's rules lead a name to, one below refs/ too", async () => {
+    const dir = logged(init).dir;
+    const put = (log: "always" | "false", ref: string, to: string) =>
+      cases.git(dir, "-c", `core.logAllRefUpdates=${log}`, "update-ref", ref, to);
+    put("false", "refs/heads/odd", "main~1");
+    put("always", "refs/refs/heads/odd", "main~2");
+    put("always", "refs/refs/heads/nested", "main~2");
+    put("always", "refs/heads/refs/heads/branch", "main~1");
+    put("always", "refs/tags/refs/tag", "main~3");
+    put("always", "refs/remotes/refs/far/HEAD", "main~1");
+    cases.git(dir, "symbolic-ref", "refs/heads/lost", "refs/heads/nothing");
+    put("always", "refs/refs/heads/lost", "main~3");
+    const names = ["heads/odd", "heads/nested", "heads/branch", "tag", "far", "heads/lost", "heads/none"];
+    const refs = names.map((name) => `refs/${name}`);
+    await cases.expectRefs(dir, refs, []);
+    await expectRevisions(
+      dir,
+      refs.flatMap((ref) => [...places(ref, [0, 1]), `${ref}~0`]),
+    );
+    const ids = ["main~1", "main~2", "main~1", "main~3", "main~1", "main~3"].map((name) =>
+      cases.git(dir, "rev-parse", name),
+    );
+    expect(await expectRevisions(dir, refs)).toEqual([...ids, null]);
   });
 
   it("read a log cut at its start, one with an entry gone, one emptied and one of a ref made again", async () => {
@@ -325,6 +365,9 @@ describe("a reflog's file", () => {
         await expectRevisions(dir, asked(4));
       }
     }
+    // an entry of a time git cannot print, where the one after it goes on from it: git has nothing to warn of
+    putLog(dir, "refs/heads/main", good(0) + good(1).replace(String(START + 1) + " +0000", "5399 -0130") + good(2));
+    expect((await expectRevisions(dir, asked(4)))[1]).toBe(idOf(1, FILES));
   });
 
   it("ends git where it reads back to an empty first line", () => {
@@ -379,8 +422,38 @@ describe("a reflog's file", () => {
     await expectRevisions(dir, [...asked(5), ...places("", [0, 1, 4, START])]);
   });
 
-  it.runIf(gitIs(45))("leaves a damaged table of the stack to git", () => {
-    const dir = logged(["--ref-format=reftable"]).dir;
+  it("is not read for a step over an object that does not read", () => {
+    const dir = logged(FILES).dir;
+    cases.puts(dir, { a: "a" });
+    const top = cases.commit(dir);
+    const tree = cases.git(dir, "rev-parse", `${top}^{tree}`);
+    const object = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
+    rmSync(object);
+    writeFileSync(object, "junk");
+    // git goes on from a commit to its tree, and ends itself over this one
+    const revisions = ["main@{0}^{blob}", "main^{tag}", "main@{0}"];
+    expect(cases.repository(dir).resolveSync(revisions)).toEqual([undefined, undefined, top]);
+  });
+
+  it.skipIf(isWindows)("is left to git where it would wait for it, and no other revision of the call is", async () => {
+    const { dir, ids } = logged(FILES);
+    const log = `${dir}/.git/logs/refs/heads/main`;
+    rmSync(log);
+    execFileSync("mkfifo", [log]);
+    const revisions = ["HEAD~1", "@{0}", "main", "HEAD~1", "main@{0}", "@{1}", "main"];
+    const ours = cases.repository(dir).resolveSync(revisions);
+    expect(ours).toEqual([ids[2], undefined, ids[3], ids[2], null, undefined, ids[3]]);
+    expect(
+      cases
+        .repository(dir)
+        .readSync(revisions)
+        ?.map((object) => object && object.id),
+    ).toEqual(ours);
+    await expectRevisions(dir, ["main", "main@{0}", "HEAD~1"]);
+  });
+
+  it.runIf(gitIs(45))("leaves a damaged table of the stack to git, and no other revision of the call", () => {
+    const { dir, ids } = logged(["--ref-format=reftable"]);
     const folder = `${dir}/.git/reftable`;
     const table = `${folder}/${readFileSync(`${folder}/tables.list`, "utf8").split("\n")[0]}`;
     const bytes = readFileSync(table);
@@ -389,7 +462,9 @@ describe("a reflog's file", () => {
     bytes.fill(0xff, at + 4, at + 12);
     rmSync(table);
     writeFileSync(table, bytes);
-    expect(cases.repository(dir).resolveSync(["main@{1}", "@{-1}"])).toEqual([undefined, undefined]);
+    const revisions = ["main", "main@{1}", "main", "HEAD~1", "@{-1}", "none", "main~2"];
+    const answers = [ids[3], undefined, ids[3], ids[2], undefined, null, ids[1]];
+    expect(cases.repository(dir).resolveSync(revisions)).toEqual(answers);
   });
 });
 

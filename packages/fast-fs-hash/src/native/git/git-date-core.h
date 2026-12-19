@@ -240,6 +240,7 @@ namespace fast_fs_hash {
         ::_tzset();
         const bool same = !this->env_.timeZone;  // node sets another environment than the C library's
 #else
+        // Beside a change of process.env on another thread, as mktime is, which reads TZ too.
         ::tzset();
         const char * const own = std::getenv("TZ");
         const bool same = own == nullptr ? !this->env_.timeZone : this->env_.timeZone == std::string_view(own);

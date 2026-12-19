@@ -11,6 +11,8 @@ afterAll(() => cases.clean());
 
 type Env = GitCases["env"];
 
+const isWindows = process.platform === "win32";
+
 const expectRevisions = cases.expectRevisions.bind(cases);
 
 const FILES = { a: "1\n", "a~1": "2\n", "d/e/f": "3\n", "d/g": "4\n" };
@@ -524,5 +526,55 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     }
     await cases.expectDiff(dir, { from: "HEAD:./d", to: ":./a" });
     expect((await cases.expectDiff(dir, { from: "HEAD", to: "HEAD:./" }))?.length).toBe(0);
+  });
+});
+
+describe("GitRepository's revisions of one call", () => {
+  const overwrite = (path: string, change: (bytes: Buffer) => Buffer) => {
+    const bytes = change(readFileSync(path));
+    rmSync(path);
+    writeFileSync(path, bytes);
+  };
+  const tableOf = (dir: string) =>
+    `${dir}/.git/reftable/${readFileSync(`${dir}/.git/reftable/tables.list`, "utf8").split("\n")[0]}`;
+
+  const damaged = [
+    {
+      of: "a ref's file",
+      runs: !isWindows && process.getuid?.() !== 0,
+      init: [],
+      damage: (dir: string) => {
+        mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
+        writeFileSync(`${dir}/.git/refs/heads/z045`, "", { mode: 0 });
+      },
+    },
+    {
+      of: "a line of packed-refs",
+      runs: true,
+      init: [],
+      damage: (dir: string) =>
+        overwrite(`${dir}/.git/packed-refs`, (bytes) => Buffer.from(bytes.toString().replace(/^.* (?=.*z045$)/m, ""))),
+    },
+    {
+      of: "a block of a reftable",
+      runs: gitIs(45),
+      init: ["--ref-format=reftable"],
+      damage: (dir: string) => overwrite(tableOf(dir), (bytes) => bytes.fill(0xff, 1600, 1606)),
+    },
+  ].filter((row) => row.runs);
+
+  it.each(damaged)("are each told as alone, beside one read from $of that does not read", ({ init, damage }) => {
+    const dir = cases.repo(FILES, ...init);
+    const names = Array.from({ length: 120 }, (_, i) => `z${String(i).padStart(3, "0")}`);
+    cases.gitIn(dir, names.map((name) => `create refs/heads/${name} HEAD\n`).join(""), "update-ref", "--stdin");
+    cases.git(dir, "pack-refs", "--all");
+    const id = cases.git(dir, "rev-parse", "HEAD");
+    damage(dir);
+    const asked = ["main", ...names, "none", "HEAD", "main:a"];
+    const alone = asked.map((name) => cases.repository(dir).resolveSync([name])![0]);
+    expect([alone[0], alone.at(-2)]).toEqual([id, id]);
+    expect(alone).toContain(undefined);
+    expect(cases.repository(dir).resolveSync(asked)).toEqual(alone);
+    expect(cases.repository(dir).resolveSync([...asked].reverse())).toEqual([...alone].reverse());
   });
 });

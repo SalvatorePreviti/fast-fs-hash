@@ -157,7 +157,7 @@ namespace fast_fs_hash {
   };
 
   /** The refs the work tree of `settings`' repository sees, each read from its files as asked. Once failed(), no answer
-   * is git's.
+   * until renew() is git's.
    */
   class GitRefStore : NonCopyable {
    public:
@@ -171,8 +171,11 @@ namespace fast_fs_hash {
       reftable_(settings.config.version != -1 && settings.entries.reftable),
       foldsCase_(settings.config.ignoreCase != 0) {}
 
-    /** Whether a file could not be read, or holds what git refuses or only a later one may know. */
+    /** Whether a file could not be read since renew(), or holds what git refuses or only a later one may know. */
     bool failed() const noexcept { return this->failed_; }
+
+    /** What is asked from here on answers for itself. */
+    void renew() noexcept { this->failed_ = false; }
 
     /** The refs each work tree holds apart are those of the one whose git directory is `gitDir` from here on;
      *  gives the one before. */
@@ -199,8 +202,8 @@ namespace fast_fs_hash {
     /** What the ref `name` leads to. */
     GitResolvedRef resolve(std::string_view name) { return this->follow_(std::string(name), this->read(name)); }
 
-    /** The ref `name` means to git rev-parse, one below refs/ only itself, as a line of list() without its end; empty:
-     * none. One whose symbolic refs end nowhere stands only where no other answers, with no object id. */
+    /** The ref `name` means to git rev-parse, as a line of list() without its end; empty: none. One whose symbolic refs
+     * end nowhere stands only where no other answers, with no object id. */
     std::string find(std::string name) {
       if (name == "@") {
         name = "HEAD";
@@ -223,39 +226,38 @@ namespace fast_fs_hash {
       return line;
     }
 
-    /** The ref whose log git reads for `name`, as find(): the first one meant that has a log, its own or that of the
-     *  ref it leads to; its id into `oid`. Empty: none. */
-    std::string findLogged(std::string name, std::string & oid) {
+    /** The ref whose log git reads for `name`, as find(), into `logged`: the first one meant that has a log, its own
+     *  or that of the ref it leads to; its id into `oid`. Empty: none. False where only git can tell. */
+    bool findLogged(std::string name, std::string & logged, std::string & oid) {
       if (name == "@") {
         name = "HEAD";
       }
-      std::string logged;
+      bool told = true;
       if (git_ref_name_valid_(name)) {
         this->eachMeaning_(name, [&](const std::string & full, const GitResolvedRef & found) {
           if (found.kind == GitRefValue::Kind::OID) {
-            logged = this->hasLog_(full)                             ? full
-              : !found.target.empty() && this->hasLog_(found.target) ? found.target
-                                                                     : std::string();
             oid = found.oid;
+            for (const std::string * const one : {&full, &found.target}) {
+              if (told && logged.empty() && !one->empty()) {
+                told = this->hasLog_(*one, logged);
+              }
+            }
           }
-          return logged.empty();
+          return told && logged.empty();
         });
       }
-      return logged;
+      return told;
     }
 
-    /** Each entry of the log of the ref `name`, the last first, until `each(entry)` is false; none without a log. False
-     *  where git ends itself over the log. */
+    /** Each entry of the log of the ref `name`, the last first, until `each(entry)` is false; none without a log. */
     template <typename Each>
-    bool eachLogged(std::string_view name, const Each & each) {
+    GitLogRead eachLogged(std::string_view name, const Each & each) {
       std::string_view bare = name;
       const std::string directory = this->homeOf_(bare);
       const size_t oidSize = this->hexSize_ / 2;
       if (!this->reftable_) {
         const std::string path = std::string(directory).append("/logs/").append(bare);
-        const GitLogRead read = git_each_logged_(path, oidSize, each);
-        this->failed_ = read == GitLogRead::UNTOLD || this->failed_;
-        return read != GitLogRead::FATAL;
+        return git_each_logged_(path, oidSize, each);
       }
       GitRefStack * const stack = this->stack_(directory);
       const auto change = [&](const GitLogEntry & entry) {
@@ -263,8 +265,7 @@ namespace fast_fs_hash {
         const bool mark = std::memcmp(entry.from, NONE, oidSize) == 0 && std::memcmp(entry.to, NONE, oidSize) == 0;
         return mark || each(entry);
       };
-      this->failed_ = stack == nullptr || !stack->eachLogged(bare, change) || this->failed_;
-      return true;
+      return stack != nullptr && stack->eachLogged(bare, change) ? GitLogRead::READ : GitLogRead::UNTOLD;
     }
 
     /** The ref git finds by the name it shortens the full one `name` to, as find(): itself where it is there, else
@@ -413,11 +414,10 @@ namespace fast_fs_hash {
       return directory;
     }
 
-    /** Each ref `name` may mean, one below refs/ only itself, as `each(full, resolved)`, until it is false. */
+    /** Each ref `name` may mean as `each(full, resolved)`, until it is false. */
     template <typename Each>
     void eachMeaning_(const std::string & name, const Each & each) {
-      const size_t tried = name.starts_with("refs/") ? 1 : RULES.size();
-      for (size_t rule = 0; rule < tried; ++rule) {
+      for (size_t rule = 0; rule < RULES.size(); ++rule) {
         std::string full(RULES[rule]);
         full += name;
         if (rule == RULES.size() - 1) {
@@ -429,25 +429,22 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Whether the ref `name` has a log, with no entry too: a file of its own, no link to one. */
-    bool hasLog_(std::string_view name) {
+    /** `name` into `logged` where that ref has a log, with no entry too: a file of its own, no link to one. False where
+     *  only git can tell. */
+    bool hasLog_(const std::string & name, std::string & logged) {
       std::string_view bare = name;
       const std::string directory = this->homeOf_(bare);
       if (!this->reftable_) {
-        return git_stamp_(std::string(directory).append("/logs/").append(bare), true).present;
+        if (git_stamp_(std::string(directory).append("/logs/").append(bare), true).present) {
+          logged = name;
+        }
+        return true;
       }
-      bool held = false;
       GitRefStack * const stack = this->stack_(directory);
-      this->failed_ = stack == nullptr ||
-        !stack->eachLogged(
-          bare,
-          [&](const GitLogEntry &) {
-            held = true;
-            return false;
-          }
-        ) ||
-        this->failed_;
-      return held;
+      return stack != nullptr && stack->eachLogged(bare, [&](const GitLogEntry &) {
+        logged = name;
+        return false;
+      });
     }
 
     static std::string line_(std::string_view oid, std::string_view name, std::string_view target) {

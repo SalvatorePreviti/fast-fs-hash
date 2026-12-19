@@ -98,13 +98,14 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Whether all read so far was a table's. */
+    /** Whether all read since seek() was a table's. */
     bool valid() const noexcept { return this->valid_; }
 
     /** To the first record of `section` whose name is not below `name`: false past the last one. */
     bool seek(std::string_view name, Section section = Section::REFS) {
       const bool logs = section == Section::LOGS;
       const auto type = static_cast<uint8_t>(section);
+      this->valid_ = true;
       const uint64_t index = logs ? this->logIndex_ : this->index_;
       uint64_t position = logs ? this->logs_ : 0;
       if (index != 0) {

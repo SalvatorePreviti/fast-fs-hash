@@ -388,13 +388,22 @@ describe("GitRepository.refs, refList and worktrees", () => {
     expect(await new GitRepository({ root: join(TMP_DIR, "none"), env: ENV }).refList()).toBeNull();
   });
 
-  it("take refs/ names for that ref alone, an expression and an object id for no ref", () => {
+  it("look a refs/ name up by each rule, and take an expression and an object id for no ref", () => {
     const { dir, oid } = repo();
     git(dir, "update-ref", "refs/heads/refs/heads/deep", oid);
     git(dir, "update-ref", `refs/heads/${oid}`, oid);
-    const names = ["refs/heads/deep", "main~0", "main^{commit}", oid, "refs/heads/refs/heads/deep", `heads/${oid}`];
+    const names = [
+      "refs/heads/deep",
+      "refs/heads/none",
+      "main~0",
+      "main^{commit}",
+      oid,
+      "refs/heads/refs/heads/deep",
+      `heads/${oid}`,
+    ];
 
     expect(new GitRepository({ root: dir, env: ENV }).refsSync(names)!.map((ref) => ref?.name ?? null)).toEqual([
+      "refs/heads/refs/heads/deep",
       null,
       null,
       null,

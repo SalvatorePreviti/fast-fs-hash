@@ -593,8 +593,8 @@ export class GitRepository {
   /**
    * The ref each of `names` means to git, in their order, looked up as `git rev-parse` does: itself (`HEAD`,
    * `worktrees/NAME/HEAD`), then below `refs/`, `refs/tags/`, `refs/heads/` and `refs/remotes/`, then a remote's
-   * `HEAD`; `@` is `HEAD`; a name that starts with `refs/` is that ref alone. A symbolic ref that leads to none (`HEAD`
-   * of a new repository) is given, its `oid` `null`, where no other answers.
+   * `HEAD`, one that starts with `refs/` too; `@` is `HEAD`. A symbolic ref that leads to none (`HEAD` of a new
+   * repository) is given, its `oid` `null`, where no other answers.
    *
    * A ref is `null` where there is none: for an object id, an expression (`main~2`), a name git refuses, or a ref that
    * holds no object id. The object is not looked for. The whole answer is `null` also where the repository's own config
@@ -756,8 +756,8 @@ export class GitRepository {
    * several objects are `undefined` also where the config cannot be read as {@link config} reads it, the first two
    * where the remote is one of `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of
    * it has an `@`. A date is read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined`
-   * with a number in it past 2^31, and one in the local time zone where `TZ` of `env` is not the process's own (on
-   * Windows: where it is set).
+   * where it counts back more than 2^31 seconds (68 years) in weeks or less, has a larger number that is no time in
+   * seconds since 1970, or is in the local time zone with `TZ` of `env` not the process's own (on Windows: set).
    *
    * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
    * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,

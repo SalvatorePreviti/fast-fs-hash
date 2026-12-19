@@ -96,11 +96,10 @@ namespace fast_fs_hash {
         if (type == 0 ? object.type != GIT_OBJECT_TAG : object.type == type) {
           return GitFound::YES;
         }
-        const bool isCommit = object.type == GIT_OBJECT_COMMIT;
-        if (object.type == GIT_OBJECT_BLOB || object.type == GIT_OBJECT_TREE || (isCommit && type != GIT_OBJECT_TREE)) {
+        if (object.type == GIT_OBJECT_BLOB || object.type == GIT_OBJECT_TREE) {
           return GitFound::OTHER;
         }
-        const std::string_view key = isCommit ? "tree " : "object ";
+        const std::string_view key = object.type == GIT_OBJECT_COMMIT ? "tree " : "object ";
         if (
           !object.text().starts_with(key) ||
           !git_parse_oid_(object.text().substr(key.size(), this->oidSize_ * 2), this->oidSize_, oid)
@@ -140,12 +139,16 @@ namespace fast_fs_hash {
       return std::string_view::npos;
     }
 
+    /** Whether a name that came to `found` is read no other way. */
+    static bool isLast_(GitFound found) noexcept { return found == GitFound::ENDED || found == GitFound::UNTOLD; }
+
     /** `named`: no step led to `oid`, whose object may be gone. */
     GitFound resolve_(std::string_view revision, uint8_t * oid, Means means, bool & named) {
+      this->refs_.renew();
       const size_t colon = colonOf_(revision);
       if (colon != 0) {
         const GitFound found = this->object_(revision, oid, means, named);
-        if (colon == std::string_view::npos || found == GitFound::YES || found == GitFound::UNTOLD) [[likely]] {
+        if (colon == std::string_view::npos || found == GitFound::YES || isLast_(found)) [[likely]] {
           return found;
         }
         const GitFound tree = this->object_(revision.substr(0, colon), oid, Means::TREE, named);
@@ -170,14 +173,13 @@ namespace fast_fs_hash {
           : first.type == "tree"                                         ? Means::TREE
                                                                          : Means::ANY;
       }
-      this->tooShort_ = false;
       GitFound found = this->start_(name, oid, means);
       named = true;
-      for (size_t i = steps.size(); i != 0 && found != GitFound::UNTOLD && !this->tooShort_; --i) {
+      for (size_t i = steps.size(); i != 0 && !isLast_(found); --i) {
         const Step & step = steps[i - 1];
         found = found == GitFound::YES ? this->step_(step, oid, named) : found;
         named = false;
-        const bool failed = found != GitFound::YES && found != GitFound::UNTOLD;
+        const bool failed = found != GitFound::YES && !isLast_(found);
         if (failed && step.whole.ends_with('}') && step.whole.find("@{") != std::string_view::npos) {
           found = this->ref_(step.whole, oid);  // git then reads the braces as the end of a reflog's
         }
@@ -233,7 +235,7 @@ namespace fast_fs_hash {
       if (name.empty()) {
         return GitFound::NONE;
       }
-      if (const GitFound found = this->ref_(name, oid); found != GitFound::NONE || this->tooShort_) {
+      if (const GitFound found = this->ref_(name, oid); found != GitFound::NONE) {
         return found;
       }
       const size_t digits = name.find_last_not_of("0123456789abcdefABCDEF") + 1;
@@ -331,7 +333,7 @@ namespace fast_fs_hash {
       // a long, which git cuts to an int
       auto left = static_cast<int32_t>(std::min<uint64_t>(number.size, std::numeric_limits<long>::max()));
       bool found = false;
-      this->refs_.eachLogged("HEAD", [&](const GitLogEntry & entry) {
+      const GitLogRead read = this->refs_.eachLogged("HEAD", [&](const GitLogEntry & entry) {
         static constexpr std::string_view MOVING = "checkout: moving from ";
         const size_t end =
           entry.message.starts_with(MOVING) ? entry.message.find(" to ", MOVING.size()) : std::string::npos;
@@ -341,7 +343,7 @@ namespace fast_fs_hash {
         }
         return !found;
       });
-      return this->refs_.failed() ? GitFound::UNTOLD : found ? GitFound::YES : GitFound::NONE;
+      return read == GitLogRead::UNTOLD ? GitFound::UNTOLD : found ? GitFound::YES : GitFound::NONE;
     }
 
     /** What the ref `name` was at `place` of its reflog, into `oid`; with no name, the branch HEAD is on. */
@@ -363,7 +365,9 @@ namespace fast_fs_hash {
           ref = full ? this->refs_.shortened(ref) : ref;
         }
         std::string id;
-        log = this->refs_.findLogged(std::move(ref), id);
+        if (!this->refs_.findLogged(std::move(ref), log, id)) {
+          return GitFound::UNTOLD;
+        }
         if (const GitFound found = this->take_(id, oid); found != GitFound::YES || log.empty()) {
           return found == GitFound::UNTOLD ? found : GitFound::NONE;
         }
@@ -375,14 +379,13 @@ namespace fast_fs_hash {
         }
       }
       GitLogSearch search(at, this->oidSize_, oid);
-      const bool read = this->refs_.eachLogged(log, [&](const GitLogEntry & entry) {
+      const GitLogRead read = this->refs_.eachLogged(log, [&](const GitLogEntry & entry) {
         return search.take(entry);
       });
-      if (this->refs_.failed()) {
+      if (read == GitLogRead::UNTOLD) {
         return GitFound::UNTOLD;
       }
-      this->tooShort_ = !read || !search.end();
-      return this->tooShort_ ? GitFound::NONE : GitFound::YES;
+      return read == GitLogRead::READ && search.end() ? GitFound::YES : GitFound::ENDED;
     }
 
     /** A place of digits alone: an entry's number, or from 100000000 on seconds. git holds it in an int, and one that
@@ -723,7 +726,6 @@ namespace fast_fs_hash {
     size_t oidSize_;
     std::shared_ptr<const GitSettings> config_;  // the whole one, once a revision asks for it
     std::optional<GitRemotes> remotes_;  // config_'s
-    bool tooShort_ = false;  // the log of the name read last, for which git reads the name no other way
   };
 
 }  // namespace fast_fs_hash
