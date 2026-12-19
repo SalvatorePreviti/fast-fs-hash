@@ -46,8 +46,9 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The encoding git log shows messages in into `out`; false where git fails on the config or only git can tell. */
-    bool logEncoding(std::string & out) const {
+    /** The encoding git log shows messages in into `out`, and `text`, an argument of it, made what git takes it for;
+     * false where git fails on the config or only git can tell. */
+    bool logEncoding(std::string & out, std::string & text) const {
       const std::shared_ptr<const GitSettings> settings = this->repository_->openWhole(GitConfigFiles::ALL, GIT_LOG);
       if (settings == nullptr) {
         return false;
@@ -62,7 +63,7 @@ namespace fast_fs_hash {
         }
       }
       out = shown.value_or(out);
-      return true;
+      return GitNameComposer(settings->config.precomposeUnicode).compose(text);
     }
 
     GitObjectStore & objects() const noexcept { return *this->opened_.store; }
@@ -196,10 +197,11 @@ namespace fast_fs_hash {
             filtered = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
       std::string encoding;
-      if (filtered && !git.logEncoding(encoding)) {
+      std::string text = message;
+      if (filtered && !git.logEncoding(encoding, text)) {
         return false;
       }
-      GitMessageFilter filter(message, std::move(encoding));
+      GitMessageFilter filter(text, std::move(encoding));
       GitLogOptions options{.firstParent = firstParent, .limit = limit, .message = filtered ? &filter : nullptr};
       std::vector<uint32_t> commits;
       if (

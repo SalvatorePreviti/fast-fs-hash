@@ -240,6 +240,18 @@ describe("GitRepository.log", () => {
     }
   });
 
+  it.each(["true", "false"])("composes the text as core.precomposeUnicode %j has git do", (value) => {
+    const dir = git.init();
+    const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n\n`;
+    const texts = ["caf\u{e9}", "cafe\u{301}"];
+    const from = texts.map((text) => git.write(dir, "commit", `${head}${text}\n`));
+    git.run(dir, ["config", "core.precomposeUnicode", value]);
+    for (const message of [...texts, "\u{301}"]) {
+      const expected = git.lines(dir, "rev-list", "-F", `--grep=${message}`, ...from);
+      expect(git.open(dir).logSync({ from, message }), message).toEqual(expected);
+    }
+  });
+
   // What Windows has no iconv for is null there
   describe.skipIf(process.platform === "win32")("searches a message in the encoding git log shows it in", () => {
     const bytes = (hex: string, text: string) => Buffer.concat([Buffer.from(hex, "hex"), Buffer.from(text)]);
