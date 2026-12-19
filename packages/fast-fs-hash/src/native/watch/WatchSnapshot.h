@@ -14,6 +14,7 @@
 #include "core/AddonWorker.h"
 #include "core/glob.h"
 #include "io/FfshFile.h"
+#include "io/read-file.h"
 #include "watch/WatchTypes.h"
 #include "watch/watch-walk.h"
 
@@ -132,8 +133,8 @@ namespace fast_fs_hash {
     void Execute() override {
       std::unordered_map<std::string, FileMeta> oldSnap;
       {
-        const std::string bytes = watch_read_snapshot(this->snapshotPath_);
-        watch_deserialize(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), oldSnap);
+        const OwnedBuf<> bytes = read_file_bytes(this->snapshotPath_);
+        watch_deserialize(bytes.ptr, bytes.len, oldSnap);
       }
       std::unordered_map<std::string, FileMeta> cur;
       watch_scan_root(this->root_, *this->ignore_, this->follow_, cur);

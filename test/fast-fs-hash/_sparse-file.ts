@@ -17,3 +17,16 @@ export function writeSparse(path: string, size: number, head = "", tail = ""): v
     closeSync(fd);
   }
 }
+
+/** Writes `line`, `nuls` NULs and a line end at `at` of `path`, its size until then; the size after. */
+export function appendSparse(path: string, at: number, line: string, nuls: number): number {
+  const fd = openSync(path, "r+");
+  try {
+    writeSync(fd, line, at);
+    const end = at + line.length + nuls;
+    writeSync(fd, "\n", end);
+    return end + 1;
+  } finally {
+    closeSync(fd);
+  }
+}

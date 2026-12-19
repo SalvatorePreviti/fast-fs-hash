@@ -1323,6 +1323,10 @@ namespace fast_fs_hash {
     if (reads.read(path, text) != GitFileRead::READ || !text.starts_with("gitdir: ")) {
       return path;
     }
+    if (text.size() > GIT_DOT_GIT_MAX) [[unlikely]] {
+      reads.setLarge();
+      return path;
+    }
     std::string named = text.substr(8);
     git_trim_line_ends_(named);
     return git_absolute_(named) ? named : path.substr(0, path.rfind('/') + 1) + named;
@@ -1363,8 +1367,8 @@ namespace fast_fs_hash {
     std::string commonDir;
     git_top_dirs_(folder, reads, gitDir, commonDir);
     std::string text;
-    if (git_stamp_(git, false).present && !git_read_file_(git, text, false, nullptr)) {
-      return true;  // git errs on this side
+    if (git_stamp_(git, false).present && !reads.large() && !git_read_file_(git, text, false, nullptr)) {
+      return true;  // git errs on this side, but not of one too large
     }
     return git_is_directory_(gitDir, commonDir, reads) && (own.empty() || git_realpath_(git) != git_realpath_(own));
   }

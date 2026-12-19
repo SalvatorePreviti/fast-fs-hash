@@ -7,6 +7,7 @@
 #define _FAST_FS_HASH_GIT_PACKED_REFS_CORE_H
 
 #include "core/NonCopyable.h"
+#include "core/OwnedBuf.h"
 #include "git/git-files.h"
 #include "io/FfshFile.h"
 
@@ -15,7 +16,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -78,41 +78,42 @@ namespace fast_fs_hash {
     /** At least how much each read takes from here on. */
     void ahead(size_t bytes) noexcept { this->ahead_ = bytes; }
 
-    /** The `length` bytes at `offset`, null when the file does not give them; valid until the next call. */
+    /** The `length` bytes at `offset`, null when the file or memory does not give them; valid until the next
+     *  call. */
     const char * at(uint64_t offset, uint64_t length) {
       if (offset >= this->start_ && offset + length <= this->start_ + this->held_) [[likely]] {
-        return this->bytes_.get() + (offset - this->start_);
+        return this->bytes_.ptr + (offset - this->start_);
       }
       if (offset + length > this->size_) [[unlikely]] {
         return nullptr;
       }
       const auto want =
         static_cast<size_t>(std::min<uint64_t>(std::max<uint64_t>(length, this->ahead_), this->size_ - offset));
-      if (want > this->capacity_) {
-        this->bytes_.reset(new char[want]);
-        this->capacity_ = want;
-      }
       this->start_ = offset;
       this->held_ = 0;
-      if (this->file_.pread_at_most(this->bytes_.get(), want, offset) != static_cast<int64_t>(want)) [[unlikely]] {
+      if (want > this->bytes_.len) {
+        this->bytes_ = OwnedBuf<char>::alloc(want);
+        if (!this->bytes_) [[unlikely]] {
+          return nullptr;
+        }
+      }
+      if (this->file_.pread_at_most(this->bytes_.ptr, want, offset) != static_cast<int64_t>(want)) [[unlikely]] {
         return nullptr;
       }
       this->held_ = want;
-      return this->bytes_.get();
+      return this->bytes_.ptr;
     }
 
     /** Holds `text` in place of the file's bytes. */
-    void hold(std::string_view text) {
-      this->bytes_.reset(new char[text.size()]);
-      std::memcpy(this->bytes_.get(), text.data(), text.size());
+    void hold(OwnedBuf<char> && text) {
+      this->bytes_ = std::move(text);
       this->start_ = 0;
-      this->size_ = this->held_ = this->capacity_ = text.size();
+      this->size_ = this->held_ = this->bytes_.len;
     }
 
    private:
     FfshFile file_;
-    std::unique_ptr<char[]> bytes_;
-    size_t capacity_ = 0;
+    OwnedBuf<char> bytes_;
     size_t ahead_ = 16 * 1024;
     uint64_t size_ = 0;
     uint64_t start_ = 0;
@@ -255,7 +256,7 @@ namespace fast_fs_hash {
         for (uint64_t reach = 256; this->valid_; reach *= 4) {
           const uint64_t from = middle - std::min(reach, middle - low);
           const uint64_t to = std::min(middle + reach, this->end_);
-          const std::string_view text = this->text_(from, to);
+          const std::string_view text = this->text_(from, to, 2 * GIT_LINE_MAX);  // a line before it and one after
           if (text.empty()) {
             break;
           }
@@ -300,7 +301,7 @@ namespace fast_fs_hash {
         return true;
       }
       if (this->end_ <= GIT_READ_MAX && this->end_ / LOOKUP_BYTES < this->names_) {
-        this->text_(0, this->end_, GIT_READ_MAX);
+        this->text_(0, this->end_, this->end_);
       }
       bool sorted = false;
       if (this->text_(0, 1) == "#") {
@@ -354,9 +355,9 @@ namespace fast_fs_hash {
 
     /** The refs of a writer that did not sort them, sorted. */
     bool sort_() {
-      const std::string_view text = this->text_(this->start_, this->end_, GIT_READ_MAX);
+      const std::string_view text = this->text_(this->start_, this->end_, this->end_);
       if (!text.ends_with('\n')) [[unlikely]] {
-        return text.empty();  // written since ends_ read it
+        return this->valid_ && text.empty();  // none, or written since ends_ read it
       }
       std::vector<std::pair<std::string_view, std::string_view>> refs;  // the name, and its record
       for (size_t at = 0; at < text.size();) {
@@ -373,14 +374,17 @@ namespace fast_fs_hash {
         return false;
       }
       std::ranges::stable_sort(refs, {}, &std::pair<std::string_view, std::string_view>::first);
-      std::string sorted;
-      sorted.reserve(text.size());
-      for (const auto & [name, record] : refs) {
-        sorted += record;
+      OwnedBuf<char> sorted = OwnedBuf<char>::alloc(text.size());
+      if (!sorted) [[unlikely]] {
+        return false;
       }
-      this->view_.hold(sorted);
+      char * at = sorted.ptr;
+      for (const auto & [name, record] : refs) {
+        at = std::ranges::copy(record, at).out;
+      }
+      this->view_.hold(std::move(sorted));
       this->start_ = 0;
-      this->end_ = sorted.size();
+      this->end_ = this->view_.size();
       return true;
     }
 

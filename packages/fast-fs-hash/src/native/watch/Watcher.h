@@ -1487,7 +1487,7 @@ namespace fast_fs_hash {
     std::string snapshotKey_;  // setSnapshotKey: written in each snapshot, matched by a restored one
     bool snapshotGiven_ = false;  // WatchOptions.snapshot set: restored, or ESNAPSHOT reported
     std::string snapshotPath_;  // WatchOptions.snapshot as a path, read by the start task
-    std::string snapshotBytes_;  // WatchOptions.snapshot as bytes, or the file read; freed once parsed
+    std::string snapshotBytes_;  // WatchOptions.snapshot as bytes; freed once parsed
     std::unique_ptr<WatchBaseline> restore_;  // the snapshot parsed: diffed at reportStart, then freed
 
     std::vector<SnapshotAsk> snapshotAsks_;  // guarded by inboxMu_

@@ -10,6 +10,7 @@
 #include "git/git-index-entries.h"
 #include "git/git-objects-core.h"
 #include "io/FileMap.h"
+#include "io/read-file.h"  // IWYU pragma: keep
 
 #include <algorithm>
 #include <cerrno>
@@ -30,18 +31,13 @@ namespace fast_fs_hash {
   class GitIndexBytes {
    public:
     GitIndexBytes() = default;
-    explicit GitIndexBytes(const std::string & path) {
-      if (!git_read_file_(path, this->bytes_)) {
-        this->bytes_.clear();
-      }
-    }
+    explicit GitIndexBytes(const std::string & path) : bytes_(read_file_bytes(path)) {}
 
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    const uint8_t * data() const noexcept { return reinterpret_cast<const uint8_t *>(this->bytes_.data()); }
-    size_t size() const noexcept { return this->bytes_.size(); }
+    const uint8_t * data() const noexcept { return this->bytes_.ptr; }
+    size_t size() const noexcept { return this->bytes_.len; }
 
    private:
-    std::string bytes_;
+    OwnedBuf<> bytes_;
   };
 #else
   using GitIndexBytes = FileMap;

@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
-import { hasHugeFiles, HUGE, writeSparse } from "./_sparse-file";
+import { appendSparse, hasHugeFiles, HUGE, writeSparse } from "./_sparse-file";
 
 const cases = new GitCases("git-cases-oversized");
 const TOO_LONG = 512 * 1024 * 1024 + 1;
@@ -38,7 +38,7 @@ function withLongBitmaps(index: Buffer): Buffer {
   return Buffer.concat([body, createHash("sha1").update(body).digest()]);
 }
 
-describe("GitRepository over files whose size is damaged", () => {
+describe("GitRepository over files of sizes rare or damaged", () => {
   it.skipIf(!hasHugeFiles)("answers null for a packed-refs no memory holds", () => {
     const dir = cases.repo({ a: "1\n" });
     const tail = `\n${"a".repeat(40)} refs/heads/x\n`;
@@ -68,30 +68,117 @@ describe("GitRepository over files whose size is damaged", () => {
     expect(process.resourceUsage().maxRSS - before).toBeLessThan(200 * 1024); // the bitmaps are 1 GiB
   });
 
-  it.skipIf(process.platform === "win32")("answers null where a file past 512 MiB has the say", () => {
+  it("finds a ref in an unsorted packed-refs over 512 MiB", () => {
     const dir = cases.repo({ a: "1\n" });
     const id = cases.git(dir, "rev-parse", "HEAD");
-    const from = (file: string, head: string, ask: (repository: GitRepository) => unknown) => {
+    const path = `${dir}/.git/packed-refs`;
+    writeFileSync(path, "# pack-refs with: peeled \n");
+    let end = 26;
+    for (let i = 0; i < 500; ++i) {
+      end = appendSparse(path, end, `${id} refs/heads/z${999 - i}`, (i === 250 ? 15 : 1) << 20);
+    }
+    appendSparse(path, end, `${id} refs/heads/a`, 0);
+    expect(statSync(path).size).toBeGreaterThan(TOO_LONG);
+    expect(cases.git(dir, "rev-parse", "refs/heads/a")).toBe(id);
+    expect(open(dir).refsSync(["refs/heads/a", "refs/heads/b"])).toEqual([
+      { name: "refs/heads/a", oid: id, target: null },
+      null,
+    ]);
+    rmSync(path);
+  });
+
+  it("reads an index over 512 MiB", () => {
+    const dir = cases.repo({ a: "1\n", b: "1\n" });
+    const path = `${dir}/.git/index`;
+    const index = readFileSync(path);
+    const head = Buffer.alloc(8);
+    head.write("ZZZZ");
+    head.writeUInt32BE(TOO_LONG, 4); // an extension git may pass over
+    writeFileSync(path, Buffer.concat([index.subarray(0, -20), head]));
+    truncateSync(path, index.length + 8 + TOO_LONG);
+    expect(open(dir).trackedSync()?.toString()).toBe("a\0b\0");
+    expect(open(dir).statusSync([`${dir}/a`])).toEqual(["clean"]);
+    writeFileSync(path, index);
+  });
+
+  it.skipIf(process.platform === "win32")("answers null where a small file of git's own is past 512 MiB", () => {
+    const dir = cases.repo({ a: "1\n" });
+    const id = cases.git(dir, "rev-parse", "HEAD");
+    const linked = `${dir}-linked`;
+    cases.git(dir, "worktree", "add", "-q", linked);
+    const record = `.git/worktrees/${basename(linked)}`;
+    const from = (file: string, head: string, ask: (repository: GitRepository) => unknown, root = dir) => {
       const path = `${dir}/${file}`;
-      let kept: Buffer | undefined;
-      try {
-        kept = readFileSync(path);
-      } catch {
-        mkdirSync(dirname(path), { recursive: true });
-      }
+      const kept = existsSync(path) ? readFileSync(path) : undefined;
+      mkdirSync(dirname(path), { recursive: true });
       writeSparse(path, TOO_LONG, head);
-      const answer = ask(open(dir));
-      writeFileSync(path, kept ?? "");
+      const answer = ask(open(root));
+      rmSync(path);
+      if (kept !== undefined) {
+        writeFileSync(path, kept);
+      }
       return answer;
     };
-    const config = readFileSync(`${dir}/.git/config`, "utf8");
+    const text = (file: string) => readFileSync(`${dir}/${file}`, "utf8");
     expect({
-      config: from(".git/config", `${config}#`, (git) => git.configSync()),
+      config: from(".git/config", `${text(".git/config")}#`, (git) => git.configSync()),
+      configInfo: from(".git/config", `${text(".git/config")}#`, (git) => git.infoSync()),
+      head: from(".git/HEAD", text(".git/HEAD"), (git) => git.trackedSync()),
+      commondir: from(`${record}/commondir`, "../..\n", (git) => git.infoSync(), linked),
+      gitdir: from(`${record}/gitdir`, `${linked}/.git\n`, (git) => git.worktreesSync()),
+      locked: from(`${record}/locked`, "why\n", (git) => git.worktreesSync()),
+      alternates: from(".git/objects/info/alternates", "/none\n", (git) => git.resolveSync(["1234567"])),
       grafts: from(".git/info/grafts", `${id}\n`, (git) => git.logSync()),
       shallow: from(".git/shallow", `${id}\n`, (git) => git.logSync()),
-      ignored: from(".gitignore", "x\n", (git) => git.isIgnoredSync([`${dir}/x`])),
-      attribute: from(".gitattributes", "a x\n", (git) => git.attributeSync([`${dir}/a`], "x")),
-    }).toEqual({ config: null, grafts: null, shallow: null, ignored: [false], attribute: ["unspecified"] });
+    }).toEqual({
+      config: null,
+      configInfo: null,
+      head: null,
+      commondir: null,
+      gitdir: null,
+      locked: null,
+      alternates: [undefined],
+      grafts: null,
+      shallow: null,
+    });
     expect(open(dir).logSync()).toEqual([id]);
+    expect(open(dir).worktreesSync()).toHaveLength(2);
+  });
+
+  it("finds no repository above one whose HEAD is past 512 MiB", () => {
+    const dir = cases.repo({ a: "1\n" });
+    const inner = `${dir}/inner`;
+    mkdirSync(inner);
+    cases.git(inner, "init", "-q");
+    writeSparse(`${inner}/.git/HEAD`, TOO_LONG, "ref: refs/heads/main\n");
+    expect(open(inner).infoSync()).toBeNull();
+    rmSync(`${inner}/.git/HEAD`);
+  });
+
+  it("takes git's own limits: 1 MiB for a .git file, 100 MiB for ignore and attribute files", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const linked = `${dir}-linked`;
+    cases.git(dir, "worktree", "add", "-q", linked);
+    const dotGit = readFileSync(`${linked}/.git`, "utf8");
+    for (const [size, found] of [
+      [1 << 20, true],
+      [(1 << 20) + 1, false],
+    ] as const) {
+      writeFileSync(`${linked}/.git`, dotGit.trimEnd().padEnd(size, "\n"));
+      expect([size, open(linked).infoSync() !== null]).toEqual([size, found]);
+      expect([size, (await cases.ask(linked, ["rev-parse", "HEAD"])) !== null]).toEqual([size, found]);
+    }
+    const rules = 100 * 1024 * 1024;
+    for (const [size, read] of [
+      [rules - 1, true],
+      [rules, false],
+    ] as const) {
+      writeSparse(`${dir}/.gitignore`, size, "x\n");
+      writeSparse(`${dir}/.gitattributes`, size, "a x\n");
+      expect([size, open(dir).isIgnoredSync([`${dir}/x`])]).toEqual([size, [read]]);
+      expect([size, open(dir).attributeSync([`${dir}/a`], "x")]).toEqual([size, [read ? "set" : "unspecified"]]);
+      expect([size, (await cases.ask(dir, ["check-ignore", "x"]))?.toString()]).toEqual([size, read ? "x\n" : ""]);
+      expect(cases.git(dir, "check-attr", "x", "a")).toBe(`a: x: ${read ? "set" : "unspecified"}`);
+    }
   });
 });

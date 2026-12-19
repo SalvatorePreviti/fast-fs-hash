@@ -252,10 +252,15 @@ namespace fast_fs_hash {
     LARGE,  // past GIT_READ_MAX: left unread
   };
 
-  /** The most this reads at once of a file git keeps for itself: a longer one is damaged, and sizes no allocation. */
+  /** The most read at once of a small file of git's own, which names no limit but for rules and a `.git` file. No real
+   *  one comes near, and its size must size no allocation: past it only git can tell. */
   inline constexpr uint64_t GIT_READ_MAX = uint64_t{512} << 20;
-  /** As GIT_READ_MAX, of one line of a file read in pieces. */
+  /** The most read of one line of packed-refs or a reflog, files of any size read in pieces. Git holds a line as long
+   * as memory does, but writes none near it: a ref's name is a path's length, a reflog's message a command's argument.
+   */
   inline constexpr uint64_t GIT_LINE_MAX = uint64_t{16} << 20;
+  /** Git fails on a `.git` file larger than this (setup.c read_gitfile_raw). */
+  inline constexpr size_t GIT_DOT_GIT_MAX = size_t{1} << 20;
 
   /** What an index holds in place of a file that does not open. */
   enum class GitIndexCopy : uint8_t {
@@ -911,8 +916,17 @@ namespace fast_fs_hash {
    public:
     /** git_read_'s. */
     GitFileRead read(const std::string & path, std::string & out, bool noFollow = false) {
-      return git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
+      const GitFileRead got =
+        git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
+      this->large_ = this->large_ || got == GitFileRead::LARGE;
+      return got;
     }
+
+    /** Whether a file read was too large, so that only git can tell what rests on these. */
+    bool large() const noexcept { return this->large_; }
+
+    /** As for a file read() found too large: one past a limit of git's own, on which it fails. */
+    void setLarge() noexcept { this->large_ = true; }
 
     /** The stamp of what `path` leads to, a folder's too. */
     GitFileStamp entry(const std::string & path) { return this->answer_(Question::ENTRY, path).stamp; }
@@ -1048,6 +1062,7 @@ namespace fast_fs_hash {
 
     std::vector<Asked> asked_;
     uint64_t begun_ = git_now_();
+    bool large_ = false;
   };
 
   /** Whether git takes `head` for a HEAD: it names a ref or an object (setup.c validate_headref); what it holds into

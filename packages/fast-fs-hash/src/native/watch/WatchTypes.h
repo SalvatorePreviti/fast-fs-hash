@@ -2,7 +2,6 @@
 #define _FAST_FS_HASH_WATCH_TYPES_H
 
 #include "core/includes.h"
-#include "io/FfshFile.h"
 #include "io/path-spelling.h"
 
 #include <algorithm>
@@ -248,23 +247,6 @@ namespace fast_fs_hash {
 
   /** Invalid watcher handle sentinel (mirrors FFSH_FILE_HANDLE_INVALID). */
   static constexpr int32_t WATCH_HANDLE_INVALID = -1;
-
-  /** The longest snapshot file read, the most macOS reads at once: a damaged one's size must size no allocation. */
-  static constexpr int64_t WATCH_SNAPSHOT_MAX_SIZE = INT32_MAX;
-
-  /** The bytes of the snapshot file at `path`: none when it cannot be read whole or is past WATCH_SNAPSHOT_MAX_SIZE. */
-  inline std::string watch_read_snapshot(const std::string & path) {
-    std::string bytes;
-    FfshFile file(path.c_str());
-    const int64_t size = file ? file.fsize() : -1;
-    if (size > 0 && size <= WATCH_SNAPSHOT_MAX_SIZE) {
-      bytes.resize(static_cast<size_t>(size));
-      if (file.read_at_most(bytes.data(), bytes.size()) != size) {
-        bytes.clear();
-      }
-    }
-    return bytes;
-  }
 
   /** A path's ancestors sort before it, so the roots covering a path come outermost first, whatever order the caller
    *  listed (ignore bases, watch_root_rel_base). */

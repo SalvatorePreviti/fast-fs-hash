@@ -335,6 +335,11 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   with `local` judges included ones, and not the user's. Not judged: `filter.*` and `core.bigFileThreshold`, which
  *   git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a
  *   `diff.orderFile` git cannot read.
+ * - a small file the method reads is over 512 MiB: `HEAD`, a config file, `commondir`, a work tree's `gitdir` or
+ *   `locked`, `info/grafts`, `shallow`, `info/alternates` (then only for an object not found). Git
+ *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
+ *   `packed-refs` are read at any size memory holds. Git's own limits are followed: it refuses a `.git` file over
+ *   1 MiB, and passes over a `.gitignore` or `.gitattributes` of 100 MiB or more.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where

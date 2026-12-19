@@ -104,13 +104,23 @@ namespace fast_fs_hash {
     tree.branch = std::move(head.target);
   }
 
-  /** The linked work tree recorded at `record`, below `commonDir`, the real one; none where git leaves it out. */
+  /** The linked work tree recorded at `record`, below `commonDir`, the real one; none where git leaves it out, `told`
+   *  false where only git can tell. */
   inline std::optional<GitWorktree> git_linked_worktree_(
-    const GitSettings & settings, GitRefStore & store, const std::string & commonDir, const std::string & record
+    const GitSettings & settings,
+    GitRefStore & store,
+    const std::string & commonDir,
+    const std::string & record,
+    bool & told
   ) {
     std::string text;
     const std::string folder = commonDir + record;
-    if (!git_read_file_(folder + "/gitdir", text, false, nullptr) || text.empty()) {
+    const auto read = [&](const char * name) {
+      const GitFileRead got = git_read_(folder + name, text);
+      told = told && got != GitFileRead::LARGE;
+      return got == GitFileRead::READ;
+    };
+    if (!read("/gitdir") || text.empty()) {
       return std::nullopt;
     }
     GitWorktree tree;
@@ -121,9 +131,7 @@ namespace fast_fs_hash {
     std::string dotGit = leadsTo(GIT_SPACE);
     // To prune, git drops line ends alone.
     tree.prunable = text.find_first_not_of("\r\n") == std::string::npos || !git_exists_(leadsTo("\r\n"));
-    if (const GitFileRead got = git_read_(folder + "/locked", text); got == GitFileRead::LARGE) [[unlikely]] {
-      tree.locked.emplace();
-    } else if (got == GitFileRead::READ) {
+    if (read("/locked")) {
       const size_t start = std::min(text.find_first_not_of(GIT_SPACE), text.size());
       tree.locked = text.substr(start, text.find_last_not_of(GIT_SPACE) + 1 - start);
     }
@@ -171,10 +179,16 @@ namespace fast_fs_hash {
         })) {
       return std::nullopt;
     }
+    bool told = true;
     for (const std::string & name : names) {
-      if (std::optional<GitWorktree> tree = git_linked_worktree_(*settings, store, commonDir, records + "/" + name)) {
+      if (
+        std::optional<GitWorktree> tree = git_linked_worktree_(*settings, store, commonDir, records + "/" + name, told)
+      ) {
         trees.push_back(std::move(*tree));
       }
+    }
+    if (!told) [[unlikely]] {
+      return std::nullopt;
     }
     const auto sort = [&trees](bool foldCase) {
       std::sort(trees.begin() + 1, trees.end(), [foldCase](const GitWorktree & a, const GitWorktree & b) {

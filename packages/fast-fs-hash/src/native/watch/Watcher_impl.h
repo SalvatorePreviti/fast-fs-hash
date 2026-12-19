@@ -6,6 +6,7 @@
  * snapshots, the swap to polling.
  */
 
+#include "io/read-file.h"
 #include "watch/WatchSnapshotFormat.h"
 #include "watch/Watcher.h"
 #include "watch/backends/PollBackend.h"
@@ -18,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -279,16 +281,20 @@ namespace fast_fs_hash {
   }
 
   inline void Watcher::loadSnapshot_() {
+    OwnedBuf<> read;
+    std::string_view bytes = this->snapshotBytes_;
     if (!this->snapshotPath_.empty()) {
-      this->snapshotBytes_ = watch_read_snapshot(this->snapshotPath_);
-      if (this->snapshotBytes_.empty()) {
+      read = read_file_bytes(this->snapshotPath_);
+      bytes = {reinterpret_cast<const char *>(read.ptr), read.len};
+      if (!read) {
         this->reportError("cannot read the watch snapshot " + this->snapshotPath_, "ESNAPSHOT");
         return;
       }
     }
     std::string key;
     auto restore = std::make_unique<WatchBaseline>();
-    const bool parsed = watch_snapshot_parse(this->snapshotBytes_.data(), this->snapshotBytes_.size(), key, *restore);
+    const bool parsed = watch_snapshot_parse(bytes.data(), bytes.size(), key, *restore);
+    read.reset();
     std::string().swap(this->snapshotBytes_);
     if (!parsed) {
       this->reportError("not a watch snapshot, or written by another version", "ESNAPSHOT");

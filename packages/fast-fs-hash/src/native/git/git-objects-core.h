@@ -730,7 +730,9 @@ namespace fast_fs_hash {
       }
       this->folders_.emplace_back().path = path;
       std::string lines;
-      if (git_read_file_(path + "/info/alternates", lines)) {
+      const GitFileRead got = git_read_(path + "/info/alternates", lines);
+      this->whole_ = this->whole_ && got != GitFileRead::LARGE;
+      if (got == GitFileRead::READ) {
         this->addAlternates_(lines, '\n', &path, depth + 1);
       }
     }
