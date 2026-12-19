@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { constants, deflateRawSync } from "node:zlib";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -85,7 +85,7 @@ describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
     const found = indexes(dir).map((file) => (readFileSync(file).readUInt32BE(0) === 0xff744f63 ? "2" : "1"));
     expect(found.sort()).toEqual([...versions, versions.at(-1)].map(String).sort());
     const texts = await expectObjects(dir, ["HEAD:a", "HEAD:s/b", "HEAD~2:a", "HEAD:none"]);
-    expect(texts.slice(1)).toEqual(["b\n", expect.any(String), null]);
+    expect(texts).toEqual([expect.any(String), "b\n", expect.any(String), null]);
     const ids = cases.git(dir, "rev-list", "--objects", "--no-object-names", "HEAD").split("\n");
     await cases.expectRevisions(dir, [...ids, ...ids.map((id) => id.slice(0, 6)), "0".repeat(7)]);
   });

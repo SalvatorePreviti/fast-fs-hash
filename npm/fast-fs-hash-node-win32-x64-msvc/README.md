@@ -709,10 +709,11 @@ clones are followed as git follows them, with `core.useReplaceRefs`, `GIT_NO_REP
 `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` may be relative, to where git is as it reads them, and
 `PWD` spells `root` for a `gitdir:` include where it names that folder.
 
-A revision is whatever git takes for one, but `:/text` and `^{/text}` on macOS alone, where git reads the regular
-expression `text` by the system's `regcomp`: elsewhere a git may be built with its own, and there is no answer. `HEAD~2`,
-`main@{upstream}`, `v1^{commit}`, `main:src/a.ts`, `:2:a`, and by the reflog `main@{1}`, `main@{yesterday}` or `@{-1}`,
-the branch checked out before.
+A revision is whatever git takes for one: `HEAD~2`, `main@{upstream}`, `v1^{commit}`, `main:src/a.ts`, `:2:a`, and by the
+reflog `main@{1}`, `main@{yesterday}` or `@{-1}`, the branch checked out before. Of `:/text` and `^{/text}`, whose `text`
+is a regular expression, one with a special character (`^$.[]|()*+?{}\`) is answered on macOS (git 2.39 and
+later) and on Linux with glibc alone, where git is built with the system's `regcomp`: with musl and on Windows it
+brings an engine of its own.
 
 There is no answer where
 

@@ -759,16 +759,17 @@ export class GitRepository {
    * `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other way, to an id's
    * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
    * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
-   * an object, an index, a file of the refs or a reflog that does not read. `:/text` and `^{/text}`, a regular
-   * expression git has the C library read, are answered on macOS, where git uses the system's, and `undefined`
-   * elsewhere, as they are where `text` or a message has letters past ASCII and `LC_ALL`, `LC_CTYPE` or `LANG` of `env`
-   * names no locale there is. `@{upstream}`, `@{push}` and a short id of several objects are `undefined` also where the
-   * config cannot be read as {@link config} reads it or git refuses a value of it, the first two where the remote is
-   * one of `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A
-   * date is read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is
-   * 2^31 (2038) or later, where it counts back more than 2^31 seconds (68 years) in weeks or less, has a larger number
-   * that is no time in seconds from 1970 to 2099, or is in the local time zone with `TZ` of `env` not the process's own
-   * (on Windows: set).
+   * an object, an index, a file of the refs or a reflog that does not read. Of `:/text` and `^{/text}`, whose `text` is
+   * a regular expression, one with any of `^$.[]|()*+?{}\` is answered on macOS and on Linux with glibc alone, where
+   * git is built with the system's `regcomp`, and not with two `{` or over 100 `(`. With letters past ASCII in `text`
+   * or a message, both are `undefined` on FreeBSD, and on macOS where `LC_ALL`, `LC_CTYPE` or `LANG` of `env` names no
+   * locale there is. `@{upstream}`, `@{push}` and a short id of several objects are `undefined` also where the config
+   * cannot be read as {@link config} reads it or git refuses a value of it, the first two where the remote is one of
+   * `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is
+   * read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038)
+   * or later, where it counts back more than 2^31 seconds (68 years) in weeks or less, has a larger number that is no
+   * time in seconds from 1970 to 2099, or is in the local time zone with `TZ` of `env` not the process's own (on
+   * Windows: set).
    *
    * @example
    * ```ts

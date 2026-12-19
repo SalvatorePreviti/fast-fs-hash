@@ -626,7 +626,11 @@ describe("GitRepository's revisions of one call", () => {
 });
 
 describe("GitRepository's revisions by a message", () => {
-  const isMac = process.platform === "darwin"; // where git's regcomp is the system's: elsewhere only git can tell
+  const isMac = process.platform === "darwin";
+  const isGlibc = process.platform === "linux" && JSON.stringify(process.report.getReport()).includes('"glibcVersionR');
+  // Where git is built with the system's regcomp: with musl and on Windows it brings its own
+  const isSystems = isMac || isGlibc;
+  const UTF8 = isMac ? "en_US.UTF-8" : "C.UTF-8";
   const TIED = 1_700_000_005;
 
   /** Commits a second apart but the last two, on branches of their own at one time; main is at `merge`. */
@@ -674,7 +678,18 @@ describe("GitRepository's revisions by a message", () => {
   const TURNED = ["!!tied", "!-tied", "!-e", "!-", "!-.", "fix^{tree}", "fix~1"];
   const C = { LC_ALL: "C" };
 
-  it.runIf(isMac)("finds the youngest commit of HEAD and every ref whose message the expression fits", async () => {
+  it("finds a text with no special character as bytes, whatever git reads it by", async () => {
+    const { dir, ids } = spoken();
+    const texts = ["fix", "x a", "word9", "merge, fix", "body word9\n", "\n\nbody", "!!tied", "!-tied", "Fix", "none"];
+    const env = { ...cases.env, ...C };
+    const revisions = texts.flatMap((text) => [`:/${text}`, `refs/x/right^{/${text}}`]);
+    const found = await expectRevisions(dir, [...revisions, ":/!x", "main^{/}"], env);
+    expect(found[0]).toBe(ids.merge);
+    const bare = { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG: undefined };
+    expect(cases.repository(dir, bare).resolveSync([":/merge, fix", "main~1^{/body}"])).toEqual([ids.merge, undefined]);
+  });
+
+  it.runIf(isSystems)("finds the youngest commit of HEAD and every ref whose message the expression fits", async () => {
     const { dir, ids } = spoken();
     const env = { ...cases.env, ...C };
     const found = await expectRevisions(
@@ -699,28 +714,21 @@ describe("GitRepository's revisions by a message", () => {
     await expectRevisions(dir, [":/tied", ":/fix", ":/first"], env);
   });
 
-  it.runIf(isMac)("finds the youngest one a commit leads to, and goes on from it", async () => {
+  it.runIf(isSystems)("finds the youngest one a commit leads to, and goes on from it", async () => {
     const { dir, ids } = spoken();
     const revisions = [...TEXTS, ...REFUSED, "!!tied", "!-tied", "!-"].map((text) => `refs/x/right^{/${text}}`);
-    const steps = [
-      "main^{/fix}~1",
-      "main~1^{/fix}",
-      "v1^{/first}",
-      "main^{/Add}:a",
-      "main^{/fix}^{tree}",
-      "tree^{/fix}",
-    ];
+    const steps = ["v1^{/first}", "main^{/Add}:a", "main^{/fix}^{tree}", "tree^{/fix}"];
     const env = { ...cases.env, ...C };
-    const found = await expectRevisions(dir, [...revisions, ...steps, "none^{/fix}", "main:a^{/fix}"], env);
-    expect(found.slice(revisions.length, revisions.length + 2)).toEqual([ids.accent, ids.fix]);
+    await expectRevisions(dir, [...revisions, ...steps, "none^{/fix}", "main:a^{/fix}"], env);
+    expect(await expectRevisions(dir, ["main^{/fix}~1", "main~1^{/fix}"], env)).toEqual([ids.accent, ids.fix]);
     expect(cases.repository(dir, env).logSync({ from: ":/^fix" })).toEqual([ids.fix, ids.root]);
   });
 
-  it.runIf(isMac).each([
-    [{ LC_ALL: "en_US.UTF-8", LC_CTYPE: "C", LANG: "C" }, "en_US.UTF-8"],
-    [{ LC_ALL: "", LC_CTYPE: "en_US.UTF-8", LANG: "C" }, "en_US.UTF-8"],
+  it.runIf(isSystems).each([
+    [{ LC_ALL: UTF8, LC_CTYPE: "C", LANG: "C" }, UTF8],
+    [{ LC_ALL: "", LC_CTYPE: UTF8, LANG: "C" }, UTF8],
     [{ LC_ALL: undefined, LC_CTYPE: "", LANG: "en_US.ISO8859-1" }, "en_US.ISO8859-1"],
-    [{ LC_ALL: "C", LC_CTYPE: "en_US.UTF-8", LANG: "en_US.UTF-8" }, "C"],
+    [{ LC_ALL: "C", LC_CTYPE: UTF8, LANG: UTF8 }, "C"],
   ])("reads letters by the locale of %j", async (set, locale) => {
     const dir = spoken().dir;
     const revisions = [":/^caf.$", ":/^caf.\n$", ":/^caf..\n$", ":/caf[[:alpha:]]", ":/\u{e9}", ":/[\u{e9}]"];
@@ -742,15 +750,36 @@ describe("GitRepository's revisions by a message", () => {
     }
   });
 
-  it.skipIf(isMac)("has no answer where git's regcomp may be its own", () => {
+  it.runIf(isGlibc)("reads letters as C does where no locale there is is named, as setlocale then has it", async () => {
+    const dir = spoken().dir;
+    const revisions = [":/^caf..\n$", ":/^caf.\n$", ":/\u{e9}"];
+    const inC = await expectRevisions(dir, revisions, { ...cases.env, ...C });
+    for (const LANG of [undefined, "no_SUCH"]) {
+      const env = { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG };
+      expect(cases.repository(dir, env).resolveSync(revisions)).toEqual(inC);
+    }
+  });
+
+  it.runIf(isSystems)("has no answer for a text that may take all memory or stack to read", () => {
+    const dir = spoken().dir;
+    const revisions = [
+      ":/((x{2}){2})",
+      `:/${"(".repeat(101)}${")".repeat(101)}`,
+      `:/${"(".repeat(100)}fix${")".repeat(100)}`,
+    ];
+    const main = cases.git(dir, "rev-parse", "main");
+    expect(cases.repository(dir).resolveSync(revisions)).toEqual([undefined, undefined, main]);
+  });
+
+  it.skipIf(isSystems)("has no answer for a special character where git brings its own engine", () => {
     const dir = spoken().dir;
     const repository = cases.repository(dir);
-    expect(repository.resolveSync([":/fix", "main^{/fix}", "main^{/}", ":/!x"])).toEqual([
+    expect(repository.resolveSync([":/^fix", "main^{/fi.}", "main^{/}", ":/!x"])).toEqual([
       undefined,
       undefined,
       cases.git(dir, "rev-parse", "main"),
       null,
     ]);
-    expect(repository.readSync([":/fix"])).toEqual([undefined]);
+    expect(repository.readSync([":/^fix"])).toEqual([undefined]);
   });
 });
