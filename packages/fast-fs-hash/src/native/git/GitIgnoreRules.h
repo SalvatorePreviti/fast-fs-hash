@@ -61,8 +61,6 @@ namespace fast_fs_hash {
     /** `top`: the work tree's, as the paths asked spell it; `told`: only git can tell the rules of `config` if not;
      *  `inIndex`: each .gitignore git reads there when none opens, for rules of one call only. */
     GitIgnoreRules(
-      const GitEnv & env,
-      const GitSystemFiles & system,
       const std::string & xdgGit,
       const std::string & top,
       const std::string & commonDir,
@@ -71,8 +69,6 @@ namespace fast_fs_hash {
       bool revalidate,
       GitInIndex inIndex = {}
     ) :
-      env_(env),
-      system_(system),
       xdgGit_(xdgGit),
       top_(top),
       commonDir_(commonDir),
@@ -91,7 +87,7 @@ namespace fast_fs_hash {
       return ++this->calls_;
     }
 
-    /** GIT_IGNORED_* for `path`, below the top, by the rules of the innermost repository holding it; `folder`: judged
+    /** GIT_IGNORED_* for `path`, below the top, a repository in the work tree a folder like any other; `folder`: judged
      *  as one whatever is on disk, then as git judges `path/`: by the rules above and its own .gitignore, last name
      *  empty, a folder-only line by the disk. */
     uint8_t of(const std::string & path, uint64_t call, bool folder) {
@@ -224,25 +220,13 @@ namespace fast_fs_hash {
       GitReads & reads = files->reads;
       if (top) {
         files->told = this->told_;
-        this->readTop_(*files, folder, this->commonDir_, this->config_);
+        this->readTop_(*files);
       } else if (
         const GitEntryKind kind = reads.kind(folder); kind != GitEntryKind::FOLDER && kind != GitEntryKind::JUNCTION
       ) {
         // Below a file git takes the names for a missing folder's; beyond a symlink nothing.
         files->told = kind != GitEntryKind::UNREADABLE && (kind != GitEntryKind::FILE || !reads.isLink(folder));
         return files;
-      } else if (reads.entry(folder + "/.git").present) {
-        std::string gitDir;
-        std::string commonDir;
-        git_top_dirs_(folder, reads, gitDir, commonDir);
-        if (git_is_directory_(gitDir, commonDir, reads)) {
-          GitConfig config;
-          GitConfigEntries entries;
-          git_read_configs_(this->env_, this->system_, this->xdgGit_, config, reads, gitDir, commonDir, &entries);
-          files->failed = entries.failed;
-          files->told = !entries.failed && entries.opens(config.versioned) && config.rules == GitRulesConfig::TAKEN;
-          this->readTop_(*files, folder, commonDir, config);
-        }  // a .git that leads nowhere: a plain folder
       }
       if (files->top || !pruned) {
         const std::string path = folder + "/.gitignore";
@@ -260,16 +244,14 @@ namespace fast_fs_hash {
       return files;
     }
 
-    void readTop_(
-      GitFolderFiles & files, const std::string & top, const std::string & commonDir, const GitConfig & config
-    ) const {
+    void readTop_(GitFolderFiles & files) const {
       files.top = true;
-      files.fold = config.ignoreCase == 1;
-      files.exclude = rules_(files, commonDir + "/info/exclude", false, files.told);
+      files.fold = this->config_.ignoreCase == 1;
+      files.exclude = rules_(files, this->commonDir_ + "/info/exclude", false, files.told);
       const std::optional<std::string> file = git_core_file_(
-        config.hasExcludesFile ? &config.excludesFile : nullptr,
+        this->config_.hasExcludesFile ? &this->config_.excludesFile : nullptr,
         this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore",
-        top,
+        this->top_,
         files.reads
       );
       files.told = files.told && file;
@@ -294,8 +276,6 @@ namespace fast_fs_hash {
 
     // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members): the repository's and its settings', which own
     // this
-    const GitEnv & env_;
-    const GitSystemFiles & system_;
     const std::string & xdgGit_;
     const std::string & top_;
     const std::string & commonDir_;

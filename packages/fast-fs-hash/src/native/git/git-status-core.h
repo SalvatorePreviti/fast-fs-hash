@@ -56,6 +56,14 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_STATUS_RETYPED = 9;  // GitEntryJudge's: modified, from a file to a symlink or back
   inline constexpr uint8_t GIT_STATUS_NESTED =
     10;  // GitEntryJudge's: a folder with a .git is there, git_nested_head_'s to tell
+  inline constexpr uint8_t GIT_STATUS_DENIED = 11;  // GitEntryJudge's: the user may not look, git names it in an error
+
+  /** What a failed stat says, `kind` git_failed_kind_'s. */
+  inline constexpr uint8_t git_failed_status_(GitEntryKind kind) noexcept {
+    return kind == GitEntryKind::GONE ? GIT_STATUS_DELETED
+      : kind == GitEntryKind::DENIED  ? GIT_STATUS_DENIED
+                                      : GIT_STATUS_UNKNOWN;
+  }
 
   // git_status_blob_id_'s outcomes.
   inline constexpr uint8_t GIT_BLOB_READ = 0;
@@ -141,7 +149,7 @@ namespace fast_fs_hash {
     explicit GitStatusFolders(const std::string & top) : topLen_(top.size()) {}
 
     /** GIT_STATUS_CLEAN where `folder` (the top or below it) and those above it are folders, GIT_STATUS_DELETED where
-     * one is a symlink, a file or gone, GIT_STATUS_UNKNOWN where one cannot be read. */
+     * one is a symlink, a file or gone, GIT_STATUS_DENIED or _UNKNOWN where one cannot be read. */
     uint8_t read(const std::string & folder) {
       return folder.size() <= this->topLen_ ? GIT_STATUS_CLEAN : this->of_(folder).answer;
     }
@@ -182,8 +190,7 @@ namespace fast_fs_hash {
       }
       const DWORD attributes = ::GetFileAttributesW(wide.c_str());
       if (attributes == INVALID_FILE_ATTRIBUTES) {
-        const DWORD error = ::GetLastError();
-        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+        return git_failed_status_(git_failed_kind_(::GetLastError()));
       }
       const uint8_t link = git_win_link_(wide, attributes);  // 0: a junction too, a folder to git
       if (link == 0) {
@@ -193,7 +200,7 @@ namespace fast_fs_hash {
 #else
       struct stat st{};
       if (::lstat(folder.c_str(), &st) != 0) {
-        return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+        return git_failed_status_(git_failed_kind_(errno));
       }
       return S_ISDIR(st.st_mode) ? GIT_STATUS_CLEAN : GIT_STATUS_DELETED;
 #endif
@@ -266,6 +273,8 @@ namespace fast_fs_hash {
     bool link = false;
     bool exec = false;
     bool other = false;  // a FIFO, a socket or a device, which git compares by its mode and reads never
+
+    bool operator==(const GitWorkStat & other) const = default;
   };
 
   /** A tracked file's answer where a folder is now: its files are untracked, but git compares a repository's commit. */
@@ -331,7 +340,7 @@ namespace fast_fs_hash {
   }
 #endif
   /** `path`'s stat into `st`: GIT_STATUS_CLEAN for all but a folder, else its answer: deleted when absent or behind a
-   *  symlinked folder (another folder's file), git_status_folder_'s for a folder, unknown when it cannot be read.
+   *  symlinked folder (another folder's file), git_status_folder_'s for a folder, denied or unknown when not read.
    *  `found`: its last name on disk, empty where that costs more. */
   inline uint8_t git_status_lstat_(
     const std::string & path, GitStatusFolders & folders, GitWorkStat & st, [[maybe_unused]] std::string * found
@@ -340,8 +349,7 @@ namespace fast_fs_hash {
     std::wstring w;
     WIN32_FILE_ATTRIBUTE_DATA d;
     if (!git_wide_(path, w) || !::GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d)) {
-      const DWORD error = ::GetLastError();
-      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+      return git_failed_status_(git_failed_kind_(::GetLastError()));
     }
     const uint8_t link = git_win_link_(w, d.dwFileAttributes);
     if (link == 2) {
@@ -381,7 +389,7 @@ namespace fast_fs_hash {
     constexpr bool ask = true;
 #  endif
     if (failed != 0) {
-      return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+      return git_failed_status_(git_failed_kind_(errno));
     }
     if (S_ISDIR(s.st_mode)) {
       return git_status_folder_(path, folders);
@@ -528,6 +536,9 @@ namespace fast_fs_hash {
      *  built as it comes (without USE_NSEC: in whole seconds). Or called modified: git status alone lists it, as git
      *  diff finds nothing in the FIFO there, nor in the entry. */
     bool touched = false;
+    /** The file was another once read than its stat said: an answer of that read would be of two states. */
+    bool moved = false;
+    static constexpr int READS_MAX = 3;  // of a file that moves at each
 
     /** A file's blob as git would store it. */
     struct Blob {
@@ -562,14 +573,31 @@ namespace fast_fs_hash {
 #endif
 
     /** `entry`, of stage 0 and no submodule's, against the file `path`: GIT_STATUS_CLEAN, _MODIFIED, _RETYPED, _ADDED
-     *  (git add --intent-to-add), _DELETED, _NESTED, or _UNKNOWN where only git can tell. `found`: git_status_lstat_'s.
-     */
+     *  (git add --intent-to-add), _DELETED, _NESTED, _DENIED, or _UNKNOWN where only git can tell, or it moves at each
+     *  of READS_MAX reads. `found`: git_status_lstat_'s. */
     uint8_t of(const std::string & path, const GitIndexEntry & entry, std::string * found = nullptr) {
+      uint8_t code = this->of_(path, entry, found);
+      for (int reads = 1; this->moved && reads < READS_MAX; ++reads) [[unlikely]] {
+        code = this->of_(path, entry, found);
+      }
+      return code;
+    }
+
+    /** The blob git makes of the file `path`, of stat `st`; false where only git can tell, or where `moved`. */
+    bool blob(const std::string & path, const GitWorkStat & st, Blob & out) {
+      return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
+    }
+
+   private:
+    static constexpr uint64_t READ_AT_ONCE = 65536;  // git_status_blob_id_'s buffer
+
+    uint8_t of_(const std::string & path, const GitIndexEntry & entry, std::string * found) {
       const GitConfig & config = this->settings_.config;
       const size_t oidSize = this->settings_.oidSize();
       const uint32_t type = entry.mode() >> 12;
       GitWorkStat st;
       this->touched = false;
+      this->moved = false;
       if (const uint8_t read = git_status_lstat_(path, this->folders, st, found); read != GIT_STATUS_CLEAN) {
         return read;
       }
@@ -630,20 +658,26 @@ namespace fast_fs_hash {
       return GIT_STATUS_CLEAN;
     }
 
-    /** The blob git makes of the file `path`, of stat `st`; false where only git can tell. */
-    bool blob(const std::string & path, const GitWorkStat & st, Blob & out) {
-      return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
-    }
-
-   private:
     /** blob(), `by` the file's conversion; with `entry`, only whether its id is that one is told. */
     bool blob_(
       const std::string & path, const GitWorkStat & st, const GitConversion & by, const uint8_t * entry, Blob & out
     ) {
-      const bool sha256 = this->settings_.config.sha256;
+      this->moved = false;
       if (!by.told) {
         return false;
       }
+      const bool told = this->read_(path, st, by, entry, out);
+      if (!told || st.size > READ_AT_ONCE) [[unlikely]] {  // more than one read may be of two contents
+        GitWorkStat now;
+        this->moved = git_status_lstat_(path, this->folders, now, nullptr) != GIT_STATUS_CLEAN || !(now == st);
+      }
+      return told && !this->moved;
+    }
+
+    bool read_(
+      const std::string & path, const GitWorkStat & st, const GitConversion & by, const uint8_t * entry, Blob & out
+    ) {
+      const bool sha256 = this->settings_.config.sha256;
       if (by.linesOnly()) {
         const bool converts = by.lines != GitLineEnds::KEPT;
         const uint8_t read = git_status_blob_id_(path, st.link, st.size, sha256, converts, out.oid);
@@ -831,8 +865,6 @@ namespace fast_fs_hash {
           return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
         })) {
       indexed.emplace(
-        repository.env,
-        repository.system(),
         repository.xdgGit,
         settings->spelled,
         settings->place->commonDir,
@@ -860,7 +892,11 @@ namespace fast_fs_hash {
         out[i] = path == top && !indexAbsent ? GIT_STATUS_TRACKED : GIT_STATUS_UNKNOWN;  // else outside the work tree
         continue;
       }
-      const auto found = range(rel);
+      auto found = range(rel);
+      if (found.size() > 1) {  // where case folds, git takes the entry spelled so
+        const auto exact = std::ranges::equal_range(found, rel, {}, &GitStatusEntry::name);
+        found = exact.empty() ? found : exact;
+      }
       if (folders[i] && std::ranges::none_of(found, [](const GitStatusEntry & named) {
             return (named.entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK;
           })) {
@@ -871,7 +907,7 @@ namespace fast_fs_hash {
         uint8_t code = GIT_STATUS_UNTRACKED;
         for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1)) {
           const auto above = range(rel.substr(0, slash));
-          if (!above.empty() && (above.front().entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK) {
+          if (!above.empty() && ((fold ? above.back() : above.front()).entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK) {
             code = GIT_STATUS_UNKNOWN;  // a submodule's file: its own index's
             break;
           }
@@ -890,8 +926,7 @@ namespace fast_fs_hash {
             bool holder = false;
             // git enters a nested repository whose folder the index has files of, by the rules of this one alone
             const auto enters = [&](const std::string & folder) {
-              return !git_nested_(folder, gitDir) ||
-                (!ignored && holding.contains(std::string_view(folder).substr(top.size() + 1)));
+              return !git_nested_(folder, gitDir) || holding.contains(std::string_view(folder).substr(top.size() + 1));
             };
             code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
             if (holder && holding.contains(rel)) {
@@ -927,6 +962,7 @@ namespace fast_fs_hash {
       const uint8_t code = (entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK ? GIT_STATUS_NESTED : judge.of(path, entry);
       out[i] = code == GIT_STATUS_NESTED               ? elsewhere(path, entry, judge.folders, oidSize)
         : code == GIT_STATUS_RETYPED                   ? GIT_STATUS_MODIFIED
+        : code == GIT_STATUS_DENIED                    ? GIT_STATUS_UNKNOWN
         : code == GIT_STATUS_MODIFIED && judge.touched ? GIT_STATUS_CLEAN
                                                        : code;
     }

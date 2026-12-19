@@ -100,6 +100,7 @@ namespace fast_fs_hash {
     static constexpr char TOUCHED = 't';  // the index's content under another stat
     static constexpr char INSIDE = 'm';  // a submodule at the index's commit, with changes of its own
     static constexpr char NESTED = 'r';  // a repository with a commit in a file's place
+    static constexpr char DENIED = 'x';  // git_submodule_letter_'s alone: the user may not look
 
     /** What one thread does at a time. */
     struct Task {
@@ -358,18 +359,23 @@ namespace fast_fs_hash {
         }
         if (code != GIT_STATUS_CLEAN && code != GIT_STATUS_NESTED) {
           this->letters_[i] = code == GIT_STATUS_DELETED ? 'D'
+            : code == GIT_STATUS_DENIED                  ? this->denied_()
             : code == GIT_STATUS_ADDED                   ? 'A'
             : code == GIT_STATUS_RETYPED                 ? 'T'
                                                          : 'M';
         } else if (this->forDiff_ && judge.touched) {
           this->letters_[i] = TOUCHED;
         }
-        if (this->letters_[i] == 'D' || !GitFullFolders::named(found, name)) {
+        if (this->letters_[i] == 'D' || code == GIT_STATUS_DENIED || !GitFullFolders::named(found, name)) {
           this->open_(this->asked_[i]);
         }
       }
       return true;
     }
+
+    /** The letter of what the user may not look at: git status passes over it, git diff against a tree finds it gone.
+     */
+    char denied_() const noexcept { return this->forDiff_ ? 'D' : ' '; }
 
     /** The letter of asked_'s `i`th, a file's, where the folder `path` may be a repository: false where only git can
      *  tell. */
@@ -396,7 +402,7 @@ namespace fast_fs_hash {
       path.replace(base, std::string::npos, entry.text());
       GitWorkStat st;
       const uint8_t code = git_status_lstat_(path, judge.folders, st, nullptr);
-      this->letters_[i] = code == GIT_STATUS_DELETED ? 'D' : 'A';
+      this->letters_[i] = code == GIT_STATUS_DELETED || code == GIT_STATUS_DENIED ? 'D' : 'A';  // against a tree alone
       return code == GIT_STATUS_NESTED ? this->nested_(path, i) : code != GIT_STATUS_UNKNOWN;
     }
 
@@ -433,7 +439,9 @@ namespace fast_fs_hash {
             )) {
           return false;
         }
-        if (!this->forDiff_) {
+        if (letter == DENIED) {
+          letter = this->denied_();
+        } else if (!this->forDiff_) {
           letter = letter == INSIDE ? 'M' : letter == 'T' && entry.intended() ? 'A' : letter;
         }
       }
@@ -580,8 +588,8 @@ namespace fast_fs_hash {
   }
 
   /** The letter of the submodule at `path`, `commit` (in hex) in the index, by git add --intent-to-add if `intended`:
-   *  a space, D, A, M, GitChanges::INSIDE, or T for anything but a folder there; `above`: what GitStatusFolders says of
-   *  its folder. False where git fails on it or only git can tell. */
+   *  a space, D, A, M, GitChanges::INSIDE or DENIED, or T for anything but a folder there; `above`: what
+   * GitStatusFolders says of its folder. False where git fails on it or only git can tell. */
   inline bool git_submodule_letter_(
     const GitEnv & env,
     ThreadPool & pool,
@@ -593,6 +601,7 @@ namespace fast_fs_hash {
     char & letter
   ) {
     const GitEntryKind kind = above == GIT_STATUS_UNKNOWN ? GitEntryKind::UNREADABLE
+      : above == GIT_STATUS_DENIED                        ? GitEntryKind::DENIED
       : above == GIT_STATUS_DELETED                       ? GitEntryKind::GONE
                                                           : git_entry_kind_(path);
     const bool all = ask.ignore == GitSubmoduleIgnore::ALL;
@@ -600,6 +609,7 @@ namespace fast_fs_hash {
     switch (kind) {
       case GitEntryKind::FOLDER: break;
       case GitEntryKind::GONE: letter = all ? ' ' : 'D'; return true;
+      case GitEntryKind::DENIED: letter = GitChanges::DENIED; return true;
       case GitEntryKind::FILE:
         if (ask.always && ask.ignore < GitSubmoduleIgnore::DIRTY && git_is_link_(path)) {
           return false;  // "expected submodule path not to be a symbolic link"
@@ -659,7 +669,8 @@ namespace fast_fs_hash {
         commit,
         GitSubmoduleAsk{.ignore = GitSubmoduleIgnore::NONE, .always = false},
         letter
-      )
+      ) ||
+      letter == GitChanges::DENIED
     ) {
       return GIT_STATUS_UNKNOWN;
     }

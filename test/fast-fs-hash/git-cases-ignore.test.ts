@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -377,6 +377,62 @@ describe("GitRepository.untracked", () => {
       expect(untracked).toContain("lnk");
     },
   );
+
+  it("tells a file of a nested repository by the rules of the repository asked, its top's .gitignore a plain one", async () => {
+    const dir = cases.repo({ ".gitignore": "*.o\n!keep.o\nn/sub/\n", "s/.gitignore": "*.s\n", "own/f": "1\n" });
+    cases.puts(dir, { ".git/info/exclude": "*.out\n" });
+    cases.git(dir, "config", "core.ignoreCase", "false");
+    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
+    const mine = `${dir}/mine`;
+    cases.puts(dir, { mine: "*.mine\n" });
+    for (const top of [dir, `${dir}-l`]) {
+      const nested = ["n", "s/n", "own", "sub", "bad"];
+      for (const name of nested) {
+        cases.git(top, "init", "-q", name);
+        cases.puts(`${top}/${name}`, { ".gitignore": "!y.o\n*.tmp\n/only\n", "d/.gitignore": "deep\n" });
+        cases.puts(`${top}/${name}`, { ".git/info/exclude": "*.in\n" });
+        cases.git(`${top}/${name}`, "config", "core.excludesFile", mine);
+        cases.git(`${top}/${name}`, "config", "core.ignoreCase", "true");
+      }
+      cases.commit(`${top}/sub`);
+      cases.git(top, "-c", "advice.addEmbeddedRepo=false", "add", "sub"); // a submodule
+      writeFileSync(`${top}/bad/.git/config`, "[core\n");
+      const files = [
+        "x.o",
+        "y.o",
+        "keep.o",
+        "x.out",
+        "x.tmp",
+        "x.TMP",
+        "x.in",
+        "x.mine",
+        "x.s",
+        "only",
+        "sub/f",
+        "d/deep",
+      ];
+      const paths = nested.flatMap((name) => [name, `${name}/`, ...files.map((file) => `${name}/${file}`)]);
+      const out = (name: string) => [
+        ...["x.o", "x.out", "x.tmp", ...(name === "s/n" ? ["x.s"] : []), "only", ...(name === "n" ? ["sub/f"] : [])],
+        "d/deep",
+      ];
+      expect(await cases.expectIgnored(top, paths)).toEqual(
+        nested.flatMap((name) => out(name).map((file) => `${name}/${file}`)),
+      );
+      const repository = cases.repository(top);
+      const asked = paths.map((path) => `${top}/${path}`);
+      expect(await repository.isIgnored(asked)).toEqual(repository.isIgnoredSync(asked));
+      // The nested repository asked by itself goes by its own rules
+      expect(await cases.expectIgnored(`${top}/n`, files)).toEqual([
+        "x.tmp",
+        "x.TMP",
+        "x.in",
+        "x.mine",
+        "only",
+        "d/deep",
+      ]);
+    }
+  });
 
   it("reads a tracked .gitignore gone from disk as git does, and a linked work tree by the common info/exclude", async () => {
     const dir = cases.repo({ ".gitignore": "x\n", "s/.gitignore": "y\n", "s/k": "" });

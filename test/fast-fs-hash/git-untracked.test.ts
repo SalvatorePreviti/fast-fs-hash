@@ -365,23 +365,6 @@ describe("GitRepository.untracked", () => {
     ["a GIT_CONFIG_NOSYSTEM that is no boolean", () => {}, { env: { ...ENV, GIT_CONFIG_NOSYSTEM: "maybe" } }],
     ["a bare repository", configure("[core]\n\tbare = true\n")],
     ["ignored entries with no rules", () => {}, { ignored: true, excludeStandard: false }],
-    [
-      "names one only by core.ignoreCase",
-      (top) => {
-        configure("[core]\n\tignorecase = true\n")(top);
-        git(top, ["update-index", "--add", "--index-info"], `100644 ${"1".repeat(40)}\tb/IN.txt\n`);
-      },
-    ],
-    [
-      "a folder the index also spells in another case",
-      (top) => {
-        configure("[core]\n\tignorecase = true\n")(top);
-        mkdirSync(join(top, "C", "in"), { recursive: true });
-        const entry = (name: string) => `100644 ${"1".repeat(40)}\t${name}\n`;
-        git(top, ["update-index", "--add", "--index-info"], entry("C/one") + entry("c/two"));
-      },
-      { folders: ["C/in"] },
-    ],
     ["an absolute folder", () => {}, { folders: ["/gone"] }],
     ["a folder out of the top", () => {}, { folders: ["a/../../gone"] }],
     ["an empty folder name", () => {}, { folders: [""] }],
@@ -478,22 +461,17 @@ describe("GitRepository.untracked", () => {
     }
   });
 
-  it.skipIf(isWindows || process.getuid?.() === 0)(
-    "answers null for a folder it cannot read, not one it need not",
-    () => {
-      const top = copy("commit");
-      const closed = join(top, "b", "closed");
-      mkdirSync(closed);
-      chmodSync(closed, 0);
-      try {
-        expect(new GitRepository({ root: top, env: ENV }).untrackedSync()).toBeNull();
-        expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync({ folders: ["a"] }))).toEqual([
-          "a/new.txt",
-          "",
-        ]);
-      } finally {
-        chmodSync(closed, 0o755);
+  it.skipIf(isWindows || process.getuid?.() === 0)("passes over a folder it may not open, asked for or not", () => {
+    const top = copy("commit");
+    const closed = join(top, "b", "closed");
+    mkdirSync(closed);
+    chmodSync(closed, 0);
+    try {
+      for (const options of [{}, { folders: ["b/closed"] }, { folders: ["a"] }, { directory: true }]) {
+        expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync(options))).toEqual(listed(top, options));
       }
-    },
-  );
+    } finally {
+      chmodSync(closed, 0o755);
+    }
+  });
 });

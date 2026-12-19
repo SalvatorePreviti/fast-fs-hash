@@ -9,7 +9,7 @@ const isWindows = process.platform === "win32";
 
 afterAll(() => cases.clean());
 
-/** Asked below each way to the top; none is in a nested repository, whose own rules isIgnored() follows. */
+/** Asked below each way to the top. */
 const BELOW = [
   "",
   "/",

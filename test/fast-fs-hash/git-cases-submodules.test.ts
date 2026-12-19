@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   closeSync,
   cpSync,
@@ -689,7 +689,7 @@ it("GitRepository takes a folder whose .git leads nowhere for a plain one, and e
 
   const asked = Object.keys(files);
   const plain = names.slice(0, 4).flatMap((name) => asked.map((file) => `${name}/${file}`));
-  await cases.expectIgnored(dir, plain);
+  await cases.expectIgnored(dir, [...plain, ...asked.map((file) => `own/${file}`)]);
   const rules = (name: string): GitFileStatus => (/\.(?:log|tmp)$/.test(name) ? "ignored" : "untracked");
   await cases.expectStates(dir, Object.fromEntries(plain.map((name) => [name, rules(name)])), { ignored: true });
   await cases.expectStates(dir, {
@@ -697,7 +697,6 @@ it("GitRepository takes a folder whose .git leads nowhere for a plain one, and e
     ...Object.fromEntries(asked.map((file) => [`repo/${file}`, "unknown"])),
     "own/tracked": "clean",
   });
-  // Which rules leave out a file there, this library tells by the nested repository's
-  await cases.expectStates(dir, { "own/tracked": "clean" }, { ignored: true, left: { "own/f": "untracked" } });
-  expect(spawnSync("git", ["-C", dir, "check-ignore", "-q", "own/f"], { env: cases.env }).status).toBe(1);
+  const own = Object.fromEntries(asked.map((file) => [`own/${file}`, rules(file)]));
+  await cases.expectStates(dir, { "own/tracked": "clean", ...own }, { ignored: true });
 });

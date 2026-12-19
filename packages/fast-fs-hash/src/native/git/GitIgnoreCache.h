@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -599,7 +600,12 @@ namespace fast_fs_hash {
       if (!this->system_) [[unlikely]] {
         this->system_ = git_system_files_(this->env_);  // at the first top read: not the JS thread making the watcher
       }
-      git_read_configs_(this->env_, *this->system_, this->xdgGit_, config, reads, gitDir, commonDir);
+      const std::function<std::string(GitReads &)> workTree = [&top](GitReads & asked) {
+        return asked.real(top);
+      };
+      git_read_configs_(
+        this->env_, *this->system_, this->xdgGit_, config, reads, gitDir, commonDir, nullptr, {}, {}, &workTree
+      );
       TopConfig topConfig;
       this->takeConfig_(top, config, topConfig, reads);
       return topConfig;

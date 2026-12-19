@@ -95,6 +95,9 @@ namespace fast_fs_hash {
       );
     }
 
+    /** Whether run() failed at a file that was another than when it was first asked: a new run may tell. */
+    bool moved() const noexcept { return this->moved_.load(std::memory_order_relaxed); }
+
     /** The crew's. */
     void visit(const Task & task, int thread) noexcept {
       if (task.high - task.low > FILES_AT_ONCE) {
@@ -107,7 +110,12 @@ namespace fast_fs_hash {
       }
       GitEntryJudge & judge = this->work_.judge(thread);
       for (uint32_t i = task.low; i < task.high && !this->failed_.load(std::memory_order_relaxed); ++i) {
-        if (!this->readFile_(judge, this->files_[i])) {
+        bool read = this->readFile_(judge, this->files_[i]);
+        for (int reads = 1; !read && judge.moved && reads < GitEntryJudge::READS_MAX; ++reads) [[unlikely]] {
+          read = this->readFile_(judge, this->files_[i]);
+        }
+        if (!read) {
+          this->moved_.store(this->moved() || judge.moved, std::memory_order_relaxed);
           this->failed_.store(true, std::memory_order_relaxed);
         }
       }
@@ -318,7 +326,8 @@ namespace fast_fs_hash {
       GitDiffRecord & record = this->changes_.list[file.record];
       const std::string path = this->pathOf_(record);
       GitWorkStat st;
-      if (git_status_lstat_(path, judge.folders, st, nullptr) != GIT_STATUS_CLEAN) {
+      judge.moved = git_status_lstat_(path, judge.folders, st, nullptr) != GIT_STATUS_CLEAN;
+      if (judge.moved) {
         return false;  // gone, or another kind, since it was listed
       }
       record.toMode = git_work_mode_(st, file.mode, this->settings_().config);
@@ -397,6 +406,7 @@ namespace fast_fs_hash {
         record.cleaned == 0 ? !readBytes_(path, bytes.get(), size)
                             : !GitCleaner(path, this->cleanings_[record.cleaned - 1]).read(bytes.get(), size)
       ) {
+        this->moved_.store(true, std::memory_order_relaxed);  // it was read once, for its id
         return false;
       }
       const size_t oidSize = this->work_.objects().oidSize;
@@ -407,7 +417,11 @@ namespace fast_fs_hash {
       uint8_t oid[GIT_OID_MAX];
       sha.final(oid);
       blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
-      return std::memcmp(oid, record.to, oidSize) == 0;
+      const bool same = std::memcmp(oid, record.to, oidSize) == 0;
+      if (!same) [[unlikely]] {
+        this->moved_.store(true, std::memory_order_relaxed);
+      }
+      return same;
     }
 
     /** The `size` bytes of the file `path`, a link's target for a link, into `bytes`, which has one more: a longer
@@ -457,6 +471,7 @@ namespace fast_fs_hash {
     bool adds_ = false;
     bool deletes_ = false;
     std::atomic<bool> failed_{false};
+    std::atomic<bool> moved_{false};
   };
 
   /** options' answer into `out`; false where only git can tell. */
@@ -468,7 +483,19 @@ namespace fast_fs_hash {
       return false;
     }
     if (options.side == GitDiffSide::WORK_TREE) {
-      return pool != nullptr && GitWorkDiff(repository, options, *pool).run(out, *config);
+      if (pool == nullptr) {
+        return false;
+      }
+      for (int runs = 1;; ++runs) {
+        out.clear();
+        GitWorkDiff diff(repository, options, *pool);
+        if (diff.run(out, *config)) {
+          return true;
+        }
+        if (!diff.moved() || runs == GitEntryJudge::READS_MAX) {
+          return false;
+        }
+      }
     }
     GitRepositoryObjects objects;
     GitDiffOptions named = options;

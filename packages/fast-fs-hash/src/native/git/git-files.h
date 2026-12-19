@@ -642,14 +642,30 @@ namespace fast_fs_hash {
     JUNCTION,  // Windows: a folder git enters though it leads elsewhere, perhaps back
     OTHER,
     GONE,
+    DENIED,  // the user may not look there: git goes on past it
     UNREADABLE,
   };
+
+  /** What `error`, errno's (on Windows GetLastError's), says of the entry asked: GONE, DENIED or UNREADABLE. */
+#ifndef _WIN32
+  inline GitEntryKind git_failed_kind_(int error) noexcept {
+    return error == ENOENT || error == ENOTDIR ? GitEntryKind::GONE
+      : error == EACCES || error == EPERM      ? GitEntryKind::DENIED
+                                               : GitEntryKind::UNREADABLE;
+  }
+#else
+  inline GitEntryKind git_failed_kind_(DWORD error) noexcept {
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GitEntryKind::GONE
+      : error == ERROR_ACCESS_DENIED                                      ? GitEntryKind::DENIED
+                                                                          : GitEntryKind::UNREADABLE;
+  }
+#endif
 
 #ifndef _WIN32
   inline GitEntryKind git_entry_kind_(int dirFd, const char * path) noexcept {
     struct stat st{};
     if (::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      return errno == ENOENT || errno == ENOTDIR ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
+      return git_failed_kind_(errno);
     }
     return S_ISDIR(st.st_mode)                     ? GitEntryKind::FOLDER
       : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? GitEntryKind::FILE
@@ -689,9 +705,7 @@ namespace fast_fs_hash {
     }
     const DWORD attributes = ::GetFileAttributesW(wide.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) {
-      const DWORD error = ::GetLastError();
-      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GitEntryKind::GONE
-                                                                            : GitEntryKind::UNREADABLE;
+      return git_failed_kind_(::GetLastError());
     }
     return git_entry_kind_(wide, attributes);
 #endif

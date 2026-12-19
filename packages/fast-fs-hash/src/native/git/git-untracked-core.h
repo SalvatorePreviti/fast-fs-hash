@@ -83,7 +83,7 @@ namespace fast_fs_hash {
     // 1.4-1.9x faster than alone.
     static constexpr std::chrono::microseconds AWAKE{0};
 #endif
-    enum class Outcome : uint8_t { READ, GONE, UNREADABLE };
+    enum class Outcome : uint8_t { READ, GONE, UNREADABLE };  // GONE: nothing to list, as in one it may not open
     struct Entry {
       size_t name;  // in `names`
       size_t size;
@@ -144,12 +144,19 @@ namespace fast_fs_hash {
       return true;
     }
 
+    /** The folder does not open. Of one that may not be, git warns and lists nothing, but a repository it can tell
+     *  there by its .git. */
+    void failed_(GitEntryKind kind) noexcept {
+      this->outcome = kind == GitEntryKind::UNREADABLE ? Outcome::UNREADABLE : Outcome::GONE;
+      this->hasGit = kind == GitEntryKind::DENIED;
+    }
+
     void read_() {
       GitNameComposer composer(this->precompose);
 #ifndef _WIN32
       const int fd = ::open(this->abs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
       if (fd < 0) {
-        this->outcome = errno == ENOENT || errno == ENOTDIR ? Outcome::GONE : Outcome::UNREADABLE;
+        this->failed_(git_failed_kind_(errno));
         return;
       }
       DIR * dir = ::fdopendir(fd);
@@ -187,9 +194,7 @@ namespace fast_fs_hash {
       bool gitignore = false;
       bool whole = true;
       if (!poll_list_dir_(this->abs, false, this->buf_, this->listed_, git, gitignore, &whole)) {
-        const DWORD error = ::GetLastError();
-        this->outcome =
-          error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? Outcome::GONE : Outcome::UNREADABLE;
+        this->failed_(git_failed_kind_(::GetLastError()));
         return;
       }
       std::wstring wide;
@@ -232,11 +237,12 @@ namespace fast_fs_hash {
       uint32_t names = 0;  // the entries and folders directly in it
       uint32_t marked = NONE;  // the entry of its .gitignore, marked skip-worktree
       bool hasGitignore = false;
+      bool twice = false;  // the index spells it otherwise too: two on a volume that does not fold case
     };
 
     explicit GitUntrackedIndex(bool fold) : names_(0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}) {}
 
-    /** False for names that are one where the repository folds case, and for one of `spelled` spelled otherwise. */
+    /** False for one of `spelled` spelled otherwise. */
     bool read(const GitIndexTable & index, const GitNameSet & spelled) {
       const std::vector<GitIndexTable::Entry> & entries = index.entries();
       this->names_.reserve(entries.size() + (entries.size() / 8));
@@ -259,10 +265,10 @@ namespace fast_fs_hash {
           added = isNew;
           if (!added) {
             uint8_t & held = it->second.flags;
-            if (it->first != name) {
-              return false;
+            if (it->first != name) [[unlikely]] {
+              this->others_.insert(name);
             }
-            // Unmerged, of both kinds: git takes any for a submodule or, where it folds case, the last
+            // One name of both kinds: git takes any for a submodule or, where it folds case, the last
             held = static_cast<uint8_t>((this->names_.key_eq().fold ? held & FOLDER : held) | flags);
           }
         }
@@ -307,7 +313,8 @@ namespace fast_fs_hash {
         exact = false;
         return {};
       }
-      exact = (it->second.flags & ENTRY) != 0 && it->first == name;
+      exact = (it->second.flags & ENTRY) != 0 &&
+        (it->first == name || (!this->others_.empty() && this->others_.contains(name)));
       return it->second;
     }
 
@@ -317,6 +324,19 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** The folder `at`, known, is `name` here: it and those above it spelled otherwise are noted. */
+    void spelled_(uint32_t at, std::string_view name) {
+      while (this->folders_[at].name != name) {
+        this->folders_[at].twice = true;
+        const size_t slash = name.rfind('/');
+        if (slash == std::string_view::npos) {
+          return;
+        }
+        name = name.substr(0, slash);
+        at = this->folders_[at].above;
+      }
+    }
+
     /** The folder `name`, made known with those above it when it is not. */
     uint32_t folder_(std::string_view name) {
       uint32_t found = NONE;
@@ -335,6 +355,7 @@ namespace fast_fs_hash {
           ++this->folders_[at].names;
         }
         if (known) {
+          this->spelled_(at, name);
           return found;
         }
         const size_t slash = name.rfind('/');
@@ -348,6 +369,7 @@ namespace fast_fs_hash {
     }
 
     std::unordered_map<std::string_view, Held, GitStatusNameHash, GitStatusNameEqual> names_;
+    std::unordered_set<std::string_view> others_;  // the entries folding to one of names_ spelled otherwise
     std::vector<Folder> folders_;
     std::vector<uint32_t> above_;  // each entry's folder
   };
@@ -405,10 +427,10 @@ namespace fast_fs_hash {
         struct stat st;
         uint32_t names = 0;
         const bool known = git_lstat_apple_(path.c_str(), st, found, names) == 0 && S_ISDIR(st.st_mode);
-        if (!known || names != folder.names) {
+        if (!known || names != folder.names || folder.twice) {
           this->open(this->asked_[i]);
         }
-        if (!known || (!folder.name.empty() && !named(found, folder.name))) {
+        if (!known || folder.twice || (!folder.name.empty() && !named(found, folder.name))) {
           this->open(folder.above);
         }
 #else
@@ -657,7 +679,7 @@ namespace fast_fs_hash {
           return true;
         }
         kind = git_entry_kind_(path.substr(0, end));
-        if (kind == GitEntryKind::GONE || kind == GitEntryKind::OTHER) {
+        if (kind == GitEntryKind::GONE || kind == GitEntryKind::OTHER || kind == GitEntryKind::DENIED) {
           return true;
         }
         if (kind == GitEntryKind::UNREADABLE || kind == GitEntryKind::JUNCTION) {
