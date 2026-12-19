@@ -41,6 +41,9 @@ namespace fast_fs_hash {
   /** The mode git gives the file of stat `st`; `indexed`: its index entry's, 0 for none. */
   inline uint32_t git_work_mode_(const GitWorkStat & st, uint32_t indexed, const GitConfig & config) noexcept {
     const uint32_t type = indexed >> 12;
+    if (st.other) {
+      return st.exec ? 0100755 : 0100644;  // whatever core.fileMode says
+    }
     if (st.link) {
       return GIT_MODE_LINK;
     }
@@ -195,10 +198,16 @@ namespace fast_fs_hash {
       const GitIndexTable::Entry * const old = alone ? nullptr : &entry;
       if (letter == 'D') {
         this->addGone_(name, staged, old);
+      } else if (letter == GitChanges::NESTED) {
+        this->addMoved_(name, staged, old);
       } else if (link && letter != 'T') {
-        if (letter == 'M' || alone) {
+        const auto same = [&] {  // unmerged, the tree's commit there
+          return staged->fromMode == entry.mode &&
+            std::memcmp(staged->from, entry.oid, this->work_.objects().oidSize) == 0;
+        };
+        if (letter == 'M' || entry.intended()) {
           this->addMoved_(name, staged, old);
-        } else if (staged != nullptr || letter == GitChanges::INSIDE) {
+        } else if (letter == GitChanges::INSIDE || (staged == nullptr ? entry.stage != 0 : !same())) {
           GitDiffRecord & record = this->add_(name, staged, old);
           record.toMode = entry.mode;
           record.status = git_diff_status_(record.fromMode, record.toMode);
@@ -315,6 +324,13 @@ namespace fast_fs_hash {
       record.disk = true;
       const bool compared = file.compared && record.fromMode == record.toMode;
       const bool named = record.fromMode == 0 && this->pairs_();
+      if (st.other) [[unlikely]] {
+        if (record.fromMode == record.toMode && git_is_empty_blob_(record.from, this->work_.objects().oidSize)) {
+          return true;  // of no size, it is empty to git, which fails at what else it would read there
+        }
+        record.status = git_diff_status_(record.fromMode, record.toMode);
+        return !named && !git_diff_counts_(this->options_.format);
+      }
       if (compared || named || git_diff_counts_(this->options_.format)) {
         uint8_t oid[GIT_OID_MAX];
         const size_t oidSize = this->work_.objects().oidSize;
@@ -389,10 +405,8 @@ namespace fast_fs_hash {
     /** "Subproject commit <id>\n" of the repository at `path`, by its HEAD, as git hashes it for a line count; false
      *  where it has no commit, which git fails on. */
     bool readSubmodule_(const std::string & path, GitObject & blob) {
-      GitRepository repository(path, git_submodule_env_(this->repository_.env), true);
-      const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::WORKTREE);
       std::string head;
-      if (settings == nullptr || !git_head_(*settings, head) || head.empty()) {
+      if (!git_nested_head_(this->repository_.env, path, head) || head.empty()) {
         return false;
       }
       const std::string text = "Subproject commit " + head + "\n";

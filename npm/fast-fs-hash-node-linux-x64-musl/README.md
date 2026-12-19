@@ -719,17 +719,17 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 
 #### Git status of named files
 
-| Answer        | Meaning                                                                                                                                                        |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                               |
-| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit                                                                                   |
-| `"added"`     | added with `git add -N`                                                                                                                                        |
-| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                     |
-| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                           |
-| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                      |
-| `"unmerged"`  | a conflict                                                                                                                                                     |
-| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                |
-| `"unknown"`   | only git can tell: in or at another repository, a file git may convert first (a `filter`, line ends), in a sparse index's folder it cannot read, and all above |
+| Answer        | Meaning                                                                                                                                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                                                                            |
+| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit; a submodule with any change                                                                                                   |
+| `"added"`     | added with `git add -N`                                                                                                                                                                                     |
+| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                                                                  |
+| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                                                                        |
+| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                                                                   |
+| `"unmerged"`  | a conflict                                                                                                                                                                                                  |
+| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                                                             |
+| `"unknown"`   | only git can tell: in another repository the index has no file of, a submodule git fails on, a file git may convert first (a `filter`, line ends), in a sparse index's folder it cannot read, and all above |
 
 A file is read only when its size and time cannot tell. Paths given to `status`, `attribute` and `isIgnored` may lead
 to the top of the work tree through a link, as git takes them; through a link to a folder below it they are outside.
@@ -772,6 +772,9 @@ const dirty = changes && changes.length > 0; // null: ask git
 | `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                           |
 | `folders`   | everything | only these files and folders, literal names from the work tree's top, `.`, `..` and empty parts taken off as git does |
 
+Of a submodule's changes it leaves out what `diff.ignoreSubmodules`, `submodule.NAME.ignore` and `.gitmodules` have git
+status pass over.
+
 #### Git differences of a tree
 
 `diff()` compares a commit or a tree with the work tree, the index or another one. Against the work tree it reads the
@@ -812,7 +815,8 @@ no work tree, where `diff.algorithm` is other than `myers` or `default` or the d
 renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where
 no `git` on `PATH` tells where the system's config is (never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), for
-a file so converted, and for a submodule with no commit checked out or checked out at the old side's commit;
+a file so converted, and for a submodule checked out at the old side's commit where the index has anything else (git counts nothing of it, and
+lists it for `"hunks"`);
 `"hunks"` also where `diff.indentHeuristic` is false, and for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
 

@@ -19,6 +19,7 @@
 #include "git/git-refs-core.h"
 #include "git/git-repository-core.h"
 #include "git/git-status-core.h"
+#include "git/git-submodule-core.h"
 #include "git/git-tracked-core.h"
 #include "git/git-untracked-core.h"
 
@@ -47,18 +48,50 @@ namespace fast_fs_hash {
     std::vector<std::string> folders;  // names from the top
   };
 
-  /** The environment git gives what it runs in the submodule checked out under `env`'s work tree: the repository of
-   *  the `.git` there, nothing of the superproject's own. */
-  inline GitEnv git_submodule_env_(GitEnv env) {
-    env.gitDir = ".git";
-    env.commonDir.reset();
-    env.workTree.reset();
-    env.indexFile.reset();
-    env.objects.reset();
-    env.alternates.clear();
-    env.replaced = true;
-    return env;
-  }
+  /** What git status takes from the config. */
+  struct GitStatusConfig {
+    bool untracked = true;  // whether it lists the untracked files, when not asked
+    GitSubmoduleIgnore ignore = GitSubmoduleIgnore::NONE;  // of any submodule
+
+    /** False where git fails on a value, which it does on an earlier one too. */
+    bool read(const GitSettings & settings) {
+      for (const auto & [key, value] : settings.entries.list) {
+        if (key == "status.showuntrackedfiles") {
+          if (git_config_is_bool_(value)) {  // since git 2.45: an older one takes "no" alone
+            this->untracked = git_config_bool_(value.value_or(std::string()), !value);
+          } else if (*value == "normal" || *value == "all") {
+            this->untracked = true;
+          } else {
+            return false;
+          }
+        } else if (key == "diff.ignoresubmodules") {
+          const std::optional<GitSubmoduleIgnore> taken = value ? git_submodule_ignore_(*value) : std::nullopt;
+          if (!taken) {
+            return false;
+          }
+          this->ignore = *taken;
+        }
+      }
+      return true;
+    }
+  };
+
+  /** How git compares a submodule with its index entry. */
+  struct GitSubmoduleAsk {
+    GitSubmoduleIgnore ignore = GitSubmoduleIgnore::NONE;
+    bool always = true;  // it looks inside one at another commit too, and fails where that fails
+  };
+
+  inline bool git_submodule_letter_(
+    const GitEnv & env,
+    ThreadPool & pool,
+    const std::string & path,
+    uint8_t above,
+    bool intended,
+    const std::string & commit,
+    const GitSubmoduleAsk & ask,
+    char & letter
+  );
 
   /** One call's answer. Or what one of git diff against the work tree is made from (GitWorkDiff): then a tree stands in
    *  HEAD's place, what the index changes of it is kept as records, and the letters are those below too. */
@@ -66,6 +99,7 @@ namespace fast_fs_hash {
    public:
     static constexpr char TOUCHED = 't';  // the index's content under another stat
     static constexpr char INSIDE = 'm';  // a submodule at the index's commit, with changes of its own
+    static constexpr char NESTED = 'r';  // a repository with a commit in a file's place
 
     /** What one thread does at a time. */
     struct Task {
@@ -195,10 +229,9 @@ namespace fast_fs_hash {
     /** All that comes before the work tree: the settings, the index, HEAD's commit. */
     bool read_() {
       const std::shared_ptr<const GitSettings> settings = this->repository_.openWhole(GitConfigFiles::ALL);
-      uint8_t unasked = GIT_UNTRACKED_NORMAL;
       if (
         settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN ||
-        (!this->forDiff_ && !untrackedIn_(*settings, unasked))  // git diff reads no status.*
+        (!this->forDiff_ && !this->config_.read(*settings))  // git diff reads no status.*
       ) {
         return false;
       }
@@ -254,7 +287,11 @@ namespace fast_fs_hash {
         if (this->full_) {
           this->full_->take(i);
         }
-        if (type == GIT_MODE_TYPE_GITLINK && entry.stage == 0) {
+        // An unmerged one git diff compares by its first stage, and git status by ours, to fail where that fails
+        const bool compared = entry.stage == 0 ||
+          (this->forDiff_ ? this->asked_.empty() || entries[this->asked_.back()].text() != entry.text()
+                          : entry.stage == 2);
+        if (type == GIT_MODE_TYPE_GITLINK && compared) {
           this->links_.push_back(static_cast<uint32_t>(this->asked_.size()));
         }
         this->asked_.push_back(i);
@@ -316,10 +353,10 @@ namespace fast_fs_hash {
         }
         path.replace(base, std::string::npos, name);
         const uint8_t code = judge.of(path, fields, this->full_ ? &found : nullptr);
-        if (code == GIT_STATUS_UNKNOWN) {
+        if (code == GIT_STATUS_UNKNOWN || (code == GIT_STATUS_NESTED && !this->nested_(path, i))) {
           return false;
         }
-        if (code != GIT_STATUS_CLEAN) {
+        if (code != GIT_STATUS_CLEAN && code != GIT_STATUS_NESTED) {
           this->letters_[i] = code == GIT_STATUS_DELETED ? 'D'
             : code == GIT_STATUS_ADDED                   ? 'A'
             : code == GIT_STATUS_RETYPED                 ? 'T'
@@ -327,134 +364,109 @@ namespace fast_fs_hash {
         } else if (this->forDiff_ && judge.touched) {
           this->letters_[i] = TOUCHED;
         }
-        if (code == GIT_STATUS_DELETED || !GitFullFolders::named(found, name)) {
+        if (this->letters_[i] == 'D' || !GitFullFolders::named(found, name)) {
           this->open_(this->asked_[i]);
         }
       }
       return true;
     }
 
+    /** The letter of asked_'s `i`th, a file's, where the folder `path` may be a repository: false where only git can
+     *  tell. */
+    bool nested_(const std::string & path, uint32_t i) {
+      std::string head;
+      if (!git_nested_head_(this->repository_.env, path, head)) {
+        return false;
+      }
+      const GitIndexTable::Entry & entry = this->objects_.index.entries()[this->asked_[i]];
+      this->letters_[i] = head.empty() ? 'D' : this->forDiff_ ? NESTED : entry.intended() ? 'A' : 'T';
+      return true;
+    }
+
     /** The letter of the unmerged path whose entry is asked_'s `i`th, at its first one: A for a file there, D for none.
-     *  `path`: the top's in its first `base` bytes. */
+     *  `path`: the top's in its first `base` bytes. Not a submodule's. */
     bool unmerged_(GitEntryJudge & judge, std::string & path, size_t base, uint32_t i) {
       const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
       const GitIndexTable::Entry & entry = entries[this->asked_[i]];
-      if ((entry.mode >> 12) == GIT_MODE_TYPE_GITLINK) {
-        return false;
-      }
-      if (i != 0 && entries[this->asked_[i - 1]].text() == entry.text()) {
+      if (
+        (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK || (i != 0 && entries[this->asked_[i - 1]].text() == entry.text())
+      ) {
         return true;
       }
       path.replace(base, std::string::npos, entry.text());
       GitWorkStat st;
       const uint8_t code = git_status_lstat_(path, judge.folders, st, nullptr);
       this->letters_[i] = code == GIT_STATUS_DELETED ? 'D' : 'A';
-      return code != GIT_STATUS_UNKNOWN;
+      return code == GIT_STATUS_NESTED ? this->nested_(path, i) : code != GIT_STATUS_UNKNOWN;
     }
 
     bool submodules_() {
+      std::optional<GitModules> modules;  // once one is compared
+      // git diff's is asked for by name, then no config has a say
+      GitSubmoduleAsk ask{.ignore = GitSubmoduleIgnore::UNTRACKED, .always = this->diff_.format == GIT_DIFF_HUNKS};
       for (const uint32_t i : this->links_) {
         const GitIndexTable::Entry & entry = this->objects_.index.entries()[this->asked_[i]];
         const std::string name(entry.text());
         this->open_(this->asked_[i]);
-        if (
-          !this->judge_(0).unchecked.holds(name, this->objects_.index.fields(entry)) &&
-          !this->submodule_(this->settings_().top + "/" + name, entry, this->letters_[i])
-        ) {
-          return false;
-        }
-      }
-      return true;
-    }
-
-    /** The submodule at `path`, `entry` in the index: its letter, as git status started in it makes it. */
-    bool submodule_(const std::string & path, const GitIndexTable::Entry & entry, char & letter) {
-      const std::string above = path.substr(0, path.rfind('/'));
-      const uint8_t held = this->judge_(0).folders.read(above);
-      if (held == GIT_STATUS_UNKNOWN) {
-        return false;
-      }
-      const GitEntryKind kind = held == GIT_STATUS_DELETED ? GitEntryKind::GONE : git_entry_kind_(path);
-      if (kind != GitEntryKind::GONE && kind != GitEntryKind::FILE && kind != GitEntryKind::FOLDER) {
-        return false;
-      }
-      if (kind == GitEntryKind::FOLDER && !entry.intended() && !git_exists_(path + "/.git")) {
-        return true;  // not checked out
-      }
-      // git diff's default, --ignore-submodules=untracked, asked for by name: then no config has a say
-      if (!this->forDiff_ && !this->compared_()) {
-        return false;
-      }
-      if (kind != GitEntryKind::FOLDER || entry.intended()) {
-        letter = kind == GitEntryKind::GONE ? 'D' : entry.intended() ? 'A' : 'T';
-        return true;
-      }
-      if (git_realpath_(above) != above) {
-        return false;
-      }
-      GitRepository repository(path, git_submodule_env_(this->repository_.env), true);
-      GitChangesOptions options{.untracked = GIT_UNTRACKED_NO};
-      if (!this->forDiff_ && this->options_.untracked != GIT_UNTRACKED_NO) {
-        const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-        if (settings == nullptr || !untrackedIn_(*settings, options.untracked)) {
-          return false;
-        }
-      }
-      const auto changes = std::make_unique<GitChanges>(repository, options, this->pool_);
-      std::string inside;
-      if (!changes->run(inside) || changes->head().empty()) {
-        return false;
-      }
-      std::string commit;
-      git_append_hex_(commit, entry.oid, this->objects_.oidSize);
-      if (commit != changes->head()) {
-        letter = 'M';
-      } else if (!inside.empty()) {
-        letter = this->forDiff_ ? INSIDE : 'M';
-      }
-      return true;
-    }
-
-    /** Whether no config has git status pass over a submodule's changes, as far as this reads it. */
-    bool compared_() const {
-      using namespace std::string_view_literals;
-      for (const GitConfigEntry & entry : this->settings_().entries.list) {
-        const std::string & key = entry.first;
-        if (key == "diff.ignoresubmodules" || (key.starts_with("submodule.") && key.ends_with(".ignore"))) {
-          return false;
-        }
-      }
-      std::string text;
-      if (!git_read_file_(this->settings_().top + "/.gitmodules", text)) {  // git reads the index's, else HEAD's
-        return this->options_.everything && !this->objects_.index.mayHold(".gitmodules") &&
-          this->staged_.find("D\0.gitmodules\0"sv) == std::string::npos;
-      }
-      return std::ranges::search(
-               text, "ignore"sv, {}, [](char byte) {
-                 return static_cast<char>(byte | 0x20);
-               }
-      ).empty();
-    }
-
-    /** What git status lists of a repository's untracked files when not asked; false where it may fail at the config,
-     *  asked or not. */
-    static bool untrackedIn_(const GitSettings & settings, uint8_t & untracked) {
-      untracked = GIT_UNTRACKED_NORMAL;
-      for (const auto & [key, value] : settings.entries.list) {
-        if (key != "status.showuntrackedfiles") {
+        if (this->judge_(0).unchecked.holds(name, this->objects_.index.fields(entry))) {
           continue;
         }
-        if (value == "no") {
-          untracked = GIT_UNTRACKED_NO;
-        } else if (value == "normal") {
-          untracked = GIT_UNTRACKED_NORMAL;
-        } else if (value == "all") {
-          untracked = GIT_UNTRACKED_ALL;
-        } else {
-          return false;  // a boolean too, which an older git refuses
+        if (!this->forDiff_) {
+          ask = {.ignore = this->config_.ignore, .always = !entry.intended()};
+          if (this->options_.untracked == GIT_UNTRACKED_NO) {
+            ask.ignore = std::max(ask.ignore, GitSubmoduleIgnore::UNTRACKED);
+          }
+          if (
+            (!modules && !this->readModules_(modules.emplace())) ||
+            !modules->ignored(name, this->settings_().entries.list, ask.ignore)
+          ) {
+            return false;
+          }
+        }
+        const std::string path = this->settings_().top + "/" + name;
+        const uint8_t above = this->judge_(0).folders.read(path.substr(0, path.rfind('/')));
+        std::string commit;
+        git_append_hex_(commit, entry.oid, this->objects_.oidSize);
+        char & letter = this->letters_[i];
+        if (!git_submodule_letter_(
+              this->repository_.env, this->pool_, path, above, entry.intended(), commit, ask, letter
+            )) {
+          return false;
+        }
+        if (!this->forDiff_) {
+          letter = letter == INSIDE ? 'M' : letter == 'T' && entry.intended() ? 'A' : letter;
         }
       }
       return true;
+    }
+
+    /** .gitmodules where git reads it (submodule-config.c config_from_gitmodules): what is there, else the index's,
+     * else HEAD's; in conflict, none. False where git fails on it or only git can tell. */
+    bool readModules_(GitModules & modules) {
+      const std::string name = ".gitmodules";
+      const GitIndexTable & index = this->objects_.index;
+      const auto at = std::ranges::lower_bound(index.entries(), name, {}, &GitIndexTable::Entry::text);
+      if (at != index.entries().end() && at->text() == name && at->stage != 0) {
+        return true;
+      }
+      const std::string path = this->settings_().top + "/" + name;
+      std::string text;
+      if (git_entry_kind_(path) != GitEntryKind::GONE) {
+        return !git_read_file_(path, text) || modules.read(text, false);  // of a folder or a lost link git warns alone
+      }
+      GitIndexCopy copy = this->copies_->copy(index.copyOf(name), name, text);
+      if (copy == GitIndexCopy::NONE && !this->diff_.from.empty()) {
+        uint8_t oid[GIT_OID_MAX];
+        GitObject tree;
+        if (!this->objects_.id(this->diff_.from, oid) || !this->objects_.store->readTree(oid, tree, oid)) {
+          return false;
+        }
+        GitIndexTable::Entry top{};  // as a sparse index holds a folder
+        top.mode = GIT_MODE_FOLDER;
+        top.oid = oid;
+        copy = this->copies_->copy(&top, name, text);
+      }
+      return copy == GitIndexCopy::NONE || (copy == GitIndexCopy::READ && modules.read(text, true));
     }
 
     static void append_(std::string & out, char staged, char work, std::string_view name) {
@@ -517,6 +529,7 @@ namespace fast_fs_hash {
     ThreadPool & pool_;
     const bool forDiff_;
     GitDiffOptions diff_;
+    GitStatusConfig config_;  // git status'
     const GitUntrackedOptions others_;
     GitRepositoryObjects objects_;
     GitFileStamp stamp_;  // the index's, before it is read
@@ -533,6 +546,128 @@ namespace fast_fs_hash {
     GitDiffRecords records_;
     std::string untracked_;
   };
+
+  /** What git status started in the submodule at `path` prints but for what `ignore` passes over, into `inside`, and
+   *  the commit checked out there into `head`. False where git fails on it or only git can tell. */
+  inline bool git_submodule_changes_(
+    const GitEnv & env,
+    ThreadPool & pool,
+    const std::string & path,
+    GitSubmoduleIgnore ignore,
+    std::string & head,
+    std::string & inside
+  ) {
+    const std::string real = git_realpath_(path);
+    if (real.empty()) {
+      return false;
+    }
+    GitRepository repository(real, git_submodule_env_(env), true);
+    GitChangesOptions options{.untracked = GIT_UNTRACKED_NO};
+    if (ignore == GitSubmoduleIgnore::NONE) {
+      const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+      GitStatusConfig config;
+      if (settings == nullptr || !config.read(*settings)) {
+        return false;
+      }
+      options.untracked = config.untracked ? GIT_UNTRACKED_NORMAL : GIT_UNTRACKED_NO;
+    }
+    const auto changes = std::make_unique<GitChanges>(repository, options, pool);
+    if (!changes->run(inside)) {
+      return false;
+    }
+    head = changes->head();
+    return true;
+  }
+
+  /** The letter of the submodule at `path`, `commit` (in hex) in the index, by git add --intent-to-add if `intended`:
+   *  a space, D, A, M, GitChanges::INSIDE, or T for anything but a folder there; `above`: what GitStatusFolders says of
+   *  its folder. False where git fails on it or only git can tell. */
+  inline bool git_submodule_letter_(
+    const GitEnv & env,
+    ThreadPool & pool,
+    const std::string & path,
+    uint8_t above,
+    bool intended,
+    const std::string & commit,
+    const GitSubmoduleAsk & ask,
+    char & letter
+  ) {
+    const GitEntryKind kind = above == GIT_STATUS_UNKNOWN ? GitEntryKind::UNREADABLE
+      : above == GIT_STATUS_DELETED                       ? GitEntryKind::GONE
+                                                          : git_entry_kind_(path);
+    const bool all = ask.ignore == GitSubmoduleIgnore::ALL;
+    letter = ' ';
+    switch (kind) {
+      case GitEntryKind::FOLDER: break;
+      case GitEntryKind::GONE: letter = all ? ' ' : 'D'; return true;
+      case GitEntryKind::FILE:
+        if (ask.always && ask.ignore < GitSubmoduleIgnore::DIRTY && git_is_link_(path)) {
+          return false;  // "expected submodule path not to be a symbolic link"
+        }
+        [[fallthrough]];
+      case GitEntryKind::OTHER: letter = all && !intended ? ' ' : 'T'; return true;
+      default: return false;
+    }
+    // A .git that is neither a file nor a folder is none to git
+    if (all || intended || !git_stamp_(path + "/.git", false, true).present) {
+      letter = intended && !all ? 'A' : ' ';
+      return true;
+    }
+    const bool dirty = ask.ignore != GitSubmoduleIgnore::DIRTY;  // whether changes inside it count
+    std::string head;
+    std::string inside;
+    const bool told = dirty && git_submodule_changes_(env, pool, path, ask.ignore, head, inside);
+    if (!told && ((dirty && ask.always) || !git_nested_head_(env, path, head))) {
+      return false;
+    }
+    if (!head.empty() && head != commit) {
+      letter = 'M';
+      return true;
+    }
+    letter = inside.empty() ? ' ' : GitChanges::INSIDE;
+    return told || !dirty;
+  }
+
+  /** GitStatusElsewhere, as git diff --ignore-submodules=none answers it. */
+  inline uint8_t git_status_elsewhere_(
+    const GitRepository & repository,
+    ThreadPool * pool,
+    const std::string & path,
+    const GitIndexEntry & entry,
+    GitStatusFolders & folders,
+    size_t oidSize
+  ) {
+    const bool intended = (entry.extended & 0x2000) != 0;
+    if ((entry.mode() >> 12) != GIT_MODE_TYPE_GITLINK) {
+      std::string head;
+      return !git_nested_head_(repository.env, path, head) ? GIT_STATUS_UNKNOWN
+        : head.empty()                                     ? GIT_STATUS_DELETED
+        : intended                                         ? GIT_STATUS_ADDED
+                                                           : GIT_STATUS_MODIFIED;
+    }
+    std::string commit;
+    git_append_hex_(commit, entry.oid, oidSize);
+    char letter = ' ';
+    if (
+      pool == nullptr ||
+      !git_submodule_letter_(
+        repository.env,
+        *pool,
+        path,
+        folders.read(path.substr(0, path.rfind('/'))),
+        intended,
+        commit,
+        GitSubmoduleAsk{.ignore = GitSubmoduleIgnore::NONE, .always = false},
+        letter
+      )
+    ) {
+      return GIT_STATUS_UNKNOWN;
+    }
+    return letter == ' '                             ? GIT_STATUS_CLEAN
+      : letter == 'D'                                ? GIT_STATUS_DELETED
+      : intended && (letter == 'A' || letter == 'T') ? GIT_STATUS_ADDED
+                                                     : GIT_STATUS_MODIFIED;
+  }
 
   /** options' answer into `out`; false where only git can tell. */
   inline bool git_changes_run(
