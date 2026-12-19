@@ -325,6 +325,19 @@ it("gives many objects in memory of a bounded size", async () => {
   }
 });
 
+it("holds no memory of the objects read one after the other on the JS thread", () => {
+  const MIB = 2 ** 20;
+  const dir = cases.repo({ a: "a\n" });
+  const ids = [loose(objectsOf(dir), randomBytes(5 * MIB)), loose(objectsOf(dir), randomBytes(3 * MIB))];
+  const names = [ids[0]!, ...Array<string>(10).fill(ids[1]!)];
+  const repository = cases.repository(dir);
+  const before = process.memoryUsage.rss();
+  for (let i = 0; i < 60; ++i) {
+    expect(repository.readSync(names)?.length).toBe(names.length); // 35 MiB, 2 GiB in all
+  }
+  expect(process.memoryUsage.rss() - before).toBeLessThan(1024 * MIB);
+});
+
 describe("GIT_OBJECT_DIRECTORY, relative", () => {
   const FULL = "full";
   const EMPTY = "empty";

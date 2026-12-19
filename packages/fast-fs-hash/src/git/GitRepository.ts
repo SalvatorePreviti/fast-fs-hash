@@ -855,7 +855,8 @@ export class GitRepository {
     return objectsOf(await gitRead(...this.#revisionsArgs(revisions)));
   }
 
-  /** {@link read} on the JS thread. */
+  /** {@link read} on the JS thread, whose event loop it must be back in for the memory of an object past 64 MiB to be
+   *  given back. */
   public readSync(revisions: readonly string[]): (GitObject | null | undefined)[] | null {
     return objectsOf(gitReadSync(...this.#revisionsArgs(revisions)));
   }

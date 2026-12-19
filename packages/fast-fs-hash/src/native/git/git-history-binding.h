@@ -330,7 +330,7 @@ namespace fast_fs_hash {
         // No one else has the bytes, which the store did not keep
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         auto * const own = const_cast<uint8_t *>(part.bytes.get());
-        if (part.size <= GitObjectStore::KEPT_MAX) {
+        if (part.size <= ROOM_MAX) {  // node gives memory of ours back in a later tick alone
           all.Set(i, Napi::Buffer<uint8_t>::Copy(env, own, part.size));
           continue;
         }
