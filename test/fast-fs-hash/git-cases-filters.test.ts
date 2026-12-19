@@ -988,8 +988,8 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     const pids = told.flatMap((line) => (line.start ? line.pid : []));
     expect(pids).toHaveLength(8);
     const ended = told.flatMap((line) => (line.end ? line.pid : []));
-    expect(ended).toHaveLength(8);
-    expect(new Set(ended)).toEqual(new Set(pids));
+    const byNumber = (a: number, b: number) => a - b;
+    expect(ended.sort(byNumber)).toEqual(pids.sort(byNumber));
     const alive = pids.filter((pid) => {
       try {
         return process.kill(pid, 0); // true of a zombie too
@@ -1059,7 +1059,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   it.each([
     ["reads on", ""],
     ["has closed its input and output", "exec <&- >&-; "],
-  ])("ends with its worker, and starts no other, where a program that %s runs", async (_name, first) => {
+  ])("ends a program that %s with the worker that asks of it", async (_name, first) => {
     const told = '{"start":true,"pid":%d}\\n';
     const rows = ["a", "b"].map((name): [string, string, string] => [name, "ABC\n", "abc\n"]);
     const command = `printf '${told.replace("%d", "%%d")}' $$ >>"$FILTER_LOG"; ${first}exec sleep 20`;
