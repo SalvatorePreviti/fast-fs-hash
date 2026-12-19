@@ -24,6 +24,8 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -52,6 +54,33 @@
 #endif
 
 namespace fast_fs_hash {
+
+  /** The environment of the programs git starts, given only once a call met a file one of them must tell: few do, and
+   *  it is the whole environment. */
+  class GitProgramEnv : NonCopyable {
+   public:
+    /** Each `NAME=value` and a NUL; null where not given yet, which is noted for wanted(). */
+    std::shared_ptr<const std::string> get() {
+      const std::scoped_lock lock(this->lock_);
+      this->wanted_ = this->wanted_ || this->all_ == nullptr;
+      return this->all_;
+    }
+
+    bool wanted() {
+      const std::scoped_lock lock(this->lock_);
+      return this->wanted_;
+    }
+
+    void give(std::string && all) {
+      const std::scoped_lock lock(this->lock_);
+      this->all_ = std::make_shared<const std::string>(std::move(all));
+    }
+
+   private:
+    std::mutex lock_;
+    bool wanted_ = false;
+    std::shared_ptr<const std::string> all_;
+  };
 
   /** What the environment makes of every pathspec: GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and
    *  GIT_ICASE_PATHSPECS. */
@@ -99,6 +128,8 @@ namespace fast_fs_hash {
     std::optional<std::string> timeZone;  // TZ
     std::optional<std::string> characters;  // the locale LC_ALL, LC_CTYPE or LANG names; none: they are unset or empty
     std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
+    std::shared_ptr<GitProgramEnv> programs;  // null: none is started; a submodule's is its repository's
+    bool submodule = false;  // of a git started in a submodule
   };
 
   /** git's system files for a GitEnv (git_system_files_), each in git's order. */

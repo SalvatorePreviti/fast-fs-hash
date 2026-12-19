@@ -202,7 +202,9 @@ describe("stores that borrow from each other", () => {
 describe("an object in a file of its own", () => {
   it("is read whatever its size", async () => {
     const dir = cases.repo({ a: "a\n" });
-    const sizes = [0, 1, 1000, 1015, 1016, 1017, 4000, 16_300, 16_400, 65_520, 65_530, 65_540, 70_000, 300_000, 3_000_000];
+    const sizes = [
+      0, 1, 1000, 1015, 1016, 1017, 4000, 16_300, 16_400, 65_520, 65_530, 65_540, 70_000, 300_000, 3_000_000,
+    ];
     const datas = sizes.flatMap((size) => [randomBytes(size), Buffer.alloc(size, "line\n")]);
     const ids = datas.map((data) => loose(objectsOf(dir), data));
     expect(cases.gitIn(dir, `${ids.join("\n")}\n`, "cat-file", "--batch-check")).toBe(

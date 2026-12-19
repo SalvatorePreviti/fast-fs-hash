@@ -621,7 +621,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(changed(dir, { untracked }, all)).toEqual(printed(dir, { untracked }, all));
   });
 
-  it("has no answer for a file touched that a filter's command converts, a HEAD or an index that does not read", () => {
+  it("has no answer for a file touched that a required filter fails to convert, a HEAD or an index that does not read", () => {
     const copied = (change: (top: string) => void, env = ENV) => {
       const top = join(TMP_DIR, `r${seq++}`);
       cpSync(dir, top, { recursive: true });
@@ -637,7 +637,8 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(copied((top) => put(top, { ".git/index": "DIRC" }))).toBeNull();
     const filtered = (top: string) => {
       put(top, { ".gitattributes": "c filter=x\n", c: "2\n" });
-      git(top, ["config", "filter.x.clean", "cat"]);
+      git(top, ["config", "filter.x.clean", "false"]);
+      git(top, ["config", "filter.x.required", "true"]);
     };
     expect(copied(filtered)).toBeNull();
     if (!isWindows) {

@@ -537,8 +537,18 @@ export interface BindingExportNative {
     to: Uint8Array,
     hunks: boolean,
   ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
-  /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. */
-  gitRepositoryCreate(this: void, root: string, env: NativeGitRepositoryEnv, revalidate: boolean): NativeGitRepository;
+  /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. `programs`: whether the
+   *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. */
+  gitRepositoryCreate(
+    this: void,
+    root: string,
+    env: NativeGitRepositoryEnv,
+    revalidate: boolean,
+    programs: boolean,
+  ): NativeGitRepository;
+  /** Whether a call had no answer for want of the environment of a filter's program, which `read` then gives: `true`,
+   *  this process's, or the `NAME=value` of each variable. */
+  gitRepositoryPrograms(this: void, repository: NativeGitRepository, read: () => true | readonly string[]): boolean;
   /** null where git fails or only git can tell, as every call's answer. */
   gitInfo(this: void, repository: NativeGitRepository): Promise<NativeGitInfo | null>;
   gitInfoSync(this: void, repository: NativeGitRepository): NativeGitInfo | null;

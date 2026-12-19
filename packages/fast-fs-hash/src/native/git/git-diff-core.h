@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -64,6 +65,7 @@ namespace fast_fs_hash {
     bool countsDefault = true;  // diff.algorithm myers or default, core.bigFileThreshold unset, the system file known
     bool indentHeuristic = true;
     GitDiffSubmodule submodule = GitDiffSubmodule::SHORT;
+    bool unread = false;  // git fails at the first content it reads, of a file or of a blob: at a `filter.*` value
   };
 
   /** What git diff compares a tree with: each value is the JS side's number for it. */
@@ -409,6 +411,14 @@ namespace fast_fs_hash {
         return true;
       }
       const GitDiffConfig & config = this->config_;
+      const auto converted = [](uint32_t mode) {
+        return mode != 0 && mode != GIT_MODE_GITLINK;
+      };
+      if (config.unread && std::ranges::any_of(this->items_, [&](const Item & item) {
+            return converted(records[item.record].fromMode) || converted(records[item.record].toMode);
+          })) {
+        return false;
+      }
       if (!config.countsDefault || (this->hunks_ != nullptr && !config.indentHeuristic)) {
         return false;
       }
@@ -693,6 +703,8 @@ namespace fast_fs_hash {
           config.submodule = GitDiffSubmodule::DIFF;
         }  // another: git warns and keeps the last
       }
+      // between revisions it converts none
+      config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
     config.countsDefault = repository.systemKnown() && !threshold && myers;
     if (orderPath) {
@@ -740,7 +752,8 @@ namespace fast_fs_hash {
       return copies.copy(objects.index.copyOf(name), name, text);
     };
     const GitFileStamp stamp = git_stamp_(repository.indexFile(settings, options.indexFile), false);
-    GitEntryJudge judge(repository, settings, settings.top, stamp, inIndex, copies, GitEntryJudge::As::INDEX);
+    GitFilterPrograms programs(repository, settings, true);
+    GitEntryJudge judge(repository, settings, settings.top, stamp, inIndex, programs, copies, GitEntryJudge::As::INDEX);
     for (GitDiffRecord & record : changes.list) {
       const std::string name(changes.nameOf(record));
       const GitIndexTable::Entry * const entry = objects.index.fileOf(name);
@@ -766,11 +779,12 @@ namespace fast_fs_hash {
   }
 
   /** Marks the renames among `changes`, all there are, where the options ask; false where only git can tell. `disk`:
-   *  GitRenames'. */
+   *  GitRenames', as `unread`. */
   inline bool git_diff_renames_(
     GitRepository & repository,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
+    bool unread,
     GitDiffRecords & changes,
     const GitRenames::DiskReader & disk
   ) {
@@ -779,13 +793,19 @@ namespace fast_fs_hash {
     };
     return !GitRenames::pairs(changes, options.detect) ||
       (git_diff_own_(repository, objects, options, changes) &&
-       GitRenames(*objects.store, changes, options.detect, options.renameLimit, repository.env.sameName, contents, disk)
+       GitRenames(
+         *objects.store, changes, options.detect, options.renameLimit, repository.env.sameName, unread, contents, disk
+       )
          .run());
   }
 
+  /** Reads the files of changes, in git's order of writing them, before their lines are counted; false where only git
+   *  can tell. */
+  using GitDiffCounted = std::function<bool(std::span<const uint32_t>)>;
+
   /** Writes `changes`, all there are, into `out`, those that are renames as such where the options ask, the lines
    *  counted where the format has them (on `pool`, null: on this thread); false where only git can tell. `disk`:
-   *  GitRenames'. */
+   *  GitRenames'; `counted`, null: nothing to read. */
   inline bool git_diff_write_(
     GitRepository & repository,
     GitRepositoryObjects & objects,
@@ -793,11 +813,12 @@ namespace fast_fs_hash {
     const GitDiffConfig & config,
     GitDiffRecords & changes,
     const GitRenames::DiskReader & disk,
+    const GitDiffCounted & counted,
     ThreadPool * pool,
     std::string & out
   ) {
     const bool paired = GitRenames::pairs(changes, options.detect);
-    if (!git_diff_renames_(repository, objects, options, changes, disk)) {
+    if (!git_diff_renames_(repository, objects, options, config.unread, changes, disk)) {
       return false;
     }
     if (config.orderUnread && std::ranges::any_of(changes.list, [](const GitDiffRecord & r) {
@@ -808,17 +829,9 @@ namespace fast_fs_hash {
     if (!GitDiffWriter::writesAny(options.filter, changes)) {
       return true;  // nothing written, nothing counted
     }
-    std::vector<std::vector<GitHunk>> hunks(options.format == GIT_DIFF_HUNKS ? changes.list.size() : 0);
-    if (
-      git_diff_counts_(options.format) &&
-      ((!paired && !git_diff_own_(repository, objects, options, changes)) ||
-       !GitDiffCounts(repository, objects, options, config, changes, disk, hunks.empty() ? nullptr : &hunks).run(pool))
-    ) {
-      return false;
-    }
     std::vector<uint32_t> listed;  // in git's order: diff.orderFile's, then the names'
     for (uint32_t i = 0; i < changes.list.size(); ++i) {
-      if (!changes.list[i].moved) {
+      if (!changes.list[i].moved && GitDiffWriter::writes(options.filter, changes.list[i].status)) {
         listed.push_back(i);
       }
     }
@@ -830,6 +843,14 @@ namespace fast_fs_hash {
       std::ranges::stable_sort(listed, {}, [&](uint32_t i) {
         return ranks[i];
       });
+    }
+    std::vector<std::vector<GitHunk>> hunks(options.format == GIT_DIFF_HUNKS ? changes.list.size() : 0);
+    if (
+      git_diff_counts_(options.format) &&
+      ((!paired && !git_diff_own_(repository, objects, options, changes)) || (counted && !counted(listed)) ||
+       !GitDiffCounts(repository, objects, options, config, changes, disk, hunks.empty() ? nullptr : &hunks).run(pool))
+    ) {
+      return false;
     }
     GitDiffWriter writer(options, objects.oidSize, out);
     const auto pass = [&](uint8_t format) {
@@ -868,7 +889,9 @@ namespace fast_fs_hash {
       ) {
         GitDiffRecords changes;
         return this->collect(changes) &&
-          git_diff_write_(this->repository_, this->objects_, this->options_, config, changes, nullptr, pool, out);
+          git_diff_write_(
+                 this->repository_, this->objects_, this->options_, config, changes, nullptr, nullptr, pool, out
+          );
       }
       GitDiffWriter writer(this->options_, this->store_->oidSize(), out);
       this->writer_ = &writer;

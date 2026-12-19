@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
@@ -303,10 +304,12 @@ describe("GitRepository.changes with renames", () => {
     writeFileSync(`${dir}/wide.utf16`, `${text("wide")}more\n`, "utf16le");
     expect(await renamed(dir)).toBe(" R id.id|id| R lines.lf|lines| R wide.utf16|wide");
 
-    cases.git(dir, "config", "filter.gone.clean", "cat");
+    cases.git(dir, "config", "filter.gone.clean", "tr X x");
     moveOnDisk(dir, "over", "over.drv");
-    const changes = await cases.repository(dir).changes({ renames: true });
-    expect(changes, "a filter's command is git's to run").toBeNull();
+    cases.puts(dir, { "over.drv": text("over").toUpperCase().replaceAll("X", "x") + text("over") });
+    const untold = new GitRepository({ root: dir, env: cases.env, filters: false });
+    expect(await untold.changes({ renames: true }), "no program may tell").toBeNull();
+    expect(await renamed(dir)).toContain(" R over.drv|over");
   });
 
   it.skipIf(isWindows)("pairs a symlink by its target, an executable file, a FIFO as an empty file", async () => {

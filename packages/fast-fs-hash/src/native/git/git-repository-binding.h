@@ -1,7 +1,7 @@
 /**
- * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env, revalidate)
- * gives the handle each call takes first. A call is one type, which its Sync function runs here and its other one on
- * the pool; paths are absolute and `/`-separated, null answers where only git can tell.
+ * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env, revalidate,
+ * programs) gives the handle each call takes first. A call is one type, which its Sync function runs here and its other
+ * one on the pool; paths are absolute and `/`-separated, null answers where only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REPOSITORY_BINDING_H
@@ -342,21 +342,47 @@ namespace fast_fs_hash {
     static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }
   };
 
-  /** gitRepositoryCreate(root, env, revalidate) → the handle, which a worker shares; reads no file */
+  /** gitRepositoryCreate(root, env, revalidate, programs) → the handle, which a worker shares; reads no file.
+   *  `programs`: whether a filter's program may be started (never on Windows), once bindGitRepositoryPrograms gave it
+   *  its environment. */
   static Napi::Value bindGitRepositoryCreate(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!info[0].IsString() || !info[1].IsObject()) {
       Napi::TypeError::New(env, "GitRepository: root must be a string and env an object").ThrowAsJavaScriptException();
       return env.Undefined();
     }
+    GitEnv environment = git_env_from_js(info[1].As<Napi::Object>());
+#ifndef _WIN32
+    if (info[3].ToBoolean()) {
+      environment.programs = std::make_shared<GitProgramEnv>();
+    }
+#endif
     auto * handle = new GitRepositoryHandle(
-      std::make_shared<GitRepository>(
-        git_text_(info[0]), git_env_from_js(info[1].As<Napi::Object>()), info[2].ToBoolean()
-      )
+      std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), info[2].ToBoolean())
     );
     return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env, GitRepositoryHandle * owned) {
       delete owned;
     });
+  }
+
+  /** gitRepositoryPrograms(repository, read) → whether a call had no answer for want of the environment of a filter's
+   *  program, which `read` then gives (git_programs_from_js). */
+  static Napi::Value bindGitRepositoryPrograms(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    if (!info[0].IsExternal() || !info[1].IsFunction()) {
+      Napi::TypeError::New(env, "GitRepository: not a repository's handle").ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
+    const auto & programs = (**info[0].As<Napi::External<GitRepositoryHandle>>().Data()).env.programs;
+    const bool wanted = programs != nullptr && programs->wanted();
+    if (wanted) {
+      const Napi::Value read = info[1].As<Napi::Function>().Call({});
+      if (env.IsExceptionPending()) {
+        return env.Undefined();  // nothing is kept: the next call reads it again
+      }
+      programs->give(git_programs_from_js(read));
+    }
+    return Napi::Boolean::New(env, wanted);
   }
 
   template <typename Call>
@@ -402,6 +428,7 @@ namespace fast_fs_hash {
 
   static void git_repository_exports(Napi::Object & exports) {
     exports.Set("gitRepositoryCreate", Napi::Function::New(exports.Env(), bindGitRepositoryCreate));
+    exports.Set("gitRepositoryPrograms", Napi::Function::New(exports.Env(), bindGitRepositoryPrograms));
     git_export_<GitInfoCall>(exports, "gitInfo");
     git_export_<GitStatusCall>(exports, "gitStatus");
     git_export_<GitIgnoredCall>(exports, "gitIgnored");

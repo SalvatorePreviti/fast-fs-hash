@@ -20,7 +20,7 @@ import type {
 import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitRepositoryEnv, GitVariables } from "./git-env";
-import { gitRepositoryEnv } from "./git-env";
+import { gitRepositoryEnv, programEnv } from "./git-env";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -46,6 +46,7 @@ import type {
 
 const {
   gitRepositoryCreate,
+  gitRepositoryPrograms,
   gitAheadBehind,
   gitAheadBehindSync,
   gitAttribute,
@@ -102,6 +103,8 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "tracked",
   "ignored",
 ];
+
+const UNKNOWN = String.fromCharCode(GIT_STATUS_NAMES.indexOf("unknown"));
 
 /** GitDiffFormat by the native format code. */
 const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
@@ -259,8 +262,13 @@ function namesOf<Key extends "folders" | "pathspecs">(
   key: Key,
 ): readonly string[] | undefined {
   refusePath(options, key);
-  const names = options?.[key];
-  if (names !== undefined && !(Array.isArray(names) && names.every((name) => typeof name === "string"))) {
+  const given = options?.[key];
+  if (given === undefined) {
+    return undefined;
+  }
+  // A copy, as an asynchronous method may ask once more when the caller has its array back
+  const names: readonly unknown[] | null = Array.isArray(given) ? [...given] : null;
+  if (names === null || !names.every((name) => typeof name === "string")) {
     throw new TypeError(`expected ${key} to be an array of ${key === "folders" ? "names" : key}`);
   }
   return names;
@@ -317,10 +325,13 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
 }
 
 /**
- * The git repository a folder is in, read without a git process: each method answers as the git command it names,
- * started in `root`, or `null` where git would fail or only git can tell, never a guess. Nothing is read before the
- * first call; where the repository is, its config and its ignore rules are kept, and read again once a file they came
- * from moved ({@link GitRepositoryOptions.revalidate}), so any number of calls may follow, at once too.
+ * The git repository a folder is in, read without a git process: the one program it may start is that of a `filter`
+ * attribute, for a touched file ({@link GitRepositoryOptions.filters}).
+ *
+ * Each method answers as the git command it names, started in `root`, or `null` where git would fail or only git can
+ * tell, never a guess. Nothing is read before the first call; where the repository is, its config and its ignore rules
+ * are kept, and read again once a file they came from moved ({@link GitRepositoryOptions.revalidate}), so any number of
+ * calls may follow, at once too.
  *
  * Each method runs on the native thread pool; its `Sync` twin answers the same and blocks the JS thread.
  *
@@ -343,9 +354,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
- *   with `local` judges included ones, and not the user's. Not judged: `filter.*` and `core.bigFileThreshold`, which
- *   git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a
- *   `diff.orderFile` git cannot read.
+ *   with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
+ *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. Not judged:
+ *   `core.bigFileThreshold`, which git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and,
+ *   for `status` and `changes`, a `diff.orderFile` git cannot read.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
@@ -377,16 +389,20 @@ export class GitRepository {
   public readonly root: string;
   readonly #variables: GitVariables | undefined;
   readonly #revalidate: boolean;
+  readonly #filters: boolean;
   #env: GitRepositoryEnv;
   #native: NativeGitRepository;
+  /** Whether {@link #native} has the environment a filter's program gets. */
+  #given = false;
 
   /** @throws TypeError when a path is given in place of the options. */
   public constructor(options?: GitRepositoryOptions) {
     this.root = rootOf(options);
     this.#variables = options?.env;
     this.#revalidate = options?.revalidate ?? true;
+    this.#filters = options?.filters ?? true;
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
-    this.#native = gitRepositoryCreate(this.root, this.#env.native, this.#revalidate);
+    this.#native = this.#create();
   }
 
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
@@ -395,7 +411,45 @@ export class GitRepository {
    *  they have. */
   public clear(): void {
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
-    this.#native = gitRepositoryCreate(this.root, this.#env.native, this.#revalidate);
+    this.#native = this.#create();
+    this.#given = false;
+  }
+
+  #create(): NativeGitRepository {
+    return gitRepositoryCreate(this.root, this.#env.native, this.#revalidate, this.#filters);
+  }
+
+  /** What `call` answers, asked again where a filter's program must tell a file: few repositories have one, so its
+   *  environment, the whole one, is read at the first need. */
+  async #ask<A extends unknown[], T extends string | Buffer | null>(
+    call: (native: NativeGitRepository, ...args: A) => Promise<T>,
+    ...args: A
+  ): Promise<T> {
+    const native = this.#native;
+    const given = this.#given;
+    const answer = await call(native, ...args);
+    return this.#lacked(answer, native, given) ? call(native, ...args) : answer;
+  }
+
+  /** {@link #ask} on the JS thread. */
+  #askSync<A extends unknown[], T extends string | Buffer | null>(
+    call: (native: NativeGitRepository, ...args: A) => T,
+    ...args: A
+  ): T {
+    const native = this.#native;
+    const given = this.#given;
+    const answer = call(native, ...args);
+    return this.#lacked(answer, native, given) ? call(native, ...args) : answer;
+  }
+
+  /** Whether `answer` lacks what a filter's program tells, as `native` had no environment for it: it has now. */
+  #lacked(answer: string | Buffer | null, native: NativeGitRepository, given: boolean): boolean {
+    if (given || !(answer === null || (typeof answer === "string" && answer.includes(UNKNOWN)))) {
+      return false;
+    }
+    const lacked = gitRepositoryPrograms(native, () => programEnv(this.#variables ?? process.env));
+    this.#given ||= lacked && native === this.#native;
+    return lacked;
   }
 
   /** Where the repository is and what it is, as `git rev-parse` tells. */
@@ -413,13 +467,13 @@ export class GitRepository {
    * attributes are read only where git does not trust the file's stat, its content only where the size does not tell.
    * One given with a `/` at its end, or ending in `/.` or `/..`, is a folder: never a file's state. Every path is
    * `"unknown"`, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
-   * follow.
+   * follow. A filter's program that gives up (`status=abort`) does so for the path it was asked alone.
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
     const names = paths.map(askedPath);
     return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
-      : statusesOf(await gitStatus(this.#native, names, options?.ignored ?? false));
+      : statusesOf(await this.#ask(gitStatus, names, options?.ignored ?? false));
   }
 
   /** {@link status} on the JS thread. */
@@ -427,7 +481,7 @@ export class GitRepository {
     const names = paths.map(askedPath);
     return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
-      : statusesOf(gitStatusSync(this.#native, names, options?.ignored ?? false));
+      : statusesOf(this.#askSync(gitStatusSync, names, options?.ignored ?? false));
   }
 
   /**
@@ -565,13 +619,13 @@ export class GitRepository {
    */
   public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
     const args = this.#changesArgs(options);
-    return args && gitChanges(this.#native, ...args);
+    return args && this.#ask(gitChanges, ...args);
   }
 
   /** {@link changes} on the JS thread. */
   public changesSync(options?: GitChangesOptions): Buffer | null {
     const args = this.#changesArgs(options);
-    return args && gitChangesSync(this.#native, ...args);
+    return args && this.#askSync(gitChangesSync, ...args);
   }
 
   /**
@@ -710,8 +764,8 @@ export class GitRepository {
    * which this git diff does not read, and where
    * - `from` is left out or `mergeBase` asked, and `HEAD` has no commit yet;
    * - only git can tell what it converts a file to, as {@link GitFileStatus} `"unknown"` says, whose content is needed:
-   *   one whose stat is not the index's or that `from` has otherwise than the index, or with `renames` any added one
-   *   where another is deleted;
+   *   of those whose stat is not the index's, one of the mode `from` has it in; with `renames`, an added one where
+   *   another is deleted; and, counting lines, each one listed;
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
    *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
@@ -731,13 +785,13 @@ export class GitRepository {
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
     const args = this.#diffArgs(options);
-    return args && gitDiff(this.#native, ...args);
+    return args && this.#ask(gitDiff, ...args);
   }
 
   /** {@link diff} on the JS thread. */
   public diffSync(options?: GitDiffOptions): Buffer | null {
     const args = this.#diffArgs(options);
-    return args && gitDiffSync(this.#native, ...args);
+    return args && this.#askSync(gitDiffSync, ...args);
   }
 
   /**
