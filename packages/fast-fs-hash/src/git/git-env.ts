@@ -36,8 +36,8 @@ export interface GitRepositoryEnv {
   readonly configElsewhere: boolean;
   /** `GIT_REFERENCE_BACKEND`: the refs are stored elsewhere. */
   readonly refsElsewhere: boolean;
-  /** Other attributes or scores than those read here. */
-  readonly objectsElsewhere: boolean;
+  /** `GIT_ATTR_SOURCE`, or `GIT_BASENAME_FACTOR`, by which renames are scored: a diff may differ. */
+  readonly diffElsewhere: boolean;
   /** Other refs or parents of a commit than those read here. */
   readonly historyElsewhere: boolean;
 }
@@ -86,7 +86,7 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
     configElsewhere: env.GIT_CONFIG !== undefined,
     refsElsewhere: env.GIT_REFERENCE_BACKEND !== undefined,
-    objectsElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,
+    diffElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,
     historyElsewhere:
       env.GIT_REFERENCE_BACKEND !== undefined || env.GIT_GRAFT_FILE !== undefined || env.GIT_SHALLOW_FILE !== undefined,
   };

@@ -250,15 +250,14 @@ namespace fast_fs_hash {
     options.folders = git_texts_(info[5]);
   }
 
-  /** (handle, untracked, folders, refs/replace read) */
+  /** (handle, untracked, folders) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitChangesOptions & options) {
     options.untracked = static_cast<uint8_t>(info[1].ToNumber().Uint32Value());
     options.everything = !info[2].IsArray();
     options.folders = git_texts_(info[2]);
   }
 
-  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, refs/replace read, history
-   *  elsewhere) */
+  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, history elsewhere) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
     options.from = git_text_(info[1]);
     options.side = static_cast<GitDiffSide>(info[2].ToNumber().Uint32Value());

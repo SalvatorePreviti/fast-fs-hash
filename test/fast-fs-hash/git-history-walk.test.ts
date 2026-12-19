@@ -368,8 +368,10 @@ describe("a history cut or changed", () => {
       git.run(dir, ["replace", ids[1]!, ids[0]!]);
       expect(git.lines(dir, "rev-list", "b2")).toHaveLength(2);
       expect(ask()).toBeNull();
-      const env = { ...git.env, GIT_NO_REPLACE_OBJECTS: "1" };
-      expect(ask(env)).toEqual(git.run(dir, ["rev-list", "b2"], undefined, env).toString().trim().split("\n"));
+      const plain = { ...git.env, GIT_NO_REPLACE_OBJECTS: "1" };
+      for (const env of [plain, { ...plain, GIT_REPLACE_REF_BASE: "refs/other/" }]) {
+        expect(ask(env)).toEqual(git.run(dir, ["rev-list", "b2"], undefined, env).toString().trim().split("\n"));
+      }
     },
   );
 

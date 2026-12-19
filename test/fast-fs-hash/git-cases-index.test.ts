@@ -263,23 +263,26 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     expect(repository.trackedSync({ folders: ["p/a"] })).toBeNull();
   });
 
-  it.each(["gone", "damaged"])("tells the files of a folder beside one whose tree is %s", (kind) => {
-    const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
-    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
-    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
-    const tree = cases.git(dir, "rev-parse", "HEAD:far/b");
-    const loose = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
-    rmSync(loose);
-    if (kind === "damaged") {
-      const file = Buffer.concat([Buffer.from("100644 1\0"), Buffer.alloc(tree.length / 2, 1)]);
-      const bytes = Buffer.concat([file, Buffer.from("100644 2")]);
-      writeFileSync(loose, deflateSync(Buffer.concat([Buffer.from(`tree ${bytes.length}\0`), bytes])));
-    }
-    const repository = cases.repository(dir);
-    const paths = [...names, "far/b/1"].map((name) => `${dir}/${name}`);
-    expect(repository.statusSync(paths)).toEqual(["clean", "unknown", "clean", "clean", "unknown"]);
-    expect(repository.trackedSync()).toBeNull();
-  });
+  it.each(["gone", "damaged", "damaged at its start"])(
+    "tells a folder whose tree is %s, and those beside it",
+    (kind) => {
+      const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
+      const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+      cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+      const tree = cases.git(dir, "rev-parse", "HEAD:far/b");
+      const loose = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
+      rmSync(loose);
+      if (kind !== "gone") {
+        const file = Buffer.concat([Buffer.from("100644 1\0"), Buffer.alloc(tree.length / 2, 1)]);
+        const bytes = Buffer.concat([...(kind === "damaged" ? [file] : []), Buffer.from("100644 2")]);
+        writeFileSync(loose, deflateSync(Buffer.concat([Buffer.from(`tree ${bytes.length}\0`), bytes])));
+      }
+      const repository = cases.repository(dir);
+      const paths = [...names, "far/b/1", "far/b"].map((name) => `${dir}/${name}`);
+      expect(repository.statusSync(paths)).toEqual(["clean", "unknown", "clean", "clean", "unknown", "tracked"]);
+      expect(repository.trackedSync()).toBeNull();
+    },
+  );
 });
 
 describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_name, init) => {

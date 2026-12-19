@@ -889,6 +889,7 @@ describe("GitRepository.status", () => {
     git(unicode, "config", "core.precomposeUnicode", "true");
 
     expect(statuses(unicode, [nfc, nfd, "f"])).toEqual({ [nfc]: "clean", [nfd]: "unknown", f: "tracked" });
+    expect(statuses(unicode, [nfd])).toEqual({ [nfd]: "unknown" }); // no entry is one it asks for, but there are some
   });
 
   it.skipIf(isWindows)(

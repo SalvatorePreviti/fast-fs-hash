@@ -133,7 +133,7 @@ namespace fast_fs_hash {
 
     /** Puts in place of each folder held as one entry that `wants(name)`, `/` at its end, what `keep` takes of its
      *  tree, marked skip-worktree as git does. `storeOf()`: the objects, or null, asked once one is wanted. False when
-     *  a tree does not read: that folder stays one entry. */
+     *  a tree does not read: that folder stays one entry, `keep` asked of it whatever it answers. */
     template <typename StoreOf, typename Wants, typename Keep = GitIndexAll>
     bool expand(const StoreOf & storeOf, const Wants & wants, const Keep & keep = {}) {
       struct Open {
@@ -188,6 +188,7 @@ namespace fast_fs_hash {
             expanded.erase(expanded.begin() + static_cast<ptrdiff_t>(folder.first), expanded.end());
             file.mode = GIT_MODE_FOLDER;
             file.oid = folder.oid;
+            static_cast<void>(keep(std::string_view(name), file.mode));
             expanded.push_back(this->unchecked_(name, file));
             open.pop_back();
             told = false;
@@ -200,7 +201,7 @@ namespace fast_fs_hash {
             continue;
           }
           told = told && !opens;
-          if (opens || keep(std::string_view(name), file.mode)) {
+          if (keep(std::string_view(name), file.mode) || opens) {
             expanded.push_back(this->unchecked_(name, file));
           }
         }

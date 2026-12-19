@@ -507,6 +507,8 @@ describe("GitRepository.changes: submodules", () => {
     git(inner, ["replace", id(["rev-parse", "HEAD^{tree}"]), id(["mktree"])]);
     expect(printed(top, {}, env)).toEqual([" M sub", ""]); // git unsets the variable for the git it starts there
     expect(changed(top, {}, env)).toBeNull();
+    expect(printed(top)).toEqual([" M sub", ""]);
+    expect(changed(top)).toBeNull();
   });
 
   it("leaves to git a submodule with no commit, and those config may have it pass over", () => {

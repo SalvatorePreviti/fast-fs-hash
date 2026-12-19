@@ -864,7 +864,9 @@ describe("GitRepository.diff: where only git can tell", () => {
     const ids = commit(dir, states);
     const from = ids[0]!;
     const to = ids.at(-1)!;
-    expect(same(dir, { from, to }, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).not.toBe("");
+    const plain = { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" };
+    expect(same(dir, { from, to }, plain)).not.toBe("");
+    expect(same(dir, { from, to }, { ...plain, GIT_REPLACE_REF_BASE: "refs/other/" })).not.toBe("");
     return {
       dir,
       ask: (more = {}) => new GitRepository({ root: dir, env: { ...ENV, ...more } }).diffSync({ from, to }),
@@ -1170,6 +1172,19 @@ describe("GitRepository.shortId", () => {
     const ids = commit(dir, history(6, 3));
     git(dir, ["replace", ids[0]!, ids[1]!]);
     expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(ids[0]!)).toBe(short(dir, ids[0]!));
+  });
+
+  it.each([
+    [{ GIT_REPLACE_REF_BASE: "refs/other/" }],
+    [{ GIT_REPLACE_REF_BASE: "refs/other/", GIT_NO_REPLACE_OBJECTS: "1" }],
+    [{ GIT_ATTR_SOURCE: "HEAD" }],
+    [{ GIT_BASENAME_FACTOR: "0.2" }],
+  ])("gives the same in the environment %j", (set) => {
+    const dir = init();
+    const id = commit(dir, history(8, 3))[0]!;
+    const env = { ...ENV, ...set };
+    const expected = git(dir, ["rev-parse", "--short", id], undefined, env).toString().trim();
+    expect(new GitRepository({ root: dir, env }).shortIdSync(id)).toBe(expected);
   });
 
   it("gives null for no full id and for a core.abbrev git refuses", () => {

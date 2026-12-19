@@ -84,12 +84,12 @@ namespace fast_fs_hash {
     GitIndexTable index;  // empty until readIndex
 
     /** Opens the objects of `repository` by `opened`, its settings or null; false where only git can read it, or where
-     *  it reads other objects than the ids name (`byContent`: their content is asked for, not their ids alone). */
+     *  it reads other objects than the ids name, which counts only `byContent`: not for a call asking of ids alone. */
     bool open(const GitRepository & repository, std::shared_ptr<const GitSettings> opened, bool byContent = true) {
       const GitEnv & env = repository.env;
       this->settings = std::move(opened);
       if (
-        this->settings == nullptr || !this->settings->opens() || !env.replaced ||
+        this->settings == nullptr || !this->settings->opens() ||
         (env.objects && !git_absolute_(*env.objects))  // git reads a relative one from two folders
       ) {
         return false;
@@ -97,8 +97,9 @@ namespace fast_fs_hash {
       const GitPlace & place = *this->settings->place;
       this->oidSize = this->settings->oidSize();
       if (
-        byContent && *env.replaced &&
-        git_has_replaced_(place.commonDir, this->settings->entries.reftable, this->oidSize)
+        byContent &&
+        (!env.replaced ||
+         (*env.replaced && git_has_replaced_(place.commonDir, this->settings->entries.reftable, this->oidSize)))
       ) {
         return false;
       }

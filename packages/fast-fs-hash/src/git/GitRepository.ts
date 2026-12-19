@@ -655,15 +655,13 @@ export class GitRepository {
    * the objects apart. {@link resolve} reads such an id back.
    */
   public async shortId(id: string, options?: GitShortIdOptions): Promise<string | null> {
-    const args = this.#shortIdArgs(id, options);
-    const short = args && (await gitShortId(this.#native, ...args));
+    const short = await gitShortId(this.#native, ...this.#shortIdArgs(id, options));
     return short && short.toString("latin1");
   }
 
   /** {@link shortId} on the JS thread. */
   public shortIdSync(id: string, options?: GitShortIdOptions): string | null {
-    const args = this.#shortIdArgs(id, options);
-    const short = args && gitShortIdSync(this.#native, ...args);
+    const short = gitShortIdSync(this.#native, ...this.#shortIdArgs(id, options));
     return short && short.toString("latin1");
   }
 
@@ -843,8 +841,8 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const folders = foldersOf(options);
-    const { refsElsewhere, objectsElsewhere } = this.#env;
-    return refsElsewhere || objectsElsewhere ? null : [untracked, folders];
+    const { refsElsewhere, diffElsewhere } = this.#env;
+    return refsElsewhere || diffElsewhere ? null : [untracked, folders];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
@@ -861,9 +859,9 @@ export class GitRepository {
     }
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
-    const { refsElsewhere, historyElsewhere, objectsElsewhere } = this.#env;
+    const { refsElsewhere, historyElsewhere, diffElsewhere } = this.#env;
     if (
-      objectsElsewhere ||
+      diffElsewhere ||
       refsElsewhere || // refs where this does not read: refs/replace among them, and a submodule's HEAD
       filter === null ||
       from === ""
@@ -887,11 +885,9 @@ export class GitRepository {
     ];
   }
 
-  #shortIdArgs(id: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs | null {
+  #shortIdArgs(id: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
     const length = options?.length;
-    return this.#env.objectsElsewhere
-      ? null
-      : [id, length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0))];
+    return [id, length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0))];
   }
 
   /** What each call about revisions starts with. */

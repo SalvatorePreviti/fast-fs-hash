@@ -635,8 +635,8 @@ namespace fast_fs_hash {
     const size_t oidSize = settings->oidSize();
     const bool fold = config.ignoreCase == 1;
 
-    // Each path's name under top (empty: outside), and every index name its answer reads: itself, each folder above
-    // (a submodule's, a sparse folder's) and each folder's .gitattributes, so the entries kept are the query's.
+    // Each path's name under top (empty: outside), and the names its answer reads in the index: itself, each folder
+    // above (a submodule's) and their .gitattributes. A folder a sparse index holds as one entry is told by `expanded`.
     std::vector<std::string> rels(paths.size());
     const GitStatusPathHash hash{GitStatusNameHash{fold}};
     std::unordered_set<std::string, GitStatusPathHash, GitStatusPathEqual> wanted(
