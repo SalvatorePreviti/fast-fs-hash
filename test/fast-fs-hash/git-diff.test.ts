@@ -890,7 +890,7 @@ describe("GitRepository.diff: where only git can tell", () => {
     const from = git(dir, ["mktree"], "").toString().trim();
     expect(same(dir, { from, to: line(dir, "rev-parse", "deep:d") })).toContain("d/".repeat(2048));
     const to = line(dir, "rev-parse", "deep");
-    expect(() => same(dir, { from, to })).toThrow("git");
+    expect(() => same(dir, { from, to })).toThrow("exit 128:");
     expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to })).toBeNull();
   });
 

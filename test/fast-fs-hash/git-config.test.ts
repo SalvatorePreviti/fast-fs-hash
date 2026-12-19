@@ -6,7 +6,8 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
-import { askGitSync } from "./_run-git";
+import type { GitEnd } from "./_run-git";
+import { askGitSync, GitKilled } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-config");
@@ -60,14 +61,22 @@ function tree(config: string | null, files: Record<string, string> = {}, head?: 
   return dir;
 }
 
-/** What git config --list says: its entries, or null when it fails. */
+/** What git config --list says: its entries, or null when it fails, or crashes, as at a remote's URL of no value. */
 function gitSays(dir: string, env: Env = envOf(dir), local = false): Entries {
   const args = local ? ["--local", "--includes"] : [];
-  const { code, out } = askGitSync(dir, ["config", ...args, "--list", "-z"], { env: { ...env, PWD: dir } });
-  if (code !== 0) {
+  let listed: GitEnd;
+  try {
+    listed = askGitSync(dir, ["config", ...args, "--list", "-z"], { env: { ...env, PWD: dir } });
+  } catch (error) {
+    if (error instanceof GitKilled) {
+      return null;
+    }
+    throw error;
+  }
+  if (listed.code !== 0) {
     return null;
   }
-  return out
+  return listed.out
     .toString()
     .split("\0")
     .slice(0, -1)

@@ -647,7 +647,7 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     cases.git(`${dir}-shared`, "update-ref", `refs/replace/${ids[2]}`, ids[0]!);
     expect((await expectAnswers({ ...repo, dir: `${dir}-shared` })).log).toBe(2);
 
-    cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", `${dir}-shared`, "sub");
+    cases.git(dir, "submodule", "--quiet", "add", `${dir}-shared`, "sub");
     cases.git(dir, "commit", "-q", "-m", "sub");
     const sub = `${dir}/sub`;
     const top = cases.git(sub, "rev-parse", "HEAD^{tree}");

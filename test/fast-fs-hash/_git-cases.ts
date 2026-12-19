@@ -17,7 +17,7 @@ import { expect } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
 import type { Env } from "./_run-git";
-import { askGit, runGit } from "./_run-git";
+import { askGit, GitKilled, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 /** Where a question is asked: the folder git is started in, default the repository's, and its environment. */
@@ -120,14 +120,22 @@ export class GitCases {
     return runGit(cwd, args, { env: this.env, input }).toString().trimEnd();
   }
 
-  /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. */
+  /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no, or where it crashes,
+   *  as one does at a safe.bareRepository of no value. */
   public async ask(cwd: string, args: readonly string[], env: Env = this.env, input?: string): Promise<Buffer | null> {
     const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
-    const { code, out, said } = await askGit(cwd, args, { env: own, input });
-    if (code === 0 || code === 1) {
-      return out;
+    try {
+      const { code, out, said } = await askGit(cwd, args, { env: own, input });
+      if (code === 0 || code === 1) {
+        return out;
+      }
+      this.failure = `git ${args.join(" ")}: exit ${code}: ${said}`;
+    } catch (error) {
+      if (!(error instanceof GitKilled)) {
+        throw error;
+      }
+      this.failure = error.message;
     }
-    this.failure = `git ${args.join(" ")}: exit ${code}: ${said}`;
     return null;
   }
 

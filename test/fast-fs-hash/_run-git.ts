@@ -8,7 +8,7 @@ import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 export type Env = Readonly<Record<string, string | undefined>>;
 
 export interface GitRun {
-  /** Default: this process's own. */
+  /** Default: this process's own. LC_ALL is C in either, as tests compare what git says. */
   readonly env?: Env;
   /** What git reads. */
   readonly input?: string | Buffer;
@@ -18,7 +18,6 @@ export interface GitRun {
 
 /** How git ended. */
 export interface GitEnd {
-  /** Its exit code, -1 where a signal ended it, which {@link said} then names. */
   readonly code: number;
   readonly out: Buffer;
   /** Its stderr. */
@@ -27,17 +26,18 @@ export interface GitEnd {
 
 const LIMIT = 60_000;
 
-/** Without the upkeep a command may leave running, which would change the objects under a test or a copy of them. */
+/** Without the upkeep a command may leave running, which would change the objects under a test or a copy of them, and
+ *  with submodules taken from a folder, which git refuses unless told. */
 const QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.file.allow=always"];
 
 const failure = (cwd: string, args: readonly string[], how: string) =>
   new Error(`git ${args.join(" ")} in ${cwd}: ${how}`);
 
-const ending = (code: number | null, signal: string | null, out: Buffer, said: Buffer): GitEnd => ({
-  code: code ?? -1,
-  out,
-  said: `${signal ?? ""} ${said.toString()}`.trim(),
-});
+/** Thrown for a git a signal ended, as a crash does: it has no exit code. */
+export class GitKilled extends Error {}
+
+const killed = (cwd: string, args: readonly string[], signal: string | null) =>
+  new GitKilled(failure(cwd, args, `ended by ${signal}`).message);
 
 let inputs = 0;
 
@@ -55,12 +55,17 @@ function stdinOf(input: string | Buffer | undefined): number | "ignore" {
   return opened;
 }
 
-/** Runs `git args` in `cwd`, whatever its exit code; throws where it has not ended at the limit. */
-export function askGitSync(cwd: string, args: readonly string[], { env, input, limit = LIMIT }: GitRun = {}): GitEnd {
+/** Runs `git args` in `cwd`, whatever its exit code; throws where it has none, stopped at the limit or ended by a
+ *  signal. */
+export function askGitSync(
+  cwd: string,
+  args: readonly string[],
+  { env = process.env, input, limit = LIMIT }: GitRun = {},
+): GitEnd {
   const stdin = stdinOf(input);
   const { error, status, signal, stdout, stderr } = spawnSync("git", args, {
     cwd,
-    env,
+    env: { ...env, LC_ALL: "C" },
     stdio: [stdin, "pipe", "pipe"],
     maxBuffer: 1 << 28,
     timeout: limit,
@@ -72,18 +77,21 @@ export function askGitSync(cwd: string, args: readonly string[], { env, input, l
   if (error !== undefined) {
     throw failure(cwd, args, "code" in error && error.code === "ETIMEDOUT" ? `no end in ${limit} ms` : error.message);
   }
-  return ending(status, signal, stdout, stderr);
+  if (status === null) {
+    throw killed(cwd, args, signal);
+  }
+  return { code: status, out: stdout, said: stderr.toString().trimEnd() };
 }
 
 /** {@link askGitSync} without waiting for it. */
 export function askGit(
   cwd: string,
   args: readonly string[],
-  { env, input, limit = LIMIT }: GitRun = {},
+  { env = process.env, input, limit = LIMIT }: GitRun = {},
 ): Promise<GitEnd> {
   return new Promise((done, failed) => {
     const stdin = stdinOf(input);
-    const git = spawn("git", args, { cwd, env, stdio: [stdin, "pipe", "pipe"] });
+    const git = spawn("git", args, { cwd, env: { ...env, LC_ALL: "C" }, stdio: [stdin, "pipe", "pipe"] });
     if (stdin !== "ignore") {
       closeSync(stdin);
     }
@@ -101,16 +109,24 @@ export function askGit(
     });
     git.on("close", (code, signal) => {
       clearTimeout(late);
-      done(ending(code, signal, Buffer.concat(out), Buffer.concat(said)));
+      if (code === null) {
+        failed(killed(cwd, args, signal));
+      } else {
+        done({ code, out: Buffer.concat(out), said: Buffer.concat(said).toString().trimEnd() });
+      }
     });
   });
 }
 
 /** What `git args` prints in `cwd`; throws where it fails. */
-export function runGit(cwd: string, args: readonly string[], run?: GitRun): Buffer {
-  const { code, out, said } = askGitSync(cwd, [...QUIET, ...args], run);
+export function readGit(cwd: string, args: readonly string[], run?: GitRun): Buffer {
+  const { code, out, said } = askGitSync(cwd, args, run);
   if (code !== 0) {
     throw failure(cwd, args, `exit ${code}: ${said}`);
   }
   return out;
 }
+
+/** {@link readGit} for a command that may write: with {@link QUIET}. */
+export const runGit = (cwd: string, args: readonly string[], run?: GitRun): Buffer =>
+  readGit(cwd, [...QUIET, ...args], run);

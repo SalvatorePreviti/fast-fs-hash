@@ -1392,17 +1392,7 @@ describe("GitRepository.status", () => {
       () => {
         const outer = repo({ "a.txt": "1" });
         writeFileSync(join(outer, ".gitignore"), "*\n"); // the outer repository's rules judge no file of it
-        git(
-          outer,
-          "-c",
-          "protocol.file.allow=always",
-          "submodule",
-          "--quiet",
-          "add",
-          "-f",
-          repo({ "kept.txt": "1" }),
-          "sub",
-        );
+        git(outer, "submodule", "--quiet", "add", "-f", repo({ "kept.txt": "1" }), "sub");
         return join(outer, "sub");
       },
     ],

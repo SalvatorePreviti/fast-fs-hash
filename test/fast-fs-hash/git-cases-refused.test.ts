@@ -205,7 +205,7 @@ describe("a repository of another owner", () => {
   it("leaves a submodule's changes to the superproject's, as git asks no owner of it", async () => {
     const inner = cases.repo({ a: "a" });
     const dir = realpathSync.native(cases.repo({ b: "b" })).replaceAll("\\", "/");
-    cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner, "m");
+    cases.git(dir, "submodule", "--quiet", "add", inner, "m");
     cases.commit(dir);
     cases.puts(dir, { "m/a": "changed" });
     const env = configured(`[safe]\ndirectory = ${dir}\n`);

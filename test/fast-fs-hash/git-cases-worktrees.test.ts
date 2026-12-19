@@ -73,7 +73,7 @@ describe.each(FORMATS)("GitRepository.worktrees, %s", (_name, init) => {
     cases.commit(`${top}/m`);
     cases.puts(tree, { a: "side\n" });
     cases.commit(tree);
-    expect(() => cases.git(tree, "rebase", "-q", "main")).toThrow();
+    expect(() => cases.git(tree, "rebase", "-q", "main")).toThrow("exit 1:");
     expect(marks(await cases.expectWorktrees(tree))).toEqual({ m: "main", r: "detached" });
     cases.git(tree, "rebase", "--abort");
     cases.git(tree, "bisect", "start", "-q", "HEAD", "HEAD~1");

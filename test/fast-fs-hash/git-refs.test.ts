@@ -286,7 +286,7 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
     git(apart, "commit", "-q", "--allow-empty", "-m", "x");
     expectAsGit(apart, ENV, ["HEAD", "main"], ["refs/"]);
 
-    git(apart, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", dir, "mod");
+    git(apart, "submodule", "--quiet", "add", dir, "mod");
     expectAsGit(join(apart, "mod"), ENV, ["HEAD", "origin", "origin/main"], ["refs/"]);
   });
 

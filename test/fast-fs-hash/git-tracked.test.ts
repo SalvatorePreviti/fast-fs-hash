@@ -326,7 +326,7 @@ describe("GitRepository.tracked", () => {
     const top = copy();
     change(top);
     if (fails) {
-      expect(() => listed(top, set)).toThrow();
+      expect(() => listed(top, set)).toThrow("exit 128:");
     }
     expect(answered(top, set)).toBeNull();
     expect(await new GitRepository({ env: ENV, root: top, ...set }).tracked({ ...set })).toBeNull();

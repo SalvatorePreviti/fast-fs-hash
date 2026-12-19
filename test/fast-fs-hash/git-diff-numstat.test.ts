@@ -270,7 +270,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "checkout", "-q", "-");
     cases.puts(dir, { u: "on main\n" });
     commit(dir);
-    expect(() => cases.git(dir, "merge", "side"), "u conflicts").toThrow();
+    expect(() => cases.git(dir, "merge", "side"), "u conflicts").toThrow("exit 1:");
     cases.puts(dir, { y: moved });
     cases.git(dir, "add", "y");
     const staged = { to: INDEX, format: "numstat" } as const;
@@ -288,7 +288,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "checkout", "-q", "-");
     cases.puts(dir, { u: "on main\n" });
     commit(dir);
-    expect(() => cases.git(dir, "merge", "side"), "u conflicts").toThrow();
+    expect(() => cases.git(dir, "merge", "side"), "u conflicts").toThrow("exit 1:");
     cases.puts(dir, { y: "y\nz\n" });
     cases.git(dir, "add", "y");
     expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBe("U\0u\0M\0y\0@@ -1,0 +2 @@\n");
@@ -348,7 +348,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.puts(inner, { f: "2\n" });
     cases.commit(inner);
     const dir = cases.repo({ g: "g\n" }, ...init);
-    cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner, "s");
+    cases.git(dir, "submodule", "--quiet", "add", inner, "s");
     cases.git(dir, "commit", "-qm", "s");
     const sub = join(dir, "s");
     cases.git(sub, "checkout", "-q", "HEAD~1");
