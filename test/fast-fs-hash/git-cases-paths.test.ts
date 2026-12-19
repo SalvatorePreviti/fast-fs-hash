@@ -139,8 +139,9 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       symlinkSync(`../${i + 1}`, `${chain}/${i}/on`);
       symlinkSync(dir, `${chain}/${i}/top`);
     }
-    const paths = Array.from({ length: 12 }, (_, i) => `${chain}/0${"/on".repeat(i + 25)}/top/a/f`);
-    const says = await cases.expectPlaced(dir, paths);
+    const ways = Array.from({ length: 12 }, (_, i) => `${chain}/0${"/on".repeat(i + 25)}/top`);
+    const paths = ways.map((way) => `${way}/a/f`);
+    const says = await cases.expectPlaced(dir, [...paths, ...ways]);
     expect([says[paths[0]!], says[paths.at(-1)!]]).toEqual([
       [false, "own", "clean"],
       [null, null, "unknown"],
