@@ -265,11 +265,22 @@ describe("GitRepository.log", () => {
       [undefined, "\u{65e5}\u{672c} word\n"],
       [undefined, bytes("c6fccbdc", " word\n")],
       [undefined, "caf\u{e9} word\0after"],
+      ["UTF7", "+AGE- word\n"],
       // none of what they say: searched as they are
       ["EUC-JP", "\u{65e5}\u{672c} word\n"],
       ["no-such-encoding", "\u{65e5}\u{672c} word\n"],
     ];
-    const asked = ["word", "\u{65e5}\u{672c}", "\u{c6}\u{fc}", "caf\u{e9}", "$BF", "after", "none\n\u{65e5}", ""];
+    const asked = [
+      "word",
+      "\u{65e5}\u{672c}",
+      "\u{c6}\u{fc}",
+      "caf\u{e9}",
+      "$BF",
+      "+AGE-",
+      "after",
+      "none\n\u{65e5}",
+      "",
+    ];
     let written: { readonly dir: string; readonly from: readonly string[] } | undefined;
 
     it.each<readonly [log: string | undefined, commit: string | undefined]>([
@@ -279,6 +290,7 @@ describe("GitRepository.log", () => {
       [undefined, "euc-jp"],
       ["ISO-8859-1", "EUC-JP"],
       ["latin-1", undefined],
+      ["UTF-7", undefined],
       ["UTF-16", undefined],
       ["UTF-16LE-BOM", undefined],
       ["no-such-encoding", undefined],

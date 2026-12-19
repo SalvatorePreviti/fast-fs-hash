@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -29,21 +30,30 @@ namespace fast_fs_hash {
     UNKNOWN,  // no memory, or on Windows no iconv
   };
 
+  inline bool git_same_name_(std::string_view left, std::string_view right) noexcept {
+    return left.size() == right.size() && watch_equal_n(left.data(), right.data(), left.size(), true);
+  }
+
+  /** What `encoding` has after "utf" and a dash there or not; none where it is no such name. */
+  inline std::optional<std::string_view> git_after_utf_(std::string_view encoding) noexcept {
+    if (encoding.size() < 3 || !watch_equal_n(encoding.data(), "utf", 3, true)) {
+      return std::nullopt;
+    }
+    return encoding.substr(encoding.size() > 3 && encoding[3] == '-' ? 4 : 3);
+  }
+
   /** Whether `encoding` is UTF-`rest`, its dash there or not. */
   inline bool git_is_utf_(std::string_view encoding, std::string_view rest) noexcept {
-    if (encoding.size() < 3 || !watch_equal_n(encoding.data(), "utf", 3, true)) {
-      return false;
-    }
-    encoding.remove_prefix(encoding.size() > 3 && encoding[3] == '-' ? 4 : 3);
-    return encoding.size() == rest.size() && watch_equal_n(encoding.data(), rest.data(), rest.size(), true);
+    const auto after = git_after_utf_(encoding);
+    return after && git_same_name_(*after, rest);
   }
 
   inline bool git_is_utf8_name_(std::string_view encoding) noexcept { return git_is_utf_(encoding, "8"); }
 
-  /** Whether git takes two encodings for one, and so converts nothing. */
+  /** Whether git takes two encodings for one, and so converts nothing (utf8.c's same_encoding). */
   inline bool git_same_encoding_(std::string_view left, std::string_view right) noexcept {
-    return (git_is_utf8_name_(left) && git_is_utf8_name_(right)) ||
-      (left.size() == right.size() && watch_equal_n(left.data(), right.data(), left.size(), true));
+    const auto after = git_after_utf_(left);
+    return (after && git_is_utf_(right, *after)) || git_same_name_(left, right);
   }
 
   /** Makes texts of the encoding `from` ones of `to`, any number of them, as git does: by the system's iconv, but for
