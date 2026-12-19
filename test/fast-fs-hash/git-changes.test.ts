@@ -401,6 +401,12 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     git(dir, ["config", "core.excludesFile", ":(optional)"]);
     expect(printed(dir)).toEqual([""]);
     expect(changed(dir)).toEqual([""]);
+    if (!isWindows) {
+      // the null device is there: an empty file, not the default one
+      git(dir, ["config", "core.excludesFile", ":(optional)/dev/null"]);
+      expect(printed(dir)).toEqual(["?? x.log", ""]);
+      expect(changed(dir)).toEqual(["?? x.log", ""]);
+    }
     // a path through a file fails git; once that file is a folder without it, it is missing: the default file is read
     put(dir, { "a.c": "1\n" });
     git(dir, ["config", "core.excludesFile", ":(optional)a.c/x"]);

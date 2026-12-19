@@ -467,6 +467,9 @@ describe("GitRepository.config", () => {
       "include.path",
       "include.path=~no such user/in",
       "includeIf.gitdir:**.path=in",
+      // git reads every remote URL first, each hasconfig: condition taken as true
+      "includeIf.hasconfig:remote.*.url:*.path=in",
+      "includeIf.hasconfig:remote.*.url:none.path=in",
       "includeIf.gitdir:none/.path=in",
       "includeIf.onbranch:main.path",
       "includeIf.onbranch:other.path",
@@ -484,7 +487,7 @@ describe("GitRepository.config", () => {
         failed.push(row);
       }
     }
-    expect(failed).toEqual([...rows.slice(0, 5), "includeIf.onbranch:main.path"]);
+    expect(failed).toEqual([...rows.slice(0, 7), "includeIf.onbranch:main.path"]);
     expect(await expectAnswers(dir, { ...cases.env, GIT_CONFIG_NOSYSTEM: "maybe" })).toBe(null);
     // the one git config --list alone takes
     const maybe = parameters("core.bare=maybe");
@@ -658,6 +661,47 @@ describe("GitRepository.config", () => {
     expect(by("gitdir:.git/", ":", ":/.git", ":/.git/refs")).toEqual([false, true, false]);
     expect(by("gitdir:b.git/", ":/b.git", ":/b.git/refs")).toEqual([true, false]);
     expect(by("gitdir:~", ":/.git", "/.git:/.git")).toEqual([false, true]);
+  });
+
+  it("takes gitdir: by GIT_DIR as named or git's own `.`, from the folder git runs in, unless the work tree lies above it", async () => {
+    const dir = cases.repo({ f: "", "sub/g": "" });
+    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}/b.git`);
+    const rows = ["gitdir:b.git/", "gitdir:.git/"];
+    cases.puts(dir, Object.fromEntries(rows.map((row, i) => [`in/${i}`, `[hit]\nby = "${row}"\n`])));
+    cases.puts(dir, { global: rows.map((row, i) => `[includeIf "${row}"]\npath = in/${i}\n`).join("") });
+    const own = { ...cases.env, GIT_CONFIG_GLOBAL: `${dir}/global` };
+    const hits = async (root: string, gitDir: string | null, more: Record<string, string> = {}) => {
+      const env = { ...own, ...(gitDir !== null && { GIT_DIR: gitDir }), ...more };
+      return valuesOf(await expectConfig(dir + root, env), "hit.by");
+    };
+    // git matches the realpath, then GIT_DIR as named: from the folder it runs in when relative
+    expect(await hits("/b.git", ".")).toEqual(["gitdir:b.git/"]);
+    expect(await hits("/b.git/refs", "..")).toEqual(["gitdir:b.git/"]);
+    expect(await hits("/b.git", "../b.git")).toEqual(["gitdir:b.git/"]);
+    expect(await hits("/b.git", `${dir}/b.git/.`)).toEqual(["gitdir:b.git/"]);
+    expect(await hits("/b.git", `${dir}/b.git`)).toEqual([]);
+    expect(await hits("/sub", "../.git/.")).toEqual(["gitdir:.git/"]); // the work tree is the folder git runs in
+    expect(await hits("/sub", "../.git/.", { GIT_WORK_TREE: `${dir}/sub` })).toEqual(["gitdir:.git/"]);
+    expect(await hits("/sub", "../.git/.", { GIT_WORK_TREE: `${dir}/b.git` })).toEqual(["gitdir:.git/"]);
+    // Below the work tree git takes the realpath alone
+    expect(await hits("/sub", "../.git/.", { GIT_WORK_TREE: dir })).toEqual([]);
+    expect(await hits("/sub", `${dir}/.git/.`, { GIT_WORK_TREE: dir })).toEqual([]);
+    expect(await hits("/b.git", null, { GIT_WORK_TREE: `${dir}/b.git` })).toEqual(["gitdir:b.git/"]);
+    expect(await hits("/b.git", null, { GIT_WORK_TREE: dir })).toEqual([]);
+    expect(await hits("/.git", null)).toEqual(["gitdir:.git/"]);
+    cases.git(dir, "config", "core.worktree", dir);
+    expect(await hits("/sub", "../.git/.")).toEqual([]);
+    expect(await hits("/.git", null)).toEqual([]);
+    expect(await hits("", "./.git/.")).toEqual(["gitdir:.git/"]);
+
+    // Asked by a link, git has the folder's name from PWD, which the process that asks need not share
+    symlinkSync(`${dir}/b.git`, `${dir}/link`, "junction");
+    expect(cases.repository(`${dir}/link`, { ...own, GIT_DIR: "." }).configSync()).toBe(null);
+    if (!isWindows) {
+      cases.puts(dir, { global: `[includeIf "gitdir:${dir}/b.git/"]\npath = in/0\n` });
+      const env = { ...own, GIT_DIR: `${dir.slice(1)}/b.git/.` };
+      expect(valuesOf(await expectConfig("/", env), "hit.by")).toEqual(["gitdir:b.git/"]);
+    }
   });
 
   it("answers nothing where core.worktree leads to no folder, but in a linked work tree", async () => {

@@ -2,7 +2,7 @@
   "_description": "SHA-256 hashes of build artifacts and source code. Regenerated on every build.",
   "distArtifacts": {
     "index.cjs": {
-      "sha256": "d0cfe3860bafcae4db27412cf2655434e20b701b80f8a6a7bb3317c290c4a7a2",
+      "sha256": "bcfb54504d6d0eb6329ac6120591098f41030e59edc85d0335791d5698dc1527",
       "bytes": 105555,
       "lines": 3050
     },
@@ -339,9 +339,9 @@
         "lines": 290
       },
       "git/GitRepository.h": {
-        "sha256": "8b6138e5bd23d5b1681b90a8c292735fb3bbf75682557e0038edf8d247dc0636",
-        "bytes": 17902,
-        "lines": 429
+        "sha256": "7f5e0b1e8da1f0f16e9e69516d8ea48bbaa456a76c225b588504ed3a99ab24f8",
+        "bytes": 20095,
+        "lines": 472
       },
       "git/GitRepositoryWorker.h": {
         "sha256": "408107a67517d4044da175e98c2d5d474571ab5cf414679d649037281b537b1d",
@@ -374,14 +374,14 @@
         "lines": 118
       },
       "git/git-config-files.h": {
-        "sha256": "6abbb1b71baa7e5a08ae10dc4aa69200a8889e7967d3055044916791a798ff6f",
-        "bytes": 53402,
-        "lines": 1253
+        "sha256": "12edba7779a3438af2b71f9c9befac6d8fe02315e49645469f05705111db43c8",
+        "bytes": 53938,
+        "lines": 1260
       },
       "git/git-diff-core.h": {
-        "sha256": "0e8cf444d33dc5cd8dafde05566f1a6c063c1df7a1d1443b0d5ba2d82fcf1754",
-        "bytes": 45987,
-        "lines": 1133
+        "sha256": "7a9a5f577052e9813acbaef6477941c10f3f69e864177801d99543f145e94956",
+        "bytes": 46052,
+        "lines": 1134
       },
       "git/git-env-binding.h": {
         "sha256": "eeb1a3f4d3a59ca21e13647994182c639a89d90c4f271fe125fb43eb375d210d",
@@ -389,9 +389,9 @@
         "lines": 87
       },
       "git/git-files.h": {
-        "sha256": "f6a2f9ce6a4470bdbebc308c1f24614c59ec4e85c1f0d129b808fef476fc0828",
-        "bytes": 31117,
-        "lines": 826
+        "sha256": "01c9924fc46f067361d86cde6377c4a5116867c8af83fb9997649e466afad725",
+        "bytes": 31779,
+        "lines": 844
       },
       "git/git-history-binding.h": {
         "sha256": "f1fc99c9fdfff05f6cdc4084f942653a05adab78b2124c69d8db1a844e65ba62",
