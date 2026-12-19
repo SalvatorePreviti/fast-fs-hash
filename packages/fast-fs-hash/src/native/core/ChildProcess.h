@@ -50,8 +50,9 @@ namespace fast_fs_hash {
     ~ChildProcess() { this->wait(); }
 
     /** Starts the program `file` (absolute) as `args`, its own name first, in `folder`, with the environment `env`
-     *  (each `NAME=value`): 0, or the error. It gets no other descriptor than its three, and each signal as a program
-     *  started by a shell does. By posix_spawn, as a fork of a process of many threads may lock up before its exec. */
+     *  (each `NAME=value`): 0, or the error. It gets its three descriptors, elsewhere than on macOS also any this
+     *  process holds without FD_CLOEXEC, and each signal as a program started by a shell does. By posix_spawn, as a
+     * fork of a process of many threads may lock up before its exec. */
     int start(
       const std::string & file,
       const std::vector<std::string> & args,

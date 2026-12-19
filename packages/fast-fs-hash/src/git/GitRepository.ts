@@ -252,8 +252,13 @@ function namesOf<Key extends "folders" | "pathspecs">(
   key: Key,
 ): readonly string[] | undefined {
   refusePath(options, key);
-  const names = options?.[key];
-  if (names !== undefined && !(Array.isArray(names) && names.every((name) => typeof name === "string"))) {
+  const given = options?.[key];
+  if (given === undefined) {
+    return undefined;
+  }
+  // A copy, as an asynchronous method may ask once more when the caller has its array back
+  const names: readonly unknown[] | null = Array.isArray(given) ? [...given] : null;
+  if (names === null || !names.every((name) => typeof name === "string")) {
     throw new TypeError(`expected ${key} to be an array of ${key === "folders" ? "names" : key}`);
   }
   return names;
@@ -335,9 +340,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
- *   with `local` judges included ones, and not the user's. Not judged: `filter.*` and `core.bigFileThreshold`, which
- *   git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a
- *   `diff.orderFile` git cannot read.
+ *   with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
+ *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. Not judged:
+ *   `core.bigFileThreshold`, which git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and,
+ *   for `status` and `changes`, a `diff.orderFile` git cannot read.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
  * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.

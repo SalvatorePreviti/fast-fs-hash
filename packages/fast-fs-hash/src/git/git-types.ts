@@ -34,8 +34,13 @@ export interface GitRepositoryOptions {
    *
    *  One is started only where git would, for a file whose stat the index does not settle: once a call, unless the file
    *  changes meanwhile or what the programs gave the call passes 64 MiB. One run of a `process` serves the call's files
-   *  and ends with it. A program that hangs hangs the call, as it does git; a `Sync` method waits for it on the JS
-   *  thread. */
+   *  and ends with it. One that fails leaves the file as it is on disk; where `filter.<name>.required` is set the
+   *  file, or the whole call, has no answer. What git asks only to refresh its index, its answer already given, is not
+   *  asked: where that alone fails, git ends with an error and this answers.
+   *
+   *  A program that hangs hangs the call, as it does git; a `Sync` method waits for it on the JS thread, another on one
+   *  of the native pool's, at most 32, which everything else here shares. One that still runs at `process.exit()` may
+   *  outlive the process. */
   filters?: boolean | undefined;
 }
 

@@ -73,7 +73,8 @@ export function programEnv(env: GitVariables): true | string[] {
     return true;
   }
   const variables: string[] = [];
-  for (const name of Object.keys(env)) {
+  // The inherited ones too, as each method reads them
+  for (const name in env) {
     const value = env[name];
     if (value !== undefined) {
       variables.push(`${name}=${value}`);

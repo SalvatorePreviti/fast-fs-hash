@@ -378,7 +378,11 @@ namespace fast_fs_hash {
     const auto & programs = (**info[0].As<Napi::External<GitRepositoryHandle>>().Data()).env.programs;
     const bool wanted = programs != nullptr && programs->wanted();
     if (wanted) {
-      programs->give(git_programs_from_js(info[1].As<Napi::Function>().Call({})));
+      const Napi::Value read = info[1].As<Napi::Function>().Call({});
+      if (env.IsExceptionPending()) {
+        return env.Undefined();  // nothing is kept: the next call reads it again
+      }
+      programs->give(git_programs_from_js(read));
     }
     return Napi::Boolean::New(env, wanted);
   }
