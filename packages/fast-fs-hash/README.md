@@ -637,7 +637,8 @@ answers by git's rules alone.
 
 ### Git repositories
 
-`GitRepository` reads the git repository a folder is in without running git. Each method answers as the git command it
+`GitRepository` reads the git repository a folder is in without running git; the one program it may start is that of a
+[`filter`](#git-filters) the repository's files are under. Each method answers as the git command it
 stands for, started in `root`, or `null` (a path's status: `"unknown"`) where git would fail or only git can tell: never
 a guess, so ask git then. Every method has a `…Sync` twin that blocks the JS thread.
 
@@ -687,8 +688,9 @@ const moment = new GitRepository({ root: "/repo", revalidate: false });
 files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is read once
 ```
 
-The `env` option (default `process.env`, read at the construction and at `clear()`) is the environment git would run
-with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REFERENCE_BACKEND`, `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+The `env` option (default `process.env`, read at the construction and at `clear()`; what the programs of
+[git filters](#git-filters) get of it, at the first need of one) is the environment git would run with. `GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REFERENCE_BACKEND`, `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
 (what `git -c` hands the commands it runs) add to the files'. Objects replaced by `git replace`, grafts and shallow
@@ -729,26 +731,51 @@ and later, which read its `.gitattributes`.
 
 #### Git status of named files
 
-| Answer        | Meaning                                                                                                                                                                                                                                                                                                                     |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                                                                                                                                                                                            |
-| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit; a submodule with any change                                                                                                                                                                                                                   |
-| `"added"`     | added with `git add -N`                                                                                                                                                                                                                                                                                                     |
-| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                                                                                                                                                                                  |
-| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                                                                                                                                                                                        |
-| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                                                                                                                                                                                   |
-| `"unmerged"`  | a conflict                                                                                                                                                                                                                                                                                                                  |
-| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                                                                                                                                                                             |
-| `"unknown"`   | only git can tell: in another repository the index has no file of, a submodule git fails on, a touched file that a `filter`'s command converts, in a sparse index's folder it cannot read, in a folder you may not enter (nor list, for a file not in the index), a file that changes at each of three reads, and all above |
+| Answer        | Meaning                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                                                                                                                                                                                                                                             |
+| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit; a submodule with any change                                                                                                                                                                                                                                                                    |
+| `"added"`     | added with `git add -N`                                                                                                                                                                                                                                                                                                                                                      |
+| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                                                                                                                                                                                                                                   |
+| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                                                                                                                                                                                                                                         |
+| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                                                                                                                                                                                                                                    |
+| `"unmerged"`  | a conflict                                                                                                                                                                                                                                                                                                                                                                   |
+| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                                                                                                                                                                                                                              |
+| `"unknown"`   | only git can tell: in another repository the index has no file of, a submodule git fails on, a touched file whose `required` [`filter`](#git-filters) fails, or whose filter may not be started, in a sparse index's folder it cannot read, in a folder you may not enter (nor list, for a file not in the index), a file that changes at each of three reads, and all above |
 
 A file is read only when its size and time cannot tell, and compared as git would store it: line ends (`text`, `eol`,
-`core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here. What only git can tell, the
-command of another `filter` first, the JSDoc of `GitFileStatus` lists under `"unknown"`. `changes()` calls a file of
+`core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here, another `filter` by its
+program. What only git can tell the JSDoc of `GitFileStatus` lists under `"unknown"`. `changes()` calls a file of
 another length than the index recorded modified without reading it, as `git status` does, also where `status()` and
 `diff()`, as `git diff`, find that it converts to the index's content.
 
 Paths given to `status`, `attribute` and `isIgnored` may lead
 to the top of the work tree through a link, as git takes them; through a link to a folder below it they are outside.
+
+#### Git filters
+
+A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it.
+`status()`, `changes()` and `diff()` start that program as git does, for a file whose size and time do not tell, once a
+call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
+files of a call and ends with it. It is the only thing ever started: no smudge filter, diff driver, `textconv` or hook.
+A filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the question with no
+answer, as git ends there. `diff()` and `changes()` are `null` too where a `process` gives up
+(`status=abort`) and a file it had converted was compared by likeness for a rename, or is too long to be kept (64 MiB a
+call): git reads such a file again, as it is.
+
+A program that hangs hangs the call, as it does git; a `…Sync` method waits for it on the JS thread. Each call that waits
+for one keeps a thread of the native pool, of at most 32, from everything else this library does. A program still running
+at `process.exit()` may outlive the process. On Windows none is started.
+
+**A repository's own config can name any command.** As git, `GitRepository` reads no config of a repository another user
+owns, but one you unpacked or copied runs what its `.git/config` says. For a repository you do not trust, turn it off:
+
+```ts
+const untrusted = new GitRepository({ root: "/downloads/repo", filters: false }); // starts no program
+```
+
+A touched file under such a filter then has no answer: `"unknown"`, or `null` for the whole call. Git LFS's own filter is
+worked out without its program in both cases, unless only that can tell a file.
 
 #### Git tracked and untracked files
 

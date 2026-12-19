@@ -9,8 +9,8 @@ export interface GitRepositoryOptions {
   /** A folder of the repository (relative: against the working directory), in its work tree or its git directory: the
    *  one git would be started in. Default the working directory. */
   root?: string | undefined;
-  /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}. Default
-   *  `process.env`. */
+  /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}; what a
+   *  filter's program gets of it, as the first one is needed after that. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
    *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}. Default `true`.
@@ -21,6 +21,30 @@ export interface GitRepositoryOptions {
    *  bound when `true`. Read at each call in both cases: the index, the refs, the objects, the attributes files, the
    *  ignore files of {@link GitRepository.untracked} and any other path asked about. */
   revalidate?: boolean | undefined;
+  /** Whether a file under a `filter` attribute may be told by the program git's config names for it,
+   *  `filter.<name>.clean` or `filter.<name>.process`, started as git starts it (gitattributes(5)): as the user, in
+   *  the work tree's top, with {@link env} and this process's stderr. Nothing else is ever started: no smudge filter,
+   *  diff driver, `textconv` or hook. Default `true`, as git has no way to turn them off.
+   *
+   *  A repository's own config can name any command. git, and this, take no config of a repository another user owns
+   *  (`safe.directory`), but one unpacked or copied as your own runs what its `.git/config` says. `false`, for a
+   *  repository not trusted: no program is started, and a touched file under such a filter has no answer, `"unknown"`
+   *  or a `null` for the whole call. One of Git LFS is told without its program in both cases, unless only that can
+   *  tell it. On Windows none is started, as by `false`.
+   *
+   *  One is started only where git would, for a file whose stat the index does not settle: once a call, unless the file
+   *  changes meanwhile or what the programs gave the call passes 64 MiB. One run of a `process` serves the call's files
+   *  and ends with it. One that fails leaves the file as it is on disk; where `filter.<name>.required` is set the
+   *  file, or the whole call, has no answer. What git asks only to refresh its index, its answer already given, is not
+   *  asked: where that alone fails, git ends with an error and this answers.
+   *
+   *  `null` too for a diff or changes where a `process` gives up (`status=abort`) and a file it had converted was
+   *  compared by likeness for a rename, or is too long to be kept: git reads such a file again, as it is.
+   *
+   *  A program that hangs hangs the call, as it does git; a `Sync` method waits for it on the JS thread, another on one
+   *  of the native pool's, at most 32, which everything else here shares. One that still runs at `process.exit()` may
+   *  outlive the process. */
+  filters?: boolean | undefined;
 }
 
 /** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */
@@ -51,7 +75,7 @@ export interface GitRepositoryInfo {
  *   commit; or behind a folder that is now a symlink).
  * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
  * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
- * - `"unmerged"`: a conflict.
+ * - `"unmerged"`: a conflict, as `git status` has it: whatever is on disk, where a `filter` fails too.
  * - `"tracked"`: anything but a file (a folder, the top too, a symlink, a FIFO) or a path gone, entries below it
  *   (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
@@ -59,10 +83,12 @@ export interface GitRepositoryInfo {
  *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
  *   FIFO with no entry below it; in a folder the user may not enter or, not in the index, may not list; a file that
  *   changes at each of three reads; the index, or what decides the file's attributes, cannot be read; or git fails on a
- *   touched file or converts it by what is not worked out here:
- *   - a `filter` whose command is not Git LFS's own (`git-lfs filter-process`, `git-lfs clean -- %f`), or is, with no
- *     `git-lfs` on `PATH`, with a `lfs.extension.*` configured, or for a file under 1,024 bytes that names Git LFS and
- *     is no pointer;
+ *   touched file, as where the program of a `filter` with `required` fails on it, or converts it by what is not worked
+ *   out here:
+ *   - a `filter` with a command, on Windows or with {@link GitRepositoryOptions.filters} `false`: but Git LFS's own
+ *     (`git-lfs filter-process`, `git-lfs clean -- %f`) with `git-lfs` on `PATH`, no `lfs.extension.*` configured,
+ *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
+ *   - a `filter` that makes over 512 MiB of a file;
  *   - any `filter` where the system's config is not known ({@link GitRepository.config}): on Windows, or by a `git` on
  *     `PATH` that does not tell it, unless `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
  *   - a `working-tree-encoding` for a file over 128 MiB, and on Windows for any;

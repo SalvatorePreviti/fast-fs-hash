@@ -9,11 +9,38 @@
 
 #ifdef _WIN32
 #  include <algorithm>
+#else
+#  include <cstring>
+#  include <memory>
+#  include <string>
+#  include <utility>
+
+extern char ** environ;
 #endif
 
 #include "git/git-config-files.h"
 
 namespace fast_fs_hash {
+
+  /** What GitProgramEnv::give takes: `value` is true, this process's own environment, or the `NAME=value` of each
+   *  variable. */
+  inline std::string git_programs_from_js([[maybe_unused]] const Napi::Value & value) {
+    std::string all;
+#ifndef _WIN32
+    if (value.IsArray()) {
+      const auto list = value.As<Napi::Array>();
+      for (uint32_t i = 0; i < list.Length(); ++i) {
+        const std::string each = list.Get(i).ToString().Utf8Value();
+        all.append(each.c_str(), each.find('\0') == std::string::npos ? each.size() + 1 : 0);  // none holds a NUL
+      }
+    } else {
+      for (char * const * each = environ; *each != nullptr; ++each) {
+        all.append(*each, std::strlen(*each) + 1);
+      }
+    }
+#endif
+    return all;
+  }
 
   /** GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, each "" when not set. */
   inline GitPathspecEnv git_pathspec_env_(const Napi::Array & set) {

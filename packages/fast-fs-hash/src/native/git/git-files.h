@@ -823,6 +823,23 @@ namespace fast_fs_hash {
 #endif
   }
 
+  /** A work tree entry's stat in the fields git's index records, as git reads them (git for Windows' lstat there). */
+  struct GitWorkStat {
+    uint64_t size = 0;
+    uint32_t mtimeSec = 0;
+    uint32_t mtimeNsec = 0;
+    uint32_t ctimeSec = 0;
+    uint32_t ctimeNsec = 0;
+    uint32_t ino = 0;
+    uint32_t uid = 0;
+    uint32_t gid = 0;
+    bool link = false;
+    bool exec = false;
+    bool other = false;  // a FIFO, a socket or a device, which git compares by its mode and reads never
+
+    bool operator==(const GitWorkStat & other) const = default;
+  };
+
   /** The user git reads as; a system call, so asked once for many folders. */
   inline uint32_t git_user_() noexcept {
 #ifndef _WIN32

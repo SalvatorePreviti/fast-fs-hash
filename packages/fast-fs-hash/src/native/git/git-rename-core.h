@@ -65,6 +65,7 @@ namespace fast_fs_hash {
     bool alike = false;  // once counted: modified to the same content, which git --numstat does not list
     bool fromOwn = false;  // git reads the side from disk, so the blob itself, which another replaces
     bool toOwn = false;
+    bool likened = false;  // its new side was held against others for a rename, after which git reads it anew
     uint16_t cleaned = 0;  // with `disk`: how git converts the file, in GitWorkDiff's cleanings_; 0: it does not
   };
 
@@ -94,12 +95,14 @@ namespace fast_fs_hash {
     /** The content of a record's new side, the work tree's file. */
     using DiskReader = std::function<bool(const GitDiffRecord &, GitObject &)>;
 
-    /** `limit`: git's -l, 0 for none; `disk`: called for the records marked so. */
+    /** `limit`: git's -l, 0 for none; `unread`: git fails at the first content; `disk`: called for the records marked
+     *  so. */
     GitRenames(
       GitObjectStore & store,
       GitDiffRecords & changes,
       GitDetect detect,
       uint32_t limit,
+      bool unread,
       Contents contents,
       DiskReader disk
     ) :
@@ -108,6 +111,7 @@ namespace fast_fs_hash {
       records_(changes.list),
       copies_(detect == GitDetect::COPIES),
       limit_(limit),
+      unread_(unread),
       contents_(std::move(contents)),
       disk_(std::move(disk)) {}
 
@@ -358,9 +362,10 @@ namespace fast_fs_hash {
       if (!from.regular || !to.regular) {
         return true;
       }
-      if (!this->readSize_(from) || !this->readSize_(to)) {
+      if (this->unread_ || !this->readSize_(from) || !this->readSize_(to)) {
         return false;
       }
+      this->records_[to.record].likened = true;
       const uint64_t most = std::max(from.size, to.size);
       const uint64_t apart = most - std::min(from.size, to.size);
       if (most == 0 || most * (GIT_SCORE_MAX - least) < apart * GIT_SCORE_MAX) {
@@ -481,6 +486,7 @@ namespace fast_fs_hash {
     std::vector<GitDiffRecord> & records_;
     const bool copies_;
     const uint32_t limit_;
+    const bool unread_;
     Contents contents_;
     DiskReader disk_;
     std::vector<Content> contentOf_;  // each record's, once one must tell

@@ -419,7 +419,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(await counted(dir, { from: first, to: second, filter: "X*" })).toEqual([]);
   });
 
-  it("gives null where git's config or a filter's command decides the counts, where raw still answers", async () => {
+  it("gives null where git's config decides the counts or a required filter fails, where raw still answers", async () => {
     const dir = cases.init(...init);
     cases.puts(dir, { ".gitattributes": "*.t text\n*.up filter=up\n", a: "a\n" });
     const first = commit(dir);
@@ -466,6 +466,8 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(await counted(dir, untracked)).toContain("2\t0\tnew.t");
     cases.puts(dir, { "new.up": "n\n" });
     await cases.expectDiff(dir, untracked);
-    uncounted(dir, untracked, "a filter");
+    cases.git(dir, "config", "filter.up.clean", "false");
+    cases.git(dir, "config", "filter.up.required", "true");
+    uncounted(dir, untracked, "a filter that fails");
   });
 });
