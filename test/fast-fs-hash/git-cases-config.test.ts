@@ -364,8 +364,10 @@ describe("GitRepository.config", () => {
     const dir = cases.repo({ "sub/f": "" });
     const name = dir.slice(dir.lastIndexOf("/") + 1);
     const global = `${dir}-global`;
+    const atRoot = `${dir.slice(0, dir.indexOf("/"))}/none-${name}`;
     const patterns = [
       "**",
+      atRoot,
       dir,
       `${dir}/`,
       `${dir}/sub`,
@@ -408,7 +410,8 @@ describe("GitRepository.config", () => {
       expect(await hits("", { GIT_DIR, GIT_WORK_TREE })).toContain("worktree:**");
     }
     expect(await hits("", { GIT_DIR, GIT_WORK_TREE: "sub/f/" })).toContain("worktree:**");
-    const refused = [`${dir}/none/`, "none/in", "sub/f/in", "none/.."];
+    expect(await hits("", { GIT_DIR, GIT_WORK_TREE: atRoot })).toContain(`worktree:${atRoot}`);
+    const refused = [`${dir}/none/`, "none/in", "sub/f/in"];
     if (!isWindows) {
       symlinkSync("gone", `${dir}/lost`);
       symlinkSync("gone/in", `${dir}/deep`);
@@ -416,7 +419,7 @@ describe("GitRepository.config", () => {
       const GIT_CONFIG_GLOBAL = `${global}-links`;
       including(GIT_CONFIG_GLOBAL, ["worktree:**/gone", "worktree:**/lost"]);
       expect(await hits("", { GIT_DIR, GIT_WORK_TREE: "lost", GIT_CONFIG_GLOBAL })).toEqual(["worktree:**/gone"]);
-      refused.push("lost/", "deep", "round");
+      refused.push("none/..", "lost/", "deep", "round");
     }
     for (const GIT_WORK_TREE of refused) {
       expect(await expectConfig(dir, { ...env, GIT_DIR, GIT_WORK_TREE })).toBe(null);

@@ -549,20 +549,29 @@ namespace fast_fs_hash {
    *  does not resolve. `links`: those followed so far. `missing`: the last name may be of nothing. */
   inline bool git_follow_(std::string & out, std::string rest, [[maybe_unused]] int & links, bool missing = false) {
 #ifdef _WIN32
+    // Git for Windows opens the whole path, then the last name's folder where that name alone is missing (a symlink
+    // that leads nowhere keeps its own name so), and only then goes by the names
     const std::string path = out.empty() ? rest : out + "/" + rest;
     out = git_realpath_(path);
-    const size_t slash = path.rfind('/');
-    std::wstring wide;
-    if (
-      out.empty() && missing && slash + 1 < path.size() && git_wide_(path, wide) &&
-      ::GetFileAttributesW(wide.c_str()) == INVALID_FILE_ATTRIBUTES  // a link that leads nowhere is refused
-    ) {
-      out = git_realpath_(path.substr(0, slash + 1));
-      out += out.empty() ? "" : path.substr(slash);
+    if (!out.empty() || !missing) {
+      return !out.empty();
     }
-    return !out.empty();
+    if (::GetLastError() == ERROR_FILE_NOT_FOUND) {
+      const size_t slash = path.rfind('/');
+      out = git_realpath_(path.substr(0, slash + 1));
+      if (!out.empty()) {
+        out.append(out.back() == '/' ? "" : "/").append(path, slash + 1);
+        return true;
+      }
+    }
+    const size_t share = path.starts_with("//") ? path.find('/', 2) + 1 : 0;
+    out = path.substr(0, path.find('/', share));  // a drive or a share
+    rest = path.substr(out.size());
+    const size_t root = out.size();
 #else
+    constexpr size_t root = 0;
     char target[PATH_MAX];
+#endif
     for (size_t start = 0; start < rest.size();) {
       const size_t end = std::min(rest.find('/', start), rest.size());
       const std::string name = rest.substr(start, end - start);
@@ -570,12 +579,30 @@ namespace fast_fs_hash {
       if (name.empty() || name == ".") {
         continue;
       }
-      const size_t parent = out.size();
       if (name == "..") {
-        out.resize(parent == 0 ? 0 : out.rfind('/'));
+        out.resize(out.size() <= root ? out.size() : out.rfind('/'));
         continue;
       }
       out.append("/").append(name);
+#ifdef _WIN32
+      std::wstring wide;
+      if (!git_wide_(out, wide)) {
+        return false;
+      }
+      const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+      if (attributes == INVALID_FILE_ATTRIBUTES) {
+        return ::GetLastError() == ERROR_FILE_NOT_FOUND && end == rest.size();
+      }
+      if (
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_reparse_tag(wide.c_str()) == IO_REPARSE_TAG_SYMLINK
+      ) {
+        out = git_realpath_(out);  // all its links at once, the names as on disk
+        if (out.empty()) {
+          return false;
+        }
+        out.resize(out.size() - (out.back() == '/' ? 1 : 0));
+      }
+#else
       const ssize_t len = ::readlink(out.c_str(), target, sizeof(target));
       if (len < 0) {
         if (errno != EINVAL) {
@@ -586,12 +613,12 @@ namespace fast_fs_hash {
       if (++links > GIT_MAX_LINKS) {
         return false;
       }
-      out.resize(target[0] == '/' ? 0 : parent);
+      out.resize(target[0] == '/' ? 0 : out.size() - name.size() - 1);
       rest = std::string(target, static_cast<size_t>(len)) + (end < rest.size() ? "/" + rest.substr(start) : "");
       start = 0;
+#endif
     }
     return true;
-#endif
   }
 
   /** The absolute `path` by git_follow_; empty when it does not resolve. */
@@ -774,7 +801,9 @@ namespace fast_fs_hash {
   inline GitEntryKind git_listable_(const std::string & path) {
 #ifndef _WIN32
     bool lists = false;
-    git_folder_kind_(path, git_user_(), lists);
+#  ifdef __APPLE__
+    git_folder_kind_(path, git_user_(), lists);  // at less than access() costs
+#  endif
     return lists || ::faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) == 0 ? GitEntryKind::FOLDER
                                                                                : git_failed_kind_(errno);
 #else
