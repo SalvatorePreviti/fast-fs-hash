@@ -492,7 +492,8 @@ describe("GitRepository.config", () => {
     // the one git config --list alone takes
     const maybe = parameters("core.bare=maybe");
     expect(await cases.ask(dir, ["rev-parse", "--git-dir"], maybe)).toBe(null);
-    expect([cases.repository(dir, maybe).infoSync(), cases.repository(dir, maybe).configSync()]).toEqual([null, null]);
+    expect(cases.repository(dir, maybe).infoSync()).toBe(null);
+    expect((await expectConfig(dir, maybe))?.at(-1)).toEqual(["core.bare", "maybe"]);
   });
 
   it("follows the includes the environment names, where they stand, and reads them again once changed", async () => {

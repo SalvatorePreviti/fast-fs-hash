@@ -162,7 +162,7 @@ namespace fast_fs_hash {
       config_(settings.config),
       inIndex_(std::move(inIndex)),
       asked_(names.size()),
-      onlyGit_(settings.config.attrTree || settings.rulesConfig == GitRulesConfig::REFUSED) {
+      onlyGit_(settings.config.attrTree || !repository.env.attrNoSystem) {
       for (const std::string & file : repository.system().attributes) {
         this->addOuter_(file);
       }
@@ -181,7 +181,7 @@ namespace fast_fs_hash {
       if (!file->empty()) {
         this->addOuter_(*file);
       }
-      git_read_file_(settings.place->commonDir + "/info/attributes", this->info_.text);
+      read_(settings.place->commonDir + "/info/attributes", this->info_.text);
       // A macro's definition is the first in git's order, in one file the last.
       std::vector<GitAttributeLine> macros;
       std::unordered_map<std::string, size_t> defined;  // a macro's name: its index in `macros`
@@ -289,16 +289,34 @@ namespace fast_fs_hash {
       std::string_view state;  // the path's, null while no line set it
     };
 
-    void addOuter_(const std::string & path) { git_read_file_(path, this->outer_.emplace_back().text); }
+    /** A file of no folder's; git leaves out one too large. */
+    static void read_(const std::string & path, std::string & text) {
+      if (git_read_file_(path, text) && text.size() >= GIT_RULES_SIZE) {
+        text.clear();
+      }
+    }
+
+    void addOuter_(const std::string & path) { read_(path, this->outer_.emplace_back().text); }
 
     /** The file of the folder named by `path`'s first `len` bytes; second: read by this call. */
     std::pair<GitAttributeFile &, bool> folder_(const std::string & path, size_t len) {
       this->key_.assign(path, 0, len).append("/.gitattributes");
       const auto [it, added] = this->folders_.try_emplace(this->key_);
-      if (added && !git_read_file_(this->key_, it->second.text, true)) {
+      std::string & text = it->second.text;
+      const bool read = added && git_read_file_(this->key_, text, true);
+      if (added && (!read || text.size() >= GIT_RULES_SIZE)) {
         const std::string name = this->key_.substr(this->top_.size() + 1);
-        it->second.onlyGit =
-          git_index_copy_(this->key_, name, this->inIndex_, it->second.text) == GitIndexCopy::UNKNOWN;
+        if (read) {
+          text.clear();  // too large: to git as one that does not open
+        }
+        const GitIndexCopy copy =
+          read ? this->inIndex_(name, text) : git_index_copy_(this->key_, name, this->inIndex_, text);
+        it->second.onlyGit = copy == GitIndexCopy::UNKNOWN;
+        if (copy == GitIndexCopy::READ) {
+          // To git this one ends at its first NUL, and a byte order mark is of its first line: one before it keeps it
+          text.resize(text.size() >= GIT_RULES_SIZE ? 0 : std::min(text.find('\0'), text.size()));
+          text.insert(0, 1, '\n');
+        }
       }
       return {it->second, added};
     }
@@ -490,8 +508,9 @@ namespace fast_fs_hash {
         }
         const std::string_view last = std::string_view(key).substr(section.size());
         if (last == "required") {
-          driver.required = git_config_bool_(value.value_or(std::string()), !value);
-          driver.refused = driver.refused || !git_config_is_bool_(value);
+          const std::optional<bool> truth = git_config_truth_(value);
+          driver.required = truth.value_or(false);
+          driver.refused = driver.refused || !truth;
         } else if (last == "clean" || last == "process") {
           (last == "clean" ? driver.clean : driver.process) = value;
           driver.refused = driver.refused || !value;
@@ -568,8 +587,8 @@ namespace fast_fs_hash {
     if (paths.empty() || name.starts_with(GIT_ATTRIBUTE_RESERVED)) {
       return;
     }
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-    if (settings == nullptr || !settings->hasTree() || settings->rulesConfig == GitRulesConfig::REFUSED) {
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_LS_OTHERS);
+    if (settings == nullptr || !settings->hasTree()) {
       return;
     }
     const std::string path = repository.indexFile(*settings);

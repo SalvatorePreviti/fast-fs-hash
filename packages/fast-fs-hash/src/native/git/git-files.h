@@ -98,7 +98,7 @@ namespace fast_fs_hash {
   };
 
   /** What a rule file was when read, to tell a later change: a regular file's size, mtime and inode (0 on Windows),
-   *  else absent. Of a folder, where one is asked for, its identity. */
+   *  else absent. Of a folder, where one is asked for, its identity, and its owner in place of the ctime. */
   struct GitFileStamp {
     static constexpr uint64_t FOLDER = UINT64_MAX;  // as the size: then mtime is its volume
     static constexpr uint64_t STAT = UINT64_MAX - 1;  // as the size, `present` false: then ino is git_stat_'s answer
@@ -119,11 +119,12 @@ namespace fast_fs_hash {
   };
 
 #ifndef _WIN32
-  inline GitFileStamp git_folder_stamp_(uint64_t volume, uint64_t ino) noexcept {
+  inline GitFileStamp git_folder_stamp_(uint64_t volume, uint64_t ino, uint64_t owner) noexcept {
     GitFileStamp stamp;
     stamp.present = true;
     stamp.size = GitFileStamp::FOLDER;
     stamp.mtime = volume;
+    stamp.ctime = owner;
     stamp.ino = ino;
     return stamp;
   }
@@ -201,9 +202,31 @@ namespace fast_fs_hash {
       return GitFileStamp();
     }
     if (folders && S_ISDIR(st.st_mode)) {
-      return git_folder_stamp_(static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino));
+      return git_folder_stamp_(
+        static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino), static_cast<uint64_t>(st.st_uid)
+      );
     }
     return git_stamp_of_(st);
+#endif
+  }
+
+  /** git_stamp_ of what `path` leads to, a folder too; its owner is a link's own, the one git asks for. */
+  inline GitFileStamp git_entry_stamp_(const std::string & path) {
+#ifndef _WIN32
+    struct stat st;
+    if (::lstat(path.c_str(), &st) != 0) {
+      return GitFileStamp();
+    }
+    if (!S_ISDIR(st.st_mode)) {
+      GitFileStamp stamp = S_ISLNK(st.st_mode) ? git_stamp_(path, false, true) : git_stamp_of_(st);
+      stamp.ctime = stamp.folder() ? static_cast<uint64_t>(st.st_uid) : stamp.ctime;
+      return stamp;
+    }
+    return git_folder_stamp_(
+      static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino), static_cast<uint64_t>(st.st_uid)
+    );
+#else
+    return git_stamp_(path, false, true);
 #endif
   }
 
@@ -411,6 +434,9 @@ namespace fast_fs_hash {
     return text.size() >= 40 && text.find_first_not_of("0123456789abcdefABCDEF") >= 40;
   }
 
+  /** Git reads no ignore or attributes file as large as this. */
+  inline constexpr size_t GIT_RULES_SIZE = size_t{100} * 1024 * 1024;
+
   /** Each line of an ignore or attributes file to `each`, a UTF-8 BOM and CRLF endings as git reads them. */
   template <typename Each>
   inline void git_each_line_(std::string_view text, const Each & each) {
@@ -424,7 +450,8 @@ namespace fast_fs_hash {
       if (lineEnd > pos && text[lineEnd - 1] == '\r') {
         --lineEnd;
       }
-      each(text.substr(pos, lineEnd - pos));
+      const std::string_view line = text.substr(pos, lineEnd - pos);
+      each(line.substr(0, line.find('\0')));  // to git a line ends there
       pos = end + 1;
     }
   }
@@ -452,11 +479,12 @@ namespace fast_fs_hash {
   inline std::string git_folder_path_(const std::string & path, GitFileStamp * stamp = nullptr) {
     struct attrlist asked{};
     asked.bitmapcount = ATTR_BIT_MAP_COUNT;
-    asked.commonattr = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_FILEID | ATTR_CMN_FULLPATH;
+    asked.commonattr = ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_OWNERID | ATTR_CMN_FILEID | ATTR_CMN_FULLPATH;
     struct __attribute__((packed)) {
       uint32_t size;
       dev_t device;
       fsobj_type_t type;
+      uid_t owner;
       uint64_t ino;
       attrreference_t name;
       char text[PATH_MAX];
@@ -467,7 +495,7 @@ namespace fast_fs_hash {
       return std::string();
     }
     if (stamp != nullptr) {
-      *stamp = git_folder_stamp_(static_cast<uint64_t>(got.device), got.ino);
+      *stamp = git_folder_stamp_(static_cast<uint64_t>(got.device), got.ino, static_cast<uint64_t>(got.owner));
     }
     const char * const real = reinterpret_cast<const char *>(&got.name) + got.name.attr_dataoffset;
     return std::string(real, got.name.attr_length - 1);
@@ -546,8 +574,10 @@ namespace fast_fs_hash {
 
   /** Goes on from `out`, a folder whose links are followed (empty: `/`), by the names of `rest`, following links as git
    *  does, each other name kept as written (realpath gives the one on disk where the file system folds); false when it
-   *  does not resolve. `links`: those followed so far. */
-  inline bool git_follow_(std::string & out, std::string rest, [[maybe_unused]] int & links) {
+   *  does not resolve. `links`: those followed so far; `unmade`: the last name may be of nothing. */
+  inline bool git_follow_(
+    std::string & out, std::string rest, [[maybe_unused]] int & links, [[maybe_unused]] bool unmade = false
+  ) {
 #ifdef _WIN32
     out = git_realpath_(out.empty() ? rest : out + "/" + rest);
     return !out.empty();
@@ -568,7 +598,7 @@ namespace fast_fs_hash {
       out.append("/").append(name);
       const ssize_t len = ::readlink(out.c_str(), target, sizeof(target));
       if (len < 0) {
-        if (errno != EINVAL) {
+        if (errno != EINVAL && !(unmade && errno == ENOENT && end == rest.size())) {
           return false;
         }
         continue;  // no link
@@ -585,10 +615,20 @@ namespace fast_fs_hash {
   }
 
   /** The absolute `path` by git_follow_; empty when it does not resolve. */
-  inline std::string git_follow_links_(const std::string & path) {
+  inline std::string git_follow_links_(const std::string & path, bool unmade = false) {
     std::string out;
     int links = 0;
-    return git_follow_(out, path, links) ? out : std::string();
+    if (git_follow_(out, path, links, unmade)) {
+      return out.empty() ? "/" : out;
+    }
+#ifdef _WIN32
+    const size_t slash = path.find_last_of('/');
+    if (unmade && slash != std::string::npos && slash + 1 < path.size()) {
+      out = git_realpath_(path.substr(0, slash + 1));
+      return out.empty() ? out : out + (out.ends_with('/') ? "" : "/") + path.substr(slash + 1);
+    }
+#endif
+    return std::string();
   }
 
   /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */
@@ -724,10 +764,19 @@ namespace fast_fs_hash {
     }
 
     /** git_real_folder_'s, with which folder that is. */
-    std::string folder(const std::string & path) { return this->answer_(Question::FOLDER, path).text; }
+    std::string folder(const std::string & path, GitFileStamp * stamp = nullptr) {
+      const auto & answer = this->answer_(Question::FOLDER, path);
+      if (stamp != nullptr) {
+        *stamp = answer.stamp;
+      }
+      return answer.text;
+    }
 
     /** git_realpath_'s. */
     std::string real(const std::string & path) { return this->answer_(Question::REAL, path).text; }
+
+    /** git_follow_links_'s, the last name there or not. */
+    std::string followed(const std::string & path) { return this->answer_(Question::FOLLOWED, path).text; }
 
     /** git_entry_kind_'s. */
     GitEntryKind kind(const std::string & path) {
@@ -773,7 +822,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, STAT, FOLDER, REAL, KIND, LINK, SEARCHABLE };
+    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, STAT, FOLDER, REAL, FOLLOWED, KIND, LINK, SEARCHABLE };
 
     struct Asked {
       Question question;
@@ -810,10 +859,11 @@ namespace fast_fs_hash {
       switch (question) {
         case Question::FILE: stamp = git_stamp_(path, false); break;
         case Question::OWN_FILE: stamp = git_stamp_(path, true); break;
-        case Question::ENTRY: stamp = git_stamp_(path, false, true); break;
+        case Question::ENTRY: stamp = git_entry_stamp_(path); break;
         case Question::STAT: stamp = git_stat_stamp_(path); break;
         case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
         case Question::REAL: text = git_realpath_(path); break;
+        case Question::FOLLOWED: text = git_follow_links_(path, true); break;
         case Question::KIND: stamp.ino = static_cast<uint64_t>(git_entry_kind_(path)); break;
         case Question::LINK: text = git_link_(path); break;
         case Question::SEARCHABLE: stamp.present = git_searchable_(path); break;

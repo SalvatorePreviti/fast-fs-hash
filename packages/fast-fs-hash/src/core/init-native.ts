@@ -86,6 +86,14 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   shallowFile: string | undefined;
   /** GIT_REPLACE_REF_BASE; `null`: git replaces no object. */
   replaceBase: string | null | undefined;
+  /** TZ. */
+  timeZone: string | undefined;
+  /** GIT_TEST_DATE_NOW. */
+  dateNow: string | undefined;
+  /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's; empty when unset. */
+  otherOwner: string;
+  /** SUDO_UID: whose repositories root opens beside its own; empty when unset. */
+  sudoUser: string;
 }
 
 /** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */

@@ -156,7 +156,7 @@ describe("questions about pairs of commits", () => {
       expect(git.open(dir).isAncestorSync("b4", "b3")).toBe(false);
       expect(git.open(dir).aheadBehindSync("b3", "b4")).toEqual({ ahead: 4, behind: 1 });
       expect(git.open(dir).aheadBehindSync("v1", "b1")).toEqual({ ahead: 0, behind: 0 });
-      for (const revision of ["of-tree", "b1^{tree}", "none", "@{1}", "f".repeat(64)]) {
+      for (const revision of ["of-tree", "b1^{tree}", "none", ":/one", "f".repeat(64)]) {
         expect(git.open(dir).mergeBasesSync(revision, "b1"), revision).toBeNull();
         expect(git.open(dir).isAncestorSync("b1", revision), revision).toBeNull();
         expect(git.open(dir).aheadBehindSync(revision, "b1"), revision).toBeNull();
@@ -191,7 +191,7 @@ describe("GitRepository.log", () => {
     expect(git.open(dir).logSync({ from: [] })).toEqual([]);
     same({ from: ["b90", "b90^{tree}"] }, "b90", "b90^{tree}");
     expect(same({ from: "b90^{tree}" }, "b90^{tree}")).toEqual([]);
-    for (const from of ["none", "@{1}", "f".repeat(64)]) {
+    for (const from of ["none", ":/one", "f".repeat(64)]) {
       expect(git.open(dir).logSync({ from }), from).toBeNull();
       expect(git.open(dir).logSync({ not: from }), from).toBeNull();
     }
@@ -305,7 +305,7 @@ describe("GitRepository.mergedInto", () => {
     git.run(dir, ["update-ref", "refs/heads/missing", missing]);
     rmSync(join(dir, ".git/objects", missing.slice(0, 2), missing.slice(2)), { force: true });
     expect(repository.mergedIntoSync("b99")!.map((ref) => ref.name)).not.toContain("refs/heads/missing");
-    for (const mergedInto of ["tree", "none", "@{1}"]) {
+    for (const mergedInto of ["tree", "none", ":/one"]) {
       expect(git.open(dir).mergedIntoSync(mergedInto), mergedInto).toBeNull();
     }
   });

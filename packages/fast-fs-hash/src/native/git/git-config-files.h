@@ -10,6 +10,7 @@
 #include "core/glob.h"
 #include "core/includes.h"
 #include "git/git-config-env.h"
+#include "git/git-config-refusals.h"
 #include "git/git-files.h"
 #include "git/git-reftable-core.h"
 
@@ -68,9 +69,14 @@ namespace fast_fs_hash {
     std::string configSystemFile;  // GIT_CONFIG_SYSTEM, when hasConfigSystemFile
     bool hasConfigSystemFile = false;
     bool noSystem = false;  // GIT_CONFIG_NOSYSTEM
-    bool attrNoSystem = false;  // GIT_ATTR_NOSYSTEM
-    bool acrossFilesystem = false;  // GIT_DISCOVERY_ACROSS_FILESYSTEM
+    std::optional<bool> attrNoSystem = false;  // GIT_ATTR_NOSYSTEM; nullopt: git fails where it reads attributes
+    std::optional<bool> acrossFilesystem =
+      false;  // GIT_DISCOVERY_ACROSS_FILESYSTEM; nullopt: where it looks for a .git
+    std::string otherOwner;  // GIT_TEST_ASSUME_DIFFERENT_OWNER: every repository is another user's to git
+    std::string sudoUser;  // SUDO_UID
     GitConfigEnv config;  // the entries set beside the files
+    std::optional<std::string> timeZone;  // TZ
+    std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
   };
 
   /** git's system files for a GitEnv (git_system_files_), each in git's order. */
@@ -217,7 +223,7 @@ namespace fast_fs_hash {
   inline GitSystemFiles git_system_files_(const GitEnv & env) {
     GitSystemFiles files;
     const GitSystemDirs dirs =
-      env.noSystem && env.attrNoSystem ? GitSystemDirs() : git_system_dirs_(env.path, env.developerDir);
+      env.noSystem && env.attrNoSystem.value_or(true) ? GitSystemDirs() : git_system_dirs_(env.path, env.developerDir);
     if (!env.noSystem) {
       files.git = dirs.git;
       if (!dirs.share.empty()) {
@@ -231,7 +237,7 @@ namespace fast_fs_hash {
         files.config.push_back(dirs.etc + "/gitconfig");
       }
     }
-    if (!env.attrNoSystem) {
+    if (!env.attrNoSystem.value_or(true)) {
       for (const std::string * dir : {&dirs.share, &dirs.etc}) {
         if (!dir->empty()) {
           files.attributes.push_back(*dir + "/gitattributes");
@@ -246,12 +252,6 @@ namespace fast_fs_hash {
 
   /** git's include depth limit (git stops with an error past it; the watcher follows no deeper include). */
   inline constexpr int GIT_CONFIG_MAX_INCLUDE_DEPTH = 10;
-
-  /** What git makes of the core.ignoreCase, core.excludesFile and core.attributesFile of a config. */
-  enum class GitRulesConfig : uint8_t {
-    TAKEN,
-    REFUSED,  // git fails, even where a later entry sets the key again
-  };
 
   /** The git config values a watcher or a status query reads; a file read later overrides what an earlier one set.
    */
@@ -274,11 +274,13 @@ namespace fast_fs_hash {
     std::string attributesFile;  // core.attributesFile, as excludesFile
     bool attrTree = false;  // attr.tree: git reads the tree's attributes from a commit, not from disk
     bool commitGraph = true;  // core.commitGraph
-    std::optional<bool> replaceRefs = true;  // core.useReplaceRefs, none where git refuses it
+    bool replaceRefs = true;  // core.useReplaceRefs
     bool sparseCheckout = false;  // core.sparseCheckout
     bool sparseExpectsFiles = false;  // sparse.expectFilesOutsideOfPatterns
-    GitRulesConfig rules = GitRulesConfig::TAKEN;
   };
+
+  /** What a path of the config starts with where git takes a missing file for none. */
+  inline constexpr std::string_view GIT_OPTIONAL_PATH = ":(optional)";
 
   /** What came of git_expand_path_: UNTOLD: only git knows where it is installed; REFUSED: git fails. */
   enum class GitExpanded : uint8_t { DONE, UNTOLD, REFUSED };
@@ -335,9 +337,8 @@ namespace fast_fs_hash {
     if (value == nullptr) {
       return unset;
     }
-    constexpr std::string_view marker = ":(optional)";
-    const bool optional = value->starts_with(marker);
-    const std::string named = value->substr(optional ? marker.size() : 0);
+    const bool optional = value->starts_with(GIT_OPTIONAL_PATH);
+    const std::string named = value->substr(optional ? GIT_OPTIONAL_PATH.size() : 0);
     if (named.starts_with('~') || named.starts_with("%(prefix)/")) {
       return std::nullopt;  // not expanded
     }
@@ -361,18 +362,22 @@ namespace fast_fs_hash {
     return value.size() == word.size() && watch_equal_n(value.data(), word.data(), word.size(), true);
   }
 
+  /** What the unit after a config's number shifts it by; -1: none git knows. */
+  inline int git_config_unit_(std::string_view unit) noexcept {
+    return unit.empty()                ? 0
+      : git_config_is_word_(unit, "k") ? 10
+      : git_config_is_word_(unit, "m") ? 20
+      : git_config_is_word_(unit, "g") ? 30
+                                       : -1;
+  }
+
   /** The int a config value is, as git_parse_int reads it: in base 16 or 8 where it starts so, with a unit k, m or g or
    *  none; nullopt where git fails. */
   inline std::optional<int> git_config_int_(const std::string & value) {
     char * end = nullptr;
     errno = 0;
     const long long number = std::strtoll(value.c_str(), &end, 0);
-    const std::string_view unit(end);
-    const int shift = unit.empty()     ? 0
-      : git_config_is_word_(unit, "k") ? 10
-      : git_config_is_word_(unit, "m") ? 20
-      : git_config_is_word_(unit, "g") ? 30
-                                       : -1;
+    const int shift = git_config_unit_(end);
     if (errno == ERANGE || end == value.c_str() || shift < 0) {
       return std::nullopt;
     }
@@ -380,6 +385,19 @@ namespace fast_fs_hash {
     const bool fits =
       number <= std::numeric_limits<int>::max() / factor && number >= std::numeric_limits<int>::min() / factor;
     return fits ? std::optional(static_cast<int>(number * factor)) : std::nullopt;
+  }
+
+  /** The unsigned long a config value is, as git_parse_ulong reads it: git_config_int_'s forms, with no minus. */
+  inline std::optional<unsigned long> git_config_ulong_(const std::string & value) {
+    char * end = nullptr;
+    errno = 0;
+    const unsigned long long number = std::strtoull(value.c_str(), &end, 0);
+    const int shift = git_config_unit_(end);
+    if (errno == ERANGE || end == value.c_str() || shift < 0 || value.find('-') != std::string::npos) {
+      return std::nullopt;
+    }
+    const bool fits = number <= std::numeric_limits<unsigned long>::max() >> static_cast<unsigned>(shift);
+    return fits ? std::optional(static_cast<unsigned long>(number << static_cast<unsigned>(shift))) : std::nullopt;
   }
 
   /** The boolean a config value is a word for (git_parse_maybe_bool_text), an empty one for false; nullopt: none. */
@@ -397,21 +415,21 @@ namespace fast_fs_hash {
     return std::nullopt;
   }
 
-  /** The boolean a config value is, by a word or a number (git_parse_maybe_bool); nullopt where git fails. */
-  inline std::optional<bool> git_config_truth_(const std::string & value) {
-    const std::optional<bool> word = git_config_bool_word_(value);
-    const std::optional<int> number = word ? std::nullopt : git_config_int_(value);
+  /** The boolean a config value is, by a word or a number (git_parse_maybe_bool), a bare key being true; nullopt where
+   *  git fails. */
+  inline std::optional<bool> git_config_truth_(const std::optional<std::string> & value) {
+    if (!value) {
+      return true;
+    }
+    const std::optional<bool> word = git_config_bool_word_(*value);
+    const std::optional<int> number = word ? std::nullopt : git_config_int_(*value);
     return number ? std::optional(*number != 0) : word;
   }
 
-  /** git_config_truth_ of a value, a bare key being true; false too where git fails. */
-  inline bool git_config_bool_(const std::string & value, bool bare) {
-    return bare || git_config_truth_(value).value_or(false);
-  }
-
-  /** Whether git takes an entry's value for a boolean. */
-  inline bool git_config_is_bool_(const std::optional<std::string> & value) {
-    return !value || git_config_truth_(*value).has_value();
+  /** Whether git fails to expand `value`, a path or an `:(optional)` one. */
+  inline bool git_config_refuses_path_(const std::string & value, const GitEnv & env) {
+    std::string path = value.substr(value.starts_with(GIT_OPTIONAL_PATH) ? GIT_OPTIONAL_PATH.size() : 0);
+    return git_expand_path_(path, env) == GitExpanded::REFUSED;
   }
 
   /** What a read of the config gives: the entries of some files, or no entry. */
@@ -420,6 +438,7 @@ namespace fast_fs_hash {
     LOCAL,  // the repository's own file, with what it includes
     WORKTREE,  // LOCAL's, then config.worktree
     FORMAT,  // the repository's format alone, by its own two files: no entry kept, no include followed
+    PROTECTED,  // ALL's but for the repository's own: what git reads before it opens one (git_protected_config)
   };
 
   /** Every entry of a config, for a query answering as git: the read ends where git would fail or only git can tell
@@ -432,6 +451,7 @@ namespace fast_fs_hash {
     bool unknown = false;  // an extension not read here
     bool reftable = false;  // extensions.refStorage is reftable
     std::optional<bool> bare;  // core.bare in the files git opens the repository by
+    GitConfigRefusals refusals;  // of every entry read, `list` holding it or not
 
     /** Whether git opens a repository of this `version`, as the latest git known here does: false for an extension not
      *  read here. Below 0 it looks at no extension. */
@@ -452,8 +472,9 @@ namespace fast_fs_hash {
         return value.has_value();
       }
       if (key == "core.bare") {
-        this->bare = git_config_bool_(value.value_or(std::string()), !value);
-        return git_config_is_bool_(value);
+        const std::optional<bool> truth = git_config_truth_(value);
+        this->bare = truth.value_or(false);
+        return truth.has_value();
       }
       if (worktreeFile) {
         return true;
@@ -462,7 +483,7 @@ namespace fast_fs_hash {
         return value && git_config_int_(*value);
       }
       if (key == "extensions.worktreeconfig" || key == "extensions.preciousobjects") {
-        return git_config_is_bool_(value);
+        return git_config_truth_(value).has_value();
       }
       const bool objects = key == "extensions.objectformat";
       if (objects || key == "extensions.refstorage") {
@@ -473,7 +494,7 @@ namespace fast_fs_hash {
       const bool noop = key == "extensions.noop-v1";
       if (noop || key == "extensions.relativeworktrees" || key == "extensions.submodulepathconfig") {
         this->needsVersion1 = true;
-        return noop || git_config_is_bool_(value);
+        return noop || git_config_truth_(value).has_value();
       }
       if (key == "extensions.objectstorage") {
         this->needsVersion1 = true;
@@ -530,6 +551,9 @@ namespace fast_fs_hash {
   inline bool git_include_by_gitdir_(
     std::string pattern, bool fold, const std::string & configPath, GitReads & reads, const GitConfigScope & scope
   ) {
+    if (scope.gitDir.empty()) {
+      return false;  // git has opened none yet
+    }
     if (pattern == "~" || pattern.starts_with("~/")) {
       if (scope.env.home.empty()) {
         return false;
@@ -753,7 +777,13 @@ namespace fast_fs_hash {
         this->section_ = Section::INCLUDE;
       }
       this->listed_ = this->scope_.entries != nullptr;
+      if (this->listed_) {
+        this->refused_ = git_refused_section_(this->prefix_);
+      }
       if (this->listed_ && this->scope_.entries->formatOnly() && this->section_ != Section::CORE) {
+        if (this->section_ == Section::INCLUDE || this->section_ == Section::INCLUDE_IF) {
+          this->scope_.entries->refusals.forgetLast();
+        }
         // An extension's section may have a subsection, as any: none git knows does.
         this->listed_ = this->prefix_.starts_with("extensions.");
         this->section_ = this->section_ == Section::EXTENSIONS ? this->section_ : Section::OTHER;
@@ -763,9 +793,18 @@ namespace fast_fs_hash {
     /** Takes an entry of the section, `key` in lower case, `bare`: with no value. An included file is read where its
      *  include stands. False where the read must end. */
     bool take(const std::string & key, std::string value, bool bare) {
+      const auto given = [&] {
+        return bare ? std::nullopt : std::optional(value);
+      };
+      // One git refuses is false: `refusals` has it, for who answers as git
+      const auto truth = [&] {
+        return git_config_truth_(given()).value_or(false);
+      };
+      if (!this->refused_.empty()) {
+        this->scope_.entries->refusals.take(this->refused_, key, given, this->scope_.env);
+      }
       if (this->listed_) {
-        const GitConfigEntry & entry =
-          this->scope_.entries->list.emplace_back(this->prefix_ + key, bare ? std::nullopt : std::optional(value));
+        const GitConfigEntry & entry = this->scope_.entries->list.emplace_back(this->prefix_ + key, given());
         if (
           this->role_ != GitConfigRole::OTHER &&
           !this->scope_.entries->takeFormat(entry, this->role_ == GitConfigRole::WORKTREE)
@@ -777,25 +816,21 @@ namespace fast_fs_hash {
       if (this->section_ == Section::CORE && key == "excludesfile") {
         this->takeCoreFile_(value, bare, this->config_.hasExcludesFile, this->config_.excludesFile);
       } else if (this->section_ == Section::CORE && key == "ignorecase") {
-        this->config_.ignoreCase = git_config_bool_(value, bare) ? 1 : 0;
-        if (!bare && !git_config_is_bool_(value)) {
-          this->config_.rules = GitRulesConfig::REFUSED;
-        }
+        this->config_.ignoreCase = truth() ? 1 : 0;
       } else if (this->section_ == Section::CORE && key == "filemode") {
-        this->config_.fileMode = git_config_bool_(value, bare);
+        this->config_.fileMode = truth();
       } else if (this->section_ == Section::CORE && key == "trustctime") {
-        this->config_.trustCtime = git_config_bool_(value, bare);
+        this->config_.trustCtime = truth();
       } else if (this->section_ == Section::CORE && key == "checkstat" && !bare) {
         this->config_.checkStatMinimal = git_config_is_word_(value, "minimal");
       } else if (this->section_ == Section::CORE && key == "symlinks") {
-        this->config_.symlinks = git_config_bool_(value, bare);
+        this->config_.symlinks = truth();
       } else if (this->section_ == Section::CORE && key == "autocrlf") {
-        this->config_.autocrlf =
-          static_cast<int8_t>(git_config_is_word_(value, "input") || git_config_bool_(value, bare) ? 1 : 0);
+        this->config_.autocrlf = static_cast<int8_t>(git_config_is_word_(value, "input") || truth() ? 1 : 0);
       } else if (this->section_ == Section::CORE && key == "precomposeunicode") {
-        this->config_.precomposeUnicode = git_config_bool_(value, bare);
+        this->config_.precomposeUnicode = truth();
       } else if (this->section_ == Section::CORE && key == "bare" && this->role_ != GitConfigRole::OTHER) {
-        this->config_.bare = git_config_bool_(value, bare);
+        this->config_.bare = truth();
       } else if (this->section_ == Section::CORE && key == "worktree" && this->role_ != GitConfigRole::OTHER) {
         this->config_.worktree = std::move(value);
       } else if (this->section_ == Section::CORE && key == "attributesfile") {
@@ -803,13 +838,13 @@ namespace fast_fs_hash {
       } else if (this->section_ == Section::ATTR && key == "tree") {
         this->config_.attrTree = true;
       } else if (this->section_ == Section::CORE && key == "commitgraph") {
-        this->config_.commitGraph = git_config_bool_(value, bare);
+        this->config_.commitGraph = truth();
       } else if (this->section_ == Section::CORE && key == "usereplacerefs") {
-        this->config_.replaceRefs = bare ? true : git_config_truth_(value);
+        this->config_.replaceRefs = truth();
       } else if (this->section_ == Section::CORE && key == "sparsecheckout") {
-        this->config_.sparseCheckout = git_config_bool_(value, bare);
+        this->config_.sparseCheckout = truth();
       } else if (this->section_ == Section::SPARSE && key == "expectfilesoutsideofpatterns") {
-        this->config_.sparseExpectsFiles = git_config_bool_(value, bare);
+        this->config_.sparseExpectsFiles = truth();
       } else if (
         this->section_ == Section::CORE && key == "repositoryformatversion" && this->role_ == GitConfigRole::REPOSITORY
       ) {
@@ -817,7 +852,7 @@ namespace fast_fs_hash {
       } else if (this->section_ == Section::EXTENSIONS && key == "objectformat" && !bare) {
         this->config_.sha256 = value == "sha256";
       } else if (this->section_ == Section::EXTENSIONS && key == "worktreeconfig") {
-        this->config_.worktreeConfig = git_config_bool_(value, bare);
+        this->config_.worktreeConfig = truth();
       } else if (this->section_ == Section::REMOTE && key == "url" && this->scope_.collectUrls != nullptr) {
         if ((bare || this->scope_.inIncludeIf) && this->scope_.refuse()) {
           return false;  // git fails on either
@@ -870,13 +905,9 @@ namespace fast_fs_hash {
       if (this->scope_.entries != nullptr && this->scope_.entries->formatOnly()) {
         return;
       }
-      constexpr std::string_view marker = ":(optional)";
-      const size_t start = value.starts_with(marker) ? marker.size() : 0;
+      const size_t start = value.starts_with(GIT_OPTIONAL_PATH) ? GIT_OPTIONAL_PATH.size() : 0;
       std::string named = value.substr(start);
-      const GitExpanded expanded = bare ? GitExpanded::REFUSED : git_expand_path_(named, this->scope_.env);
-      if (expanded == GitExpanded::REFUSED) {
-        this->config_.rules = GitRulesConfig::REFUSED;  // whatever is asked
-      }
+      git_expand_path_(named, this->scope_.env);
       if (!bare) {
         has = true;
         file = value.substr(0, start) + named;
@@ -895,6 +926,7 @@ namespace fast_fs_hash {
     std::string condition_;  // Section::INCLUDE_IF's subsection
     std::string prefix_;  // the section's part of an entry's key
     bool listed_;  // the section's entries go to the scope's
+    std::span<const GitRefusedKey> refused_;  // the section's keys git refuses a value of
   };
 
   /** Gives `reader` each section and each entry of `text`, in git-config(1)'s syntax, in their order: section() and
@@ -1164,7 +1196,8 @@ namespace fast_fs_hash {
         config.worktree.reset();
       }
     };
-    if (scope.entries != nullptr && scope.entries->of != GitConfigFiles::ALL) {
+    const bool shielded = scope.entries != nullptr && scope.entries->of == GitConfigFiles::PROTECTED;
+    if (scope.entries != nullptr && scope.entries->of != GitConfigFiles::ALL && !shielded) {
       GitConfigEntries & entries = *scope.entries;
       own();
       if (config.worktreeConfig && !entries.failed) {
@@ -1179,14 +1212,16 @@ namespace fast_fs_hash {
           }
         }
       }
-      if (env.config.includes) {  // not listed, but git fails where one does
+      if (!env.config.refused && !env.config.entries.empty()) {  // not listed, but git fails where one does
         GitConfig unused;
         GitConfigEntries unlisted;
         GitConfigScope apart{
           .env = env, .gitDir = gitDir, .commonDir = commonDir, .spelled = scope.spelled, .named = scope.named
         };
         apart.entries = &unlisted;
+        unlisted.refusals = std::move(entries.refusals);
         git_read_env_(env, unused, reads, apart);
+        entries.refusals = std::move(unlisted.refusals);
         if (apart.wantsUrls) {  // as git_read_configs_: every remote URL first, each hasconfig: condition taken as true
           std::vector<std::string> urls;
           apart.collectUrls = &urls;
@@ -1213,11 +1248,15 @@ namespace fast_fs_hash {
       }
     }
     scope.userFile = false;
-    own();
+    if (!shielded) {
+      own();
+    }
     if (config.worktreeConfig) {
       git_config_read_(gitDir + "/config.worktree", config, reads, scope, GitConfigRole::WORKTREE);
     }
-    if (!env.config.refused && !env.config.entries.empty()) {
+    // Who answers though git fails leaves the entries out; GitConfigRefusals tells it to the others
+    const bool refused = env.config.refused || (scope.entries == nullptr && env.config.bareRefused);
+    if (!refused && !env.config.entries.empty()) {
       git_read_env_(env, config, reads, scope);
     }
   }
@@ -1266,6 +1305,7 @@ namespace fast_fs_hash {
       git_read_configs_once_(env, system, xdgGit, unused, collected, collect, gitDir, commonDir);
       if (entries != nullptr) {
         entries->list.clear();
+        entries->refusals = {};
         entries->failed = entries->failed || unlisted.failed;
       }
       reads.cut(mark);

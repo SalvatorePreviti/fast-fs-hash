@@ -465,16 +465,15 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     expect(none.logSync()).toHaveLength(4);
 
     const env = { ...cases.env, ...set("bogus") };
-    const refused = [["log"], ["cat-file", "-p", "HEAD"], ["diff", "HEAD~1", "HEAD"], ["status"]];
-    expect(await Promise.all(refused.map((args) => cases.ask(dir, args, env)))).toEqual([null, null, null, null]);
-    const repository = cases.repository(dir, env);
-    const diff = repository.diffSync({ from: "HEAD~1", to: "HEAD" });
-    expect([repository.logSync(), repository.treeSync("HEAD"), diff, repository.changesSync()]).toEqual([
-      null,
-      null,
-      null,
-      null,
-    ]);
+    const refused = [["log"], ["ls-tree", "HEAD"], ["diff", "HEAD~1", "HEAD"], ["status"], ["ls-files"]];
+    for (const asked of [env, { ...env, GIT_REPLACE_REF_BASE: "refs/nosuch/" }]) {
+      const said = await Promise.all(refused.map((args) => cases.ask(dir, args, asked)));
+      expect(said).toEqual([null, null, null, null, null]);
+      const repository = cases.repository(dir, asked);
+      const diff = repository.diffSync({ from: "HEAD~1", to: "HEAD" });
+      const ours = [repository.logSync(), repository.treeSync("HEAD"), diff, repository.changesSync()];
+      expect([...ours, repository.trackedSync()]).toEqual([null, null, null, null, null]);
+    }
   });
 
   it("fails where a replacement is no object, and reads an object missing that another replaces", async () => {

@@ -116,9 +116,8 @@ namespace fast_fs_hash {
       if (*of->remote != ".") {
         return GitFound::NONE;
       }
-      const std::string line = refs.find(*of->merge);
-      const bool found = !line.empty() && line[0] != ' ';
-      ref = found ? line.substr(line.rfind(' ') + 1) : *of->merge;  // the last one named: what a symbolic one ends at
+      ref = refs.findSole(*of->merge, !this->warnAmbiguous_);
+      ref = ref.empty() ? *of->merge : ref;
       return refs.failed() ? GitFound::UNTOLD : GitFound::YES;
     }
 
@@ -265,6 +264,9 @@ namespace fast_fs_hash {
         this->credentials_ = value.value_or(std::string());
         return value.has_value();
       }
+      if (key == "core.warnambiguousrefs") {
+        this->warnAmbiguous_ = git_config_truth_(value).value_or(true);
+      }
       return key != "push.default" || (value && this->takeMode_(*value));
     }
 
@@ -300,10 +302,11 @@ namespace fast_fs_hash {
         return std::ranges::find(names, name) != names.end();
       };
       if (isOneOf({"mirror", "skipdefaultupdate", "skipfetchall", "prune", "prunetags"})) {
+        const std::optional<bool> truth = git_config_truth_(value);
         if (name == "mirror") {
-          at->mirror = git_config_bool_(value.value_or(std::string()), !value);
+          at->mirror = truth.value_or(false);
         }
-        return git_config_is_bool_(value);
+        return truth.has_value();
       }
       if (!value) {
         return !isOneOf(
@@ -452,6 +455,7 @@ namespace fast_fs_hash {
     std::optional<std::string> pushDefault_;
     std::optional<std::string> credentials_;  // transfer.credentialsInUrl
     Push mode_ = Push::SIMPLE;
+    bool warnAmbiguous_ = true;  // core.warnAmbiguousRefs: where false git looks for one ref alone
     bool valid_ = false;
   };
 

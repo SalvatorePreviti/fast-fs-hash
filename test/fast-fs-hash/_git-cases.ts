@@ -144,8 +144,8 @@ export class GitCases {
       const child = execFile("git", args, options, (error, out, said) => {
         if (error === null || error.code === 1) {
           done(out);
-        } else if (typeof error.code === "number") {
-          this.failure = `git ${args.join(" ")}: exit ${error.code}: ${said.toString().trimEnd()}`;
+        } else if (typeof error.code === "number" || error.signal) {
+          this.failure = `git ${args.join(" ")}: exit ${error.code ?? error.signal}: ${said.toString().trimEnd()}`;
           done(null);
         } else {
           failed(error);
@@ -471,6 +471,27 @@ export class GitCases {
       prefixes.map((prefix, i) => [prefix, lists[i]]),
     );
     return lists.at(-1) ?? [];
+  }
+
+  /** The id git gives each of `revisions`, asked one by one in `root`, null where it fails: as GitRepository does. */
+  public async expectRevisions(
+    root: string,
+    revisions: readonly string[],
+    env: Env = this.env,
+    opens = true, // whether git takes the config
+  ): Promise<(string | null)[]> {
+    const ids = await Promise.all(
+      revisions.map(async (revision) => {
+        const said = await this.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
+        return said?.toString().match(/^[0-9a-f]{40,64}$/m)?.[0] ?? null;
+      }),
+    );
+    const answer = this.repository(root, env).resolveSync(revisions);
+    expect(answer !== null, root).toBe(opens);
+    const ours = answer ?? revisions.map(() => null);
+    const shown = (of: readonly (string | null | undefined)[]) => revisions.map((name, i) => `${name} = ${of[i]}`);
+    expect(shown(ours), root).toEqual(shown(ids));
+    return ids;
   }
 
   /** The refs git for-each-ref lists at and below `prefix`; null where it fails. */
