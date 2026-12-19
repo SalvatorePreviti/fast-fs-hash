@@ -144,8 +144,8 @@ export class GitCases {
       const child = execFile("git", args, options, (error, out, said) => {
         if (error === null || error.code === 1) {
           done(out);
-        } else if (typeof error.code === "number") {
-          this.failure = `git ${args.join(" ")}: exit ${error.code}: ${said.toString().trimEnd()}`;
+        } else if (typeof error.code === "number" || error.signal) {
+          this.failure = `git ${args.join(" ")}: exit ${error.code ?? error.signal}: ${said.toString().trimEnd()}`;
           done(null);
         } else {
           failed(error);

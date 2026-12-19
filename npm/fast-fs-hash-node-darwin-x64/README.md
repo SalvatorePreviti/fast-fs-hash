@@ -706,6 +706,9 @@ the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands t
 There is no answer where
 
 - `root` is no folder or in no repository, or the repository has a format or an extension this library does not read;
+- the repository belongs to another user and `safe.directory` does not name it, or it is found by its own folder where
+  `safe.bareRepository` is `explicit` (git 3's default, not followed), as git judges both: by the system's, the user's and
+  the environment's config, never the repository's own, and not where `GIT_DIR` names it;
 - `GIT_COMMON_DIR` names another repository's directory, `core.worktree` leads to no folder, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
 - for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` against the work tree: there is no
@@ -714,8 +717,7 @@ There is no answer where
   include only git can follow.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
-and later, which read its `.gitattributes`. A repository git refuses for its owner (`safe.directory`) is read, and so is
-a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`).
+and later, which read its `.gitattributes`.
 
 #### Git status of named files
 

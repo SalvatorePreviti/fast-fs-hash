@@ -10,6 +10,7 @@
 #include "git/GitIgnoreRules.h"
 #include "git/git-asked-paths.h"
 #include "git/git-config-files.h"
+#include "git/git-owner.h"
 #include "git/git-files.h"
 
 #include <algorithm>
@@ -121,11 +122,8 @@ namespace fast_fs_hash {
     /** open() for an answer git gives by the whole config or not at all: null too where git fails on it or only git can
      *  tell. */
     std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files) {
-      for (const std::string * path :
-           {&this->env.home, &this->env.xdgConfigHome, &this->env.configGlobal, &this->env.configSystemFile}) {
-        if (!path->empty() && !git_absolute_(*path)) {
-          return nullptr;  // relative to the folder git runs in
-        }
+      if (!this->filesKnown_()) {
+        return nullptr;
       }
       std::shared_ptr<const GitSettings> settings = this->open(files);
       return settings != nullptr && settings->opens() ? settings : nullptr;
@@ -161,6 +159,15 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** Whether the user's config files are, not named from the folder git runs in. */
+    bool filesKnown_() const {
+      const auto known = [](const std::string & path) {
+        return path.empty() || git_absolute_(path);
+      };
+      return known(this->env.home) && known(this->env.xdgConfigHome) && known(this->env.configGlobal) &&
+        known(this->env.configSystemFile);
+    }
+
     /** Something read, kept for the calls after. */
     template <typename Part>
     struct Slot {
@@ -293,7 +300,7 @@ namespace fast_fs_hash {
     /** `path` of the environment, from the folder git runs in when relative. */
     static std::string inRoot_(const GitPlace & place, const std::string & path) { return from_(place.root, path); }
 
-    std::shared_ptr<const GitPlace> find_() const {
+    std::shared_ptr<const GitPlace> find_() {
       for (const std::optional<std::string> * path :
            {&this->env.gitDir, &this->env.commonDir, &this->env.workTree, &this->env.objects}) {
         if (*path && (*path)->empty()) {
@@ -368,7 +375,7 @@ namespace fast_fs_hash {
     /** The innermost repository at or above the root, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). The
      *  volumes it compares are not asked of `place.reads`: a stat a folder at each call, for a mount made in between.
      */
-    bool discover_(GitPlace & place) const {
+    bool discover_(GitPlace & place) {
       const std::string & root = place.root;
       const size_t ceiling = this->env.ceilings.empty() ? 0 : git_ceiling_(root, this->env.ceilings);
 #ifndef _WIN32
@@ -393,7 +400,7 @@ namespace fast_fs_hash {
           static_cast<GitDirs &>(place) = std::move(*dirs);
           place.treeless = treeless;
           place.top = treeless ? std::string() : folder.empty() ? "/" : folder;
-          return true;
+          return this->safe_(place, folder.empty() ? "/" : folder, dotGit, !treeless && !entry.folder());
         }
         const size_t slash = length == 0 ? std::string::npos : root.rfind('/', length - 1);
         if (slash == std::string::npos || (ceiling != 0 && slash <= ceiling)) {
@@ -409,6 +416,28 @@ namespace fast_fs_hash {
 #endif
         length = slash;
       }
+    }
+
+    /** Whether git goes into the repository it found at `folder`, by that itself where `place` is treeless, else by the
+     *  `dotGit` there, a file if `named`: it is the user's, or the config lets it (setup.c ensure_valid_ownership). Of
+     * a kept one a new owner is seen where a folder `place.reads` asks of has it, the top only where that is the root.
+     */
+    bool safe_(GitPlace & place, const std::string & folder, const std::string & dotGit, bool named) {
+      const std::string & other = this->env.otherOwner;
+      if (!git_config_is_bool_(other)) {
+        return false;
+      }
+      const bool own = !git_config_bool_(other, false) && git_is_own_(folder, this->env) &&
+        (place.treeless || git_is_own_(dotGit, this->env)) &&
+        (!named || git_is_own_(git_realpath_(place.gitDir), this->env));
+      if (own && !place.treeless) [[likely]] {
+        return true;
+      }
+      if (!this->filesKnown_()) {
+        return false;
+      }
+      GitSafeConfig config(this->env, this->system(), this->xdgGit, place.reads);
+      return (!place.treeless || config.takesBare(folder)) && (own || config.names(folder, place.root));
     }
 
     /** The top as the folder asked spells it, whose paths a caller gives, where git finds it on that one's way; else

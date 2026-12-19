@@ -58,6 +58,8 @@ namespace fast_fs_hash {
       .noSystem = git_config_bool_(noSystem, false),
       .attrNoSystem = git_config_bool_(str(value.Get("attrNoSystem")), false),
       .acrossFilesystem = git_config_bool_(str(value.Get("acrossFilesystem")), false),
+      .otherOwner = str(value.Get("otherOwner")),
+      .sudoUser = str(value.Get("sudoUser")),
     };
 #ifdef _WIN32
     // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for

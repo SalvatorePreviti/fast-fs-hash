@@ -339,6 +339,9 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *
  * Every method answers `null` (for a list of paths, each of them `null` or `"unknown"`) where:
  * - `root` is no folder, git finds no repository from there, or the environment names one git refuses;
+ * - the repository is another user's and no `safe.directory` names it, or is found by its own folder where
+ *   `safe.bareRepository` is `explicit` (git 3's default, not followed): by the config of the system, the user and the
+ *   environment, and not where `GIT_DIR` names the repository. {@link config} too, where git lists the user's files;
  * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
  *   `refStorage` with a path);
  * - `GIT_COMMON_DIR` names another repository's, where git itself reads half of each;
@@ -351,8 +354,6 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
  * a link to a folder below the top it is outside, as it is to git.
- *
- * A repository git refuses for its owner (`safe.directory`) or for being bare (`safe.bareRepository`) is read.
  *
  * @example
  * ```ts
@@ -379,8 +380,9 @@ export class GitRepository {
   }
 
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
-   *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, or a volume mounted between the work tree's top and
-   *  `root`. Calls under way end on what they have. */
+   *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and
+   *  `root`, or the owner of a folder: but for `root`, and on macOS and Linux a `.git`. Calls under way end on what they
+   *  have. */
   public clear(): void {
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
     this.#native = gitRepositoryCreate(this.root, this.#env.native, this.#revalidate);

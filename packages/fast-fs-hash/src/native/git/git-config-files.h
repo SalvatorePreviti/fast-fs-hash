@@ -67,6 +67,8 @@ namespace fast_fs_hash {
     bool noSystem = false;  // GIT_CONFIG_NOSYSTEM
     bool attrNoSystem = false;  // GIT_ATTR_NOSYSTEM
     bool acrossFilesystem = false;  // GIT_DISCOVERY_ACROSS_FILESYSTEM
+    std::string otherOwner;  // GIT_TEST_ASSUME_DIFFERENT_OWNER: every repository is another user's to git
+    std::string sudoUser;  // SUDO_UID
     GitConfigEnv config;  // the entries set beside the files
   };
 
@@ -395,6 +397,7 @@ namespace fast_fs_hash {
     LOCAL,  // the repository's own file, with what it includes
     WORKTREE,  // LOCAL's, then config.worktree
     FORMAT,  // the repository's format alone, by its own two files: no entry kept, no include followed
+    PROTECTED,  // ALL's but for the repository's own: what git reads before it opens one (git_protected_config)
   };
 
   /** Every entry of a config, for a query answering as git: the read ends where git would fail or only git can tell
@@ -507,6 +510,9 @@ namespace fast_fs_hash {
   inline bool git_include_by_gitdir_(
     std::string pattern, bool fold, const std::string & configPath, GitReads & reads, const GitConfigScope & scope
   ) {
+    if (scope.gitDir.empty()) {
+      return false;  // git has opened none yet
+    }
     if (pattern == "~" || pattern.starts_with("~/")) {
       if (scope.env.home.empty()) {
         return false;
@@ -1139,7 +1145,8 @@ namespace fast_fs_hash {
         config.worktree.reset();
       }
     };
-    if (scope.entries != nullptr && scope.entries->of != GitConfigFiles::ALL) {
+    const bool shielded = scope.entries != nullptr && scope.entries->of == GitConfigFiles::PROTECTED;
+    if (scope.entries != nullptr && scope.entries->of != GitConfigFiles::ALL && !shielded) {
       GitConfigEntries & entries = *scope.entries;
       own();
       if (config.worktreeConfig && !entries.failed) {
@@ -1188,7 +1195,9 @@ namespace fast_fs_hash {
       }
     }
     scope.userFile = false;
-    own();
+    if (!shielded) {
+      own();
+    }
     if (config.worktreeConfig) {
       git_config_read_(gitDir + "/config.worktree", config, reads, scope, GitConfigRole::WORKTREE);
     }
