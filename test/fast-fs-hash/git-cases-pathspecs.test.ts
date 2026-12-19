@@ -301,7 +301,6 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       [":(top"],
       [":(top\\,glob)a"],
       [":(prefix:x)a"],
-      [":(prefix:9)a"],
       [":(attr:)a"],
       ...Array.from("\"#%&',-;<=>@_`~", (mark) => [`:${mark}a`]),
     ];
@@ -318,6 +317,17 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       ["a\0"],
     ]) {
       expect([repository.diffSync({ pathspecs }), repository.changesSync({ pathspecs })]).toEqual([null, null]);
+    }
+  });
+
+  it("that count a prefix past their own end are refused, where git aborts", () => {
+    const repository = cases.repository(cases.repo({ a: "1" }));
+    const pathspecs = [":(prefix:9)a"];
+    expect(repository.diffSync({ pathspecs })).toBeNull();
+    expect(repository.diffSync({ from: "HEAD", to: "HEAD", pathspecs })).toBeNull();
+    expect(repository.diffSync({ to: INDEX, pathspecs })).toBeNull();
+    for (const untracked of ["all", "normal", "no"] as const) {
+      expect(repository.changesSync({ pathspecs, untracked })).toBeNull();
     }
   });
 

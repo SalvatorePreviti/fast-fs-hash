@@ -6,8 +6,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
-import type { GitEnd } from "./_run-git";
-import { askGitSync, GitKilled } from "./_run-git";
+import { askGitSync } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-config");
@@ -61,18 +60,10 @@ function tree(config: string | null, files: Record<string, string> = {}, head?: 
   return dir;
 }
 
-/** What git config --list says: its entries, or null when it fails, or crashes, as at a remote's URL of no value. */
+/** What git config --list says: its entries, or null when it fails. */
 function gitSays(dir: string, env: Env = envOf(dir), local = false): Entries {
   const args = local ? ["--local", "--includes"] : [];
-  let listed: GitEnd;
-  try {
-    listed = askGitSync(dir, ["config", ...args, "--list", "-z"], { env: { ...env, PWD: dir } });
-  } catch (error) {
-    if (error instanceof GitKilled) {
-      return null;
-    }
-    throw error;
-  }
+  const listed = askGitSync(dir, ["config", ...args, "--list", "-z"], { env: { ...env, PWD: dir } });
   if (listed.code !== 0) {
     return null;
   }
@@ -392,14 +383,12 @@ describe("GitRepository.config", () => {
     ["a file its hasconfig condition includes is broken, the URL its own", "", '[remote "o"]\nurl = x\n', "bad"],
     ["a file its hasconfig condition includes is broken, no URL matching", '[remote "o"]\nurl = y\n', "", "bad"],
     ["a file its hasconfig condition includes names a remote", "", "", "url"],
-    ["a remote's URL has no value, the condition the repository's", "asks", '[remote "o"]\nurl\n', "none"],
   ])(
     "answers null with local where git fails on config.worktree as it reads the URLs: %s",
     (_name, own, more, path) => {
-      const asks = `[includeIf "hasconfig:remote.*.url:x"]\npath = ${path}\n`;
       const version = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
-      const dir = tree(version + (own === "asks" ? asks : own), {
-        ".git/config.worktree": own === "asks" ? more : more + asks,
+      const dir = tree(version + own, {
+        ".git/config.worktree": `${more}[includeIf "hasconfig:remote.*.url:x"]\npath = ${path}\n`,
         ".git/bad": "[a\n",
         ".git/url": '[remote "p"]\nurl = y\n',
       });
@@ -410,6 +399,18 @@ describe("GitRepository.config", () => {
       }
     },
   );
+
+  it("answers null for a remote's URL of no value that a hasconfig condition asks for, where git crashes", () => {
+    const asks = '[includeIf "hasconfig:remote.*.url:x"]\npath = plain\n';
+    const bare = '[remote "o"]\nurl\n';
+    const plain = { ".git/plain": "[i]\nj = 1\n" };
+    const version = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
+    const dir = tree(version + asks, { ...plain, ".git/config.worktree": bare });
+
+    expect(ask(tree(bare + asks, plain))).toBeNull();
+    expect(ask(dir, envOf(dir), true)).toBeNull();
+    expect(ask(dir, envOf(dir), "worktree")).toBeNull();
+  });
 
   it('adds the entries of config.worktree to the repository\'s own with local: "worktree"', () => {
     const own = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
@@ -895,17 +896,14 @@ describe("GitRepository.config", () => {
     expect(ask(dotted)).toEqual(gitSays(dotted));
   });
 
-  it("asks for every remote's URL at each hasconfig condition, whatever its key, and answers null for a URL with no value", () => {
-    const url = { ".git/url": '[remote "p"]\nurl = y\n', ".git/plain": "[i]\nj = 1\n" };
-    const refused = [
+  it("asks for every remote's URL at each hasconfig condition, whatever its key", () => {
+    const url = { ".git/url": '[remote "p"]\nurl = y\n' };
+    const refused = tree(
       '[includeIf "gitdir:**"]\npath = url\n[includeIf "hasconfig:remote.*.url:x"]\nother = 1\n',
-      '[remote "o"]\nurl\n[includeIf "hasconfig:remote.*.url:x"]\npath = plain\n',
-    ];
-    for (const text of refused) {
-      const dir = tree(text, url);
-      expect(gitSays(dir), text).toBeNull();
-      expect(ask(dir), text).toBeNull();
-    }
+      url,
+    );
+    expect(gitSays(refused)).toBeNull();
+    expect(ask(refused)).toBeNull();
     for (const text of ['[remote "o"]\nurl\n', '[includeIf "hasconfig:remote.*.url:x"]\nother = 1\n']) {
       const dir = tree(text, url);
       expect(ask(dir), text).toHaveLength(1);
