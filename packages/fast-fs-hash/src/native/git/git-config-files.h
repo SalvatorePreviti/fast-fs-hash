@@ -69,6 +69,8 @@ namespace fast_fs_hash {
     bool attrNoSystem = false;  // GIT_ATTR_NOSYSTEM
     bool acrossFilesystem = false;  // GIT_DISCOVERY_ACROSS_FILESYSTEM
     GitConfigEnv config;  // the entries set beside the files
+    std::optional<std::string> timeZone;  // TZ
+    std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
   };
 
   /** git's system files for a GitEnv (git_system_files_), each in git's order. */

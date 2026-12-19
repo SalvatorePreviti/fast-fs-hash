@@ -11,23 +11,7 @@ afterAll(() => cases.clean());
 
 type Env = GitCases["env"];
 
-/** The id git gives each of `revisions`, asked one by one in `root`, null where it fails: as GitRepository does. */
-async function expectRevisions(
-  root: string,
-  revisions: readonly string[],
-  env: Env = cases.env,
-): Promise<(string | null)[]> {
-  const ids = await Promise.all(
-    revisions.map(async (revision) => {
-      const said = await cases.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
-      return said?.toString().match(/^[0-9a-f]{40,64}$/m)?.[0] ?? null;
-    }),
-  );
-  const ours = cases.repository(root, env).resolveSync(revisions)!;
-  const shown = (of: readonly (string | null | undefined)[]) => revisions.map((name, i) => `${name} = ${of[i]}`);
-  expect(shown(ours), root).toEqual(shown(ids));
-  return ids;
-}
+const expectRevisions = cases.expectRevisions.bind(cases);
 
 const FILES = { a: "1\n", "a~1": "2\n", "d/e/f": "3\n", "d/g": "4\n" };
 

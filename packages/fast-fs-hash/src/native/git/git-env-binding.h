@@ -31,8 +31,11 @@ namespace fast_fs_hash {
 #endif
       return path;
     };
-    const auto str = [](const Napi::Value & item) {
-      return item.IsString() ? item.As<Napi::String>().Utf8Value() : std::string();
+    const auto text = [](const Napi::Value & item) {
+      return item.IsString() ? std::optional(item.As<Napi::String>().Utf8Value()) : std::nullopt;
+    };
+    const auto str = [&text](const Napi::Value & item) {
+      return text(item).value_or(std::string());
     };
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
@@ -58,6 +61,8 @@ namespace fast_fs_hash {
       .noSystem = git_config_bool_(noSystem, false),
       .attrNoSystem = git_config_bool_(str(value.Get("attrNoSystem")), false),
       .acrossFilesystem = git_config_bool_(str(value.Get("acrossFilesystem")), false),
+      .timeZone = text(value.Get("timeZone")),
+      .dateNow = text(value.Get("dateNow")),
     };
 #ifdef _WIN32
     // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for

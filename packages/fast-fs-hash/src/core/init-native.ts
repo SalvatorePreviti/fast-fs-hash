@@ -82,6 +82,10 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   alternates: string | undefined;
   /** Whether git reads refs/replace; `null`: it reads other refs in their place. */
   replaced: boolean | null;
+  /** TZ. */
+  timeZone: string | undefined;
+  /** GIT_TEST_DATE_NOW. */
+  dateNow: string | undefined;
 }
 
 /** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */
