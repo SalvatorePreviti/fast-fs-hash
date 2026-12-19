@@ -446,6 +446,8 @@ describe("GitRepository where the environment names another repository's parts",
       cases.git(dir, "worktree", "add", "-q", `${dir}-linked`);
       cases.git(dir, "update-ref", "refs/worktree/w", "HEAD");
       cases.git(dir, "config", "by.name", String(i));
+      cases.puts(dir, { ".git/on-main": "[on]\n\tmain = 1\n" });
+      cases.git(dir, "config", "includeIf.onbranch:main.path", "on-main");
       alter(dir);
     }
     // each with the objects of both, as git status fails on a HEAD whose commit is missing
@@ -490,7 +492,8 @@ describe("GitRepository where the environment names another repository's parts",
       const env = { ...cases.env, GIT_COMMON_DIR: common };
       expect(await expectAll(own, own, env), common).toContain("refs/heads/only-0");
       const by = common.includes(basename(other)) ? "1" : "0";
-      expect(valuesOf(await cases.configEntries(own, false, env), "by.name"), common).toEqual([by]);
+      const entries = await cases.configEntries(own, false, env);
+      expect([valuesOf(entries, "by.name"), valuesOf(entries, "on.main")], common).toEqual([[by], ["1"]]);
     }
     const env = { ...cases.env, GIT_COMMON_DIR: `${other}/.git` };
     expect(await expectAll(`${own}-linked`, `${own}-linked`, env)).toContain("refs/heads/only-0");
@@ -543,6 +546,8 @@ describe("GitRepository where the environment names another repository's parts",
       ["files://none", undefined],
       ["files://none/deep", undefined],
     ];
+    const toSide = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${other}/.git` };
+    expect(valuesOf(await cases.configEntries(own, false, toSide), "on.main")).toEqual([]);
     for (const [storage, branch] of rows) {
       const env = { ...cases.env, GIT_REFERENCE_BACKEND: storage };
       for (const root of [own, `${own}/d`, linked]) {

@@ -601,6 +601,14 @@ namespace fast_fs_hash {
       bool unsure = false;  // the two are one command's, which only git can tell
     };
     std::function<Names(GitReads &)> names;  // asks for the work tree: only where one may match
+
+    /** Where the refs are when not by GitConfigScope's two folders: HEAD's, the shared ones'; empty: git fails. */
+    struct Refs {
+      std::string own;
+      std::string shared;
+      bool reftable = false;
+    };
+    std::function<Refs()> refs;  // none: in those two
   };
 
   /** `path` from `folder` when relative. */
@@ -779,7 +787,9 @@ namespace fast_fs_hash {
 
   /** The branch HEAD leads to in the reftable of `scope`'s git directory, born or not; empty: detached, or another ref.
    *  The tables' lists go to `reads`. */
-  inline std::string git_reftable_branch_(GitReads & reads, const GitConfigScope & scope) {
+  inline std::string git_reftable_branch_(
+    GitReads & reads, const GitConfigScope & scope, const GitConfigStart::Refs & refs
+  ) {
     GitConfig format;
     GitConfigEntries entries{.of = GitConfigFiles::FORMAT};
     GitConfigScope own{.env = scope.env, .gitDir = scope.gitDir, .commonDir = scope.commonDir, .entries = &entries};
@@ -787,7 +797,7 @@ namespace fast_fs_hash {
     git_config_read_(scope.commonDir + "/config", format, unused, own, GitConfigRole::REPOSITORY);
     std::string name = "HEAD";
     for (int links = 0; links < GIT_REF_LINKS_MAX; ++links) {
-      const std::string folder = (links == 0 ? scope.gitDir : scope.commonDir) + "/reftable";
+      const std::string folder = (links == 0 ? refs.own : refs.shared) + "/reftable";
       std::string list;
       reads.read(folder + "/tables.list", list);
       GitRefStack stack;
@@ -808,6 +818,16 @@ namespace fast_fs_hash {
    *  watcher's goes no further than HEAD, the one file it reads. */
   inline std::string git_head_branch_(GitReads & reads, const GitConfigScope & scope) {
     constexpr std::string_view blank = " \t\n\r";
+    const GitConfigStart::Refs refs = scope.start != nullptr && scope.start->refs
+      ? scope.start->refs()
+      : GitConfigStart::Refs{scope.gitDir, scope.commonDir};
+    if (refs.shared.empty()) {
+      scope.refuse();
+      return std::string();
+    }
+    if (refs.reftable) {
+      return git_reftable_branch_(reads, scope, refs);
+    }
     std::string name = "HEAD";
     std::string text;
     for (int links = 0; links < GIT_REF_LINKS_MAX; ++links) {
@@ -815,7 +835,7 @@ namespace fast_fs_hash {
         return git_branch_of_(name);
       }
       const bool own = links == 0 || git_ref_per_worktree_(name);
-      const std::string path = (own ? scope.gitDir : scope.commonDir) + "/" + name;
+      const std::string path = (own ? refs.own : refs.shared) + "/" + name;
       GitFileRead got = reads.read(path, text, scope.entries != nullptr);
 #ifndef _WIN32
       if (std::string target = got == GitFileRead::OTHER ? reads.link(path) : std::string(); !target.empty()) {
@@ -842,7 +862,7 @@ namespace fast_fs_hash {
       text.resize(text.find_last_not_of(blank) + 1);
       name.assign(text, std::min(text.find_first_not_of(blank, 4), text.size()));
       if (links == 0 && name == "refs/heads/.invalid") {
-        return git_reftable_branch_(reads, scope);  // a reftable repository's placeholder
+        return git_reftable_branch_(reads, scope, refs);  // a reftable repository's placeholder
       }
       if (!git_ref_name_valid_(name)) {
         return std::string();

@@ -233,7 +233,10 @@ namespace fast_fs_hash {
       return !settings->entries.failed;
     }
 
-    std::shared_ptr<const GitSettings> read_(const std::shared_ptr<const GitPlace> & at, GitConfigFiles files) {
+    /** `elsewhere`: the config puts the refs in another folder, whose HEAD an include hangs on. */
+    std::shared_ptr<const GitSettings> read_(
+      const std::shared_ptr<const GitPlace> & at, GitConfigFiles files, bool elsewhere = false
+    ) {
       auto settings = std::make_shared<GitSettings>();
       const GitPlace & place = *at;
       GitConfig & config = settings->config;
@@ -247,6 +250,14 @@ namespace fast_fs_hash {
       start.workTree = [&place](GitReads & reads) {
         return formatTop_(place, reads).top;
       };
+      if (elsewhere || this->env.refStorage || this->env.commonDir) [[unlikely]] {
+        start.refs = [this, &at] {
+          const std::shared_ptr<const GitSettings> format = this->read_(at, GitConfigFiles::FORMAT);
+          return format->entries.failed || format->refsFolder().empty()
+            ? GitConfigStart::Refs()
+            : GitConfigStart::Refs{format->ownRefs(at->gitDir), format->refsFolder(), format->reftable};
+        };
+      }
       if (files != GitConfigFiles::FORMAT && this->filesMove_()) [[unlikely]] {
         const FormatTop format = formatTop_(place, settings->reads);
         start.folder = format.holds ? format.top : place.root;
@@ -267,6 +278,9 @@ namespace fast_fs_hash {
       );
       settings->apart = settings->apart || settings->entries.entersApart;
       settings->entries.failed = !this->placeRefs_(*settings) || settings->entries.failed;
+      if (settings->entries.asksBranch && settings->refs && !start.refs) [[unlikely]] {
+        return this->read_(at, files, true);
+      }
       if (place.named || (!config.bare && !config.worktree)) {
         settings->top = place.top;
         settings->gone = place.gone;
@@ -330,8 +344,7 @@ namespace fast_fs_hash {
       return out;
     }
 
-    /** Finds the refs of `settings`, whose config is read: false where git knows no such storage, or where an include
-     *  hangs on a branch that is elsewhere than was looked. */
+    /** Finds the refs of `settings`, whose config is read: false where git knows no such storage. */
     bool placeRefs_(GitSettings & settings) const {
       const GitPlace & place = *settings.place;
       GitRefStorage storage;
@@ -344,12 +357,12 @@ namespace fast_fs_hash {
       }
       settings.reftable = storage.reftable;
       if (!storage.folder.empty()) {
-        // git crashes on a linked work tree's, its git directory named "."
-        settings.refs = place.refs != place.gitDir && this->givenGitDir_(place) == "."
+        // git crashes on a linked work tree's, its git directory named ".", but where it leaves that for a work tree
+        settings.refs = place.refs != place.gitDir && !place.named && this->givenGitDir_(place) == "."
           ? std::string()
           : settings.reads.followed(git_path_from_(place.refs, storage.folder));
       }
-      return !settings.entries.asksBranch || (!this->env.refStorage && !settings.refs && place.refs == place.commonDir);
+      return true;
     }
 
     /** GitConfigStart::gitDir. */
