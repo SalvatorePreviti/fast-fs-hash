@@ -248,6 +248,8 @@ describe("GitRepository and what git converts", () => {
       ],
       HZ: ["中", (text) => Buffer.from(text.replace(/中+/, (run) => `~{${"VP".repeat(run.length)}~}`))],
       "EUC-TW": ["一", (text) => Buffer.from(text.replaceAll("一", "\x8e\xa1\xc4\xa1"), "latin1")],
+      // Three bytes of one: more than the room first made for the text
+      "TIS-620": ["ก", (text) => Buffer.from(text.replaceAll("ก", "\xa1"), "latin1")],
       "UTF-7": ["中", (text) => Buffer.from(text.replace(/中+/, (run) => `+${base64(run)}-`))],
     };
     const names = Object.keys(encoded);
@@ -279,7 +281,7 @@ describe("GitRepository and what git converts", () => {
         root,
         rows.map(([name]) => name),
       );
-      expect([counted.clean > 15, counted.modified >= 52]).toEqual([true, true]); // not every iconv has all six
+      expect([counted.clean > 15, counted.modified >= 52]).toEqual([true, true]); // not every iconv has all seven
     });
 
     it("has its lines counted as git does", async () => {

@@ -81,7 +81,8 @@ namespace fast_fs_hash {
   };
 
 #ifndef _WIN32
-  /** The most bytes of a file decoded, held whole with its text: up to four times as much, where git holds as much. */
+  /** The most bytes of a file decoded, held whole with the room for its text, twice as much, doubled where
+   *  an encoding makes more of a byte; git holds as much. */
   inline constexpr size_t GIT_ENCODED_MAX = size_t{128} << 20;
 
   /** What became of a file's bytes in an encoding. */
@@ -137,8 +138,8 @@ namespace fast_fs_hash {
       return GitDecoded::NONE;
     }
     GitDecoded told = GitDecoded::UNKNOWN;
-    // Three bytes for one is the most a character of one byte takes; a byte of some encodings is two characters
-    for (size_t room = (bytes.size() * 3) + 32;; room *= 2) {
+    // Most make two bytes of one at most; a Thai letter of one byte is three
+    for (size_t room = (bytes.size() * 2) + 32;; room *= 2) {
       text.reset();
       text.reset(new (std::nothrow) char[room]);
       if (!text) {
