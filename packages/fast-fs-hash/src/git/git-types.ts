@@ -50,10 +50,11 @@ export interface GitRepositoryInfo {
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in or at another repository; neither on disk nor in the
  *   index; below a folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a
- *   folder or a FIFO with no entry below it; a file touched that a `filter`'s command other than Git LFS's converts; on
- *   Windows one with a `working-tree-encoding`, and, unless the environment tells the system's config
- *   (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_SYSTEM`), with any `filter`, or with CRLF line ends while `core.autocrlf` is
- *   set nowhere else; or the index, or what decides the file's attributes, cannot be read.
+ *   folder or a FIFO with no entry below it; a file touched that a `filter`'s command other than Git LFS's converts, or
+ *   with any `filter` where the system's config is not known (on Windows or with no `git` on `PATH`, unless
+ *   `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set); on Windows one with a `working-tree-encoding`, or, that
+ *   config not known, with CRLF line ends while `core.autocrlf` is set nowhere else; or the index, or what decides the
+ *   file's attributes, cannot be read.
  */
 export type GitFileStatus =
   | "clean"

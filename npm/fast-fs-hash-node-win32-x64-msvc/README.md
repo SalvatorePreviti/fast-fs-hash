@@ -733,9 +733,11 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 
 A file is read only when its size and time cannot tell, and compared as git would store it: line ends (`text`, `eol`,
 `core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here. Only git can tell what the
-command of another `filter` makes of a file, and on Windows what an encoding does, or, unless the environment tells the
-system's config, a CRLF while `core.autocrlf` is set nowhere else. Paths are spelled as `root` is: below another spelling of the
-work tree, as by a link, one is `"unknown"`.
+command of another `filter` makes of a file and, on Windows, what an encoding does. Where the system's config is not known
+(on Windows or with no `git` on `PATH`, unless `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set), any `filter` is
+git's to tell too, and on Windows a CRLF while `core.autocrlf` is set nowhere else.
+
+Paths are spelled as `root` is: below another spelling of the work tree, as by a link, one is `"unknown"`.
 
 #### Git tracked and untracked files
 
