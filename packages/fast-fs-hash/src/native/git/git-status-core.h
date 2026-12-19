@@ -106,6 +106,31 @@ namespace fast_fs_hash {
     }
   };
 
+  /** A path with its GitStatusPathHash, worked out once for what it shares with others: its folder's. */
+  struct GitStatusPath {
+    std::string_view name;
+    size_t hash;
+  };
+
+  /** GitStatusNameHash of a path's folder, `/` at its end, and of its name there, together. */
+  struct GitStatusPathHash {
+    using is_transparent = void;
+    GitStatusNameHash of;
+    size_t operator()(const GitStatusPath & path) const noexcept { return path.hash; }
+    size_t operator()(std::string_view path) const noexcept {
+      const size_t base = path.rfind('/') + 1;
+      return join(this->of(path.substr(0, base)), this->of(path.substr(base)));
+    }
+    static size_t join(size_t folder, size_t name) noexcept { return (folder * 31) + name; }
+  };
+  struct GitStatusPathEqual {
+    using is_transparent = void;
+    GitStatusNameEqual of;
+    static std::string_view name(std::string_view path) noexcept { return path; }
+    static std::string_view name(const GitStatusPath & path) noexcept { return path.name; }
+    bool operator()(const auto & one, const auto & two) const noexcept { return this->of(name(one), name(two)); }
+  };
+
   /** What the folders below a work tree's top say of the paths in them, each folder read once a query: git takes
    *  nothing behind a symlink as the work tree's. */
   class GitStatusFolders {
@@ -613,8 +638,9 @@ namespace fast_fs_hash {
     // Each path's name under top (empty: outside), and every index name its answer reads: itself, each folder above
     // (a submodule's, a sparse folder's) and each folder's .gitattributes, so the entries kept are the query's.
     std::vector<std::string> rels(paths.size());
-    std::unordered_set<std::string, GitStatusNameHash, GitStatusNameEqual> wanted(
-      paths.size() * 4, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
+    const GitStatusPathHash hash{GitStatusNameHash{fold}};
+    std::unordered_set<std::string, GitStatusPathHash, GitStatusPathEqual> wanted(
+      paths.size() * 4, hash, GitStatusPathEqual{GitStatusNameEqual{fold}}
     );
     // The folders whose names are in `wanted`, viewed in `rels`, which no longer grows.
     std::unordered_set<std::string_view, GitStatusNameHash, GitStatusNameEqual> expanded(
@@ -639,7 +665,6 @@ namespace fast_fs_hash {
           break;
         }
         wanted.emplace(folder);
-        wanted.emplace(rel, 0, slash + 1);
         wanted.emplace(rel.substr(0, slash + 1) + ".gitattributes");
         if (ignored) {
           wanted.emplace(rel.substr(0, slash + 1) + ".gitignore");
@@ -652,8 +677,34 @@ namespace fast_fs_hash {
     const auto opens = [&expanded](std::string_view folder) {
       return expanded.contains(folder.substr(0, folder.size() - 1));
     };
-    const auto asked = [&wanted](std::string_view name, uint32_t /*mode*/) {
-      return wanted.contains(name);
+    // Names asked for with entries below them, each viewed in `wanted`. The entries of a folder come together: what its
+    // name tells is looked up once for all of them.
+    std::unordered_set<std::string_view, GitStatusNameHash, GitStatusNameEqual> holding(
+      0, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
+    );
+    std::string last;  // the last entry's folder, `/` at its end
+    size_t lastHash = hash.of(last);
+    bool inside = true;  // a name asked for may be in it
+    const auto asked = [&](std::string_view name, uint32_t mode) {
+      if (!name.starts_with(last) || name.find('/', last.size()) != std::string_view::npos) {
+        const size_t base = name.rfind('/') + 1;
+        const std::string_view folder = name.substr(0, base);
+        const auto same = static_cast<size_t>(std::ranges::mismatch(folder, last).in1 - folder.begin());
+        for (size_t slash = folder.find('/', same); slash != std::string_view::npos;
+             slash = folder.find('/', slash + 1)) {
+          if (const auto it = wanted.find(folder.substr(0, slash)); it != wanted.end()) {
+            holding.insert(*it);
+          }
+        }
+        inside = base == 0 || expanded.contains(folder.substr(0, base - 1));
+        last = folder;
+        lastHash = hash.of(last);
+      }
+      if (!inside || mode == GIT_MODE_FOLDER) {
+        return inside;
+      }
+      const size_t file = hash.of(name.substr(last.size()));
+      return wanted.contains(GitStatusPath{name, GitStatusPathHash::join(lastHash, file)});
     };
     GitIndexTable index;
     if (indexPath.empty() || !index.read(indexPath, gitDir, oidSize, asked)) {
@@ -668,9 +719,11 @@ namespace fast_fs_hash {
     for (const GitIndexTable::Entry & entry : index.entries()) {
       entries.push_back(GitStatusEntry{.name = std::string(entry.text()), .entry = index.fields(entry)});
     }
-    std::ranges::stable_sort(entries, [fold](const GitStatusEntry & left, const GitStatusEntry & right) {
-      return git_status_less_(left.name, right.name, fold);
-    });
+    if (fold) {  // else the index's own order
+      std::ranges::stable_sort(entries, [](const GitStatusEntry & left, const GitStatusEntry & right) {
+        return git_status_less_(left.name, right.name, true);
+      });
+    }
     const auto range = [&](const std::string & name) {
       return std::ranges::equal_range(
         entries,
@@ -722,7 +775,6 @@ namespace fast_fs_hash {
     GitIgnoreRules & rules = indexed ? *indexed : *settings->rules;
     const uint64_t call = rules.begin();
 
-    std::vector<size_t> holders;  // untracked candidates that are anything but a regular file, or absent
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
       const std::string & rel = rels[i];
@@ -752,10 +804,9 @@ namespace fast_fs_hash {
           } else {
             bool holder = false;
             code = git_status_untracked_(top, path, fold, judge.folders, holder);
-            if (holder && !indexAbsent) [[unlikely]] {
-              holders.push_back(i);
-            }
-            if (ignored && code == GIT_STATUS_UNTRACKED) {
+            if (holder && holding.contains(rel)) {
+              code = GIT_STATUS_TRACKED;  // as git ls-files lists the entries below it
+            } else if (ignored && code == GIT_STATUS_UNTRACKED) {
               const uint8_t answer = rules.of(path, call, false);
               code = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
                 : answer == GIT_IGNORED_NO     ? GIT_STATUS_UNTRACKED
@@ -783,35 +834,6 @@ namespace fast_fs_hash {
       }
       const uint8_t code = judge.of(path, entry);
       out[i] = code == GIT_STATUS_RETYPED ? GIT_STATUS_MODIFIED : code;
-    }
-
-    if (!holders.empty()) [[unlikely]] {
-      // Index entries below anything but a regular file, or an absent path, answer it tracked, as git ls-files lists
-      // them (names fold under core.ignoreCase, as the file answers do): one more pass, which only such a query pays.
-      std::unordered_map<std::string_view, bool, GitStatusNameHash, GitStatusNameEqual> below(
-        holders.size() * 2, GitStatusNameHash{fold}, GitStatusNameEqual{fold}
-      );
-      for (const size_t i : holders) {
-        below.emplace(rels[i], false);
-      }
-      const auto mark = [&](std::string_view name, uint32_t mode) {
-        for (size_t slash = name.find('/'); slash != std::string_view::npos; slash = name.find('/', slash + 1)) {
-          if (const auto it = below.find(name.substr(0, slash)); it != below.end()) {
-            it->second = true;
-          }
-        }
-        return mode == GIT_MODE_FOLDER && wanted.contains(name);
-      };
-      GitIndexTable whole;
-      const bool read = whole.read(indexPath, gitDir, oidSize, mark);
-      objects.expand(whole, opens, mark);
-      for (const size_t i : holders) {
-        if (!read) {
-          out[i] = GIT_STATUS_UNKNOWN;  // replaced since by one it cannot read
-        } else if (below.find(rels[i])->second) {
-          out[i] = GIT_STATUS_TRACKED;
-        }
-      }
     }
   }
 
