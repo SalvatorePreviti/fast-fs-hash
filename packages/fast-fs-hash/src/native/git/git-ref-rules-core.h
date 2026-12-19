@@ -45,9 +45,13 @@ namespace fast_fs_hash {
     return hex;
   }
 
-  /** What a loose ref's file holds, or of a longer one the start (`whole` false); BROKEN with the id it starts with. */
+  /** What a loose ref's file holds, to its first NUL, or of a longer one the start (`whole` false); BROKEN with the id
+   *  it starts with. */
   inline GitRefValue git_loose_value_(std::string_view text, bool whole, size_t hexSize) {
     GitRefValue value;
+    const size_t end = text.find('\0');
+    whole = whole || end != std::string_view::npos;
+    text = text.substr(0, end);
     text = text.substr(0, text.find_last_not_of(GIT_SPACE) + 1);
     if (text.starts_with("ref:")) {
       const size_t start = text.find_first_not_of(GIT_SPACE, 4);

@@ -70,8 +70,8 @@ namespace fast_fs_hash {
     bool misplaced = false;  // core.worktree leads nowhere: git fails
     bool apart = false;  // a command that goes to top, from outside it, reads another config than this
     bool reftable = false;  // the refs are in reftables
-    std::optional<std::string> refs;  // the folder a ref storage names for them, HEAD too; empty: git fails to open it
-    bool refsMove = false;  // git worktree takes refs, named by a relative path, from another folder: GIT_COMMON_DIR
+    std::optional<std::string> refs;  // a ref storage's folder with the work tree's refs, HEAD too; empty: git fails
+    std::optional<std::string> listed;  // the folder that names, as git worktree takes it for every tree; empty too
     std::string tree;  // with refs: what git calls a linked work tree's git directory there
     std::string xdgGit;  // GitRepository's, as git opens it
     std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
@@ -90,23 +90,22 @@ namespace fast_fs_hash {
     GitRefHomes refHomes() const {
       const std::string & shared = this->refsFolder();
       return {
-        .own = this->ownRefs(this->place->gitDir),
+        .own = !this->refs     ? this->place->gitDir
+          : this->tree.empty() ? shared
+                               : shared + "/worktrees/" + this->tree,
         .shared = shared,
-        .trees = this->reftable && !this->refs ? this->place->commonDir : shared
+        .trees = this->reftable ? this->place->commonDir : shared
       };
     }
 
-    /** The folder of the refs, HEAD among them, that the work tree whose git directory is `gitDir` has of its own. */
-    std::string ownRefs(const std::string & gitDir) const {
-      if (!this->refs) {
-        return gitDir;
+    /** refHomes() of the work tree recorded at `record`, below `commonDir`, the real one (empty: the main one), for git
+     *  worktree. */
+    GitRefHomes listedHomes(const std::string & commonDir, const std::string & record) const {
+      if (commonDir + record == this->place->gitDir) {
+        return this->refHomes();
       }
-      if (!this->tree.empty() && gitDir == this->place->gitDir) {
-        return *this->refs + "/worktrees/" + this->tree;
-      }
-      return gitDir == this->place->refs || gitDir == this->place->commonDir
-        ? *this->refs
-        : *this->refs + "/worktrees/" + gitDir.substr(gitDir.rfind('/') + 1);
+      const std::string & shared = this->listed ? *this->listed : commonDir;
+      return {.own = shared + record, .shared = shared, .trees = this->reftable ? commonDir : shared};
     }
 
     /** Whether there is a work tree to look into, by this config. `/` never is one, as for git_work_tree_tops. */
@@ -423,6 +422,15 @@ namespace fast_fs_hash {
       if (!storage.folder) {
         return true;
       }
+      const std::string & folder = *storage.folder;
+      const auto opened = [&settings](const std::string & named) {
+        std::string refs = settings.reads.followed(named);
+        const GitFileStamp entry = settings.reads.entry(refs);
+        return entry.present && !entry.folder() ? std::string() : refs;
+      };
+      if (!folder.empty()) {
+        settings.listed = opened(git_path_from_(place.commonDir, folder));
+      }
       if (place.pointed) {
         const std::string given = this->givenGitDir_(place);
         const bool renamed = given.empty() || namedFrom_(place, given, stand) == nullptr;
@@ -433,13 +441,10 @@ namespace fast_fs_hash {
         settings.tree = renamed ? settings.reads.real(place.gitDir) : given;
         settings.tree.erase(0, settings.tree.rfind('/') + 1);
       }
-      if (!storage.folder->empty() || place.pointed) {
-        const std::string named = storage.folder->empty() ? place.refs : git_path_from_(place.refs, *storage.folder);
-        std::string refs = settings.reads.followed(named);
-        const GitFileStamp entry = settings.reads.entry(refs);
-        settings.refs = entry.present && !entry.folder() ? std::string() : std::move(refs);
-        settings.refsMove =
-          place.commonDir != place.refs && !storage.folder->empty() && !git_absolute_(*storage.folder);
+      if (settings.listed && (git_absolute_(folder) || place.commonDir == place.refs)) {
+        settings.refs = settings.listed;
+      } else if (settings.listed || place.pointed) {
+        settings.refs = opened(folder.empty() ? place.refs : git_path_from_(place.refs, folder));
       }
       return true;
     }

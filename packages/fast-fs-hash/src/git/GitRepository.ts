@@ -321,7 +321,8 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`), or
  *   `GIT_REFERENCE_BACKEND` names a format of refs git does not know. A folder of the refs it or `refStorage` names is
  *   followed, as git 2.56 does;
- * - `GIT_COMMON_DIR` is relative and `root` is not the folder git goes to, where git reads it from both;
+ * - `GIT_COMMON_DIR` is relative and git goes from `root` to another folder as it starts, to the top of the work tree
+ *   that holds `root` or to the one whose `.git` it found, and reads it from both;
  * - `core.worktree` leads nowhere: a relative one, from the git directory, to no folder, or an absolute one below a
  *   missing folder. Where only its own folder is missing, as for `GIT_WORK_TREE`, what needs no work tree answers;
  * - the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the
@@ -339,7 +340,8 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
  * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository;
  * but outside it they give no answer where git, once it goes there, reads another config: the environment names the
- * user's files by a relative path, or a `gitdir:` include matches by one spelling of the folder.
+ * user's files by a relative path, or a `gitdir:` include matches by one spelling of the folder. Nor do they where
+ * `GIT_COMMON_DIR` is relative and leads from there to another folder.
  *
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
@@ -644,9 +646,8 @@ export class GitRepository {
 
   /**
    * The repository's work trees as `git worktree list --porcelain` tells them and in its order, the main one (or the
-   * bare repository) first. `null` as {@link refs}, where the order of two paths that differ in case hangs on a
-   * `core.ignoreCase` the environment may set, and where `GIT_COMMON_DIR` leads to another repository and the refs are
-   * in a relative folder.
+   * bare repository) first. `null` as {@link refs}, and where the order of two paths that differ in case hangs on a
+   * `core.ignoreCase` the environment may set.
    */
   public async worktrees(): Promise<GitWorktree[] | null> {
     return worktreesOf(await gitWorktrees(this.#native));

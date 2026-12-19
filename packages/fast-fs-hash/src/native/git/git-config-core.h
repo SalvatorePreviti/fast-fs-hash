@@ -62,6 +62,17 @@ namespace fast_fs_hash {
 
   using GitConfigList = std::shared_ptr<const std::vector<GitConfigEntry>>;
 
+  /** The entries of the config file that holds `text`, following no include; null where git cannot parse it. */
+  inline GitConfigList git_config_list_(const std::string & text) {
+    GitConfigLister lister;
+    bool failed = text.find('\0') != std::string::npos;
+    git_config_lines_(text, lister, [&failed] {
+      failed = true;
+      return true;
+    });
+    return failed ? nullptr : std::make_shared<const std::vector<GitConfigEntry>>(std::move(lister.list));
+  }
+
   /** The entries of GIT_CONFIG's file `named`, the one git config lists then, following no include; null where git
    *  cannot read or parse it. */
   inline GitConfigList git_config_named_(const std::string & root, const std::string & named) {
@@ -71,16 +82,7 @@ namespace fast_fs_hash {
     const std::string path = git_path_from_(root, named);
     std::string text;
     const GitFileRead got = git_read_(path, text);
-    if ((got != GitFileRead::READ && !git_null_device_(got, path)) || text.find('\0') != std::string::npos) {
-      return nullptr;
-    }
-    GitConfigLister lister;
-    bool failed = false;
-    git_config_lines_(text, lister, [&failed] {
-      failed = true;
-      return true;
-    });
-    return failed ? nullptr : std::make_shared<const std::vector<GitConfigEntry>>(std::move(lister.list));
+    return got == GitFileRead::READ || git_null_device_(got, path) ? git_config_list_(text) : nullptr;
   }
 
   /** A repository's config entries in the order git reads them, those of the files `of` names; null where git fails or

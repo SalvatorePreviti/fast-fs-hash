@@ -718,7 +718,8 @@ There is no answer where
 - the repository belongs to another user and `safe.directory` does not name it, or it is found by its own folder where
   `safe.bareRepository` is `explicit` (git 3's default, not followed), as git judges both: by the system's, the user's and
   the environment's config, never the repository's own, and not where `GIT_DIR` names it;
-- `GIT_COMMON_DIR` is relative and `root` not the folder git goes to, `GIT_REFERENCE_BACKEND` names no format git knows,
+- `GIT_COMMON_DIR` is relative and git goes from `root` to another folder as it starts (the top of the work tree that
+  holds `root`, or the folder of the `.git` it found), `GIT_REFERENCE_BACKEND` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
 - for `status`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
@@ -840,7 +841,7 @@ file would decide that `status()` calls `"unknown"`, as only git can tell what i
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
 renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where
-the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another; never told on Windows; `GIT_CONFIG_SYSTEM` and
+the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), for
 a file so converted, and for a submodule checked out at the old side's commit where the index has anything else (git counts nothing of it, and
 lists it for `"hunks"`);

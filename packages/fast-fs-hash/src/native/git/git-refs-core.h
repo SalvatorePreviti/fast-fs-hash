@@ -119,9 +119,11 @@ namespace fast_fs_hash {
     /** What is asked from here on answers for itself. */
     void renew() noexcept { this->failed_ = false; }
 
-    /** The refs each work tree holds apart are those of the one whose git directory is `gitDir` from here on;
-     *  gives the one before. */
-    std::string enter(std::string gitDir) { return std::exchange(this->homes_.own, std::move(gitDir)); }
+    /** The refs each work tree holds apart are from here on those in `own`, GitRefHomes::own. */
+    void enter(std::string own) {
+      this->failed_ = this->failed_ || own.empty();
+      this->homes_.own = std::move(own);
+    }
 
     /** What the ref `name` (a full one: HEAD, refs/heads/main) itself holds. */
     GitRefValue read(std::string_view name) {
