@@ -212,7 +212,7 @@ describe("GitRepository.attribute", () => {
     cases.git(dir, "checkout", "-q", "main");
     cases.puts(dir, { ".gitattributes": "x k=main\n" });
     cases.commit(dir);
-    expect(() => cases.git(dir, "merge", "-q", "other")).toThrow();
+    expect(() => cases.git(dir, "merge", "-q", "other")).toThrow("exit 1:");
     expect(await cases.expectAttributes(dir, ["x", "y"])).toEqual({ x: "other", y: "unspecified" });
     unlinkSync(`${dir}/.gitattributes`);
     expect(await cases.expectAttributes(dir, ["x", "y"])).toEqual({ x: "main", y: "unspecified" });

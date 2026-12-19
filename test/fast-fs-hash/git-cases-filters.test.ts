@@ -146,7 +146,7 @@ const PROCESS_MODES = [
 describe.skipIf(isWindows)("GitRepository and the programs a filter names", () => {
   const log = `${cases.dir}/log`;
   const script = `${cases.dir}/process.cjs`;
-  const env: GitCases["env"] = { ...cases.env, FILTER_LOG: log, GIT_PREFIX: "as/given" };
+  const env: GitCases["env"] = { ...cases.env, FILTER_LOG: log, GIT_PREFIX: "as/given", LC_ALL: "C" }; // as git's
   const processOf = (mode: string) => `"${process.execPath}" "${script}" ${mode}`;
 
   interface Told {

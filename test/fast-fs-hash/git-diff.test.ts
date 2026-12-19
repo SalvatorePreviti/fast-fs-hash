@@ -1,4 +1,3 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -10,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { diffArgs, INDEX } from "./_git-cases";
 import { numbers } from "./_git-untracked-tree";
 import { gitIs } from "./_git-version";
+import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-diff");
@@ -41,12 +41,7 @@ Object.assign(ENV, {
   GIT_COMMITTER_EMAIL: "t@t",
 });
 
-/** Without the upkeep a command may leave running, which would move the objects under the test. */
-const QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.file.allow=always"];
-
-function git(cwd: string, args: string[], input?: string | Buffer, env = ENV): Buffer {
-  return execFileSync("git", [...QUIET, ...args], { cwd, env, input, maxBuffer: 1 << 28 });
-}
+const git = (cwd: string, args: string[], input?: string | Buffer, env = ENV) => runGit(cwd, args, { env, input });
 
 const line = (cwd: string, ...args: string[]) => git(cwd, args).toString().trim();
 
@@ -392,9 +387,11 @@ describe("GitRepository.diff: where objects are", () => {
     const expected = new GitRepository(options).diffSync(options);
     let told = 0;
     for (let i = 0; i < 4; ++i) {
-      const repack = spawn("git", [...QUIET, "repack", "-adfq", `--depth=${10 + i}`], { cwd: dir, env: ENV });
-      const ended = new Promise((resolve) => repack.on("exit", resolve));
-      while (repack.exitCode === null) {
+      let runs = true;
+      const ended = askGit(dir, ["repack", "-adfq", `--depth=${10 + i}`], { env: ENV }).finally(() => {
+        runs = false;
+      });
+      while (runs) {
         const answer = await new GitRepository(options).diff(options);
         if (answer !== null) {
           expect(answer).toEqual(expected);
@@ -546,7 +543,7 @@ describe("GitRepository.diff: a tree and the index", () => {
     const worktree = join(TMP_DIR, `w${dirSeq++}`);
     git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", worktree, from]);
     const env = { ...ENV, GIT_INDEX_FILE: ".git/index" };
-    expect(spawnSync("git", diffArgs({ from, to: INDEX }), { cwd: worktree, env }).status).not.toBe(0);
+    expect(askGitSync(worktree, diffArgs({ from, to: INDEX }), { env }).code).not.toBe(0);
     expect(new GitRepository({ root: worktree, env }).diffSync({ from, to: INDEX })).toBeNull();
   });
 
@@ -893,7 +890,7 @@ describe("GitRepository.diff: where only git can tell", () => {
     const from = git(dir, ["mktree"], "").toString().trim();
     expect(same(dir, { from, to: line(dir, "rev-parse", "deep:d") })).toContain("d/".repeat(2048));
     const to = line(dir, "rev-parse", "deep");
-    expect(() => same(dir, { from, to })).toThrow("git");
+    expect(() => same(dir, { from, to })).toThrow("exit 128:");
     expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to })).toBeNull();
   });
 
@@ -1232,8 +1229,8 @@ describe("GitRepository.shortId", () => {
     const given = (revision: string, env = ENV) => new GitRepository({ root: dir, env }).shortIdSync(revision);
     const revisions = ["HEAD", "v1", "v1^{}", "main~1", "HEAD:", "gone", ""];
     const expected = revisions.map((revision) => {
-      const said = spawnSync("git", ["rev-parse", "--short", "--verify", "-q", revision], { cwd: dir, env: ENV });
-      return said.stdout.toString().trim() || null;
+      const said = askGitSync(dir, ["rev-parse", "--short", "--verify", "-q", revision], { env: ENV });
+      return said.out.toString().trim() || null;
     });
     expect(revisions.map((revision) => given(revision))).toEqual(expected);
     const elsewhere = { ...ENV, GIT_REFERENCE_BACKEND: "files" };
@@ -1262,7 +1259,7 @@ describe("GitRepository.shortId", () => {
         [undefined, "--short"],
         [12, "--short=12"],
       ] as const) {
-        expect(spawnSync("git", ["rev-parse", arg, id], { cwd: dir, env }).status, arg).not.toBe(0);
+        expect(askGitSync(dir, ["rev-parse", arg, id], { env }).code, arg).not.toBe(0);
         expect(new GitRepository({ root: dir, env }).shortIdSync(id, { length }), arg).toBeNull();
       }
     };

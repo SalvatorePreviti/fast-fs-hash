@@ -6,6 +6,7 @@ import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
+import { runGit } from "./_run-git";
 
 const cases = new GitCases("git-cases-reflog");
 
@@ -21,13 +22,7 @@ const isWindows = process.platform === "win32";
 /** git at the time `seconds`, which its log entries then bear. */
 function gitAt(dir: string, seconds: number, ...args: string[]): string {
   const env = { ...cases.env, GIT_COMMITTER_DATE: `${seconds} +0000` };
-  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], {
-    cwd: dir,
-    env,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: 60_000,
-  }).trimEnd();
+  return runGit(dir, args, { env }).toString().trimEnd();
 }
 
 /** A repository whose main has `count` commits, 1000 seconds apart. */
@@ -273,7 +268,7 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
     }
     const kept = { GIT_TEST_REFTABLE_AUTOCOMPACTION: "false", ...cases.env };
     for (const place of [3, 2000]) {
-      execFileSync("git", ["reflog", "delete", `long@{${place}}`], { cwd: dir, env: kept, stdio: "ignore" });
+      runGit(dir, ["reflog", "delete", `long@{${place}}`], { env: kept });
       await expectRevisions(dir, rows);
     }
   });
@@ -484,12 +479,8 @@ describe("a date in a revision", () => {
   /** The seconds git reads each of `dates` as, and the entry of a log that has one at each of them, the second before
    *  and the second after. */
   async function expectDates(dir: string, dates: readonly string[], env: Env): Promise<void> {
-    const seconds = execFileSync("git", ["rev-parse", ...dates.map((date) => `--since=${date}`)], {
-      cwd: dir,
-      env,
-      encoding: "utf8",
-    });
-    const read = seconds.match(/\d+/g)!.map(Number);
+    const seconds = runGit(dir, ["rev-parse", ...dates.map((date) => `--since=${date}`)], { env });
+    const read = seconds.toString().match(/\d+/g)!.map(Number);
     expect(read).toHaveLength(dates.length);
     const times = [...new Set(read.flatMap((time) => [time - 1, time, time + 1]))];
     const entries = times.filter((time) => time > 0 && time < 1e11).sort((a, b) => a - b);

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_BACKEND, UNSUPPORTED_BACKEND, WATCH_BACKENDS } from "./_backends";
 import { renameSync, writeWhole } from "./_fs-steps";
+import { git } from "./_git-repo";
 import { foldLoadSplits } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 import {
@@ -868,6 +869,11 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
 
   it("swaps to polling with a rule change of a gitTracked watcher unread, then applies it, still reporting a tracked file it ignores", () => {
     const dir = freshDir();
+    writeFileSync(join(dir, "x.txt"), "1");
+    writeFileSync(join(dir, ".gitignore"), "");
+    git(dir, "init", "-q");
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "c");
     const args = JSON.stringify({ mode: "watch-limit-tracked", dir, past: 100 });
     const r = spawnSync("sh", ["-c", `ulimit -n 64 && exec "$0" "$1" "$2"`, process.execPath, CHILD_SCRIPT, args], {
       encoding: "utf8",

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
+import { askGitSync } from "./_run-git";
 
 const cases = new GitCases("git-cases-ignore");
 const isWindows = process.platform === "win32";
@@ -207,12 +208,8 @@ describe("GitRepository.isIgnored", () => {
       env: cases.env,
       timeout: 20_000,
     });
-    const said = spawnSync("git", ["check-ignore", "--no-index", ...names], {
-      cwd: `${dir}/all`,
-      encoding: "utf8",
-      env: cases.env,
-    });
-    expect(said.stdout.trim().split("\n")).toEqual([".", "./", "b/..", "b"]);
+    const said = askGitSync(`${dir}/all`, ["check-ignore", "--no-index", ...names], { env: cases.env });
+    expect(said.out.toString().trim().split("\n")).toEqual([".", "./", "b/..", "b"]);
     expect(JSON.parse(own.stdout)).toEqual([true, true, true, false, true]);
   });
 
@@ -246,13 +243,9 @@ describe("GitRepository.isIgnored", () => {
       env: cases.env,
       timeout: 20_000,
     });
-    const said = spawnSync("git", ["check-ignore", "--no-index", ...names], {
-      cwd: dir,
-      encoding: "utf8",
-      env: cases.env,
-    });
+    const said = askGitSync(dir, ["check-ignore", "--no-index", ...names], { env: cases.env });
     expect([own.signal, own.stdout && JSON.parse(own.stdout)]).toEqual([null, [false, true, false, true]]);
-    expect(said.stdout).toBe(`${names[1]}\n${names[3]}\n`);
+    expect(said.out.toString()).toBe(`${names[1]}\n${names[3]}\n`);
   });
 
   it("finds no rule in a file of UTF-16, with a mark or in big-endian order", async () => {

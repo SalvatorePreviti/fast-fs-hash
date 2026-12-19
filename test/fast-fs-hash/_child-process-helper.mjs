@@ -268,24 +268,12 @@ if (args.mode === "watch-limit-racy") {
   console.log(JSON.stringify({ inTick, codes, backend: w.backend, updated: [...updated].sort() }));
 }
 
-// A gitTracked watcher with a .gitignore rewrite unread at the swap, then a tracked file and an untracked one it names
-// written.
+// A gitTracked watcher of a repository that tracks x.txt and an empty .gitignore, with a .gitignore rewrite unread at
+// the swap, then the tracked file and an untracked one it names written.
 if (args.mode === "watch-limit-tracked") {
-  const childProcess = await import("node:child_process");
   const fs = await import("node:fs");
-  const { join, relative } = await import("node:path");
   const writeFileSync = fs.writeFileSync;
-  const git = (...a) =>
-    childProcess.execFileSync(
-      "git",
-      ["-c", "maintenance.auto=false", "-c", "user.name=t", "-c", "user.email=t@t", ...a],
-      { cwd: args.dir },
-    );
-  git("init", "-q");
-  writeFileSync(join(args.dir, "x.txt"), "1");
-  writeFileSync(join(args.dir, ".gitignore"), "");
-  git("add", ".");
-  git("commit", "-qm", "c");
+  const { join, relative } = await import("node:path");
   const codes = [];
   const events = [];
   const w = watch({

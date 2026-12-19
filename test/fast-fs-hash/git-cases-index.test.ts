@@ -816,7 +816,7 @@ it.each(FORMATS)("GitRepository tells every kind of conflict one merge leaves: %
   cases.git(dir, "rm", "-q", "mod");
   cases.puts(dir, { both: "m\n", del: "m\n", add: "m\n", swap: "m\n" });
   const from = cases.commit(dir);
-  expect(() => cases.git(dir, "merge", "-q", "other")).toThrow();
+  expect(() => cases.git(dir, "merge", "-q", "other")).toThrow("exit 1:");
   const unmerged = new Set(
     cases
       .git(dir, "ls-files", "-u")
@@ -844,7 +844,7 @@ it.each(FORMATS)("GitRepository tells every kind of conflict one merge leaves: %
 it("GitRepository lists nothing asked for below a submodule, as git", async () => {
   const inner = cases.repo({ "x/a": "1\n", b: "1\n" });
   const dir = cases.repo({ top: "1\n" });
-  cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "sub");
+  cases.git(dir, "submodule", "add", "-q", inner, "sub");
   cases.git(dir, "commit", "-qm", "s");
   cases.puts(dir, { "sub/x/new": "n\n", "sub/new": "n\n", "sub/x/a": "2\n", new: "n\n" });
   for (const folders of [["sub/x"], ["sub/x/a"], ["sub/new"], ["sub/x", "new"], ["sub"]]) {

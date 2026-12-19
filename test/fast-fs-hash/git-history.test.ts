@@ -340,7 +340,7 @@ describe("GitRepository.tree", () => {
     expect(await git.open(dir).tree("deep:d", { recursive: true })).not.toBeNull();
     expect(same(dir, "deep:d", { folders: [path.slice(2)] })).toHaveLength(1);
     for (const options of [{ recursive: true }, { folders: [path] }]) {
-      expect(() => same(dir, "deep", options)).toThrow("git");
+      expect(() => same(dir, "deep", options)).toThrow("exit 1:");
       expect(git.open(dir).treeSync("deep", options)).toBeNull();
     }
   });
@@ -352,7 +352,7 @@ describe("GitRepository.tree", () => {
     const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
     rmSync(path, { force: true });
     writeFileSync(path, deflateSync(Buffer.concat([Buffer.from(`tree ${entry.length}\0`), entry])));
-    expect(() => same(dir, id, { recursive: true })).toThrow("git");
+    expect(() => same(dir, id, { recursive: true })).toThrow("exit 128:");
     expect(git.open(dir).treeSync(id, { recursive: true })).toBeNull();
   });
 

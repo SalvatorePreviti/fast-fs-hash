@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -7,6 +6,8 @@ import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { gitIs } from "../_git-version";
+import { runGit } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, GIT_ENV, git, gitTemplates } from "./_git-repo";
@@ -29,22 +30,6 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-/** Whether this git makes reftable repositories (2.45 and later). */
-const GIT_REFTABLE = (() => {
-  const probe = mkdtempSync(join(tmpdir(), "ffh-reftable-"));
-  try {
-    execFileSync("git", ["init", "-q", "--ref-format=reftable", probe], {
-      stdio: "ignore",
-      env: { ...process.env, ...GIT_ENV },
-    });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    rmSync(probe, { recursive: true, force: true });
-  }
-})();
 
 const template = gitTemplates(tmpRoot("watch-git-state-templates"));
 
@@ -126,9 +111,15 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["git ."]);
     const oid = git(dir, "rev-parse", ":a.txt");
     // a.txt moved to stage 2 with the same mode and object: the stage alone
-    git(dir, "update-index", "--index-info", { input: `0 ${"0".repeat(40)}\ta.txt\n100755 ${oid} 2\ta.txt\n` });
+    runGit(dir, ["update-index", "--index-info"], {
+      env: GIT_ENV,
+      input: `0 ${"0".repeat(40)}\ta.txt\n100755 ${oid} 2\ta.txt\n`,
+    });
     expect(await s.events()).toEqual(["git ."]);
-    git(dir, "update-index", "--index-info", { input: `0 ${"0".repeat(40)}\ta.txt\n100755 ${oid} 2\tc.txt\n` });
+    runGit(dir, ["update-index", "--index-info"], {
+      env: GIT_ENV,
+      input: `0 ${"0".repeat(40)}\ta.txt\n100755 ${oid} 2\tc.txt\n`,
+    });
     expect(await s.events()).toEqual(["git ."]); // the path alone
     writeFileSync(join(dir, ".git", "index"), "not an index"); // one it cannot read: moved when rewritten
     expect(await s.events()).toEqual(["git ."]);
@@ -200,7 +191,8 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
       expect(await s.events()).toEqual([]);
     }
     const oid = git(dir, "rev-parse", ":dir/ab.txt");
-    git(dir, "update-index", "--index-info", {
+    runGit(dir, ["update-index", "--index-info"], {
+      env: GIT_ENV,
       input: `0 ${"0".repeat(40)}\tdir/ab.txt\n100644 ${oid} 0\tdir/ac.txt\n`,
     });
     expect(await s.events()).toEqual(["git ."]);
@@ -280,7 +272,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path) || "."}`))).toEqual(["git ."]);
   });
 
-  it.skipIf(!GIT_REFTABLE)("reports a commit in a reftable repository, and any ref written there", async () => {
+  it.runIf(gitIs(45))("reports a commit in a reftable repository, and any ref written there", async () => {
     const dir = join(TMP_DIR, `r${dirSeq++}`);
     mkdirSync(dir, { recursive: true });
     git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
@@ -294,7 +286,7 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["git ."]);
   });
 
-  it.skipIf(!GIT_REFTABLE)(
+  it.runIf(gitIs(45))(
     "watching a reftable repository's linked worktree, reports its HEAD switched to a branch at the same commit",
     async () => {
       const dir = join(TMP_DIR, `r${dirSeq++}`);

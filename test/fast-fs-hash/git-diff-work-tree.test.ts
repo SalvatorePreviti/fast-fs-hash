@@ -230,7 +230,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     cases.git(dir, "rm", "-qf", "ours-gone");
     cases.git(dir, "add", "-A");
     cases.git(dir, "commit", "-qm", "ours");
-    expect(() => cases.git(dir, "merge", "other")).toThrow();
+    expect(() => cases.git(dir, "merge", "other")).toThrow("exit 1:");
     cases.puts(dir, { "as-ours": `${text("as-ours")}ours\n` });
     rmSync(join(dir, "folder"));
     rmSync(join(dir, "lost"));
@@ -252,7 +252,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       ]) {
         const stages = modes.map((mode, i) => `${mode} ${id} ${i + 1}\tboth\n`).join("");
         cases.git(dir, "rm", "-q", "--cached", "both");
-        execFileSync("git", ["update-index", "--index-info"], { cwd: dir, env: cases.env, input: stages });
+        cases.gitIn(dir, stages, "update-index", "--index-info");
         await every(dir);
       }
     }
@@ -326,7 +326,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       "staged-dirty",
     ];
     for (const name of names) {
-      cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner, `s/${name}`);
+      cases.git(dir, "submodule", "--quiet", "add", inner, `s/${name}`);
     }
     cases.git(dir, "commit", "-qm", "submodules");
     expect(await every(dir)).toEqual([]);

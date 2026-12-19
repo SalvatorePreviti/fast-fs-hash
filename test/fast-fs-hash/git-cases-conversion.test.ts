@@ -485,7 +485,7 @@ describe("GitRepository and what git converts", () => {
     sides("2\n", "2\r\n");
     cases.git(root, "checkout", "-q", "main");
     const ours = sides("1\r\n", "1\n");
-    expect(() => cases.git(root, "merge", "theirs")).toThrow();
+    expect(() => cases.git(root, "merge", "theirs")).toThrow("exit 1:");
     cases.puts(root, { ".gitattributes": "* text=auto\n", crlf: "3\r\n", lf: "3\r\n" });
     for (const from of [ours, "theirs"]) {
       for (const format of FORMATS) {

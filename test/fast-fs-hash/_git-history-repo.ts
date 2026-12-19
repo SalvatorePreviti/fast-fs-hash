@@ -1,6 +1,5 @@
 /** Repositories with generated histories, and what the real git answers about them. */
 
-import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
@@ -8,17 +7,14 @@ import { GitRepository } from "fast-fs-hash";
 
 import { numbers } from "./_git-untracked-tree";
 import { gitIs } from "./_git-version";
-
-export type Env = Record<string, string | undefined>;
+import type { Env } from "./_run-git";
+import { askGitSync, runGit } from "./_run-git";
 
 /** `git init`'s options for the formats git 2 makes a repository in and those git 3 does, as this git knows them. */
 export const FORMATS: readonly (readonly [string, readonly string[]])[] = [
   ["git 2's formats", ["--object-format=sha1"]],
   ["git 3's formats", ["--object-format=sha256", ...(gitIs(45) ? ["--ref-format=reftable"] : [])]],
 ];
-
-/** Without the upkeep a command may leave running, which would move the objects under the test. */
-const QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.file.allow=always"];
 
 /** Commits by number, each one's parents below it. */
 export interface History {
@@ -34,13 +30,8 @@ export class Git {
   private readonly opened = new Map<string, GitRepository>();
 
   public constructor(public readonly root: string) {
-    this.env = { ...process.env };
-    for (const name of Object.keys(this.env)) {
-      if (name.startsWith("GIT_")) {
-        this.env[name] = undefined;
-      }
-    }
-    Object.assign(this.env, {
+    this.env = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
       HOME: root,
       XDG_CONFIG_HOME: join(root, "xdg"),
       GIT_CONFIG_GLOBAL: "/dev/null",
@@ -51,7 +42,7 @@ export class Git {
       GIT_COMMITTER_NAME: "t",
       GIT_COMMITTER_EMAIL: "t@t",
       GIT_COMMITTER_DATE: "1700000000 +0000",
-    });
+    };
     rmSync(root, { recursive: true, force: true });
     mkdirSync(root, { recursive: true });
   }
@@ -64,19 +55,13 @@ export class Git {
   }
 
   public run(cwd: string, args: readonly string[], input?: string | Buffer, env = this.env): Buffer {
-    return execFileSync("git", [...QUIET, ...args], {
-      cwd,
-      env,
-      input,
-      maxBuffer: 1 << 28,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
+    return runGit(cwd, args, { env, input });
   }
 
   /** What it printed, nothing where it found none, or null where it failed. */
   public ask(cwd: string, args: readonly string[], env = this.env): string | null {
-    const { status, stdout } = spawnSync("git", [...QUIET, ...args], { cwd, env, maxBuffer: 1 << 28 });
-    return status === 0 || status === 1 ? stdout.toString("latin1") : null;
+    const { code, out } = askGitSync(cwd, args, { env });
+    return code === 0 || code === 1 ? out.toString("latin1") : null;
   }
 
   public line(cwd: string, ...args: string[]): string {
