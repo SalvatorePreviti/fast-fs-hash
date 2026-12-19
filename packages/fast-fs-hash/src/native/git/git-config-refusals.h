@@ -44,7 +44,6 @@ namespace fast_fs_hash {
   inline constexpr uint16_t GIT_READS_LOG = 1 << 10;  // git_log_config
   inline constexpr uint16_t GIT_READS_WORKTREES = 1 << 11;  // git_worktree_config
   inline constexpr uint16_t GIT_READS_PROMISORS = 1 << 12;  // promisor-remote.c, before any list of changes
-  inline constexpr uint16_t GIT_READS_RULES = 1 << 13;  // what an ignore rule is matched by, and the files of them
   /** Those whose last value alone is read: git refuses no other. */
   inline constexpr uint16_t GIT_READS_LAST =
     GIT_READS_SETTINGS | GIT_READS_REVISION | GIT_READS_PATHS | GIT_READS_INDEX | GIT_READS_WORK_TREE;
@@ -122,7 +121,7 @@ namespace fast_fs_hash {
      "sparsecheckoutcone precomposeunicode protecthfs protectntfs",
      GIT_READS_DEFAULT,
      GitValueKind::BOOL},
-    {"core.", "ignorecase", GIT_READS_DEFAULT | GIT_READS_RULES, GitValueKind::BOOL},
+    {"core.", "ignorecase", GIT_READS_DEFAULT, GitValueKind::BOOL},
     {"core.", "autocrlf", GIT_READS_DEFAULT, GitValueKind::BOOL_ANY, "input"},
     {"core.", "safecrlf", GIT_READS_DEFAULT, GitValueKind::BOOL_ANY, "warn"},
     {"core.", "checkstat", GIT_READS_DEFAULT, GitValueKind::WORD_ANY, "default minimal"},
@@ -132,7 +131,7 @@ namespace fast_fs_hash {
     {"core.", "whitespace", GIT_READS_DEFAULT, GitValueKind::SPACE},
     {"core.", "commentchar commentstring", GIT_READS_DEFAULT, GitValueKind::LINE},
     {"core.", "attributesfile", GIT_READS_DEFAULT, GitValueKind::PATH},
-    {"core.", "excludesfile", GIT_READS_DEFAULT | GIT_READS_RULES, GitValueKind::PATH},
+    {"core.", "excludesfile", GIT_READS_DEFAULT, GitValueKind::PATH},
     {"core.", "abbrev", GIT_READS_DEFAULT, GitValueKind::ABBREV},
     {"core.", "compression loosecompression", GIT_READS_DEFAULT, GitValueKind::LEVEL},
     {"core.", "commitgraph multipackindex usereplacerefs", GIT_READS_SETTINGS, GitValueKind::BOOL},

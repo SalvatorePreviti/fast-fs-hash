@@ -1083,10 +1083,9 @@ describe("GitRepository.diff: where only git can tell", () => {
     expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from: id, to: empty })).toBeNull();
   });
 
-  it("a filter of both cases; a letter or a format git has not, or a `to` neither text, { index: true } nor null, is an error", () => {
+  it("a letter or a format git has not, or a `to` neither text, { index: true } nor null, is an error", () => {
     const dir = made().dir;
     const options = { root: dir, env: ENV, from: "1".repeat(40), to: "1".repeat(40) };
-    expect(new GitRepository({ ...options }).diffSync({ ...options, filter: "Ad" })).toBeNull();
     expect(() => new GitRepository({ ...options }).diffSync({ ...options, filter: "Q" })).toThrow(TypeError);
     expect(() => new GitRepository({ ...options }).diffSync({ ...options, format: JSON.parse('"patch"') })).toThrow(
       TypeError,
@@ -1118,6 +1117,41 @@ describe("GitRepository.shortId", () => {
       expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(ids[0]!, { length })).toBe(expected);
     }
   });
+
+  // Earlier versions count the loose ones too
+  it.skipIf(!gitIs(56))(
+    "counts the packed objects alone, whatever is loose, where one more takes a digit more",
+    async () => {
+      const dir = init();
+      const pack = (from: number, to: number) => {
+        const texts = Array.from(
+          { length: to - from },
+          (_, i) => `blob\ndata ${String(from + i).length}\n${from + i}\n`,
+        );
+        git(dir, ["-c", "fastimport.unpackLimit=0", "fast-import", "--quiet"], texts.join(""));
+      };
+      pack(0, 16383);
+      const id = git(dir, ["hash-object", "--stdin"], "7").toString().trim();
+      const loose = join(dir, ".git/objects/17");
+      mkdirSync(loose, { recursive: true });
+      const lengths: number[] = [];
+      const check = async () => {
+        const repository = new GitRepository({ root: dir, env: ENV });
+        const expected = short(dir, id);
+        expect(repository.shortIdSync(id)).toBe(expected);
+        expect(await repository.shortId(id)).toBe(expected);
+        lengths.push(expected.length);
+      };
+      await check();
+      for (let i = 0; i < 300; ++i) {
+        writeFileSync(join(loose, i.toString(16).padStart(38, "0")), ""); // git takes the names alone for a count
+      }
+      await check();
+      pack(16383, 16384);
+      await check();
+      expect(lengths).toEqual([7, 7, 8]);
+    },
+  );
 
   it("counts each object once: in alternates named twice, and beside an index with no pack", () => {
     const origin = init();

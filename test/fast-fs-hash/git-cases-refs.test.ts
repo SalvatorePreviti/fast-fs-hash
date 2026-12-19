@@ -366,6 +366,33 @@ describe("GitRepository's refs in files", () => {
     expect(sizes).toEqual([0, 2, 2]);
   });
 
+  it.each([["sha1"], ["sha256"]])(
+    "read a packed-refs with a tab or a carriage return after the id, %s",
+    async (format) => {
+      const { dir, one, two } = twoCommits(`--object-format=${format}`, ...FILES.slice(1));
+      cases.git(dir, "tag", "-a", "-m", "t", "t", one);
+      const tag = cases.git(dir, "rev-parse", "t");
+      cases.git(dir, "branch", "b", one);
+      cases.git(dir, "pack-refs", "--all");
+      const packed = readFileSync(`${dir}/.git/packed-refs`, "utf8");
+      for (const text of [packed, packed.replace(" sorted", "")]) {
+        for (const blank of ["\t", "\r"]) {
+          const asked = text.replace(/^([0-9a-f]+) /gm, `$1${blank}`);
+          for (const written of [asked, text.replace(`${one} refs/heads/b`, `${one}${blank}refs/heads/b`)]) {
+            writeFileSync(`${dir}/.git/packed-refs`, written);
+            const listed = await cases.expectRefs(dir, ["t", "main", "b", "none", "HEAD"], ["refs/tags/", "refs/"]);
+            expect(listed.map((ref) => [ref.name, ref.oid])).toEqual([
+              ["refs/heads/b", one],
+              ["refs/heads/main", two],
+              ["refs/tags/t", tag],
+            ]);
+            expect(await cases.repository(dir).refList()).toEqual(listed);
+          }
+        }
+      }
+    },
+  );
+
   it("read a packed-refs rewritten while loose ones stay, a tag's commit beside it", async () => {
     const { dir, one, two } = twoCommits(...FILES);
     cases.git(dir, "tag", "-a", "-m", "t", "t", one);

@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { userInfo } from "node:os";
 import { relative } from "node:path";
 
@@ -333,14 +342,103 @@ describe("GitRepository.config", () => {
     expect(valuesOf(await expectConfig(root, env), "hit.by")).toContain("gitdir:Pro.ject/w/.git");
   });
 
-  it("answers null for a condition this library does not know, whichever git knows it", () => {
-    const dir = cases.init();
-    const own = readFileSync(`${dir}/.git/config`, "utf8");
-    cases.puts(`${dir}/.git`, { in: "[a]\nb = 1\n" });
-    for (const condition of ["worktree:**", "hostname:none", "later:x", "GITDIR:**", ""]) {
-      writeFileSync(`${dir}/.git/config`, `${own}[includeIf "${condition}"]\npath = in\n`);
-      expect([condition, cases.repository(dir).configSync()]).toEqual([condition, null]);
+  /** `file` includes one file a condition, which says in hit.by that the condition holds. */
+  function including(file: string, conditions: readonly string[]): void {
+    const own = existsSync(file) ? readFileSync(file, "utf8") : "";
+    cases.puts(`${file}-in`, Object.fromEntries(conditions.map((by, i) => [String(i), `[hit]\nby = "${by}"\n`])));
+    const text = conditions.map((by, i) => `[includeIf "${by}"]\npath = ${file}-in/${i}\n`).join("");
+    writeFileSync(file, own + text);
+  }
+
+  it("takes a condition git does not know as one that does not hold, its path read or not", async () => {
+    const dir = cases.repo({ f: "" });
+    const unknown = ["hostname:none", "later:x", "GITDIR:**", "gitdir/I:**", "onbranch", "hasconfig:x:y", ""];
+    including(`${dir}/.git/config`, [...unknown, "gitdir:**"]);
+    appendFileSync(`${dir}/.git/config`, '[includeIf "later:y"]\npath\n'); // no value: refused where one holds
+    expect(valuesOf(await expectConfig(dir), "hit.by")).toEqual(["gitdir:**"]);
+    expect(await cases.repository(dir).config()).toEqual(cases.repository(dir).configSync());
+    await cases.expectStates(dir, { f: "clean" });
+  });
+
+  it.skipIf(!gitIs(56))("takes worktree: by the real path of the work tree git runs in", async () => {
+    const dir = cases.repo({ "sub/f": "" });
+    const name = dir.slice(dir.lastIndexOf("/") + 1);
+    const global = `${dir}-global`;
+    const atRoot = `${dir.slice(0, dir.indexOf("/"))}/none-${name}`;
+    const patterns = [
+      "**",
+      atRoot,
+      dir,
+      `${dir}/`,
+      `${dir}/sub`,
+      `${dir}-l`,
+      name,
+      `${name}/`,
+      `./${name}`,
+      "./",
+      "~/",
+      "*",
+      "",
+    ];
+    const conditions = patterns.flatMap((pattern) => [`worktree:${pattern}`, `worktree/i:${pattern.toUpperCase()}`]);
+    including(global, conditions);
+    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
+    cases.git(dir, "init", "-q", "--bare", "bare.git");
+    cases.git(dir, "init", "-q", "away");
+    cases.git(`${dir}/away`, "config", "core.worktree", `${dir}/sub`);
+    const env = { ...cases.env, GIT_CONFIG_GLOBAL: global };
+    const hits = async (root: string, more: Record<string, string> = {}) =>
+      valuesOf(await expectConfig(dir + root, { ...env, ...more }), "hit.by");
+    const top = await hits("");
+    expect(top).toContain(`worktree:${dir}`);
+    expect(top).toContain(`worktree/i:${dir.toUpperCase()}`);
+    expect(top).not.toContain(`worktree:${dir}/sub`);
+    expect(await hits("/sub")).toEqual(top);
+    expect(await hits("-l")).toContain(`worktree:${dir}-l`);
+    expect(await hits("/away/.git")).toContain(`worktree:${dir}/sub`);
+    expect(await hits("/.git")).toEqual([]);
+    expect(await hits("/bare.git")).toEqual([]);
+    expect(await hits("", { GIT_WORK_TREE: `${dir}/sub`, GIT_DIR: `${dir}/.git` })).toContain(`worktree:${dir}/sub`);
+    expect(await hits("/sub", { GIT_DIR: `${dir}/.git` })).toContain(`worktree:${dir}/sub`);
+    if (!isWindows) {
+      symlinkSync(dir, `${dir}-by`);
+      expect(await hits("-by")).toEqual(top);
     }
+    // A folder that is not there is the work tree all the same
+    const GIT_DIR = `${dir}/.git`;
+    for (const GIT_WORK_TREE of [`${dir}/none`, "none", "sub/f"]) {
+      expect(await hits("", { GIT_DIR, GIT_WORK_TREE })).toContain("worktree:**");
+    }
+    expect(await hits("", { GIT_DIR, GIT_WORK_TREE: "sub/f/" })).toContain("worktree:**");
+    expect(await hits("", { GIT_DIR, GIT_WORK_TREE: atRoot })).toContain(`worktree:${atRoot}`);
+    const refused = [`${dir}/none/`, "none/in", "sub/f/in"];
+    if (!isWindows) {
+      symlinkSync("gone", `${dir}/lost`);
+      symlinkSync("gone/in", `${dir}/deep`);
+      symlinkSync("round", `${dir}/round`);
+      const GIT_CONFIG_GLOBAL = `${global}-links`;
+      including(GIT_CONFIG_GLOBAL, ["worktree:**/gone", "worktree:**/lost"]);
+      expect(await hits("", { GIT_DIR, GIT_WORK_TREE: "lost", GIT_CONFIG_GLOBAL })).toEqual(["worktree:**/gone"]);
+      refused.push("none/..", "lost/", "deep", "round");
+    }
+    for (const GIT_WORK_TREE of refused) {
+      expect(await expectConfig(dir, { ...env, GIT_DIR, GIT_WORK_TREE })).toBe(null);
+    }
+    // Of the environment, which has no folder a `./` could start from
+    const rootless = ["gitdir:./", "worktree:./", "worktree/i:./x"];
+    cases.puts(`${dir}-in`, Object.fromEntries(rootless.map((by, i) => [String(i), `[hit]\nby = "${by}"\n`])));
+    const counted = rootless.map((by, i) => ({
+      [`GIT_CONFIG_KEY_${i}`]: `includeIf.${by}.path`,
+      [`GIT_CONFIG_VALUE_${i}`]: `${dir}-in/${i}`,
+    }));
+    const environment = Object.assign({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_GLOBAL: "" }, ...counted);
+    expect(await hits("", environment)).toEqual(rootless);
+    expect(await hits("/.git", environment)).toEqual(["gitdir:./"]);
+    // What the repository's own file includes is read when the work tree is told, core.worktree after it or not
+    including(`${dir}/.git/config`, conditions);
+    expect(await hits("", { GIT_CONFIG_GLOBAL: "" })).toContain(`worktree:${dir}`);
+    cases.git(dir, "config", "core.worktree", `${dir}/sub`);
+    expect(await hits("/sub", { GIT_CONFIG_GLOBAL: "" })).toContain(`worktree:${dir}/sub`);
   });
 
   it("lists the files of the user, the repository and the work tree in git's order", async () => {
@@ -483,7 +581,7 @@ describe("GitRepository.config", () => {
     ];
     const failed: string[] = [];
     for (const row of rows) {
-      if (row !== "includeIf.later:x.path" && (await expectAnswers(dir, parameters(row))) === null) {
+      if ((await expectAnswers(dir, parameters(row))) === null) {
         failed.push(row);
       }
     }

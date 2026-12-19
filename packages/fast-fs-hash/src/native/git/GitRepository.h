@@ -17,6 +17,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -238,6 +239,9 @@ namespace fast_fs_hash {
       } else if (place.root == place.top && this->asked != place.top && place.gitDir == place.top + "/.git") {
         spelled = this->asked + "/.git";
       }
+      const std::function<std::string(GitReads &)> workTree = [&](GitReads & reads) {
+        return this->formatTop_(place, reads);
+      };
       git_read_configs_(
         this->env,
         files == GitConfigFiles::ALL ? this->system() : none,
@@ -248,7 +252,8 @@ namespace fast_fs_hash {
         place.commonDir,
         &settings->entries,
         spelled,
-        named
+        named,
+        &workTree
       );
       if (place.named || (!config.bare && !config.worktree)) {
         settings->top = place.top;
@@ -260,9 +265,8 @@ namespace fast_fs_hash {
         settings->composed = place.top;
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
         settings->spelled = this->spell_(*settings);
-        settings->rules = std::make_shared<GitIgnoreRules>(
-          this->env, this->system(), this->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
-        );
+        settings->rules =
+          std::make_shared<GitIgnoreRules>(this->xdgGit, settings->spelled, place.commonDir, config, this->revalidate);
       }
       return settings;
     }
@@ -270,6 +274,20 @@ namespace fast_fs_hash {
     /** The folder core.worktree (`named`) puts the work tree in, its links followed; empty: none there. */
     static std::string worktreeOf_(const GitPlace & place, const std::string & named, GitReads & reads) {
       return named.empty() ? std::string() : reads.folder(git_absolute_(named) ? named : place.gitDir + "/" + named);
+    }
+
+    /** The work tree git takes before it reads the whole config: GIT_WORK_TREE's, there or not, else by the
+     *  repository's format, its links followed; empty: none. */
+    std::string formatTop_(const GitPlace & place, GitReads & reads) const {
+      if (place.named) {
+        return place.top.empty() ? reads.followed(inRoot_(place, *this->env.workTree)) : place.top;
+      }
+      static const GitSystemFiles none;
+      GitConfig format;
+      GitConfigEntries entries;
+      entries.of = GitConfigFiles::FORMAT;
+      git_read_configs_(this->env, none, this->xdgGit, format, reads, place.gitDir, place.commonDir, &entries);
+      return format.bare ? std::string() : format.worktree ? worktreeOf_(place, *format.worktree, reads) : place.top;
     }
 
     /** GitConfigScope's `named` and `spelled` of the git directory `gitDir` (GIT_DIR, or the `.` git starts in) leads
@@ -288,15 +306,7 @@ namespace fast_fs_hash {
       if (asNamed == named && asSpelled == named) {
         return;
       }
-      std::string top = place.top;
-      if (!place.named) {
-        static const GitSystemFiles none;
-        GitConfig format;
-        GitConfigEntries entries;
-        entries.of = GitConfigFiles::FORMAT;
-        git_read_configs_(this->env, none, this->xdgGit, format, reads, place.gitDir, place.commonDir, &entries);
-        top = format.bare || !format.worktree ? std::string() : worktreeOf_(place, *format.worktree, reads);
-      }
+      const std::string top = this->formatTop_(place, reads);
       if (top.empty() || top == place.root || !watch_root_covers(top, place.root)) {
         named = std::move(asNamed);  // else git runs below the work tree, and takes the realpath
         spelled = std::move(asSpelled);
@@ -344,9 +354,8 @@ namespace fast_fs_hash {
         const std::string path = inRoot_(place, *this->env.workTree);
         place.top = place.reads.folder(path);
         place.named = true;
-        const size_t slash = path.find_last_of('/', path.size() - 2);  // but a trailing one
-        if (place.top.empty() && place.reads.folder(path.substr(0, slash + 1)).empty()) {
-          return nullptr;  // git resolves one that is missing, but not below a missing folder
+        if (place.top.empty() && place.reads.followed(path).empty()) {
+          return nullptr;
         }
       }
       if (!this->revalidate) {

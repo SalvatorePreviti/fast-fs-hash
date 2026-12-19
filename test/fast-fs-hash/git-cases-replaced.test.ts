@@ -455,13 +455,14 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     expect(await logs({})).toBe(4);
 
     cases.git(dir, "config", "--worktree", "--unset", "core.useReplaceRefs");
-    writeFileSync(file, '[includeIf "later:x"]\n\tpath = y\n');
+    writeFileSync(file, "[include]\n\tpath = %(prefix)/no/such/file\n");
     const later = { ...cases.env, GIT_CONFIG_GLOBAL: file };
     const says = await cases.ask(dir, ["log", "--format=%H"], later);
     expect(says?.toString()).toBe(`${ids[3]}\n${ids[2]}\n${ids[1]}\n`);
-    const moment = cases.repository(dir, later);
-    expect([moment.logSync(), moment.resolveSync(["HEAD~1"])]).toEqual([null, [undefined]]); // only git can follow it
-    const none = cases.repository(dir, { ...later, GIT_REPLACE_REF_BASE: "refs/nosuch/" });
+    const prefixless = { ...later, PATH: `${dir}/none` }; // only git can tell where it is installed
+    const moment = cases.repository(dir, prefixless);
+    expect([moment.logSync(), moment.resolveSync(["HEAD~1"])]).toEqual([null, [undefined]]);
+    const none = cases.repository(dir, { ...prefixless, GIT_REPLACE_REF_BASE: "refs/nosuch/" });
     expect(none.logSync()).toHaveLength(4);
 
     const env = { ...cases.env, ...set("bogus") };

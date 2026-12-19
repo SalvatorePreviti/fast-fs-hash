@@ -37,8 +37,7 @@ function git(cwd: string, args: string[], input = "", env: NodeJS.ProcessEnv = E
   return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, env, input });
 }
 
-/** The list git gives for the same options, at the work tree's top, less what git adds beside the folders asked (an
- *  entry left out whose name starts as a folder's does). */
+/** The list git gives for the same options, at the work tree's top. */
 function listed(top: string, options: GitUntrackedOptions & GitRepositoryOptions = {}): string[] {
   const args = ["--literal-pathspecs", "ls-files", "-z", "--others"];
   if (options.excludeStandard !== false) {
@@ -50,11 +49,7 @@ function listed(top: string, options: GitUntrackedOptions & GitRepositoryOptions
   if (options.directory) {
     args.push("--directory");
   }
-  const asked = options.folders?.map((name) => name.replace(/\/?$/, "/"));
-  const spelled = asked?.flatMap((folder) => [folder, folder.normalize("NFC")]); // as listed under precomposeUnicode
-  return split(git(top, [...args, "--", ...(options.folders ?? [])])).filter(
-    (name) => !spelled || name === "" || spelled.some((folder) => `${name}/`.startsWith(folder)),
-  );
+  return split(git(top, [...args, "--", ...(options.folders ?? [])]));
 }
 
 function split(list: Buffer | null): string[] {
@@ -365,30 +360,10 @@ describe("GitRepository.untracked", () => {
     ["a GIT_CONFIG_NOSYSTEM that is no boolean", () => {}, { env: { ...ENV, GIT_CONFIG_NOSYSTEM: "maybe" } }],
     ["a bare repository", configure("[core]\n\tbare = true\n")],
     ["ignored entries with no rules", () => {}, { ignored: true, excludeStandard: false }],
-    [
-      "names one only by core.ignoreCase",
-      (top) => {
-        configure("[core]\n\tignorecase = true\n")(top);
-        git(top, ["update-index", "--add", "--index-info"], `100644 ${"1".repeat(40)}\tb/IN.txt\n`);
-      },
-    ],
-    [
-      "a folder the index also spells in another case",
-      (top) => {
-        configure("[core]\n\tignorecase = true\n")(top);
-        mkdirSync(join(top, "C", "in"), { recursive: true });
-        const entry = (name: string) => `100644 ${"1".repeat(40)}\t${name}\n`;
-        git(top, ["update-index", "--add", "--index-info"], entry("C/one") + entry("c/two"));
-      },
-      { folders: ["C/in"] },
-    ],
     ["an absolute folder", () => {}, { folders: ["/gone"] }],
     ["a folder out of the top", () => {}, { folders: ["a/../../gone"] }],
     ["an empty folder name", () => {}, { folders: [""] }],
   ];
-  if (!isWindows) {
-    untellable.push(["a symlink asked for", (top) => symlinkSync("a", join(top, "link")), { folders: ["link"] }]);
-  }
   it.each<[string, (top: string) => void, { folder?: string; env?: NodeJS.ProcessEnv }?]>([
     ["a config it cannot parse", configure("[core\n")],
     ["a format it does not know", (top) => git(top, ["config", "core.repositoryformatversion", "2"])],
@@ -478,22 +453,17 @@ describe("GitRepository.untracked", () => {
     }
   });
 
-  it.skipIf(isWindows || process.getuid?.() === 0)(
-    "answers null for a folder it cannot read, not one it need not",
-    () => {
-      const top = copy("commit");
-      const closed = join(top, "b", "closed");
-      mkdirSync(closed);
-      chmodSync(closed, 0);
-      try {
-        expect(new GitRepository({ root: top, env: ENV }).untrackedSync()).toBeNull();
-        expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync({ folders: ["a"] }))).toEqual([
-          "a/new.txt",
-          "",
-        ]);
-      } finally {
-        chmodSync(closed, 0o755);
+  it.skipIf(isWindows || process.getuid?.() === 0)("passes over a folder it may not open, asked for or not", () => {
+    const top = copy("commit");
+    const closed = join(top, "b", "closed");
+    mkdirSync(closed);
+    chmodSync(closed, 0);
+    try {
+      for (const options of [{}, { folders: ["b/closed"] }, { folders: ["a"] }, { directory: true }]) {
+        expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync(options))).toEqual(listed(top, options));
       }
-    },
-  );
+    } finally {
+      chmodSync(closed, 0o755);
+    }
+  });
 });

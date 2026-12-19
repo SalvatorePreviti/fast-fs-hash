@@ -259,6 +259,7 @@ describe("GitRepository.config", () => {
     const both = {
       "a user's home": tree(include("path = ~root/x")),
       "no user's home": tree(include("path = ~no such user/x")),
+      "an unknown condition": tree('[includeIf "later:x"]\npath = x\n'),
       "a user's folder": tree('[includeIf "gitdir:~root/x/"]\npath = x\n'),
       "a branch nothing can be on": tree('[includeIf "onbranch:main"]\npath = x\n', {}, "ref: refs/heads/.invalid\n"),
     };
@@ -269,7 +270,6 @@ describe("GitRepository.config", () => {
 
     const only = {
       "no home": tree(include("path = ~/x")),
-      "an unknown condition": tree('[includeIf "later:x"]\npath = x\n'),
       "a NUL": tree("[a]\nb = x\0y\n"),
     };
     const homeless = (dir: string): Env => envOf(dir, { HOME: undefined, USERPROFILE: undefined });

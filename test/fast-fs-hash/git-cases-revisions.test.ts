@@ -226,7 +226,8 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     }
     expect(await hinted("nosuch")).toEqual(none);
     expect(await hinted("none")).toEqual(none);
-    cases.git(dir, "config", "includeIf.nosuch:x.path", "y");
+    cases.puts(dir, { ".git/in": "[x]\ny = \0\n" }); // a NUL, past which this library does not read
+    cases.git(dir, "config", "include.path", "in");
     expect(cases.repository(dir).resolveSync(asked)).toEqual(asked.map(() => undefined));
   });
 
@@ -360,7 +361,8 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     }
     const secret = remote("origin", undefined, "https://a:b@nosuch.invalid/x") + branch("main", "origin");
     expect(told(`${secret}[transfer]\ncredentialsInUrl = die\n`)).toEqual(left);
-    expect(told(`${both}[includeIf "nosuch:x"]\npath = y\n`)).toEqual(left);
+    cases.puts(dir, { ".git/in": "[x]\ny = \0\n" });
+    expect(told(`${both}[include]\npath = in\n`)).toEqual(left);
 
     told("[core]\nbare = true\n");
     const treeless = { ...cases.env, GIT_INDEX_FILE: "index" };

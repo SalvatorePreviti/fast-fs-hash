@@ -525,6 +525,10 @@ describe("GitRepository.isIgnored", () => {
     put(`${dir}/build/keep.log`, "");
     put(`${dir}/sub/build`, "a file");
     const names = [
+      "inner/y.in",
+      "inner/y.log",
+      "inner/y.a",
+      "inner",
       "a.log",
       "keep.log",
       "build",
@@ -555,13 +559,6 @@ describe("GitRepository.isIgnored", () => {
 
     expect(repository.isIgnoredSync(paths)).toEqual(listed);
     expect(await repository.isIgnored(paths)).toEqual(listed);
-    // git check-ignore refuses a path in another repository: that one's own rules are asked there
-    const within = await Promise.all(
-      ["y.in", "y.log", "y.a"].map(
-        async (name) => (await said(inner, ENV, "check-ignore", "-q", "--no-index", "--", name)).code === 0,
-      ),
-    );
-    expect(repository.isIgnoredSync(["y.in", "y.log", "y.a"].map((name) => `${inner}/${name}`))).toEqual(within);
   });
 
   it("takes a path given with a `/` at its end for a folder, as attribute() does", async () => {
@@ -1007,14 +1004,13 @@ async function gitIgnores(dir: string, env: Env, file: string): Promise<boolean 
 }
 
 describe("GitRepository: the ignore rules it keeps", () => {
-  /** Each kind of file they are read from: where it is, and the repository git is asked in. */
+  /** Each kind of file they are read from: where it is, and whether its folder is the top of a nested repository. */
   const KINDS: [kind: string, file: (dir: string, home: string) => string, nested: boolean][] = [
     ["the top's .gitignore", (dir) => `${dir}/.gitignore`, false],
     ["a folder's .gitignore", (dir) => `${dir}/in/deep/.gitignore`, false],
     ["info/exclude", (dir) => `${dir}/.git/info/exclude`, false],
     ["the user's ignore file", (_dir, home) => `${home}/git/ignore`, false],
     ["a nested repository's .gitignore", (dir) => `${dir}/in/.gitignore`, true],
-    ["a nested repository's info/exclude", (dir) => `${dir}/in/.git/info/exclude`, true],
   ];
 
   it.each(KINDS)(
@@ -1041,7 +1037,7 @@ describe("GitRepository: the ignore rules it keeps", () => {
         } else {
           put(file, text);
         }
-        const theirs = await gitIgnores(nested ? `${dir}/in` : dir, env, asked);
+        const theirs = await gitIgnores(dir, env, asked);
         expect(checking.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
         expect(keeping.isIgnoredSync([asked]), String(text)).toEqual([seen.at(-1) ?? theirs]);
         seen.push(theirs);
@@ -1064,8 +1060,8 @@ describe("GitRepository: the ignore rules it keeps", () => {
     put(`${dir}/more`, "a.txt\n");
     const files = [`${dir}/in/a.txt`, `${dir}/in/a.log`];
     const repository = new GitRepository({ root: dir, env: ENV });
-    const same = async (root = dir) => {
-      const theirs = await Promise.all(files.map(async (file) => gitIgnores(root, ENV, file)));
+    const same = async () => {
+      const theirs = await Promise.all(files.map(async (file) => gitIgnores(dir, ENV, file)));
       expect(repository.isIgnoredSync(files)).toEqual(theirs);
       return theirs;
     };
@@ -1080,9 +1076,9 @@ describe("GitRepository: the ignore rules it keeps", () => {
     expect(await same()).toEqual([true, false]);
     git(dir, "init", "-q", "in");
     put(`${dir}/in/.git/info/exclude`, "*.log\n");
-    expect(await same(`${dir}/in`)).toEqual([true, true]);
+    expect(await same()).toEqual([true, false]); // of that repository its .gitignore alone is read
     put(`${dir}/in/.git/config`, "[core\n");
-    expect(await same(`${dir}/in`)).toEqual([null, null]);
+    expect(await same()).toEqual([true, false]);
     renameSync(`${dir}/in`, `${dir}/other`);
     if (!isWindows) {
       symlinkSync("other", `${dir}/in`);
