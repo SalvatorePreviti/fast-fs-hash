@@ -576,11 +576,12 @@ namespace fast_fs_hash {
      *  (git add --intent-to-add), _DELETED, _NESTED, _DENIED, or _UNKNOWN where only git can tell, or it moves at each
      *  of READS_MAX reads. `found`: git_status_lstat_'s. */
     uint8_t of(const std::string & path, const GitIndexEntry & entry, std::string * found = nullptr) {
-      uint8_t code = this->of_(path, entry, found);
-      for (int reads = 1; this->moved && reads < READS_MAX; ++reads) [[unlikely]] {
-        code = this->of_(path, entry, found);
+      for (int reads = 1;; ++reads) {
+        const uint8_t code = this->of_(path, entry, found);
+        if (!this->moved || reads == READS_MAX) [[likely]] {
+          return code;
+        }
       }
-      return code;
     }
 
     /** The blob git makes of the file `path`, of stat `st`; false where only git can tell, or where `moved`. */
@@ -667,6 +668,9 @@ namespace fast_fs_hash {
         return false;
       }
       const bool told = this->read_(path, st, by, entry, out);
+      if (told && entry != nullptr && std::memcmp(out.oid, entry, this->settings_.oidSize()) == 0) {
+        return true;  // the entry's content: no mix of two
+      }
       if (!told || st.size > READ_AT_ONCE) [[unlikely]] {  // more than one read may be of two contents
         GitWorkStat now;
         this->moved = git_status_lstat_(path, this->folders, now, nullptr) != GIT_STATUS_CLEAN || !(now == st);

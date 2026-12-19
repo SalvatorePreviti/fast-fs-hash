@@ -255,7 +255,7 @@ namespace fast_fs_hash {
         std::string_view name = entry.text();
         const uint32_t type = entry.mode >> 12;
         if (
-          !name.starts_with(within) &&
+          !within.empty() && !name.starts_with(within) &&
           !(type == GIT_MODE_TYPE_GITLINK && within.starts_with(name) && within[name.size()] == '/')
         ) {
           this->above_.push_back(0);
