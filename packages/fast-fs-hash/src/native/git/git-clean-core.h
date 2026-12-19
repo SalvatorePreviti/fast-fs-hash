@@ -1,6 +1,7 @@
 /**
  * git-clean-core.h — the blob git's add makes of a file it converts (convert.c's convert_to_git), without a git
- * process and without holding the file: Git LFS's pointer, the decoding from another encoding, CRLF into LF, `$Id$`.
+ * process and without holding the file, but one it decodes: Git LFS's pointer, the decoding from another encoding, CRLF
+ * into LF, `$Id$`.
  */
 
 #ifndef _FAST_FS_HASH_GIT_CLEAN_CORE_H
@@ -21,6 +22,9 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
+#include <new>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -77,91 +81,89 @@ namespace fast_fs_hash {
   };
 
 #ifndef _WIN32
-  /** A file's bytes made UTF-8 a piece at a time, by the system's iconv as git does. */
-  class GitDecoder : NonCopyable {
-   public:
-    explicit GitDecoder(std::string_view encoding) : name_(encoding) {
-      // UTF-16LE-BOM is git's own name, read as UTF-16
-      const std::string name = this->is_("16le-bom") ? std::string("UTF-16") : this->name_;
-      this->converter_ = ::iconv_open("UTF-8", name.c_str());
-      if (!this->opened_() && watch_equal_n(name.c_str(), "latin-1", 8, true)) {
-        this->converter_ = ::iconv_open("UTF-8", "ISO-8859-1");
-      }
-    }
-    ~GitDecoder() {
-      if (this->opened_()) {
-        ::iconv_close(this->converter_);
-      }
-    }
+  /** The most bytes of a file decoded, held whole with its text: up to four times as much, where git holds as much. */
+  inline constexpr size_t GIT_ENCODED_MAX = size_t{128} << 20;
 
-    /** Gives `take` the text of `bytes`, the next ones; false where git cannot decode the file. */
-    template <typename Take>
-    bool add(std::string_view bytes, const Take & take) {
-      if (!this->opened_() || (!this->started_ && !this->marked_(bytes))) {
-        return false;
-      }
-      this->started_ = true;
-      this->held_.append(bytes);
-      char * in = this->held_.data();
-      size_t left = this->held_.size();
-      for (bool more = true; more;) {
-        char text[ROOM];
-        char * out = text;
-        size_t room = ROOM;
-        // No more than the room surely holds: iconv may lose a shift state where it runs out of it
-        const size_t whole = std::min(left, ROOM / GROWTH);
-        size_t some = whole;
-        const bool read = ::iconv(this->converter_, &in, &some, &out, &room) != static_cast<size_t>(-1);
-        const int error = read ? 0 : errno;
-        left -= whole - some;
-        take(std::string_view(text, static_cast<size_t>(out - text)));
-        if (error != 0 && error != EINVAL && error != E2BIG) {
-          return false;
-        }
-        more = left != 0 && some != whole;  // else a character the next bytes end
-      }
-      this->held_.erase(0, this->held_.size() - left);
-      return true;
-    }
-
-    /** Whether the bytes added end where a character does. */
-    bool ended() const noexcept { return this->held_.empty(); }
-
-   private:
-    static constexpr size_t ROOM = 8192;
-    static constexpr size_t GROWTH = 8;  // the most bytes of UTF-8 one byte becomes
-
-    // iconv_open's failure is a cast -1
-    // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast)
-    bool opened_() const noexcept { return this->converter_ != (iconv_t)-1; }
-
-    /** Whether the encoding is UTF-`rest`, its dash there or not. */
-    bool is_(std::string_view rest) const noexcept {
-      std::string_view name = this->name_;
-      if (name.size() < 3 || !watch_equal_n(name.data(), "utf", 3, true)) {
-        return false;
-      }
-      name.remove_prefix(name.size() > 3 && name[3] == '-' ? 4 : 3);
-      return name.size() == rest.size() && watch_equal_n(name.data(), rest.data(), rest.size(), true);
-    }
-
-    /** Whether the file, `start` its first bytes, has a byte order mark where git requires one, and none where the
-     *  encoding names the order. */
-    bool marked_(std::string_view start) const noexcept {
-      using namespace std::string_view_literals;
-      const bool mark16 = start.starts_with("\xFE\xFF"sv) || start.starts_with("\xFF\xFE"sv);
-      const bool mark32 = start.starts_with("\0\0\xFE\xFF"sv) || start.starts_with("\xFF\xFE\0\0"sv);
-      return !(
-        (this->is_("16") && !mark16) || (this->is_("32") && !mark32) ||
-        ((this->is_("16be") || this->is_("16le")) && mark16) || ((this->is_("32be") || this->is_("32le")) && mark32)
-      );
-    }
-
-    std::string name_;
-    iconv_t converter_{};
-    bool started_ = false;
-    std::string held_;  // the bytes added not decoded yet
+  /** What became of a file's bytes in an encoding. */
+  enum class GitDecoded : uint8_t {
+    TEXT,
+    NONE,  // they do not read as it: git takes them as they are
+    UNKNOWN,  // no memory
   };
+
+  /** Whether `encoding` is UTF-`rest`, its dash there or not. */
+  inline bool git_is_utf_(std::string_view encoding, std::string_view rest) noexcept {
+    if (encoding.size() < 3 || !watch_equal_n(encoding.data(), "utf", 3, true)) {
+      return false;
+    }
+    encoding.remove_prefix(encoding.size() > 3 && encoding[3] == '-' ? 4 : 3);
+    return encoding.size() == rest.size() && watch_equal_n(encoding.data(), rest.data(), rest.size(), true);
+  }
+
+  /** Whether a file has a byte order mark where git requires one, and none where `encoding` names the order. */
+  inline bool git_marked_(std::string_view encoding, std::string_view bytes) noexcept {
+    using namespace std::string_view_literals;
+    const bool mark16 = bytes.starts_with("\xFE\xFF"sv) || bytes.starts_with("\xFF\xFE"sv);
+    const bool mark32 = bytes.starts_with("\0\0\xFE\xFF"sv) || bytes.starts_with("\xFF\xFE\0\0"sv);
+    const auto is = [encoding](std::string_view rest) {
+      return git_is_utf_(encoding, rest);
+    };
+    return !(
+      (is("16") && !mark16) || (is("32") && !mark32) || ((is("16be") || is("16le")) && mark16) ||
+      ((is("32be") || is("32le")) && mark32)
+    );
+  }
+
+  /**
+   * The `size` bytes of `text`: `bytes` made UTF-8 by the system's iconv as git does. One call takes them all, and
+   * starts over where the text outgrows its room: a call that ends elsewhere may lose the state it had reached (macOS).
+   */
+  inline GitDecoded git_decode_(
+    std::string_view encoding, std::string_view bytes, std::unique_ptr<char[]> & text, size_t & size
+  ) {
+    const bool latin1 = encoding.size() == 7 && watch_equal_n(encoding.data(), "latin-1", 7, true);
+    // UTF-16LE-BOM is git's own name, read as UTF-16
+    const std::string name(git_is_utf_(encoding, "16le-bom") ? "UTF-16" : encoding);
+    if (!git_marked_(encoding, bytes)) {
+      return GitDecoded::NONE;
+    }
+    // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast): iconv_open's failure
+    const auto failed = (iconv_t)-1;
+    iconv_t converter = ::iconv_open("UTF-8", name.c_str());
+    if (converter == failed && latin1) {
+      converter = ::iconv_open("UTF-8", "ISO-8859-1");
+    }
+    if (converter == failed) {
+      return GitDecoded::NONE;
+    }
+    GitDecoded told = GitDecoded::UNKNOWN;
+    // Three bytes for one is the most a character of one byte takes; a byte of some encodings is two characters
+    for (size_t room = (bytes.size() * 3) + 32;; room *= 2) {
+      text.reset();
+      text.reset(new (std::nothrow) char[room]);
+      if (!text) {
+        break;
+      }
+      // iconv takes what it only reads as char *
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+      char * in = const_cast<char *>(bytes.data());
+      size_t left = bytes.size();
+      char * out = text.get();
+      size_t free = room;
+      ::iconv(converter, nullptr, nullptr, nullptr, nullptr);
+      if (::iconv(converter, &in, &left, &out, &free) != static_cast<size_t>(-1)) {
+        size = room - free;
+        told = GitDecoded::TEXT;
+        break;
+      }
+      if (errno != E2BIG) {
+        told = GitDecoded::NONE;
+        break;
+      }
+    }
+    ::iconv_close(converter);
+    return told;
+  }
 #endif
 
   /** One file's blob: its id first, in two reads (an id starts with the size), or its bytes once the way is known. */
@@ -188,7 +190,7 @@ namespace fast_fs_hash {
       this->how = {.pointer = by.pointer, .encoding = by.encoding, .ident = by.ident};
       GitTextStats stats;
       Count count;
-      if (!this->count_(stats, count) || this->total_ != bytes) {
+      if (!this->count_(by.lines, stats, count) || this->total_ != bytes) {
         return false;
       }
       const auto hash = [&](bool lines) {
@@ -230,12 +232,13 @@ namespace fast_fs_hash {
     /** The `size` bytes of the blob `how` makes of the file into `bytes`; false where it makes another size. */
     bool read(uint8_t * bytes, uint64_t size) {
       Bytes out{.at = bytes, .room = size};
-      return (!this->how.pointer || this->point_()) && this->pass_(out) && out.size == size;
+      return this->hold_() && this->pass_(out) && out.size == size;
     }
 
    private:
     static constexpr size_t CHUNK = 65536;
     static constexpr uint64_t UNREAD = UINT64_MAX;
+    static constexpr int64_t LARGE = 1 << 20;
 
     // Where a pass's bytes go. A `$Id:` whose `$` comes takes back all that came after the mark.
     struct Count {
@@ -298,28 +301,15 @@ namespace fast_fs_hash {
       uint8_t ident = 0;  // how much of `$Id:` the last bytes are; all 4: in one, its `$` to come
     };
 
-    /** The first pass: the text's `stats`, and the blob's size with its CRLFs kept into `count`. */
-    bool count_(GitTextStats & stats, Count & count) {
-      if (this->how.pointer && !this->point_()) {
-        return false;
-      }
-      const auto pass = [&] {
-        stats = {};
-        count = {};
-        State state;
-        return this->text_([&](std::string_view text) {
+    /** The first pass: the blob's size with its CRLFs kept into `count`, and, where they may go, the text's `stats`. */
+    bool count_(GitLineEnds lines, GitTextStats & stats, Count & count) {
+      State state;
+      return this->hold_() && this->text_([&](std::string_view text) {
+        if (lines != GitLineEnds::KEPT) {
           stats.add(text);
-          this->ident_(text, state, count);
-        });
-      };
-      if (pass()) {
-        return true;
-      }
-      if (!this->undecoded_) {
-        return false;
-      }
-      this->how.encoding = {};  // git takes a file it cannot decode as it is
-      return pass();
+        }
+        this->ident_(text, state, count);
+      });
     }
 
     template <typename Sink>
@@ -398,46 +388,82 @@ namespace fast_fs_hash {
       }
     }
 
-    /** The text git converts the line ends of, a piece at a time: the file's bytes or its pointer, decoded. */
+    /** The text git converts the line ends of, a piece at a time: the one held, or the file's bytes. */
     template <typename Take>
     bool text_(const Take & take) {
-      const auto bytes = [this](const auto & to) {
-        if (!this->how.pointer) {
-          return this->bytes_(to);
-        }
-        return to(std::string_view(this->pointer_));
-      };
-#ifndef _WIN32
-      if (!this->how.encoding.empty()) {
-        GitDecoder decoder(this->how.encoding);
-        this->undecoded_ = false;
-        const bool read = bytes([&](std::string_view some) {
-          this->undecoded_ = !some.empty() && !decoder.add(some, take);  // git decodes no empty file
-          return !this->undecoded_;
-        });
-        this->undecoded_ = this->undecoded_ || (read && !decoder.ended());
-        return read && !this->undecoded_;
-      }
-#endif
-      return bytes([&](std::string_view some) {
-        take(some);
+      if (this->held_) {
+        take(*this->held_);
         return true;
-      });
+      }
+      return this->bytes_(take);
     }
 
-    /** The file's bytes, a piece at a time until `take` is false; false too where it has not the length of the first
-     *  read to its end. */
+    /** Makes held_ the text of a file that needs it whole, Git LFS's pointer to it or the file decoded; false where
+     * only git can tell. */
+    bool hold_() {
+      if (this->how.pointer) {
+        if (!this->point_()) {
+          return false;
+        }
+        this->held_ = this->pointer_;
+      }
+#ifndef _WIN32
+      if (!this->how.encoding.empty()) {
+        return this->decode_();
+      }
+#endif
+      return true;
+    }
+
+#ifndef _WIN32
+    bool decode_() {
+      std::unique_ptr<char[]> read;
+      std::string_view bytes;
+      if (this->held_) {
+        bytes = *this->held_;
+      } else {
+        const int64_t size = this->file_ ? this->file_.fsize() : -1;
+        if (size < 0 || static_cast<uint64_t>(size) > GIT_ENCODED_MAX) {
+          return false;
+        }
+        if (size > LARGE) {
+          this->alone_ = std::unique_lock(large_);
+        }
+        read.reset(new (std::nothrow) char[static_cast<size_t>(size) + 1]);
+        if (!read || this->file_.pread_at_most(read.get(), static_cast<size_t>(size) + 1, 0) != size) {
+          return false;
+        }
+        bytes = std::string_view(read.get(), static_cast<size_t>(size));
+      }
+      size_t size = 0;
+      const GitDecoded told =
+        bytes.empty() ? GitDecoded::NONE : git_decode_(this->how.encoding, bytes, this->decoded_, size);
+      if (told == GitDecoded::TEXT) {
+        this->total_ = this->held_ ? this->total_ : bytes.size();
+        this->held_ = std::string_view(this->decoded_.get(), size);
+      } else {
+        this->how.encoding = {};
+      }
+      return told != GitDecoded::UNKNOWN;
+    }
+#endif
+
+    /** The file's bytes, a piece at a time; false where it has not the length of the first read to its end. */
     template <typename Take>
     bool bytes_(const Take & take) {
       uint64_t at = 0;
       if (this->total_ <= CHUNK) {  // still in the buffer
-        return take(std::string_view(this->buf_.get(), static_cast<size_t>(this->total_)));
+        take(std::string_view(this->buf_.get(), static_cast<size_t>(this->total_)));
+        return true;
       }
       for (;;) {
         const int64_t got =
           this->file_ ? this->file_.pread_at_most(this->buf_.get(), CHUNK, static_cast<size_t>(at)) : -1;
-        if (got < 0 || (got != 0 && !take(std::string_view(this->buf_.get(), static_cast<size_t>(got))))) {
+        if (got < 0) {
           return false;
+        }
+        if (got != 0) {
+          take(std::string_view(this->buf_.get(), static_cast<size_t>(got)));
         }
         at += static_cast<uint64_t>(got);
         if (static_cast<size_t>(got) < CHUNK) {
@@ -457,7 +483,6 @@ namespace fast_fs_hash {
       const bool read = this->bytes_([&](std::string_view bytes) {
         sha.update(bytes.data(), bytes.size());
         start.append(bytes.substr(0, POINTER_MAX - std::min(start.size(), POINTER_MAX)));
-        return true;
       });
       if (!read) {
         return false;
@@ -507,8 +532,13 @@ namespace fast_fs_hash {
     FfshFile file_;
     std::unique_ptr<char[]> buf_;
     uint64_t total_ = UNREAD;  // the file's bytes, once read to their end
-    bool undecoded_ = false;  // the last pass ended where the encoding does not read
     std::string pointer_;
+#ifndef _WIN32
+    static inline std::mutex large_;
+    std::unique_lock<std::mutex> alone_;  // one file over LARGE is held decoded at a time: let go after decoded_
+#endif
+    std::unique_ptr<char[]> decoded_;
+    std::optional<std::string_view> held_;  // pointer_ or decoded_, once the text is one of them
   };
 
 }  // namespace fast_fs_hash

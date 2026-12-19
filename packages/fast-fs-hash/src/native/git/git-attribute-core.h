@@ -492,6 +492,8 @@ namespace fast_fs_hash {
         } else if (last == "clean" || last == "process") {
           (last == "clean" ? driver.clean : driver.process) = value;
           driver.refused = driver.refused || !value;
+        } else if (last == "smudge") {
+          driver.refused = driver.refused || !value;  // git reads it too
         }
       }
       // git takes the process where one is set, an empty one too

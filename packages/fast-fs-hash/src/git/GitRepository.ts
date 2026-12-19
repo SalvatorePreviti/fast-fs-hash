@@ -477,7 +477,9 @@ export class GitRepository {
    * prints it: for each path that changed two letters, `HEAD` against the index and the index against the work tree, a
    * space, its name from the top and a NUL; then `?? ` before each untracked name. A submodule counts as git's
    * default has it, its own untracked files too. `null` as {@link untracked} (but for `indexFile`), and where
-   * - {@link status} says `"unknown"` of a tracked file, or a FIFO or a repository is in the place of one;
+   * - {@link status} says `"unknown"` of a tracked file as long as the index recorded, or a FIFO or a repository is in
+   *   the place of one. A file of another length is ` M` whatever its content, one {@link status} calls `"clean"`
+   *   because it converts to the index's too: git status reads no such file;
    * - a submodule checked out has no commit yet or cannot be answered for itself, or config or `.gitmodules` may have
    *   git pass over what became of one (`diff.ignoreSubmodules`, `submodule.NAME.ignore`);
    * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `no`, `normal` and `all`;

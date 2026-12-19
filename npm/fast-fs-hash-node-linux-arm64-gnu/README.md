@@ -732,10 +732,10 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 | `"unknown"`   | only git can tell: in or at another repository, a file touched that a `filter`'s command converts, in a sparse index's folder it cannot read, and all above |
 
 A file is read only when its size and time cannot tell, and compared as git would store it: line ends (`text`, `eol`,
-`core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here. Only git can tell what the
-command of another `filter` makes of a file and, on Windows, what an encoding does. Where the system's config is not known
-(on Windows or with no `git` on `PATH`, unless `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set), any `filter` is
-git's to tell too, and on Windows a CRLF while `core.autocrlf` is set nowhere else.
+`core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here. What only git can tell, the
+command of another `filter` first, the JSDoc of `GitFileStatus` lists under `"unknown"`. `changes()` calls a file of
+another length than the index recorded modified without reading it, as `git status` does, also where `status()` and
+`diff()`, as `git diff`, find that it converts to the index's content.
 
 Paths are spelled as `root` is: below another spelling of the work tree, as by a link, one is `"unknown"`.
 
@@ -811,7 +811,7 @@ where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
-file would decide that the command of a `filter` other than Git LFS's, or on Windows a `working-tree-encoding`, converts. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
+file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
 renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where

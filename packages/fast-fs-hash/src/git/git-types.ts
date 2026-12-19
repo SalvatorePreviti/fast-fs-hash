@@ -50,11 +50,15 @@ export interface GitRepositoryInfo {
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in or at another repository; neither on disk nor in the
  *   index; below a folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a
- *   folder or a FIFO with no entry below it; a file touched that a `filter`'s command other than Git LFS's converts, or
- *   with any `filter` where the system's config is not known (on Windows or with no `git` on `PATH`, unless
- *   `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set); on Windows one with a `working-tree-encoding`, or, that
- *   config not known, with CRLF line ends while `core.autocrlf` is set nowhere else; or the index, or what decides the
- *   file's attributes, cannot be read.
+ *   folder or a FIFO with no entry below it; the index, or what decides the file's attributes, cannot be read; or git
+ *   fails on a touched file or converts it by what is not worked out here:
+ *   - a `filter` whose command is not Git LFS's own (`git-lfs filter-process`, `git-lfs clean -- %f`), or is, with no
+ *     `git-lfs` on `PATH`, with a `lfs.extension.*` configured, or for a file under 1,024 bytes that names Git LFS and
+ *     is no pointer;
+ *   - any `filter` where the system's config is not known: on Windows, or with no `git` on `PATH`, unless
+ *     `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
+ *   - a `working-tree-encoding` for a file over 128 MiB, and on Windows for any;
+ *   - on Windows, that config not known, CRLF line ends while `core.autocrlf` is set nowhere else.
  */
 export type GitFileStatus =
   | "clean"

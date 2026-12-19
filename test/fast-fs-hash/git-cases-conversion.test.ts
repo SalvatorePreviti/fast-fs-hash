@@ -1,5 +1,16 @@
 import { createHash } from "node:crypto";
-import { chmodSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -199,9 +210,6 @@ describe("GitRepository and what git converts", () => {
     const folders = all.flatMap((encoding, i) =>
       states.map((state, j) => [`e${i}-${j}`, `${encoding}${state}`] as const),
     );
-    cases.puts(root, {
-      ".gitattributes": folders.map(([folder, state]) => `${folder}/* working-tree-encoding=${state}\n`).join(""),
-    });
     const inIndex: Readonly<Record<string, string | Buffer>> = {
       text,
       lf: text.replaceAll("\r\n", "\n"),
@@ -227,18 +235,84 @@ describe("GitRepository and what git converts", () => {
     expect([counted.clean > 100, counted.modified > 1000]).toEqual([true, true]);
   });
 
-  it("stops where git does: an encoding with no name, a required filter with no command", async () => {
-    for (const [attributes, required] of [
-      ["working-tree-encoding", "false"],
-      ["filter=x", "true"],
+  describe.skipIf(isWindows)("a file with a character across any place it may be read in parts at", () => {
+    let root = "";
+    const utf16 = (text: string) => Buffer.from(`\u{FEFF}${text}`, "utf16le");
+    const base64 = (run: string) => Buffer.from(run, "utf16le").swap16().toString("base64").replace(/=+$/, "");
+    const encoded: Readonly<Record<string, readonly [char: string, encode: (text: string) => Buffer]>> = {
+      "UTF-16": ["\u{1F600}", utf16],
+      "UTF-16LE-BOM": ["\u{1F600}", utf16],
+      "ISO-2022-JP": [
+        "テ",
+        (text) => Buffer.from(text.replace(/テ+/, (run) => `\x1b$B${"%F".repeat(run.length)}\x1b(B`)),
+      ],
+      HZ: ["中", (text) => Buffer.from(text.replace(/中+/, (run) => `~{${"VP".repeat(run.length)}~}`))],
+      "EUC-TW": ["一", (text) => Buffer.from(text.replaceAll("一", "\x8e\xa1\xc4\xa1"), "latin1")],
+      "UTF-7": ["中", (text) => Buffer.from(text.replace(/中+/, (run) => `+${base64(run)}-`))],
+    };
+    const names = Object.keys(encoded);
+    const rows = names.flatMap((name, i) => {
+      const [char, encode] = encoded[name]!;
+      // Past 1 KiB, past 64 KiB and, of one encoding, past the 1 MiB a file is decoded alone from
+      return [600, 40_000, ...(i === 0 ? [600_000] : [])].flatMap((count) =>
+        [0, 1, 2, 3].flatMap((shift): [string, string, Buffer][] => {
+          const text = `${"a".repeat(shift)}${char.repeat(count)}\nb\n`;
+          const at = `e${i}/${count}-${shift}`;
+          return [
+            [`${at}/same`, text, encode(text)],
+            [`${at}/less`, text.slice(0, -2), encode(text)],
+          ];
+        }),
+      );
+    });
+
+    beforeAll(() => {
+      root = cases.init();
+      cases.puts(root, {
+        ".gitattributes": names.map((name, i) => `e${i}/** working-tree-encoding=${name}\n`).join(""),
+      });
+      stage(root, rows);
+    });
+
+    it("is decoded as git does", async () => {
+      const counted = await expectSame(
+        root,
+        rows.map(([name]) => name),
+      );
+      expect([counted.clean > 15, counted.modified >= 52]).toEqual([true, true]); // not every iconv has all six
+    });
+
+    it("has its lines counted as git does", async () => {
+      expect(await cases.expectDiff(root, { format: "numstat" })).toContain("1\t0\te0/600-0/less\0");
+    });
+  });
+
+  it.skipIf(isWindows)("leaves to git a file of over 128 MiB to decode", () => {
+    const root = cases.repo({ f: "", ".gitattributes": "f working-tree-encoding=UTF-16LE\n" });
+    const asked = (bytes: number) => {
+      truncateSync(`${root}/f`, bytes);
+      const repository = cases.repository(root);
+      return [repository.statusSync([`${root}/f`])[0], repository.diffSync({ format: "name-status" })?.toString()];
+    };
+    expect(asked(2 ** 27)).toEqual(["modified", "M\0f\0"]);
+    expect(asked(2 ** 27 + 2)).toEqual(["unknown", undefined]);
+  });
+
+  it("stops where git does: an encoding with no name, a filter required with no command or with a bare entry", async () => {
+    for (const [attributes, filter] of [
+      ["working-tree-encoding", ""],
+      ["filter=x", "required = true"],
+      ["filter=x", "clean"],
+      ["filter=x", "process"],
+      ["filter=x", "smudge"],
     ] as const) {
       const root = cases.repo({ f: "a\n", ".gitattributes": "" });
-      cases.git(root, "config", "filter.x.required", required);
+      appendFileSync(`${root}/.git/config`, `[filter "x"]\n\t${filter}\n`);
       cases.puts(root, { ".gitattributes": `f ${attributes}\n`, f: "b\n" });
-      for (const format of ["raw", ...FORMATS] as const) {
-        expect(await cases.expectDiff(root, { format }), `${attributes} ${format}`).toBeNull();
+      for (const format of FORMATS) {
+        expect(await cases.expectDiff(root, { format }), `${attributes} ${filter} ${format}`).toBeNull();
       }
-      expect(cases.repository(root).statusSync([`${root}/f`])).toEqual(["unknown"]);
+      expect(cases.repository(root).statusSync([`${root}/f`]), filter).toEqual(["unknown"]);
     }
   });
 
@@ -297,24 +371,31 @@ describe("GitRepository and what git converts", () => {
 
   describe.skipIf(isWindows)("under Git LFS's filter", () => {
     /** What git lfs clean prints, as its specification has a pointer; a file that is one goes through. */
-    const CLEAN = [
-      "#!/bin/sh",
-      'f=$(mktemp); cat > "$f"',
-      'if [ ! -s "$f" ] || head -n 1 "$f" | grep -qE "^version https://(git-lfs|hawser)"; then cat "$f"',
-      'else printf "version https://git-lfs.github.com/spec/v1\\noid sha256:%s\\nsize %d\\n"' +
-        ' "$(openssl dgst -sha256 -r "$f" | cut -c 1-64)" "$(wc -c < "$f")"; fi',
-      'rm "$f"',
-    ].join("\n");
+    const CLEAN = `
+      const bytes = require("node:fs").readFileSync(0);
+      const id = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+      const kept = bytes.length === 0 || /^version https:..(git-lfs|hawser)/.test(bytes.toString("latin1"));
+      const lines = ["version https://git-lfs.github.com/spec/v1", "oid sha256:" + id, "size " + bytes.length, ""];
+      process.stdout.write(kept ? bytes : lines.join(String.fromCharCode(10)));
+    `;
     const pointer = (text: string | Buffer) => {
       const id = createHash("sha256").update(text).digest("hex");
       return `version https://git-lfs.github.com/spec/v1\noid sha256:${id}\nsize ${Buffer.byteLength(text)}\n`;
     };
-    let env = cases.env;
+    /** A PATH of git alone, whatever is installed beside it, and one with the git-lfs above too. */
+    const alone = { ...cases.env, PATH: `${cases.dir}/git` };
+    const env = { ...cases.env, PATH: `${cases.dir}/lfs:${cases.dir}/git` };
 
     beforeAll(() => {
-      cases.puts(`${cases.dir}/bin`, { "git-lfs": CLEAN });
-      chmodSync(`${cases.dir}/bin/git-lfs`, 0o755);
-      env = { ...cases.env, PATH: `${cases.dir}/bin:${cases.env.PATH}` };
+      const script = `${cases.dir}/lfs/clean.cjs`;
+      cases.puts(`${cases.dir}/lfs`, {
+        "clean.cjs": CLEAN,
+        "git-lfs": `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,
+      });
+      chmodSync(`${cases.dir}/lfs/git-lfs`, 0o755);
+      const folder = cases.env.PATH!.split(":").find((each) => existsSync(`${each}/git`));
+      mkdirSync(`${cases.dir}/git`);
+      symlinkSync(`${folder}/git`, `${cases.dir}/git/git`);
     });
 
     const contents: Readonly<Record<string, string>> = {
@@ -356,8 +437,9 @@ describe("GitRepository and what git converts", () => {
       const root = repository().root;
       const asked = (on = env) => cases.repository(root, on).statusSync([`${root}/text.bin`, `${root}/crlf-raw.bin`]);
       expect(asked()).toEqual(["clean", "modified"]);
-      expect(asked({ ...env, PATH: cases.env.PATH }), "git-lfs not on PATH: git fails").toEqual(["unknown", "unknown"]);
-      expect(await cases.states(root, ["text.bin"], false, { ...env, PATH: "/usr/bin:/bin" })).toBeNull();
+      expect(asked(alone), "git-lfs not on PATH: git fails").toEqual(["unknown", "unknown"]);
+      expect(await cases.states(root, ["text.bin"], false, alone)).toBeNull();
+      expect(cases.failure).toContain("clean filter 'lfs' failed");
       for (const process of ["git-lfs filter-process", "git-lfs filter-process --skip"]) {
         cases.git(root, "config", "filter.lfs.process", process);
         expect(asked(), process).toEqual(["clean", "modified"]);
@@ -439,7 +521,10 @@ function stage(
 async function expectSame(dir: string, names: readonly string[], env = cases.env) {
   const index = readFileSync(`${dir}/.git/index`);
   const ours = cases.repository(dir, env).statusSync(names.map((name) => `${dir}/${name}`));
-  const says = (await cases.states(dir, names, false, env))!;
+  const says = await cases.states(dir, names, false, env);
+  if (says === null) {
+    throw new Error(cases.failure);
+  }
   writeFileSync(`${dir}/.git/index`, index); // git diff writes the stats it found, and nothing is compared after
   const wrong = names.flatMap((name, i) => (ours[i] === says[i] ? [] : [[name, says[i], ours[i]]]));
   expect(wrong, "[name, git's, ours]").toEqual([]);
