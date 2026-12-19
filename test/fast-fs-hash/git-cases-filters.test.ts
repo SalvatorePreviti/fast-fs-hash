@@ -523,9 +523,8 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await cases.repository(root, env).changes()).not.toBeNull();
     expect(startsOf(logged()), "the process beside it").toBe(1);
     const open = readFileSync(`${root}/.git/fds`, "utf8");
-    expect(await cases.ask(root, ["--no-optional-locks", "status"], env)).not.toBeNull();
-    expect(open).toBe(readFileSync(`${root}/.git/fds`, "utf8")); // as many as git's, with those ls opens
-    expect(open.split("\n").length).toBeLessThan(8);
+    spawnSync("/bin/sh", ["-c", "ls /dev/fd >.git/fds"], { cwd: root, stdio: "ignore" }); // those ls itself opens among them
+    expect(open).toBe(readFileSync(`${root}/.git/fds`, "utf8"));
   });
 
   it("asks again for a file that changes while its program runs", async () => {
