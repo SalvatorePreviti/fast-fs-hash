@@ -1,5 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { GitConfigEntry, GitConfigOptions } from "fast-fs-hash";
@@ -259,6 +268,7 @@ describe("GitRepository.config", () => {
     const both = {
       "a user's home": tree(include("path = ~root/x")),
       "no user's home": tree(include("path = ~no such user/x")),
+      "an unknown condition": tree('[includeIf "later:x"]\npath = x\n'),
       "a user's folder": tree('[includeIf "gitdir:~root/x/"]\npath = x\n'),
       "a branch nothing can be on": tree('[includeIf "onbranch:main"]\npath = x\n', {}, "ref: refs/heads/.invalid\n"),
     };
@@ -269,7 +279,6 @@ describe("GitRepository.config", () => {
 
     const only = {
       "no home": tree(include("path = ~/x")),
-      "an unknown condition": tree('[includeIf "later:x"]\npath = x\n'),
       "a NUL": tree("[a]\nb = x\0y\n"),
     };
     const homeless = (dir: string): Env => envOf(dir, { HOME: undefined, USERPROFILE: undefined });
@@ -648,7 +657,8 @@ describe("GitRepository.config", () => {
     expect(order({ GIT_CONFIG_GLOBAL: join(dir, "named") })).toEqual(["named", "local"]);
     expect(order({ GIT_CONFIG_GLOBAL: "/dev/null" })).toEqual(["local"]);
     expect(order({ GIT_CONFIG_GLOBAL: "" })).toEqual(["local"]);
-    expect(order({ GIT_CONFIG_NOSYSTEM: undefined, PATH: join(dir, "nowhere") })).toBeUndefined();
+    const etc = { GIT_CONFIG_NOSYSTEM: undefined, PATH: join(dir, "nowhere") };
+    expect(order(etc)).toEqual(order({ ...etc, GIT_CONFIG_SYSTEM: "/etc/gitconfig" }));
     expect(ask(dir, envOf(dir, { GIT_CONFIG_NOSYSTEM: undefined, PATH: "" }), true)).toEqual([["o.rder", "local"]]);
   });
 
@@ -844,6 +854,52 @@ describe("GitRepository.config", () => {
       ["a.b", "1"],
     ]);
   });
+
+  it.skipIf(isWindows)(
+    "reads the system's file of the git a script runs in its place, and /etc's where PATH has none",
+    () => {
+      const script = (target: string) => `#!/bin/sh\n# runs ${target}\n\n  exec ${target} "$@"\n`;
+      const dir = tree("[a]\nb = 1\n", {
+        "sys/bin/git": "\u{7f}ELF",
+        "sys/etc/gitconfig": "[s]\nt = 1\n",
+        "other/etc/gitconfig": "[s]\nt = 2\n",
+        "none/file": "",
+      });
+      const at = (name: string) => ({ ...envOf(dir, { GIT_CONFIG_NOSYSTEM: undefined }), PATH: join(dir, name) });
+      const put = (name: string, text: string) => {
+        mkdirSync(dirname(join(dir, name)), { recursive: true });
+        writeFileSync(join(dir, name), text, { mode: 0o755 });
+      };
+      chmodSync(join(dir, "sys/bin/git"), 0o755);
+      put("one/bin/git", script(join(dir, "sys/bin/git")));
+      put("two/bin/git", script(`"${join(dir, "one/bin/git")}"`));
+      put("itself/bin/git", script(join(dir, "itself/bin/git")));
+      for (const name of ["sys/bin", "one/bin", "two/bin"]) {
+        expect(ask(dir, at(name)), name).toEqual([
+          ["s.t", "1"],
+          ["a.b", "1"],
+        ]);
+      }
+      const untold = [
+        `#!/bin/sh\nexport GIT_CONFIG_SYSTEM=x\nexec ${join(dir, "sys/bin/git")} "$@"\n`,
+        `#!/bin/sh\nexec ${join(dir, "sys/bin/git")} -c a.b=2 "$@"\n`,
+        `#!/bin/sh\nexec $DIR/sys/bin/git "$@"\n`,
+        `#!/usr/bin/perl\nexec ${join(dir, "sys/bin/git")} "$@"\n`,
+        "#!/bin/sh\n",
+      ];
+      for (const text of untold) {
+        put("other/bin/git", text);
+        expect(ask(dir, at("other/bin")), text).toBeNull();
+      }
+      expect(ask(dir, at("itself/bin"))).toBeNull();
+      expect(ask(dir, at("none"))).toEqual(ask(dir, { ...at("none"), GIT_CONFIG_SYSTEM: "/etc/gitconfig" }));
+
+      const installed = process.env.PATH!.split(":").find((folder) => existsSync(join(folder, "git")))!;
+      put("real/bin/git", script(join(installed, "git")));
+      const real = { ...at("real/bin"), PATH: `${join(dir, "real/bin")}:${process.env.PATH}` };
+      expect(ask(dir, real)).toEqual(gitSays(dir, real));
+    },
+  );
 
   it("answers null for an environment git fails under or reads another repository by, with local too", () => {
     const dir = tree("[a]\nb = 1\n");

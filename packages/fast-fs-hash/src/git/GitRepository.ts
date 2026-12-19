@@ -266,9 +266,11 @@ function normalName(name: string): string | null {
   return parts.join("/") + (folder ? "/" : "");
 }
 
-/** `folders` as git normalizes them, undefined where one is the top, so for everything; those given where one is null:
- *  natively none is listed. */
-function normalNames(folders: readonly string[]): readonly string[] | undefined {
+/** What no name is read as, natively. */
+const REFUSED: readonly string[] = [""];
+
+/** `folders` as git normalizes them, the top as `.`; {@link REFUSED} where one is null. */
+function normalNames(folders: readonly string[]): readonly string[] {
   if (!folders.some((name) => ODD_NAME.test(name))) {
     return folders;
   }
@@ -276,11 +278,11 @@ function normalNames(folders: readonly string[]): readonly string[] | undefined 
   for (const folder of folders) {
     const name = normalName(folder);
     if (name === null) {
-      return folders;
+      return REFUSED;
     }
-    names.push(name);
+    names.push(name || ".");
   }
-  return names.includes("") ? undefined : names;
+  return names;
 }
 
 /** `options.folders`: a wrong type would silently stand for every folder, or for none. */
@@ -295,20 +297,30 @@ function foldersOf(
   return folders && normalNames(folders);
 }
 
+/** {@link foldersOf}, undefined where the top is among them: the names beside it change nothing. */
+function everyFolderOf(options: Parameters<typeof foldersOf>[0]): readonly string[] | undefined {
+  const folders = foldersOf(options);
+  return folders?.includes(".") ? undefined : folders;
+}
+
 function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFiles {
   const local = options?.local;
   return local === "worktree" ? 2 : local ? 1 : 0;
 }
 
-/** The statuses a `--diff-filter` lists, empty for all; null where git's versions read it apart. */
-function diffFilter(filter: string): string | null {
+/** The statuses a `--diff-filter` lists, empty for all. */
+function diffFilter(filter: string): string {
   if (!/^[ABCDMRTUX*]*$/i.test(filter)) {
     throw new TypeError(`diff: no such filter: ${filter}`);
   }
-  if (!/[a-z]/.test(filter)) {
+  const without = filter.replace(/[^a-z]/g, "");
+  if (without === "") {
     return filter;
   }
-  return /[A-Z*]/.test(filter) ? null : "ABCDMRTUX".replace(new RegExp(`[${filter}]`, "gi"), "") || null;
+  const named = filter.replace(/[a-z]/g, "");
+  const left = (named || "ABCDMRTUX").replace(new RegExp(`[${without}]`, "gi"), "");
+  // Each named one left out too is no filter to git; every one left out lists nothing, as a lone `*`
+  return left || (named ? "" : "*");
 }
 
 const NATIVE_WORK_TREE = 0;
@@ -462,8 +474,9 @@ export class GitRepository {
 
   /**
    * Whether git's ignore rules (`.gitignore`, `info/exclude`, `core.excludesFile`) leave out each of `paths` (relative:
-   * against the working directory), tracked or not, as `git check-ignore --no-index` tells; in a nested repository by
-   * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
+   * against the working directory), tracked or not, as `git check-ignore --no-index` tells: in a nested repository too
+   * by the rules of this one, the nested one's `.gitignore` files read as any folder's, but not its `info/exclude` or
+   * config. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
    * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
    * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
    * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree, below a symlink, where an
@@ -512,13 +525,14 @@ export class GitRepository {
    * from there in byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder)
    * ending in `/`. `null` as {@link tracked} (but for a folder a sparse index holds as one
    * entry, whose tree is read only where something is on disk at its name), and where
-   * - a `.gitignore` marked skip-worktree and not on disk, which git reads from the index, cannot be read there or,
-   *   under `core.ignoreCase`, the index holds two names that differ only in case;
-   * - a folder the walk enters cannot be read or, on Windows, is a junction;
+   * - a `.gitignore` marked skip-worktree and not on disk, which git reads from the index, cannot be read there;
+   * - a folder the walk enters is, on Windows, a junction, or cannot be read but for a lack of permission: of one the
+   *   user may not open nothing is listed, as git goes on past it with a warning;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
-   * - a name in `folders` is a symlink, is spelled otherwise than on disk or in the index, or lies in a folder git may
-   *   list whole (a nested repository, an ignored one with `ignored` and `directory`). One below a submodule lists
-   *   nothing, as git lists nothing of a submodule's files.
+   * - with `ignored` and `directory`, an ignored folder lies above the one all of `folders` lie in, where git stops.
+   *
+   * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
+   * of `folders` lie in.
    * @throws TypeError when `folders` is no array of strings.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
@@ -540,7 +554,8 @@ export class GitRepository {
    * is one once `git add --intent-to-add` tells git of it. A submodule counts as git has it, its own untracked files
    * too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass
    * over. `null` as {@link untracked} (but for `indexFile`), and where
-   * - {@link status} says `"unknown"` of a tracked file as long as the index recorded. One of another length is ` M`
+   * - {@link status} says `"unknown"` of a tracked file as long as the index recorded, but for one in a folder the user
+   *   may not enter, which git status passes over. One of another length is ` M`
    *   whatever its content, one {@link status} calls `"clean"` because it converts to the index's too: git status reads
    *   no such file;
    * - a submodule cannot be answered for itself: its `.git` is no repository's, a symlink is in its place, it replaces
@@ -579,11 +594,11 @@ export class GitRepository {
    * - a file cannot be parsed or read (but one of the user's own that it may not read), or holds a NUL; with `local`
    *   the repository has none;
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
-   *   tell where it is installed (never on Windows), a condition only some versions know, or on Windows a `gitdir:`
-   *   that matches only one spelling of the folder;
+   *   tell where it is installed (never on Windows), or on Windows a `gitdir:` that matches only one spelling of the
+   *   folder. A condition git 2.56 does not know never holds;
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
-   * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
-   *   told on Windows;
+   * - the `git` on `PATH` does not tell where the system's file is (a script that does more than `exec` another, say;
+   *   with none there it is `/etc`'s), `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never told on Windows;
    * - the environment sets `GIT_CONFIG` and `local` is asked, which git refuses together, or it names `-`, git's input;
    * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
    *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,
@@ -690,17 +705,15 @@ export class GitRepository {
    *   `GIT_OBJECT_DIRECTORY`;
    * - the environment sets `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is asked or a side is no full id of
    *   the repository's hash;
-   * - `filter` holds letters of both cases, which git's versions read apart;
-   * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
-   *   apart from their accents, as git joins them;
+   * - a name in `folders` is empty, absolute, or leads out of the top by `..`;
    * - for the index: it cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
    *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
-   *   `core.bigFileThreshold` is set at all, or no `git` on `PATH` tells where the system's config is (never told on
-   *   Windows), `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset; for `"hunks"`, `diff.indentHeuristic` is false, or
+   *   `core.bigFileThreshold` is set at all, or {@link config} cannot tell where the system's config is, by the
+   *   `git` on `PATH`; for `"hunks"`, `diff.indentHeuristic` is false, or
    *   a submodule is counted and the last value of `diff.submodule` git knows is `diff`.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
@@ -709,7 +722,8 @@ export class GitRepository {
    * - only git can tell what it converts a file to, as {@link GitFileStatus} `"unknown"` says, whose content is needed:
    *   one whose stat is not the index's or that `from` has otherwise than the index, or with `renames` any added one
    *   where another is deleted;
-   * - a file changes while it is read;
+   * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
+   *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
    *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`).
    *
@@ -735,10 +749,10 @@ export class GitRepository {
 
   /**
    * The id `revision` names as `git rev-parse --short` prints it, in lower case: its first digits, as many as
-   * `core.abbrev` asks (unset: as git takes for the number of objects there are, 7 at least), and more while another
+   * `core.abbrev` asks (unset: as git 2.56 takes for the number of packed objects, 7 at least), and more while another
    * object of the repository starts with them. The object of a full id need not exist. `null` where {@link resolve}
    * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
-   * {@link config} reads it, an objects folder cannot be read, or git's versions count the objects apart.
+   * {@link config} reads it, or an objects folder cannot be read.
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
     const short = await gitShortId(this.#native, ...this.#shortIdArgs(revision, options));
@@ -907,7 +921,7 @@ export class GitRepository {
   }
 
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
-    const folders = foldersOf(options);
+    const folders = everyFolderOf(options);
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
@@ -939,7 +953,7 @@ export class GitRepository {
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
-    const folders = foldersOf(options);
+    const folders = everyFolderOf(options);
     const from = options?.from;
     const to = options?.to;
     const mergeBase = options?.mergeBase ?? false;
@@ -953,7 +967,7 @@ export class GitRepository {
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
     const { historyElsewhere, diffElsewhere } = this.#env;
-    if (diffElsewhere || filter === null || from === "") {
+    if (diffElsewhere || from === "") {
       return null;
     }
     const revision = typeof to === "string" ? to : undefined;
@@ -993,7 +1007,7 @@ export class GitRepository {
   }
 
   #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree | null {
-    const folders = foldersOf(options);
+    const folders = everyFolderOf(options);
     const recursive = options?.recursive ?? false;
     if (folders === undefined && !recursive && (options?.folders?.length ?? 0) > 1) {
       return null; // the top beside other names: git enters the folders on their way

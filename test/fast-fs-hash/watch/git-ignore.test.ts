@@ -231,7 +231,7 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     });
   });
 
-  it("follows includeIf gitdir: and gitdir/i: where the repository's git directory matches, as git does", () => {
+  it("follows includeIf gitdir: and worktree: where the git directory or the work tree matches, as git does", () => {
     const dir = tree({ "work/repo/.git/": "", "other/repo/.git/": "", "home/repo/.git/": "", tmp: "*.tmp\n" });
     const home = join(dir, "home");
     const posix = (rel: string) => join(dir, rel).replaceAll("\\", "/");
@@ -257,6 +257,13 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
       ],
       byLinkSpelling: verdict(`gitdir:${posix("linked")}/`, "linked/repo"),
       byRealPath: verdict(`gitdir:${posix("work")}/`, "linked/repo"),
+      workTree: [
+        verdict(`worktree:${posix("work")}/`, "work/repo"),
+        verdict(`worktree:${posix("work")}/`, "other/repo"),
+        verdict(`worktree/i:${posix("WORK/REPO")}`, "work/repo"),
+        verdict(`worktree:${posix("work/repo")}`, "linked/repo"),
+        verdict(`worktree:${posix("linked/repo")}`, "linked/repo"),
+      ],
       otherCondition: verdict("nosuch:x", "work/repo"),
     }).toEqual({
       absolute: [true, false],
@@ -268,6 +275,7 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
       caseFolded: [true, false],
       byLinkSpelling: true,
       byRealPath: true,
+      workTree: [true, false, true, true, false],
       otherCondition: false,
     });
   });

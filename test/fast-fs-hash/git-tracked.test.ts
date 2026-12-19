@@ -314,7 +314,6 @@ describe("GitRepository.tracked", () => {
   }
   const untellable: Case[] = [
     ["an index cut short after its first entry", alter((index) => index.subarray(0, 12 + 72 + 20))],
-    ["a home named by a relative path", () => {}, { env: { ...ENV, HOME: "home" } }],
     ["an absolute folder", () => {}, { folders: ["/n"] }],
   ];
   const cases: [string, boolean, Case[1], Case[2]?][] = [

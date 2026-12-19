@@ -563,7 +563,7 @@ describe("a config value git refuses", () => {
     expect(cases.repository(dir).resolveSync(["@{u}", "HEAD"])).toEqual([undefined, id]);
   });
 
-  it("of a nested repository ends the paths in it where it changes its rules alone", async () => {
+  it("of a nested repository ends no answer about the paths in it", async () => {
     const [dir] = configured();
     cases.git(dir, "init", "-q", "nested");
     cases.puts(dir, { "nested/.gitignore": "*.o\n" });
@@ -575,17 +575,12 @@ describe("a config value git refuses", () => {
       ["advice.rmHints", "maybe"],
       ["core.abbrev", "maybe"],
       ["core.attributesFile", nobody],
-    ] as const) {
-      writeFileSync(`${dir}/nested/.git/config`, own + entry(key, value));
-      expect(await cases.ask(dir, ["check-ignore", "--no-index", "nested/x.o"]), key).not.toBeNull();
-      expect(ignored(), key).toEqual([true]);
-    }
-    for (const [key, value] of [
       ["core.ignoreCase", "maybe"],
       ["core.excludesFile", nobody],
     ] as const) {
       writeFileSync(`${dir}/nested/.git/config`, own + entry(key, value));
-      expect(ignored(), key).toEqual([null]);
+      expect(await cases.ask(dir, ["check-ignore", "--no-index", "nested/x.o"]), key).not.toBeNull();
+      expect(ignored(), key).toEqual([true]);
     }
   });
 

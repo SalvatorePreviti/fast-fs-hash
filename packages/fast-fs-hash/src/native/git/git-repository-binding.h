@@ -243,21 +243,25 @@ namespace fast_fs_hash {
     options.unchecked = info[4].ToBoolean();
   }
 
+  /** The names asked of a walk: `.` among them is the top. */
+  static void git_walk_folders_(const Napi::Value & value, bool & everything, std::vector<std::string> & folders) {
+    folders = git_texts_(value);
+    everything = std::erase(folders, ".") != 0 || !value.IsArray();
+  }
+
   /** (handle, indexFile, excludeStandard, ignored, directory, folders) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitUntrackedOptions & options) {
     options.indexFile = git_text_(info[1]);
     options.excludeStandard = info[2].ToBoolean();
     options.ignored = info[3].ToBoolean();
     options.directory = info[4].ToBoolean();
-    options.everything = !info[5].IsArray();
-    options.folders = git_texts_(info[5]);
+    git_walk_folders_(info[5], options.everything, options.folders);
   }
 
   /** (handle, untracked, folders, renames) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitChangesOptions & options) {
     options.untracked = static_cast<uint8_t>(info[1].ToNumber().Uint32Value());
-    options.everything = !info[2].IsArray();
-    options.folders = git_texts_(info[2]);
+    git_walk_folders_(info[2], options.everything, options.folders);
     options.renames = info[3].ToBoolean();
   }
 

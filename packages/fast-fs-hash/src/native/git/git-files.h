@@ -574,15 +574,32 @@ namespace fast_fs_hash {
 
   /** Goes on from `out`, a folder whose links are followed (empty: `/`), by the names of `rest`, following links as git
    *  does, each other name kept as written (realpath gives the one on disk where the file system folds); false when it
-   *  does not resolve. `links`: those followed so far; `unmade`: the last name may be of nothing. */
-  inline bool git_follow_(
-    std::string & out, std::string rest, [[maybe_unused]] int & links, [[maybe_unused]] bool unmade = false
-  ) {
+   *  does not resolve. `links`: those followed so far. `missing`: the last name may be of nothing. */
+  inline bool git_follow_(std::string & out, std::string rest, [[maybe_unused]] int & links, bool missing = false) {
 #ifdef _WIN32
-    out = git_realpath_(out.empty() ? rest : out + "/" + rest);
-    return !out.empty();
+    // Git for Windows opens the whole path, then the last name's folder where that name alone is missing (a symlink
+    // that leads nowhere keeps its own name so), and only then goes by the names
+    const std::string path = out.empty() ? rest : out + "/" + rest;
+    out = git_realpath_(path);
+    if (!out.empty() || !missing) {
+      return !out.empty();
+    }
+    if (::GetLastError() == ERROR_FILE_NOT_FOUND) {
+      const size_t slash = path.rfind('/');
+      out = git_realpath_(path.substr(0, slash + 1));
+      if (!out.empty()) {
+        out.append(out.back() == '/' ? "" : "/").append(path, slash + 1);
+        return true;
+      }
+    }
+    const size_t share = path.starts_with("//") ? path.find('/', 2) + 1 : 0;
+    out = path.substr(0, path.find('/', share));  // a drive or a share
+    rest = path.substr(out.size());
+    const size_t root = out.size();
 #else
+    constexpr size_t root = 0;
     char target[PATH_MAX];
+#endif
     for (size_t start = 0; start < rest.size();) {
       const size_t end = std::min(rest.find('/', start), rest.size());
       const std::string name = rest.substr(start, end - start);
@@ -590,45 +607,56 @@ namespace fast_fs_hash {
       if (name.empty() || name == ".") {
         continue;
       }
-      const size_t parent = out.size();
       if (name == "..") {
-        out.resize(parent == 0 ? 0 : out.rfind('/'));
+        out.resize(out.size() <= root ? out.size() : out.rfind('/'));
         continue;
       }
       out.append("/").append(name);
+#ifdef _WIN32
+      std::wstring wide;
+      if (!git_wide_(out, wide)) {
+        return false;
+      }
+      const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+      if (attributes == INVALID_FILE_ATTRIBUTES) {
+        return ::GetLastError() == ERROR_FILE_NOT_FOUND && end == rest.size();
+      }
+      if (
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && fsh_win_reparse_tag(wide.c_str()) == IO_REPARSE_TAG_SYMLINK
+      ) {
+        out = git_realpath_(out);  // all its links at once, the names as on disk
+        if (out.empty()) {
+          return false;
+        }
+        out.resize(out.size() - (out.back() == '/' ? 1 : 0));
+      }
+#else
       const ssize_t len = ::readlink(out.c_str(), target, sizeof(target));
       if (len < 0) {
-        if (errno != EINVAL && !(unmade && errno == ENOENT && end == rest.size())) {
-          return false;
+        if (errno != EINVAL) {
+          return missing && errno == ENOENT && end == rest.size();
         }
         continue;  // no link
       }
       if (++links > GIT_MAX_LINKS) {
         return false;
       }
-      out.resize(target[0] == '/' ? 0 : parent);
-      rest = std::string(target, static_cast<size_t>(len)) + (start < rest.size() ? "/" + rest.substr(start) : "");
+      out.resize(target[0] == '/' ? 0 : out.size() - name.size() - 1);
+      rest = std::string(target, static_cast<size_t>(len)) + (end < rest.size() ? "/" + rest.substr(start) : "");
       start = 0;
+#endif
     }
     return true;
-#endif
   }
 
   /** The absolute `path` by git_follow_; empty when it does not resolve. */
-  inline std::string git_follow_links_(const std::string & path, bool unmade = false) {
+  inline std::string git_follow_links_(const std::string & path, bool missing = false) {
     std::string out;
     int links = 0;
-    if (git_follow_(out, path, links, unmade)) {
-      return out.empty() ? "/" : out;
+    if (!git_follow_(out, path, links, missing)) {
+      return std::string();
     }
-#ifdef _WIN32
-    const size_t slash = path.find_last_of('/');
-    if (unmade && slash != std::string::npos && slash + 1 < path.size()) {
-      out = git_realpath_(path.substr(0, slash + 1));
-      return out.empty() ? out : out + (out.ends_with('/') ? "" : "/") + path.substr(slash + 1);
-    }
-#endif
-    return std::string();
+    return out.empty() ? "/" : out;
   }
 
   /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */
@@ -682,18 +710,35 @@ namespace fast_fs_hash {
     JUNCTION,  // Windows: a folder git enters though it leads elsewhere, perhaps back
     OTHER,
     GONE,
+    DENIED,  // the user may not look there: git goes on past it
     UNREADABLE,
   };
 
+  /** What `error`, errno's (on Windows GetLastError's), says of the entry asked: GONE, DENIED or UNREADABLE. */
 #ifndef _WIN32
+  inline GitEntryKind git_failed_kind_(int error) noexcept {
+    return error == ENOENT || error == ENOTDIR ? GitEntryKind::GONE
+      : error == EACCES || error == EPERM      ? GitEntryKind::DENIED
+                                               : GitEntryKind::UNREADABLE;
+  }
+#else
+  inline GitEntryKind git_failed_kind_(DWORD error) noexcept {
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GitEntryKind::GONE
+      : error == ERROR_ACCESS_DENIED                                      ? GitEntryKind::DENIED
+                                                                          : GitEntryKind::UNREADABLE;
+  }
+#endif
+
+#ifndef _WIN32
+  inline GitEntryKind git_mode_kind_(mode_t mode) noexcept {
+    return S_ISDIR(mode)               ? GitEntryKind::FOLDER
+      : S_ISREG(mode) || S_ISLNK(mode) ? GitEntryKind::FILE
+                                       : GitEntryKind::OTHER;
+  }
+
   inline GitEntryKind git_entry_kind_(int dirFd, const char * path) noexcept {
     struct stat st{};
-    if (::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      return errno == ENOENT || errno == ENOTDIR ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
-    }
-    return S_ISDIR(st.st_mode)                     ? GitEntryKind::FOLDER
-      : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? GitEntryKind::FILE
-                                                   : GitEntryKind::OTHER;
+    return ::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0 ? git_failed_kind_(errno) : git_mode_kind_(st.st_mode);
   }
 #else
   /** Whether `w`, with `attributes`, is a link as git for Windows' lstat reads it (a symlink; a junction is a
@@ -729,11 +774,88 @@ namespace fast_fs_hash {
     }
     const DWORD attributes = ::GetFileAttributesW(wide.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES) {
-      const DWORD error = ::GetLastError();
-      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? GitEntryKind::GONE
-                                                                            : GitEntryKind::UNREADABLE;
+      return git_failed_kind_(::GetLastError());
     }
     return git_entry_kind_(wide, attributes);
+#endif
+  }
+
+  /** The user git reads as; a system call, so asked once for many folders. */
+  inline uint32_t git_user_() noexcept {
+#ifndef _WIN32
+    return ::geteuid();
+#else
+    return 0;
+#endif
+  }
+
+  /** What `path` is, a symlink not followed, at lstat's cost. `lists`: a folder that git can list, as its owner and
+   *  mode tell where no ACL may say otherwise; access() is to tell where not. `user`: git_user_()'s. */
+  inline GitEntryKind git_folder_kind_(const std::string & path, [[maybe_unused]] uint32_t user, bool & lists) {
+    lists = false;
+#ifdef __APPLE__
+    struct attrlist asked{};
+    asked.bitmapcount = ATTR_BIT_MAP_COUNT;
+    asked.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_OWNERID | ATTR_CMN_ACCESSMASK | ATTR_CMN_EXTENDED_SECURITY;
+    asked.dirattr = ATTR_DIR_ENTRYCOUNT;
+    struct __attribute__((aligned(4), packed)) {
+      uint32_t length;
+      attribute_set_t returned;
+      uint32_t uid;
+      uint32_t mode;
+      uint32_t more[8];  // an ACL is cut off: that there is one is enough
+    } told;
+    if (::getattrlist(path.c_str(), &asked, &told, sizeof(told), FSOPT_NOFOLLOW) != 0) {
+      return errno == EINVAL || errno == ENOTSUP ? git_entry_kind_(path) : git_failed_kind_(errno);
+    }
+    constexpr attrgroup_t OWNED = ATTR_CMN_OWNERID | ATTR_CMN_ACCESSMASK;
+    if ((told.returned.commonattr & OWNED) != OWNED) {
+      return git_entry_kind_(path);
+    }
+    // A volume that keeps no count of names is another system's, or far away: its modes may be made up
+    lists = (told.returned.commonattr & ATTR_CMN_EXTENDED_SECURITY) == 0 &&
+      (told.returned.dirattr & ATTR_DIR_ENTRYCOUNT) != 0 && (told.mode & S_IRUSR) != 0 && told.uid == user;
+    return git_mode_kind_(static_cast<mode_t>(told.mode));
+#elif defined(__linux__)
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0) {
+      return git_failed_kind_(errno);
+    }
+    lists = S_ISDIR(st.st_mode) && (st.st_mode & S_IRUSR) != 0 && st.st_uid == user;  // no ACL limits an owner
+    return git_mode_kind_(st.st_mode);
+#else
+    return git_entry_kind_(path);
+#endif
+  }
+
+  /** FOLDER where git can list the folder `path`, else why not. */
+  inline GitEntryKind git_listable_(const std::string & path) {
+#ifndef _WIN32
+    bool lists = false;
+#  ifdef __APPLE__
+    git_folder_kind_(path, git_user_(), lists);  // at less than access() costs
+#  endif
+    return lists || ::faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) == 0 ? GitEntryKind::FOLDER
+                                                                               : git_failed_kind_(errno);
+#else
+    std::wstring wide;
+    if (!git_wide_(path, wide)) {
+      return GitEntryKind::UNREADABLE;
+    }
+    const HANDLE h = ::CreateFileW(
+      wide.c_str(),
+      FILE_LIST_DIRECTORY,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS,  // a folder
+      nullptr
+    );
+    if (h == INVALID_HANDLE_VALUE) {
+      return git_failed_kind_(::GetLastError());
+    }
+    ::CloseHandle(h);
+    return GitEntryKind::FOLDER;
 #endif
   }
 

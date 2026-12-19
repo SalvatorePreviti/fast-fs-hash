@@ -505,11 +505,10 @@ namespace fast_fs_hash {
     }
 
     /** How many digits of `oid` git prints to tell it from every other object: `least`, or (0) as many as git takes for
-     *  this many objects, and more while another shares them. 0 where only git can tell. */
+     *  this many in its packs, and more while another shares them. 0 where only git can tell. */
     size_t shortest(const uint8_t * oid, size_t least) {
       this->needPacks_();
       uint64_t packed = 0;
-      uint64_t loose = 0;
       size_t digits = least;
       const auto differ = [&](const uint8_t * other) noexcept {
         size_t same = 0;
@@ -544,24 +543,12 @@ namespace fast_fs_hash {
           neighbours(*folder.packs[i]);
         }
         uint8_t other[GIT_OID_MAX];
-        const auto each = [&](std::string_view shard, const auto & take) {
-          return git_list_names_(folder.path + "/" + std::string(shard), [&](std::string_view name) {
-            if (git_parse_oid_(std::string(shard).append(name), this->oidSize_, other)) {
-              take();
-            }
-          });
-        };
-        if (
-          !each(
-            first,
-            [&] {
-              differ(other);
-            }
-          ) ||
-          (least == 0 && !each("17", [&] {
-             loose += 256;
-           }))
-        ) {
+        const bool listed = git_list_names_(folder.path + "/" + first, [&](std::string_view name) {
+          if (git_parse_oid_(std::string(first).append(name), this->oidSize_, other)) {
+            differ(other);
+          }
+        });
+        if (!listed) {
           return 0;
         }
       }
@@ -576,9 +563,6 @@ namespace fast_fs_hash {
           }
           return std::max<size_t>((bits + 1) / 2, 7);
         };
-        if (scale(packed) != scale(packed + loose)) {
-          return 0;  // some versions of git count the loose objects too
-        }
         digits = std::max(digits, scale(packed));
       }
       return digits;

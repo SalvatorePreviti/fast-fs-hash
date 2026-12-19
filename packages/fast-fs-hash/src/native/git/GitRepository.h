@@ -17,6 +17,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -172,13 +173,8 @@ namespace fast_fs_hash {
     /** Whether the system config git reads is known: named by the environment, turned off, or told by git on PATH. */
     bool systemKnown() { return this->env.hasConfigSystemFile || this->env.noSystem || !this->systemUnknown(); }
 
-    /** Whether another file than system() names may be the system's config: git_system_unknown_. */
-    bool systemUnknown() {
-      std::call_once(this->unknownOnce_, [this] {
-        this->systemUnknown_ = git_system_unknown_(this->system().git);
-      });
-      return this->systemUnknown_;
-    }
+    /** Whether another file than system() names may be the system's config: GitSystemDirs::unknown. */
+    bool systemUnknown() { return this->system().unknown; }
 
     /** The index of the settings' repository: `named` by the caller, else by GIT_INDEX_FILE; empty where git fails.
      *  `enters`: for a command that goes to the top. */
@@ -248,6 +244,9 @@ namespace fast_fs_hash {
       start.names = [this, &place, &start](GitReads & reads) {
         return this->nameGitDir_(place, start.gitDir, reads);
       };
+      start.workTree = [&place](GitReads & reads) {
+        return formatTop_(place, reads).top;
+      };
       if (files != GitConfigFiles::FORMAT && this->filesMove_()) [[unlikely]] {
         const FormatTop format = formatTop_(place, settings->reads);
         start.folder = format.holds ? format.top : place.root;
@@ -280,7 +279,7 @@ namespace fast_fs_hash {
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
         settings->spelled = this->spell_(*settings);
         settings->rules = std::make_shared<GitIgnoreRules>(
-          this->env, this->system(), settings->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
+          settings->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
         );
       }
       return settings;
@@ -568,8 +567,6 @@ namespace fast_fs_hash {
 
     std::once_flag systemOnce_;
     GitSystemFiles system_;
-    std::once_flag unknownOnce_;
-    bool systemUnknown_ = false;
     std::mutex mutex_;  // what the two below point at, and their reads
     Slot<GitPlace> place_;
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles

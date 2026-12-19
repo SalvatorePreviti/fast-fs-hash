@@ -908,13 +908,13 @@ namespace fast_fs_hash {
 
     /** options_.folders as names from the top; false when one is not, or git would read it as another. */
     bool readFolders_() {
-      GitNameComposer composer(true);
-      for (const std::string & folder : this->options_.folders) {
-        if (!git_names_from_top_(folder, composer)) {
+      GitNameComposer composer(this->objects_.settings->config.precomposeUnicode);
+      for (std::string folder : this->options_.folders) {
+        const bool slashed = folder.ends_with('/');
+        if (!git_folder_name_(folder, composer)) {
           return false;
         }
-        const bool slashed = folder.ends_with('/');
-        this->asked_.push_back({.name = folder.substr(0, folder.size() - (slashed ? 1 : 0)), .folder = slashed});
+        this->asked_.push_back({.name = std::move(folder), .folder = slashed});
       }
       return true;
     }
