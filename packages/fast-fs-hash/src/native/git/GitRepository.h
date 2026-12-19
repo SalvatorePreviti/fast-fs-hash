@@ -10,6 +10,7 @@
 #include "git/GitIgnoreRules.h"
 #include "git/git-asked-paths.h"
 #include "git/git-config-files.h"
+#include "git/git-owner.h"
 #include "git/git-files.h"
 
 #include <algorithm>
@@ -60,13 +61,14 @@ namespace fast_fs_hash {
     std::string composed;  // place->top as git compares it to a path asked; this and the next of every entry's read
     std::string spelled;  // place->top as the folder asked spells it, or itself
     bool misplaced = false;  // core.worktree leads to no folder: git fails
-    GitRulesConfig rulesConfig = GitRulesConfig::REFUSED;  // of every entry's read
     std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
     GitReads reads;
 
-    /** Whether git opens the repository, as far as this read tells. */
-    bool opens() const noexcept {
-      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.version);
+    /** Whether git opens the repository, and `command` (GIT_STATUS and the like) takes its config, as far as this read
+     *  tells. */
+    bool opens(uint16_t command = 0) const noexcept {
+      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.version) &&
+        !this->entries.refusals.any(command);
     }
 
     /** Whether the work tree is the folder the repository was found by: one put elsewhere is not looked into. `/` never
@@ -120,15 +122,19 @@ namespace fast_fs_hash {
 
     /** open() for an answer git gives by the whole config or not at all: null too where git fails on it or only git can
      *  tell. */
-    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files) {
-      for (const std::string * path :
-           {&this->env.home, &this->env.xdgConfigHome, &this->env.configGlobal, &this->env.configSystemFile}) {
-        if (!path->empty() && !git_absolute_(*path)) {
-          return nullptr;  // relative to the folder git runs in
-        }
+    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files, uint16_t command = 0) {
+      if (!this->filesKnown_()) {
+        return nullptr;
       }
       std::shared_ptr<const GitSettings> settings = this->open(files);
-      return settings != nullptr && settings->opens() ? settings : nullptr;
+      return settings != nullptr && settings->opens(command) ? settings : nullptr;
+    }
+
+    /** Whether git opens the repository and `command` takes its config, by `settings`, open()'s: where they leave a
+     *  value unsure, by the whole config. */
+    bool takes(const GitSettings & settings, uint16_t command) {
+      return settings.opens(command) &&
+        (!settings.entries.refusals.unsure(command) || this->openWhole(GitConfigFiles::ALL, command) != nullptr);
     }
 
     /** git's system files: those of the git on PATH at the first call. */
@@ -161,6 +167,15 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** Whether the user's config files are, not named from the folder git runs in. */
+    bool filesKnown_() const {
+      const auto known = [](const std::string & path) {
+        return path.empty() || git_absolute_(path);
+      };
+      return known(this->env.home) && known(this->env.xdgConfigHome) && known(this->env.configGlobal) &&
+        known(this->env.configSystemFile);
+    }
+
     /** Something read, kept for the calls after. */
     template <typename Part>
     struct Slot {
@@ -234,16 +249,8 @@ namespace fast_fs_hash {
         settings->composed = place.top;
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
         settings->spelled = this->spell_(*settings);
-        settings->rulesConfig = config.rules;
         settings->rules = std::make_shared<GitIgnoreRules>(
-          this->env,
-          this->system(),
-          this->xdgGit,
-          settings->spelled,
-          place.commonDir,
-          config,
-          settings->rulesConfig == GitRulesConfig::TAKEN,
-          this->revalidate
+          this->env, this->system(), this->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
         );
       }
       return settings;
@@ -293,7 +300,7 @@ namespace fast_fs_hash {
     /** `path` of the environment, from the folder git runs in when relative. */
     static std::string inRoot_(const GitPlace & place, const std::string & path) { return from_(place.root, path); }
 
-    std::shared_ptr<const GitPlace> find_() const {
+    std::shared_ptr<const GitPlace> find_() {
       for (const std::optional<std::string> * path :
            {&this->env.gitDir, &this->env.commonDir, &this->env.workTree, &this->env.objects}) {
         if (*path && (*path)->empty()) {
@@ -302,7 +309,8 @@ namespace fast_fs_hash {
       }
       auto found = std::make_shared<GitPlace>();
       GitPlace & place = *found;
-      place.root = place.reads.folder(this->asked);
+      GitFileStamp root;
+      place.root = place.reads.folder(this->asked, &root);
       if (place.root.empty()) {
         return nullptr;
       }
@@ -315,7 +323,7 @@ namespace fast_fs_hash {
         }
         static_cast<GitDirs &>(place) = std::move(*dirs);
         place.top = place.root;
-      } else if (!this->discover_(place)) {
+      } else if (!this->discover_(place, root)) {
         return nullptr;
       }
       if (this->env.commonDir && !this->sameCommon_(place)) {
@@ -368,7 +376,10 @@ namespace fast_fs_hash {
     /** The innermost repository at or above the root, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). The
      *  volumes it compares are not asked of `place.reads`: a stat a folder at each call, for a mount made in between.
      */
-    bool discover_(GitPlace & place) const {
+    bool discover_(GitPlace & place, const GitFileStamp & rootStamp) {
+      if (!this->env.acrossFilesystem) {
+        return false;
+      }
       const std::string & root = place.root;
       const size_t ceiling = this->env.ceilings.empty() ? 0 : git_ceiling_(root, this->env.ceilings);
 #ifndef _WIN32
@@ -393,14 +404,15 @@ namespace fast_fs_hash {
           static_cast<GitDirs &>(place) = std::move(*dirs);
           place.treeless = treeless;
           place.top = treeless ? std::string() : folder.empty() ? "/" : folder;
-          return true;
+          const GitFileStamp known = length == root.size() ? rootStamp : GitFileStamp();
+          return this->safe_(place, folder.empty() ? "/" : folder, known, dotGit, entry);
         }
         const size_t slash = length == 0 ? std::string::npos : root.rfind('/', length - 1);
         if (slash == std::string::npos || (ceiling != 0 && slash <= ceiling)) {
           return false;
         }
 #ifndef _WIN32
-        if (!this->env.acrossFilesystem) {
+        if (!*this->env.acrossFilesystem) {
           from = length == root.size() ? volume(root) : from;
           if (volume(slash == 0 ? "/" : root.substr(0, slash)) != from) {
             return false;
@@ -409,6 +421,35 @@ namespace fast_fs_hash {
 #endif
         length = slash;
       }
+    }
+
+    /** Whether git goes into the repository found at `folder`, itself the git directory or with `dotGit`: it is the
+     *  user's, or the config lets it (setup.c ensure_valid_ownership). `known`, `entry`: their stamps, the first where
+     *  taken. A kept one sees a new owner of a folder `place.reads` asks of, so of the top only where it is the root.
+     */
+    bool safe_(
+      GitPlace & place,
+      const std::string & folder,
+      const GitFileStamp & known,
+      const std::string & dotGit,
+      const GitFileStamp & entry
+    ) {
+      const std::optional<bool> other = git_config_truth_(this->env.otherOwner);
+      if (!other) {
+        return false;
+      }
+      const bool own = !*other && git_is_own_(folder, this->env, known) &&
+        (place.treeless ||
+         (git_is_own_(dotGit, this->env, entry) &&
+          (entry.folder() || git_is_own_(git_realpath_(place.gitDir), this->env))));
+      if (own && !place.treeless) [[likely]] {
+        return true;
+      }
+      if (!this->filesKnown_()) {
+        return false;
+      }
+      GitSafeConfig config(this->env, this->system(), this->xdgGit, place.reads);
+      return (!place.treeless || config.takesBare(folder)) && (own || config.names(folder, place.root));
     }
 
     /** The top as the folder asked spells it, whose paths a caller gives, where git finds it on that one's way; else
@@ -444,7 +485,7 @@ namespace fast_fs_hash {
   /** `repository`'s into `out`; false where git fails or only git can tell. */
   inline bool git_info_run(GitRepository & repository, GitInfo & out) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens()) {
+    if (settings == nullptr || !repository.takes(*settings, GIT_FOR_EACH_REF)) {
       return false;
     }
     const GitPlace & place = *settings->place;

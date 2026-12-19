@@ -217,15 +217,15 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     );
     const hinted = (value: string) => {
       cases.git(dir, "config", "core.disambiguate", value);
-      return expectRevisions(dir, asked);
+      return expectRevisions(dir, asked, cases.env, value !== "nosuch");
     };
     expect(await hinted("commit")).toEqual(described);
     expect(await hinted("Committish")).not.toEqual(described); // a tag is one, or leads to one
     for (const value of ["tree", "treeish", "blob"]) {
       await hinted(value);
     }
-    expect(await hinted("none")).toEqual(none);
     expect(await hinted("nosuch")).toEqual(none);
+    expect(await hinted("none")).toEqual(none);
     cases.git(dir, "config", "includeIf.nosuch:x.path", "y");
     expect(cases.repository(dir).resolveSync(asked)).toEqual(asked.map(() => undefined));
   });
@@ -253,17 +253,20 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
   const fork = remote("fork");
   const both = origin + fork + branch("main", "origin") + branch("topic", "origin", "refs/heads/main");
 
-  /** Asks every form in a repository whose config each of `rows` ends in its turn; how many answered, by row. */
+  /** Asks every form in a repository whose config each of `rows` ends in its turn; how many answered, by row. Git takes
+   *  none of the texts of `refused`, whatever is asked. */
   async function configured(
     rows: Readonly<Record<string, string>>,
     more: readonly string[] = [],
+    refused: readonly string[] = [],
   ): Promise<Readonly<Record<string, number>>> {
     const dir = branches(init, [...refs, ...more]).dir;
     const own = readFileSync(`${dir}/.git/config`, "utf8");
     const counts = new Map<string, number>();
     for (const [name, text] of Object.entries(rows)) {
       writeFileSync(`${dir}/.git/config`, own + text);
-      counts.set(name, (await expectRevisions(dir, marks)).filter((id) => id !== null).length);
+      const ids = await expectRevisions(dir, marks, cases.env, !refused.includes(name));
+      counts.set(name, ids.filter((id) => id !== null).length);
     }
     return Object.fromEntries(counts);
   }
@@ -405,7 +408,6 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     expect(await upstream("refs/heads/there", "false")).toEqual([three, three]);
     expect(await upstream("tags/short", "true")).toEqual([one, two]);
     expect(await upstream("tags/short", "false")).toEqual([one, null]);
-    expect(await upstream("refs/heads/there", "junk")).toEqual([null, null]);
   });
 
   it("take where a branch is pushed from its remote, its refspecs and push.default", async () => {
@@ -479,6 +481,7 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
       ...["fetch = refs/*:refs/x", "fetch = refs/*", "fetch = ^a:b", "fetch = ^", "push = a:", "push = refs/*:b"],
       "push = x..y",
     ];
+    const push = ["[push]\ndefault = none\n", "[push]\ndefault\n"];
     const rows = [
       ...["remote", "pushRemote", "merge"].map((key) => `[branch "topic"]\n${key}\n`),
       ...inRemote.map((line) => `[remote "other"]\n${line}\n`),
@@ -486,8 +489,7 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
       "[remote]\npushDefault\n",
       '[url "x"]\ninsteadOf\n',
       '[url "x"]\npushInsteadOf\n',
-      "[push]\ndefault = none\n",
-      "[push]\ndefault\n",
+      ...push,
       "[transfer]\ncredentialsInUrl = maybe\n",
     ];
     const taken = [
@@ -501,7 +503,7 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
         (line) => `[remote "other"]\n${line}\n`,
       ),
     ];
-    const counts = await configured(Object.fromEntries([...rows, ...taken].map((row) => [row, both + row])));
+    const counts = await configured(Object.fromEntries([...rows, ...taken].map((row) => [row, both + row])), [], push);
     expect(counts).toEqual(Object.fromEntries([...rows.map((row) => [row, 0]), ...taken.map((row) => [row, 3])]));
   });
 
@@ -594,7 +596,7 @@ describe("GitRepository's revisions of one call", () => {
       runs: true,
       init: [],
       damage: (dir: string) =>
-        overwrite(`${dir}/.git/packed-refs`, (bytes) => Buffer.from(bytes.toString().replace(/^.* (?=.*z045$)/m, ""))),
+        overwrite(`${dir}/.git/packed-refs`, (bytes) => Buffer.from(bytes.toString().replace(/^.(?=.*z045$)/m, "x"))),
     },
     {
       of: "a block of a reftable",

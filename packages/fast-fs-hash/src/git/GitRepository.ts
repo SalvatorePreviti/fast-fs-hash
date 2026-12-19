@@ -339,11 +339,22 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *
  * Every method answers `null` (for a list of paths, each of them `null` or `"unknown"`) where:
  * - `root` is no folder, git finds no repository from there, or the environment names one git refuses;
+ * - the repository is another user's and no `safe.directory` names it, or is found by its own folder where
+ *   `safe.bareRepository` is `explicit` (git 3's default, not followed): by the config of the system, the user and the
+ *   environment, and not where `GIT_DIR` names the repository. {@link config} too, where git lists the user's files;
  * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
  *   `refStorage` with a path);
  * - `GIT_COMMON_DIR` names another repository's, where git itself reads half of each;
  * - `core.worktree` leads to no folder, or the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what
- *   `git -c` hands the commands it runs) add to the config are ones git refuses. Every method follows the others.
+ *   `git -c` hands the commands it runs) add to the config are ones git refuses. Every method follows the others;
+ * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
+ *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
+ *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
+ *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
+ *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
+ *   with `local` judges included ones, and not the user's. Not judged: `filter.*` and `core.bigFileThreshold`, which
+ *   git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a
+ *   `diff.orderFile` git cannot read.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
  * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
@@ -351,8 +362,6 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
  * a link to a folder below the top it is outside, as it is to git.
- *
- * A repository git refuses for its owner (`safe.directory`) or for being bare (`safe.bareRepository`) is read.
  *
  * @example
  * ```ts
@@ -379,8 +388,9 @@ export class GitRepository {
   }
 
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
-   *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, or a volume mounted between the work tree's top and
-   *  `root`. Calls under way end on what they have. */
+   *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and
+   *  `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what
+   *  they have. */
   public clear(): void {
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
     this.#native = gitRepositoryCreate(this.root, this.#env.native, this.#revalidate);
@@ -529,10 +539,7 @@ export class GitRepository {
    *   no such file;
    * - a submodule cannot be answered for itself: its `.git` is no repository's, a symlink is in its place, it replaces
    *   objects;
-   * - git refuses `diff.ignoreSubmodules` or, where a submodule is compared, `submodule.NAME.ignore` or
-   *   `.gitmodules`;
-   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean; or git refuses
-   *   a `renames` or `renameLimit` of `status` or `diff`, whatever `renames` says;
+   * - a submodule is compared and git refuses `submodule.NAME.ignore` or `.gitmodules`;
    * - with `renames`, where files deleted (for copies, or changed) are to be compared with added ones: an added or
    *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, or, of a
    *   file with CRLF line ends, a `diff` attribute as for {@link diff};
@@ -570,8 +577,10 @@ export class GitRepository {
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
    * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
    *   told on Windows;
-   * - `core.bare` is no boolean;
    * - the environment sets `GIT_CONFIG`, or names a home or a config file by a relative path;
+   * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
+   *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,
+   *   `core.hooksPath` too. Any other it refuses is listed, as git does;
    * - a key or a value is not valid UTF-8, which a string cannot hold.
    *
    * @example
@@ -598,7 +607,7 @@ export class GitRepository {
    *
    * A ref is `null` where there is none: for an object id, an expression (`main~2`), a name git refuses, or a ref that
    * holds no object id. The object is not looked for. The whole answer is `null` also where the repository's own config
-   * file cannot be parsed, a file of the refs is damaged or cannot be read, a name is not valid UTF-8, or
+   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, a name is not valid UTF-8, or
    * `GIT_REFERENCE_BACKEND` is set.
    *
    * @example
@@ -656,12 +665,11 @@ export class GitRepository {
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
-   * patterns order the changes as git's, `diff.algorithm`, `diff.submodule`, `diff.renames` and `diff.renameLimit`,
-   * whose values git refuses give `null` in every format, `diff.<driver>.binary` and, by the formats that count,
-   * `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for
-   * `"hunks"` `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs, as folders equal on
-   * both sides are not read; the index is read whole, and against the work tree each file it has is asked for its stat.
-   * Counting lines reads both sides of each change listed, on several threads.
+   * patterns order the changes as git's, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
+   * `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for `"hunks"`
+   * `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs, as folders equal on both sides
+   * are not read; the index is read whole, and against the work tree each file it has is asked for its stat. Counting
+   * lines reads both sides of each change listed, on several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -669,12 +677,9 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
-   * - git fails on an entry of `diff.orderFile`, `diff.algorithm`, `diff.submodule`, `diff.renames` or
-   *   `diff.renameLimit` the config files read here hold (any entry bare but of `diff.renames`, `diff.algorithm` naming
-   *   none git has, `diff.orderFile` an `:(optional)` path whose stat fails but for its absence), or on the last
-   *   `diff.orderFile` naming no file git reads, where a change is found; also where an entry of `diff.orderFile` is
-   *   from the home or git's install folder, or relative with no work tree. Git's failure on the other `diff.*` values
-   *   it refuses is not checked;
+   * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or
+   *   git's install folder, or relative with no work tree; or the last names no file git reads, where a change is
+   *   found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
@@ -686,16 +691,14 @@ export class GitRepository {
    * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
    *   apart from their accents, as git joins them;
    * - for the index: there is no work tree, or the index cannot be read;
-   * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or whose
-   *   driver's `diff.<driver>.binary` is neither a boolean nor `auto`; between two revisions, as git, no
-   *   `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
+   * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
+   *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
-   *   {@link attribute} cannot tell, or whose driver's `diff.<driver>.binary` is neither a boolean nor `auto`; there
-   *   is no work tree; `diff.algorithm`, or that of the driver of a file counted, of the old path of one renamed, or of
-   *   an unmerged one, is other than `myers` or `default`, `core.bigFileThreshold` is set at all, or no `git` on `PATH`
-   *   tells where the system's config is (never told on Windows), `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset;
-   *   for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule`
-   *   git knows is `diff`.
+   *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
+   *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
+   *   `core.bigFileThreshold` is set at all, or no `git` on `PATH` tells where the system's config is (never told on
+   *   Windows), `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset; for `"hunks"`, `diff.indentHeuristic` is false, or
+   *   a submodule is counted and the last value of `diff.submodule` git knows is `diff`.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where
@@ -753,12 +756,12 @@ export class GitRepository {
    * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
    * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
    * `:/text`, or an object, an index, a file of the refs or a reflog that does not read. `@{upstream}`, `@{push}` and a
-   * short id of several objects are `undefined` also where the config cannot be read as {@link config} reads it, the
-   * first two where the remote is one of `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and
-   * a URL of it has an `@`. A date is read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is
-   * `undefined` where that is 2^31 (2038) or later, where it counts back more than 2^31 seconds (68 years) in weeks or
-   * less, has a larger number that is no time in seconds from 1970 to 2099, or is in the local time zone with `TZ` of
-   * `env` not the process's own (on Windows: set).
+   * short id of several objects are `undefined` also where the config cannot be read as {@link config} reads it or git
+   * refuses a value of it, the first two where the remote is one of `.git/remotes` or `.git/branches`, or
+   * `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is read as git reads one, from the clock
+   * back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038) or later, where it counts back more
+   * than 2^31 seconds (68 years) in weeks or less, has a larger number that is no time in seconds from 1970 to 2099, or
+   * is in the local time zone with `TZ` of `env` not the process's own (on Windows: set).
    *
    * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
    * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,
@@ -865,10 +868,10 @@ export class GitRepository {
   }
 
   /**
-   * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config is not read. With
-   * `not`, exact as {@link aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names
-   * nothing, a commit on the way is missing or damaged, or `message` is to be searched in one encoded otherwise than in
-   * UTF-8 or ISO-8859-1.
+   * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config changes nothing but
+   * by a value git refuses (the names `log.date` and `format.pretty` take are not judged). With `not`, exact as
+   * {@link aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names nothing, a commit on
+   * the way is missing or damaged, or `message` is to be searched in one encoded otherwise than in UTF-8 or ISO-8859-1.
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
     const args = this.#logArgs(options);

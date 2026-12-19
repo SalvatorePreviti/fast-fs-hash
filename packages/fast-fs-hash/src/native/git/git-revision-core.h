@@ -61,6 +61,10 @@ namespace fast_fs_hash {
     /** The id `revision` names into `oid`, its object looked for only where the revision says more than a ref's name or
      *  a full id. */
     GitFound resolve(std::string_view revision, uint8_t * oid, Means means = Means::ANY) {
+      const bool walks = revision.find_first_of("~^") != std::string_view::npos || revision.starts_with(":/");
+      if (walks && !this->repository_.takes(*this->opened_.settings, GIT_READS_PATHS)) {
+        return GitFound::UNTOLD;  // git looks for .git/shallow before it reads a commit
+      }
       bool named = false;
       return this->resolve_(revision, oid, means, named);
     }
@@ -469,7 +473,7 @@ namespace fast_fs_hash {
     /** The whole config into config_, once; false where git fails on it or only git can tell. */
     bool readConfig_() {
       if (this->config_ == nullptr && this->repository_.systemKnown()) {
-        this->config_ = this->repository_.openWhole(GitConfigFiles::ALL);
+        this->config_ = this->repository_.openWhole(GitConfigFiles::ALL, GIT_REV_PARSE);
       }
       return this->config_ != nullptr;
     }

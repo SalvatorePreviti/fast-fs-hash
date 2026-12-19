@@ -80,13 +80,9 @@ namespace fast_fs_hash {
     /** `commonDir`: where the files older than a remote's config may lie. */
     GitRemotes(const std::vector<GitConfigEntry> & entries, std::string commonDir, size_t hexSize) :
       commonDir_(std::move(commonDir)), hexSize_(hexSize) {
-      this->valid_ = std::ranges::all_of(
-                       entries,
-                       [this](const GitConfigEntry & entry) {
-                         return this->take_(entry);
-                       }
-                     ) &&
-        this->warnAmbiguous_.has_value();
+      this->valid_ = std::ranges::all_of(entries, [this](const GitConfigEntry & entry) {
+        return this->take_(entry);
+      });
       for (Remote & remote : this->remotes_) {
         for (std::string & url : remote.pushUrls) {
           this->rewrites_.apply(url);
@@ -120,7 +116,7 @@ namespace fast_fs_hash {
       if (*of->remote != ".") {
         return GitFound::NONE;
       }
-      ref = refs.findSole(*of->merge, !*this->warnAmbiguous_);
+      ref = refs.findSole(*of->merge, !this->warnAmbiguous_);
       ref = ref.empty() ? *of->merge : ref;
       return refs.failed() ? GitFound::UNTOLD : GitFound::YES;
     }
@@ -269,7 +265,7 @@ namespace fast_fs_hash {
         return value.has_value();
       }
       if (key == "core.warnambiguousrefs") {
-        this->warnAmbiguous_ = value ? git_config_truth_(*value) : true;
+        this->warnAmbiguous_ = git_config_truth_(value).value_or(true);
       }
       return key != "push.default" || (value && this->takeMode_(*value));
     }
@@ -306,10 +302,11 @@ namespace fast_fs_hash {
         return std::ranges::find(names, name) != names.end();
       };
       if (isOneOf({"mirror", "skipdefaultupdate", "skipfetchall", "prune", "prunetags"})) {
+        const std::optional<bool> truth = git_config_truth_(value);
         if (name == "mirror") {
-          at->mirror = git_config_bool_(value.value_or(std::string()), !value);
+          at->mirror = truth.value_or(false);
         }
-        return git_config_is_bool_(value);
+        return truth.has_value();
       }
       if (!value) {
         return !isOneOf(
@@ -458,7 +455,7 @@ namespace fast_fs_hash {
     std::optional<std::string> pushDefault_;
     std::optional<std::string> credentials_;  // transfer.credentialsInUrl
     Push mode_ = Push::SIMPLE;
-    std::optional<bool> warnAmbiguous_ = true;  // core.warnAmbiguousRefs: where false git looks for one ref alone
+    bool warnAmbiguous_ = true;  // core.warnAmbiguousRefs: where false git looks for one ref alone
     bool valid_ = false;
   };
 

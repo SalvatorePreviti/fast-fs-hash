@@ -24,14 +24,13 @@ namespace fast_fs_hash {
   struct GitConfigEnv {
     std::vector<GitConfigEntry> entries;
     bool refused = false;  // git fails on them whatever it is asked, or their bytes are not known
-    bool includes = false;  // one names a file to include
     std::optional<bool> bare;  // core.bare, which here has its say after the repository's own
+    bool bareRefused = false;  // one is no boolean: but to list them, git fails
 
     void take(std::string key, std::optional<std::string> value) {
       constexpr std::string_view replaced = "\xef\xbf\xbd";  // what Node reads a byte that is not UTF-8 as
       this->refused = this->refused || !lowered_(key) || key.find(replaced) != std::string::npos ||
         (value && value->find(replaced) != std::string::npos);
-      this->includes = this->includes || key.starts_with("include.") || key.starts_with("includeif.");
       this->entries.emplace_back(std::move(key), std::move(value));
     }
 

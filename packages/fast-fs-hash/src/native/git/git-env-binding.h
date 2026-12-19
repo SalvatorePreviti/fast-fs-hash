@@ -58,9 +58,11 @@ namespace fast_fs_hash {
       .replaced = replaced.IsNull() ? std::nullopt : std::optional(!replaced.IsBoolean() || replaced.ToBoolean()),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
-      .noSystem = git_config_bool_(noSystem, false),
-      .attrNoSystem = git_config_bool_(str(value.Get("attrNoSystem")), false),
-      .acrossFilesystem = git_config_bool_(str(value.Get("acrossFilesystem")), false),
+      .noSystem = git_config_truth_(noSystem).value_or(false),
+      .attrNoSystem = git_config_truth_(str(value.Get("attrNoSystem"))),
+      .acrossFilesystem = git_config_truth_(str(value.Get("acrossFilesystem"))),
+      .otherOwner = str(value.Get("otherOwner")),
+      .sudoUser = str(value.Get("sudoUser")),
       .timeZone = given(value.Get("timeZone")),
       .dateNow = given(value.Get("dateNow")),
     };
@@ -70,7 +72,7 @@ namespace fast_fs_hash {
     std::ranges::replace(env.home, '\\', '/');
 #endif
     const Napi::Value config = value.Get("config");
-    env.config.refused = config.IsNull() || !git_config_is_bool_(noSystem);
+    env.config.refused = config.IsNull() || !git_config_truth_(noSystem);
     if (!config.IsArray()) {
       return env;  // as nearly every environment
     }
@@ -81,8 +83,9 @@ namespace fast_fs_hash {
     env.config.takeParameters(str(list.Get(0U)));
     for (const auto & [key, text] : env.config.entries) {
       if (key == "core.bare") {
-        env.config.refused = env.config.refused || !git_config_is_bool_(text);
-        env.config.bare = git_config_bool_(text.value_or(std::string()), !text);
+        const std::optional<bool> truth = git_config_truth_(text);
+        env.config.bare = truth.value_or(false);
+        env.config.bareRefused = env.config.bareRefused || !truth;
       }
     }
     return env;

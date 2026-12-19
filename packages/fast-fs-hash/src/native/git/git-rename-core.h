@@ -38,10 +38,8 @@ namespace fast_fs_hash {
     if (value && (git_config_is_word_(*value, "copies") || git_config_is_word_(*value, "copy"))) {
       return GitDetect::COPIES;
     }
-    if (!git_config_is_bool_(value)) {
-      return std::nullopt;
-    }
-    return git_config_bool_(value.value_or(std::string()), !value) ? GitDetect::RENAMES : GitDetect::NONE;
+    const std::optional<bool> on = git_config_truth_(value);
+    return on ? std::optional(*on ? GitDetect::RENAMES : GitDetect::NONE) : std::nullopt;
   }
 
   /** A changed path. */

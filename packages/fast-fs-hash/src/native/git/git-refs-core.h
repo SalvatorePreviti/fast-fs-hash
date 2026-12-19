@@ -32,6 +32,24 @@ namespace fast_fs_hash {
 
   inline constexpr std::string_view GIT_SPACE = " \t\n\r";  // what git's isspace takes
 
+  /** Whether git leaves `name`, none it takes, out of a list; else it fails (refname_is_safe). */
+  inline bool git_ref_name_safe_(std::string_view name) noexcept {
+    if (!name.starts_with("refs/")) {
+      return !name.empty() && std::ranges::all_of(name, [](char byte) {
+        return (byte >= 'A' && byte <= 'Z') || byte == '_';
+      });
+    }
+    for (size_t start = name.find('/') + 1; start <= name.size();) {
+      const size_t end = std::min(name.find('/', start), name.size());
+      const std::string_view part = name.substr(start, end - start);
+      if (part.empty() || part == "." || part == "..") {
+        return false;
+      }
+      start = end + 1;
+    }
+    return name.find('\0') == std::string_view::npos;
+  }
+
   /** Whether git takes `name` for a ref's name, one of a single part too (git-check-ref-format(1)). */
   inline bool git_ref_name_valid_(std::string_view name) noexcept {
     static constexpr std::array<bool, 256> refused = [] {
@@ -109,7 +127,7 @@ namespace fast_fs_hash {
 #ifndef _WIN32
     DIR * const dir = ::opendir(folder.c_str());
     if (dir == nullptr) {
-      return errno == ENOENT || errno == ENOTDIR;
+      return errno == ENOENT || errno == ENOTDIR || errno == ELOOP || errno == ENAMETOOLONG;
     }
     for (;;) {
       errno = 0;
@@ -165,7 +183,7 @@ namespace fast_fs_hash {
       place_(settings.place),
       gitDir_(settings.place->gitDir),
       commonDir_(settings.place->commonDir),
-      packed_(settings.place->commonDir + "/packed-refs"),
+      packed_(settings.place->commonDir + "/packed-refs", settings.oidSize() * 2),
       composer_(settings.config.precomposeUnicode),
       hexSize_(settings.oidSize() * 2),
       reftable_(settings.config.version != -1 && settings.entries.reftable),
@@ -191,11 +209,12 @@ namespace fast_fs_hash {
         this->failed_ = this->failed_ || stack == nullptr || !stack->read(bare, value);
         return value;
       }
+      bool elsewhere = false;
       const bool known = bare == "HEAD" && !this->place_->head.empty() && directory == this->place_->gitDir;
       value = known ? git_loose_value_(this->place_->head, true, this->hexSize_)
-                    : this->loose_(directory.append("/").append(bare));
+                    : this->loose_(directory.append("/").append(bare), elsewhere);
       // packed-refs after the ref's own file: git puts a new one in place before it removes the files it packed.
-      const bool packed = value.kind == GitRefValue::Kind::ABSENT && name.starts_with("refs/") && !this->reftable_;
+      const bool packed = elsewhere && name.starts_with("refs/") && !this->reftable_;
       return packed ? this->readPacked_(name) : value;
     }
 
@@ -319,7 +338,10 @@ namespace fast_fs_hash {
       }
       const bool loose = this->asSpelled_(at);
       if (!below && at != "refs") {
-        this->append_(at, this->follow_(at, loose ? this->read(at) : this->readPacked_(at)), out);
+        // git lists by what its folders hold: a link is the file it leads to, whatever read() takes its text for.
+        const std::string & directory = git_ref_own_(at) ? this->gitDir_ : this->commonDir_;
+        const bool held = this->reftable_ || (loose && git_stamp_(directory + "/" + at, false).present);
+        this->append_(at, this->follow_(at, held ? this->read(at) : this->readPacked_(at)), out);
       }
       at += '/';
       std::vector<Own> own;
@@ -371,14 +393,19 @@ namespace fast_fs_hash {
         // After the loose ones, as in read(): a ref git packs meanwhile is in one of the two.
         this->failed_ = !this->packed_.refresh() || this->failed_;
         GitResolvedRef packed{.kind = GitRefValue::Kind::OID};
-        this->packed_.each(at, [&](std::string_view name, std::string_view oid) {
-          if (oid.size() != this->hexSize_ || !git_take_oid_(oid, this->hexSize_, packed.oid)) {
-            this->failed_ = true;
-          } else if (!before(name)) {
-            this->append_(name, packed, out);
+        const std::string_view all = below ? at : std::string_view(at).substr(0, at.size() - 1);
+        const bool read = this->packed_.each(all, [&](std::string_view name, std::string_view oid) {
+          const bool valid = git_ref_name_valid_(name);
+          if (!valid && !git_ref_name_safe_(name)) {
+            return false;
           }
+          if (name.starts_with(at) && !before(name) && valid) {
+            this->failed_ = !git_take_oid_(oid, this->hexSize_, packed.oid) || this->failed_;
+            this->appendValid_(name, packed, out);
+          }
+          return true;
         });
-        this->failed_ = !this->packed_.valid() || this->failed_;
+        this->failed_ = !read || this->failed_;
       }
       for (; next != resolved.end(); ++next) {
         this->append_(next->first, next->second, out);
@@ -502,10 +529,13 @@ namespace fast_fs_hash {
 
     /** A listed ref's line, none for one git warns about and leaves out. */
     void append_(std::string_view name, const GitResolvedRef & ref, std::string & out) const {
-      if (
-        ref.kind != GitRefValue::Kind::OID || ref.oid.find_first_not_of('0') == std::string::npos ||
-        !git_ref_name_valid_(name)
-      ) {
+      if (git_ref_name_valid_(name)) {
+        this->appendValid_(name, ref, out);
+      }
+    }
+
+    void appendValid_(std::string_view name, const GitResolvedRef & ref, std::string & out) const {
+      if (ref.kind != GitRefValue::Kind::OID || ref.oid.find_first_not_of('0') == std::string::npos) {
         return;
       }
       out.append(ref.oid).append(" ").append(name);
@@ -518,11 +548,9 @@ namespace fast_fs_hash {
     GitRefValue readPacked_(std::string_view name) {
       GitRefValue value;
       const std::string_view oid = this->packed_.refresh() ? this->packed_.find(name) : std::string_view();
-      if (!oid.empty()) {
-        value.kind = GitRefValue::Kind::OID;
-      }
-      this->failed_ = this->failed_ || !this->packed_.valid() ||
-        (!oid.empty() && (oid.size() != this->hexSize_ || !git_take_oid_(oid, this->hexSize_, value.text)));
+      const bool taken = !oid.empty() && git_take_oid_(oid, this->hexSize_, value.text);
+      value.kind = taken ? GitRefValue::Kind::OID : GitRefValue::Kind::ABSENT;
+      this->failed_ = this->failed_ || !this->packed_.valid() || taken == oid.empty();
       return value;
     }
 
@@ -564,11 +592,13 @@ namespace fast_fs_hash {
       return this->stacks_.emplace_back(directory, std::move(stack)).second.get();
     }
 
-    /** A loose ref's file: ABSENT for none or a folder. */
-    GitRefValue loose_(const std::string & path) {
+    /** A loose ref's file: ABSENT for none or a folder; `elsewhere`: git looks for it in packed-refs, as it does not
+     *  where a file stands for one of its folders, or a link leads nowhere. */
+    GitRefValue loose_(const std::string & path, bool & elsewhere) {
 #ifndef _WIN32
       int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);  // a FIFO never blocks
-      if (fd < 0 && (errno == ELOOP || errno == EMLINK)) {
+      const bool link = fd < 0 && (errno == ELOOP || errno == EMLINK);
+      if (link) {
         char to[PATH_MAX];
         const ssize_t size = ::readlink(path.c_str(), to, sizeof(to));
         const std::string_view target(to, size < 0 ? 0 : static_cast<size_t>(size));
@@ -578,6 +608,7 @@ namespace fast_fs_hash {
         fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
       }
       if (fd < 0) {
+        elsewhere = !link && errno == ENOENT;
         this->failed_ =
           this->failed_ || (errno != ENOENT && errno != ENOTDIR && errno != ELOOP && errno != ENAMETOOLONG);
         return {};
@@ -590,6 +621,7 @@ namespace fast_fs_hash {
       const int error = errno;
       ::close(fd);
       if (size < 0) {
+        elsewhere = !link && error == EISDIR;
         this->failed_ = this->failed_ || error != EISDIR;
         return {};
       }
@@ -602,6 +634,12 @@ namespace fast_fs_hash {
       }
       const GitEntryKind kind = git_entry_kind_(path);  // now: git may have packed it since it was listed
       this->failed_ = this->failed_ || (kind != GitEntryKind::GONE && kind != GitEntryKind::FOLDER);
+      GitEntryKind above = kind;
+      for (std::string at = path; above == GitEntryKind::GONE && at.find('/') != std::string::npos;) {
+        at.resize(at.rfind('/'));
+        above = git_entry_kind_(at);
+      }
+      elsewhere = above != GitEntryKind::FILE;
       return {};
 #endif
     }
@@ -630,7 +668,8 @@ namespace fast_fs_hash {
           }
           return;
         }
-        GitRefValue value = this->loose_(path + "/" + entry);
+        bool elsewhere = false;
+        GitRefValue value = this->loose_(path + "/" + entry, elsewhere);
         if (value.kind != GitRefValue::Kind::ABSENT) {
           out.emplace_back(std::move(name), std::move(value));
         }
@@ -695,7 +734,7 @@ namespace fast_fs_hash {
   /** GitRefStore::find of each of `names`, a line each; none where only git can tell. */
   inline std::optional<std::string> git_refs_run(GitRepository & repository, const std::vector<std::string> & names) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens()) {
+    if (settings == nullptr || !repository.takes(*settings, GIT_REV_PARSE)) {
       return std::nullopt;
     }
     GitRefStore store(*settings);
@@ -711,7 +750,7 @@ namespace fast_fs_hash {
   /** GitRefStore::list, as git_refs_run. */
   inline std::optional<std::string> git_ref_list_run(GitRepository & repository, const std::string & prefix) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens()) {
+    if (settings == nullptr || !repository.takes(*settings, GIT_FOR_EACH_REF)) {
       return std::nullopt;
     }
     GitRefStore store(*settings);
