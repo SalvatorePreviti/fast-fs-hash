@@ -822,10 +822,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     const root = arranged({ f: ["F\n", "F\n", "<<<\n"] });
     const id = cases.git(root, "rev-parse", "HEAD:f").trim();
     const stages = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\tf\n`).join("");
-    cases.puts(root, { ".git/stages": `0 ${"0".repeat(id.length)}\tf\n${stages}` });
-    expect(
-      await cases.ask(root, ["update-index", "--index-info"], env, readFileSync(`${root}/.git/stages`, "utf8")),
-    ).not.toBeNull();
+    cases.gitIn(root, `0 ${"0".repeat(id.length)}\tf\n${stages}`, "update-index", "--index-info");
     configure(root, failing);
     expect(cases.repository(root, env).statusSync([`${root}/f`])).toEqual(["unmerged"]);
     expect(await cases.expectChanges(root, undefined, { env })).toEqual(["UU f"]);

@@ -38,9 +38,8 @@ export interface GitRepositoryOptions {
    *  file, or the whole call, has no answer. What git asks only to refresh its index, its answer already given, is not
    *  asked: where that alone fails, git ends with an error and this answers.
    *
-   *  No answer either for a whole call where a `process` gives up (`status=abort`) after it converted a file that was
-   *  compared with others to find renames, not of one content, or one too long to be kept: git reads that again as it
-   *  is.
+   *  `null` too for a diff or changes where a `process` gives up (`status=abort`) and a file it had converted was
+   *  compared by likeness for a rename, or is too long to be kept: git reads such a file again, as it is.
    *
    *  A program that hangs hangs the call, as it does git; a `Sync` method waits for it on the JS thread, another on one
    *  of the native pool's, at most 32, which everything else here shares. One that still runs at `process.exit()` may

@@ -756,9 +756,9 @@ A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name
 call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
 files of a call and ends with it. It is the only thing ever started: no smudge filter, diff driver, `textconv` or hook.
 A filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the question with no
-answer, as git ends there. `null` too where a `process` gives up (`status=abort`) after it converted a file that was
-compared with others to find renames, not of one content, or one too long to be kept (64 MiB a call): git reads that
-again as it is, which is not followed.
+answer, as git ends there. `diff()` and `changes()` are `null` too where a `process` gives up
+(`status=abort`) and a file it had converted was compared by likeness for a rename, or is too long to be kept (64 MiB a
+call): git reads such a file again, as it is.
 
 A program that hangs hangs the call, as it does git; a `…Sync` method waits for it on the JS thread. Each call that waits
 for one keeps a thread of the native pool, of at most 32, from everything else this library does. A program still running
