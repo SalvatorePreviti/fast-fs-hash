@@ -28,7 +28,6 @@ namespace fast_fs_hash {
 
   inline constexpr uint32_t GIT_SCORE_MAX = 60000;
   inline constexpr uint32_t GIT_SCORE_RENAME = GIT_SCORE_MAX / 2;  // -M's 50%
-  inline constexpr uint32_t GIT_SCORE_SAME_NAME = 45000;  // for two files alone in having their base name
 
   /** What git looks for among the changed files: -C's copies are of those deleted or changed. */
   enum class GitDetect : uint8_t { NONE, RENAMES, COPIES };
@@ -94,12 +93,13 @@ namespace fast_fs_hash {
     /** The content of a record's new side, the work tree's file. */
     using DiskReader = std::function<bool(const GitDiffRecord &, GitObject &)>;
 
-    /** `limit`: git's -l, 0 for none; `disk`: called for the records marked so. */
+    /** `limit`: git's -l, 0 for none; `sameName`: GitEnv::sameName; `disk`: called for the records marked so. */
     GitRenames(
       GitObjectStore & store,
       GitDiffRecords & changes,
       GitDetect detect,
       uint32_t limit,
+      long sameName,
       Contents contents,
       DiskReader disk
     ) :
@@ -108,6 +108,7 @@ namespace fast_fs_hash {
       records_(changes.list),
       copies_(detect == GitDetect::COPIES),
       limit_(limit),
+      sameName_(sameName),
       contents_(std::move(contents)),
       disk_(std::move(disk)) {}
 
@@ -284,8 +285,13 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Files alone on their side in having their base name. */
+    /** Files alone on their side in having their base name; false too for a factor git aborts on. */
     bool matchBaseNames_() {
+      const double factor = static_cast<double>(this->sameName_) / 100.0;
+      if (factor < 0 || factor > 1) [[unlikely]] {
+        return false;
+      }
+      const uint32_t least = GIT_SCORE_RENAME + static_cast<uint32_t>(factor * (GIT_SCORE_MAX - GIT_SCORE_RENAME));
       std::unordered_map<std::string_view, File *> added(this->added_.size());
       std::unordered_map<std::string_view, size_t> deleted(this->sources_.size());
       for (File & to : this->added_) {
@@ -301,10 +307,10 @@ namespace fast_fs_hash {
           continue;
         }
         uint32_t score = 0;
-        if (!this->score_(from, *found->second, GIT_SCORE_SAME_NAME, score)) {
+        if (!this->score_(from, *found->second, least, score)) {
           return false;
         }
-        if (score >= GIT_SCORE_SAME_NAME) {
+        if (score >= least) {
           this->match_(from, *found->second, score);
         }
       }
@@ -481,6 +487,7 @@ namespace fast_fs_hash {
     std::vector<GitDiffRecord> & records_;
     const bool copies_;
     const uint32_t limit_;
+    const long sameName_;
     Contents contents_;
     DiskReader disk_;
     std::vector<Content> contentOf_;  // each record's, once one must tell

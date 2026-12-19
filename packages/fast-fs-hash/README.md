@@ -689,7 +689,7 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 
 The `env` option (default `process.env`, read at the construction and at `clear()`) is the environment git would run
 with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REFERENCE_BACKEND`, `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
-`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_BASENAME_FACTOR`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
 (what `git -c` hands the commands it runs) add to the files'. Objects replaced by `git replace`, grafts and shallow
 clones are followed as git follows them, with `core.useReplaceRefs`, `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`,
@@ -751,7 +751,7 @@ to the top of the work tree through a link, as git takes them; through a link to
 
 Both give names from the top of the work tree in byte order, each ended by a NUL. A folder a sparse index holds as one
 entry is read from its tree, by `untracked` only where something is on disk at its name; `null` where such a tree is to
-be read and it is not there (a partial clone) or the environment names a relative `GIT_OBJECT_DIRECTORY`:
+be read and it is not there (a partial clone):
 
 ```ts
 const names = (await repository.tracked({ folders: ["src"] }))?.toString().split("\0").slice(0, -1);

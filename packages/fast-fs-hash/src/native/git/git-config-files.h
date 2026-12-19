@@ -82,6 +82,7 @@ namespace fast_fs_hash {
     std::optional<std::string> indexFile;  // GIT_INDEX_FILE
     std::optional<std::string> objects;  // GIT_OBJECT_DIRECTORY
     std::string alternates;  // GIT_ALTERNATE_OBJECT_DIRECTORIES
+    long sameName = 50;  // GIT_BASENAME_FACTOR: how much more alike, in percent, files paired by their name must be
     std::optional<std::string> replaceBase = "refs/replace/";  // GIT_REPLACE_REF_BASE; none: nothing is replaced
     std::optional<std::string> graftFile;  // GIT_GRAFT_FILE
     std::optional<std::string> shallowFile;  // GIT_SHALLOW_FILE
@@ -641,11 +642,6 @@ namespace fast_fs_hash {
     };
     std::function<Refs()> refs;  // none: in GitConfigScope's two folders
   };
-
-  /** `path` from `folder` when relative. */
-  inline std::string git_path_from_(const std::string & folder, const std::string & path) {
-    return git_absolute_(path) ? path : folder + (folder.ends_with('/') ? "" : "/") + path;
-  }
 
   /** What a config is read for: the environment its paths expand by, and the git directory a gitdir condition matches.
    */

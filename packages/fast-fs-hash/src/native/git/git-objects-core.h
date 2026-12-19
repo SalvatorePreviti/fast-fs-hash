@@ -158,10 +158,16 @@ namespace fast_fs_hash {
             }};
   }
 
-  /** The position of `oid` in `names`, `count` ids of `size` bytes in order under a pack index's `fanout`, or the one
-   *  it would take; true when it is there. */
+  /** The position of `oid` in `names`, `count` ids of `size` bytes, each `step` past the last, in order under a pack
+   *  index's `fanout`, or the one it would take; true when it is there. */
   inline bool git_find_oid_(
-    const uint8_t * fanout, const uint8_t * names, uint32_t count, size_t size, const uint8_t * oid, uint32_t & at
+    const uint8_t * fanout,
+    const uint8_t * names,
+    uint32_t count,
+    size_t size,
+    size_t step,
+    const uint8_t * oid,
+    uint32_t & at
   ) noexcept {
     uint32_t low = oid[0] == 0 ? 0 : git_load32_(fanout + ((oid[0] - 1) * 4));
     uint32_t high = git_load32_(fanout + (oid[0] * 4));
@@ -171,7 +177,7 @@ namespace fast_fs_hash {
     }
     while (low < high) {
       const uint32_t middle = low + ((high - low) / 2);
-      const int order = std::memcmp(names + (static_cast<size_t>(middle) * size), oid, size);
+      const int order = std::memcmp(names + (static_cast<size_t>(middle) * step), oid, size);
       if (order == 0) {
         at = middle;
         return true;
@@ -217,20 +223,28 @@ namespace fast_fs_hash {
       return {reinterpret_cast<const char *>(this->data_.data()), size == 0 ? 0 : size - this->oidSize_};
     }
 
-    /** Whether the .idx reads as one (gitformat-pack(5), version 2). */
+    /** Whether the .idx reads as one (gitformat-pack(5), version 2, or 1: each id after its offset). */
     bool hasIndex() {
       if (!this->indexTried_) {
         this->indexTried_ = true;
         FileMap map(this->stem_ + ".idx");
         static constexpr uint8_t START[8] = {0xFF, 't', 'O', 'c', 0, 0, 0, 2};
-        if (map.size() >= NAMES + (2 * this->oidSize_) && std::memcmp(map.data(), START, sizeof(START)) == 0) {
-          const uint32_t count = git_load32_(map.data() + NAMES - 4);
-          const uint64_t fixed = NAMES + (static_cast<uint64_t>(count) * (this->oidSize_ + 8)) + (2 * this->oidSize_);
-          if (map.size() >= fixed) {
-            this->index_ = std::move(map);
-            this->count_ = count;
-            this->large_ = (this->index_.size() - fixed) / 8;
-          }
+        const size_t ends = 2 * this->oidSize_;
+        if (map.size() < FANOUT + ends) {
+          return false;
+        }
+        const bool first = std::memcmp(map.data(), START, 4) != 0;
+        const size_t names = FANOUT + (first ? 0 : sizeof(START));
+        const uint32_t count = git_load32_(map.data() + names - 4);
+        const uint64_t fixed = names + (static_cast<uint64_t>(count) * (this->oidSize_ + (first ? 4 : 8))) + ends;
+        if (first ? map.size() == fixed : map.size() >= fixed && std::memcmp(map.data(), START, sizeof(START)) == 0) {
+          this->index_ = std::move(map);
+          this->count_ = count;
+          this->step_ = this->oidSize_ + (first ? 4 : 0);
+          this->names_ = this->index_.data() + names + (first ? 4 : 0);
+          this->fanout_ = this->index_.data() + names - FANOUT;
+          this->offsets_ = first ? nullptr : this->name(count) + (static_cast<size_t>(count) * 4);
+          this->large_ = (this->index_.size() - fixed) / 8;
         }
       }
       return this->index_.size() != 0;
@@ -238,11 +252,9 @@ namespace fast_fs_hash {
 
     /** hasIndex()'s answer needed: the objects it lists. */
     uint32_t count() const noexcept { return this->count_; }
-    const uint8_t * name(uint32_t at) const noexcept {
-      return this->index_.data() + NAMES + (static_cast<size_t>(at) * this->oidSize_);
-    }
+    const uint8_t * name(uint32_t at) const noexcept { return this->names_ + (static_cast<size_t>(at) * this->step_); }
     bool find(const uint8_t * oid, uint32_t & at) const noexcept {
-      return git_find_oid_(this->index_.data() + 8, this->name(0), this->count_, this->oidSize_, oid, at);
+      return git_find_oid_(this->fanout_, this->names_, this->count_, this->oidSize_, this->step_, oid, at);
     }
 
     /** Where `oid` starts in data(), else NOT_HERE. */
@@ -251,7 +263,10 @@ namespace fast_fs_hash {
       if (!this->hasIndex() || !this->find(oid, at)) {
         return NOT_HERE;
       }
-      const uint8_t * const offsets = this->name(this->count_) + (static_cast<size_t>(this->count_) * 4);
+      const uint8_t * const offsets = this->offsets_;
+      if (offsets == nullptr) [[unlikely]] {
+        return git_load32_(this->name(at) - 4);
+      }
       const uint32_t offset = git_load32_(offsets + (static_cast<size_t>(at) * 4));
       if ((offset & 0x80000000U) == 0) [[likely]] {
         return offset;
@@ -263,12 +278,16 @@ namespace fast_fs_hash {
     }
 
    private:
-    static constexpr size_t NAMES = 8 + (256 * 4);
+    static constexpr size_t FANOUT = size_t{256} * 4;
 
     std::string stem_;
     size_t oidSize_;
     FileMap data_;
-    FileMap index_;
+    FileMap index_;  // the next three are in it
+    const uint8_t * fanout_ = nullptr;
+    const uint8_t * names_ = nullptr;
+    const uint8_t * offsets_ = nullptr;  // null: each is before its name
+    size_t step_ = 0;  // from one name to the next
     uint32_t count_ = 0;
     uint64_t large_ = 0;  // the 64-bit offsets it has room for
     bool dataTried_ = false;
@@ -350,7 +369,7 @@ namespace fast_fs_hash {
       return this->names_ + (static_cast<size_t>(at) * this->oidSize_);
     }
     bool find(const uint8_t * oid, uint32_t & at) const noexcept {
-      return git_find_oid_(this->fanout_, this->names_, this->count_, this->oidSize_, oid, at);
+      return git_find_oid_(this->fanout_, this->names_, this->count_, this->oidSize_, this->oidSize_, oid, at);
     }
 
     /** Where `oid` is: the pack's place in open()'s list and its offset there, else GitPack::NOT_HERE. */
@@ -453,10 +472,14 @@ namespace fast_fs_hash {
     /** Gives what is replaced; false where git fails on that. */
     using ReadReplacements = std::function<bool(GitReplacements &)>;
 
-    /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES; `replacements`
-     *  is asked at the first object read. */
+    /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES, a relative one from
+     *  `start`; `replacements` is asked at the first object read. */
     GitObjectStore(
-      const std::string & objects, const std::string & alternates, size_t oidSize, ReadReplacements replacements
+      const std::string & objects,
+      const std::string & alternates,
+      const std::string & start,
+      size_t oidSize,
+      ReadReplacements replacements
     ) :
       oidSize_(oidSize), readReplacements_(std::move(replacements)), inflater_(::libdeflate_alloc_decompressor()) {
       this->addFolder_(objects, 0);
@@ -465,7 +488,7 @@ namespace fast_fs_hash {
 #else
       static constexpr char SEPARATOR = ':';
 #endif
-      this->addAlternates_(alternates, SEPARATOR, nullptr, 1);
+      this->addAlternates_(alternates, SEPARATOR, start, 1);
     }
 
     ~GitObjectStore() { ::libdeflate_free_decompressor(this->inflater_); }
@@ -731,33 +754,30 @@ namespace fast_fs_hash {
       this->folders_.emplace_back().path = path;
       std::string lines;
       if (git_read_file_(path + "/info/alternates", lines)) {
-        this->addAlternates_(lines, '\n', &path, depth + 1);
+        this->addAlternates_(lines, '\n', path, depth + 1);
       }
     }
 
     /** `from`: the folder a relative name starts at. */
-    void addAlternates_(const std::string & list, char separator, const std::string * from, size_t depth) {
+    void addAlternates_(const std::string & list, char separator, const std::string & from, size_t depth) {
       if (this->folders_.size() == 1 && !list.empty()) {
         // Real paths, as each folder's objects are counted once, however it is named.
         if (std::string real = git_real_folder_(this->folders_[0].path); !real.empty()) {
           this->folders_[0].path = std::move(real);
         }
       }
-      for (size_t start = 0; start < list.size();) {
-        const size_t end = std::min(list.find(separator, start), list.size());
-        const std::string name = list.substr(start, end - start);
-        start = end + 1;
-        if (name.empty() || name[0] == '#') {
-          continue;
+      std::string name;
+      for (size_t start = 0; start < list.size() && depth <= GIT_ALTERNATES_DEPTH;) {
+        // Past a quote git skips one byte, a separator or not; a malformed quote is a plain name
+        size_t length = list[start] == '"' ? git_unquote_(std::string_view(list).substr(start), name) : 0;
+        if (length == 0) {
+          length = std::min(list.find(separator, start), list.size()) - start;
+          name = list[start] == '#' ? std::string() : list.substr(start, length);
         }
-        const bool absolute = git_absolute_(name);
-        if (name[0] == '"' || (!absolute && from == nullptr)) {
-          this->whole_ = false;  // quoted, or relative to the folder git runs in
-        } else if (depth <= GIT_ALTERNATES_DEPTH) {
-          const std::string path = git_real_folder_(absolute ? name : *from + "/" + name);
-          if (!path.empty()) {
-            this->addFolder_(path, depth);
-          }
+        start += length + 1;
+        const std::string path = name.empty() ? name : git_real_folder_(git_path_from_(from, name));
+        if (!path.empty()) {
+          this->addFolder_(path, depth);
         }
       }
     }

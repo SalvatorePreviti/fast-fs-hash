@@ -68,8 +68,6 @@ export interface GitRepositoryEnv {
   readonly native: NativeGitRepositoryEnv;
   /** `GIT_ATTR_SOURCE`: a file's attributes are read from a tree. */
   readonly attributesElsewhere: boolean;
-  /** `GIT_ATTR_SOURCE`, or `GIT_BASENAME_FACTOR`, by which renames are scored: a diff may differ. */
-  readonly diffElsewhere: boolean;
 }
 
 function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
@@ -78,6 +76,7 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
   const refStorage = env.GIT_REFERENCE_BACKEND;
   const objects = env.GIT_OBJECT_DIRECTORY;
   const alternates = env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  const sameName = env.GIT_BASENAME_FACTOR;
   const dateNow = env.GIT_TEST_DATE_NOW;
   const otherOwner = env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
   const sudoUser = env.SUDO_UID;
@@ -87,7 +86,7 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
   const replaceBase = noReplace === undefined ? env.GIT_REPLACE_REF_BASE : null;
   const pathspecs = pathspecsOf(env);
   const places = commonDir ?? configFile ?? refStorage ?? objects ?? alternates ?? graftFile ?? shallowFile;
-  const set = places ?? noReplace ?? replaceBase ?? pathspecs ?? dateNow ?? otherOwner ?? sudoUser;
+  const set = places ?? sameName ?? noReplace ?? replaceBase ?? pathspecs ?? dateNow ?? otherOwner ?? sudoUser;
   return set === undefined
     ? undefined
     : {
@@ -96,6 +95,7 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
         refStorage,
         objects,
         alternates,
+        sameName,
         graftFile,
         shallowFile,
         replaceBase,
@@ -118,6 +118,5 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       rare: rareEnv(env),
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
-    diffElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,
   };
 }

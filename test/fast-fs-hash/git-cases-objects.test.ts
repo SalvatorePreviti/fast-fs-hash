@@ -1,0 +1,240 @@
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import type { Env } from "./_run-git";
+
+const cases = new GitCases("git-cases-objects");
+
+afterAll(() => cases.clean());
+
+const lines = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `line ${from + i}\n`).join("");
+
+/** Expects of each object named, of HEAD's tree, history and short id, and of the changes since its parent what git
+ *  answers in `root`; gives the objects' bytes. */
+async function expectObjects(root: string, names: readonly string[], env: Env = cases.env) {
+  const ask = (...args: string[]) => cases.ask(root, args, env);
+  const repository = cases.repository(root, env);
+  const [short, tree, log, ...says] = await Promise.all([
+    ask("rev-parse", "--short", "HEAD"),
+    ask("ls-tree", "-z", "--full-tree", "HEAD"),
+    ask("log", "--format=%H"),
+    ...names.map((name) => ask("cat-file", "blob", name)),
+  ]);
+  const texts = says.map((said) => said?.toString() ?? null);
+  const ours = repository.readSync(names)?.map((object) => object && object.data.toString());
+  expect(ours ?? names.map(() => null)).toEqual(texts);
+  expect(repository.shortIdSync("HEAD")).toEqual(short?.toString().trimEnd() ?? null);
+  expect(repository.treeSync("HEAD")?.toString() ?? null).toEqual(tree?.toString() ?? null);
+  expect(
+    repository
+      .logSync()
+      ?.map((id) => `${id}\n`)
+      .join("") ?? null,
+  ).toEqual(log?.toString() ?? null);
+  const asked = { root, env };
+  if (tree === null) {
+    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD" })).toBeNull(); // git diff compares files named HEAD there
+    return texts;
+  }
+  await Promise.all([
+    cases.expectDiff(root, { from: "HEAD~1", to: "HEAD" }, asked),
+    cases.expectDiff(root, { from: "HEAD~1", to: INDEX }, asked),
+    cases.expectChanges(root, undefined, asked),
+  ]);
+  return texts;
+}
+
+/** Two commits, the second's change of `a` one a pack holds as a delta. */
+function commits(...init: string[]): string {
+  const dir = cases.repo({ a: lines(0, 200), "s/b": "b\n" }, ...init);
+  cases.puts(dir, { a: `${lines(0, 199)}last\n` });
+  cases.commit(dir);
+  return dir;
+}
+
+const objectsOf = (dir: string) => `${dir}/.git/objects`;
+
+describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
+  const indexes = (dir: string) =>
+    readdirSync(`${objectsOf(dir)}/pack`)
+      .filter((name) => name.endsWith(".idx"))
+      .map((name) => `${objectsOf(dir)}/pack/${name}`);
+  const repack = (dir: string, version: number, ...options: string[]) =>
+    cases.git(dir, "-c", `pack.indexVersion=${version}`, "repack", "-dq", ...options);
+
+  it.each([
+    ["alone", [1]],
+    ["beside one of version 2", [2, 1]],
+    ["under a multi-pack-index", [1, 1]],
+  ] as const)("is read %s", async (name, versions) => {
+    const dir = commits(...init);
+    for (const version of versions) {
+      repack(dir, version);
+      cases.puts(dir, { [`more${version}`]: `${version}\n` });
+      cases.commit(dir);
+    }
+    repack(dir, versions.at(-1)!);
+    if (name.startsWith("under")) {
+      cases.git(dir, "multi-pack-index", "write");
+    }
+    // Version 2 starts with a signature
+    const found = indexes(dir).map((file) => (readFileSync(file).readUInt32BE(0) === 0xff744f63 ? "2" : "1"));
+    expect(found.sort()).toEqual([...versions, versions.at(-1)].map(String).sort());
+    const texts = await expectObjects(dir, ["HEAD:a", "HEAD:s/b", "HEAD~2:a", "HEAD:none"]);
+    expect(texts.slice(1)).toEqual(["b\n", expect.any(String), null]);
+    const ids = cases.git(dir, "rev-list", "--objects", "--no-object-names", "HEAD").split("\n");
+    await cases.expectRevisions(dir, [...ids, ...ids.map((id) => id.slice(0, 6)), "0".repeat(7)]);
+  });
+
+  it.each([
+    ["a byte too long", (bytes: Buffer) => Buffer.concat([bytes, Buffer.alloc(1)])],
+    ["a byte too short", (bytes: Buffer) => bytes.subarray(0, -1)],
+    ["cut in its first table", (bytes: Buffer) => bytes.subarray(0, 1000)],
+    [
+      "of a later version's start",
+      (bytes: Buffer) => Buffer.concat([Buffer.from([0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 3]), bytes]),
+    ],
+  ])("is none of its pack's %s", async (_name, broken) => {
+    const dir = commits(...init);
+    repack(dir, 1, "-a");
+    const [index] = indexes(dir);
+    const bytes = readFileSync(index!);
+    rmSync(index!);
+    writeFileSync(index!, broken(bytes));
+    expect(await cases.ask(dir, ["cat-file", "blob", "HEAD:a"])).toBeNull();
+    expect(cases.repository(dir).readSync(["HEAD:a"])?.[0] ?? undefined).toBeUndefined();
+    expect(cases.repository(dir).logSync()).toBeNull();
+  });
+});
+
+describe("objects borrowed from another repository", () => {
+  const octal = (text: string) =>
+    [...Buffer.from(text)].map((byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
+
+  it.each([
+    ["quoted", (one: string) => `"${one}"`],
+    ["quoted in octal bytes", (one: string) => `"${octal(one)}"`],
+    ["quoted, and a second one", (one: string, two: string, end: string) => `"${one}"${end}"${two}"${end}`],
+    ["quoted, and a second one after another byte than the separator", (one: string, two: string) => `"${one}"x${two}`],
+    ["quoted, then one whose first byte is taken for the separator", (one: string, two: string) => `"${one}"${two}`],
+    ["with an end missing to its quotes", (one: string, two: string, end: string) => `"${one}${end}${two}`],
+    ["with an escape git has not", (one: string, two: string, end: string) => `"${one}\\q"${end}${two}`],
+    ["commented out", (one: string, two: string, end: string) => `#${one}${end}${two}`],
+    ["relative", (_one: string, _two: string, _end: string, up: string) => `${up}one/.git/objects`],
+    ["relative and quoted", (_one: string, _two: string, _end: string, up: string) => `"${up}one/.git/objects"`],
+  ])("are read where the name is %s", async (_name, name) => {
+    const home = `${cases.dir}/lent${cases.init().split("/").pop()}`;
+    const dir = `${home}/own`;
+    const ids = ["one", "two"].map((from) => {
+      mkdirSync(`${home}/${from}`, { recursive: true });
+      cases.git(`${home}/${from}`, "init", "-q");
+      return cases.blob(`${home}/${from}`, `${from}\n`);
+    });
+    cpSync(commits(), dir, { recursive: true, preserveTimestamps: true });
+    const [one, two] = [`${home}/one/.git/objects`, `${home}/two/.git/objects`];
+    const separator = process.platform === "win32" ? ";" : ":";
+    for (const root of [dir, `${dir}/s`]) {
+      const env = { ...cases.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: name(one, two, separator, "../") };
+      expect(await expectObjects(root, ids, env)).toContainEqual(expect.any(String));
+    }
+    cases.puts(dir, { ".git/objects/info/alternates": name(one, two, "\n", "../../../") });
+    expect(await expectObjects(dir, ids)).toContainEqual(expect.any(String));
+  });
+});
+
+describe("GIT_OBJECT_DIRECTORY, relative", () => {
+  const FULL = "full";
+  const EMPTY = "empty";
+  let template: string | undefined;
+
+  it.each([
+    ["the top", "dir", "dir", {}],
+    ["a folder below the top", "dir/s", "dir", {}],
+    ["a folder that is the top by itself, as GIT_DIR names the repository", "out", "out", { GIT_DIR: "dir/.git" }],
+    ["below the top GIT_WORK_TREE names", "dir/s", "dir", { GIT_DIR: "dir/.git", GIT_WORK_TREE: "dir" }],
+    ["outside the work tree", "out", "dir", { GIT_DIR: "dir/.git", GIT_WORK_TREE: "dir" }],
+    ["the git directory", "dir/.git", "dir", {}],
+  ])(
+    "is looked for in the folder git starts in, and read from the one it goes to: %s",
+    async (_name, start, top, set) => {
+      template ??= commits();
+      const home = `${cases.dir}/named${cases.init().split("/").pop()}`;
+      mkdirSync(`${home}/out`, { recursive: true });
+      cpSync(template, `${home}/dir`, { recursive: true, preserveTimestamps: true });
+      const env = {
+        ...cases.env,
+        ...Object.fromEntries(Object.entries(set).map(([key, value]) => [key, `${home}/${value}`])),
+        GIT_OBJECT_DIRECTORY: "store",
+      };
+      const place = (at: string, kind: string | undefined) => {
+        rmSync(`${home}/${at}/store`, { recursive: true, force: true });
+        if (kind === EMPTY) {
+          mkdirSync(`${home}/${at}/store`);
+        } else if (kind === FULL) {
+          cpSync(objectsOf(template!), `${home}/${at}/store`, { recursive: true });
+        }
+      };
+      const read: string[] = [];
+      for (const here of [undefined, EMPTY, FULL]) {
+        for (const there of start === top ? [here] : [undefined, EMPTY, FULL]) {
+          place(top, there);
+          place(start, here);
+          const [text] = await expectObjects(`${home}/${start}`, ["HEAD:s/b"], env);
+          expect(existsSync(`${home}/${start}/store`)).toBe(here !== undefined);
+          if (text !== null) {
+            read.push(`${here}, ${there}`);
+          }
+        }
+      }
+      expect(read).not.toEqual([]);
+    },
+  );
+});
+
+describe("core.abbrev", () => {
+  it.each(["0x8", "010", "1k", " 9", "9 ", "-1", "auto"])("of %j gives the digits git reads in it", async (value) => {
+    const dir = cases.repo({ a: "a\n" });
+    cases.git(dir, "config", "core.abbrev", value);
+    const said = await cases.ask(dir, ["rev-parse", "--short", "HEAD"]);
+    expect(cases.repository(dir).shortIdSync("HEAD")).toEqual(said?.toString().trimEnd() ?? null);
+  });
+});
+
+describe("GIT_BASENAME_FACTOR", () => {
+  // old/f's likeness to new/f is 60%, to other 90%
+  const renamed = () => {
+    const dir = cases.repo({ "old/f": lines(100, 200) });
+    rmSync(`${dir}/old`, { recursive: true });
+    cases.puts(dir, { "new/f": lines(100, 160) + lines(500, 540), other: lines(100, 190) + lines(600, 610) });
+    cases.commit(dir);
+    return dir;
+  };
+
+  it.each([
+    [undefined, "other"],
+    ["50", "other"],
+    ["", "new/f"],
+    ["0", "new/f"],
+    ["x", "new/f"],
+    [" +10%", "new/f"],
+    ["30", "other"],
+    ["100", "other"],
+    ["0x32", "new/f"],
+  ])("of %j pairs a file by its name where git does", async (factor, to) => {
+    const dir = renamed();
+    const env = { ...cases.env, ...(factor === undefined ? {} : { GIT_BASENAME_FACTOR: factor }) };
+    const list = await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", renames: true }, { env });
+    expect(list).toContain(`old/f\0${to}\0`);
+    cases.git(dir, "reset", "-q", "--soft", "HEAD~1");
+    expect(await cases.expectChanges(dir, undefined, { env, renames: true })).toContain(`R  ${to}`);
+  });
+
+  it.each(["-1", "101", "99999999999999999999"])("of %s, which git aborts on, leaves a rename untold", (factor) => {
+    const dir = renamed();
+    const repository = cases.repository(dir, { ...cases.env, GIT_BASENAME_FACTOR: factor });
+    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD", renames: true })).toBeNull();
+    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD" })).not.toBeNull();
+  });
+});

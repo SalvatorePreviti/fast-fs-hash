@@ -471,10 +471,9 @@ export class GitRepository {
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name; a folder a sparse index holds as one
    * entry, by the files of its tree, as git expands it. `null` also where the index cannot be read or holds what this
-   * library does not know; such a tree is to be read and an object is missing (a partial clone), a path lies in more
-   * than 2048 folders, or the environment sets a relative `GIT_OBJECT_DIRECTORY`; a config file cannot be read or
-   * parsed, or has an include only git can follow; or a name in `folders` is empty, absolute, or leads out of the top
-   * by `..`.
+   * library does not know; such a tree is to be read and an object is missing (a partial clone), or a path lies in
+   * more than 2048 folders; a config file cannot be read or parsed, or has an include only git can follow; or a name in
+   * `folders` is empty, absolute, or leads out of the top by `..`.
    *
    * @example
    * ```ts
@@ -534,7 +533,7 @@ export class GitRepository {
    *   index's blob of a changed file replaced under `core.sparseCheckout`, or, of a file with CRLF line ends, a
    *   `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read;
-   * - the environment sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative `GIT_OBJECT_DIRECTORY`;
+   * - the environment sets `GIT_ATTR_SOURCE` or, with `renames`, a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a
    *   `prefix:` that goes past its first wildcard or stands with `icase`, which are not covered;
    * - untracked files are asked for by a pathspec left with an empty part (`:(top)a//b`) and the folder before that
@@ -681,7 +680,7 @@ export class GitRepository {
    *   git's install folder; or the last names no file git reads, where a change is found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
-   * - the environment sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative `GIT_OBJECT_DIRECTORY`;
+   * - the environment sets `GIT_ATTR_SOURCE` or, with `renames`, a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - against the index or the work tree under `core.sparseCheckout`, lines are counted, or deleted files compared
    *   with added ones for `renames`, where the blob the index has of a changed file is replaced;
    * - a name in `folders` is empty, absolute, or leads out of the top by `..`;
@@ -908,7 +907,7 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const [folders, pathspecs] = askedOf(options);
-    return this.#env.diffElsewhere ? null : [untracked, folders, options?.renames ?? false, pathspecs];
+    return this.#env.attributesElsewhere ? null : [untracked, folders, options?.renames ?? false, pathspecs];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
@@ -925,7 +924,7 @@ export class GitRepository {
     }
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
-    if (this.#env.diffElsewhere || from === "") {
+    if (this.#env.attributesElsewhere || from === "") {
       return null;
     }
     const revision = typeof to === "string" ? to : undefined;

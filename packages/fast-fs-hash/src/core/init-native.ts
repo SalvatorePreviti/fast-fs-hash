@@ -94,6 +94,8 @@ export interface NativeGitRareEnv {
   objects: string | undefined;
   /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
   alternates: string | undefined;
+  /** GIT_BASENAME_FACTOR. */
+  sameName: string | undefined;
   /** GIT_GRAFT_FILE. */
   graftFile: string | undefined;
   /** GIT_SHALLOW_FILE. */

@@ -81,6 +81,9 @@ namespace fast_fs_hash {
       env.refStorage = given(rare.Get("refStorage"));
       env.objects = place(rare.Get("objects"));
       env.alternates = str(rare.Get("alternates"));
+      if (const std::optional<std::string> factor = given(rare.Get("sameName"))) {
+        env.sameName = std::strtol(factor->c_str(), nullptr, 10);
+      }
       env.dateNow = given(rare.Get("dateNow"));
       env.otherOwner = str(rare.Get("otherOwner"));
       env.sudoUser = str(rare.Get("sudoUser"));

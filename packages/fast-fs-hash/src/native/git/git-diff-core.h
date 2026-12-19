@@ -774,7 +774,8 @@ namespace fast_fs_hash {
     };
     return !GitRenames::pairs(changes, options.detect) ||
       (git_diff_own_(repository, objects, options, changes) &&
-       GitRenames(*objects.store, changes, options.detect, options.renameLimit, contents, disk).run());
+       GitRenames(*objects.store, changes, options.detect, options.renameLimit, repository.env.sameName, contents, disk)
+         .run());
   }
 
   /** Writes `changes`, all there are, into `out`, those that are renames as such where the options ask, the lines

@@ -473,6 +473,39 @@ namespace fast_fs_hash {
     return !path.empty() && GIT_SEPARATORS.find(path[0]) != std::string_view::npos;
   }
 
+  /** `path` from `folder` when relative. */
+  inline std::string git_path_from_(const std::string & folder, const std::string & path) {
+    return git_absolute_(path) ? path : folder + (folder.ends_with('/') ? "" : "/") + path;
+  }
+
+  /** A C-quoted string at the start of `text` into `out`: the length read, its quotes included, 0 when malformed. */
+  inline size_t git_unquote_(std::string_view text, std::string & out) {
+    constexpr std::string_view letters = "abfnrtv\\\"";
+    constexpr std::string_view bytes = "\a\b\f\n\r\t\v\\\"";
+    const auto octal = [&](size_t i, char last) {
+      return i < text.size() && text[i] >= '0' && text[i] <= last;
+    };
+    out.clear();
+    for (size_t i = 1; i < text.size(); ++i) {
+      if (text[i] == '"') {
+        return i + 1;
+      }
+      if (text[i] != '\\') {
+        out.push_back(text[i]);
+      } else if (++i == text.size()) {
+        return 0;
+      } else if (const size_t letter = letters.find(text[i]); letter != std::string_view::npos) {
+        out.push_back(bytes[letter]);
+      } else if (octal(i, '3') && octal(i + 1, '7') && octal(i + 2, '7')) {
+        out.push_back(static_cast<char>(((text[i] - '0') * 64) + ((text[i + 1] - '0') * 8) + (text[i + 2] - '0')));
+        i += 2;
+      } else {
+        return 0;
+      }
+    }
+    return 0;
+  }
+
   /** Takes the `.`, `..` and empty parts off a `name` from the top, as git does, `/` after a folder it can tell is one
    *  by its end: empty for the top itself; false where it leads out of that. */
   inline bool git_normal_name_(std::string & name) {
