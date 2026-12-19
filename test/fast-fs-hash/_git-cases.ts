@@ -281,7 +281,14 @@ export class GitCases {
   /** Expects git's untracked names in every form of the list, and gives those of each form. */
   public async expectUntracked(dir: string, folders?: readonly string[], asked: Asked = {}): Promise<string[][]> {
     const { root = dir, env = this.env } = asked;
-    const says = await Promise.all(UNTRACKED_FORMS.map((form) => this.ask(dir, untrackedArgs(form, folders), env)));
+    const asks = (form: GitUntrackedOptions) => this.ask(dir, untrackedArgs(form, folders), env);
+    const [first, ...others] = UNTRACKED_FORMS;
+    const told = await Promise.all(others.map(asks));
+    // The first form lists what no rule leaves out: of every name, those not among the ignored
+    const [, left, , every] = told;
+    const ignored = left && new Set(namesOf(left));
+    const kept = ignored && every && namesOf(every).filter((name) => !ignored.has(name));
+    const says = [kept ? Buffer.from(zeroEnded(kept)) : await asks(first!), ...told];
     const repository = this.repository(root, env);
     const rows = (lists: readonly (Buffer | null)[]) =>
       lists.map((list, i) => [JSON.stringify(UNTRACKED_FORMS[i]), list?.toString() ?? null]);
@@ -305,7 +312,7 @@ export class GitCases {
       const said = await this.ask(dir, [...status, `--untracked-files=${untracked}`, "--", ...names], env);
       return said && namesOf(said);
     };
-    const [all = null, normal = null] = await Promise.all([asks("all"), asks("normal")]);
+    const [all, normal] = await Promise.all([asks("all"), asks("normal")]);
     // The changes of tracked files come first, the same in each mode but for a submodule: "no" looks for no file in it
     const tracked = normal && trackedChanges(normal);
     const isTold = tracked?.every((entry) => !existsSync(`${dir}/${entry.slice(3)}/.`));
