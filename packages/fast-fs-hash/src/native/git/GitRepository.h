@@ -67,7 +67,7 @@ namespace fast_fs_hash {
     /** Whether git opens the repository, and `command` (GIT_STATUS and the like) takes its config, as far as this read
      *  tells. */
     bool opens(uint16_t command = 0) const noexcept {
-      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.versioned) &&
+      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.version) &&
         !this->entries.refusals.any(command);
     }
 
@@ -369,6 +369,9 @@ namespace fast_fs_hash {
      *  volumes it compares are not asked of `place.reads`: a stat a folder at each call, for a mount made in between.
      */
     bool discover_(GitPlace & place) {
+      if (!this->env.acrossFilesystem) {
+        return false;
+      }
       const std::string & root = place.root;
       const size_t ceiling = this->env.ceilings.empty() ? 0 : git_ceiling_(root, this->env.ceilings);
 #ifndef _WIN32
@@ -400,7 +403,7 @@ namespace fast_fs_hash {
           return false;
         }
 #ifndef _WIN32
-        if (!this->env.acrossFilesystem) {
+        if (!*this->env.acrossFilesystem) {
           from = length == root.size() ? volume(root) : from;
           if (volume(slash == 0 ? "/" : root.substr(0, slash)) != from) {
             return false;
@@ -416,11 +419,11 @@ namespace fast_fs_hash {
      * a kept one a new owner is seen where a folder `place.reads` asks of has it, the top only where that is the root.
      */
     bool safe_(GitPlace & place, const std::string & folder, const std::string & dotGit, bool named) {
-      const std::string & other = this->env.otherOwner;
-      if (!git_config_is_bool_(other)) {
+      const std::optional<bool> other = git_config_truth_(this->env.otherOwner);
+      if (!other) {
         return false;
       }
-      const bool own = !git_config_bool_(other, false) && git_is_own_(folder, this->env) &&
+      const bool own = !*other && git_is_own_(folder, this->env) &&
         (place.treeless || git_is_own_(dotGit, this->env)) &&
         (!named || git_is_own_(git_realpath_(place.gitDir), this->env));
       if (own && !place.treeless) [[likely]] {

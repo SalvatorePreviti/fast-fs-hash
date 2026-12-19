@@ -60,7 +60,7 @@ namespace fast_fs_hash {
       for (const auto & [key, value] : settings.entries.list) {
         if (key == "status.showuntrackedfiles") {
           // A boolean since git 2.45: an older one takes "no" alone. Else `normal` or `all`
-          this->untracked = !git_config_is_bool_(value) || git_config_bool_(value.value_or(std::string()), !value);
+          this->untracked = git_config_truth_(value).value_or(true);
         } else if (key == "diff.ignoresubmodules") {
           this->ignore = git_submodule_ignore_(value.value_or(std::string())).value_or(GitSubmoduleIgnore::NONE);
         }
@@ -239,7 +239,8 @@ namespace fast_fs_hash {
         return false;
       }
       this->copies_.emplace(this->repository_, settings);
-      if (!(this->forDiff_ ? git_diff_resolve_(this->objects_, this->diff_) : git_head_(*settings, this->diff_.from))) {
+      if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
+                           : git_head_(*settings, this->diff_.from))) {
         return false;
       }
       this->diff_.fromNothing = this->diff_.from.empty();

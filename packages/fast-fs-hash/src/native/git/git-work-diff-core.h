@@ -472,8 +472,8 @@ namespace fast_fs_hash {
     }
     GitRepositoryObjects objects;
     GitDiffOptions named = options;
-    return objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) && git_diff_resolve_(objects, named) &&
-      GitTreeDiff(repository, objects, named).run(out, pool, *config);
+    return objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) &&
+      git_diff_resolve_(repository, objects, named) && GitTreeDiff(repository, objects, named).run(out, pool, *config);
   }
 
 }  // namespace fast_fs_hash

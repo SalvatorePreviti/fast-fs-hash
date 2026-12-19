@@ -8,9 +8,11 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -22,7 +24,10 @@ namespace fast_fs_hash {
 
   // git-config-files.h's
   inline bool git_config_is_word_(std::string_view value, std::string_view word);
-  inline bool git_config_refuses_bool_(const std::string & value);
+  inline std::optional<int> git_config_int_(const std::string & value);
+  inline std::optional<unsigned long> git_config_ulong_(const std::string & value);
+  inline std::optional<bool> git_config_bool_word_(std::string_view value);
+  inline std::optional<bool> git_config_truth_(const std::optional<std::string> & value);
   inline bool git_config_refuses_path_(const std::string & value, const GitEnv & env);
 
   // What of git reads a row's key, as bits: a command is the sum of those it runs.
@@ -65,6 +70,12 @@ namespace fast_fs_hash {
     BOOL_PATH,  // or a path git expands
     WORD,  // one of the words
     WORD_ANY,  // in any letters
+    INT,
+    COUNT,  // an int not below 0
+    LEVEL,  // a compression's
+    ABBREV,
+    ULONG,
+    LENGTH,  // an unsigned long an int holds
     TEXT,
     LINE,  // some text with no line end
     PATH,
@@ -110,8 +121,12 @@ namespace fast_fs_hash {
      GitValueKind::TEXT},
     {"core.", "commentchar commentstring", GIT_READS_DEFAULT, GitValueKind::LINE},
     {"core.", "attributesfile excludesfile", GIT_READS_DEFAULT, GitValueKind::PATH},
+    {"core.", "abbrev", GIT_READS_DEFAULT, GitValueKind::ABBREV},
+    {"core.", "compression loosecompression", GIT_READS_DEFAULT, GitValueKind::LEVEL},
     {"core.", "commitgraph multipackindex usereplacerefs", GIT_READS_SETTINGS, GitValueKind::BOOL},
     {"core.", "untrackedcache", GIT_READS_SETTINGS, GitValueKind::TEXT},
+    {"core.", "maxtreedepth", GIT_READS_SETTINGS, GitValueKind::INT},
+    {"core.", "deltabasecachelimit packedgitwindowsize packedgitlimit", GIT_READS_SETTINGS, GitValueKind::ULONG},
     {"core.", "warnambiguousrefs", GIT_READS_REVISION, GitValueKind::BOOL},
     {"core.", "hookspath", GIT_READS_PATHS, GitValueKind::PATH},
     {"core.", "fsmonitor", GIT_READS_INDEX, GitValueKind::BOOL_PATH},
@@ -147,6 +162,7 @@ namespace fast_fs_hash {
     {"color.status.", GIT_STATUS_SLOTS, GIT_READS_STATUS, GitValueKind::COLOR},
     {"column.", "ui status", GIT_READS_STATUS, GitValueKind::COLUMN},
     {"commitgraph.", "readchangedpaths", GIT_READS_SETTINGS, GitValueKind::BOOL},
+    {"commitgraph.", "generationversion changedpathsversion", GIT_READS_SETTINGS, GitValueKind::INT},
     {"committer.", "name email", GIT_READS_DEFAULT, GitValueKind::TEXT},
     {"diff.",
      "autorefreshindex indentheuristic mnemonicprefix noprefix relative suppressblankempty suppress-blank-empty "
@@ -156,12 +172,15 @@ namespace fast_fs_hash {
     {"diff.", "color", GIT_READS_DIFF, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
     {"diff.", "colormoved", GIT_READS_DIFF, GitValueKind::BOOL, "plain blocks zebra default dimmed-zebra dimmed_zebra"},
     {"diff.", "colormovedws", GIT_READS_DIFF, GitValueKind::MOVED_SPACE},
+    {"diff.", "context interhunkcontext", GIT_READS_DIFF, GitValueKind::COUNT},
+    {"diff.", "statgraphwidth statnamewidth", GIT_READS_DIFF, GitValueKind::INT},
     {"diff.", "algorithm", GIT_READS_DIFF, GitValueKind::WORD_ANY, "myers default minimal patience histogram"},
     {"diff.", "ignoresubmodules", GIT_READS_DIFF, GitValueKind::WORD, "none untracked dirty all"},
     {"diff.", "wserrorhighlight", GIT_READS_DIFF, GitValueKind::ERROR_SPACE},
     {"diff.", "orderfile", GIT_READS_DIFF, GitValueKind::PATH},
     {"diff.", "dirstat dstprefix srcprefix external submodule wordregex", GIT_READS_DIFF, GitValueKind::TEXT},
     {"diff.", "renames", GIT_READS_RENAMES, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
+    {"diff.", "renamelimit", GIT_READS_RENAMES, GitValueKind::INT},
     {"diff.color.", GIT_DIFF_SLOTS, GIT_READS_DIFF, GitValueKind::COLOR},
     {GIT_DRIVER_PREFIX, "binary", GIT_READS_DRIVERS, GitValueKind::BOOL_ANY, "auto"},
     {GIT_DRIVER_PREFIX, "cachetextconv trustexitcode", GIT_READS_DRIVERS, GitValueKind::BOOL},
@@ -173,13 +192,23 @@ namespace fast_fs_hash {
     {"fetch.", "writecommitgraph", GIT_READS_SETTINGS, GitValueKind::BOOL},
     {"fetch.", "negotiationalgorithm", GIT_READS_SETTINGS, GitValueKind::WORD_ANY, "default skipping noop consecutive"},
     {"format.", "encodeemailheaders", GIT_READS_LOG, GitValueKind::BOOL},
-    {"format.", "subjectprefix", GIT_READS_LOG, GitValueKind::TEXT},
+    {"format.", "filenamemaxlength", GIT_READS_LOG, GitValueKind::INT},
+    {"format.", "pretty subjectprefix", GIT_READS_LOG, GitValueKind::TEXT},
     {"gc.", "writecommitgraph", GIT_READS_SETTINGS, GitValueKind::BOOL},
     {"grep.", "column extendedregexp fullname linenumber", GIT_READS_LOG, GitValueKind::BOOL},
+    {"grep.", "patterntype", GIT_READS_LOG, GitValueKind::WORD, "default basic extended fixed perl"},
     {"i18n.", "commitencoding logoutputencoding", GIT_READS_DEFAULT, GitValueKind::TEXT},
     {"index.", "sparse skiphash", GIT_READS_SETTINGS, GitValueKind::BOOL},
+    {"index.", "version", GIT_READS_SETTINGS, GitValueKind::INT},
+    {"index.", "maxpathlen", GIT_READS_DEFAULT, GitValueKind::LENGTH},
     {"index.", "threads", GIT_READS_INDEX, GitValueKind::BOOL},
     {"log.", "abbrevcommit follow mailmap showroot showsignature", GIT_READS_LOG, GitValueKind::BOOL},
+    {"log.", "date", GIT_READS_LOG, GitValueKind::TEXT},
+    {"log.",
+     "diffmerges",
+     GIT_READS_LOG,
+     GitValueKind::WORD,
+     "off none 1 first-parent separate c combined cc dense-combined r remerge m on"},
     {"mailmap.", "blob", GIT_READS_LOG, GitValueKind::TEXT},
     {"mailmap.", "file", GIT_READS_LOG, GitValueKind::PATH},
     {"pack.",
@@ -187,6 +216,8 @@ namespace fast_fs_hash {
      GIT_READS_SETTINGS,
      GitValueKind::BOOL},
     {"pager.", "color", GIT_READS_DEFAULT, GitValueKind::BOOL},
+    {"pack.", "compression", GIT_READS_DEFAULT, GitValueKind::LEVEL},
+    {"pack.", "packsizelimit", GIT_READS_DEFAULT, GitValueKind::ULONG},
     {"push.", "default", GIT_READS_DEFAULT, GitValueKind::WORD, "nothing matching simple upstream tracking current"},
     {"sparse.", "expectfilesoutsideofpatterns", GIT_READS_DEFAULT, GitValueKind::BOOL},
     {"status.",
@@ -195,6 +226,7 @@ namespace fast_fs_hash {
      GitValueKind::BOOL},
     {"status.", "color", GIT_READS_STATUS, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
     {"status.", "renames", GIT_READS_STATUS, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
+    {"status.", "renamelimit", GIT_READS_STATUS, GitValueKind::INT},
     {"status.", "showuntrackedfiles", GIT_READS_STATUS, GitValueKind::BOOL, "normal all"},
     {"status.color.", GIT_STATUS_SLOTS, GIT_READS_STATUS, GitValueKind::COLOR},
     {"user.", "name email", GIT_READS_DEFAULT, GitValueKind::TEXT},
@@ -341,28 +373,42 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** Whether git fails on `value` for a key of `row`. */
+  /** Whether git fails on `value`, none being a bare key's, for a key of `row`. */
   inline bool git_config_refuses_(
-    const GitConfigRefusal & row, const std::string & value, bool bare, const GitEnv & env
+    const GitConfigRefusal & row, const std::optional<std::string> & value, const GitEnv & env
   ) {
-    switch (row.kind) {
-      case GitValueKind::BOOL:
-      case GitValueKind::BOOL_ANY:
-        return !bare && git_config_refuses_bool_(value) &&
-          !git_is_one_of_(row.words, value, row.kind == GitValueKind::BOOL_ANY);
-      case GitValueKind::BOOL_PATH:
-        return !bare && git_config_refuses_bool_(value) && git_config_refuses_path_(value, env);
-      case GitValueKind::WORD: return bare || !git_is_one_of_(row.words, value, false);
-      case GitValueKind::WORD_ANY: return bare || !git_is_one_of_(row.words, value, true);
-      case GitValueKind::TEXT: return bare;
-      case GitValueKind::LINE: return value.empty() || value.find('\n') != std::string::npos;
-      case GitValueKind::PATH: return bare || git_config_refuses_path_(value, env);
-      case GitValueKind::COLOR: return bare || !git_is_color_(value);
-      case GitValueKind::COLUMN: return bare || !git_is_column_(value);
-      case GitValueKind::MOVED_SPACE: return bare || !git_is_moved_space_(value);
-      case GitValueKind::ERROR_SPACE: return bare || !git_is_error_space_(value);
+    const bool any = row.kind == GitValueKind::BOOL_ANY || row.kind == GitValueKind::WORD_ANY;
+    if (row.kind == GitValueKind::BOOL || row.kind == GitValueKind::BOOL_ANY) {
+      return !git_config_truth_(value) && !git_is_one_of_(row.words, *value, any);
     }
-    return false;
+    if (row.kind == GitValueKind::BOOL_PATH) {
+      return !git_config_truth_(value) && git_config_refuses_path_(*value, env);
+    }
+    if (!value) {
+      return true;
+    }
+    const auto isInt = [&value](int least, int most) {
+      const std::optional<int> number = git_config_int_(*value);
+      return number && *number >= least && *number <= most;
+    };
+    switch (row.kind) {
+      case GitValueKind::WORD:
+      case GitValueKind::WORD_ANY: return !git_is_one_of_(row.words, *value, any);
+      case GitValueKind::INT: return !isInt(INT_MIN, INT_MAX);
+      case GitValueKind::COUNT: return !isInt(0, INT_MAX);
+      case GitValueKind::LEVEL: return !isInt(-1, 9);
+      case GitValueKind::ABBREV:
+        return !git_config_is_word_(*value, "auto") && git_config_bool_word_(*value) != false && !isInt(4, INT_MAX);
+      case GitValueKind::ULONG: return !git_config_ulong_(*value);
+      case GitValueKind::LENGTH: return git_config_ulong_(*value).value_or(ULONG_MAX) > INT_MAX;
+      case GitValueKind::LINE: return value->empty() || value->find('\n') != std::string::npos;
+      case GitValueKind::PATH: return git_config_refuses_path_(*value, env);
+      case GitValueKind::COLOR: return !git_is_color_(*value);
+      case GitValueKind::COLUMN: return !git_is_column_(*value);
+      case GitValueKind::MOVED_SPACE: return !git_is_moved_space_(*value);
+      case GitValueKind::ERROR_SPACE: return !git_is_error_space_(*value);
+      default: return false;
+    }
   }
 
   /** What the entries read so far have git refuse. */
@@ -372,23 +418,27 @@ namespace fast_fs_hash {
     void take(
       std::span<const GitRefusedKey> section,
       std::string_view key,
-      const std::string & value,
-      bool bare,
+      const std::optional<std::string> & value,
       const GitEnv & env
     ) {
       for (const GitRefusedKey & known : std::ranges::equal_range(section, key, {}, &GitRefusedKey::key)) {
         const uint16_t readers = known.row->readers;
-        const bool refused = git_config_refuses_(*known.row, value, bare, env);
+        const bool refused = git_config_refuses_(*known.row, value, env);
         if ((readers & GIT_READS_LAST) != 0) {
           std::erase(this->last_, &known);
           if (refused) {
             this->last_.push_back(&known);
           }
-        } else if (refused) {
-          // git status reads diff.renames until that or its own has told it
-          this->every_ |= readers == GIT_READS_RENAMES && !this->renamesTold_ ? readers | GIT_READS_STATUS : readers;
+          continue;
         }
-        this->renamesTold_ = this->renamesTold_ || key == "renames";
+        const bool limit = key == "renamelimit";
+        const bool shared = readers == GIT_READS_RENAMES;  // git status reads it until that or its own has told it
+        bool & told = limit ? this->limitTold_ : this->renamesTold_;
+        if (refused) {
+          this->every_ |= shared && !told ? readers | GIT_READS_STATUS : readers;
+        } else if (limit || key == "renames") {
+          told = (shared && told) || !limit || git_config_int_(*value) != -1;
+        }
       }
     }
 
@@ -405,6 +455,7 @@ namespace fast_fs_hash {
    private:
     uint16_t every_ = 0;  // the readers an entry ended
     bool renamesTold_ = false;
+    bool limitTold_ = false;  // -1 tells nothing
     std::vector<const GitRefusedKey *> last_;  // those of GIT_READS_LAST whose last value is refused
   };
 

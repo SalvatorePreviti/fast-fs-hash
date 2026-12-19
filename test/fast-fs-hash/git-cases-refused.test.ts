@@ -297,7 +297,7 @@ describe("a config value git refuses", () => {
   const WALKS = ["tree", "mergeBases", "aheadBehind", "mergedInto"];
   const OPENS = but("local", "config");
   const SETTINGS = but("local", "config", "ignored");
-  const REVISIONS = ["refs", "resolve", "shortId", ...WALKS, ...DIFFS];
+  const REVISIONS = ["refs", "resolve", "shortId", "read", ...WALKS, ...DIFFS];
   const PATHS = [...WALKS, ...DIFFS, "local", "ignored", "untracked", "attribute"];
 
   /** The names of the questions git fails on, and those GitRepository gives no answer to, of `asked`. */
@@ -506,6 +506,17 @@ describe("a config value git refuses", () => {
     writeFileSync(`${dir}/.git/worktrees/${dir.slice(dir.lastIndexOf("/") + 1)}-linked/config.worktree`, bad);
     expect(await refused(`${dir}-linked`), "a linked work tree's").toEqual([OPENS, OPENS]);
     expect(await refused(dir), "another work tree's").toEqual([[], []]);
+  });
+
+  it("counts in a boolean of the environment too, where git asks for it", async () => {
+    const [dir] = configured();
+    cases.puts(dir, { a: "c\n" });
+    const across = { ...cases.env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "08" };
+    expect(await refused(dir, ALL, across), "looking for a .git").toEqual([ALL, ALL]);
+    expect(await refused(dir, ALL, { ...across, GIT_DIR: ".git" }), "told where it is").toEqual([[], []]);
+    const reading = ["attribute", "status", "changes", "diff"];
+    const system = { ...cases.env, GIT_ATTR_NOSYSTEM: "1kb" };
+    expect(await refused(dir, ALL, system), "attributes").toEqual([reading, reading]);
   });
 
   it("is seen by a kept GitRepository once it is written, and once it is gone", () => {

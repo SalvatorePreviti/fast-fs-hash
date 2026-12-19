@@ -96,7 +96,7 @@ namespace fast_fs_hash {
 
   /** Puts full ids in place of the names in `options`, the merge base's where it is asked for; false where git diff
    *  fails on them or only git can tell. */
-  inline bool git_diff_resolve_(const GitRepositoryObjects & objects, GitDiffOptions & options) {
+  inline bool git_diff_resolve_(GitRepository & repository, GitRepositoryObjects & objects, GitDiffOptions & options) {
     uint8_t oid[GIT_OID_MAX];
     const bool named = !options.from.empty();
     const bool two = options.side == GitDiffSide::REVISION;
@@ -116,12 +116,11 @@ namespace fast_fs_hash {
       return true;
     }
     const GitSettings & settings = *objects.settings;
-    GitRefStore refs(settings);
-    GitCommitTable commits(*objects.store);
-    GitRevisions revisions(refs, *objects.store, commits);
-    if (!commits.open(settings.place->commonDir, settings.config.commitGraph)) {
+    GitRevisions revisions(repository, objects);
+    if (!revisions.open()) {
       return false;
     }
+    GitCommitTable & commits = revisions.commits();
     const auto resolve = [&](std::string & revision) {
       if (revisions.resolve(revision, oid) != GitFound::YES) {
         return false;
@@ -320,10 +319,8 @@ namespace fast_fs_hash {
       const std::string_view name = rest.substr(dot + 1);
       const std::string text = value.value_or(std::string());
       if (name == "binary") {
-        drivers[rest.substr(0, dot)].binary = value.has_value() && git_config_is_word_(text, "auto") ? Content::AUTO
-          : !git_config_is_bool_(value)                                                              ? Content::UNKNOWN
-          : git_config_bool_(text, !value.has_value())                                               ? Content::BINARY
-                                                                                                     : Content::TEXT;
+        const std::optional<bool> truth = git_config_truth_(value);
+        drivers[rest.substr(0, dot)].binary = !truth ? Content::AUTO : *truth ? Content::BINARY : Content::TEXT;
       } else if (name == "algorithm") {
         drivers[rest.substr(0, dot)].otherAlgorithm =
           !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
@@ -660,7 +657,7 @@ namespace fast_fs_hash {
         };
         myers = is("myers") || is("default");
       } else if (key == "diff.indentheuristic") {
-        config.indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
+        config.indentHeuristic = git_config_truth_(value).value_or(false);
       } else if (key == "diff.orderfile") {
         GitReads reads;
         std::optional<std::string> path =

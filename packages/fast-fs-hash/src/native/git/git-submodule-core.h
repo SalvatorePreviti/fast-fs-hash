@@ -116,9 +116,9 @@ namespace fast_fs_hash {
       value.resize(std::min(value.find('\0'), value.size()));
       Module & module = this->modules_[name];
       if (key == "shallow") {
-        this->failed_ = !bare && !git_config_is_bool_(value);
+        this->failed_ = !bare && !git_config_truth_(value);
       } else if (key == "fetchrecursesubmodules") {
-        this->failed_ = !bare && value != "on-demand" && !git_config_is_bool_(value);
+        this->failed_ = !bare && value != "on-demand" && !git_config_truth_(value);
       } else if (bare) {
         this->refused_ = key == "path" || key == "ignore" || key == "url" || key == "update" || key == "branch";
       } else if (key == "update") {

@@ -162,7 +162,7 @@ namespace fast_fs_hash {
       config_(settings.config),
       inIndex_(std::move(inIndex)),
       asked_(names.size()),
-      onlyGit_(settings.config.attrTree) {
+      onlyGit_(settings.config.attrTree || !repository.env.attrNoSystem) {
       for (const std::string & file : repository.system().attributes) {
         this->addOuter_(file);
       }
@@ -490,8 +490,9 @@ namespace fast_fs_hash {
         }
         const std::string_view last = std::string_view(key).substr(section.size());
         if (last == "required") {
-          driver.required = git_config_bool_(value.value_or(std::string()), !value);
-          driver.refused = driver.refused || !git_config_is_bool_(value);
+          const std::optional<bool> truth = git_config_truth_(value);
+          driver.required = truth.value_or(false);
+          driver.refused = driver.refused || !truth;
         } else if (last == "clean" || last == "process") {
           (last == "clean" ? driver.clean : driver.process) = value;
           driver.refused = driver.refused || !value;

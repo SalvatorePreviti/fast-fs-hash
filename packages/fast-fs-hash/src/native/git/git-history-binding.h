@@ -39,24 +39,14 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      const GitSettings & settings = *this->opened_.settings;
-      this->refs_ = std::make_unique<GitRefStore>(settings);
-      this->commits_ = std::make_unique<GitCommitTable>(*this->opened_.store);
-      this->revisions_ = std::make_unique<GitRevisions>(*this->refs_, *this->opened_.store, *this->commits_);
-      return this->commits_->open(settings.place->commonDir, settings.config.commitGraph);
+      this->revisions_ = std::make_unique<GitRevisions>(repository, this->opened_);
+      return this->revisions_->open();
     }
 
     GitObjectStore & objects() const noexcept { return *this->opened_.store; }
-    GitRefStore & refs() const noexcept { return *this->refs_; }
-    GitCommitTable & commits() const noexcept { return *this->commits_; }
+    GitRefStore & refs() const noexcept { return this->revisions_->refs(); }
+    GitCommitTable & commits() const noexcept { return this->revisions_->commits(); }
     GitRevisions & revisions() const noexcept { return *this->revisions_; }
-
-    /** GitRevisions::resolve. A name that leads through a commit has git read core.hooksPath. */
-    GitFound resolve(const std::string & name, uint8_t * oid) const {
-      const bool walks = name.find_first_of("~^") != std::string::npos || name.starts_with(":/");
-      return walks && !this->opened_.settings->opens(GIT_READS_PATHS) ? GitFound::UNTOLD
-                                                                      : this->revisions_->resolve(name, oid);
-    }
 
     /** The commit each of `names` means into `out`; false where git fails on one. A log passes over those that lead
      *  to another object, and in NOT a tag of an object that is gone. */
@@ -76,8 +66,6 @@ namespace fast_fs_hash {
 
    private:
     GitRepositoryObjects opened_;
-    std::unique_ptr<GitRefStore> refs_;
-    std::unique_ptr<GitCommitTable> commits_;
     std::unique_ptr<GitRevisions> revisions_;
   };
 
@@ -103,7 +91,7 @@ namespace fast_fs_hash {
       git.refs().expect(names.size());
       for (const std::string & name : names) {
         uint8_t oid[GIT_OID_MAX];
-        const GitFound found = git.resolve(name, oid);
+        const GitFound found = git.revisions().resolve(name, oid);
         if (found == GitFound::YES) {
           git_append_hex_(out, oid, git.objects().oidSize());
         }
@@ -121,7 +109,7 @@ namespace fast_fs_hash {
       for (const std::string & name : names) {
         uint8_t oid[GIT_OID_MAX];
         GitObject object;
-        GitFound found = git.resolve(name, oid);
+        GitFound found = git.revisions().resolve(name, oid);
         if (found == GitFound::YES && (out.size() > GIT_OBJECT_MAX || !git.objects().read(oid, object))) {
           found = git.commits().missing(oid);
         }
