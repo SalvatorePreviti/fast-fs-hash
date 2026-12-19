@@ -31,7 +31,7 @@ const made = new Map<string, Names>();
 
 /** A repository of two commits, a merge, tags of each kind, a submodule and names that could be ids: made once per
  *  format (some thirty git processes), each call given a copy of its own to change. */
-function names(formats: readonly string[] = []): Names {
+function names(formats: readonly string[] = FORMATS[0]![1]): Names {
   const key = formats.join(" ");
   const once = made.get(key) ?? make(formats);
   made.set(key, once);

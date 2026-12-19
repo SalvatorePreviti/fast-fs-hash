@@ -94,7 +94,7 @@ export class Git {
     return realpathSync(dir);
   }
 
-  /** A copy of the repository at `dir` in a folder of its own: a fixture made once, which a test may change. */
+  /** A copy of the repository at `dir` in a folder of its own, for a test to change: `dir` stays as made. */
   public copy(dir: string): string {
     const to = join(this.root, `r${this.seq++}`);
     cpSync(dir, to, { recursive: true });
