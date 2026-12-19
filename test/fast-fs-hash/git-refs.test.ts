@@ -548,6 +548,16 @@ describe("GitRepository.refs, refList and worktrees", () => {
     expect(listed).toBeNull();
   });
 
+  it.skipIf(isWindows || process.getuid?.() === 0)("answer null where a rule's folder cannot be searched", () => {
+    const { dir, git: gitDir } = repo();
+    const tags = join(gitDir, "refs/tags");
+    chmodSync(tags, 0);
+    const found = new GitRepository({ root: dir, env: ENV }).refsSync(["refs/heads/none"]);
+    chmodSync(tags, 0o700);
+
+    expect(found).toBeNull();
+  });
+
   it("read packed-refs of every writer: sorted, unsorted, with no header, with no peeled line", () => {
     const { dir, git: gitDir, oid } = repo();
     const other = "2".repeat(40);

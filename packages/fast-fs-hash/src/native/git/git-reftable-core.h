@@ -429,6 +429,13 @@ namespace fast_fs_hash {
       return true;
     }
 
+    /** Whether a table names a ref that starts with `prefix`, one deleted since too; true where one cannot be read. */
+    bool mayHold(std::string_view prefix) {
+      return std::ranges::any_of(this->tables_, [&](const auto & table) {
+        return table->seek(prefix) ? table->name().starts_with(prefix) : !table->valid();
+      });
+    }
+
     /** Each ref whose name starts with `prefix` as `each(name, value)`, in their order; false as read(). */
     template <typename Each>
     bool each(std::string_view prefix, const Each & each) {

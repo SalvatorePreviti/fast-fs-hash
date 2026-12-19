@@ -282,22 +282,21 @@ namespace fast_fs_hash {
 
     /** The short name git gives the ref `name`: one no other ref that is there goes by before it. */
     std::string shortened(const std::string & name) {
-      for (size_t rule = RULES.size() - 1; rule != 0; --rule) {
+      for (size_t i = this->rules_.size() - 1; i != 0; --i) {
+        const Rule & rule = this->rules_[i];
         std::string_view rest = name;
-        if (!rest.starts_with(RULES[rule])) {
+        if (!rest.starts_with(rule.before)) {
           continue;
         }
-        rest.remove_prefix(RULES[rule].size());
-        if (rule == RULES.size() - 1) {
-          if (!rest.ends_with(REMOTE_HEAD)) {
-            continue;
-          }
-          rest.remove_suffix(REMOTE_HEAD.size());
+        rest.remove_prefix(rule.before.size());
+        if (!rest.ends_with(rule.after)) {
+          continue;
         }
-        const auto taken = [&](std::string_view start) {
-          return this->resolve(std::string(start).append(rest)).kind == GitRefValue::Kind::OID;
+        rest.remove_suffix(rule.after.size());
+        const auto taken = [&](const Rule & other) {
+          return this->resolve(std::string(other.before).append(rest)).kind == GitRefValue::Kind::OID;
         };
-        if (!rest.empty() && std::none_of(RULES.begin(), RULES.begin() + rule, taken)) {
+        if (!rest.empty() && std::none_of(this->rules_.begin(), this->rules_.begin() + i, taken)) {
           return std::string(rest);
         }
       }
@@ -388,11 +387,13 @@ namespace fast_fs_hash {
 
    private:
     using Own = std::pair<std::string, GitRefValue>;
-    /** What git puts before a name to find its ref, in order; the last with REMOTE_HEAD after it. */
-    static constexpr std::array<std::string_view, 6> RULES{
-      "", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"
+    /** What git puts before and after a name to find its ref. */
+    struct Rule {
+      std::string_view before;
+      std::string_view after;
+      bool nests = false;  // there may be refs below `before` + FULL, so one for a full name: nest_()'s answer
     };
-    static constexpr std::string_view REMOTE_HEAD = "/HEAD";
+    static constexpr std::string_view FULL = "refs/";
     static constexpr int MAX_SYMBOLIC = 5;  // refs git reads along a chain of symbolic ones
 
     bool linked_() const noexcept { return this->gitDir_ != this->commonDir_; }
@@ -414,19 +415,56 @@ namespace fast_fs_hash {
       return directory;
     }
 
-    /** Each ref `name` may mean as `each(full, resolved)`, until it is false. */
+    /** Each ref `name` may mean as `each(full, resolved)`, until it is false, those sure to be absent left out. */
     template <typename Each>
     void eachMeaning_(const std::string & name, const Each & each) {
-      for (size_t rule = 0; rule < RULES.size(); ++rule) {
-        std::string full(RULES[rule]);
-        full += name;
-        if (rule == RULES.size() - 1) {
-          full += REMOTE_HEAD;
+      if (!each(name, this->resolve(name))) {
+        return;
+      }
+      const bool nested = name.starts_with(FULL);
+      if (nested && !this->nested_) {
+        this->nest_();
+      }
+      for (size_t i = 1; i < this->rules_.size(); ++i) {
+        const Rule & rule = this->rules_[i];
+        if (nested && !rule.nests) {
+          continue;
         }
+        const std::string full = std::string(rule.before).append(name).append(rule.after);
         if (!each(full, this->resolve(full))) {
           return;
         }
       }
+    }
+
+    /** Asks, once for all the call's names, which rules nest: few repositories have a ref named `refs/heads/refs/...`.
+     *  The first one made there by another process later on is none to this call. None is a work tree's own, so all are
+     *  in the common directory. */
+    void nest_() {
+      this->nested_ = true;
+      const auto ask = [this](const auto & holds) {
+        for (size_t i = 1; i < this->rules_.size(); ++i) {
+          Rule & rule = this->rules_[i];
+          const Rule & last = this->rules_[i - 1];
+          rule.nests =
+            rule.before == last.before ? last.nests : rule.nests || holds(std::string(rule.before).append(FULL));
+        }
+      };
+      if (this->reftable_) {
+        GitRefStack * const stack = this->stack_(this->commonDir_);
+        ask([&](const std::string & prefix) {
+          return stack == nullptr || stack->mayHold(prefix);
+        });
+        return;
+      }
+      ask([&](const std::string & prefix) {
+        return git_entry_kind_(std::string(this->commonDir_).append("/").append(prefix, 0, prefix.size() - 1)) !=
+          GitEntryKind::GONE;
+      });
+      const bool read = this->packed_.refresh();  // after the folders, as in read()
+      ask([&](const std::string & prefix) {
+        return !read || this->packed_.mayHold(prefix);
+      });
     }
 
     /** `name` into `logged` where that ref has a log, with no entry too: a file of its own, no link to one. False where
@@ -642,6 +680,11 @@ namespace fast_fs_hash {
     bool reftable_;
     bool foldsCase_;  // core.ignoreCase is not false
     bool failed_ = false;
+    bool nested_ = false;  // nest_() has answered
+    std::array<Rule, 6> rules_{
+      // in the order git tries them
+      {{""}, {"refs/"}, {"refs/tags/"}, {"refs/heads/"}, {"refs/remotes/"}, {"refs/remotes/", "/HEAD"}}
+    };
   };
 
   /** GitRefStore::find of each of `names`, a line each; none where only git can tell. */

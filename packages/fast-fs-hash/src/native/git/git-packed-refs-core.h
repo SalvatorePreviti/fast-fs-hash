@@ -107,9 +107,14 @@ namespace fast_fs_hash {
 
     /** What stands before `name` on its line, its object id; empty: the file does not list it. */
     std::string_view find(std::string_view name) {
-      const uint64_t at = this->lowerBound_(name);
-      const Line line = at < this->end_ ? this->line_(at) : Line();
+      const Line line = this->from_(name);
       return this->valid_ && line.name == name ? line.oid : std::string_view();
+    }
+
+    /** Whether it lists a ref whose name starts with `prefix`; true too where a line on the way is not valid. */
+    bool mayHold(std::string_view prefix) {
+      const Line line = this->from_(prefix);
+      return !this->valid_ || line.name.starts_with(prefix);
     }
 
     /** Each ref whose name starts with `prefix` as `each(name, oid)`, in their order. */
@@ -169,6 +174,12 @@ namespace fast_fs_hash {
       return {
         .oid = text.substr(0, space), .name = text.substr(space + 1, text.size() - space - 2), .size = text.size()
       };
+    }
+
+    /** The first ref whose name is not below `name`. */
+    Line from_(std::string_view name) {
+      const uint64_t at = this->lowerBound_(name);
+      return at < this->end_ ? this->line_(at) : Line();
     }
 
     /** Where the first ref whose name is not below `name` starts. */
