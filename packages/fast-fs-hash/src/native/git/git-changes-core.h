@@ -557,8 +557,9 @@ namespace fast_fs_hash {
       if (git_entry_kind_(path) != GitEntryKind::GONE) {
         return !git_read_file_(path, text) || modules.read(text, false);  // of a folder or a lost link git warns alone
       }
-      GitIndexCopy copy = this->copies_->copy(index.copyOf(name), name, text);
-      if (copy == GitIndexCopy::NONE && !this->diff_.from.empty()) {
+      const GitIndexTable::Entry * const entry = index.copyOf(name);
+      GitIndexCopy copy = this->copies_->copy(entry, name, text);
+      if (entry == nullptr && !this->diff_.from.empty()) {  // one git cannot load hides HEAD's too
         uint8_t oid[GIT_OID_MAX];
         GitObject tree;
         if (!this->objects_.id(this->diff_.from, oid) || !this->objects_.store->readTree(oid, tree, oid)) {

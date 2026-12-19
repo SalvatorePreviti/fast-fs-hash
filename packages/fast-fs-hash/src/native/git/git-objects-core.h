@@ -454,7 +454,7 @@ namespace fast_fs_hash {
     using ReadReplacements = std::function<bool(GitReplacements &)>;
 
     /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES; `replacements`
-     *  is asked at the first object read, or is null. */
+     *  is asked at the first object read. */
     GitObjectStore(
       const std::string & objects, const std::string & alternates, size_t oidSize, ReadReplacements replacements
     ) :

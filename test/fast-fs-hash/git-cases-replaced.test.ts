@@ -1,6 +1,19 @@
-import { lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  closeSync,
+  cpSync,
+  lutimesSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 
-import type { GitDiffOptions, GitFileStatus } from "fast-fs-hash";
+import type { GitDiffFormat, GitDiffOptions, GitFileStatus } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
@@ -19,18 +32,34 @@ interface Repo {
   readonly other: string;
 }
 
-const DIFFS: readonly GitDiffOptions[] = [
-  { format: "raw" },
-  { format: "numstat" },
-  { format: "raw", renames: true },
-  { to: INDEX, format: "raw" },
-  { to: INDEX, format: "raw-numstat" },
-  { from: "HEAD~1", to: "HEAD", format: "raw-numstat" },
-  { from: "other", to: "HEAD", format: "numstat", renames: true },
-  { from: "other", to: "HEAD", mergeBase: true, format: "name-status" },
+/** Those of two formats are asked of git at once, as raw-numstat. */
+const DIFFS: readonly (readonly [options: GitDiffOptions, formats: readonly GitDiffFormat[]])[] = [
+  [{}, ["raw", "numstat"]],
+  [{ renames: true }, ["raw", "numstat"]],
+  [{ untracked: true, renames: true }, ["raw-numstat"]],
+  [{ to: INDEX }, ["raw", "raw-numstat"]],
+  [{ from: "HEAD~1", to: "HEAD" }, ["raw-numstat"]],
+  [{ from: "other", to: "HEAD", renames: true }, ["numstat"]],
+  [{ from: "other", to: "HEAD", mergeBase: true }, ["name-status"]],
 ];
 
+/** The raw lines a raw-numstat list starts with: two names after a rename's or a copy's letter. */
+const RAW = /^(?::[^\0]+ [RC]\d+\0[^\0]+\0[^\0]+\0|:[^\0]+ [A-Z]\d*\0[^\0]+\0)*/;
+
+const templates = new Map<string, Repo>();
+let copies = 0;
+
+/** A copy of the one repository made by `init`, its index told the files are its own. */
 function made(init: readonly string[]): Repo {
+  const template = templates.get(init.join()) ?? commits(init);
+  templates.set(init.join(), template);
+  const dir = `${cases.dir}/copy${copies++}`;
+  cpSync(template.dir, dir, { recursive: true, preserveTimestamps: true });
+  cases.git(dir, "update-index", "--refresh");
+  return { ...template, dir };
+}
+
+function commits(init: readonly string[]): Repo {
   const dir = cases.init(...init);
   const ids: string[] = [];
   const time = (n: number) => `${1_700_000_000 + n} +0000`;
@@ -49,68 +78,98 @@ function made(init: readonly string[]): Repo {
 const replace = (repo: Repo, of: string, by: string, base = "refs/replace/") =>
   cases.git(repo.dir, "update-ref", `${base}${of}`, by);
 
+/** The type and the text git has of each of `names`, asked at once: null for one it finds no object of, all where it
+ *  ends at one. */
+function textsAtOnce(root: string, names: readonly string[], env: Env): (string | null)[] {
+  const list = `${cases.dir}/names`;
+  writeFileSync(list, names.map((name) => `${name}\n`).join(""));
+  const stdin = openSync(list, "r");
+  const asked = { cwd: root, env: { ...env, PWD: root, GIT_OPTIONAL_LOCKS: "0" } };
+  const git = spawnSync("git", ["cat-file", "--batch"], { ...asked, stdio: [stdin, "pipe", "ignore"] });
+  closeSync(stdin);
+  if (git.status !== 0) {
+    return names.map(() => null);
+  }
+  const said = git.stdout.toString("latin1");
+  const texts: (string | null)[] = [];
+  for (let at = 0; at < said.length;) {
+    const start = said.indexOf("\n", at) + 1;
+    const [, type, size] = /^[0-9a-f]+ ([a-z]+) (\d+)$/.exec(said.slice(at, start - 1)) ?? [];
+    texts.push(type === undefined ? null : `${type} ${said.slice(start, start + Number(size))}`);
+    at = type === undefined ? start : start + Number(size) + 1;
+  }
+  return texts;
+}
+
 /** Expects what git says of the objects and the history, and gives how many commits git log lists from HEAD, null where
- *  it fails, with the type and text git has of each of `names`. */
+ *  it fails, with the type and text git has of each of `names`. One git answers for all of them but those it names no
+ *  object for, unless `apart`: for one it keeps what an object was first taken for. */
 async function expectHistory(
   { dir, ids, other }: Repo,
   names: readonly string[] = [],
   env: Env = cases.env,
   root = dir,
+  apart = false,
 ): Promise<{ log: number | null; read: (string | null)[] }> {
   const ask = async (...args: string[]) => (await cases.ask(root, args, env))?.toString("latin1") ?? null;
   const lines = async (...args: string[]) => (await ask(...args))?.split("\n").filter(Boolean) ?? null;
   const repository = cases.repository(root, env);
-  const revisions = ["HEAD", "HEAD~1", "HEAD~3", "HEAD^{tree}", "v1^{commit}", "HEAD:a", "HEAD:s/x", ...ids, ...names];
+  const parsed = async (options: readonly string[], asked: readonly string[]) => {
+    const all = apart ? null : await lines("rev-parse", ...options, ...asked); // ends at one that names nothing
+    return all?.length === asked.length
+      ? all
+      : Promise.all(
+          asked.map(async (name) => (await lines("rev-parse", ...options, "--verify", "-q", name))?.[0] ?? null),
+        );
+  };
+  const textOf = async (name: string) => {
+    const type = (await ask("cat-file", "-t", name))?.trim();
+    return type === undefined ? null : `${type} ${await ask("cat-file", type, name)}`;
+  };
+  // HEAD~3 alone: the one a shorter history lacks
+  const most = ["HEAD", "HEAD~1", "HEAD^{tree}", "v1^{commit}", "HEAD:a", "HEAD:s/x", ...ids, ...names];
+  const revisions = ["HEAD~3", ...most];
+  const treed = ["HEAD", "HEAD~1", "v1", ids[0]!];
+  const first = apart ? revisions.map(() => null) : textsAtOnce(root, revisions, env);
+  const [texts, trees, deep, rest, shorts, log, firstParents, bases, counts, above, merged] = await Promise.all([
+    Promise.all(first.map((text, i) => text ?? textOf(revisions[i]!))),
+    Promise.all(treed.map((name) => ask("ls-tree", "-z", "-r", "--full-tree", name))),
+    parsed([], ["HEAD~3"]),
+    parsed([], most),
+    parsed(["--short"], treed),
+    lines("log", "--format=%H", "HEAD"),
+    lines("log", "--format=%H", "--first-parent", "HEAD", "^other"),
+    lines("merge-base", "--all", "HEAD", other),
+    ask("rev-list", "--left-right", "--count", "HEAD...other"),
+    lines("rev-list", "HEAD"),
+    lines("for-each-ref", "--format=%(refname)", "--merged=HEAD", "refs/heads/"),
+  ]);
 
-  const resolved = await Promise.all(
-    revisions.map(async (name) => (await lines("rev-parse", "--verify", "-q", "--end-of-options", name))?.[0] ?? null),
-  );
+  const resolved = [...deep, ...rest];
   expect(repository.resolveSync(revisions)!.map((id) => id ?? null)).toEqual(resolved);
   expect(await repository.resolve(revisions)).toEqual(repository.resolveSync(revisions));
-
-  const texts = await Promise.all(
-    revisions.map(async (name) => {
-      const type = (await ask("cat-file", "-t", name))?.trim();
-      return type === undefined ? null : `${type} ${await ask("cat-file", type, name)}`;
-    }),
-  );
   const objects = repository.readSync(revisions)!;
   expect(objects.map((one) => (one ? `${one.type} ${one.data.toString("latin1")}` : null))).toEqual(texts);
   expect(objects.map((one) => one?.id ?? null)).toEqual(resolved.map((id, i) => (texts[i] === null ? null : id)));
   expect(await repository.read(revisions)).toEqual(objects);
-
-  for (const name of ["HEAD", "HEAD~1", "v1", ids[0]!]) {
-    const tree = await ask("ls-tree", "-z", "-r", "--full-tree", name);
+  for (const [i, name] of treed.entries()) {
+    const [tree, short] = [trees[i], shorts[i]];
     expect(repository.treeSync(name, { recursive: true })?.toString("latin1") ?? null, `tree ${name}`).toBe(tree);
     expect((await repository.tree(name, { recursive: true }))?.toString("latin1") ?? null).toBe(tree);
-    const short = (await lines("rev-parse", "--short", name))?.[0] ?? null;
     expect([repository.shortIdSync(name), await repository.shortId(name)], name).toEqual([short, short]);
   }
-
-  const log = await lines("log", "--format=%H", "HEAD");
   expect(repository.logSync()).toEqual(log);
   expect(await repository.log()).toEqual(log);
-  expect(repository.logSync({ from: "HEAD", not: "other", firstParent: true })).toEqual(
-    await lines("log", "--format=%H", "--first-parent", "HEAD", "^other"),
-  );
-  const bases = await cases.ask(root, ["merge-base", "--all", "HEAD", other], env);
-  const based = bases?.toString().split("\n").filter(Boolean) ?? null;
-  expect([repository.mergeBasesSync("HEAD", other), await repository.mergeBases("HEAD", other)]).toEqual([
-    based,
-    based,
-  ]);
-  const counts = (await ask("rev-list", "--left-right", "--count", "HEAD...other"))?.trim().split("\t") ?? null;
-  const ahead = counts && { ahead: Number(counts[0]), behind: Number(counts[1]) };
-  expect([repository.aheadBehindSync("HEAD", "other"), await repository.aheadBehind("HEAD", "other")]).toEqual([
-    ahead,
-    ahead,
-  ]);
-  const above = (await lines("rev-list", "HEAD"))?.includes(ids[0]!) ?? null;
-  expect([repository.isAncestorSync(ids[0]!, "HEAD"), await repository.isAncestor(ids[0]!, "HEAD")]).toEqual([
-    above,
-    above,
-  ]);
-  const merged = await lines("for-each-ref", "--format=%(refname)", "--merged=HEAD", "refs/heads/");
+  expect(repository.logSync({ from: "HEAD", not: "other", firstParent: true })).toEqual(firstParents);
+  const based = [repository.mergeBasesSync("HEAD", other), await repository.mergeBases("HEAD", other)];
+  expect(based).toEqual([bases, bases]);
+  const [ahead, behind] = counts?.trim().split("\t").map(Number) ?? [];
+  const apartBy = counts && { ahead, behind };
+  const ours = [repository.aheadBehindSync("HEAD", "other"), await repository.aheadBehind("HEAD", "other")];
+  expect(ours).toEqual([apartBy, apartBy]);
+  const isAbove = above?.includes(ids[0]!) ?? null;
+  const told = [repository.isAncestorSync(ids[0]!, "HEAD"), await repository.isAncestor(ids[0]!, "HEAD")];
+  expect(told).toEqual([isAbove, isAbove]);
   expect(repository.mergedIntoSync("HEAD", { prefix: "refs/heads/" })?.map((ref) => ref.name) ?? null).toEqual(merged);
   return { log: log?.length ?? null, read: texts.slice(revisions.length - names.length) };
 }
@@ -122,14 +181,25 @@ async function expectAnswers(
   env: Env = cases.env,
   root = repo.dir,
 ): ReturnType<typeof expectHistory> {
-  const answers = await expectHistory(repo, names, env, root);
   const repository = cases.repository(root, env);
-  await cases.expectChanges(repo.dir, undefined, { root, env, renames: true });
+  const expectDiffs = async (options: GitDiffOptions, formats: readonly GitDiffFormat[]) => {
+    const asks = (format: GitDiffFormat) => cases.diff(repo.dir, { ...options, format }, { root, env });
+    const both = formats.length > 1 ? await asks("raw-numstat") : null;
+    const raw = RAW.exec(both ?? "")![0];
+    for (const format of formats) {
+      const part = format === "raw" ? raw : format === "numstat" ? both?.slice(raw.length) : both;
+      const said = both === null ? await asks(format) : part;
+      const ours = [repository.diffSync({ ...options, format }), await repository.diff({ ...options, format })];
+      const texts = ours.map((list) => list?.toString("latin1") ?? null);
+      expect(texts, JSON.stringify({ ...options, format })).toEqual([said, said]);
+    }
+  };
+  const [answers] = await Promise.all([
+    expectHistory(repo, names, env, root),
+    cases.expectChanges(repo.dir, undefined, { root, env, renames: true }),
+    ...DIFFS.map(([options, formats]) => expectDiffs(options, formats)),
+  ]);
   expect(await repository.changes({ untracked: "all" })).toEqual(repository.changesSync({ untracked: "all" }));
-  for (const options of DIFFS) {
-    await cases.expectDiff(repo.dir, options, { root, env });
-    expect(await repository.diff(options)).toEqual(repository.diffSync(options));
-  }
   return answers;
 }
 
@@ -219,11 +289,14 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
       await cases.expectDiff(dir, { format: "raw" });
       await cases.expectDiff(dir, { format: "numstat" });
     };
+    cases.git(dir, "config", "core.trustctime", "false");
     point("b", 1);
     cases.git(dir, "add", "l");
     cases.git(dir, "commit", "-q", "-m", "link");
     replace(repo, cases.git(dir, "rev-parse", "HEAD:l"), cases.blob(dir, "c"));
     await told("clean", []); // by its stat alone
+    lutimesSync(link, 1.5, 1.5);
+    await told("clean", []); // which git takes in whole seconds
     utimesSync(`${dir}/.git/index`, 1, 1);
     await told("modified", [" M l"]); // as new as the index
     utimesSync(`${dir}/.git/index`, 9, 9);
@@ -251,6 +324,7 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
       writeFileSync(`${dir}/c`, text);
       utimesSync(`${dir}/c`, time, time);
     };
+    cases.git(dir, "config", "core.trustctime", "false");
     write("1\n2\n", 1);
     writeFileSync(`${dir}/.gitattributes`, "c text=auto\n");
     cases.git(dir, "add", "c", ".gitattributes");
@@ -260,6 +334,8 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     utimesSync(`${dir}/.git/index`, 1, 1);
     await told("clean", []); // as new as the index, git diff asks first by the id too
     utimesSync(`${dir}/.git/index`, 9, 9);
+    utimesSync(`${dir}/c`, 1.5, 1.5);
+    await told("clean", []); // git takes its stat in whole seconds
     write("1\n2\n", 5);
     await told("modified", []);
     write("3\n4\n", 5);
@@ -272,6 +348,45 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     await told("clean", [" M c"]);
     replace(repo, id, cases.git(dir, "rev-parse", "HEAD^{tree}")); // which git takes for no copy there
     expect(await cases.expectChanges(dir)).toEqual([]);
+  });
+
+  it("counts the lines of a replaced file renamed on disk, none where the index holds the new name", async () => {
+    const repo = made(init);
+    const dir = repo.dir;
+    cases.puts(dir, { o: "x\ny\nz\nw\n" });
+    utimesSync(`${dir}/o`, 1, 1);
+    cases.git(dir, "add", "o");
+    cases.git(dir, "commit", "-q", "-m", "o");
+    replace(repo, cases.git(dir, "rev-parse", "HEAD:o"), cases.blob(dir, "x\ny\nq\n"));
+    const counted = (options: GitDiffOptions = {}) =>
+      cases.expectDiff(dir, { format: "numstat", renames: true, ...options });
+    const read = "2\t1\t\0o\0p\0";
+    renameSync(`${dir}/o`, `${dir}/p`);
+    expect(await counted({ untracked: true })).toBe(read);
+    expect(await counted({ untracked: true, format: "raw-numstat" })).toContain(read);
+    cases.git(dir, "add", "--intent-to-add", "p");
+    expect(await counted()).toBe(read);
+    cases.git(dir, "add", "-A");
+    expect(await counted()).toBe("0\t0\t\0o\0p\0");
+    utimesSync(`${dir}/p`, 5, 5);
+    expect(await counted()).toBe(read);
+  });
+
+  it("reads no .gitmodules of HEAD where the index's is replaced by what is no file", async () => {
+    const dir = cases.init(...init);
+    cases.git(dir, "init", "-q", ...init, "sub");
+    cases.git(`${dir}/sub`, "commit", "-q", "--allow-empty", "-m", "1");
+    cases.puts(dir, { ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\tignore = all\n' });
+    cases.git(dir, "add", ".gitmodules", "sub");
+    cases.git(dir, "commit", "-q", "-m", "c");
+    cases.git(`${dir}/sub`, "commit", "-q", "--allow-empty", "-m", "2");
+    expect(await cases.expectChanges(dir)).toEqual([]);
+    cases.puts(dir, { ".gitmodules": "# none\n" });
+    cases.git(dir, "add", ".gitmodules");
+    rmSync(`${dir}/.gitmodules`);
+    const tree = cases.git(dir, "rev-parse", "HEAD^{tree}");
+    cases.git(dir, "update-ref", `refs/replace/${cases.git(dir, "rev-parse", ":.gitmodules")}`, tree);
+    expect(await cases.expectChanges(dir)).toEqual(["MD .gitmodules", " M sub"]);
   });
 
   it("counts the file on disk for a replaced blob where git reads it: not one left unchecked, null in a sparse checkout", async () => {
@@ -369,7 +484,7 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     replace(repo, ids[0]!, tree(ids[0]!));
     expect(await log("HEAD", ids[1])).toBe(`${ids[3]}\n${ids[2]}\n`); // ids[1]'s parent is no commit, and left out
     expect(await log("HEAD")).toBeNull();
-    expect((await expectHistory(repo, [`${ids[0]}^{tree}`])).read[0]).toMatch(/^tree /); // but HEAD~3 is none
+    expect((await expectHistory(repo, [`${ids[0]}^{tree}`], cases.env, dir, true)).read[0]).toMatch(/^tree /); // but HEAD~3 is none
     cases.puts(dir, { ".git/info/grafts": `${ids[0]} ${ids[2]}\n` });
     expect(await log(ids[0]!)).toBe(""); // a tree, and no commit has been read that names it
     rmSync(`${dir}/.git/info/grafts`);
@@ -379,7 +494,7 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     const bare = cases.git(dir, "commit-tree", empty, "-m", "empty");
     replace(repo, empty, top);
     expect(await cases.expectDiff(dir, { from: bare, to: "HEAD", format: "name-only" })).toBe("a\0b\0s/t/y\0s/x\0");
-    await expectHistory(repo, [empty, bare, `${bare}^{tree}`]);
+    await expectHistory(repo, [empty, bare, `${bare}^{tree}`], cases.env, dir, true);
   });
 
   it("takes the refs git does: by the end of their names, in any case, and fails where two replace one object", async () => {
@@ -408,6 +523,25 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     cases.git(dir, "update-ref", "-d", `refs/replace/${ids[1]}`);
     expect([count(), count()]).toEqual([4, 4]);
   });
+
+  // Windows tells no time of a change but the one that can be set back, and reftable has no such file
+  it.skipIf(isWindows || init.includes("--ref-format=reftable"))(
+    "sees, kept between questions, a packed-refs written in place at its old time",
+    () => {
+      const repo = made(init);
+      const { dir, ids } = repo;
+      const packed = `${dir}/.git/packed-refs`;
+      const kept = cases.repository(dir);
+      const count = () => kept.logSync()?.length;
+      replace(repo, ids[1]!, alone(repo), "refs/replacf/");
+      cases.git(dir, "pack-refs", "--all");
+      utimesSync(packed, 1, 1);
+      expect([count(), count()]).toEqual([4, 4]);
+      writeFileSync(packed, readFileSync(packed, "latin1").replace("refs/replacf/", "refs/replace/"), "latin1");
+      utimesSync(packed, 1, 1);
+      expect([count(), cases.repository(dir).logSync()?.length]).toEqual([3, 3]);
+    },
+  );
 
   it("replaces by the refs GIT_REPLACE_REF_BASE names, and by none where the environment or the config turns it off", async () => {
     const repo = made(init);
@@ -464,6 +598,17 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     expect([moment.logSync(), moment.resolveSync(["HEAD~1"])]).toEqual([null, [undefined]]);
     const none = cases.repository(dir, { ...prefixless, GIT_REPLACE_REF_BASE: "refs/nosuch/" });
     expect(none.logSync()).toHaveLength(4);
+
+    for (const refused of ["abbrev = 2", "fileMode = maybe"]) {
+      writeFileSync(file, `[core]\n\t${refused}\n`);
+      expect(await cases.ask(dir, ["log"], later), refused).toBeNull();
+      const under = cases.repository(dir, later);
+      expect([under.logSync(), under.treeSync("HEAD"), under.resolveSync(["HEAD~1"])]).toEqual([
+        null,
+        null,
+        [undefined],
+      ]);
+    }
 
     const env = { ...cases.env, ...set("bogus") };
     const refused = [["log"], ["ls-tree", "HEAD"], ["diff", "HEAD~1", "HEAD"], ["status"], ["ls-files"]];

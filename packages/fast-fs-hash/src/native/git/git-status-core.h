@@ -679,9 +679,16 @@ namespace fast_fs_hash {
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
       const GitConversion by = this->conversion_(path, st);
-      // What git reads for the entry's blob tells of a link, and to git diff of a file too, once it is not the entry's
-      const bool racy = !changed && !resized && !untrusted;
-      for (bool reads = st.link || (this->as_ == As::DIFF && !racy), again = false;; reads = again = true) {
+      // The stat as git compares it, in whole seconds
+      const bool moves = resized || untrusted || entry.field(2) != st.mtimeSec ||
+        (!config.checkStatMinimal &&
+         ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
+          entry.field(7) != st.uid || entry.field(8) != st.gid));
+      const bool racy = !moves && this->indexSec_ <= entry.field(2);
+      // Where git reads the file, what it reads for the entry's blob tells of a link, and to git diff of a file not
+      // racy
+      const bool compared = st.link ? moves || racy : moves && this->as_ == As::DIFF;
+      for (bool reads = compared, again = false;; reads = again = true) {
         uint8_t real[GIT_OID_MAX];
         std::memcpy(real, entry.oid, oidSize);
         if ((reads || by.lines == GitLineEnds::AUTO) && !this->objects_.real(real)) {
@@ -703,10 +710,7 @@ namespace fast_fs_hash {
           return GIT_STATUS_MODIFIED;
         }
       }
-      this->touched = resized || untrusted || entry.field(2) != st.mtimeSec ||
-        (!config.checkStatMinimal &&
-         ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
-          entry.field(7) != st.uid || entry.field(8) != st.gid));
+      this->touched = moves;
       return GIT_STATUS_CLEAN;
     }
 

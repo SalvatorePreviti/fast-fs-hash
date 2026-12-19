@@ -1,6 +1,6 @@
 /**
  * git-history-binding.h — revisions, objects, trees and history asked of a GitRepository. Each call takes the handle,
- * whether refs/replace is read, then its own arguments, and gives bytes, or null where git fails or only git can tell.
+ * then its own arguments, and gives bytes, or null where git fails or only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_HISTORY_BINDING_H

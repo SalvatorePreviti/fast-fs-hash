@@ -375,7 +375,6 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
  * a link to a folder below the top it is outside, as it is to git.
  *
- *
  * Replaced objects (`git replace`), grafts and shallow clones are followed as git follows them, also by the config
  * `core.useReplaceRefs` and the variables `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE` and
  * `GIT_SHALLOW_FILE`; where git fails on one (a replacement that is gone, or a base not ending in `/`), `null` as for

@@ -46,7 +46,8 @@ namespace fast_fs_hash {
       return true;
     }
     // Any file of the config may turn them off, and only here is it worth reading whole
-    const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL, GIT_READS_SETTINGS);
+    const std::shared_ptr<const GitSettings> whole =
+      repository.openWhole(GitConfigFiles::ALL, GIT_READS_DEFAULT | GIT_READS_SETTINGS);
     if (whole == nullptr) {
       return false;
     }

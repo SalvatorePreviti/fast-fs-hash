@@ -573,9 +573,9 @@ namespace fast_fs_hash {
       const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;
       const bool fromHeadless = fromBinary || (commits && gitlink_(record, false));
       const bool toHeadless = toBinary || (commits && gitlink_(record, true));
-      // git --numstat compares no contents of one id, which may be read as two where it is replaced
-      const bool same = this->hunks_ == nullptr && !record.unnamed && record.fromMode != 0 && record.toMode != 0 &&
-        std::memcmp(record.from, record.to, this->objects_.oidSize) == 0;
+      // git --numstat takes one id for one content, replaced or not, but reads a file on disk
+      const bool same = this->hunks_ == nullptr && !record.unnamed && !record.disk && record.fromMode != 0 &&
+        record.toMode != 0 && std::memcmp(record.from, record.to, this->objects_.oidSize) == 0;
       GitLineDiff & lines = this->lines_[thread];
       if (this->hunks_ != nullptr && record.status == 'T') {
         // git -U0 shows the old file deleted and the new one added, each alone

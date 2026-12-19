@@ -440,7 +440,7 @@ namespace fast_fs_hash {
       } else if (
         // After the loose ones, as in read(): a ref git packs meanwhile is in one of the two.
         const GitFileStamp stamp = git_stamp_(this->commonDir_ + "/packed-refs", false);
-        none == nullptr || stamp != *none
+        none == nullptr || stamp != *none || stamp.ctime != none->ctime  // one written in place may keep the rest
       ) {
         bool some = false;
         this->failed_ = !this->packed_.refresh(stamp) || this->failed_;
