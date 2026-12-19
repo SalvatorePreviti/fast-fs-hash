@@ -581,6 +581,7 @@ describe("a date in a revision", () => {
       expect(ask(date, {}), date).toEqual([undefined]);
     }
     expect(ask("yesterday", { GIT_TEST_DATE_NOW: "9".repeat(20) })).toEqual([undefined]);
+    expect([ask("4102444799", {}), ask("4102444800", {})]).toEqual([[ids.at(-1)], [undefined]]);
     const elsewhere = { TZ: "<+07>-7" };
     for (const date of ["yesterday", "2020-01-01 10:00:00"]) {
       expect(ask(date, elsewhere), date).toEqual([undefined]);

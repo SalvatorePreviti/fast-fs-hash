@@ -204,13 +204,7 @@ namespace fast_fs_hash {
 
     /** The ref `name` means to git rev-parse, as a line of list() without its end; empty: none. One whose symbolic refs
      * end nowhere stands only where no other answers, with no object id. */
-    std::string find(std::string name) {
-      if (name == "@") {
-        name = "HEAD";
-      }
-      if (!git_ref_name_valid_(name)) {
-        return {};
-      }
+    std::string find(const std::string & name) {
       std::string oid;
       if (name.size() == this->hexSize_ && git_take_oid_(name, this->hexSize_, oid)) {
         return {};  // an object id
@@ -226,26 +220,35 @@ namespace fast_fs_hash {
       return line;
     }
 
+    /** The ref `name` means, as find(), that git takes where no other may be meant: what a symbolic one ends at. Empty:
+     *  none, or several, of which `first` takes the first. */
+    std::string findSole(const std::string & name, bool first) {
+      std::string sole;
+      size_t count = 0;
+      this->eachMeaning_(name, [&](const std::string & full, const GitResolvedRef & found) {
+        if (found.kind == GitRefValue::Kind::OID && ++count == 1) {
+          sole = found.target.empty() ? full : found.target;
+        }
+        return count == 0 || (count == 1 && !first);
+      });
+      return count == 1 ? sole : std::string();
+    }
+
     /** The ref whose log git reads for `name`, as find(), into `logged`: the first one meant that has a log, its own
      *  or that of the ref it leads to; its id into `oid`. Empty: none. False where only git can tell. */
-    bool findLogged(std::string name, std::string & logged, std::string & oid) {
-      if (name == "@") {
-        name = "HEAD";
-      }
+    bool findLogged(const std::string & name, std::string & logged, std::string & oid) {
       bool told = true;
-      if (git_ref_name_valid_(name)) {
-        this->eachMeaning_(name, [&](const std::string & full, const GitResolvedRef & found) {
-          if (found.kind == GitRefValue::Kind::OID) {
-            oid = found.oid;
-            for (const std::string * const one : {&full, &found.target}) {
-              if (told && logged.empty() && !one->empty()) {
-                told = this->hasLog_(*one, logged);
-              }
+      this->eachMeaning_(name, [&](const std::string & full, const GitResolvedRef & found) {
+        if (found.kind == GitRefValue::Kind::OID) {
+          oid = found.oid;
+          for (const std::string * const one : {&full, &found.target}) {
+            if (told && logged.empty() && !one->empty()) {
+              told = this->hasLog_(*one, logged);
             }
           }
-          return told && logged.empty();
-        });
-      }
+        }
+        return told && logged.empty();
+      });
       return told;
     }
 
@@ -415,10 +418,12 @@ namespace fast_fs_hash {
       return directory;
     }
 
-    /** Each ref `name` may mean as `each(full, resolved)`, until it is false, those sure to be absent left out. */
+    /** Each ref `asked`, `@` for HEAD, may mean as `each(full, resolved)`, until it is false, those sure to be absent
+     * left out. */
     template <typename Each>
-    void eachMeaning_(const std::string & name, const Each & each) {
-      if (!each(name, this->resolve(name))) {
+    void eachMeaning_(const std::string & asked, const Each & each) {
+      const std::string name = asked == "@" ? "HEAD" : asked;
+      if (!git_ref_name_valid_(name) || !each(name, this->resolve(name))) {
         return;
       }
       const bool nested = name.starts_with(FULL);

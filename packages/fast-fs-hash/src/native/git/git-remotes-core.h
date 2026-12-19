@@ -80,9 +80,13 @@ namespace fast_fs_hash {
     /** `commonDir`: where the files older than a remote's config may lie. */
     GitRemotes(const std::vector<GitConfigEntry> & entries, std::string commonDir, size_t hexSize) :
       commonDir_(std::move(commonDir)), hexSize_(hexSize) {
-      this->valid_ = std::ranges::all_of(entries, [this](const GitConfigEntry & entry) {
-        return this->take_(entry);
-      });
+      this->valid_ = std::ranges::all_of(
+                       entries,
+                       [this](const GitConfigEntry & entry) {
+                         return this->take_(entry);
+                       }
+                     ) &&
+        this->warnAmbiguous_.has_value();
       for (Remote & remote : this->remotes_) {
         for (std::string & url : remote.pushUrls) {
           this->rewrites_.apply(url);
@@ -116,9 +120,8 @@ namespace fast_fs_hash {
       if (*of->remote != ".") {
         return GitFound::NONE;
       }
-      const std::string line = refs.find(*of->merge);
-      const bool found = !line.empty() && line[0] != ' ';
-      ref = found ? line.substr(line.rfind(' ') + 1) : *of->merge;  // the last one named: what a symbolic one ends at
+      ref = refs.findSole(*of->merge, !*this->warnAmbiguous_);
+      ref = ref.empty() ? *of->merge : ref;
       return refs.failed() ? GitFound::UNTOLD : GitFound::YES;
     }
 
@@ -264,6 +267,9 @@ namespace fast_fs_hash {
       if (key == "transfer.credentialsinurl") {
         this->credentials_ = value.value_or(std::string());
         return value.has_value();
+      }
+      if (key == "core.warnambiguousrefs") {
+        this->warnAmbiguous_ = value ? git_config_truth_(*value) : true;
       }
       return key != "push.default" || (value && this->takeMode_(*value));
     }
@@ -452,6 +458,7 @@ namespace fast_fs_hash {
     std::optional<std::string> pushDefault_;
     std::optional<std::string> credentials_;  // transfer.credentialsInUrl
     Push mode_ = Push::SIMPLE;
+    std::optional<bool> warnAmbiguous_ = true;  // core.warnAmbiguousRefs: where false git looks for one ref alone
     bool valid_ = false;
   };
 

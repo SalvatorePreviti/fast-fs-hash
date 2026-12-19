@@ -752,12 +752,13 @@ export class GitRepository {
    * `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other way, to an id's
    * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
    * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
-   * `:/text`, or an object, an index or a reftable that does not read. `@{upstream}`, `@{push}` and a short id of
-   * several objects are `undefined` also where the config cannot be read as {@link config} reads it, the first two
-   * where the remote is one of `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of
-   * it has an `@`. A date is read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined`
-   * where it counts back more than 2^31 seconds (68 years) in weeks or less, has a larger number that is no time in
-   * seconds since 1970, or is in the local time zone with `TZ` of `env` not the process's own (on Windows: set).
+   * `:/text`, or an object, an index, a file of the refs or a reflog that does not read. `@{upstream}`, `@{push}` and a
+   * short id of several objects are `undefined` also where the config cannot be read as {@link config} reads it, the
+   * first two where the remote is one of `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and
+   * a URL of it has an `@`. A date is read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is
+   * `undefined` where that is 2^31 (2038) or later, where it counts back more than 2^31 seconds (68 years) in weeks or
+   * less, has a larger number that is no time in seconds from 1970 to 2099, or is in the local time zone with `TZ` of
+   * `env` not the process's own (on Windows: set).
    *
    * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
    * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,

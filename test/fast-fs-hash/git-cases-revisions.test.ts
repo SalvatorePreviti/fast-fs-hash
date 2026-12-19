@@ -367,6 +367,47 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     expect(cases.repository(dir).resolveSync([":a", ":0:a", "HEAD"])).toEqual([undefined, undefined, id]);
   });
 
+  it("take the upstream of remote . from the one ref its name means, else from the name as it is", async () => {
+    const dir = cases.repo(FILES, ...init);
+    const [one, two, three] = [cases.commit(dir), cases.commit(dir), cases.commit(dir)];
+    const to: Record<string, string> = {
+      "refs/tags/refs/heads/one": one,
+      "refs/tags/refs/heads/two": one,
+      "refs/heads/refs/heads/two": two,
+      "refs/heads/there": three,
+      "refs/tags/refs/heads/there": one,
+      "refs/tags/short": one,
+      "refs/heads/tags/short": two,
+    };
+    cases.gitIn(
+      dir,
+      Object.entries(to)
+        .flatMap(([ref, id]) => `create ${ref} ${id}\n`)
+        .join(""),
+      "update-ref",
+      "--stdin",
+    );
+    cases.git(dir, "config", "branch.main.remote", ".");
+    const upstream = async (merge: string, warn: string) => {
+      cases.git(dir, "config", "branch.main.merge", merge);
+      const env = {
+        ...cases.env,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.warnAmbiguousRefs",
+        GIT_CONFIG_VALUE_0: warn,
+      };
+      return await expectRevisions(dir, ["@{u}", "@{u}@{0}"], env);
+    };
+    expect(await upstream("refs/heads/one", "true")).toEqual([one, null]);
+    expect(await upstream("refs/heads/two", "true")).toEqual([null, null]);
+    expect(await upstream("refs/heads/two", "false")).toEqual([one, two]);
+    expect(await upstream("refs/heads/there", "true")).toEqual([three, three]);
+    expect(await upstream("refs/heads/there", "false")).toEqual([three, three]);
+    expect(await upstream("tags/short", "true")).toEqual([one, two]);
+    expect(await upstream("tags/short", "false")).toEqual([one, null]);
+    expect(await upstream("refs/heads/there", "junk")).toEqual([null, null]);
+  });
+
   it("take where a branch is pushed from its remote, its refspecs and push.default", async () => {
     const rows: [string, string][] = [];
     for (const value of ["", "nothing", "matching", "simple", "upstream", "tracking", "current"]) {
