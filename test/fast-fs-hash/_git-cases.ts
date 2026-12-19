@@ -338,11 +338,12 @@ export class GitCases {
   /** `env` with a copy of the index of `dir`, its `untracked` files in it by `git add --intent-to-add`. */
   async #copied(dir: string, env: Env, untracked: boolean): Promise<Env> {
     const copy = `${this.dir}/index-${this.#made++}`;
-    const index = `${this.git(dir, "rev-parse", "--absolute-git-dir")}/index`;
+    const own = { ...env, GIT_INDEX_FILE: copy };
+    const gitDir = await this.ask(dir, ["rev-parse", "--absolute-git-dir"]);
+    const index = `${gitDir!.toString().trimEnd()}/index`;
     if (existsSync(index)) {
       cpSync(index, copy, { preserveTimestamps: true }); // the files as new as the index are told by its time
     }
-    const own = { ...env, GIT_INDEX_FILE: copy };
     if (!untracked) {
       return own;
     }

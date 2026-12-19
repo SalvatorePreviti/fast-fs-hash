@@ -52,7 +52,6 @@ namespace fast_fs_hash {
       pathspecs.refused = pathspecs.refused || (pathspecs.glob && pathspecs.noglob) ||
         (pathspecs.literal && (pathspecs.glob || pathspecs.icase));
     }
-    const Napi::Value replaced = value.Get("replaced");  // absent: git reads refs/replace
     GitEnv env{
       .home = str(value.Get("home")),
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
@@ -67,7 +66,8 @@ namespace fast_fs_hash {
       .indexFile = place("indexFile"),
       .objects = place("objects"),
       .alternates = str(value.Get("alternates")),
-      .replaced = replaced.IsNull() ? std::nullopt : std::optional(!replaced.IsBoolean() || replaced.ToBoolean()),
+      .graftFile = place("graftFile"),
+      .shallowFile = place("shallowFile"),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_truth_(noSystem).value_or(false),
@@ -79,6 +79,11 @@ namespace fast_fs_hash {
       .timeZone = given(value.Get("timeZone")),
       .dateNow = given(value.Get("dateNow")),
     };
+    if (const Napi::Value base = value.Get("replaceBase"); base.IsNull()) {  // absent: git's own
+      env.replaceBase.reset();
+    } else if (base.IsString()) {
+      env.replaceBase = str(base);
+    }
 #ifdef _WIN32
     // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for
     // Windows matches a home spelled with either separator.

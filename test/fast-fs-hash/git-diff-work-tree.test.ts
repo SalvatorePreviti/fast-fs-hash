@@ -630,11 +630,11 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
         .diffSync(options)
         ?.toString() ?? null;
     expect(ask()).toBe("");
-    for (const name of ["GIT_REFERENCE_BACKEND", "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_ATTR_SOURCE"]) {
+    for (const name of ["GIT_REFERENCE_BACKEND", "GIT_REPLACE_REF_BASE", "GIT_ATTR_SOURCE"]) {
       expect(ask({ [name]: "x" }), name).toBeNull();
     }
     const id = cases.git(dir, "rev-parse", "HEAD");
-    expect(ask({ GIT_GRAFT_FILE: "x" }, { from: id })).toBe("");
+    expect(ask({ GIT_GRAFT_FILE: "x" })).toBe("");
     expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id })).toBeNull();
     // git fails on a backend it does not know, and reads refs/replace through one it knows
     expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBeNull();
@@ -653,16 +653,12 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     cases.git(dir, "update-index", "--no-split-index");
     expect(ask()).toBe("");
     cases.git(dir, "replace", "HEAD", cases.git(dir, "commit-tree", "-m", "r", "HEAD^{tree}"));
-    expect(ask()).toBeNull();
+    expect(ask()).toBe("");
     expect(ask({ GIT_NO_REPLACE_OBJECTS: "1" })).toBe("");
-
-    // where grafts are named, only a full id of the repository's hash answers: a shorter one needs the names resolved
-    const head = cases.git(dir, "rev-parse", "HEAD").trim();
-    const elsewhere = { GIT_GRAFT_FILE: "x", GIT_NO_REPLACE_OBJECTS: "1" };
-    expect(ask(elsewhere, { from: head, to: INDEX })).toBe("");
     // in a SHA-256 repository, 40 digits: the length of a SHA-1 id
-    expect(ask(elsewhere, { from: head.slice(0, head.length === 64 ? 40 : 20), to: INDEX })).toBeNull();
-    expect(ask(elsewhere, { to: INDEX })).toBeNull();
+    const short = id.slice(0, id.length === 64 ? 40 : 20);
+    expect(await cases.expectDiff(dir, { from: short, to: INDEX })).toBe("");
+    expect(ask({ GIT_GRAFT_FILE: "x" }, { from: short, to: INDEX })).toBe("");
   });
 
   it("answers the same for many files, several calls at once, and writes nothing", async () => {

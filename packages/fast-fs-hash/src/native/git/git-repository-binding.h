@@ -282,7 +282,7 @@ namespace fast_fs_hash {
     options.pathspecs = git_texts_(info[4]);
   }
 
-  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, history elsewhere, pathspecs) */
+  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
     options.from = git_text_(info[1]);
     options.side = static_cast<GitDiffSide>(info[2].ToNumber().Uint32Value());
@@ -293,15 +293,14 @@ namespace fast_fs_hash {
     options.filter = git_text_(info[7]);
     options.detect = info[8].ToBoolean() ? GitDetect::RENAMES : GitDetect::NONE;
     options.folders = git_only_folders_(info[9], options.everything);
-    options.historyElsewhere = info[10].ToBoolean();
-    options.pathspecs = git_texts_(info[11]);
+    options.pathspecs = git_texts_(info[10]);
   }
 
-  /** (handle, revision, length, historyElsewhere) */
+  /** (handle, revision, length, refsElsewhere) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitShortIdOptions & options) {
     options.revision = git_text_(info[1]);
     options.length = info[2].ToNumber().Uint32Value();
-    options.historyElsewhere = info[3].ToBoolean();
+    options.refsElsewhere = info[3].ToBoolean();
   }
 
   /** A call whose answer is the bytes `Run` writes → Buffer | null */

@@ -167,6 +167,17 @@ namespace fast_fs_hash {
       return file.empty() || git_absolute_(file) ? file : settings.top + "/" + file;
     }
 
+    /** The stamp of the packed-refs last found to replace no object: one to open for each question costs more than the
+     *  rest of most. */
+    GitFileStamp unreplacing() {
+      const std::scoped_lock lock(this->unreplacingMutex_);
+      return this->unreplacing_;
+    }
+    void unreplacing(const GitFileStamp & stamp) {
+      const std::scoped_lock lock(this->unreplacingMutex_);
+      this->unreplacing_ = stamp;
+    }
+
    private:
     /** Whether the user's config files are, not named from the folder git runs in. */
     bool filesKnown_() const {
@@ -480,6 +491,8 @@ namespace fast_fs_hash {
     std::mutex mutex_;  // what the two below point at, and their reads
     Slot<GitPlace> place_;
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
+    std::mutex unreplacingMutex_;
+    GitFileStamp unreplacing_;
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */

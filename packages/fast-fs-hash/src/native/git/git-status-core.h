@@ -550,15 +550,22 @@ namespace fast_fs_hash {
       GitCleaning how;  // its encoding valid while the judge lives
     };
 
-    /** `index`: its stamp, taken before it was read; `sizeTells`: a file of another size than the index recorded is
-     *  modified, as git status has it, whatever git makes of its content. */
+    /** Which git is answered for, where a file's stat does not tell. */
+    enum class As : uint8_t {
+      STATUS,  // git status: one of another size than the index recorded is modified, else its blob's id tells
+      INDEX,  // the blob's id tells, whatever git diff then finds
+      DIFF,  // git diff: its content tells, against what git reads for the index's blob
+    };
+
+    /** `index`: its stamp, taken before it was read; `objects`: those `inIndex` reads. */
     GitEntryJudge(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
       const GitFileStamp & index,
       GitInIndex inIndex,
-      bool sizeTells
+      GitIndexObjects & objects,
+      As as
     ) :
       folders(top),
       unchecked(top, settings.config),
@@ -566,7 +573,8 @@ namespace fast_fs_hash {
       settings_(settings),
       top_(top),
       inIndex_(std::move(inIndex)),
-      sizeTells_(sizeTells),
+      objects_(objects),
+      as_(as),
 #ifdef _WIN32
       indexSec_((index.mtime / 10000000ULL) - 11644473600ULL) {
     }  // git_stamp_'s FILETIME ticks
@@ -590,6 +598,32 @@ namespace fast_fs_hash {
     /** The blob git makes of the file `path`, of stat `st`; false where only git can tell, or where `moved`. */
     bool blob(const std::string & path, const GitWorkStat & st, Blob & out) {
       return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
+    }
+
+    /** Whether git reads the file `name` for the blob of its `entry`: checked out, its stat the index's (`refreshed`:
+     * or made so before), and nothing to convert; none where only git can tell. */
+    std::optional<bool> stands(const std::string & name, const GitIndexEntry & entry, bool refreshed) {
+      const GitConfig & config = this->settings_.config;
+      const std::string path = this->top_ + "/" + name;
+      GitWorkStat st;
+      if (config.sparseCheckout) {
+        return std::nullopt;  // its patterns tell too
+      }
+      if (this->unchecked.holds(name, entry)) {
+        return false;
+      }
+      const uint8_t code = this->of(path, entry);
+      if (code == GIT_STATUS_UNKNOWN) {
+        return std::nullopt;
+      }
+      if (
+        code != GIT_STATUS_CLEAN || (this->touched && !refreshed) ||
+        git_status_lstat_(path, this->folders, st, nullptr) != code
+      ) {
+        return false;
+      }
+      const GitConversion by = this->conversion_(path, st);
+      return by.told ? std::optional(by.linesOnly() && by.lines == GitLineEnds::KEPT) : std::nullopt;
     }
 
    private:
@@ -640,25 +674,43 @@ namespace fast_fs_hash {
         return GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
       }
       const bool otherSize = resized && indexedSize != 0;  // 0: git smudged a racily clean entry
-      if (otherSize && this->sizeTells_) {
+      if (otherSize && this->as_ == As::STATUS) {
         return GIT_STATUS_MODIFIED;
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
       const GitConversion by = this->conversion_(path, st);
-      if (otherSize && by.linesOnly() && by.lines == GitLineEnds::KEPT) {
-        return GIT_STATUS_MODIFIED;
-      }
-      Blob blob;
-      if (!this->blob_(path, st, by, entry.oid, blob)) {
-        return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
-      }
-      if (std::memcmp(blob.oid, entry.oid, oidSize) != 0) {
-        return GIT_STATUS_MODIFIED;
-      }
-      this->touched = resized || untrusted || entry.field(2) != st.mtimeSec ||
+      // The stat as git compares it, in whole seconds
+      const bool moves = resized || untrusted || entry.field(2) != st.mtimeSec ||
         (!config.checkStatMinimal &&
          ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
           entry.field(7) != st.uid || entry.field(8) != st.gid));
+      const bool racy = !moves && this->indexSec_ <= entry.field(2);
+      // Where git reads the file, what it reads for the entry's blob tells of a link, and to git diff of a file not
+      // racy
+      const bool compared = st.link ? moves || racy : moves && this->as_ == As::DIFF;
+      for (bool reads = compared, again = false;; reads = again = true) {
+        uint8_t real[GIT_OID_MAX];
+        std::memcpy(real, entry.oid, oidSize);
+        if ((reads || by.lines == GitLineEnds::AUTO) && !this->objects_.real(real)) {
+          return GIT_STATUS_UNKNOWN;
+        }
+        const bool replaced = std::memcmp(real, entry.oid, oidSize) != 0;
+        if (!replaced && (again || (otherSize && by.linesOnly() && by.lines == GitLineEnds::KEPT))) {
+          return GIT_STATUS_MODIFIED;
+        }
+        const uint8_t * const old = reads ? real : entry.oid;
+        Blob blob;
+        if (!this->blob_(path, st, by, reads || !replaced ? old : nullptr, blob)) {
+          return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
+        }
+        if (std::memcmp(blob.oid, old, oidSize) == 0) {
+          break;
+        }
+        if (reads || this->as_ != As::DIFF) {
+          return GIT_STATUS_MODIFIED;
+        }
+      }
+      this->touched = moves;
       return GIT_STATUS_CLEAN;
     }
 
@@ -717,7 +769,8 @@ namespace fast_fs_hash {
     const GitSettings & settings_;
     const std::string & top_;
     GitInIndex inIndex_;
-    const bool sizeTells_;
+    GitIndexObjects & objects_;
+    const As as_;
     const uint64_t indexSec_;
     std::optional<GitConversions> conversions_;  // once a file's content must tell
   };
@@ -868,7 +921,7 @@ namespace fast_fs_hash {
         ? GitIndexCopy::UNKNOWN
         : copy;
     };
-    GitEntryJudge judge(repository, *settings, top, indexStamp, inIndex, false);
+    GitEntryJudge judge(repository, *settings, top, indexStamp, inIndex, objects, GitEntryJudge::As::DIFF);
     std::optional<GitIgnoreRules> indexed;  // not to keep: they hold what this index does
     if (ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
           return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
