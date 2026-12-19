@@ -46,11 +46,13 @@ export interface GitRepositoryOptions {
 
 /** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */
 export interface GitRepositoryInfo {
-  /** The top folder of the work tree; `null`: none, as in a bare repository or asked inside a git directory. */
+  /** The top folder of the work tree, there or not where `GIT_WORK_TREE` or an absolute `core.worktree` names it;
+   *  `null`: none, as in a bare repository or asked inside a git directory. */
   readonly top: string | null;
   /** The work tree's own git directory: its `HEAD`, its index. */
   readonly gitDir: string;
-  /** The one a main work tree and its linked ones share; `gitDir` but in a linked one. */
+  /** The one a main work tree and its linked ones share; `gitDir` but in a linked one, or where `GIT_COMMON_DIR` leads
+   *  to another. */
   readonly commonDir: string;
   readonly bare: boolean;
   /** What its object ids are. */
@@ -84,8 +86,8 @@ export interface GitRepositoryInfo {
  *     (`git-lfs filter-process`, `git-lfs clean -- %f`) with `git-lfs` on `PATH`, no `lfs.extension.*` configured,
  *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
  *   - a `filter` that makes over 512 MiB of a file;
- *   - any `filter` where the system's config is not known: on Windows, or with no `git` on `PATH`, unless
- *     `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
+ *   - any `filter` where the system's config is not known ({@link GitRepository.config}): on Windows, or by a `git` on
+ *     `PATH` that does not tell it, unless `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
  *   - a `working-tree-encoding` for a file over 128 MiB, and on Windows for any;
  *   - on Windows, that config not known, CRLF line ends while `core.autocrlf` is set nowhere else.
  */
@@ -127,7 +129,8 @@ export interface GitTrackedOptions {
   stage?: boolean | undefined;
   /** Only the entries git status compares with nothing on disk, which `git ls-files -v` tags with a lower-case letter
    *  or `S`: marked assume-unchanged, or skip-worktree but, in a sparse checkout, for a file that is on disk (each one
-   *  marked is looked for there, unless `sparse.expectFilesOutsideOfPatterns` is true). Default `false`. */
+   *  marked is looked for there, unless `sparse.expectFilesOutsideOfPatterns` is true); `null` with no work tree.
+   *  Default `false`. */
   unchecked?: boolean | undefined;
 }
 
@@ -136,8 +139,9 @@ export interface GitUntrackedOptions {
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
    *  directory). One that does not exist holds nothing, as git reads it. */
   indexFile?: string | undefined;
-  /** `--exclude-standard`: the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out.
-   *  Default `true`. */
+  /** `--exclude-standard`: the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out. A
+   *  relative `core.excludesFile` is, as for `git ls-files`, from the folder git is started in: the work tree's top
+   *  where that holds the repository's root, else the root. Default `true`. */
   excludeStandard?: boolean | undefined;
   /** `--ignored`: the entries those rules leave out, in place of the others. Default `false`. */
   ignored?: boolean | undefined;

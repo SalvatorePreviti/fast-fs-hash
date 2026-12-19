@@ -695,8 +695,8 @@ namespace fast_fs_hash {
       if (settings == nullptr) {
         return false;
       }
-      const std::string path = this->repository_.indexFile(*settings, this->options_.indexFile);
-      this->prunes_ = true;
+      const std::string path = this->repository_.indexFile(*settings, this->options_.indexFile, false);
+      this->lsFiles_ = true;
       GitIndexTable index;  // its names are read until the walk ends
       GitIndexObjects objects(this->repository_, settings);
       return !path.empty() && index.read(path, settings->place->gitDir, settings->oidSize()) &&
@@ -726,7 +726,7 @@ namespace fast_fs_hash {
         return false;
       }
       this->index_ = std::make_unique<GitUntrackedIndex>(this->fold_);
-      this->index_->read(index, this->prunes_ ? std::string_view(this->asked_.within()) : std::string_view());
+      this->index_->read(index, this->lsFiles_ ? std::string_view(this->asked_.within()) : std::string_view());
       return true;
     }
 
@@ -738,8 +738,10 @@ namespace fast_fs_hash {
       this->full_ = full;
       std::vector<GitFrame> & frames = this->frames_.emplace_back();
       if (this->options_.excludeStandard) {
-        this->ignore_ = std::make_unique<GitIgnoreCache>(this->repository_.env);
-        if (!this->ignore_->takeTop(top, this->settings_->place->commonDir, this->settings_->config)) {
+        this->ignore_ = std::make_unique<GitIgnoreCache>(this->repository_.env, this->settings_->xdgGit);
+        const GitSettings & settings = *this->settings_;
+        const std::string & from = this->lsFiles_ ? settings.startedIn() : top;
+        if (!this->ignore_->takeTop(top, settings.place->commonDir, settings.config, from)) {
           return false;
         }
         this->ignore_->folderFrames(top, frames);
@@ -1132,7 +1134,7 @@ namespace fast_fs_hash {
     /** The items listed into `out` in byte order, each ended by a NUL: a folder's sorted as its names end in `/`. False
      *  where git ls-files stops: one is a folder above all that is asked. */
     bool write_(std::string & out) {
-      const size_t least = this->prunes_ ? this->asked_.within().size() : 0;
+      const size_t least = this->lsFiles_ ? this->asked_.within().size() : 0;
       const char * names = this->names_.data();
       const auto less = [names](const Item & left, const Item & right) {
         const size_t common = std::min(left.size, right.size);
@@ -1196,7 +1198,7 @@ namespace fast_fs_hash {
     ThreadPool * const pool_;
     std::shared_ptr<const GitSettings> settings_;
     bool fold_ = false;  // core.ignoreCase
-    bool prunes_ = false;  // git ls-files' answer, not git status'
+    bool lsFiles_ = false;  // git ls-files' answer, not git status'
     bool precompose_ = false;
     GitAskedNames asked_;  // options_.folders
     const GitIndexTable * table_ = nullptr;  // the caller's

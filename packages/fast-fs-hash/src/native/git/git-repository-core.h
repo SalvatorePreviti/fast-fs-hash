@@ -26,14 +26,6 @@
 
 namespace fast_fs_hash {
 
-  /** The path of `file`, named by a variable of the environment, from where git runs: the top of the work tree, or
-   *  outside it the folder it was started in. */
-  inline std::string git_from_where_it_runs_(const GitSettings & settings, const std::string & file) {
-    const std::string & root = settings.place->root;
-    const bool inside = !settings.top.empty() && watch_root_covers(settings.top, root);
-    return file.empty() || git_absolute_(file) ? file : (inside ? settings.top : root) + "/" + file;
-  }
-
   /** What git reads other objects for in `repository`, of `settings`, into `out`; false where it fails to tell. */
   inline bool git_replacements_(GitRepository & repository, const GitSettings & settings, GitReplacements & out) {
     if (!repository.env.replaceBase) {
@@ -73,17 +65,15 @@ namespace fast_fs_hash {
       const GitEnv & env = repository.env;
       this->settings = std::move(opened);
       if (
-        this->settings == nullptr || !this->settings->opens() ||
+        this->settings == nullptr || !this->settings->opens() || this->settings->refsFolder().empty() ||
         (env.objects && !git_absolute_(*env.objects))  // git reads a relative one from two folders
       ) {
         return false;
       }
       const GitPlace & place = *this->settings->place;
       this->oidSize = this->settings->oidSize();
-      this->grafts =
-        env.graftFile ? git_from_where_it_runs_(*this->settings, *env.graftFile) : place.commonDir + "/info/grafts";
-      this->shallow =
-        env.shallowFile ? git_from_where_it_runs_(*this->settings, *env.shallowFile) : place.commonDir + "/shallow";
+      this->grafts = env.graftFile ? this->settings->fromStart(*env.graftFile) : place.commonDir + "/info/grafts";
+      this->shallow = env.shallowFile ? this->settings->fromStart(*env.shallowFile) : place.commonDir + "/shallow";
       this->store = std::make_unique<GitObjectStore>(
         place.objects, env.alternates, this->oidSize, [&repository, settings = this->settings](GitReplacements & out) {
           return git_replacements_(repository, *settings, out);
@@ -92,12 +82,12 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Reads the index (GitRepository::indexFile), once; false when it cannot be read whole, or without a work tree
-     *  unless `treeless`: a revision names an entry of it there too. */
-    bool readIndex(const GitRepository & repository, const std::string & named, bool treeless = false) {
+    /** Reads the index (GitRepository::indexFile), once; false when it cannot be read whole, or without a work tree for
+     *  a command that `enters` it. */
+    bool readIndex(const GitRepository & repository, const std::string & named, bool enters = true) {
       if (!this->indexRead_) {
-        const std::string path = repository.indexFile(*this->settings, named);
-        this->indexRead_ = !path.empty() && (treeless || !this->settings->top.empty()) &&
+        const std::string path = repository.indexFile(*this->settings, named, enters);
+        this->indexRead_ = !path.empty() && (!enters || !this->settings->top.empty()) &&
           this->index.read(path, this->settings->place->gitDir, this->oidSize);
       }
       return this->indexRead_;

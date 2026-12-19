@@ -6,7 +6,7 @@
 
 import { isMainThread } from "node:worker_threads";
 
-import type { NativeGitEnv, NativeGitRepositoryEnv } from "../core/init-native";
+import type { NativeGitEnv, NativeGitRareEnv, NativeGitRepositoryEnv } from "../core/init-native";
 
 export type GitVariables = Readonly<Record<string, string | undefined>>;
 
@@ -39,7 +39,7 @@ function configOf(env: GitVariables): string[] | null | undefined {
   return config;
 }
 
-/** {@link NativeGitRepositoryEnv.pathspecs}. */
+/** {@link NativeGitRareEnv.pathspecs}. */
 function pathspecsOf(env: GitVariables): string[] | undefined {
   const { GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS, GIT_ICASE_PATHSPECS } = env;
   return GIT_LITERAL_PATHSPECS || GIT_GLOB_PATHSPECS || GIT_NOGLOB_PATHSPECS || GIT_ICASE_PATHSPECS
@@ -57,7 +57,7 @@ export function gitEnv(env: GitVariables): NativeGitEnv {
     noSystem: env.GIT_CONFIG_NOSYSTEM ?? "",
     attrNoSystem: env.GIT_ATTR_NOSYSTEM ?? "",
     acrossFilesystem: env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "",
-    path: env.PATH ?? "",
+    path: env.PATH ?? null,
     developerDir: env.DEVELOPER_DIR ?? "",
     ceilings: env.GIT_CEILING_DIRECTORIES ?? "",
     config: configOf(env),
@@ -89,12 +89,42 @@ export interface GitRepositoryEnv {
   readonly native: NativeGitRepositoryEnv;
   /** `GIT_ATTR_SOURCE`: a file's attributes are read from a tree. */
   readonly attributesElsewhere: boolean;
-  /** `GIT_CONFIG`: `git config` lists that file alone. */
-  readonly configElsewhere: boolean;
-  /** `GIT_REFERENCE_BACKEND`: the refs are stored elsewhere. */
-  readonly refsElsewhere: boolean;
   /** `GIT_ATTR_SOURCE`, or `GIT_BASENAME_FACTOR`, by which renames are scored: a diff may differ. */
   readonly diffElsewhere: boolean;
+}
+
+function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
+  const commonDir = env.GIT_COMMON_DIR;
+  const configFile = env.GIT_CONFIG;
+  const refStorage = env.GIT_REFERENCE_BACKEND;
+  const objects = env.GIT_OBJECT_DIRECTORY;
+  const alternates = env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  const dateNow = env.GIT_TEST_DATE_NOW;
+  const otherOwner = env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+  const sudoUser = env.SUDO_UID;
+  const graftFile = env.GIT_GRAFT_FILE;
+  const shallowFile = env.GIT_SHALLOW_FILE;
+  const noReplace = env.GIT_NO_REPLACE_OBJECTS;
+  const replaceBase = noReplace === undefined ? env.GIT_REPLACE_REF_BASE : null;
+  const pathspecs = pathspecsOf(env);
+  const places = commonDir ?? configFile ?? refStorage ?? objects ?? alternates ?? graftFile ?? shallowFile;
+  const set = places ?? noReplace ?? replaceBase ?? pathspecs ?? dateNow ?? otherOwner ?? sudoUser;
+  return set === undefined
+    ? undefined
+    : {
+        commonDir,
+        configFile,
+        refStorage,
+        objects,
+        alternates,
+        graftFile,
+        shallowFile,
+        replaceBase,
+        pathspecs,
+        dateNow,
+        otherOwner,
+        sudoUser,
+      };
 }
 
 export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
@@ -102,23 +132,13 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
     native: {
       ...gitEnv(env),
       gitDir: env.GIT_DIR,
-      commonDir: env.GIT_COMMON_DIR,
       workTree: env.GIT_WORK_TREE,
+      pwd: env.PWD,
       indexFile: env.GIT_INDEX_FILE,
-      objects: env.GIT_OBJECT_DIRECTORY,
-      alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
-      graftFile: env.GIT_GRAFT_FILE,
-      shallowFile: env.GIT_SHALLOW_FILE,
-      replaceBase: env.GIT_NO_REPLACE_OBJECTS === undefined ? env.GIT_REPLACE_REF_BASE : null,
-      pathspecs: pathspecsOf(env),
       timeZone: env.TZ,
-      dateNow: env.GIT_TEST_DATE_NOW,
-      otherOwner: env.GIT_TEST_ASSUME_DIFFERENT_OWNER ?? "",
-      sudoUser: env.SUDO_UID ?? "",
+      rare: rareEnv(env),
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
-    configElsewhere: env.GIT_CONFIG !== undefined,
-    refsElsewhere: env.GIT_REFERENCE_BACKEND !== undefined,
     diffElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,
   };
 }

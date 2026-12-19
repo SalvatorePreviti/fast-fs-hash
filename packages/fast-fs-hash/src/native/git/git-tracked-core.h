@@ -107,11 +107,12 @@ namespace fast_fs_hash {
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_LS_FILES);
     GitTrackedFolders folders;
     if (
-      settings == nullptr || !settings->hasTree() || !folders.read(options.folders, settings->config.precomposeUnicode)
+      settings == nullptr || (options.unchecked && !settings->hasTree()) ||
+      !folders.read(options.folders, settings->config.precomposeUnicode)
     ) {
       return false;
     }
-    const std::string path = repository.indexFile(*settings, options.indexFile);
+    const std::string path = repository.indexFile(*settings, options.indexFile, false);
     const size_t oidSize = settings->oidSize();
     GitIndexTable index;
     if (path.empty() || !index.read(path, settings->place->gitDir, oidSize)) {

@@ -123,7 +123,7 @@ export class GitCases {
   /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no, or where it crashes,
    *  as one does at a safe.bareRepository of no value. */
   public async ask(cwd: string, args: readonly string[], env: Env = this.env, input?: string): Promise<Buffer | null> {
-    const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
+    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
     try {
       const { code, out, said } = await askGit(cwd, args, { env: own, input });
       if (code === 0 || code === 1) {

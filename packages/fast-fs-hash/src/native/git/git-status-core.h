@@ -853,7 +853,7 @@ namespace fast_fs_hash {
     }
     const std::shared_ptr<const GitSettings> settings =
       repository.openWhole(GitConfigFiles::ALL, GIT_DIFF_FILES | GIT_LS_OTHERS);
-    if (settings == nullptr || !settings->hasTree()) {
+    if (settings == nullptr || !settings->hasTree() || settings->refsFolder().empty()) {
       return;
     }
     const std::string & top = settings->spelled;
@@ -986,7 +986,7 @@ namespace fast_fs_hash {
           return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
         })) {
       indexed.emplace(
-        repository.xdgGit,
+        settings->xdgGit,
         settings->spelled,
         settings->place->commonDir,
         config,

@@ -641,13 +641,14 @@ describe("GitRepository.refs, refList and worktrees", () => {
       says(at("1", "relativeworktrees = 1"));
       says(at("0", "relativeworktrees = 1"));
     }
-    writeFileSync(join(gitDir, "config"), at("1", `refstorage = files://${dir}`));
-    expect(new GitRepository({ root: dir, env: ENV }).refsSync(["main"])).toBeNull();
+    if (gitIs(56)) {
+      says(at("1", `refstorage = files://${dir}`));
+      says(at("1", `refstorage = files://${gitDir}`));
+    }
     writeFileSync(join(gitDir, "config"), "");
     expect(new GitRepository({ root: dir, env: ENV }).refsSync(["main"])?.[0]?.oid).toBe(oid);
-    expect(
-      new GitRepository({ root: dir, env: envOf({ GIT_REFERENCE_BACKEND: "files" }) }).refsSync(["main"]),
-    ).toBeNull();
+    const named = { root: dir, env: envOf({ GIT_REFERENCE_BACKEND: "files" }) };
+    expect(new GitRepository(named).refsSync(["main"])?.[0]?.oid).toBe(oid);
 
     // git fails on any config it reads, the user's too; these read the repository's own alone
     const home = join(dir, "home");

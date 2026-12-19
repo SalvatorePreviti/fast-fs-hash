@@ -170,7 +170,7 @@ namespace fast_fs_hash {
       GitReads reads;  // of this call alone
       const std::optional<std::string> file = git_core_file_(
         this->config_.hasAttributesFile ? &this->config_.attributesFile : nullptr,
-        repository.xdgGit.empty() ? std::string() : repository.xdgGit + "/attributes",
+        settings.xdgGit.empty() ? std::string() : settings.xdgGit + "/attributes",
         top,
         reads
       );

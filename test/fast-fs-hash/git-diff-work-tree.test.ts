@@ -562,14 +562,17 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     }
   });
 
-  it("has no answer for the formats that count where no git on PATH tells where the system's config is", async () => {
+  it("has no answer for the formats that count where the git on PATH does not tell where the system's config is", async () => {
     const dir = made(texts("a"), init);
     cases.puts(dir, { a: "b\n" });
     const every = [...FORMS, { format: "hunks" } as const];
     // only the formats that count read that file: the others answer as git with no system file
+    const tools = `${dir}/.git/tools`; // a script, which may run any git
+    cases.puts(tools, { git: "#!/bin/sh\nexit 1\n" });
+    chmodSync(`${tools}/git`, 0o755);
     const unknown = new GitRepository({
       root: dir,
-      env: { ...cases.env, PATH: "/nonexistent", GIT_CONFIG_NOSYSTEM: undefined },
+      env: { ...cases.env, PATH: tools, GIT_CONFIG_NOSYSTEM: undefined },
     });
     for (const form of every) {
       const known = cases.repository(dir).diffSync(form);
@@ -638,9 +641,8 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const id = cases.git(dir, "rev-parse", "HEAD");
     expect(ask({ GIT_GRAFT_FILE: "x" })).toBe("");
     expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id })).toBeNull();
-    // git fails on a backend it does not know, and reads refs/replace through one it knows
-    expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBeNull();
-    expect(ask({ GIT_REFERENCE_BACKEND: "files" }, { from: id, to: id })).toBeNull();
+    expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBeNull(); // git knows no such format
+    expect(ask({ GIT_REFERENCE_BACKEND: "files" }, { from: id, to: id })).toBe("");
     expect(cases.repository(join(dir, ".git")).diffSync()).toBeNull();
 
     rmSync(join(dir, "a"));

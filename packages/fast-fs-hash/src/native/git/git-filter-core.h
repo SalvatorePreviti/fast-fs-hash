@@ -181,16 +181,17 @@ namespace fast_fs_hash {
       path.insert(0, commands + ":");
     }
     out.push_back("PATH=" + path);
-    const bool below = place.root.size() > place.top.size() && place.root.starts_with(place.top) &&
-      (place.top == "/" || place.root[place.top.size()] == '/');
-    const size_t base = place.top.size() + (place.top == "/" ? 0 : 1);
+    const std::string & top = settings.top;
+    const bool below =
+      place.root.size() > top.size() && place.root.starts_with(top) && (top == "/" || place.root[top.size()] == '/');
+    const size_t base = top.size() + (top == "/" ? 0 : 1);
     out.push_back("GIT_PREFIX=" + (below ? place.root.substr(base) + "/" : std::string()));
     if (env.workTree) {
       out.emplace_back("GIT_WORK_TREE=.");
     }
-    if (env.gitDir || env.workTree || settings.config.worktree || place.gitDir != place.top + "/.git") {
+    if (env.gitDir || env.workTree || settings.config.worktree || place.gitDir != top + "/.git") {
       const std::string dir = env.gitDir.value_or(".git");  // as git was told of it, or looks for it
-      const bool there = place.root == place.top && place.gitDir == (git_absolute_(dir) ? dir : place.root + "/" + dir);
+      const bool there = place.root == top && place.gitDir == (git_absolute_(dir) ? dir : place.root + "/" + dir);
       out.push_back("GIT_DIR=" + (there ? dir : git_realpath_(place.gitDir)));
     }
     return out;
@@ -643,7 +644,7 @@ namespace fast_fs_hash {
      *  came of it. */
     GitFiltered start_(ChildProcess & child, const std::string & command) {
       static constexpr const char * SHELL = "/bin/sh";
-      const std::string & top = this->settings_.place->top;
+      const std::string & top = this->settings_.top;
       int error = 0;
       if (command.find_first_of("|&;<>()$`\\\"' \t\n*?[#~=%") != std::string::npos) {
         error = child.start(SHELL, {SHELL, "-c", command, command}, this->env_, top);
@@ -676,7 +677,7 @@ namespace fast_fs_hash {
     }
 
     std::string fromTop_(const std::string & path) const {
-      return git_absolute_(path) ? path : this->settings_.place->top + "/" + path;
+      return git_absolute_(path) ? path : this->settings_.top + "/" + path;
     }
 
     /** `text` at the end of `out` as one word of the shell, as git quotes it. */

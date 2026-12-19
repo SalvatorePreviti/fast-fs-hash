@@ -228,7 +228,7 @@ describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
     for (const root of ["d", ".git", ".git/objects"]) {
       const repository = cases.repository(`${dir}/${root}`);
       expect(repository.diffSync({ from, to })?.toString("latin1")).toBe(before);
-      expect(repository.diffSync({ from, to: INDEX })?.toString("latin1") ?? null).toBe(root === "d" ? index : null);
+      expect(repository.diffSync({ from, to: INDEX })?.toString("latin1") ?? null).toBe(index);
     }
     const folders = ["d"];
     const below = cases.repository(`${dir}/d`).diffSync({ from, to, folders })?.toString("latin1");

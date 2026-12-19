@@ -1542,7 +1542,7 @@ describe("GitRepository.status", () => {
       otherHome: ask(make(["core.excludesFile", "~nobody/rules"])),
       laterFormat: ask(make(["core.repositoryFormatVersion", "1"], ["extensions.later", "true"])),
       bare: ask(make(["core.bare", "true"])),
-      elsewhere: ask(make(["core.worktree", "../.."])),
+      elsewhere: ask(make(["core.worktree", "../../gone"])),
       headless: ask(headless),
     }).toEqual({
       refused: [none, none, none],
@@ -1605,7 +1605,7 @@ describe("GitRepository.status", () => {
           off: { "run.sh": "modified", "a.log": "untracked", "a.txt": "untracked" },
           on: { "run.sh": "modified", "a.log": "ignored", "a.txt": "untracked" },
         },
-        byLink: { git: status, off: none, on: none },
+        byLink: modeOff,
         otherHome: modeOff,
         byPrefix: modeOff,
         noEndQuote: { git: 128, off: none, on: none },

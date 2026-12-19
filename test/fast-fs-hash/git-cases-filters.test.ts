@@ -431,6 +431,12 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     configure(`${root}/sub`, config);
     cases.puts(root, { "sub/g": "b\n" });
 
+    const apart = cases.repo({ "d/f": "ABC\n" });
+    const tree = `${cases.dir}/apart-tree`;
+    cases.puts(tree, { "d/f": "abd\n" });
+    cases.puts(apart, { ".git/info/attributes": "* filter=x\n" });
+    configure(apart, { ...config, "core.worktree": tree });
+
     /** What each program was given, but for what a shell sets and what asks git itself to write no index. */
     const seen = () =>
       logged()
@@ -459,6 +465,9 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       [root, { GIT_DIR: ".git" }],
       [root, { GIT_DIR: `${root}/.git` }],
       [cases.dir, { GIT_DIR: `${root}/.git`, GIT_WORK_TREE: root }],
+      [apart, {}],
+      [tree, { GIT_DIR: `${apart}/.git` }],
+      [`${tree}/d`, { GIT_DIR: `${apart}/.git` }],
       [root, { GIT_WORK_TREE: "." }],
       [root, { GIT_WORK_TREE: root }],
       [root, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.worktree", GIT_CONFIG_VALUE_0: root }],
@@ -471,7 +480,8 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       const says = await cases.ask(folder, ["status", "--porcelain", "-z", "-uno", "--no-renames"], own);
       expect(listed?.toString(), folder).toEqual(says?.toString());
       expect(ours, `${folder} ${JSON.stringify(more)}`).toEqual(seen());
-      const alone = folder.startsWith(linked) || folder.endsWith("/sub"); // else the submodule's program too
+      // else the submodule's program too
+      const alone = [linked, apart, tree].some((at) => folder.startsWith(at)) || folder.endsWith("/sub");
       expect(ours).toHaveLength(alone ? 1 : 2);
     }
   });

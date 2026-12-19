@@ -313,9 +313,6 @@ describe("GitRepository.tracked", () => {
   }
   const untellable: Case[] = [
     ["an index cut short after its first entry", alter((index) => index.subarray(0, 12 + 72 + 20))],
-    ["a bare repository", configure("[core]\n\tbare = true\n")],
-    ["a work tree elsewhere", configure("[core]\n\tworktree = ../a\n")],
-    ["a home named by a relative path", () => {}, { env: { ...ENV, HOME: "home" } }],
     ["an absolute folder", () => {}, { folders: ["/n"] }],
   ];
   const cases: [string, boolean, Case[1], Case[2]?][] = [
@@ -345,13 +342,14 @@ describe("GitRepository.tracked", () => {
     expect(await new GitRepository({ root: copy(), env: ENV }).tracked({ indexFile })).toBeNull();
   });
 
-  it("answers null without a repository, in the .git folder and in a bare one, and looks above a .git that is none", () => {
+  it("answers null without a repository, lists the index in the .git folder and a bare one, and looks above a .git that is none", () => {
     const top = copy();
     git(top, ["init", "-q", "--bare", "bare"]);
     expect(answered(join(TMP_DIR, "home"))).toBeNull();
     expect(answered(join(top, "gone"))).toBeNull();
-    expect(answered(join(top, ".git"))).toBeNull();
-    expect(answered(join(top, "bare", "refs"))).toBeNull();
+    expect(answered(join(top, ".git"))).toBe(listed(top));
+    expect(answered(join(top, "bare", "refs"))).toBe("");
+    expect(answered(join(top, ".git"), { unchecked: true })).toBeNull(); // asks the work tree
     mkdirSync(join(top, "a", ".git"));
     expect(answered(join(top, "a"))).toBe(listed(top));
   });

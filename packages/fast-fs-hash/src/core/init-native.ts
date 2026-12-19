@@ -55,8 +55,8 @@ export interface NativeGitEnv {
   attrNoSystem: string;
   /** GIT_DISCOVERY_ACROSS_FILESYSTEM, a git boolean; empty when unset. */
   acrossFilesystem: string;
-  /** PATH: the git whose system files are read. */
-  path: string;
+  /** PATH: the git whose system files are read; null when unset. */
+  path: string | null;
   /** DEVELOPER_DIR: the developer folder Apple's `/usr/bin/git` runs from. */
   developerDir: string;
   /** GIT_CEILING_DIRECTORIES; empty when unset. */
@@ -70,33 +70,45 @@ export interface NativeGitEnv {
 export interface NativeGitRepositoryEnv extends NativeGitEnv {
   /** GIT_DIR. */
   gitDir: string | undefined;
-  /** GIT_COMMON_DIR. */
-  commonDir: string | undefined;
   /** GIT_WORK_TREE. */
   workTree: string | undefined;
+  /** PWD, by which git names the folder it is in where the two are one. */
+  pwd: string | undefined;
   /** GIT_INDEX_FILE. */
   indexFile: string | undefined;
+  /** TZ. */
+  timeZone: string | undefined;
+  /** `undefined`: not one of them is set, as nearly always. */
+  rare: NativeGitRareEnv | undefined;
+}
+
+/** The variables few environments set, apart so that native code looks for one field and not for each. */
+export interface NativeGitRareEnv {
+  /** GIT_COMMON_DIR. */
+  commonDir: string | undefined;
+  /** GIT_CONFIG, the file `git config` lists alone. */
+  configFile: string | undefined;
+  /** GIT_REFERENCE_BACKEND, the format of the refs and the folder they are in. */
+  refStorage: string | undefined;
   /** GIT_OBJECT_DIRECTORY. */
   objects: string | undefined;
   /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
   alternates: string | undefined;
-  /** GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, empty for one not set;
-   *  `undefined`: none is. */
-  pathspecs: readonly string[] | undefined;
   /** GIT_GRAFT_FILE. */
   graftFile: string | undefined;
   /** GIT_SHALLOW_FILE. */
   shallowFile: string | undefined;
   /** GIT_REPLACE_REF_BASE; `null`: git replaces no object. */
   replaceBase: string | null | undefined;
-  /** TZ. */
-  timeZone: string | undefined;
+  /** GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, empty for one not set;
+   *  `undefined`: none is. */
+  pathspecs: readonly string[] | undefined;
   /** GIT_TEST_DATE_NOW. */
   dateNow: string | undefined;
-  /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's; empty when unset. */
-  otherOwner: string;
-  /** SUDO_UID: whose repositories root opens beside its own; empty when unset. */
-  sudoUser: string;
+  /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's. */
+  otherOwner: string | undefined;
+  /** SUDO_UID: whose repositories root opens beside its own. */
+  sudoUser: string | undefined;
 }
 
 /** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */
@@ -191,8 +203,6 @@ export type NativeGitShortIdArgs = [
   revision: string,
   /** 0 = `core.abbrev`'s. */
   length: number,
-  /** Whether refs are read elsewhere: then only a full id of the repository's hash answers. */
-  refsElsewhere: boolean,
 ];
 
 /** What gitInfo gives: folders absolute and `/`-separated, `top` null without a work tree. */

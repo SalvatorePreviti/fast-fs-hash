@@ -42,13 +42,28 @@ namespace fast_fs_hash {
     return all;
   }
 
+  /** GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, each "" when not set. */
+  inline GitPathspecEnv git_pathspec_env_(const Napi::Array & set) {
+    GitPathspecEnv pathspecs;
+    bool * const flags[]{&pathspecs.literal, &pathspecs.glob, &pathspecs.noglob, &pathspecs.icase};
+    for (uint32_t i = 0; i < std::size(flags); ++i) {
+      const Napi::Value text = set.Get(i);
+      const std::optional<bool> truth =
+        git_config_truth_(text.IsString() ? text.As<Napi::String>().Utf8Value() : std::string());
+      *flags[i] = truth.value_or(false);
+      pathspecs.refused = pathspecs.refused || !truth;
+    }
+    pathspecs.refused = pathspecs.refused || (pathspecs.glob && pathspecs.noglob) ||
+      (pathspecs.literal && (pathspecs.glob || pathspecs.icase));
+    return pathspecs;
+  }
+
   /** `value`'s home, xdgConfigHome, configGlobal and configSystem (absent: unset), noSystem, attrNoSystem, path,
    *  developerDir and ceilings; anything but a string is unset, as the JS spells an unset variable "", but for the
    *  places of the repository, where git fails on "". The system files are git's (git_system_files_ finds them).
    *  config: GIT_CONFIG_PARAMETERS, then the keys and values GIT_CONFIG_COUNT counts; null where git fails on these. */
   inline GitEnv git_env_from_js(const Napi::Object & value) {
-    const auto place = [&value](const char * name) -> std::optional<std::string> {
-      const Napi::Value item = value.Get(name);
+    const auto place = [](const Napi::Value & item) -> std::optional<std::string> {
       if (!item.IsString()) {
         return std::nullopt;
       }
@@ -67,49 +82,45 @@ namespace fast_fs_hash {
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
     const std::string noSystem = str(value.Get("noSystem"));
-    GitPathspecEnv pathspecs;
-    if (const Napi::Value set = value.Get("pathspecs"); set.IsArray()) {
-      const auto list = set.As<Napi::Array>();
-      bool * const flags[]{&pathspecs.literal, &pathspecs.glob, &pathspecs.noglob, &pathspecs.icase};
-      for (uint32_t i = 0; i < std::size(flags); ++i) {
-        const std::optional<bool> truth = git_config_truth_(str(list.Get(i)));
-        *flags[i] = truth.value_or(false);
-        pathspecs.refused = pathspecs.refused || !truth;
-      }
-      pathspecs.refused = pathspecs.refused || (pathspecs.glob && pathspecs.noglob) ||
-        (pathspecs.literal && (pathspecs.glob || pathspecs.icase));
-    }
     GitEnv env{
       .home = str(value.Get("home")),
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
       .configGlobal = str(global),
       .hasConfigGlobal = global.IsString(),
-      .path = str(value.Get("path")),
+      .path = given(value.Get("path")),
       .developerDir = str(value.Get("developerDir")),
-      .ceilings = place("ceilings").value_or(std::string()),
-      .gitDir = place("gitDir"),
-      .commonDir = place("commonDir"),
-      .workTree = place("workTree"),
-      .indexFile = place("indexFile"),
-      .objects = place("objects"),
-      .alternates = str(value.Get("alternates")),
-      .graftFile = place("graftFile"),
-      .shallowFile = place("shallowFile"),
+      .pwd = str(value.Get("pwd")),
+      .ceilings = place(value.Get("ceilings")).value_or(std::string()),
+      .gitDir = place(value.Get("gitDir")),
+      .workTree = place(value.Get("workTree")),
+      .indexFile = place(value.Get("indexFile")),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_truth_(noSystem).value_or(false),
       .attrNoSystem = git_config_truth_(str(value.Get("attrNoSystem"))),
-      .pathspecs = pathspecs,
       .acrossFilesystem = git_config_truth_(str(value.Get("acrossFilesystem"))),
-      .otherOwner = str(value.Get("otherOwner")),
-      .sudoUser = str(value.Get("sudoUser")),
       .timeZone = given(value.Get("timeZone")),
-      .dateNow = given(value.Get("dateNow")),
     };
-    if (const Napi::Value base = value.Get("replaceBase"); base.IsNull()) {  // absent: git's own
-      env.replaceBase.reset();
-    } else if (base.IsString()) {
-      env.replaceBase = str(base);
+    if (const Napi::Value set = value.Get("rare"); set.IsObject()) {
+      const auto rare = set.As<Napi::Object>();
+      env.commonDir = place(rare.Get("commonDir"));
+      env.configFile = given(rare.Get("configFile"));
+      env.refStorage = given(rare.Get("refStorage"));
+      env.objects = place(rare.Get("objects"));
+      env.alternates = str(rare.Get("alternates"));
+      env.dateNow = given(rare.Get("dateNow"));
+      env.otherOwner = str(rare.Get("otherOwner"));
+      env.sudoUser = str(rare.Get("sudoUser"));
+      env.graftFile = place(rare.Get("graftFile"));
+      env.shallowFile = place(rare.Get("shallowFile"));
+      if (const Napi::Value base = rare.Get("replaceBase"); base.IsNull()) {  // absent: git's own
+        env.replaceBase.reset();
+      } else if (base.IsString()) {
+        env.replaceBase = str(base);
+      }
+      if (const Napi::Value flags = rare.Get("pathspecs"); flags.IsArray()) {
+        env.pathspecs = git_pathspec_env_(flags.As<Napi::Array>());
+      }
     }
 #ifdef _WIN32
     // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for

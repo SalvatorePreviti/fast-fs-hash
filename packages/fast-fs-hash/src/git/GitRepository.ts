@@ -8,7 +8,6 @@ import type {
   NativeGitChangesArgs,
   NativeGitConfigFiles,
   NativeGitDiffArgs,
-  NativeGitHistoryArgs,
   NativeGitInfo,
   NativeGitLog,
   NativeGitRepository,
@@ -330,11 +329,15 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - the repository is another user's and no `safe.directory` names it, or is found by its own folder where
  *   `safe.bareRepository` is `explicit` (git 3's default, not followed): by the config of the system, the user and the
  *   environment, and not where `GIT_DIR` names the repository. {@link config} too, where git lists the user's files;
- * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
- *   `refStorage` with a path);
- * - `GIT_COMMON_DIR` names another repository's, where git itself reads half of each;
- * - `core.worktree` leads to no folder, or the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what
- *   `git -c` hands the commands it runs) add to the config are ones git refuses. Every method follows the others;
+ * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`), or
+ *   `GIT_REFERENCE_BACKEND` names a format of refs git does not know. A folder of the refs it or `refStorage` names is
+ *   followed, as git 2.56 does;
+ * - `GIT_COMMON_DIR` is relative and git goes from `root` to another folder as it starts, to the top of the work tree
+ *   that holds `root` or to the one whose `.git` it found, and reads it from both;
+ * - `core.worktree` leads nowhere: a relative one, from the git directory, to no folder, or an absolute one below a
+ *   missing folder. Where only its own folder is missing, as for `GIT_WORK_TREE`, what needs no work tree answers;
+ * - the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the
+ *   config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
  *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
@@ -345,8 +348,12 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `core.bigFileThreshold`, which git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and,
  *   for `status` and `changes`, a `diff.orderFile` git cannot read.
  *
- * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
- * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
+ * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
+ * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
+ * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository;
+ * but outside it they give no answer where git, once it goes there, reads another config: the environment names the
+ * user's files by a relative path, or a `gitdir:` include matches by one spelling of the folder. Nor do they where
+ * `GIT_COMMON_DIR` is relative and leads from there to another folder.
  *
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
@@ -530,14 +537,12 @@ export class GitRepository {
    * @throws TypeError when `folders` is no array of strings.
    */
   public async tracked(options?: GitTrackedOptions): Promise<Buffer | null> {
-    const args = this.#trackedArgs(options);
-    return args && gitTracked(this.#native, ...args);
+    return gitTracked(this.#native, ...this.#trackedArgs(options));
   }
 
   /** {@link tracked} on the JS thread. */
   public trackedSync(options?: GitTrackedOptions): Buffer | null {
-    const args = this.#trackedArgs(options);
-    return args && gitTrackedSync(this.#native, ...args);
+    return gitTrackedSync(this.#native, ...this.#trackedArgs(options));
   }
 
   /**
@@ -556,14 +561,12 @@ export class GitRepository {
    * @throws TypeError when `folders` is no array of strings.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
-    const args = this.#untrackedArgs(options);
-    return args && gitUntracked(this.#native, ...args);
+    return gitUntracked(this.#native, ...this.#untrackedArgs(options));
   }
 
   /** {@link untracked} on the JS thread. */
   public untrackedSync(options?: GitUntrackedOptions): Buffer | null {
-    const args = this.#untrackedArgs(options);
-    return args && gitUntrackedSync(this.#native, ...args);
+    return gitUntrackedSync(this.#native, ...this.#untrackedArgs(options));
   }
 
   /**
@@ -585,7 +588,7 @@ export class GitRepository {
    *   index's blob of a changed file replaced under `core.sparseCheckout`, or, of a file with CRLF line ends, a
    *   `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read;
-   * - the environment has git read other refs, objects or attributes;
+   * - the environment sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative `GIT_OBJECT_DIRECTORY`;
    * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a
    *   `prefix:` that goes past its first wildcard or stands with `icase`, which are not covered;
    * - untracked files are asked for by a pathspec left with an empty part (`:(top)a//b`) and the folder before that
@@ -619,16 +622,19 @@ export class GitRepository {
    * Every entry of the config in the order git reads them, as `git config --list` prints them: the system's, the user's
    * and the repository's files, then the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS`, what each
    * includes where it stands. A key set several times is listed each time: git takes the last one of a single value.
+   * Where the environment sets `GIT_CONFIG`, that file alone, its includes not followed.
    * `null`, never a part of the list, where
    * - a file cannot be parsed or read (but one of the user's own that it may not read), or holds a NUL; with `local`
    *   the repository has none;
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
-   *   tell where it is installed (never on Windows), or a `gitdir:` that matches only one spelling of the folder. A
-   *   condition git 2.56 does not know never holds;
+   *   tell where it is installed (never on Windows), or on Windows a `gitdir:` that matches only one spelling of the
+   *   folder. A condition git 2.56 does not know never holds;
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
-   * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
-   *   told on Windows;
-   * - the environment sets `GIT_CONFIG`, or names a home or a config file by a relative path;
+   * - the `git` on `PATH` does not tell where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
+   *   unset: it is a script that does more than `exec` another, or a relative or an empty folder comes before it, and
+   *   never on Windows. With no `git` there the file is `/etc/gitconfig`; with no `PATH`, git is looked for where
+   *   `exec` looks;
+   * - the environment sets `GIT_CONFIG` and `local` is asked, which git refuses together, or it names `-`, git's input;
    * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
    *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,
    *   `core.hooksPath` too. Any other it refuses is listed, as git does;
@@ -640,14 +646,12 @@ export class GitRepository {
    * ```
    */
   public async config(options?: GitConfigOptions): Promise<GitConfigEntry[] | null> {
-    const of = configFilesOf(options);
-    return this.#env.configElsewhere ? null : gitConfig(this.#native, of);
+    return gitConfig(this.#native, configFilesOf(options));
   }
 
   /** {@link config} on the JS thread. */
   public configSync(options?: GitConfigOptions): GitConfigEntry[] | null {
-    const of = configFilesOf(options);
-    return this.#env.configElsewhere ? null : gitConfigSync(this.#native, of);
+    return gitConfigSync(this.#native, configFilesOf(options));
   }
 
   /**
@@ -658,8 +662,7 @@ export class GitRepository {
    *
    * A ref is `null` where there is none: for an object id, an expression (`main~2`), a name git refuses, or a ref that
    * holds no object id. The object is not looked for. The whole answer is `null` also where the repository's own config
-   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, a name is not valid UTF-8, or
-   * `GIT_REFERENCE_BACKEND` is set.
+   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, or a name is not valid UTF-8.
    *
    * @example
    * ```ts
@@ -669,12 +672,12 @@ export class GitRepository {
    * ```
    */
   public async refs(names: readonly string[]): Promise<(GitRef | null)[] | null> {
-    return this.#env.refsElsewhere ? null : refsOf(await gitRefs(this.#native, names));
+    return refsOf(await gitRefs(this.#native, names));
   }
 
   /** {@link refs} on the JS thread. */
   public refsSync(names: readonly string[]): (GitRef | null)[] | null {
-    return this.#env.refsElsewhere ? null : refsOf(gitRefsSync(this.#native, names));
+    return refsOf(gitRefsSync(this.#native, names));
   }
 
   /**
@@ -685,14 +688,14 @@ export class GitRepository {
   public async refList(options?: GitRefListOptions): Promise<GitRef[] | null> {
     refusePath(options, "prefix");
     const prefix = options?.prefix ?? DEFAULT_PREFIX;
-    return this.#env.refsElsewhere ? null : refListOf(await gitRefList(this.#native, prefix));
+    return refListOf(await gitRefList(this.#native, prefix));
   }
 
   /** {@link refList} on the JS thread. */
   public refListSync(options?: GitRefListOptions): GitRef[] | null {
     refusePath(options, "prefix");
     const prefix = options?.prefix ?? DEFAULT_PREFIX;
-    return this.#env.refsElsewhere ? null : refListOf(gitRefListSync(this.#native, prefix));
+    return refListOf(gitRefListSync(this.#native, prefix));
   }
 
   /**
@@ -701,12 +704,12 @@ export class GitRepository {
    * `core.ignoreCase` the environment may set.
    */
   public async worktrees(): Promise<GitWorktree[] | null> {
-    return this.#env.refsElsewhere ? null : worktreesOf(await gitWorktrees(this.#native));
+    return worktreesOf(await gitWorktrees(this.#native));
   }
 
   /** {@link worktrees} on the JS thread. */
   public worktreesSync(): GitWorktree[] | null {
-    return this.#env.refsElsewhere ? null : worktreesOf(gitWorktreesSync(this.#native));
+    return worktreesOf(gitWorktreesSync(this.#native));
   }
 
   /**
@@ -729,23 +732,21 @@ export class GitRepository {
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
    * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or
-   *   git's install folder, or relative with no work tree; or the last names no file git reads, where a change is
-   *   found;
+   *   git's install folder; or the last names no file git reads, where a change is found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
-   * - the environment sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR`, `GIT_REFERENCE_BACKEND` or a relative
-   *   `GIT_OBJECT_DIRECTORY`;
+   * - the environment sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative `GIT_OBJECT_DIRECTORY`;
    * - against the index or the work tree under `core.sparseCheckout`, lines are counted, or deleted files compared
    *   with added ones for `renames`, where the blob the index has of a changed file is replaced;
    * - a name in `folders` is empty, absolute, or leads out of the top by `..`;
-   * - for the index: there is no work tree, or the index cannot be read;
+   * - for the index: it cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
    *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
-   *   `core.bigFileThreshold` is set at all, or no `git` on `PATH` tells where the system's config is (never told on
-   *   Windows), `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset; for `"hunks"`, `diff.indentHeuristic` is false, or
+   *   `core.bigFileThreshold` is set at all, or {@link config} cannot tell where the system's config is, by the
+   *   `git` on `PATH`; for `"hunks"`, `diff.indentHeuristic` is false, or
    *   a submodule is counted and the last value of `diff.submodule` git knows is `diff`.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
@@ -814,9 +815,6 @@ export class GitRepository {
    * than 2^31 seconds (68 years) in weeks or less, has a larger number that is no time in seconds from 1970 to 2099, or
    * is in the local time zone with `TZ` of `env` not the process's own (on Windows: set).
    *
-   * `null` for the whole, here and in each method that takes a revision, also where the environment sets
-   * `GIT_REFERENCE_BACKEND`.
-   *
    * @example
    * ```ts
    * const [head, fork] = (await repository.resolve(["HEAD", "main~3"])) ?? [];
@@ -824,14 +822,12 @@ export class GitRepository {
    * @throws TypeError when `revisions` is no array.
    */
   public async resolve(revisions: readonly string[]): Promise<(string | null | undefined)[] | null> {
-    const args = this.#revisionsArgs(revisions);
-    return args && idsOf(await gitResolve(...args));
+    return idsOf(await gitResolve(...this.#revisionsArgs(revisions)));
   }
 
   /** {@link resolve} on the JS thread. */
   public resolveSync(revisions: readonly string[]): (string | null | undefined)[] | null {
-    const args = this.#revisionsArgs(revisions);
-    return args && idsOf(gitResolveSync(...args));
+    return idsOf(gitResolveSync(...this.#revisionsArgs(revisions)));
   }
 
   /**
@@ -840,14 +836,12 @@ export class GitRepository {
    * @throws TypeError when `revisions` is no array.
    */
   public async read(revisions: readonly string[]): Promise<(GitObject | null | undefined)[] | null> {
-    const args = this.#revisionsArgs(revisions);
-    return args && objectsOf(await gitRead(...args));
+    return objectsOf(await gitRead(...this.#revisionsArgs(revisions)));
   }
 
   /** {@link read} on the JS thread. */
   public readSync(revisions: readonly string[]): (GitObject | null | undefined)[] | null {
-    const args = this.#revisionsArgs(revisions);
-    return args && objectsOf(gitReadSync(...args));
+    return objectsOf(gitReadSync(...this.#revisionsArgs(revisions)));
   }
 
   /**
@@ -858,14 +852,12 @@ export class GitRepository {
    * @throws TypeError when `folders` is no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
-    const args = this.#treeArgs(revision, options);
-    return args && gitTree(...args);
+    return gitTree(...this.#treeArgs(revision, options));
   }
 
   /** {@link tree} on the JS thread. */
   public treeSync(revision: string, options?: GitTreeOptions): Buffer | null {
-    const args = this.#treeArgs(revision, options);
-    return args && gitTreeSync(...args);
+    return gitTreeSync(...this.#treeArgs(revision, options));
   }
 
   /**
@@ -874,14 +866,12 @@ export class GitRepository {
    * is missing or damaged.
    */
   public async mergeBases(left: string, right: string): Promise<string[] | null> {
-    const args = this.#historyArgs();
-    return args && linesOf(await gitMergeBases(...args, left, right));
+    return linesOf(await gitMergeBases(this.#native, left, right));
   }
 
   /** {@link mergeBases} on the JS thread. */
   public mergeBasesSync(left: string, right: string): string[] | null {
-    const args = this.#historyArgs();
-    return args && linesOf(gitMergeBasesSync(...args, left, right));
+    return linesOf(gitMergeBasesSync(this.#native, left, right));
   }
 
   /**
@@ -889,14 +879,12 @@ export class GitRepository {
    * {@link mergeBases}.
    */
   public async isAncestor(ancestor: string, commit: string): Promise<boolean | null> {
-    const args = this.#historyArgs();
-    return args && isOf(await gitIsAncestor(...args, ancestor, commit));
+    return isOf(await gitIsAncestor(this.#native, ancestor, commit));
   }
 
   /** {@link isAncestor} on the JS thread. */
   public isAncestorSync(ancestor: string, commit: string): boolean | null {
-    const args = this.#historyArgs();
-    return args && isOf(gitIsAncestorSync(...args, ancestor, commit));
+    return isOf(gitIsAncestorSync(this.#native, ancestor, commit));
   }
 
   /**
@@ -905,14 +893,12 @@ export class GitRepository {
    * `null` as {@link mergeBases}.
    */
   public async aheadBehind(left: string, right: string): Promise<GitAheadBehind | null> {
-    const args = this.#historyArgs();
-    return args && aheadBehindOf(await gitAheadBehind(...args, left, right));
+    return aheadBehindOf(await gitAheadBehind(this.#native, left, right));
   }
 
   /** {@link aheadBehind} on the JS thread. */
   public aheadBehindSync(left: string, right: string): GitAheadBehind | null {
-    const args = this.#historyArgs();
-    return args && aheadBehindOf(gitAheadBehindSync(...args, left, right));
+    return aheadBehindOf(gitAheadBehindSync(this.#native, left, right));
   }
 
   /**
@@ -922,14 +908,12 @@ export class GitRepository {
    * the way is missing or damaged, or `message` is to be searched in one encoded otherwise than in UTF-8 or ISO-8859-1.
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
-    const args = this.#logArgs(options);
-    return args && linesOf(await gitLog(...args));
+    return linesOf(await gitLog(...this.#logArgs(options)));
   }
 
   /** {@link log} on the JS thread. */
   public logSync(options?: GitLogOptions): string[] | null {
-    const args = this.#logArgs(options);
-    return args && linesOf(gitLogSync(...args));
+    return linesOf(gitLogSync(...this.#logArgs(options)));
   }
 
   /**
@@ -938,16 +922,14 @@ export class GitRepository {
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
     refusePath(options, "prefix");
-    const args = this.#historyArgs();
-    const refs = args && (await gitMergedInto(...args, options?.prefix ?? DEFAULT_PREFIX, revision));
+    const refs = await gitMergedInto(this.#native, options?.prefix ?? DEFAULT_PREFIX, revision);
     return refListOf(refs && refs.toString());
   }
 
   /** {@link mergedInto} on the JS thread. */
   public mergedIntoSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
     refusePath(options, "prefix");
-    const args = this.#historyArgs();
-    const refs = args && gitMergedIntoSync(...args, options?.prefix ?? DEFAULT_PREFIX, revision);
+    const refs = gitMergedIntoSync(this.#native, options?.prefix ?? DEFAULT_PREFIX, revision);
     return refListOf(refs && refs.toString());
   }
 
@@ -980,8 +962,7 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const [folders, pathspecs] = askedOf(options);
-    const { refsElsewhere, diffElsewhere } = this.#env;
-    return refsElsewhere || diffElsewhere ? null : [untracked, folders, options?.renames ?? false, pathspecs];
+    return this.#env.diffElsewhere ? null : [untracked, folders, options?.renames ?? false, pathspecs];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
@@ -998,12 +979,7 @@ export class GitRepository {
     }
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
-    const { refsElsewhere, diffElsewhere } = this.#env;
-    if (
-      diffElsewhere ||
-      refsElsewhere || // refs where this does not read, a submodule's HEAD among them
-      from === ""
-    ) {
+    if (this.#env.diffElsewhere || from === "") {
       return null;
     }
     const revision = typeof to === "string" ? to : undefined;
@@ -1015,42 +991,32 @@ export class GitRepository {
   #shortIdArgs(revision: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
     const length = options?.length;
     const digits = length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
-    return [revision, digits, this.#env.refsElsewhere];
+    return [revision, digits];
   }
 
-  /** What each call about revisions starts with. */
-  #historyArgs(): NativeGitHistoryArgs | null {
-    return this.#env.refsElsewhere ? null : [this.#native];
-  }
-
-  #revisionsArgs(revisions: readonly string[]): NativeGitRevisions | null {
+  #revisionsArgs(revisions: readonly string[]): NativeGitRevisions {
     if (!Array.isArray(revisions)) {
       throw new TypeError("expected revisions to be an array");
     }
-    const args = this.#historyArgs();
-    return args && [...args, revisions];
+    return [this.#native, revisions];
   }
 
-  #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree | null {
+  #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree {
     const folders = namesOf(options, "folders");
     const recursive = options?.recursive ?? false;
-    const args = this.#historyArgs();
-    return args && [...args, revision, recursive, folders];
+    return [this.#native, revision, recursive, folders];
   }
 
-  #logArgs(options: GitLogOptions | undefined): NativeGitLog | null {
+  #logArgs(options: GitLogOptions | undefined): NativeGitLog {
     refusePath(options, "from");
     const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
-    const args = this.#historyArgs();
-    return (
-      args && [
-        ...args,
-        listOf(options?.from ?? "HEAD"),
-        listOf(options?.not),
-        options?.firstParent ?? false,
-        limit < 0 ? undefined : Math.min(0xffffffff, limit),
-        options?.message,
-      ]
-    );
+    return [
+      this.#native,
+      listOf(options?.from ?? "HEAD"),
+      listOf(options?.not),
+      options?.firstParent ?? false,
+      limit < 0 ? undefined : Math.min(0xffffffff, limit),
+      options?.message,
+    ];
   }
 }
