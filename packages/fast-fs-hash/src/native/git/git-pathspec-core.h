@@ -30,8 +30,8 @@ namespace fast_fs_hash {
     /** How much of what a folder holds is asked for. */
     enum class Share : uint8_t { NONE, SOME, ALL };  // SOME: maybe none
 
-    /** False where git fails, and for what is not covered: `attr:`, and `prefix:` past a wildcard. `specs`: one at
-     *  least. */
+    /** False where git fails, and for what is not covered: `attr:`, and `prefix:` past a wildcard or with `icase`.
+     *  `specs`: one at least. */
     bool read(const std::vector<std::string> & specs, const GitSettings & settings, const GitPathspecEnv & env) {
       if (env.refused) {
         return false;
@@ -83,8 +83,10 @@ namespace fast_fs_hash {
           return item.globs(name);
         }
         Item rest;
-        // Of one whose only wildcard is a `*` git passes over the next byte for it, the `*` in the folder's name or not
-        rest.text = (item.wild == Wild::END ? "*" : "") + item.text.substr(folder + (item.wild == Wild::END ? 1 : 0));
+        // Of one whose only wildcard is one `*` git passes over the next byte for it, the `*` in the folder's name or
+        // not
+        const bool skips = item.wild == Wild::END && item.text[item.plain + 1] != '*';
+        rest.text = (skips ? "*" : "") + item.text.substr(folder + (skips ? 1 : 0));
         rest.fold = item.fold;
         rest.glob = item.glob;
         setWild_(rest);
@@ -124,7 +126,10 @@ namespace fast_fs_hash {
         }
         best = std::max(best, rank);
       }
-      return best == NO ? Share::NONE : best == LEADS ? Share::SOME : Share::ALL;
+      if (best == LEADS) {
+        return std::min(this->below(folder), Share::SOME);  // git opens it, for nothing where that is NONE
+      }
+      return best == NO ? Share::NONE : Share::ALL;
     }
 
     /** The folder all that is asked for lies in, `/` at its end, empty for the top: git status opens it by this name,
@@ -161,7 +166,6 @@ namespace fast_fs_hash {
     struct Item {
       std::string text;
       size_t plain = 0;  // its bytes before the first wildcard, equal in what it matches: the others are `wild`
-      size_t cased = 0;  // of these, those `fold` does not reach
       Wild wild = Wild::NONE;
       bool excludes = false;
       bool fold = false;
@@ -173,9 +177,7 @@ namespace fast_fs_hash {
 
       /** Whether the first `size` bytes of `name` and the text are the same. */
       bool starts(const std::string & name, size_t size) const noexcept {
-        return watch_equal_n(this->text.data(), name.data(), size, this->fold) &&
-          (this->cased == 0 ||
-           this->text.compare(0, std::min(size, this->cased), name, 0, std::min(size, this->cased)) == 0);
+        return watch_equal_n(this->text.data(), name.data(), size, this->fold);
       }
 
       /** Whether the text, taken as it is, is `name` or a folder above it. */
@@ -334,13 +336,12 @@ namespace fast_fs_hash {
       }
       item.excludes = magic.excludes;
       item.fold = magic.fold || env.icase;
-      item.cased = static_cast<size_t>(std::max(magic.prefix, 0));
       item.glob = glob;
       item.plain = item.text.size();
       if (!literal) {
         setWild_(item);
       }
-      return item.cased <= item.plain;
+      return magic.prefix <= 0 || (!item.fold && static_cast<size_t>(magic.prefix) <= item.plain);
     }
 
     /** `name` as git has it from the top: what normalizes it, or takes an absolute one by the top it leads to. */
@@ -359,13 +360,14 @@ namespace fast_fs_hash {
       }
 #endif
       std::string rest = name.substr(root);
-      if (!git_normal_name_(rest) || rest.empty() || !settings.hasTree()) {
-        return false;  // the top is no root
+      std::string top = settings.place->top;
+      if (!git_normal_name_(rest) || settings.top.empty() || settings.top != top) {
+        return false;
       }
       const bool folder = rest.ends_with('/');
       rest.resize(rest.size() - (folder ? 1 : 0));
       name.replace(root, std::string::npos, rest);
-      std::string top = settings.place->top;
+      top.resize(top.size() - (top.ends_with('/') ? 1 : 0));  // a root's
       GitNameComposer(settings.config.precomposeUnicode).compose(top);
       if (!GitAskedPaths(top, top, settings.config.ignoreCase == 1, settings.config.precomposeUnicode).take(name)) {
         return false;
@@ -423,7 +425,7 @@ namespace fast_fs_hash {
         if (item.excludes) {
           continue;
         }
-        const size_t plain = item.fold ? item.cased : item.plain;
+        const size_t plain = item.fold ? 0 : item.plain;
         if (first == nullptr) {
           first = &item;
           size = plain;

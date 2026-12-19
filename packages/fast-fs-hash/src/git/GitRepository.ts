@@ -527,11 +527,13 @@ export class GitRepository {
    *   repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes;
    * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a
-   *   `prefix:` that goes past its first wildcard, which are not covered; or one left with an empty part
-   *   (`:(top)a//b`) has git status end where an untracked name is looked for.
+   *   `prefix:` that goes past its first wildcard or stands with `icase`, which are not covered;
+   * - untracked files are asked for by a pathspec left with an empty part (`:(top)a//b`) and the folder before that
+   *   part is there: git status fails of it, or lists nothing.
    *
    * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
-   * read as git has them, never `folders`.
+   * read as git has them, never `folders`. In a folder a sparse index holds as one entry, `pathspecs` and `folders`
+   * find what they name as git does with `index.sparse` false: with it git lists nothing there.
    *
    * @example
    * ```ts
@@ -696,7 +698,8 @@ export class GitRepository {
    *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
    *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`);
-   * - a pathspec is one git refuses, or not covered: those {@link changes} names, read by the same environment.
+   * - a pathspec is one git refuses, or not covered: those {@link changes} names, read by the same environment
+   *   and as there in a sparse index.
    *
    * @example
    * ```ts

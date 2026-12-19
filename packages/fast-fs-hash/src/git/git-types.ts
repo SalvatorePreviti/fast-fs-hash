@@ -140,7 +140,8 @@ export interface GitChangesOptions {
   folders?: readonly string[] | undefined;
   /** Git's pathspecs, what comes after `--` in `git status`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
    *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
-   *  everything. Not beside `folders`. Default everything. See {@link GitRepository.changes} for what has no answer. */
+   *  everything. Not beside `folders`. Default everything. See {@link GitRepository.changes} for what has no answer,
+   *  and for a sparse index. */
   pathspecs?: readonly string[] | undefined;
   /** `true`: the renames `git status` finds without being asked, as `status.renames`, else `diff.renames`, and the
    *  same two's `renameLimit` have it: none under `false`, copies too under `copies`. An entry renamed (`R`) or copied
@@ -239,7 +240,7 @@ export interface GitDiffOptions {
   /** Git's pathspecs, what comes after `--` in `git diff`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
    *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
    *  everything. A rename is told only where both its names are asked for. Not beside `folders`. Default everything.
-   *  See {@link GitRepository.diff} for what has no answer. */
+   *  See {@link GitRepository.changes} for what has no answer, and for a sparse index. */
   pathspecs?: readonly string[] | undefined;
 }
 

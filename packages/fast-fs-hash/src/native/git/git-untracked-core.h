@@ -631,9 +631,15 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Every folder asked: what leads to those to open is known from here on. */
+    /** Every folder asked: what leads to those to open is known from here on. One holding a folder not taken is to be
+     *  opened, as that name of it was not looked for. */
     void settle() {
       const std::vector<GitUntrackedIndex::Folder> & folders = this->index_.folders();
+      for (uint32_t at = 1; at < folders.size(); ++at) {
+        if (!this->taken_[at]) {
+          this->open(folders[at].above);
+        }
+      }
       std::vector<bool> led(folders.size());
       for (const uint32_t folder : this->asked_) {
         for (uint32_t at = folder; this->more_[folder].load(std::memory_order_relaxed) && at != 0 && !led[at];

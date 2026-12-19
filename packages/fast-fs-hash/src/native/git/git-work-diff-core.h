@@ -31,6 +31,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #ifndef _WIN32
@@ -74,6 +75,9 @@ namespace fast_fs_hash {
     /** The answer into `out`, `config` git diff's; false where only git can tell. */
     bool run(std::string & out, const GitDiffConfig & config) {
       if (!this->work_.gather()) {
+        return false;
+      }
+      if (!this->findReplaced_()) {
         return false;
       }
       this->list_();
@@ -354,6 +358,45 @@ namespace fast_fs_hash {
       this->deletes_ = this->deletes_ || staged.toMode == 0;
     }
 
+    /** Into replaced_, the names the index lost whose place on disk an untracked file, or a repository for a file, took
+     *  that is not asked for: with `untracked` git has the two as one change, asked for by what is there now. Such is
+     *  what a `/` at the end of a name asked tells apart. False where only git can tell. */
+    bool findReplaced_() {
+      const GitDiffRecords & staged = this->work_.staged();
+      if (!this->options_.untracked || (this->options_.everything && this->options_.pathspecs.empty())) {
+        return true;
+      }
+      const GitPathspecs * const pathspecs = this->work_.diff().asked;
+      GitTrackedFolders folders;
+      if (
+        pathspecs == nullptr &&
+        !folders.read(this->options_.folders, this->work_.objects().settings->config.precomposeUnicode)
+      ) {
+        return false;
+      }
+      GitUntrackedOptions lost{.everything = false};
+      for (const GitDiffRecord & record : staged.list) {
+        std::string name(staged.nameOf(record));
+        const bool other = record.fromMode != GIT_MODE_GITLINK;
+        if (
+          record.toMode == 0 && record.fromMode != 0 &&
+          !(pathspecs != nullptr ? pathspecs->matches(name, other) : folders.hold(name, other))
+        ) {
+          lost.folders.push_back(std::move(name));
+        }
+      }
+      std::string found;
+      if (!lost.folders.empty() && !git_untracked_run(this->repository_, lost, &this->pool_, found)) {
+        return false;
+      }
+      for (std::string_view left = found; !left.empty();) {
+        const std::string_view name = left.substr(0, left.find('\0'));
+        this->replaced_.emplace(name.substr(0, name.size() - (name.ends_with('/') ? 1 : 0)));
+        left.remove_prefix(name.size() + 1);
+      }
+      return true;
+    }
+
     /** The changes in order, of which files_ are still to be read. */
     void list_() {
       const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
@@ -394,7 +437,9 @@ namespace fast_fs_hash {
           }
           const GitDiffRecord * const old = takesStaged ? &*nextStaged++ : nullptr;
           if (!anyUntracked || second != next) {
-            this->addStaged_(*old);
+            if (!this->replaced_.contains(std::string(next))) {
+              this->addStaged_(*old);
+            }
           } else if ((nextUntracked++)->ends_with('/')) {
             this->addMoved_(next, old, nullptr);
           } else {
@@ -576,6 +621,7 @@ namespace fast_fs_hash {
     ThreadPool & pool_;
     GitChanges & work_;
     GitDiffRecords changes_;
+    std::unordered_set<std::string> replaced_;  // findReplaced_'s
     std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
     std::vector<File> files_;
     Crew * crew_ = nullptr;

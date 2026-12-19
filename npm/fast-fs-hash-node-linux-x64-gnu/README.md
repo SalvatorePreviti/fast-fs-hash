@@ -866,9 +866,13 @@ const sources = await repository.diff({
 | `:(top)src`, `:/src`           | the same, `..`, `.` and `//` not resolved                              |
 
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
-where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), and for `attr:` and a
-`prefix:` past the first wildcard, which are not covered. `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`,
-`GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
+where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:`, and for a `prefix:`
+past the first wildcard or with `icase`, which are not covered. `changes()` is also `null` where it looks for untracked
+files by one with an empty part (`:(top)a//b`) and the folder before that part is there. `GIT_LITERAL_PATHSPECS`,
+`GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
+
+In a folder a sparse index holds as one entry, `pathspecs` and `folders` find what they name, as git does with
+`git -c index.sparse=false`; without it git matches only that entry, and lists nothing in it.
 
 ### Dispose
 
