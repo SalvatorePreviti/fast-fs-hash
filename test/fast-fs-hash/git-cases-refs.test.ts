@@ -153,9 +153,14 @@ describe.each(FORMATS)("GitRepository's refs, %s", (_name, init) => {
     for (const tree of trees.slice(1)) {
       cases.git(dir, "worktree", "add", "-q", "--detach", tree, one);
     }
+    const owned = [
+      ["refs/bisect/bad", "refs/worktree/w"],
+      ["refs/bisect/bad", "refs/rewritten/r"], // the last one the main work tree lacks
+      ["refs/worktree/w"],
+    ];
     for (const [i, tree] of trees.entries()) {
       const oid = i === 1 ? one : two;
-      const own = ["refs/bisect/bad", "refs/worktree/w", "refs/rewritten/r"].slice(0, 3 - i);
+      const own = owned[i]!;
       cases.gitIn(tree, own.map((name) => `create ${name} ${oid}\n`).join(""), "update-ref", "--stdin");
     }
     const kinds = ["HEAD", "refs/bisect/bad", "refs/worktree/w", "refs/rewritten/r"];
@@ -170,9 +175,9 @@ describe.each(FORMATS)("GitRepository's refs, %s", (_name, init) => {
       await cases.expectWorktrees(tree);
     }
     expect(lists).toEqual([
-      ["refs/bisect/bad", "refs/heads/main", "refs/rewritten/r", "refs/worktree/w"],
       ["refs/bisect/bad", "refs/heads/main", "refs/worktree/w"],
-      ["refs/bisect/bad", "refs/heads/main"],
+      ["refs/bisect/bad", "refs/heads/main", "refs/rewritten/r"],
+      ["refs/heads/main", "refs/worktree/w"],
     ]);
   });
 });
