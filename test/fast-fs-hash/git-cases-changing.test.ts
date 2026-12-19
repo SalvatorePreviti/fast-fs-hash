@@ -1,0 +1,101 @@
+import { appendFileSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { GitCases } from "./_git-cases";
+
+const cases = new GitCases("git-cases-changing");
+
+afterAll(() => cases.clean());
+
+const PAST = new Date(1e12);
+
+describe("GitRepository, a file changed while it is read", () => {
+  const SIZE = 48 << 20;
+
+  /** A file that takes a while to hash, as the index has it but for its time, so that its content is read. */
+  function large(): { dir: string; file: string } {
+    const dir = cases.repo({ a: "1\n", big: Buffer.alloc(SIZE, "a line\n"), f: "1\n" });
+    utimesSync(`${dir}/big`, PAST, PAST);
+    return { dir, file: `${dir}/big` };
+  }
+
+  it("status() and changes() judge what is there after the change", async () => {
+    const { dir, file } = large();
+    const repository = cases.repository(dir);
+    for (const wait of [2, 8, 15]) {
+      truncateSync(file, SIZE);
+      utimesSync(file, PAST, PAST);
+      const asked = repository.status([file, `${dir}/f`]);
+      await pause(wait);
+      appendFileSync(file, "more\n");
+      expect(await asked).toEqual(["modified", "clean"]);
+      truncateSync(file, SIZE);
+      utimesSync(file, PAST, PAST);
+      const changes = repository.changes({ renames: wait > 2 });
+      await pause(wait);
+      appendFileSync(file, "more\n");
+      expect((await changes)?.toString()).toBe(" M big\0");
+    }
+  });
+
+  // real wait: the change is to come while another thread reads, which nothing here tells
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, Math.min(2 ** 31 - 1, Math.ceil(ms))));
+
+  /** The milliseconds `ask` takes. */
+  function took(ask: () => unknown): number {
+    const from = performance.now();
+    ask();
+    return performance.now() - from;
+  }
+
+  // The waits are parts of a measured call, to fall in its first read of the file and in its second. One that a busy
+  // machine has fall elsewhere finds an answer as right, though it proves less.
+
+  it("changes() pairs it by one state of it", async () => {
+    const size = 16 << 20;
+    const dir = cases.repo({ old: Buffer.alloc(size, "a line\n") });
+    const repository = cases.repository(dir);
+    unlinkSync(`${dir}/old`);
+    writeFileSync(`${dir}/big`, "");
+    cases.git(dir, "add", "--intent-to-add", "big");
+    const change = () => writeFileSync(`${dir}/big`, Buffer.alloc(size + 7, "a line\n"));
+    change();
+    expect(await cases.expectChanges(dir, undefined, { renames: true })).toEqual([" R big", "old"]);
+    const whole = took(() => repository.changesSync({ renames: true }));
+    for (const part of [0.1, 0.4, 0.6, 0.8]) {
+      change();
+      const asked = repository.changes({ renames: true });
+      await pause(whole * part);
+      appendFileSync(`${dir}/big`, "more\n");
+      expect((await asked)?.toString()).toBe(" R big\0old\0");
+    }
+  });
+
+  it("diff() tells the lines of one state of it", async () => {
+    const dir = large().dir;
+    const repository = cases.repository(dir);
+    const texts = { a: "2\n", big: Buffer.alloc(SIZE, "another\n") };
+    cases.puts(dir, texts);
+    const before = await cases.expectDiff(dir, { format: "numstat" });
+    const whole = took(() => repository.diffSync({ format: "numstat" }));
+    // big is hashed between the two reads of a, from about a quarter to a half of the call: a changed then is found
+    // another once all is hashed, and big changed then by its own hash
+    for (const [name, parts] of [
+      ["a", [0.1, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.7]],
+      ["big", [0.1, 0.35, 0.45]],
+    ] as const) {
+      appendFileSync(`${dir}/${name}`, "more\nlines\n");
+      const after = await cases.expectDiff(dir, { format: "numstat" });
+      expect(after).not.toBe(before);
+      for (const part of parts) {
+        writeFileSync(`${dir}/${name}`, texts[name]);
+        const asked = repository.diff({ format: "numstat" });
+        await pause(whole * part);
+        appendFileSync(`${dir}/${name}`, "more\nlines\n");
+        expect([before, after]).toContain((await asked)?.toString());
+      }
+      writeFileSync(`${dir}/${name}`, texts[name]);
+    }
+  });
+});
