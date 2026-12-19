@@ -363,10 +363,10 @@ namespace fast_fs_hash {
      *  what a `/` at the end of a name asked tells apart. False where only git can tell. */
     bool findReplaced_() {
       const GitDiffRecords & staged = this->work_.staged();
-      if (!this->options_.untracked || (this->options_.everything && this->options_.pathspecs.empty())) {
+      const GitPathspecs * const pathspecs = this->work_.diff().asked;  // null too where they ask for everything
+      if (!this->options_.untracked || (this->options_.everything && pathspecs == nullptr)) {
         return true;
       }
-      const GitPathspecs * const pathspecs = this->work_.diff().asked;
       GitTrackedFolders folders;
       if (
         pathspecs == nullptr &&

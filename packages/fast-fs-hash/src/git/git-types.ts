@@ -240,7 +240,7 @@ export interface GitDiffOptions {
   /** Git's pathspecs, what comes after `--` in `git diff`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
    *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
    *  everything. A rename is told only where both its names are asked for. Not beside `folders`. Default everything.
-   *  See {@link GitRepository.changes} for what has no answer, and for a sparse index. */
+   *  See {@link GitRepository.diff} for what has no answer, and {@link GitRepository.changes} for a sparse index. */
   pathspecs?: readonly string[] | undefined;
 }
 

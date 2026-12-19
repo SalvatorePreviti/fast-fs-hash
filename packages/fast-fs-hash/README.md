@@ -817,7 +817,7 @@ tree or `:(optional)` with a stat that fails but for its absence, where a revisi
 where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
 where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
-`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules), or where the content of a
+`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules, and for a pathspec with an empty part), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
@@ -860,7 +860,7 @@ files by one with an empty part (`:(top)a//b`) and the folder before that part i
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
 
 In a folder a sparse index holds as one entry, `pathspecs` and `folders` find what they name, as git does with
-`git -c index.sparse=false`; without it git matches only that entry, and lists nothing in it.
+`git -c index.sparse=false`; without it git matches only the entry: the folder's own name lists all in it, a name in it nothing.
 
 ### Dispose
 

@@ -533,7 +533,8 @@ export class GitRepository {
    *
    * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
    * read as git has them, never `folders`. In a folder a sparse index holds as one entry, `pathspecs` and `folders`
-   * find what they name as git does with `index.sparse` false: with it git lists nothing there.
+   * find what they name as git does with `index.sparse` false: with it git matches only the entry, so that its
+   * own name lists all in it, and a name in it nothing.
    *
    * @example
    * ```ts
@@ -698,8 +699,8 @@ export class GitRepository {
    *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
    *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`);
-   * - a pathspec is one git refuses, or not covered: those {@link changes} names, read by the same environment
-   *   and as there in a sparse index.
+   * - a pathspec is one git refuses, or not covered: those {@link changes} names, but for one with an empty
+   *   part, read by the same environment and as there in a sparse index.
    *
    * @example
    * ```ts
