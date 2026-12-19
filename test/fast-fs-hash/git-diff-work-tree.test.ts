@@ -63,13 +63,18 @@ function made(files: Readonly<Record<string, string | Buffer>>, init: readonly s
 
 /** Expects git's answer in each form of the options, and gives the statuses and names of those with the untracked. */
 async function every(dir: string, options: GitDiffOptions = {}): Promise<string[]> {
-  await Promise.all(FORMS.map((form) => cases.expectDiff(dir, { ...options, ...form })));
-  return statuses(dir, { untracked: true, ...options });
+  const last = { untracked: true, ...options, format: "name-status" } as const;
+  return entries((await cases.expectForms(dir, options, [...FORMS, last])).at(-1)!);
 }
 
 /** The answer's statuses and names, checked against git's. */
 async function statuses(dir: string, options: GitDiffOptions): Promise<string[]> {
-  const fields = (await cases.expectDiff(dir, { ...options, format: "name-status" }))!.split("\0").slice(0, -1);
+  return entries((await cases.expectDiff(dir, { ...options, format: "name-status" }))!);
+}
+
+/** The status and the names of each file of a name-status answer, in one line each. */
+function entries(text: string): string[] {
+  const fields = text.split("\0").slice(0, -1);
   const lines: string[] = [];
   for (let i = 0; i < fields.length;) {
     const size = fields[i]!.startsWith("R") ? 3 : 2;
@@ -440,17 +445,11 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     cases.puts(dir, { ".git/ord": "# headers first\n\n*.h\nsub\n", ".git/new-first": "z*\n" });
     cases.git(dir, "config", "diff.orderFile", ".git/ord");
     const every = [...FORMS, { format: "hunks" } as const];
-    for (const form of every) {
-      await cases.expectDiff(dir, form);
-    }
+    await cases.expectForms(dir, {}, every);
     cases.git(dir, "add", "-A");
-    for (const form of every) {
-      await cases.expectDiff(dir, { ...form, to: INDEX });
-    }
+    await cases.expectForms(dir, { to: INDEX }, every);
     cases.git(dir, "commit", "-qm", "2");
-    for (const form of every) {
-      await cases.expectDiff(dir, { ...form, from: first, to: "HEAD" });
-    }
+    await cases.expectForms(dir, { from: first, to: "HEAD" }, every);
     const two = { from: first, to: "HEAD" } as const;
     expect(await cases.expectDiff(dir, { ...two, format: "name-only" })).toBe(
       "b.h\0sub/z.h\0sub/y.c\0a.c\0m.txt\0old\0zz-new\0",
@@ -510,9 +509,8 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const dir = made(texts("a"), init);
     const every = [...FORMS, { format: "hunks" } as const];
     cases.git(dir, "config", "diff.orderFile", ".git/none");
-    for (const form of every) {
-      expect(await cases.expectDiff(dir, form), "no change: git reads no order file").toBe("");
-    }
+    const unchanged = await cases.expectForms(dir, {}, every);
+    expect(unchanged, "no change: git reads no order file").toEqual(every.map(() => ""));
     cases.puts(dir, { a: "b\n" });
     const refused = async (why: string) => {
       for (const form of every) {
@@ -557,9 +555,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     }
     writeFileSync(join(dir, ".git", "config"), own);
     appendFileSync(join(dir, ".git", "config"), Buffer.from([...Buffer.from("[user]\n\tname = "), 0xe9, 0x0a]));
-    for (const form of every) {
-      expect(await cases.expectDiff(dir, form), "Latin-1 in user.name").not.toBeNull();
-    }
+    expect(await cases.expectForms(dir, {}, every), "Latin-1 in user.name").not.toContain(null);
   });
 
   it("has no answer for the formats that count where no git on PATH tells where the system's config is", async () => {

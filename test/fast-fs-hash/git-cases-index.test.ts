@@ -33,6 +33,9 @@ afterAll(() => cases.clean());
 const PACKAGE = join(import.meta.dirname, "../../packages/fast-fs-hash/dist/index.cjs");
 const PAST = new Date(1e12);
 
+/** What lists a change each in its way, and the one that reads the files. */
+const LISTS = [{ format: "raw" }, { format: "name-status" }, { format: "numstat" }, { format: "hunks" }] as const;
+
 /** Everything the index alone tells: its names, its entries git compares with nothing, its changes since HEAD. */
 async function expectIndex(dir: string): Promise<void> {
   await Promise.all([
@@ -1093,9 +1096,7 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
         await cases.expectChanges(dir, folders, { renames: true });
         await cases.expectDiff(dir, { folders, renames: true });
         await cases.expectTracked(dir, { folders });
-        for (const format of ["raw", "name-status", "numstat", "hunks"] as const) {
-          await cases.expectDiff(dir, { format, folders });
-        }
+        await cases.expectForms(dir, { folders }, LISTS);
         if (!namesAlone) {
           await cases.expectDiff(dir, { folders, untracked: true }); // git add fails where it sees but a file's name
         }
