@@ -240,7 +240,7 @@ namespace fast_fs_hash {
           GitConfigEntries entries;
           git_read_configs_(this->env_, this->system_, this->xdgGit_, config, reads, gitDir, commonDir, &entries);
           files->failed = entries.failed;
-          files->told = !entries.failed && entries.opens(config.versioned) && config.rules == GitRulesConfig::TAKEN;
+          files->told = !entries.failed && entries.opens(config.version) && config.rules == GitRulesConfig::TAKEN;
           this->readTop_(*files, folder, commonDir, config);
         }  // a .git that leads nowhere: a plain folder
       }

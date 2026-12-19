@@ -255,7 +255,7 @@ namespace fast_fs_hash {
    */
   struct GitConfig {
     int8_t ignoreCase = -1;  // core.ignoreCase; -1 unset
-    bool versioned = false;  // core.repositoryformatversion is set: git takes extensions.*, bare, worktree only then
+    int version = -1;  // core.repositoryformatversion; on -1, as with none, git takes no extensions.*, bare, worktree
     bool worktreeConfig = false;  // extensions.worktreeConfig: config.worktree is read too
     bool hasExcludesFile = false;
     std::string excludesFile;  // core.excludesFile, expanded (git_expand_path_)
@@ -425,16 +425,15 @@ namespace fast_fs_hash {
     std::vector<GitConfigEntry> list;
     GitConfigFiles of = GitConfigFiles::ALL;
     bool failed = false;
-    bool version1 = false;  // core.repositoryformatversion is 1
     bool needsVersion1 = false;  // an extension git takes under version 1 only
     bool unknown = false;  // an extension not read here
     bool reftable = false;  // extensions.refStorage is reftable
     std::optional<bool> bare;  // core.bare in the files git opens the repository by
 
-    /** Whether git opens a repository of this format (`versioned`: it names one), as the latest git known here does:
-     *  false for an extension not read here. */
-    bool opens(bool versioned) const noexcept {
-      return !versioned || (this->version1 ? !this->unknown : !this->needsVersion1);
+    /** Whether git opens a repository of this `version`, as the latest git known here does: false for an extension not
+     *  read here. Below 0 it looks at no extension. */
+    bool opens(int version) const noexcept {
+      return version < 0 || (version == 0 && !this->needsVersion1) || (version == 1 && !this->unknown);
     }
 
     bool formatOnly() const noexcept { return this->of == GitConfigFiles::FORMAT; }
@@ -457,9 +456,7 @@ namespace fast_fs_hash {
         return true;
       }
       if (key == "core.repositoryformatversion") {
-        const std::optional<int> version = value ? git_config_int_(*value) : std::nullopt;
-        this->version1 = version == 1;
-        return this->version1 || version == 0;
+        return value && git_config_int_(*value);
       }
       if (key == "extensions.worktreeconfig" || key == "extensions.preciousobjects") {
         return git_config_is_bool_(value);
@@ -811,7 +808,7 @@ namespace fast_fs_hash {
       } else if (
         this->section_ == Section::CORE && key == "repositoryformatversion" && this->role_ == GitConfigRole::REPOSITORY
       ) {
-        this->config_.versioned = true;
+        this->config_.version = git_config_int_(value).value_or(-1);  // takeFormat fails on one that is none
       } else if (this->section_ == Section::EXTENSIONS && key == "objectformat" && !bare) {
         this->config_.sha256 = value == "sha256";
       } else if (this->section_ == Section::EXTENSIONS && key == "worktreeconfig") {
@@ -1057,7 +1054,7 @@ namespace fast_fs_hash {
     git_config_lines_(text, reader, [&scope] {
       return scope.refuse();
     });
-    if (role == GitConfigRole::REPOSITORY && !config.versioned) {  // known only now: the version may come last
+    if (role == GitConfigRole::REPOSITORY && config.version == -1) {  // known only now: the version may come last
       config.worktreeConfig = false;
       config.sha256 = false;
       config.bare = false;

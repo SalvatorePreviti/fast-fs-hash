@@ -66,7 +66,7 @@ namespace fast_fs_hash {
 
     /** Whether git opens the repository, as far as this read tells. */
     bool opens() const noexcept {
-      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.versioned);
+      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.version);
     }
 
     /** Whether the work tree is the folder the repository was found by: one put elsewhere is not looked into. `/` never
