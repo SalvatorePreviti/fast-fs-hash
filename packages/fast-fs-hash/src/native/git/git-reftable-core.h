@@ -104,12 +104,12 @@ namespace fast_fs_hash {
     /** To the first record of `section` whose name is not below `name`: false past the last one. */
     bool seek(std::string_view name, Section section = Section::REFS) {
       const bool logs = section == Section::LOGS;
+      const auto type = static_cast<uint8_t>(section);
       const uint64_t index = logs ? this->logIndex_ : this->index_;
       uint64_t position = logs ? this->logs_ : 0;
-      this->section_ = static_cast<uint8_t>(section);
       if (index != 0) {
         position = index;
-        while (!this->load_(position, this->section_)) {
+        while (!this->load_(position, type)) {
           if (!this->valid_ || !this->load_(position, 'i')) {
             return this->valid_ = false;
           }
@@ -126,7 +126,7 @@ namespace fast_fs_hash {
           position = this->child_;
         }
       }
-      for (; this->load_(position, this->section_); position = this->next_) {
+      for (; this->load_(position, type); position = this->next_) {
         if (this->seekInBlock_(name)) {
           return true;
         }
@@ -138,7 +138,7 @@ namespace fast_fs_hash {
       if (this->record_()) {
         return true;
       }
-      if (!this->valid_ || !this->load_(this->next_, this->section_)) {
+      if (!this->valid_ || !this->load_(this->next_, this->blockType_)) {
         return false;
       }
       this->key_.clear();
@@ -209,7 +209,7 @@ namespace fast_fs_hash {
         return this->valid_ = false;
       }
       this->block_ = block;
-      this->indexes_ = type == 'i';
+      this->blockType_ = type;
       this->first_ = this->recordAt_ = head + 4;
       this->restarts_ = restarts;
       this->recordsEnd_ = size - 2 - (restarts * 3);
@@ -274,7 +274,7 @@ namespace fast_fs_hash {
       this->key_.resize(kept);
       this->key_.append(reinterpret_cast<const char *>(at), added);
       at += added;
-      if (this->section_ == static_cast<uint8_t>(Section::LOGS) && !this->indexes_) {
+      if (this->blockType_ == static_cast<uint8_t>(Section::LOGS)) {
         if (this->type_ > 1 || (this->type_ == 1 && !this->logged_(at, end))) {
           return this->valid_ = false;
         }
@@ -284,7 +284,7 @@ namespace fast_fs_hash {
       if (!varint_(at, end, number)) {  // of an index, the block's position; of a ref, its update
         return this->valid_ = false;
       }
-      if (this->indexes_) {
+      if (this->blockType_ == 'i') {
         this->child_ = number;
       } else {
         uint64_t size = this->type_ * this->oidSize_;
@@ -390,8 +390,7 @@ namespace fast_fs_hash {
     size_t restarts_ = 0;
     uint32_t blockSize_ = 0;
     uint8_t type_ = 0;
-    uint8_t section_ = 0;
-    bool indexes_ = false;
+    uint8_t blockType_ = 0;  // of the block read
     bool valid_ = true;
   };
 

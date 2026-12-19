@@ -213,16 +213,14 @@ namespace fast_fs_hash {
         return {};  // an object id
       }
       std::string line;
-      std::string dangling;
       this->eachMeaning_(name, [&](const std::string & full, const GitResolvedRef & found) {
-        if (found.kind == GitRefValue::Kind::OID) {
+        const bool named = found.kind == GitRefValue::Kind::OID;
+        if (named || (found.kind == GitRefValue::Kind::SYMBOLIC && line.empty())) {
           line = line_(found.oid, full, found.target);
-        } else if (found.kind == GitRefValue::Kind::SYMBOLIC && dangling.empty()) {
-          dangling = line_("", full, found.target);
         }
-        return line.empty();
+        return !named;
       });
-      return line.empty() ? dangling : line;
+      return line;
     }
 
     /** The ref whose log git reads for `name`, as find(): the first one meant that has a log, its own or that of the
@@ -399,7 +397,7 @@ namespace fast_fs_hash {
     bool linked_() const noexcept { return this->gitDir_ != this->commonDir_; }
 
     /** The git directory that holds the ref `name` and its log, `name` made the one it has there. */
-    std::string homeOf_(std::string_view & name) const {
+    FSH_FORCE_INLINE std::string homeOf_(std::string_view & name) const {
       constexpr std::string_view other = "worktrees/";
       constexpr std::string_view main = "main-worktree/";
       std::string directory = git_ref_own_(name) ? this->gitDir_ : this->commonDir_;
