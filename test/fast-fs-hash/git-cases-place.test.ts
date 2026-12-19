@@ -536,7 +536,6 @@ describe("GitRepository where the environment names another repository's parts",
   it.runIf(gitIs(56))("reads the refs and HEAD where a ref storage puts them", async () => {
     const { own, other } = pair();
     const linked = `${own}-linked`;
-    const config = readFileSync(`${own}/.git/config`, "utf8");
     const rows: readonly [storage: string, branch: string | undefined][] = [
       ["files", "refs/heads/only-0"],
       ["files://", "refs/heads/only-0"],
@@ -548,6 +547,17 @@ describe("GitRepository where the environment names another repository's parts",
     ];
     const toSide = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${other}/.git` };
     expect(valuesOf(await cases.configEntries(own, false, toSide), "on.main")).toEqual([]);
+    expect(await expectAll(own, own, toSide)).toContain("refs/heads/only-1");
+    // the branch of an include cannot be told: git fails whatever it is asked
+    const closed = { ...cases.env, GIT_REFERENCE_BACKEND: "files://none/deep" };
+    const shut = cases.repository(own, closed);
+    expect([await cases.ask(own, ["ls-files"], closed), await cases.configEntries(own, false, closed)]).toEqual([
+      null,
+      null,
+    ]);
+    expect([shut.trackedSync(), shut.configSync(), shut.isIgnoredSync([`${own}/f`])]).toEqual([null, null, [null]]);
+    cases.git(own, "config", "--unset", "includeIf.onbranch:main.path");
+    const config = readFileSync(`${own}/.git/config`, "utf8");
     for (const [storage, branch] of rows) {
       const env = { ...cases.env, GIT_REFERENCE_BACKEND: storage };
       for (const root of [own, `${own}/d`, linked]) {
