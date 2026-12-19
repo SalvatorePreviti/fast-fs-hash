@@ -11,12 +11,12 @@
 #include "core/Sha.h"
 #include "core/glob.h"
 #include "git/git-attribute-core.h"
+#include "git/git-encoding-core.h"
 #include "git/git-files.h"
 #include "git/git-objects-core.h"
 #include "io/FfshFile.h"
 
 #include <algorithm>
-#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -27,10 +27,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-
-#ifndef _WIN32
-#  include <iconv.h>
-#endif
 
 namespace fast_fs_hash {
 
@@ -85,22 +81,6 @@ namespace fast_fs_hash {
    *  an encoding makes more of a byte; git holds as much. */
   inline constexpr size_t GIT_ENCODED_MAX = size_t{128} << 20;
 
-  /** What became of a file's bytes in an encoding. */
-  enum class GitDecoded : uint8_t {
-    TEXT,
-    NONE,  // they do not read as it: git takes them as they are
-    UNKNOWN,  // no memory
-  };
-
-  /** Whether `encoding` is UTF-`rest`, its dash there or not. */
-  inline bool git_is_utf_(std::string_view encoding, std::string_view rest) noexcept {
-    if (encoding.size() < 3 || !watch_equal_n(encoding.data(), "utf", 3, true)) {
-      return false;
-    }
-    encoding.remove_prefix(encoding.size() > 3 && encoding[3] == '-' ? 4 : 3);
-    return encoding.size() == rest.size() && watch_equal_n(encoding.data(), rest.data(), rest.size(), true);
-  }
-
   /** Whether a file has a byte order mark where git requires one, and none where `encoding` names the order. */
   inline bool git_marked_(std::string_view encoding, std::string_view bytes) noexcept {
     using namespace std::string_view_literals;
@@ -115,55 +95,11 @@ namespace fast_fs_hash {
     );
   }
 
-  /**
-   * The `size` bytes of `text`: `bytes` made UTF-8 by the system's iconv as git does. One call takes them all, and
-   * starts over where the text outgrows its room: a call that ends elsewhere may lose the state it had reached (macOS).
-   */
+  /** The `size` bytes of `text`: `bytes`, a file's, made UTF-8. */
   inline GitDecoded git_decode_(
     std::string_view encoding, std::string_view bytes, std::unique_ptr<char[]> & text, size_t & size
   ) {
-    const bool latin1 = encoding.size() == 7 && watch_equal_n(encoding.data(), "latin-1", 7, true);
-    // UTF-16LE-BOM is git's own name, read as UTF-16
-    const std::string name(git_is_utf_(encoding, "16le-bom") ? "UTF-16" : encoding);
-    if (!git_marked_(encoding, bytes)) {
-      return GitDecoded::NONE;
-    }
-    // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast): iconv_open's failure
-    const auto failed = (iconv_t)-1;
-    iconv_t converter = ::iconv_open("UTF-8", name.c_str());
-    if (converter == failed && latin1) {
-      converter = ::iconv_open("UTF-8", "ISO-8859-1");
-    }
-    if (converter == failed) {
-      return GitDecoded::NONE;
-    }
-    GitDecoded told = GitDecoded::UNKNOWN;
-    // Most make two bytes of one at most; a Thai letter of one byte is three
-    for (size_t room = (bytes.size() * 2) + 32;; room *= 2) {
-      text.reset();
-      text.reset(new (std::nothrow) char[room]);
-      if (!text) {
-        break;
-      }
-      // iconv takes what it only reads as char *
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-      char * in = const_cast<char *>(bytes.data());
-      size_t left = bytes.size();
-      char * out = text.get();
-      size_t free = room;
-      ::iconv(converter, nullptr, nullptr, nullptr, nullptr);
-      if (::iconv(converter, &in, &left, &out, &free) != static_cast<size_t>(-1)) {
-        size = room - free;
-        told = GitDecoded::TEXT;
-        break;
-      }
-      if (errno != E2BIG) {
-        told = GitDecoded::NONE;
-        break;
-      }
-    }
-    ::iconv_close(converter);
-    return told;
+    return git_marked_(encoding, bytes) ? GitConverter("UTF-8", encoding).convert(bytes, text, size) : GitDecoded::NONE;
   }
 #endif
 

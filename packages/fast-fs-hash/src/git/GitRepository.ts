@@ -201,11 +201,13 @@ function idsOf(bytes: Buffer | null): (string | null | undefined)[] | null {
   return linesOf(bytes)?.map((line) => (line.length > 1 ? line : nothingOf(line))) ?? null;
 }
 
-function objectsOf(bytes: Buffer | null): (GitObject | null | undefined)[] | null {
-  if (bytes === null) {
+function objectsOf(read: Buffer | Buffer[] | null): (GitObject | null | undefined)[] | null {
+  if (read === null) {
     return null;
   }
+  const [bytes, ...large] = Array.isArray(read) ? (read as [Buffer, ...Buffer[]]) : [read];
   const objects: (GitObject | null | undefined)[] = [];
+  let taken = 0;
   for (let at = 0; at < bytes.length;) {
     const end = bytes.indexOf(10, at);
     const line = bytes.toString("latin1", at, end);
@@ -214,7 +216,11 @@ function objectsOf(bytes: Buffer | null): (GitObject | null | undefined)[] | nul
       objects.push(nothingOf(line));
       continue;
     }
-    const [id, type, size] = line.split(" ") as [string, GitObject["type"], string];
+    const [id, type, size, apart] = line.split(" ") as [string, GitObject["type"], string, string?];
+    if (apart !== undefined) {
+      objects.push({ id, type, data: large[taken++]! });
+      continue;
+    }
     objects.push({ id, type, data: bytes.subarray(at, at + Number(size)) });
     at += Number(size) + 1;
   }
@@ -679,7 +685,7 @@ export class GitRepository {
    * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or
    *   git's install folder; or the last names no file git reads, where a change is found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
-   * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
+   * - an object is missing (a partial clone) or damaged, or the list itself is over 512 MiB;
    * - the environment sets `GIT_ATTR_SOURCE` or, with `renames`, a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - against the index or the work tree under `core.sparseCheckout`, lines are counted, or deleted files compared
    *   with added ones for `renames`, where the blob the index has of a changed file is replaced;
@@ -752,13 +758,16 @@ export class GitRepository {
    * `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other way, to an id's
    * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
    * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
-   * `:/text`, or an object, an index, a file of the refs or a reflog that does not read. `@{upstream}`, `@{push}` and a
-   * short id of several objects are `undefined` also where the config cannot be read as {@link config} reads it or git
-   * refuses a value of it, the first two where the remote is one of `.git/remotes` or `.git/branches`, or
-   * `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is read as git reads one, from the clock
-   * back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038) or later, where it counts back more
-   * than 2^31 seconds (68 years) in weeks or less, has a larger number that is no time in seconds from 1970 to 2099, or
-   * is in the local time zone with `TZ` of `env` not the process's own (on Windows: set).
+   * an object, an index, a file of the refs or a reflog that does not read. `:/text` and `^{/text}`, a regular
+   * expression git has the C library read, are answered on macOS, where git uses the system's, and `undefined`
+   * elsewhere, as they are where `text` or a message has letters past ASCII and `LC_ALL`, `LC_CTYPE` or `LANG` of `env`
+   * names no locale there is. `@{upstream}`, `@{push}` and a short id of several objects are `undefined` also where the
+   * config cannot be read as {@link config} reads it or git refuses a value of it, the first two where the remote is
+   * one of `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A
+   * date is read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is
+   * 2^31 (2038) or later, where it counts back more than 2^31 seconds (68 years) in weeks or less, has a larger number
+   * that is no time in seconds from 1970 to 2099, or is in the local time zone with `TZ` of `env` not the process's own
+   * (on Windows: set).
    *
    * @example
    * ```ts
@@ -777,7 +786,7 @@ export class GitRepository {
 
   /**
    * The object each of `revisions` names, as `git cat-file --batch` reads it. Of each, `null` and `undefined` as
-   * {@link resolve}, the second also for one over 512 MiB or that comes after 512 MiB in all.
+   * {@link resolve}, the second also for one there is no memory for.
    * @throws TypeError when `revisions` is no array.
    */
   public async read(revisions: readonly string[]): Promise<(GitObject | null | undefined)[] | null> {
@@ -848,9 +857,13 @@ export class GitRepository {
 
   /**
    * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config changes nothing but
-   * by a value git refuses (the names `log.date` and `format.pretty` take are not judged). With `not`, exact as
-   * {@link aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names nothing, a commit on
-   * the way is missing or damaged, or `message` is to be searched in one encoded otherwise than in UTF-8 or ISO-8859-1.
+   * by a value git refuses (the names `log.date` and `format.pretty` take are not judged). With `not`, exact as {@link
+   * aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names nothing, a commit on the
+   * way is missing or damaged. `message` is searched as git does, in the encoding of `i18n.logOutputEncoding`, else of
+   * `i18n.commitEncoding`, else UTF-8, by the whole config, the system's where it is known: each message is converted
+   * to it from its commit's own by the system's `iconv`. So it is `null` also where that config cannot be read or git
+   * refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and on Windows
+   * for one to convert otherwise than from ISO-8859-1 to UTF-8.
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
     return linesOf(await gitLog(...this.#logArgs(options)));

@@ -697,8 +697,10 @@ clones are followed as git follows them, with `core.useReplaceRefs`, `GIT_NO_REP
 `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` may be relative, to where git is as it reads them, and
 `PWD` spells `root` for a `gitdir:` include where it names that folder.
 
-A revision is whatever git takes for one but `:/text` and `^{/text}`: `HEAD~2`, `main@{upstream}`, `v1^{commit}`,
-`main:src/a.ts`, `:2:a`, and by the reflog `main@{1}`, `main@{yesterday}` or `@{-1}`, the branch checked out before.
+A revision is whatever git takes for one, but `:/text` and `^{/text}` on macOS alone, where git reads the regular
+expression `text` by the system's `regcomp`: elsewhere a git may be built with its own, and there is no answer. `HEAD~2`,
+`main@{upstream}`, `v1^{commit}`, `main:src/a.ts`, `:2:a`, and by the reflog `main@{1}`, `main@{yesterday}` or `@{-1}`,
+the branch checked out before.
 
 There is no answer where
 
@@ -719,7 +721,7 @@ There is no answer where
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
 environment's entries alone, so what is wrong with the user's goes unseen there; `config({ local: true })` reads what those
 files include too. `shortId`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of
-read it all, as every other method, and so do the methods on revisions where an object is replaced.
+read it all, as every other method and `log` with `message`, and so do the methods on revisions where an object is replaced.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.

@@ -9,6 +9,7 @@
 
 #include "core/NonCopyable.h"
 #include "git/git-commit-graph-core.h"
+#include "git/git-encoding-core.h"
 #include "git/git-files.h"
 #include "git/git-objects-core.h"
 #include "git/git-refs-core.h"
@@ -20,6 +21,8 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -77,9 +80,11 @@ namespace fast_fs_hash {
   }
 
   /** What a commit's message must hold, as git log -F --grep reads it: any line of the text asked, within a line. */
-  class GitMessageFilter {
+  class GitMessageFilter : NonCopyable {
    public:
-    explicit GitMessageFilter(std::string_view asked) {
+    /** `encoding`: the one git log shows messages in, and so searches them in; empty: each in its own. */
+    GitMessageFilter(std::string_view asked, std::string encoding) :
+      encoding_(std::move(encoding)), utf8_(git_is_utf8_name_(this->encoding_)) {
       for (size_t start = 0; start <= asked.size();) {
         const size_t end = std::min(asked.find('\n', start), asked.size());
         this->lines_.emplace_back(asked.substr(start, end - start));
@@ -87,34 +92,42 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Whether the commit of object text `commit` holds one; UNTOLD for a message in an encoding not known here. */
+    /** Whether the commit of object text `commit` holds one; UNTOLD where only git can make its text another's. */
     GitFound find(std::string_view commit) {
-      const size_t head = std::min(commit.find("\n\n"), commit.size());
-      std::string_view message = commit.substr(std::min(head + 2, commit.size()));
-      message = message.substr(0, message.find('\0'));
+      commit = commit.substr(0, commit.find('\0'));
+      size_t end = commit.find("\n\n");
       constexpr std::string_view KEY = "\nencoding ";
-      if (const size_t key = commit.substr(0, head).find(KEY); key != std::string_view::npos) {
-        const size_t start = key + KEY.size();
-        std::string encoding(commit.substr(start, std::min(commit.find('\n', start), head) - start));
-        std::ranges::transform(encoding, encoding.begin(), [](char c) {
-          return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
-        });
-        if (encoding == "iso-8859-1" || encoding == "iso8859-1" || encoding == "latin1" || encoding == "latin-1") {
-          this->utf8_.clear();
-          for (const char c : message) {
-            const auto byte = static_cast<uint8_t>(c);
-            if (byte < 0x80) {
-              this->utf8_ += c;
-            } else {
-              this->utf8_ += static_cast<char>(0xC0U | (byte >> 6U));
-              this->utf8_ += static_cast<char>(0x80U | (byte & 0x3FU));
-            }
+      const size_t key = commit.substr(0, end).find(KEY);
+      if (key != std::string_view::npos || !this->utf8_) [[unlikely]] {
+        std::string_view from = "UTF-8";
+        if (key != std::string_view::npos) {
+          from = commit.substr(key + KEY.size());
+          from = from.substr(0, from.find('\n'));
+        }
+        if (from.empty() && !this->utf8_ && !this->encoding_.empty()) {
+          return GitFound::UNTOLD;  // that of git's locale
+        }
+        if (!from.empty() && !this->encoding_.empty() && !git_same_encoding_(from, this->encoding_)) {
+          if (!this->converter_ || this->from_ != from) {
+            this->from_ = from;
+            this->converter_.emplace(this->encoding_, this->from_);
           }
-          message = this->utf8_;
-        } else if (!encoding.empty() && encoding != "utf-8" && encoding != "utf8") {
-          return GitFound::UNTOLD;
+          size_t size = 0;
+          const GitDecoded told = this->converter_->convert(commit, this->text_, size);
+          if (told == GitDecoded::UNKNOWN) {
+            return GitFound::UNTOLD;
+          }
+          if (told == GitDecoded::TEXT) {
+            commit = std::string_view(this->text_.get(), size);
+            commit = commit.substr(0, commit.find('\0'));
+            end = commit.find("\n\n");
+          }
         }
       }
+      if (end == std::string_view::npos) {
+        return GitFound::NONE;  // all of it is headers
+      }
+      const std::string_view message = commit.substr(end + 2);
       const bool held = std::ranges::any_of(this->lines_, [message](const std::string & line) {
         return message.find(line) != std::string_view::npos;
       });
@@ -122,8 +135,12 @@ namespace fast_fs_hash {
     }
 
    private:
+    const std::string encoding_;
+    const bool utf8_;
     std::vector<std::string> lines_;
-    std::string utf8_;
+    std::optional<GitConverter> converter_;  // from from_, the last commit's
+    std::string from_;
+    std::unique_ptr<char[]> text_;
   };
 
   /** Calls `take` with each id of the shallow file `path`, empty for none, and sets `there` where git reads one; false

@@ -274,7 +274,7 @@ namespace fast_fs_hash {
       if (!this->listed_ && this->options_.filter.find('*') != std::string::npos) {
         this->out_.clear();
       }
-      return this->out_.size() <= GIT_OBJECT_MAX;
+      return this->out_.size() <= GIT_LIST_MAX;
     }
 
     size_t size() const noexcept { return this->out_.size(); }
@@ -543,9 +543,11 @@ namespace fast_fs_hash {
       return true;  // whatever its type, as git reads it
     }
 
-    /** Whether git takes a side for binary: so its path's `diff` attribute says, else a NUL in its first bytes. */
+    /** Whether git takes a side for binary: so its path's `diff` attribute says, else its size or a NUL in its first
+     *  bytes. */
     static bool binary_(Content content, std::string_view text) noexcept {
-      return content == Content::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
+      return content == Content::BINARY ||
+        (content == Content::AUTO && (text.size() > GitLineDiff::MAX_SIZE || GitLineDiff::isBinary(text, {})));
     }
 
     bool count_(Item & item, int thread) {
@@ -1221,10 +1223,10 @@ namespace fast_fs_hash {
       }
       record.status = to.unmerged ? 'U' : git_diff_status_(from.mode, to.mode);
       if (this->changes_ != nullptr) {
-        return this->changes_->names.size() <= GIT_OBJECT_MAX;
+        return this->changes_->names.size() <= GIT_LIST_MAX;
       }
       this->writer_->write(record, this->path_, {}, this->options_.format);
-      return this->writer_->size() <= GIT_OBJECT_MAX;
+      return this->writer_->size() <= GIT_LIST_MAX;
     }
 
     const GitDiffOptions & options_;

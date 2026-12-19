@@ -97,6 +97,7 @@ namespace fast_fs_hash {
     std::string sudoUser;  // SUDO_UID
     GitConfigEnv config;  // the entries set beside the files
     std::optional<std::string> timeZone;  // TZ
+    std::optional<std::string> characters;  // the locale of LC_ALL, LC_CTYPE or LANG; none: none of them names one
     std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
   };
 

@@ -32,7 +32,7 @@
 namespace fast_fs_hash {
 
   inline constexpr size_t GIT_OID_MAX = 32;
-  inline constexpr size_t GIT_OBJECT_MAX = size_t{512} << 20;  // git's own core.bigFileThreshold
+  inline constexpr size_t GIT_LIST_MAX = size_t{512} << 20;  // of what a list of names holds in memory
   inline constexpr size_t GIT_TREE_DEPTH_MAX =
     2048;  // core.maxTreeDepth's default: git fails on a path in more folders
   inline constexpr size_t GIT_CHAIN_MAX = 10000;  // a delta or tag chain past this is a cycle: pack.depth ends at 4095
@@ -472,6 +472,9 @@ namespace fast_fs_hash {
     /** Gives what is replaced; false where git fails on that. */
     using ReadReplacements = std::function<bool(GitReplacements &)>;
 
+    /** The largest object it keeps for another that is a delta of it: a larger one's bytes are its reader's alone. */
+    static constexpr size_t KEPT_MAX = size_t{4} << 20;
+
     /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES, a relative one from
      *  `start`; `replacements` is asked at the first object read. */
     GitObjectStore(
@@ -704,7 +707,7 @@ namespace fast_fs_hash {
     };
 
     static constexpr size_t KNOWN_SLOTS = 1024;
-    static constexpr size_t KNOWN_BYTES = size_t{32} << 20;
+    static constexpr size_t KNOWN_BYTES = 8 * KEPT_MAX;
 
     // Room in which the first bytes of any deflate stream fit, even those of a block stored as it was.
     static constexpr size_t START_ROOM = size_t{65} << 10;
@@ -939,7 +942,7 @@ namespace fast_fs_hash {
           return this->readDeltaSize_(at, end, size, out);
         }
         // Deflate gives at most 1032 bytes for one: a size past that is no reason to take memory.
-        if (size > GIT_OBJECT_MAX || size / 1032 > static_cast<uint64_t>(end - at)) [[unlikely]] {
+        if (size / 1032 > static_cast<uint64_t>(end - at)) [[unlikely]] {
           return false;
         }
         if (whole) {
@@ -1019,8 +1022,7 @@ namespace fast_fs_hash {
       const uint8_t * const end = delta + deltaSize;
       uint64_t from = 0;
       uint64_t to = 0;
-      if (!nextDeltaSize_(at, end, from) || !nextDeltaSize_(at, end, to) || from != object.size || to > GIT_OBJECT_MAX)
-        [[unlikely]] {
+      if (!nextDeltaSize_(at, end, from) || !nextDeltaSize_(at, end, to) || from != object.size) [[unlikely]] {
         return false;
       }
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(static_cast<size_t>(to));
@@ -1084,9 +1086,6 @@ namespace fast_fs_hash {
 
     /** A loose object's file: its type and size, a NUL, then its bytes, deflated as one. */
     bool inflateLoose_(const FileMap & map, GitObject & out, bool sizeOnly) {
-      if (map.size() > GIT_OBJECT_MAX && !sizeOnly) [[unlikely]] {
-        return false;
-      }
       size_t room = std::max<size_t>(map.size() * 4, 1024);
       room = sizeOnly ? std::min(room, START_ROOM) : room;
       for (;;) {
@@ -1121,8 +1120,7 @@ namespace fast_fs_hash {
         for (; at < head.size() && head[at] >= '0' && head[at] <= '9' && at - digits < 18; ++at) {
           held = (held * 10) + static_cast<uint64_t>(head[at] - '0');
         }
-        if (at == digits || at == head.size() || head[at] != '\0' || (held > GIT_OBJECT_MAX && !sizeOnly))
-          [[unlikely]] {
+        if (at == digits || at == head.size() || head[at] != '\0') [[unlikely]] {
           return false;
         }
         ++at;
@@ -1175,7 +1173,7 @@ namespace fast_fs_hash {
 
     /** Keeps what another object of `pack` may be a delta of, within KNOWN_BYTES. */
     void keep_(const GitPack & pack, uint64_t offset, const GitObject & object) {
-      if (object.size > KNOWN_BYTES / 8) [[unlikely]] {
+      if (object.size > KEPT_MAX) [[unlikely]] {
         return;
       }
       Known & slot = this->slot_(pack, offset);

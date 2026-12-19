@@ -115,6 +115,7 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       pwd: env.PWD,
       indexFile: env.GIT_INDEX_FILE,
       timeZone: env.TZ,
+      characters: env.LC_ALL || env.LC_CTYPE || env.LANG || undefined,
       rare: rareEnv(env),
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,

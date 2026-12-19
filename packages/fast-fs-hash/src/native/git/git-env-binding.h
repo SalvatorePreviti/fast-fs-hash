@@ -73,6 +73,7 @@ namespace fast_fs_hash {
       .attrNoSystem = git_config_truth_(str(value.Get("attrNoSystem"))),
       .acrossFilesystem = git_config_truth_(str(value.Get("acrossFilesystem"))),
       .timeZone = given(value.Get("timeZone")),
+      .characters = given(value.Get("characters")),
     };
     if (const Napi::Value set = value.Get("rare"); set.IsObject()) {
       const auto rare = set.As<Napi::Object>();

@@ -552,7 +552,7 @@ namespace fast_fs_hash {
       }
       record.cleaned = static_cast<uint16_t>(at + 1);
       // git takes a file this long for binary, whatever it becomes
-      return at < UINT16_MAX && (bytes <= GIT_OBJECT_MAX || !git_diff_counts_(this->options_.format));
+      return at < UINT16_MAX && (bytes <= GitLineDiff::MAX_SIZE || !git_diff_counts_(this->options_.format));
     }
 
     void settle_() {
@@ -572,7 +572,7 @@ namespace fast_fs_hash {
       if ((record.toMode >> 12) == GIT_MODE_TYPE_GITLINK) {
         return this->readSubmodule_(path, blob);
       }
-      if (record.size > GIT_OBJECT_MAX) {
+      if (record.size > GitLineDiff::MAX_SIZE) {
         return false;
       }
       const auto size = static_cast<size_t>(record.size);
