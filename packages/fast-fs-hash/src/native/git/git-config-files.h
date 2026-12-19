@@ -76,6 +76,9 @@ namespace fast_fs_hash {
     GitConfigEnv config;  // the entries set beside the files
     std::optional<std::string> timeZone;  // TZ
     std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
+    /** What a program git starts is given of it, each `NAME=value` and a NUL; null: none is started. */
+    std::shared_ptr<const std::string> programs;
+    bool submodule = false;  // of a git started in a submodule
   };
 
   /** git's system files for a GitEnv (git_system_files_), each in git's order. */

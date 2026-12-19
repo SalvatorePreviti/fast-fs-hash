@@ -36,6 +36,7 @@ namespace fast_fs_hash {
 
   /** What was done to a file's bytes to make its blob: a GitConversion, once the content has had its say. */
   struct GitCleaning {
+    bool filtered = false;  // a filter's program made the text (GitFilterPrograms)
     bool pointer = false;
     std::string_view encoding;  // valid as long as the GitConversion's
     bool lines = false;  // each CRLF became a LF
@@ -175,6 +176,10 @@ namespace fast_fs_hash {
     explicit GitCleaner(const std::string & path, const GitCleaning & cleaning = {}) :
       how(cleaning), file_(FfshFile::open_regular(path.c_str())), buf_(new char[CHUNK]) {}
 
+    /** Of a file a filter made `text` of, which outlives this. */
+    explicit GitCleaner(std::string_view text, const GitCleaning & cleaning = {.filtered = true}) :
+      how(cleaning), total_(text.size()), held_(text) {}
+
     /** The id and the size of the blob `by` makes of the file of `bytes` bytes; false where it reads as another length
      *  or only git can tell. `entry`: the id the index has, or null; with one, `oid` is only told to be that one or
      *  not. `inIndex`: GitInIndex of the file. */
@@ -188,7 +193,7 @@ namespace fast_fs_hash {
       uint8_t * oid,
       uint64_t & size
     ) {
-      this->how = {.pointer = by.pointer, .encoding = by.encoding, .ident = by.ident};
+      this->how = {.filtered = this->how.filtered, .pointer = by.pointer, .encoding = by.encoding, .ident = by.ident};
       GitTextStats stats;
       Count count;
       if (!this->count_(by.lines, stats, count) || this->total_ != bytes) {
@@ -539,7 +544,7 @@ namespace fast_fs_hash {
     std::unique_lock<std::mutex> alone_;  // one file over LARGE is held decoded at a time: let go after decoded_
 #endif
     std::unique_ptr<char[]> decoded_;
-    std::optional<std::string_view> held_;  // pointer_ or decoded_, once the text is one of them
+    std::optional<std::string_view> held_;  // the filter's text, pointer_ or decoded_, once the text is one of them
   };
 
 }  // namespace fast_fs_hash

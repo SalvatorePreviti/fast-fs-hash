@@ -21,7 +21,7 @@ import type {
 import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitRepositoryEnv, GitVariables } from "./git-env";
-import { gitRepositoryEnv } from "./git-env";
+import { gitRepositoryEnv, programEnv } from "./git-env";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -387,6 +387,7 @@ export class GitRepository {
   public readonly root: string;
   readonly #variables: GitVariables | undefined;
   readonly #revalidate: boolean;
+  readonly #filters: boolean;
   #env: GitRepositoryEnv;
   #native: NativeGitRepository;
 
@@ -395,8 +396,10 @@ export class GitRepository {
     this.root = rootOf(options);
     this.#variables = options?.env;
     this.#revalidate = options?.revalidate ?? true;
-    this.#env = gitRepositoryEnv(this.#variables ?? process.env);
-    this.#native = gitRepositoryCreate(this.root, this.#env.native, this.#revalidate);
+    this.#filters = options?.filters ?? true;
+    const env = this.#variables ?? process.env;
+    this.#env = gitRepositoryEnv(env);
+    this.#native = this.#create(env);
   }
 
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
@@ -404,8 +407,14 @@ export class GitRepository {
    *  `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what
    *  they have. */
   public clear(): void {
-    this.#env = gitRepositoryEnv(this.#variables ?? process.env);
-    this.#native = gitRepositoryCreate(this.root, this.#env.native, this.#revalidate);
+    const env = this.#variables ?? process.env;
+    this.#env = gitRepositoryEnv(env);
+    this.#native = this.#create(env);
+  }
+
+  #create(env: GitVariables): NativeGitRepository {
+    const programs = this.#filters && programEnv(env);
+    return gitRepositoryCreate(this.root, this.#env.native, this.#revalidate, programs);
   }
 
   /** Where the repository is and what it is, as `git rev-parse` tells. */

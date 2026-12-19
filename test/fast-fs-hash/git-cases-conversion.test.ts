@@ -12,9 +12,10 @@ import {
   writeFileSync,
 } from "node:fs";
 
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { GitCases, INDEX } from "./_git-cases";
+import { GitCases } from "./_git-cases";
 
 const isWindows = process.platform === "win32";
 
@@ -91,7 +92,7 @@ describe("GitRepository and what git converts", () => {
     cases.puts(dir, {
       ".gitattributes": ATTRIBUTES.map((attributes, i) => (attributes ? `a${i}/** ${attributes}\n` : "")).join(""),
     });
-    stage(dir, files);
+    cases.stage(dir, files);
   });
 
   it.each([
@@ -102,7 +103,7 @@ describe("GitRepository and what git converts", () => {
     ["core.eol crlf", "autocrlf = False\n\teol = CRLF"],
   ])("converts line ends as git: %s", async (_name, setting) => {
     writeFileSync(`${dir}/.git/config`, `${config}[core]\n\tsafecrlf = false\n\t${setting}\n`);
-    const counted = await expectSame(
+    const counted = await cases.expectSame(
       dir,
       files.map(([name]) => name),
     );
@@ -132,8 +133,8 @@ describe("GitRepository and what git converts", () => {
         [`${folder}/id${i}`, text.replace(/\$Id: [^$\n]*\$/g, `${id}$`), text],
       ]),
     );
-    stage(root, rows);
-    const counted = await expectSame(
+    cases.stage(root, rows);
+    const counted = await cases.expectSame(
       root,
       rows.map(([name]) => name),
     );
@@ -167,8 +168,8 @@ describe("GitRepository and what git converts", () => {
         [`${folder}/${i}-other`, "other\n", text],
       ]),
     );
-    stage(root, rows);
-    const counted = await expectSame(
+    cases.stage(root, rows);
+    const counted = await cases.expectSame(
       root,
       rows.map(([name]) => name),
     );
@@ -227,8 +228,8 @@ describe("GitRepository and what git converts", () => {
     cases.puts(root, {
       ".gitattributes": folders.map(([folder, state]) => `${folder}/** working-tree-encoding=${state}\n`).join(""),
     });
-    stage(root, rows);
-    const counted = await expectSame(
+    cases.stage(root, rows);
+    const counted = await cases.expectSame(
       root,
       rows.map(([name]) => name),
     );
@@ -273,11 +274,11 @@ describe("GitRepository and what git converts", () => {
       cases.puts(root, {
         ".gitattributes": names.map((name, i) => `e${i}/** working-tree-encoding=${name}\n`).join(""),
       });
-      stage(root, rows);
+      cases.stage(root, rows);
     });
 
     it("is decoded as git does", async () => {
-      const counted = await expectSame(
+      const counted = await cases.expectSame(
         root,
         rows.map(([name]) => name),
       );
@@ -318,7 +319,7 @@ describe("GitRepository and what git converts", () => {
     }
   });
 
-  it("leaves a file as it is under a filter that names no command, and to git under one that does", async () => {
+  it("leaves a file as it is under a filter that names no command", async () => {
     const root = cases.init();
     const filters: Readonly<Record<string, readonly string[]>> = {
       none: [],
@@ -326,7 +327,6 @@ describe("GitRepository and what git converts", () => {
       empty: ["clean="],
       hidden: ["process=", "clean=tr a-z A-Z"],
       "with.dot": ["required=false"],
-      up: ["clean=tr a-z A-Z", "smudge=tr A-Z a-z"],
     };
     const names = Object.keys(filters);
     for (const [name, entries] of Object.entries(filters)) {
@@ -339,7 +339,7 @@ describe("GitRepository and what git converts", () => {
       ".gitattributes": `${names.map((name) => `${name}-* filter=${name}\n`).join("")}on-* filter\noff-* -filter\n`,
     });
     const all = [...names, "on", "off"];
-    stage(
+    cases.stage(
       root,
       all.flatMap((name): [string, string, string][] => [
         [`${name}-same`, "abc\n", "abc\n"],
@@ -347,28 +347,11 @@ describe("GitRepository and what git converts", () => {
         [`${name}-up`, "ABC\n", "abc\n"],
       ]),
     );
-    const left = { "up-same": "modified", "up-moved": "modified", "up-up": "clean" } as const;
-    const told = all.filter((name) => name !== "up");
-    await cases.expectStates(
+    const counted = await cases.expectSame(
       root,
-      Object.fromEntries(
-        told.flatMap((name) => [
-          [`${name}-same`, "clean"],
-          [`${name}-moved`, "modified"],
-          [`${name}-up`, "modified"],
-        ]),
-      ),
-      { left },
+      all.flatMap((name) => [`${name}-same`, `${name}-moved`, `${name}-up`]),
     );
-    expect([cases.repository(root).changesSync(), cases.repository(root).diffSync({ to: INDEX })]).toEqual([
-      null,
-      expect.anything(),
-    ]);
-    cases.git(root, "update-index", "--force-remove", "up-same", "up-moved", "up-up");
-    await expectSame(
-      root,
-      told.flatMap((name) => [`${name}-same`, `${name}-moved`, `${name}-up`]),
-    );
+    expect(counted).toEqual({ clean: all.length, modified: 2 * all.length });
   });
 
   describe.skipIf(isWindows)("under Git LFS's filter", () => {
@@ -417,7 +400,7 @@ describe("GitRepository and what git converts", () => {
         [`${name}-other.bin`, pointer("other\n"), text],
       ]);
       cases.puts(root, { ".gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n" });
-      stage(root, rows);
+      cases.stage(root, rows);
       cases.git(root, "config", "filter.lfs.clean", "git-lfs clean -- %f");
       cases.git(root, "config", "filter.lfs.required", "true");
       return { root, names: rows.map(([name]) => name) };
@@ -425,7 +408,7 @@ describe("GitRepository and what git converts", () => {
 
     it("compares the pointer git-lfs would write, in process", async () => {
       const { root, names } = repository();
-      const counted = await expectSame(root, names, env);
+      const counted = await cases.expectSame(root, names, env);
       expect([counted.clean > 5, counted.modified > 8]).toEqual([true, true]);
       const printed = await cases.ask(root, ["status", "--porcelain", "-z", "--no-renames"], env);
       expect(cases.repository(root, env).changesSync()).toEqual(printed);
@@ -435,27 +418,39 @@ describe("GitRepository and what git converts", () => {
       expect(text).toContain("new.bin");
     });
 
-    it("leaves to git a filter that may do more, and a content only git-lfs can tell", async () => {
-      const root = repository().root;
-      const asked = (on = env) => cases.repository(root, on).statusSync([`${root}/text.bin`, `${root}/crlf-raw.bin`]);
-      expect(asked()).toEqual(["clean", "modified"]);
-      expect(asked(alone), "git-lfs not on PATH: git fails").toEqual(["unknown", "unknown"]);
-      expect(await cases.states(root, ["text.bin"], false, alone)).toBeNull();
+    it("starts git-lfs where the filter does more, or only it can tell a content", async () => {
+      const { root } = repository();
+      const file = "text.bin";
+      const asked = (on: typeof env, filters = true) =>
+        new GitRepository({ root, env: on, filters }).statusSync([`${root}/${file}`])[0];
+      const expectGits = async (on: typeof env, name: string) => {
+        const state = asked(on); // first: git diff writes the stats it finds
+        expect(state, name).toBe((await cases.states(root, [file], false, on))?.[0] ?? "unknown");
+        return state;
+      };
+      expect(await expectGits(alone, "git-lfs not on PATH, the filter required")).toBe("unknown");
       expect(cases.failure).toContain("clean filter 'lfs' failed");
+      cases.git(root, "config", "filter.lfs.required", "false");
+      expect(asked(alone, false)).toBe("unknown");
+      expect(await expectGits(alone, "git-lfs not on PATH")).toBe("modified");
       for (const process of ["git-lfs filter-process", "git-lfs filter-process --skip"]) {
         cases.git(root, "config", "filter.lfs.process", process);
-        expect(asked(), process).toEqual(["clean", "modified"]);
+        expect([asked(env), asked(env, false)], process).toEqual(["clean", "clean"]);
       }
+      cases.git(root, "config", "--unset", "filter.lfs.process");
       for (const [key, value] of [
-        ["filter.lfs.process", "git-lfs filter-process && x"],
+        ["filter.lfs.clean", "git-lfs clean %f; echo more"],
         ["lfs.extension.foo.clean", "foo"],
       ] as const) {
+        const before = cases.git(root, "config", "--default", "", key);
         cases.git(root, "config", key, value);
-        expect(asked(), key).toEqual(["unknown", "unknown"]);
-        cases.git(root, "config", "--unset", key);
+        expect(asked(env, false), key).toBe("unknown");
+        await expectGits(env, key);
+        cases.git(root, "config", ...(before ? [key, before] : ["--unset", key]));
       }
-      cases.puts(root, { "text.bin": `${pointer("a")}more git-lfs\n` });
-      expect(asked()).toEqual(["unknown", "modified"]);
+      cases.puts(root, { [file]: `${pointer("a")}more git-lfs\n` });
+      expect(asked(env, false)).toBe("unknown");
+      expect(await expectGits(env, "perhaps a pointer")).toBe("modified");
     });
   });
 
@@ -501,36 +496,3 @@ describe("GitRepository and what git converts", () => {
     expect(await cases.expectDiff(root, { from: ours, format: "name-status" })).not.toContain("M\0crlf");
   });
 });
-
-/** Puts `rows` on disk and in the index, with no stat git could trust, and commits the index. */
-function stage(
-  dir: string,
-  rows: readonly (readonly [name: string, indexed: string | Buffer, onDisk: string | Buffer])[],
-) {
-  const texts = [...new Set(rows.map((row) => row[1]))];
-  const held = `${cases.dir}/blobs`;
-  cases.puts(held, Object.fromEntries(texts.map((text, i) => [String(i), text])));
-  const ids = cases.git(dir, "hash-object", "-w", "--no-filters", ...texts.map((_, i) => `${held}/${i}`)).split("\n");
-  rmSync(held, { recursive: true });
-  const idOf = new Map(texts.map((text, i) => [text, ids[i]]));
-  const info = rows.map(([name, indexed]) => `100644 ${idOf.get(indexed)}\t${name}\n`);
-  cases.gitIn(dir, info.join(""), "update-index", "--index-info");
-  cases.git(dir, "commit", "-q", "-m", "c"); // which records the stat of a file on disk that is its entry's
-  cases.puts(dir, Object.fromEntries(rows.map(([name, , onDisk]) => [name, onDisk])));
-}
-
-/** Expects git's status of `names`, and its hunks for what changes; gives how many are of each status. */
-async function expectSame(dir: string, names: readonly string[], env = cases.env) {
-  const index = readFileSync(`${dir}/.git/index`);
-  const ours = cases.repository(dir, env).statusSync(names.map((name) => `${dir}/${name}`));
-  const says = await cases.states(dir, names, false, env);
-  if (says === null) {
-    throw new Error(cases.failure);
-  }
-  writeFileSync(`${dir}/.git/index`, index); // git diff writes the stats it found, and nothing is compared after
-  const wrong = names.flatMap((name, i) => (ours[i] === says[i] ? [] : [[name, says[i], ours[i]]]));
-  expect(wrong, "[name, git's, ours]").toEqual([]);
-  await cases.expectDiff(dir, { format: "hunks" }, { env });
-  const count = (state: string) => says.filter((each) => each === state).length;
-  return { clean: count("clean"), modified: count("modified") };
-}

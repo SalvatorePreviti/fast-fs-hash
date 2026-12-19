@@ -1,7 +1,7 @@
 /**
- * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env, revalidate)
- * gives the handle each call takes first. A call is one type, which its Sync function runs here and its other one on
- * the pool; paths are absolute and `/`-separated, null answers where only git can tell.
+ * git-repository-binding.h — the native side of the JS class GitRepository: gitRepositoryCreate(root, env, revalidate,
+ * programs) gives the handle each call takes first. A call is one type, which its Sync function runs here and its other
+ * one on the pool; paths are absolute and `/`-separated, null answers where only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REPOSITORY_BINDING_H
@@ -329,17 +329,18 @@ namespace fast_fs_hash {
     static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }
   };
 
-  /** gitRepositoryCreate(root, env, revalidate) → the handle, which a worker shares; reads no file */
+  /** gitRepositoryCreate(root, env, revalidate, programs) → the handle, which a worker shares; reads no file.
+   *  `programs`: git_programs_from_js' */
   static Napi::Value bindGitRepositoryCreate(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!info[0].IsString() || !info[1].IsObject()) {
       Napi::TypeError::New(env, "GitRepository: root must be a string and env an object").ThrowAsJavaScriptException();
       return env.Undefined();
     }
+    GitEnv environment = git_env_from_js(info[1].As<Napi::Object>());
+    environment.programs = git_programs_from_js(info[3]);
     auto * handle = new GitRepositoryHandle(
-      std::make_shared<GitRepository>(
-        git_text_(info[0]), git_env_from_js(info[1].As<Napi::Object>()), info[2].ToBoolean()
-      )
+      std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), info[2].ToBoolean())
     );
     return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env, GitRepositoryHandle * owned) {
       delete owned;

@@ -4,6 +4,8 @@
  * @module
  */
 
+import { isMainThread } from "node:worker_threads";
+
 import type { NativeGitEnv, NativeGitRepositoryEnv } from "../core/init-native";
 
 export type GitVariables = Readonly<Record<string, string | undefined>>;
@@ -52,6 +54,24 @@ export function gitEnv(env: GitVariables): NativeGitEnv {
     ceilings: env.GIT_CEILING_DIRECTORIES ?? "",
     config: configOf(env),
   };
+}
+
+const processEnv = process.env;
+
+/** What the programs a repository starts get of `env`: `true`, all of this process's, or the `NAME=value` of each.
+ *  A worker's `process.env` is a copy of it that may differ. */
+export function programEnv(env: GitVariables): true | string[] {
+  if (env === processEnv && isMainThread) {
+    return true;
+  }
+  const variables: string[] = [];
+  for (const name of Object.keys(env)) {
+    const value = env[name];
+    if (value !== undefined) {
+      variables.push(`${name}=${value}`);
+    }
+  }
+  return variables;
 }
 
 /** What a repository's methods take from the environment. Where git would read what is not read here, or fail, a flag

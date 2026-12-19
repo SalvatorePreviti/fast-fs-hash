@@ -145,12 +145,13 @@ namespace fast_fs_hash {
       }
       GitEntryJudge & judge = this->work_.judge(thread);
       for (uint32_t i = task.low; i < task.high && !this->failed_.load(std::memory_order_relaxed); ++i) {
-        bool read = this->readFile_(judge, this->files_[i]);
-        for (int reads = 1; !read && judge.moved && reads < GitEntryJudge::READS_MAX; ++reads) [[unlikely]] {
-          read = this->readFile_(judge, this->files_[i]);
+        if (this->readSettled_(judge, this->files_[i])) {
+          continue;
         }
-        if (!read) {
-          this->moved_.store(this->moved() || judge.moved, std::memory_order_relaxed);
+        if (judge.deferred) {
+          const std::scoped_lock lock(this->readLock_);
+          this->later_.push_back(i);
+        } else {
           this->failed_.store(true, std::memory_order_relaxed);
         }
       }
@@ -426,7 +427,28 @@ namespace fast_fs_hash {
       }
       this->crew_ = new Crew(this->pool_, *this);  // gone with its last thread
       this->crew_->run({Task{.low = 0, .high = static_cast<uint32_t>(this->files_.size())}});
-      return !this->failed_.load(std::memory_order_relaxed);
+      if (this->failed_.load(std::memory_order_relaxed)) {
+        return false;
+      }
+      std::ranges::sort(this->later_);  // GitChanges::filtered_
+      GitEntryJudge & judge = this->work_.judge(0);
+      judge.asks = true;
+      return std::ranges::all_of(this->later_, [&](uint32_t i) {
+        return this->readSettled_(judge, this->files_[i]);
+      });
+    }
+
+    /** readFile_, again while the file moves; false with `judge.deferred` where a program is to tell it. */
+    bool readSettled_(GitEntryJudge & judge, const File & file) {
+      for (int reads = 1;; ++reads) {
+        if (this->readFile_(judge, file)) {
+          return true;
+        }
+        if (!judge.moved || reads == GitEntryJudge::READS_MAX) {
+          this->moved_.store(this->moved() || judge.moved, std::memory_order_relaxed);
+          return false;
+        }
+      }
     }
 
     /** Whether git, to find renames, hashes every file added. */
@@ -441,6 +463,7 @@ namespace fast_fs_hash {
       const uint8_t code = git_status_lstat_(path, judge.folders, st, nullptr);
       // Gone, or another kind, since it was listed; what cannot be told will not be at another look
       judge.moved = code != GIT_STATUS_CLEAN && code != GIT_STATUS_DENIED && code != GIT_STATUS_UNKNOWN;
+      judge.deferred = false;
       if (code != GIT_STATUS_CLEAN) {
         return false;
       }
@@ -478,7 +501,7 @@ namespace fast_fs_hash {
 
     /** How `record`'s file of `bytes` bytes is converted, for readBlob_; false where only git can tell. */
     bool keepCleaning_(const GitCleaning & how, uint64_t bytes, GitDiffRecord & record) {
-      const std::scoped_lock lock(this->cleaningsLock_);
+      const std::scoped_lock lock(this->readLock_);
       size_t at = 0;
       while (at < this->cleanings_.size() && this->cleanings_[at] != how) {
         ++at;
@@ -518,7 +541,7 @@ namespace fast_fs_hash {
       }
       if (
         record.cleaned == 0 ? !readBytes_(path, bytes.get(), size)
-                            : !GitCleaner(path, this->cleanings_[record.cleaned - 1]).read(bytes.get(), size)
+                            : !this->readCleaned_(record, path, bytes.get(), size)
       ) {
         this->moved_.store(true, std::memory_order_relaxed);  // it was read once, for its id
         return false;
@@ -536,6 +559,17 @@ namespace fast_fs_hash {
         this->moved_.store(true, std::memory_order_relaxed);
       }
       return same;
+    }
+
+    /** The `size` bytes git makes of the file `path` of `record` into `bytes`. */
+    bool readCleaned_(const GitDiffRecord & record, const std::string & path, uint8_t * bytes, size_t size) {
+      const GitCleaning & how = this->cleanings_[record.cleaned - 1];
+      if (!how.filtered) {
+        return GitCleaner(path, how).read(bytes, size);
+      }
+      const GitFilterPrograms::Text text =
+        this->work_.programs().again(std::string(this->changes_.nameOf(record)), path);
+      return text != nullptr && GitCleaner(text->view(), how).read(bytes, size);
     }
 
     /** The `size` bytes of the file `path`, a link's target for a link, into `bytes`, which has one more: a longer
@@ -580,7 +614,8 @@ namespace fast_fs_hash {
     std::vector<File> files_;
     Crew * crew_ = nullptr;
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
-    std::mutex cleaningsLock_;  // while the crew runs
+    std::mutex readLock_;  // of the two below, while the crew runs
+    std::vector<uint32_t> later_;  // of files_, those a filter's program is to tell
     std::vector<GitCleaning> cleanings_;  // the ways files were converted, each once: few
     bool adds_ = false;
     bool deletes_ = false;  // or has what copies are made of

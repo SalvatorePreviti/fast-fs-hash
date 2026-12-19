@@ -31,6 +31,7 @@ namespace fast_fs_hash {
     env.objects.reset();
     env.alternates.clear();
     env.replaced = true;
+    env.submodule = true;
     return env;
   }
 

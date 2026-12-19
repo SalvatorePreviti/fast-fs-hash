@@ -16,6 +16,7 @@
 #include "git/git-clean-core.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
+#include "git/git-filter-core.h"
 #include "git/git-index-core.h"
 #include "git/git-index-entries.h"
 #include "git/git-repository-core.h"
@@ -262,23 +263,6 @@ namespace fast_fs_hash {
     }
     return path.rfind('/') != top.size() || folders.listed(top) ? GIT_STATUS_UNTRACKED : GIT_STATUS_UNKNOWN;
   }
-
-  /** A work tree entry's stat in the fields git's index records, as git reads them (git for Windows' lstat there). */
-  struct GitWorkStat {
-    uint64_t size = 0;
-    uint32_t mtimeSec = 0;
-    uint32_t mtimeNsec = 0;
-    uint32_t ctimeSec = 0;
-    uint32_t ctimeNsec = 0;
-    uint32_t ino = 0;
-    uint32_t uid = 0;
-    uint32_t gid = 0;
-    bool link = false;
-    bool exec = false;
-    bool other = false;  // a FIFO, a socket or a device, which git compares by its mode and reads never
-
-    bool operator==(const GitWorkStat & other) const = default;
-  };
 
   /** A tracked file's answer where a folder is now: its files are untracked, but git compares a repository's commit. */
   inline uint8_t git_status_folder_(const std::string & path, GitStatusFolders & folders) {
@@ -541,6 +525,10 @@ namespace fast_fs_hash {
     bool touched = false;
     /** The file was another once read than its stat said: an answer of that read would be of two states. */
     bool moved = false;
+    bool asks = false;  // it may start a filter's program: one judge at a time, the files in the index's order
+    /** A program must tell the file, and it may not ask. */
+    bool deferred = false;
+    const std::string * named = nullptr;  // the index's name of the file, where the path may spell it otherwise
     static constexpr int READS_MAX = 3;  // of a file that moves at each
 
     /** A file's blob as git would store it. */
@@ -551,13 +539,14 @@ namespace fast_fs_hash {
     };
 
     /** `index`: its stamp, taken before it was read; `sizeTells`: a file of another size than the index recorded is
-     *  modified, as git status has it, whatever git makes of its content. */
+     *  modified, as git status has it, whatever git makes of its content. `programs`: the call's. */
     GitEntryJudge(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
       const GitFileStamp & index,
       GitInIndex inIndex,
+      GitFilterPrograms & programs,
       bool sizeTells
     ) :
       folders(top),
@@ -566,6 +555,7 @@ namespace fast_fs_hash {
       settings_(settings),
       top_(top),
       inIndex_(std::move(inIndex)),
+      programs_(programs),
       sizeTells_(sizeTells),
 #ifdef _WIN32
       indexSec_((index.mtime / 10000000ULL) - 11644473600ULL) {
@@ -602,6 +592,7 @@ namespace fast_fs_hash {
       GitWorkStat st;
       this->touched = false;
       this->moved = false;
+      this->deferred = false;
       if (const uint8_t read = git_status_lstat_(path, this->folders, st, found); read != GIT_STATUS_CLEAN) {
         return read;
       }
@@ -667,14 +658,19 @@ namespace fast_fs_hash {
       const std::string & path, const GitWorkStat & st, const GitConversion & by, const uint8_t * entry, Blob & out
     ) {
       this->moved = false;
+      this->deferred = false;
       if (!by.told) {
         return false;
       }
       const bool told = this->read_(path, st, by, entry, out);
+      if (this->deferred) {
+        return false;
+      }
       if (told && entry != nullptr && std::memcmp(out.oid, entry, this->settings_.oidSize()) == 0) {
         return true;  // the entry's content: no mix of two
       }
-      if (!told || st.size > READ_AT_ONCE) [[unlikely]] {  // more than one read may be of two contents
+      if (!told || st.size > READ_AT_ONCE || by.filter != nullptr)
+        [[unlikely]] {  // several reads may be of two contents
         GitWorkStat now;
         const uint8_t code = git_status_lstat_(path, this->folders, now, nullptr);
         this->moved = code != GIT_STATUS_UNKNOWN && (code != GIT_STATUS_CLEAN || !(now == st));
@@ -694,13 +690,34 @@ namespace fast_fs_hash {
           return read == GIT_BLOB_READ;
         }
       }
-      GitCleaner cleaner(path);
-      const auto inIndex = [&](std::string & text) {
-        return this->inIndex_(path.substr(this->top_.size() + 1), text);
+      const auto cleans = [&](GitCleaner && cleaner, const GitConversion & how, uint64_t bytes) {
+        const auto inIndex = [&](std::string & text) {
+          return this->inIndex_(path.substr(this->top_.size() + 1), text);
+        };
+        const bool told = cleaner.id(how, bytes, sha256, entry, inIndex, out.oid, out.size);
+        out.how = cleaner.how;
+        return told;
       };
-      const bool told = cleaner.id(by, st.size, sha256, entry, inIndex, out.oid, out.size);
-      out.how = cleaner.how;
-      return told;
+      if (by.filter == nullptr) {
+        return cleans(GitCleaner(path), by, st.size);
+      }
+      if (by.pointer && cleans(GitCleaner(path), by, st.size)) {
+        return true;
+      }
+      const std::string name = this->named != nullptr ? *this->named : path.substr(this->top_.size() + 1);
+      if (!this->asks && !this->programs_.knows(*by.filter, name, st)) {
+        this->deferred = true;
+        return false;
+      }
+      GitConversion rest = by;  // what git does to the filter's text, or to the file where that gave none
+      rest.pointer = false;
+      rest.filter = nullptr;
+      GitFilterPrograms::Text text;
+      const GitFiltered filtered = this->programs_.ask(*by.filter, name, path, st, text);
+      if (filtered == GitFiltered::TEXT) {
+        return cleans(GitCleaner(text->view()), rest, text->view().size());
+      }
+      return filtered == GitFiltered::FAILED && !by.filter->required && this->read_(path, st, rest, entry, out);
     }
 
     GitConversion conversion_(const std::string & path, const GitWorkStat & st) {
@@ -717,6 +734,7 @@ namespace fast_fs_hash {
     const GitSettings & settings_;
     const std::string & top_;
     GitInIndex inIndex_;
+    GitFilterPrograms & programs_;
     const bool sizeTells_;
     const uint64_t indexSec_;
     std::optional<GitConversions> conversions_;  // once a file's content must tell
@@ -868,7 +886,9 @@ namespace fast_fs_hash {
         ? GitIndexCopy::UNKNOWN
         : copy;
     };
-    GitEntryJudge judge(repository, *settings, top, indexStamp, inIndex, false);
+    GitFilterPrograms programs(repository, *settings, true);
+    GitEntryJudge judge(repository, *settings, top, indexStamp, inIndex, programs, false);
+    judge.asks = true;
     std::optional<GitIgnoreRules> indexed;  // not to keep: they hold what this index does
     if (ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
           return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
@@ -970,6 +990,7 @@ namespace fast_fs_hash {
         out[i] = GIT_STATUS_CLEAN;
         continue;
       }
+      judge.named = &found.front().name;
       const uint8_t code = (entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK ? GIT_STATUS_NESTED : judge.of(path, entry);
       out[i] = code == GIT_STATUS_NESTED               ? elsewhere(path, entry, judge.folders, oidSize)
         : code == GIT_STATUS_RETYPED                   ? GIT_STATUS_MODIFIED

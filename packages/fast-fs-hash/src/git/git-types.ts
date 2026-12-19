@@ -21,6 +21,21 @@ export interface GitRepositoryOptions {
    *  bound when `true`. Read at each call in both cases: the index, the refs, the objects, the attributes files, the
    *  ignore files of {@link GitRepository.untracked} and any other path asked about. */
   revalidate?: boolean | undefined;
+  /** Whether a file under a `filter` attribute may be told by the program git's config names for it,
+   *  `filter.<name>.clean` or `filter.<name>.process`, started as git starts it (gitattributes(5)): as the user, in
+   *  the work tree's top, with {@link env} and this process's stderr. Nothing else is ever started: no smudge filter,
+   *  diff driver, `textconv` or hook. Default `true`, as git has no way to turn them off.
+   *
+   *  A repository's own config can name any command. git, and this, take no config of a repository another user owns
+   *  (`safe.directory`), but one unpacked or copied as your own runs what its `.git/config` says. `false`, for a
+   *  repository not trusted: no program is started, and a touched file under such a filter has no answer, `"unknown"`
+   *  or a `null` for the whole call. One of Git LFS is told without its program in both cases, unless only that can
+   *  tell it. On Windows none is started, as by `false`.
+   *
+   *  One is started only where git would: for a file whose stat the index does not settle, at most once a call. One
+   *  run of a `process` serves the call's files and ends with it. A program that hangs hangs the call, as it does git;
+   *  a `Sync` method waits for it on the JS thread. */
+  filters?: boolean | undefined;
 }
 
 /** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */

@@ -11,6 +11,7 @@
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
+#include "git/git-filter-core.h"
 #include "git/git-index-core.h"
 #include "git/git-repository-core.h"
 
@@ -416,12 +417,17 @@ namespace fast_fs_hash {
   struct GitConversion {
     bool told = true;  // false: only git can tell, or it fails
     bool pointer = false;  // Git LFS's filter: a pointer stands for the content
+    /** The program that filters it, valid while the GitConversions lives; null: none. Beside `pointer`, for a file
+     *  only Git LFS tells. */
+    const GitFilter * filter = nullptr;
     std::string_view encoding;  // the one it is decoded from, valid while the GitConversions lives; empty: none
     GitLineEnds lines = GitLineEnds::KEPT;
     bool ident = false;  // `$Id: …$` becomes `$Id$`
 
     /** Whether at most its line ends change. */
-    bool linesOnly() const noexcept { return this->told && !this->pointer && this->encoding.empty() && !this->ident; }
+    bool linesOnly() const noexcept {
+      return this->told && !this->pointer && this->filter == nullptr && this->encoding.empty() && !this->ident;
+    }
   };
 
   /** What git's add does to a path's bytes, by its attributes and config (convert.c's convert_attrs). */
@@ -454,7 +460,7 @@ namespace fast_fs_hash {
       const auto state = [this](size_t i) {
         return this->values_.state(i);
       };
-      if (!this->values_.resolve(path) || (isValue_(state(0)) && !this->filter_(state(0), how.pointer))) {
+      if (!this->values_.resolve(path) || (isValue_(state(0)) && !this->filter_(state(0), how))) {
         how.told = false;
         return how;
       }
@@ -483,20 +489,28 @@ namespace fast_fs_hash {
       bool refused = false;  // git fails on a value
     };
 
-    /** Whether what the filter `name` does to a file is told: nothing, or Git LFS's `pointer`. */
-    bool filter_(std::string_view name, bool & pointer) {
+    /** What the filter `name` does to a file. */
+    struct Filter {
+      bool told = false;
+      bool pointer = false;
+      std::optional<GitFilter> program;
+    };
+
+    /** Whether what the filter `name` does to a file is told, into `how`. */
+    bool filter_(std::string_view name, GitConversion & how) {
       const auto [at, added] = this->filters_.try_emplace(std::string(name));
       if (added) {
         at->second = this->readFilter_(name);
       }
-      pointer = at->second.second;
-      return at->second.first;
+      const Filter & filter = at->second;
+      how.pointer = filter.pointer;
+      how.filter = filter.program ? &*filter.program : nullptr;
+      return filter.told;
     }
 
-    /** filter_'s answer, then its `pointer`. */
-    std::pair<bool, bool> readFilter_(std::string_view name) {
+    Filter readFilter_(std::string_view name) {
       if (!this->repository_.systemKnown()) {
-        return {false, false};
+        return {};
       }
       const std::string section = "filter." + std::string(name) + ".";
       Driver driver;
@@ -521,13 +535,18 @@ namespace fast_fs_hash {
       // git takes the process where one is set, an empty one too
       const std::string command = driver.process.value_or(driver.clean.value_or(std::string()));
       if (driver.refused || command.empty()) {
-        return {!driver.refused && !driver.required, false};
+        return {.told = !driver.refused && !driver.required};
       }
-      const bool pointer = !extended &&
+      Filter filter;
+      filter.pointer = !extended &&
         (driver.process ? command == "git-lfs filter-process" || command == "git-lfs filter-process --skip"
                         : command == "git-lfs clean -- %f" || command == "git-lfs clean %f") &&
         this->installed_();
-      return {pointer, pointer};
+      if (this->repository_.env.programs != nullptr) {
+        filter.program = {.command = command, .process = driver.process.has_value(), .required = driver.required};
+      }
+      filter.told = filter.pointer || filter.program;
+      return filter;
     }
 
     /** Whether git finds git-lfs: without it, it fails or takes the file as it is. */
@@ -572,7 +591,7 @@ namespace fast_fs_hash {
     GitRepository & repository_;
     const GitConfigEntries & entries_;
     GitLineEnds unsaid_;  // what core.autocrlf makes of a path no attribute says it of
-    std::unordered_map<std::string, std::pair<bool, bool>> filters_;  // readFilter_'s, by name
+    std::unordered_map<std::string, Filter> filters_;  // by name
   };
 
   /** The state of the attribute `name` for each of `paths` (absolute, `/`-separated; one ending in `/` is a folder)
