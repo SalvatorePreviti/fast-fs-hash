@@ -419,7 +419,7 @@ describe("GitRepository and what git converts", () => {
     });
 
     it("starts git-lfs where the filter does more, or only it can tell a content", async () => {
-      const { root } = repository();
+      const root = repository().root;
       const file = "text.bin";
       const asked = (on: typeof env, filters = true) =>
         new GitRepository({ root, env: on, filters }).statusSync([`${root}/${file}`])[0];

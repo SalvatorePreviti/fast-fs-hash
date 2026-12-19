@@ -56,6 +56,7 @@ namespace fast_fs_hash {
     GitSubmoduleIgnore ignore = GitSubmoduleIgnore::NONE;  // of any submodule
     std::optional<GitDetect> renames;  // none: as git by itself, renames
     int32_t renameLimit = -1;  // below 0: git's own
+    bool unread = false;  // GitDiffConfig's
 
     GitStatusConfig() = default;
 
@@ -72,6 +73,7 @@ namespace fast_fs_hash {
         } else if (key == "status.renamelimit" || (key == "diff.renamelimit" && this->renameLimit == -1)) {
           this->renameLimit = value ? git_config_int_(*value).value_or(-1) : -1;
         }
+        this->unread = this->unread || git_filter_refused_(key, value);
       }
     }
   };
@@ -298,7 +300,8 @@ namespace fast_fs_hash {
 
     bool head_() {
       GitTreeDiff tree(this->repository_, this->objects_, this->diff_);
-      return this->forDiff_ ? tree.collect(this->records_) : tree.run(this->staged_, nullptr, GitDiffConfig());
+      return this->forDiff_ ? tree.collect(this->records_)
+                            : tree.run(this->staged_, nullptr, {.unread = this->config_.unread});
     }
 
     GitEntryJudge & judge_(int thread) {
@@ -472,7 +475,7 @@ namespace fast_fs_hash {
         const uint8_t code = judge.of(path, fields, this->full_ ? &found : nullptr);
         if (judge.deferred) [[unlikely]] {
           const std::scoped_lock lock(this->laterLock_);
-          this->later_.emplace_back(this->forDiff_ && judge.restatted, i);
+          this->later_.push_back(i);
           continue;
         }
         if (code == GIT_STATUS_UNKNOWN || (code == GIT_STATUS_NESTED && !this->nested_(path, i))) {
@@ -501,14 +504,24 @@ namespace fast_fs_hash {
         return true;
       }
       std::ranges::sort(this->later_);
+      if (this->forDiff_) {  // git goes through the tree beside the index, then through what the tree has not
+        const GitDiffRecords & staged = this->records_;
+        std::ranges::stable_partition(this->later_, [&](uint32_t i) {
+          const std::string_view name = this->objects_.index.entries()[this->asked_[i]].text();
+          const auto at = std::ranges::lower_bound(staged.list, name, {}, [&](const GitDiffRecord & record) {
+            return staged.nameOf(record);
+          });
+          return at == staged.list.end() || staged.nameOf(*at) != name || at->fromMode != 0;
+        });
+      }
       GitEntryJudge & judge = this->judge_(0);
       judge.asks = true;
-      bool told = std::ranges::all_of(this->later_, [&](const auto & file) {
-        return this->files_(judge, file.second, file.second + 1);
+      bool told = std::ranges::all_of(this->later_, [&](uint32_t i) {
+        return this->files_(judge, i, i + 1);
       });
       if (!this->forDiff_ && this->programs_->gaveUp()) {
         // git status, its index refreshed, compares those of the entry's stat once more.
-        for (const auto & [late, i] : this->later_) {
+        for (const uint32_t i : this->later_) {
           if (told && this->letters_[i] == 'M') {
             this->letters_[i] = ' ';
             told = this->files_(judge, i, i + 1);
@@ -659,9 +672,7 @@ namespace fast_fs_hash {
     std::optional<GitFilterPrograms> programs_;
     std::optional<GitEntryJudge> judges_[Crew::THREADS];
     std::mutex laterLock_;  // while the crew runs
-    /** Of asked_, the files a filter's program is to tell: in the index's order, but that git diff asks of those of
-     *  another stat (true) once it went through the index. */
-    std::vector<std::pair<bool, uint32_t>> later_;
+    std::vector<uint32_t> later_;  // of asked_, the files a filter's program is to tell
     std::atomic<bool> failed_{false};
     std::string staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it, or
     GitDiffRecords records_;

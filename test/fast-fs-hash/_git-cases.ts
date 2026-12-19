@@ -340,7 +340,7 @@ export class GitCases {
   /** What git diff prints for the options, the untracked files put in a copy of the index where they ask for them. */
   public async diff(dir: string, options: GitDiffOptions, asked: Asked = {}): Promise<string | null> {
     const { root = dir, env = this.env } = asked;
-    // From a copy of the index: git diff rewrites it where only a file's stat moved, GIT_OPTIONAL_LOCKS=0 or not
+    // From a copy of the index, locked: else git diff, its answer given, refreshes it, which may fail at a filter
     const own = options.to === undefined ? await this.#copied(dir, env, options.untracked === true) : env;
     const said = await this.ask(root, diffArgs(options), own);
     if (options.format !== "hunks" || said === null) {
@@ -359,16 +359,16 @@ export class GitCases {
     if (existsSync(index)) {
       cpSync(index, copy, { preserveTimestamps: true }); // the files as new as the index are told by its time
     }
-    if (!untracked) {
-      return own;
-    }
-    const names = (await this.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], own))!.toString();
+    const names = untracked
+      ? (await this.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], own))!.toString()
+      : "";
     if (names !== "") {
       const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add"];
       const literal = Object.fromEntries(Object.entries(own).filter(([key]) => !key.endsWith("_PATHSPECS")));
       const added = await this.ask(dir, [...add, "--pathspec-from-file=-", "--pathspec-file-nul"], literal, names);
       expect(added, "git add --intent-to-add").not.toBeNull();
     }
+    writeFileSync(`${copy}.lock`, "");
     return own;
   }
 

@@ -525,8 +525,8 @@ namespace fast_fs_hash {
     bool touched = false;
     /** The file was another once read than its stat said: an answer of that read would be of two states. */
     bool moved = false;
-    /** Of a file of() called modified, under a filter with a program: git diff compares it once more, by what that then
-     *  says, and not before where its size is another. */
+    /** Of a file of() called modified, under a filter: as INDEX it was not asked of it where its stat tells it may have
+     *  changed, and git diff then compares what it makes of it, once. */
     bool compares = false;
     bool asks = false;  // it may start a filter's program: one judge at a time, the files in the index's order
     /** A program must tell the file, and it may not ask. */
@@ -547,7 +547,7 @@ namespace fast_fs_hash {
     /** Which git is answered for, where a file's stat does not tell. */
     enum class As : uint8_t {
       STATUS,  // git status: one of another size than the index recorded is modified, else its blob's id tells
-      INDEX,  // the blob's id tells, whatever git diff then finds
+      INDEX,  // the blob's id tells, whatever git diff then finds (`compares`)
       DIFF,  // git diff: its content tells, against what git reads for the index's blob
     };
 
@@ -597,6 +597,9 @@ namespace fast_fs_hash {
       return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
     }
 
+    /** Whether git fails where it looks at how a file is converted. */
+    bool refuses() { return this->conversionsOf_().refuses(); }
+
     /** Whether git reads the file `name` for the blob of its `entry`: checked out, its stat the index's (`refreshed`:
      * or made so before), and nothing to convert; none where only git can tell. */
     std::optional<bool> stands(const std::string & name, const GitIndexEntry & entry, bool refreshed) {
@@ -606,8 +609,11 @@ namespace fast_fs_hash {
       if (config.sparseCheckout) {
         return std::nullopt;  // its patterns tell too
       }
-      if (this->unchecked.holds(name, entry) || this->conversion_(path, st).filter != nullptr) {
-        return false;  // a filtered one before its stat is looked at: no program is asked
+      if (this->unchecked.holds(name, entry)) {
+        return false;
+      }
+      if (const GitConversion by = this->conversion_(path, st); by.driven || by.filter != nullptr) {
+        return by.driven ? std::optional(false) : std::nullopt;  // before its stat is looked at: no program is asked
       }
       const uint8_t code = this->of(path, entry);
       if (code == GIT_STATUS_UNKNOWN) {
@@ -679,7 +685,7 @@ namespace fast_fs_hash {
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
       const GitConversion by = this->conversion_(path, st);
-      this->compares = by.filter != nullptr && !by.pointer;
+      this->compares = by.filter != nullptr;
       // The stat as git compares it, in whole seconds
       const bool moves = resized || untrusted || entry.field(2) != st.mtimeSec ||
         (!config.checkStatMinimal &&
@@ -687,31 +693,23 @@ namespace fast_fs_hash {
           entry.field(7) != st.uid || entry.field(8) != st.gid));
       const bool racy = !moves && this->indexSec_ <= entry.field(2);
       this->restatted = moves;
-      if (this->compares && !moves && !racy) {
+      if (this->compares && !by.pointer && !moves && !racy) {
         return GIT_STATUS_CLEAN;  // no program is started where git starts none, for a rewrite in the same second too
       }
       const auto modified = [&](const uint8_t * old) {  // empty to git diff, whatever the filter makes of it
         this->touched = st.size == 0 && !st.link && git_is_empty_blob_(old, oidSize);
         return GIT_STATUS_MODIFIED;
       };
-      if (this->compares && st.size == 0 && moves && this->as_ != As::STATUS) {
+      if (this->compares && moves && this->as_ == As::INDEX) {
+        return GIT_STATUS_MODIFIED;
+      }
+      if (this->compares && st.size == 0 && moves && this->as_ == As::DIFF) {
         uint8_t real[GIT_OID_MAX];
         std::memcpy(real, entry.oid, oidSize);
         if (!this->objects_.real(real)) {
           return GIT_STATUS_UNKNOWN;
         }
-        Blob
-          asked;  // no change, git refreshes the index: that asks for one of its size, and fails where the filter does
-        if (
-          this->as_ == As::DIFF && !resized && git_is_empty_blob_(real, oidSize) &&
-          !this->blob_(path, st, by, nullptr, asked)
-        ) {
-          return GIT_STATUS_UNKNOWN;
-        }
         return modified(real);
-      }
-      if (otherSize && this->compares && !this->asks) {
-        return GIT_STATUS_MODIFIED;
       }
       // Where git reads the file, what it reads for the entry's blob tells of a link, and to git diff of a file not
       // racy
@@ -813,13 +811,14 @@ namespace fast_fs_hash {
     }
 
     GitConversion conversion_(const std::string & path, const GitWorkStat & st) {
-      if (st.link) {
-        return {};
-      }
+      return st.link ? GitConversion() : this->conversionsOf_().of(path);
+    }
+
+    GitConversions & conversionsOf_() {
       if (!this->conversions_) {
         this->conversions_.emplace(this->repository_, this->settings_, this->top_, this->inIndex_);
       }
-      return this->conversions_->of(path);
+      return *this->conversions_;
     }
 
     GitRepository & repository_;

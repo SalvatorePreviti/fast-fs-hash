@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, readFileSync, rmSync, statSync, utimesSync, 
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import { GitRepository } from "fast-fs-hash";
+import { type GitDiffOptions, GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
@@ -358,7 +358,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       ["is nowhere on PATH", "no-such-program"],
       ["is nowhere, with an argument", "no-such-program %f"],
       ["is no file", "./no-such-file"],
-      ["is a folder", "./d"],
+      ["is a folder", "./dir"],
       ["may not be run", "./plain.sh"],
       ["is a script with no first line for it", "./script"],
       ["is a script, by the shell", "./script ''"],
@@ -459,6 +459,9 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       [root, { GIT_DIR: ".git" }],
       [root, { GIT_DIR: `${root}/.git` }],
       [cases.dir, { GIT_DIR: `${root}/.git`, GIT_WORK_TREE: root }],
+      [root, { GIT_WORK_TREE: "." }],
+      [root, { GIT_WORK_TREE: root }],
+      [root, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.worktree", GIT_CONFIG_VALUE_0: root }],
       [root, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "c", GIT_INDEX_FILE: ".git/index" }],
     ] as const) {
       const own = { ...env, ...more };
@@ -494,7 +497,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       repository.attributeSync(paths, "filter"),
       repository.untrackedSync(),
     ];
-    expect((await ask(others)).slice(1)).toEqual([0, 0]);
+    expect(await ask(others)).toEqual([expect.any(String), 0, 0]);
 
     cases.puts(root, { f3: "abd\n" });
     expect(await ask(() => repository.diff({ format: "numstat" })), "asked once").toEqual(["1\t1\tf3\0", 1, 12]);
@@ -598,6 +601,229 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await cases.expectChanges(twice, undefined, reading)).toEqual([]);
   });
 
+  /** A file's text in HEAD, in the index and on disk: null, none; `x:` before it, executable. On disk undefined: as
+   *  the index has it and of its stat, else written anew. */
+  type Sides = readonly [head: string | null, index: string | null, disk?: string | null];
+
+  /** A repository of `files` in those states, none under a filter yet but all to be, its index newer than the disk's
+   *  files or, `racy`, as new as those it settles. */
+  const arranged = (files: Readonly<Record<string, Sides>>, racy = false) => {
+    const root = cases.init();
+    configure(root, { "core.trustctime": "false" });
+    const put = (name: string, text: string | null, seconds: number) => {
+      if (text === null) {
+        rmSync(`${root}/${name}`, { force: true });
+        return;
+      }
+      cases.puts(root, { [name]: text.replace(/^x:/, "") });
+      chmodSync(`${root}/${name}`, text.startsWith("x:") ? 0o755 : 0o644);
+      utimesSync(`${root}/${name}`, seconds, seconds);
+    };
+    const each = Object.entries(files);
+    each.forEach(([name, [head]]) => put(name, head, 1e9 - 5));
+    cases.git(root, "add", "-A");
+    cases.git(root, "commit", "-q", "--allow-empty", "-m", "c");
+    each.forEach(([name, [head, index]]) => head === index || put(name, index, 1e9));
+    cases.git(root, "add", "-A");
+    each.forEach(([name, [, , disk]]) => disk === undefined || put(name, disk, 11e8));
+    cases.puts(root, { ".git/info/attributes": "* filter=x\n" });
+    utimesSync(`${root}/.git/index`, racy ? 1e9 : 12e8, racy ? 1e9 : 12e8);
+    return root;
+  };
+
+  const NAMED = `printf '{"start":true,"pid":0,"name":"%%s"}\\n' %f >>"$FILTER_LOG"`;
+  const failing = { "filter.x.clean": `${NAMED}; exit 1`, "filter.x.required": "true" };
+  const noCommand = { "filter.x.clean": "", "filter.x.required": "true" };
+  const gives = { "filter.x.process": processOf("abort") }; // up at b, upper case before
+
+  it.each<
+    [
+      name: string,
+      files: Readonly<Record<string, Sides>>,
+      config: Readonly<Record<string, string>>,
+      answers: readonly [options: GitDiffOptions, listed: string | null, asked: string][],
+      racy?: boolean,
+    ]
+  >([
+    [
+      "compares each file a stat does not settle once, in the order of the names",
+      { a: ["abc\n", "abc\n", "abc\n"], b: ["abc\n", "abc\n", "abc\n"] },
+      gives,
+      [[{ format: "name-only" }, "a\0", "a b"]],
+    ],
+    [
+      "compares with HEAD alone, whatever is staged",
+      { a: ["ABC\nD\n", "ABC\nX\n", "abc\nd\n"], b: ["ABC\n", "ABC\n", "ABC\n"] },
+      gives,
+      [[{ format: "name-only" }, "", "a b"]],
+    ],
+    [
+      "asks of a file HEAD has not at its count alone",
+      { b: [null, "B\n", "b\n"], c: ["C\n", "C\n", "c\n"] },
+      gives,
+      [
+        [{ format: "name-only" }, "b\0", "c"],
+        [{ format: "numstat" }, "1\t0\tb\0", "c b"],
+      ],
+    ],
+    [
+      "asks nothing to list a file staged as new, or of another mode than HEAD's, its filter failing",
+      { f: ["F\n", "x:F\n", "x:F\n"], n: [null, "N\n", "n\n"] },
+      failing,
+      [
+        [{ format: "name-status" }, "M\0f\0A\0n\0", ""],
+        [{ format: "numstat" }, null, "f"],
+      ],
+    ],
+    [
+      "lists them under a required filter with no command, and counts none",
+      { f: ["F\n", "x:F\n", "x:F\n"], n: [null, "N\n", "n\n"] },
+      noCommand,
+      [
+        [{ format: "name-only" }, "f\0n\0", ""],
+        [{ format: "numstat" }, null, ""],
+      ],
+    ],
+    [
+      "asks nothing of what the filter option leaves out",
+      { g: ["g\n", "g\n", null], m: ["M\n", "M\n", "x:M\n"], n: [null, "N\n", "n\n"] },
+      failing,
+      [
+        [{ format: "numstat", filter: "D" }, "0\t1\tg\0", ""],
+        [{ format: "numstat", filter: "T*" }, "", ""],
+        [{ format: "numstat", filter: "D*" }, null, "m"],
+      ],
+    ],
+    [
+      "goes on past a file left out at which the program would give up",
+      { b: [null, "B\n", "b\n"], c: ["C\n", "C\n", "x:c\nd\n"] },
+      gives,
+      [[{ format: "numstat", filter: "M" }, "1\t0\tc\0", "c"]],
+    ],
+    [
+      "counts in the order of diff.orderFile",
+      {
+        a: ["X\n", "X\n", "x:x\nx\n"],
+        b: ["X\n", "X\n", "x:x\nx\n"],
+        c: ["X\n", "X\n", "x:x\nx\n"],
+      },
+      { ...gives, "diff.orderFile": ".git/order" },
+      [[{ format: "numstat" }, "1\t0\tc\x002\t1\tb\x002\t1\ta\0", "c b"]],
+    ],
+    [
+      "compares an emptied file with no program, which its count asks",
+      { b: ["ABC\n", "ABC\n", ""], c: ["ABC\n", "ABCD\n", "abc\n"] },
+      gives,
+      [
+        [{ format: "name-only" }, "b\0", "c"],
+        [{ format: "numstat" }, "0\t1\tb\0", "c b"],
+      ],
+    ],
+    [
+      "asks of the files as new as the index first, of those HEAD has not last",
+      { a: [null, "A\n"], c: ["B\n", "C\n"], d: ["D\n", "D\n", "d\n"] },
+      { "filter.x.process": processOf("ok") },
+      [[{ format: "name-only" }, "a\0c\0", "c a d"]],
+      true,
+    ],
+    [
+      "asks of the added files to find renames, of an empty one at its count",
+      { b: [null, "", ""], n: [null, "N\n", "n\n"], o: ["N\n", "N\n", null] },
+      { "filter.x.process": processOf("ok") },
+      [
+        [{ format: "name-status" }, "A\0b\0A\0n\0D\0o\0", ""],
+        [{ format: "name-status", renames: true }, "A\0b\0R100\0o\0n\0", "n"],
+        [{ format: "numstat", renames: true }, "0\t0\tb\x000\t0\t\0o\0n\0", "n b"],
+      ],
+    ],
+  ])("git diff %s", async (_name, files, config, answers, racy) => {
+    const root = arranged(files, racy);
+    cases.puts(root, { ".git/order": "c\nb\na\n" });
+    configure(root, config);
+    const repository = cases.repository(root, env);
+    /** Each file asked of, once: git asks several times of one. */
+    const asked = () => Array.from(new Set(logged().flatMap((line) => line.name ?? []))).join(" ");
+    for (const [options, listed, names] of answers) {
+      logged();
+      const ours = repository.diffSync(options)?.toString() ?? null;
+      expect([ours, asked()], JSON.stringify(options)).toEqual([listed, names]);
+      expect([await cases.diff(root, options, { env }), asked()], "git's").toEqual([listed, names]);
+    }
+  });
+
+  it("answers where git fails only as it refreshes its index, its answer given", async () => {
+    const root = arranged({ a: ["A\n", "A\n", "a\n"], b: ["B\n", "B\n", "b\n"] });
+    const fails = `[ %f = a ] && tr a-z A-Z`;
+    configure(root, { "filter.x.clean": fails, "filter.x.required": "true" });
+    expect(
+      cases
+        .repository(root, env)
+        .diffSync({ pathspecs: ["a"] })
+        ?.toString(),
+    ).toBe("");
+    cases.failure = "";
+    expect(await cases.ask(root, ["diff", "--raw", "HEAD", "--", "a"], env)).toBeNull();
+    expect(cases.failure).toContain("b: clean filter 'x' failed");
+  });
+
+  it.each(["clean", "smudge", "process", "required = maybe"])(
+    "fails where git reads a filter it refuses, another's than the file's or not: %s",
+    async (line) => {
+      const refusing = (files: Readonly<Record<string, Sides>>) => {
+        const root = arranged(files);
+        cases.puts(root, { ".git/info/attributes": "f filter=x\n" });
+        configure(root, { "filter.x.clean": COUNTED });
+        appendFileSync(`${root}/.git/config`, `[filter "y"]\n\t${line}\n`);
+        return root;
+      };
+      const root = refusing({ f: ["F\n", "F\n", "f\n"], plain: ["P\n", "P\n"] });
+      expect(cases.repository(root, env).statusSync([`${root}/f`, `${root}/plain`])).toEqual(["unknown", "clean"]);
+      for (const name of ["f", "plain"]) {
+        const touched = refusing({ f: ["F\n", "F\n"], plain: ["P\n", "P\n"], [name]: ["P\n", "P\n", "P\n"] });
+        expect(await cases.expectDiff(touched, { format: "raw" }, { env }), name).toBeNull();
+        await cases.expectChanges(touched, undefined, { env });
+        expect(cases.repository(touched, env).changesSync(), name).toBeNull();
+      }
+      // a file emptied, and what is staged: git looks at how each is converted as it compares, counts or pairs it
+      const emptied = refusing({ plain: ["P\n", "P\n", ""] });
+      expect(await cases.expectDiff(emptied, { format: "raw" }, { env })).toBeNull();
+      const text = "1\n2\n3\n4\n5\n";
+      const staged = refusing({ old: [`${text}6\n`, null], new: [null, `${text}7\n`] });
+      const to = { index: true } as const;
+      expect(await cases.expectDiff(staged, { to, format: "raw" }, { env })).toContain("A\0new");
+      expect(await cases.expectDiff(staged, { to, format: "raw", renames: true }, { env })).toBeNull();
+      expect(await cases.expectDiff(staged, { to, format: "numstat" }, { env })).toBeNull();
+      expect(await cases.expectChanges(staged, undefined, { env })).toEqual(["A  new", "D  old"]);
+      await cases.expectChanges(staged, undefined, { env, renames: true });
+      expect(cases.repository(staged, env).changesSync({ renames: true })).toBeNull();
+      // a submodule's commit is no content
+      const inner = cases.repo({ g: "a\n" });
+      const outer = refusing({});
+      cases.git(
+        outer,
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        `160000,${cases.git(inner, "rev-parse", "HEAD").trim()},sub`,
+      );
+      expect(await cases.expectDiff(outer, { to, format: "numstat" }, { env })).toBe("1\t0\tsub\0");
+      expect(startsOf(logged())).toBe(0);
+    },
+  );
+
+  it.each([
+    ["only a smudge", { "filter.x.smudge": "cat" }],
+    ["an empty clean", { "filter.x.clean": "" }],
+  ])("reads a replaced blob, not the file it is of, for a filter of %s", async (_name, config) => {
+    const root = arranged({ f: ["A\n", "B\n"] });
+    cases.puts(root, { other: "1\n2\n3\n4\n" });
+    const other = cases.git(root, "hash-object", "-w", "--no-filters", "other").trim();
+    cases.git(root, "replace", cases.git(root, "rev-parse", ":f").trim(), other);
+    configure(root, config);
+    expect(await cases.expectDiff(root, { to: { index: true }, format: "numstat" }, { env })).toBe("4\t1\tf\0");
+    expect(await cases.expectDiff(root, { format: "numstat" }, { env })).toBe("4\t1\tf\0");
+  });
+
   it("asks git diff's counts last, for a file whose mode changed too, after every comparison", async () => {
     for (const touched of ["a", "b", "c"]) {
       const root = cases.repo({ a: "A\nB\n", b: "A\nB\n", c: "A\nB\n" });
@@ -636,22 +862,13 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     configure(root, { "filter.x.clean": "cat", "filter.x.process": "" });
     cases.git(root, "config", "--unset", "filter.x.process");
     expect(await cases.expectDiff(root, { format: "numstat" }, { env })).toBe("0\t1\tb\0");
-    // of an entry as empty git asks whatever is listed
+    // of an entry as empty git asks as it refreshes its index, after its answer
     const empty = cases.repo({ b: "" });
     cases.puts(empty, { ".git/info/attributes": "* filter=x\n" });
     configure(empty, config);
     utimesSync(`${empty}/b`, 1e9, 1e9);
-    expect(await cases.expectDiff(empty, { format: "raw" }, { env })).toBeNull();
-    expect(cases.repository(empty, env).statusSync([`${empty}/b`])).toEqual(["unknown"]);
-    expect(await cases.states(empty, ["b"], false, env)).toBeNull();
-    // but for one the index recorded of another size
-    const other = cases.repo({ b: "" });
-    cases.puts(other, { ".git/info/attributes": "* filter=x\n", b: "ABC\n" });
-    cases.git(other, "-c", "filter.x.clean=true", "add", "b");
-    configure(other, config);
-    cases.puts(other, { b: "" });
-    utimesSync(`${other}/.git/index`, 1e9, 1e9);
-    await cases.expectStates(other, { b: "clean" }, { env });
+    expect(await cases.expectDiff(empty, { format: "raw" }, { env })).toBe("");
+    expect(cases.repository(empty, env).statusSync([`${empty}/b`])).toEqual(["clean"]);
   });
 
   it("compares what a filter makes of a file with the blob another replaces, and starts none for what is staged", async () => {
@@ -769,7 +986,10 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(answers).toEqual(Array.from({ length: 8 }, () => " M a1\0 M b1\0 M c1\0"));
     const told = logged();
     const pids = told.flatMap((line) => (line.start ? line.pid : []));
-    expect([pids.length, told.filter((line) => line.end).length]).toEqual([8, 8]);
+    expect(pids).toHaveLength(8);
+    const ended = told.flatMap((line) => (line.end ? line.pid : []));
+    expect(ended).toHaveLength(8);
+    expect(new Set(ended)).toEqual(new Set(pids));
     const alive = pids.filter((pid) => {
       try {
         return process.kill(pid, 0); // true of a zombie too
@@ -802,6 +1022,61 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     repository.clear();
     expect(await underWay).toEqual(["clean"]);
     expect(repository.statusSync(file)).toEqual(["modified"]);
+
+    const inheriting: typeof env = Object.create({ ...env, CASE: "upper" });
+    const inherited = cases.repository(root, inheriting);
+    expect(inherited.statusSync(file), "inherited variables").toEqual(["clean"]);
+    let throws = true;
+    const faulty = Object.defineProperty({ ...env, CASE: "upper" }, "LATE", {
+      enumerable: true,
+      get() {
+        if (throws) {
+          throw new Error("no such variable");
+        }
+        return "";
+      },
+    });
+    const kept = cases.repository(root, faulty);
+    expect(() => kept.statusSync(file)).toThrow("no such variable");
+    throws = false;
+    expect(kept.statusSync(file), "read again").toEqual(["clean"]);
+  });
+
+  it("asks of the names it was given, whatever the caller makes of its array after", async () => {
+    const rows = ["a/f", "b/f"].map((name): [string, string, string] => [name, "ABC\n", "abd\n"]);
+    const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, rows);
+    for (const key of ["folders", "pathspecs"] as const) {
+      const names = ["a"];
+      const options = { [key]: names, untracked: "no" } as const;
+      // each the first to need a program, so that it asks twice
+      const changes = cases.repository(root, env).changes(options);
+      const diff = cases.repository(root, env).diff({ [key]: names, format: "name-only" });
+      names[0] = "b";
+      expect([(await changes)?.toString(), (await diff)?.toString()], key).toEqual([" M a/f\0", "a/f\0"]);
+    }
+  });
+
+  it.each([
+    ["reads on", ""],
+    ["has closed its input and output", "exec <&- >&-; "],
+  ])("ends with its worker, and starts no other, where a program that %s runs", async (_name, first) => {
+    const told = '{"start":true,"pid":%d}\\n';
+    const rows = ["a", "b"].map((name): [string, string, string] => [name, "ABC\n", "abc\n"]);
+    const command = `printf '${told.replace("%d", "%%d")}' $$ >>"$FILTER_LOG"; ${first}exec sleep 20`;
+    const root = filtered({ "filter.x.clean": command }, rows);
+    const code = `
+      import(${JSON.stringify(import.meta.resolve("fast-fs-hash"))}).then(({ GitRepository }) => {
+        void new GitRepository({ root: ${JSON.stringify(root)} }).changes();
+      });
+    `;
+    const worker = new Worker(code, { eval: true, env });
+    await expect.poll(() => readFileSync(log, "utf8"), { timeout: 10_000 }).toContain("pid");
+    const begun = performance.now();
+    await worker.terminate();
+    expect(performance.now() - begun, "ms").toBeLessThan(10_000);
+    const pids = logged().map((line) => line.pid);
+    expect(pids).toHaveLength(1);
+    expect(() => process.kill(pids[0]!, 0)).toThrow("ESRCH");
   });
 
   it("gives a program a worker's own environment", async () => {

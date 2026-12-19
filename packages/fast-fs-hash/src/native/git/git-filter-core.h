@@ -41,9 +41,9 @@
 
 namespace fast_fs_hash {
 
-  /** A filter of the config with a program to run. */
+  /** A filter of the config. */
   struct GitFilter {
-    std::string command;
+    std::string command;  // empty: none, and it fails at every file
     bool process = false;  // filter.X.process: one run serves many files
     bool required = false;  // git ends where it fails
   };
@@ -96,7 +96,7 @@ namespace fast_fs_hash {
   };
 
 #ifdef _WIN32
-  /** None is started on Windows: GitEnv::programs is never set there, so no file has a GitFilter. */
+  /** None is started on Windows: GitEnv::programs is never set there, so a GitFilter has no command. */
   class GitFilterPrograms : NonCopyable {
    public:
     using Text = std::shared_ptr<const GitFilterText>;
@@ -113,7 +113,7 @@ namespace fast_fs_hash {
       const GitWorkStat & /*st*/,
       Text & /*text*/
     ) {
-      return GitFiltered::UNKNOWN;
+      return GitFiltered::FAILED;
     }
     static Text again(const std::string & /*name*/, const std::string & /*path*/) { return nullptr; }
     static bool gaveUp() { return false; }
@@ -189,9 +189,9 @@ namespace fast_fs_hash {
       out.emplace_back("GIT_WORK_TREE=.");
     }
     if (env.gitDir || env.workTree || settings.config.worktree || place.gitDir != place.top + "/.git") {
-      const bool given = env.gitDir && place.root == place.top &&
-        place.gitDir == (git_absolute_(*env.gitDir) ? *env.gitDir : place.root + "/" + *env.gitDir);
-      out.push_back("GIT_DIR=" + (given ? *env.gitDir : git_realpath_(place.gitDir)));
+      const std::string dir = env.gitDir.value_or(".git");  // as git was told of it, or looks for it
+      const bool there = place.root == place.top && place.gitDir == (git_absolute_(dir) ? dir : place.root + "/" + dir);
+      out.push_back("GIT_DIR=" + (there ? dir : git_realpath_(place.gitDir)));
     }
     return out;
   }
@@ -327,7 +327,8 @@ namespace fast_fs_hash {
      *  a process made of it holds only until that gives up at another file. */
     bool knows(const GitFilter & filter, const std::string & name, const GitWorkStat & st) {
       const std::scoped_lock lock(this->mutex_);
-      return this->gaveUp_(filter) || (!filter.process && this->held_(filter, name, st) != nullptr);
+      return filter.command.empty() || this->gaveUp_(filter) ||
+        (!filter.process && this->held_(filter, name, st) != nullptr);
     }
 
     /** Whether a process gave up: files it made a text of are read as they are from then on. */
@@ -344,7 +345,7 @@ namespace fast_fs_hash {
       const GitFilter & filter, const std::string & name, const std::string & path, const GitWorkStat & st, Text & text
     ) {
       const std::scoped_lock lock(this->mutex_);
-      if (this->gaveUp_(filter)) {
+      if (filter.command.empty() || this->gaveUp_(filter)) {
         return GitFiltered::FAILED;  // a file it made a text of too: git reads it again without
       }
       if (const Answer * const held = this->held_(filter, name, st); held != nullptr) {
@@ -406,6 +407,9 @@ namespace fast_fs_hash {
     GitFiltered run_(
       const GitFilter & filter, const std::string & name, const std::string & path, uint64_t bytes, Text & text
     ) {
+      if (const ThreadPool * const pool = ThreadPool::current(); pool != nullptr && pool->is_shutdown()) {
+        return GitFiltered::UNKNOWN;  // it would be started to be ended
+      }
       ThreadPool::long_wait();
       if (this->env_.empty()) {
         this->env_ = git_program_env_(this->repository_, this->settings_, this->path_);
