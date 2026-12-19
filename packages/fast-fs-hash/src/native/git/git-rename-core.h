@@ -38,15 +38,10 @@ namespace fast_fs_hash {
     if (value && (git_config_is_word_(*value, "copies") || git_config_is_word_(*value, "copy"))) {
       return GitDetect::COPIES;
     }
-    bool on = false;
-    if (git_config_is_bool_(value)) {
-      on = git_config_bool_(value.value_or(std::string()), !value);
-    } else if (const std::optional<int32_t> number = git_config_int_(value)) {
-      on = *number != 0;
-    } else {
+    if (!git_config_is_bool_(value)) {
       return std::nullopt;
     }
-    return on ? GitDetect::RENAMES : GitDetect::NONE;
+    return git_config_bool_(value.value_or(std::string()), !value) ? GitDetect::RENAMES : GitDetect::NONE;
   }
 
   /** A changed path. */

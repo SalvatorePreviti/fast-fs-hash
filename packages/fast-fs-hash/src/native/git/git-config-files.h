@@ -411,31 +411,6 @@ namespace fast_fs_hash {
     return !value || git_config_truth_(*value).has_value();
   }
 
-  /** An entry's value as git reads a number (git_config_int): in C's bases, `k`, `m` or `g` at its end a unit; none
-   *  where git fails on it. */
-  inline std::optional<int32_t> git_config_int_(const std::optional<std::string> & value) {
-    if (!value) {
-      return std::nullopt;
-    }
-    char * end = nullptr;
-    errno = 0;
-    const int64_t number = std::strtoll(value->c_str(), &end, 0);
-    if (errno == ERANGE || end == value->c_str()) {
-      return std::nullopt;
-    }
-    int64_t unit = 1;
-    if (const std::string_view rest = end; !rest.empty()) {
-      unit = git_config_is_word_(rest, "k") ? 1LL << 10
-        : git_config_is_word_(rest, "m")    ? 1LL << 20
-        : git_config_is_word_(rest, "g")    ? 1LL << 30
-                                            : 0;
-    }
-    if (unit == 0 || number > INT32_MAX / unit || number < INT32_MIN / unit) {
-      return std::nullopt;
-    }
-    return static_cast<int32_t>(number * unit);
-  }
-
   /** What a read of the config gives: the entries of some files, or no entry. */
   enum class GitConfigFiles : uint8_t {
     ALL,

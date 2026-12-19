@@ -79,7 +79,7 @@ namespace fast_fs_hash {
             return false;
           }
         } else if (key == "status.renamelimit" || (key == "diff.renamelimit" && this->renameLimit == -1)) {
-          const std::optional<int32_t> limit = git_config_int_(value);
+          const std::optional<int> limit = value ? git_config_int_(*value) : std::nullopt;
           if (!limit) {
             return false;
           }

@@ -662,7 +662,7 @@ namespace fast_fs_hash {
           return std::nullopt;  // git fails on it, though the options alone ask for renames
         }
       } else if (key == "diff.renamelimit") {
-        if (!git_config_int_(value)) {
+        if (!value || !git_config_int_(*value)) {
           return std::nullopt;
         }
       } else if (key == "diff.indentheuristic") {
