@@ -390,10 +390,11 @@ export class GitCases {
     return (await this.ask(root, diffArgs(options, flags), own))?.toString("latin1") ?? null;
   }
 
-  /** The git directory of `dir`, asked of git where it is no folder of its top. */
+  /** The git directory of `dir`, asked of git where it is neither `dir` nor a folder in it. */
   async #gitDir(dir: string): Promise<string> {
-    return existsSync(`${dir}/.git/HEAD`)
-      ? `${dir}/.git`
+    const found = [`${dir}/.git`, dir].find((of) => existsSync(`${of}/HEAD`) && existsSync(`${of}/objects`));
+    return found !== undefined
+      ? found
       : (await this.ask(dir, ["rev-parse", "--absolute-git-dir"]))!.toString().trimEnd();
   }
 
@@ -455,11 +456,45 @@ export class GitCases {
     paths: readonly string[],
     env: Env = this.env,
   ): Promise<Record<string, Placed>> {
-    const rules = await this.#ruled(root, paths, env);
-    const says: Placed[] = [];
-    for (const [i, path] of paths.entries()) {
-      says.push([...rules[i]!, await this.#stateAlone(root, path, env)]); // in turn: two processes each
-    }
+    const rules = this.#ruled(root, paths, env);
+    const states = Promise.all(paths.map((path) => this.#stateAlone(root, path, env)));
+    return this.#expectSaid(root, paths, env, await rules, await states);
+  }
+
+  /** {@link expectPlaced} of `names` below the folder `top`, "" for itself, each spelled as git has it: one git tells
+   *  the states of all. */
+  public async expectBelow(
+    root: string,
+    top: string,
+    names: readonly string[],
+    env: Env = this.env,
+  ): Promise<Record<string, Placed>> {
+    const paths = names.map((name) => (name === "" ? top : `${top}/${name}`));
+    const rules = this.#ruled(root, paths, env);
+    const listed = await this.#listed(root, paths, env);
+    const states =
+      listed === null
+        ? await Promise.all(paths.map((path) => this.#stateAlone(root, path, env))) // it fails at one path for all
+        : names.map((name, i) => {
+            const isOf = (of: string) => name === "" || of === name || of.startsWith(`${name}/`);
+            return stateOf(
+              paths[i]!,
+              listed.entries.filter(isOf),
+              listed.changes.filter((change) => isOf(change.slice(3))),
+            );
+          });
+    return this.#expectSaid(root, paths, env, await rules, states);
+  }
+
+  /** Expects of GitRepository what git said of each path, and gives that. */
+  #expectSaid(
+    root: string,
+    paths: readonly string[],
+    env: Env,
+    rules: readonly (readonly [boolean | null, string | null])[],
+    told: readonly GitFileStatus[],
+  ): Record<string, Placed> {
+    const says = rules.map((rule, i): Placed => [...rule, told[i]!]);
     const repository = this.repository(root, env);
     const ignored = repository.isIgnoredSync(paths);
     const attributes = repository.attributeSync(paths, "k");
@@ -521,12 +556,22 @@ export class GitCases {
   }
 
   async #stateAlone(root: string, path: string, env: Env): Promise<GitFileStatus> {
+    const listed = await this.#listed(root, [path], env);
+    return listed === null ? "unknown" : stateOf(path, listed.entries, listed.changes);
+  }
+
+  /** What git lists of its index for `paths`, and of their changes; null where it fails, as at one path outside. */
+  async #listed(
+    root: string,
+    paths: readonly string[],
+    env: Env,
+  ): Promise<{ readonly entries: readonly string[]; readonly changes: readonly string[] } | null> {
     const status = ["status", "--porcelain", "-z", "-uall", "--ignored", "--no-renames"];
     const [entries, changes] = await Promise.all([
-      this.ask(root, ["--literal-pathspecs", "ls-files", "--full-name", "-z", "--", path], env),
-      this.ask(root, ["--literal-pathspecs", ...status, "--", path], env),
+      this.ask(root, ["--literal-pathspecs", "ls-files", "--full-name", "-z", "--", ...paths], env),
+      this.ask(root, ["--literal-pathspecs", ...status, "--", ...paths], env),
     ]);
-    return entries === null || changes === null ? "unknown" : stateOf(path, namesOf(entries), namesOf(changes));
+    return entries && changes && { entries: namesOf(entries), changes: namesOf(changes) };
   }
 
   /** Expects of each path, absolute or relative to `root`, whether git check-ignore --no-index says it is, and gives
