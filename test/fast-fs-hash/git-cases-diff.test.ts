@@ -157,6 +157,42 @@ describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
     expect(pairs).toEqual(["a", "a2", "d/n", "f/n", "e/n", "g/m", "k", "k2", "l", "l2", "x", "x2", "z0", "y0"]);
   });
 
+  it("takes a filter of both cases as git does: the kinds named, less those left out", async () => {
+    const dir = cases.init(...init);
+    const from = treeOf(dir, [...plain(["d", "m"]), ...plain(["ren"], "a\nb\nc\nd\ne\n"), ["120000", "x", "t"]]);
+    const to = treeOf(dir, [
+      ...plain(["m"], "2\n"),
+      ...plain(["new"], "n\n"),
+      ...plain(["ren2"], "a\nb\nc\nd\ne\n"),
+      ...plain(["t"], "x"),
+    ]);
+    const filters = [
+      "Md",
+      "dM",
+      "MDd",
+      "Mdm",
+      "Mm",
+      "AMd",
+      "Aa",
+      "a",
+      "Rr",
+      "RAd",
+      "Bd",
+      "Xx",
+      "ud",
+      "abcdmrtux",
+    ].concat(["*d", "d*", "*Md", "M*d", "**", "d*m", "abcdmrtux*", "*"]);
+    const listed = new Map<string, string>();
+    for (const filter of filters) {
+      listed.set(filter, (await cases.expectDiff(dir, { from, to, filter, format: "name-status" }))!);
+      await cases.expectDiff(dir, { from, to, filter, renames: true });
+    }
+    expect(["Md", "abcdmrtux", "*d"].map((filter) => listed.get(filter))).toEqual(["M\0m\0", "", ""]);
+    expect(listed.get("Mm")).toBe(await cases.expectDiff(dir, { from, to, format: "name-status" }));
+    const options = { from, to, filter: "Md" };
+    expect(await cases.repository(dir).diff(options)).toEqual(cases.repository(dir).diffSync(options));
+  });
+
   it("lists names of odd bytes as they are, and modes and kinds that change alone", async () => {
     const dir = cases.init(...init);
     const names = ["a\nb", 'a"b', "a\tb", "é", "e\u{301}", "z", "Z", "a b", "a\\b"];

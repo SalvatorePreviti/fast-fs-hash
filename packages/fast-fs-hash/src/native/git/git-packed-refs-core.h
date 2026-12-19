@@ -161,13 +161,17 @@ namespace fast_fs_hash {
       if (text.starts_with('^')) {
         return {.size = text.size(), .peeled = true};
       }
-      const size_t space = text.find(' ');
-      if (space == std::string_view::npos) [[unlikely]] {
+      // git takes any space after the id, whose length tells which it is
+      const auto ends = [text](size_t digits) noexcept {
+        return text.size() > digits + 1 && (text[digits] == ' ' || text[digits] == '\t' || text[digits] == '\r');
+      };
+      const size_t digits = ends(40) ? 40 : 64;
+      if (digits == 64 && !ends(64)) [[unlikely]] {
         this->valid_ = false;
         return {};
       }
       return {
-        .oid = text.substr(0, space), .name = text.substr(space + 1, text.size() - space - 2), .size = text.size()
+        .oid = text.substr(0, digits), .name = text.substr(digits + 1, text.size() - digits - 2), .size = text.size()
       };
     }
 

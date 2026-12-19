@@ -300,15 +300,19 @@ function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFi
   return local === "worktree" ? 2 : local ? 1 : 0;
 }
 
-/** The statuses a `--diff-filter` lists, empty for all; null where git's versions read it apart. */
-function diffFilter(filter: string): string | null {
+/** The statuses a `--diff-filter` lists, empty for all. */
+function diffFilter(filter: string): string {
   if (!/^[ABCDMRTUX*]*$/i.test(filter)) {
     throw new TypeError(`diff: no such filter: ${filter}`);
   }
-  if (!/[a-z]/.test(filter)) {
+  const without = filter.replace(/[^a-z]/g, "");
+  if (without === "") {
     return filter;
   }
-  return /[A-Z*]/.test(filter) ? null : "ABCDMRTUX".replace(new RegExp(`[${filter}]`, "gi"), "") || null;
+  const named = filter.replace(/[a-z]/g, "");
+  const left = (named || "ABCDMRTUX").replace(new RegExp(`[${without}]`, "gi"), "");
+  // Each named one left out too is no filter to git; every one left out lists nothing, as a lone `*`
+  return left || (named ? "" : "*");
 }
 
 const NATIVE_WORK_TREE = 0;
@@ -937,7 +941,6 @@ export class GitRepository {
     if (
       diffElsewhere ||
       refsElsewhere || // refs where this does not read: refs/replace among them, and a submodule's HEAD
-      filter === null ||
       from === ""
     ) {
       return null;
