@@ -634,7 +634,7 @@ namespace fast_fs_hash {
   }
 
   /** The config git diff of `side` reads; nullopt where git fails at an entry (a value it refuses, an `:(optional)`
-   *  path whose stat fails) or only git can tell (`~`, `%(prefix)/`, a relative path with no work tree). */
+   *  path whose stat fails) or only git can tell (`~`, `%(prefix)/`). */
   inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository, GitDiffSide side) {
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(
       GitConfigFiles::ALL,

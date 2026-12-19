@@ -89,14 +89,14 @@ namespace fast_fs_hash {
     std::string before = store.enter(settings.ownRefs(gitDir));
     GitResolvedRef head = store.resolve("HEAD");
     store.enter(std::move(before));
+    if (head.oid.find_first_not_of('0') != std::string::npos) {
+      tree.head = std::move(head.oid);
+    }
     if (head.kind == GitRefValue::Kind::BROKEN) {
       return;
     }
     tree.detached = head.target.empty();
     tree.branch = std::move(head.target);
-    if (head.oid.find_first_not_of('0') != std::string::npos) {
-      tree.head = std::move(head.oid);
-    }
   }
 
   /** The linked work tree recorded in `record`; none where git leaves it out. */
@@ -134,11 +134,15 @@ namespace fast_fs_hash {
    * tell. */
   inline std::optional<std::string> git_worktrees_run(GitRepository & repository) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !repository.takes(*settings, GIT_WORKTREE_LIST)) {
+    if (settings == nullptr || settings->refsMove || !repository.takes(*settings, GIT_WORKTREE_LIST)) {
       return std::nullopt;
     }
     const std::string & commonDir = settings->place->commonDir;
-    GitRefStore store(*settings, settings->refs ? *settings->refs : commonDir);
+    GitRefHomes homes = settings->refHomes();
+    if (!settings->refs) {
+      homes.shared = homes.trees = commonDir;
+    }
+    GitRefStore store(*settings, std::move(homes));
     std::vector<GitWorktree> trees(1);
     GitWorktree & main = trees.front();
     main.path = git_realpath_(commonDir);

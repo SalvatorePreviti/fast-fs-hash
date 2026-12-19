@@ -12,6 +12,7 @@
 #include "git/git-config-env.h"
 #include "git/git-config-refusals.h"
 #include "git/git-files.h"
+#include "git/git-ref-rules-core.h"
 #include "git/git-reftable-core.h"
 
 #include <algorithm>
@@ -30,6 +31,10 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#  include <paths.h>
+#endif
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -54,7 +59,7 @@ namespace fast_fs_hash {
     std::string xdgConfigHome;
     std::string configGlobal;
     bool hasConfigGlobal = false;  // GIT_CONFIG_GLOBAL set (empty: no global config)
-    std::string path;  // PATH: the git whose system files are read (git_system_files_)
+    std::optional<std::string> path;  // PATH: the git whose system files are read (git_system_files_)
     std::string developerDir;  // DEVELOPER_DIR
     std::string pwd;  // PWD
     std::optional<std::string> configFile;  // GIT_CONFIG, which git config alone reads
@@ -96,7 +101,7 @@ namespace fast_fs_hash {
     std::string etc;
     std::string share;
     std::string prefix;  // where that one is installed, what `%(prefix)` stands for
-    bool unknown = false;  // its system files may lie elsewhere: it is a script, say, which names another git
+    bool unknown = false;  // its system files may lie elsewhere: it is a script, or another git may run in its place
   };
 
 #ifndef _WIN32
@@ -128,13 +133,19 @@ namespace fast_fs_hash {
 #endif
 
 #ifndef _WIN32
-  /** The first program `name` on `pathVar`; empty: none. */
-  inline std::string git_on_path_(const std::string & pathVar, std::string_view name) {
-    for (size_t start = 0; start <= pathVar.size();) {
-      const size_t colon = std::min(pathVar.find(':', start), pathVar.size());
-      std::string candidate = pathVar.substr(start, colon - start);
+  /** The first program `name` on `pathVar`, its relative folders passed over, `relative` then set; empty: none. */
+  inline std::string git_on_path_(
+    const std::optional<std::string> & pathVar, std::string_view name, bool * relative = nullptr
+  ) {
+    const std::string path = pathVar.value_or(_PATH_DEFPATH);  // where exec looks
+    for (size_t start = 0; start <= path.size();) {
+      const size_t colon = std::min(path.find(':', start), path.size());
+      std::string candidate = path.substr(start, colon - start);
       start = colon + 1;
       if (candidate.empty() || candidate[0] != '/') {
+        if (relative != nullptr) {
+          *relative = true;
+        }
         continue;  // the current folder: a watcher's or a service's is no shell's
       }
       candidate.append("/").append(name);
@@ -151,19 +162,20 @@ namespace fast_fs_hash {
   /** What the program `file` runs in its place, where it is a shell script of nothing but `exec PROGRAM "$@"`; empty:
    *  it is no script; none: only a run tells. */
   inline std::optional<std::string> git_script_runs_(const std::string & file) {
-    const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);  // a FIFO never blocks
     if (fd < 0) {
       return std::nullopt;
     }
     char text[1024];
-    ssize_t size = ::read(fd, text, 2);
+    struct stat st{};
+    ssize_t size = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? ::read(fd, text, 2) : -1;
     const bool script = size == 2 && text[0] == '#' && text[1] == '!';
     size = script ? ::read(fd, text, sizeof(text)) : size;
     ::close(fd);
     if (!script || size < 0 || static_cast<size_t>(size) == sizeof(text)) {
       return script || size != 2 ? std::nullopt : std::optional(std::string());
     }
-    constexpr std::string_view blank = " \t\r\n";
+    constexpr std::string_view blank = " \t\n";  // a carriage return is the shell's last argument's
     constexpr std::string_view before = "exec ";
     constexpr std::string_view after = " \"$@\"";
     std::string_view rest(text, static_cast<size_t>(size));
@@ -199,12 +211,14 @@ namespace fast_fs_hash {
   }
 #endif
 
-  inline GitSystemDirs git_system_dirs_(const std::string & pathVar, const std::string & developerDir) {
+  inline GitSystemDirs git_system_dirs_(const std::optional<std::string> & pathVar, const std::string & developerDir) {
     GitSystemDirs dirs;
 #ifndef _WIN32
-    std::string found = git_on_path_(pathVar, "git");
+    bool relative = false;  // a git there, which only the folder it is started from tells, would run before this one
+    std::string found = git_on_path_(pathVar, "git", &relative);
     if (found.empty()) {
       dirs.etc = "/etc";  // a distribution's, were there one
+      dirs.unknown = relative;
       return dirs;
     }
     static constexpr std::string_view BIN = "/bin/git";
@@ -224,6 +238,7 @@ namespace fast_fs_hash {
       dirs.unknown = true;
       return dirs;
     }
+    dirs.unknown = dirs.unknown || relative;
     prefix.resize(prefix.size() - BIN.size());
 #  ifdef __APPLE__
     std::string dev;
@@ -525,6 +540,7 @@ namespace fast_fs_hash {
     GitConfigRefusals refusals;  // of every entry read, `list` holding it or not
     bool entersApart = false;  // a command on the work tree reads other entries than these
     bool asksBranch = false;  // an include hangs on the branch checked out
+    bool branchInTables = false;  // that was looked for in reftables
 
     /** Whether git opens a repository of this `version`, as the latest git known here does: false for an extension not
      *  read here. Below 0 it looks at no extension. */
@@ -591,6 +607,7 @@ namespace fast_fs_hash {
     std::string folder;  // a relative path of GitEnv's starts there; empty: none is one
     std::string gitDir;  // the git directory as git is given it, maybe relative; empty: by its realpath alone
     const std::string * root = nullptr;  // the folder git is started in, its links followed; null: a watcher's read
+    const std::string * spelled = nullptr;  // with root: that folder as the one who starts git may spell it
     /** What git takes for the work tree by the repository's format alone, its links followed; empty: none. Asked of by
      *  a `worktree:` condition only; none: the files read follow no include. */
     std::function<std::string(GitReads &)> workTree;
@@ -603,13 +620,12 @@ namespace fast_fs_hash {
     };
     std::function<Names(GitReads &)> names;  // asks for the work tree: only where one may match
 
-    /** Where the refs are when not by GitConfigScope's two folders: HEAD's, the shared ones'; empty: git fails. */
-    struct Refs {
-      std::string own;
-      std::string shared;
+    /** Where the refs are, and how, by the repository's format. */
+    struct Refs : GitRefHomes {
       bool reftable = false;
+      bool sha256 = false;
     };
-    std::function<Refs()> refs;  // none: in those two
+    std::function<Refs()> refs;  // none: in GitConfigScope's two folders
   };
 
   /** `path` from `folder` when relative. */
@@ -661,9 +677,13 @@ namespace fast_fs_hash {
     size_t prefix = 0;  // matched literally: a `./` folder's own spelling holds no wildcard
     bool fold = false;
 
+    /** Whether `text` starts with the literal part. */
+    bool leads(const std::string & text) const {
+      return text.size() >= this->prefix && watch_equal_n(this->pattern.data(), text.data(), this->prefix, this->fold);
+    }
+
     bool matches(const std::string & text) const {
-      return text.size() >= this->prefix &&
-        watch_equal_n(this->pattern.data(), text.data(), this->prefix, this->fold) &&
+      return this->leads(text) &&
         watch_git_match(std::string_view(this->pattern).substr(this->prefix), text.c_str() + this->prefix, this->fold);
     }
   };
@@ -720,6 +740,9 @@ namespace fast_fs_hash {
     if (path.matches(real)) {
       return true;
     }
+    if (!path.leads(real)) {
+      return false;  // the literal part is the realpath's to match, whatever the other spelling
+    }
     if (scope.start == nullptr || scope.start->root == nullptr) {
       // The folder a `.git` file names (`.git/worktrees/x`, `.git/modules/x`) git spells by its realpath only.
       return scope.gitDir.ends_with("/.git") && path.matches(scope.gitDir);
@@ -731,15 +754,13 @@ namespace fast_fs_hash {
     if (start.gitDir.empty()) {
       return false;
     }
-#ifndef _WIN32
-    const std::string & pwd = scope.env.pwd;
+    const std::string & spelled = *start.spelled;
     if (
       !mayMatch(scope.gitDir) && !mayMatch(git_path_from_(*start.root, start.gitDir)) &&
-      (pwd.empty() || pwd == *start.root || !mayMatch(git_path_from_(pwd, start.gitDir)))
+      (spelled.empty() || spelled == *start.root || !mayMatch(git_path_from_(spelled, start.gitDir)))
     ) [[likely]] {
       return false;
     }
-#endif
     const GitConfigStart::Names names = start.names(reads);
     const bool held = !names.plain.empty() && path.matches(names.plain);
     if (held != (!names.entering.empty() && path.matches(names.entering))) {
@@ -781,99 +802,76 @@ namespace fast_fs_hash {
     int depth = 0
   );
 
-  /** How many refs git reads to the end of a symbolic one, the first included. */
-  inline constexpr int GIT_REF_LINKS_MAX = 5;
-
-  /** The branch the ref `name` is; empty: none. */
-  inline std::string git_branch_of_(const std::string & name) {
-    constexpr std::string_view heads = "refs/heads/";
-    return name.starts_with(heads) ? name.substr(heads.size()) : std::string();
-  }
-
-  /** The branch HEAD leads to in the reftable of `scope`'s git directory, born or not; empty: detached, or another ref.
-   *  The tables' lists go to `reads`. */
-  inline std::string git_reftable_branch_(
-    GitReads & reads, const GitConfigScope & scope, const GitConfigStart::Refs & refs
-  ) {
+  /** Whether the ids of `scope`'s repository are SHA-256's, by its own config, whose read stamps the file. */
+  inline bool git_sha256_(const GitConfigScope & scope) {
     GitConfig format;
     GitConfigEntries entries{.of = GitConfigFiles::FORMAT};
     GitConfigScope own{.env = scope.env, .gitDir = scope.gitDir, .commonDir = scope.commonDir, .entries = &entries};
-    GitReads unused;  // the config's own read stamps the file
+    GitReads unused;
     git_config_read_(scope.commonDir + "/config", format, unused, own, GitConfigRole::REPOSITORY);
-    std::string name = "HEAD";
-    for (int links = 0; links < GIT_REF_LINKS_MAX; ++links) {
-      const std::string folder = (links == 0 ? refs.own : refs.shared) + "/reftable";
+    return format.sha256;
+  }
+
+  /** What the loose ref in the file `path` holds; `follow`: a link is the file it leads to, for a watcher's stamps. */
+  inline GitRefValue git_read_loose_(GitReads & reads, const std::string & path, size_t hexSize, bool follow) {
+    std::string text;
+    GitFileRead got = reads.read(path, text, !follow);
+#ifndef _WIN32
+    if (std::string target = got == GitFileRead::OTHER ? reads.link(path) : std::string(); !target.empty()) {
+      if (git_ref_link_(target)) {
+        return {.kind = GitRefValue::Kind::SYMBOLIC, .text = std::move(target)};
+      }
+      got = reads.read(path, text);
+    }
+#endif
+    if (got == GitFileRead::READ) {
+      return git_loose_value_(text, true, hexSize);
+    }
+    const bool absent = git_is_absent_(got, path) || reads.kind(path) == GitEntryKind::FOLDER;
+    return {.kind = absent ? GitRefValue::Kind::ABSENT : GitRefValue::Kind::BROKEN};
+  }
+
+  /** The branch HEAD leads to, born or not; empty: detached, another ref or a broken one. By loose refs a watcher goes
+   *  no further than HEAD, the one file it reads. Where the format is not told, HEAD's file tells reftables and the ids
+   *  are taken for SHA-1's: the one that then reads otherwise asks again (GitRepository::read_). */
+  inline std::string git_head_branch_(GitReads & reads, const GitConfigScope & scope) {
+    const bool known = scope.start != nullptr && scope.start->refs;
+    GitConfigStart::Refs refs =
+      known ? scope.start->refs() : GitConfigStart::Refs{{scope.gitDir, scope.commonDir, scope.commonDir}};
+    bool told = !refs.shared.empty();
+    const auto read = [&](std::string_view name) {
+      GitRefValue value;
+      const bool head = name == "HEAD";
+      std::string folder = refs.of(name);
+      if (!refs.reftable) {
+        if (head || scope.entries != nullptr) {
+          value =
+            git_read_loose_(reads, folder + "/" + std::string(name), refs.sha256 ? 64 : 40, scope.entries == nullptr);
+        }
+        if (!head || known || value.text != "refs/heads/.invalid") {
+          return value;
+        }
+        refs.reftable = true;  // such a repository's placeholder
+        refs.sha256 = git_sha256_(scope);
+      }
+      folder += "/reftable";
       std::string list;
       reads.read(folder + "/tables.list", list);
       GitRefStack stack;
-      GitRefValue value;
-      if (!stack.open(folder, format.sha256 ? 32 : 20) || !stack.read(name, value)) {
-        scope.refuse();
-        return std::string();
-      }
-      if (value.kind != GitRefValue::Kind::SYMBOLIC) {
-        return git_branch_of_(name);
-      }
-      name = std::move(value.text);
-    }
-    return std::string();
-  }
-
-  /** The branch HEAD leads to by the refs' own files, born or not; empty: detached, another ref or a broken one. A
-   *  watcher's goes no further than HEAD, the one file it reads. */
-  inline std::string git_head_branch_(GitReads & reads, const GitConfigScope & scope) {
-    constexpr std::string_view blank = " \t\n\r";
-    const GitConfigStart::Refs refs = scope.start != nullptr && scope.start->refs
-      ? scope.start->refs()
-      : GitConfigStart::Refs{scope.gitDir, scope.commonDir};
-    if (refs.shared.empty()) {
+      told = told && stack.open(folder, refs.sha256 ? 32 : 20) && stack.read(name, value);
+      return value;
+    };
+    const GitResolvedRef ref = told ? git_follow_ref_(read("HEAD"), read) : GitResolvedRef();
+    if (!told) {
       scope.refuse();
-      return std::string();
     }
-    if (refs.reftable) {
-      return git_reftable_branch_(reads, scope, refs);
+    if (scope.entries != nullptr) {
+      scope.entries->branchInTables = refs.reftable;
     }
-    std::string name = "HEAD";
-    std::string text;
-    for (int links = 0; links < GIT_REF_LINKS_MAX; ++links) {
-      if (links != 0 && scope.entries == nullptr) {
-        return git_branch_of_(name);
-      }
-      const bool own = links == 0 || git_ref_per_worktree_(name);
-      const std::string path = (own ? refs.own : refs.shared) + "/" + name;
-      GitFileRead got = reads.read(path, text, scope.entries != nullptr);
-#ifndef _WIN32
-      if (std::string target = got == GitFileRead::OTHER ? reads.link(path) : std::string(); !target.empty()) {
-        if (git_ref_link_(target)) {
-          name = std::move(target);
-          continue;
-        }
-        got = reads.read(path, text);
-        if (git_is_absent_(got, path)) {
-          return std::string();
-        }
-      }
-#endif
-      if (got != GitFileRead::READ) {
-        if (git_is_absent_(got, path) || reads.kind(path) == GitEntryKind::FOLDER) {
-          return git_branch_of_(name);  // packed or not born: none packed is symbolic
-        }
-        scope.refuse();
-        return std::string();
-      }
-      if (!text.starts_with("ref:")) {
-        return git_is_oid_(text) ? git_branch_of_(name) : std::string();
-      }
-      text.resize(text.find_last_not_of(blank) + 1);
-      name.assign(text, std::min(text.find_first_not_of(blank, 4), text.size()));
-      if (links == 0 && name == "refs/heads/.invalid") {
-        return git_reftable_branch_(reads, scope, refs);  // a reftable repository's placeholder
-      }
-      if (!git_ref_name_valid_(name)) {
-        return std::string();
-      }
-    }
-    return std::string();
+    constexpr std::string_view heads = "refs/heads/";
+    return told && ref.kind != GitRefValue::Kind::BROKEN && ref.target.starts_with(heads)
+      ? ref.target.substr(heads.size())
+      : std::string();
   }
 
   /** git-config(1)'s `onbranch:` condition, as git's include_by_branch: HEAD's branch (none detached), a trailing `/`
@@ -1314,12 +1312,15 @@ namespace fast_fs_hash {
     return git_absolute_(named) ? named : path.substr(0, path.rfind('/') + 1) + named;
   }
 
-  /** The common directory `gitDir`'s commondir names, else `gitDir`. */
-  inline std::string git_common_dir_(const std::string & gitDir, GitReads & reads) {
+  /** The common directory `gitDir`'s commondir names, else `gitDir`; `named`: whether it names one, `gitDir` too. */
+  inline std::string git_common_dir_(const std::string & gitDir, GitReads & reads, bool * named = nullptr) {
     std::string text;
     const std::string common = gitDir + "/commondir";
     if (reads.read(common, text) == GitFileRead::READ) {
       git_trim_line_ends_(text);
+    }
+    if (named != nullptr) {
+      *named = !text.empty();
     }
     return text.empty() ? gitDir : git_absolute_(text) ? text : gitDir + "/" + text;
   }
@@ -1429,6 +1430,7 @@ namespace fast_fs_hash {
         entries.failed = entries.failed || unlisted.failed;
         entries.entersApart = entries.entersApart || unlisted.entersApart;
         entries.asksBranch = entries.asksBranch || unlisted.asksBranch;
+        entries.branchInTables = entries.branchInTables || unlisted.branchInTables;
       }
       return;
     }

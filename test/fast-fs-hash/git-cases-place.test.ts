@@ -165,6 +165,10 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
     cases.git(git, "config", "core.worktree", top);
     expect(names(held)).toEqual(["here"]);
     expect(names(once)).toEqual(["here"]);
+    expect([still.infoSync()?.top, names(still)]).toEqual([top, ["here"]]); // the place it knows, the files there now
+    cases.git(git, "config", "core.worktree", other);
+    expect([names(still), names(held)]).toEqual([["here"], ["d/new", "new"]]);
+    cases.git(git, "config", "core.worktree", top);
     still.clear();
     expect(names(still)).toEqual(["here"]);
   });
@@ -310,6 +314,28 @@ describe("GitRepository where the environment names the user's files by relative
     expect(await cases.expectChanges(dir, undefined, { env })).toContain("?? f");
     expect(repository.statusSync([`${top}/f`])).toEqual(["untracked"]);
   });
+
+  it("takes a relative core.excludesFile from where it is asked to list, from the top to look at the tree", async () => {
+    const { dir, git, top } = split();
+    cases.puts(dir, { ex: "new\n" });
+    cases.puts(top, { ex: "d/new\n", "sub/ex": "" });
+    cases.git(git, "config", "core.excludesFile", "ex");
+    const named = { ...cases.env, GIT_WORK_TREE: top };
+    const namedThere = { ...named, GIT_DIR: git };
+    const listed = (names: string[]) => expect.arrayContaining([names]);
+    expect(await cases.expectUntracked(dir, undefined, { env: named })).toEqual(listed(["ex", "sub/ex"]));
+    expect(await cases.expectChanges(dir, undefined, { env: named })).toContain("?? new");
+    expect(await cases.expectUntracked(top, undefined, { env: namedThere })).toEqual(listed(["ex", "new", "sub/ex"]));
+    cases.git(git, "config", "core.worktree", top);
+    expect(await cases.expectUntracked(dir)).toEqual(listed(["ex", "sub/ex"]));
+    expect(await cases.expectUntracked(git)).toEqual(listed(["d/new", "ex", "new", "sub/ex"])); // no ex there
+    const changes = await cases.expectChanges(dir);
+    expect([changes.includes("?? new"), changes.includes("?? d/new")]).toEqual([true, false]);
+    await cases.expectIgnored(
+      dir,
+      NAMES.map((name) => top + name),
+    );
+  });
 });
 
 describe("GitRepository where an include hangs on how git names the git directory", () => {
@@ -348,6 +374,39 @@ describe("GitRepository where an include hangs on how git names the git director
       const entries = await cases.configEntries(root);
       expect(cases.repository(root).configSync(), root).toEqual(entries);
       expect(valuesOf(entries, "by.real"), root).toEqual(["1"]); // by the link, as git found it
+    }
+  });
+
+  it.skipIf(isWindows)("takes a condition from the config's own folder by the folder links lead to alone", async () => {
+    const dir = cases.repo({ ...FILES, "below/in/f": "" });
+    const beside = `${dir}-beside`;
+    mkdirSync(beside);
+    symlinkSync(dir, `${beside}/work`);
+    const taken = (name: string) => `[includeIf "${name}"]\npath = ${name.replaceAll(/\W/g, "-")}\n`;
+    const files = (...names: string[]) =>
+      Object.fromEntries(names.map((name) => [name.replaceAll(/\W/g, "-"), `[by]\nname = ${name}\n`]));
+    const user = ["gitdir:./work/", "gitdir/i:./WORK/", `gitdir:${beside}/work/`];
+    cases.puts(beside, { user: user.map(taken).join(""), ...files(...user) });
+    const own = ["gitdir:./", "gitdir:./**", "gitdir/i:./", `gitdir:${dir}/`];
+    cases.puts(dir, files(...own));
+    const local = readFileSync(`${dir}/.git/config`, "utf8");
+    cases.puts(`${dir}/.git`, { config: local + own.map(taken).join(""), ...files(...own) });
+    const linked = `${beside}/work`;
+    const rows: readonly [root: string, more: Env, names: string[]][] = [
+      [linked, { PWD: linked }, [user[2]!, own[3]!]],
+      [dir, { PWD: linked }, [user[2]!, own[3]!]],
+      [`${linked}/.git`, { PWD: `${linked}/.git` }, [user[2]!, own[3]!]],
+      [dir, {}, [own[3]!]],
+      [`${dir}/.git`, {}, [own[3]!]],
+      [`${dir}/.git`, { GIT_DIR: "." }, [own[3]!]],
+      [dir, { GIT_DIR: ".git/." }, [own[3]!]],
+    ];
+    for (const [root, more, names] of rows) {
+      const env = { ...cases.env, GIT_CONFIG_GLOBAL: `${beside}/user`, ...more };
+      const entries = await cases.configEntries(root, false, env);
+      const asked = `${JSON.stringify(more)} in ${root}`;
+      expect(cases.repository(root, env).configSync(), asked).toEqual(entries);
+      expect(valuesOf(entries, "by.name"), asked).toEqual(names);
     }
   });
 
@@ -390,6 +449,51 @@ describe("GitRepository where an include hangs on how git names the git director
       expect(valuesOf(entries, "by.branch"), name).toEqual(branch);
     }
   });
+
+  it.skipIf(isWindows).each(["sha1", "sha256"])("takes a branch by what its file holds, with %s", async (hash) => {
+    const dir = cases.repo(FILES, `--object-format=${hash}`, ...(gitIs(45) ? ["--ref-format=files"] : []));
+    const linked = `${dir}-linked`;
+    cases.git(dir, "worktree", "add", "-q", linked);
+    cases.puts(`${dir}/.git`, { "on-main": "[on]\nmain = 1\n" });
+    cases.git(dir, "config", "includeIf.onbranch:main.path", "on-main");
+    const file = `${dir}/.git/refs/heads/main`;
+    const id = readFileSync(file, "utf8").trim();
+    const held = (text: string) => () => cases.puts(`${dir}/.git`, { "refs/heads/main": text });
+    const rows: readonly [name: string, put: () => void, taken: boolean][] = [
+      ["more after the id", held(`${id} x\n`), true],
+      ["no space after it", held(`${id}x\n`), false],
+      ["an id of SHA-1's length", held("1".repeat(40)), hash === "sha1"],
+      ["an id of SHA-256's length", held("1".repeat(64)), hash === "sha256"],
+      ["a link to no file", () => symlinkSync("none", file), true],
+      ["a link to itself", () => symlinkSync("main", file), false],
+      ["a link to a file of an id", () => symlinkSync("../../ORIG_HEAD", file), true],
+      ["a folder", () => mkdirSync(file), true],
+    ];
+    cases.puts(`${dir}/.git`, { ORIG_HEAD: id });
+    const kept = cases.repository(dir);
+    for (const [name, put, taken] of rows) {
+      rmSync(file, { recursive: true });
+      put();
+      const entries = await cases.configEntries(dir);
+      expect([kept.configSync(), cases.repository(dir).configSync()], name).toEqual([entries, entries]);
+      expect(valuesOf(entries, "on.main"), name).toEqual(taken ? ["1"] : []);
+      if (!name.includes("SHA-1")) {
+        await cases.expectWorktrees(dir); // with SHA-256 git shows half an id of that one
+      }
+    }
+    rmSync(file, { recursive: true });
+    held(id)();
+    const branch = basename(linked);
+    for (const [target, taken] of [
+      ["main-worktree/HEAD", ["1"]],
+      [`worktrees/${branch}/HEAD`, []], // its own, without an end
+    ] as const) {
+      cases.puts(`${dir}/.git`, { [`refs/heads/${branch}`]: `ref: ${target}\n` });
+      const entries = await cases.configEntries(linked);
+      expect(cases.repository(linked).configSync(), target).toEqual(entries);
+      expect(valuesOf(entries, "on.main"), target).toEqual(taken);
+    }
+  });
 });
 
 describe("GitRepository.config where GIT_CONFIG names a file", () => {
@@ -400,6 +504,7 @@ describe("GitRepository.config where GIT_CONFIG names a file", () => {
       more: "[more]\na = 1\n",
       bad: "[own]\na = 1\n[own\n",
       none: "",
+      "-": "[dash]\na = 1\n",
       "d/own": "[below]\na = 1\n",
     });
     const counted = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "e.nv", GIT_CONFIG_VALUE_0: "1" };
@@ -411,6 +516,8 @@ describe("GitRepository.config where GIT_CONFIG names a file", () => {
       [`${dir}/.git`, { GIT_CONFIG: "../more" }, 1],
       [dir, { ...counted, GIT_CONFIG: "more" }, 1],
       [dir, { GIT_CONFIG: "none" }, 0],
+      [dir, { GIT_CONFIG: "./-" }, 1],
+      [dir, { GIT_CONFIG: isWindows ? "none" : "/dev/null" }, 0],
       [dir, { GIT_CONFIG: "missing" }, null],
       [dir, { GIT_CONFIG: "" }, null],
       [dir, { GIT_CONFIG: "d" }, null],
@@ -434,13 +541,18 @@ describe("GitRepository.config where GIT_CONFIG names a file", () => {
         cases.repository(root, { ...env, GIT_CONFIG: undefined }).shortIdSync("HEAD"), // git config alone reads it
       );
     }
+    const input = { ...cases.env, GIT_CONFIG: "-" }; // what git is given to read, not the file of that name
+    expect(await cases.ask(dir, ["config", "--list", "-z"], input, "[in]\nput = 1\n")).toEqual(
+      Buffer.from("in.put\n1\0"),
+    );
+    expect(cases.repository(dir, input).configSync()).toBeNull();
   });
 });
 
 describe("GitRepository where the environment names another repository's parts", () => {
   /** Two repositories with a linked work tree each, of other files, commits, branches and config. */
-  const pair = () => {
-    const [own, other] = [cases.repo(FILES), cases.repo({ ...FILES, f: "other\n" })];
+  const pair = (...format: string[]) => {
+    const [own, other] = [cases.repo(FILES, ...format), cases.repo({ ...FILES, f: "other\n" }, ...format)];
     for (const [i, dir] of [own, other].entries()) {
       cases.git(dir, "branch", `only-${i}`);
       cases.git(dir, "worktree", "add", "-q", `${dir}-linked`);
@@ -507,6 +619,21 @@ describe("GitRepository where the environment names another repository's parts",
     }
   });
 
+  it.runIf(gitIs(45))("reads the reftables of the .git, but a linked work tree's of GIT_COMMON_DIR", async () => {
+    const { own, other } = pair("--ref-format=reftable");
+    const heads = [own, other].map((dir) => `worktrees/${basename(dir)}-linked/HEAD`);
+    for (const [common, finds] of [
+      [`${other}/.git`, [false, true]],
+      [`${own}/.git`, [true, false]],
+    ] as const) {
+      const env = { ...cases.env, GIT_COMMON_DIR: common };
+      expect(await expectAll(own, own, env), common).toContain("refs/heads/only-0");
+      await cases.expectRefs(own, heads, [], env);
+      const found = cases.repository(own, env).refsSync(heads);
+      expect(found?.map(Boolean), common).toEqual(finds);
+    }
+  });
+
   it("takes core.bare and core.worktree beside GIT_COMMON_DIR from config.worktree alone", async () => {
     const { own, other } = pair();
     const top = `${own}-top`;
@@ -531,6 +658,41 @@ describe("GitRepository where the environment names another repository's parts",
     const env = { ...cases.env, GIT_COMMON_DIR: `${other}/.git` };
     expect(cases.repository(own, env).infoSync()?.top).toBe(top);
     expect(await expectTree(own, top, own, env)).toContain(" M f");
+
+    const relative = { ...env, GIT_COMMON_DIR: `../${basename(other)}/.git` };
+    expect(await expectTree(own, top, own, relative)).toContain(" M f");
+    cases.puts(own, { ".git/config.worktree": "[core]\n\tworktree = ../..\n" }); // git goes there, from own
+    expect((await cases.ask(own, ["config", "--list", "--name-only"], relative))?.toString()).toBe("core.worktree\n");
+    expect(await cases.ask(own, ["log"], relative)).toBeNull();
+    const strayed = cases.repository(own, relative);
+    expect([strayed.configSync(), strayed.logSync(), strayed.changesSync(), strayed.diffSync()]).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
+    expect([strayed.worktreesSync(), strayed.refListSync(), strayed.infoSync()]).toEqual([null, null, null]);
+  });
+
+  it("takes neither of them where commondir names the git directory itself", async () => {
+    const own = pair().own;
+    const top = `${own}-top`;
+    cases.puts(top, { f: "moved\n" });
+    for (const common of [".", "../.git", `${own}/.git`]) {
+      cases.puts(own, { ".git/commondir": `${common}\n` });
+      for (const [key, value] of [
+        ["core.bare", "true"],
+        ["core.worktree", top],
+      ] as const) {
+        cases.git(own, "config", key, value);
+        expect((await cases.ask(own, ["rev-parse", "--show-toplevel"]))?.toString(), `${key} ${common}`).toBe(
+          `${own}\n`,
+        );
+        expect(cases.repository(own).infoSync()?.top, `${key} ${common}`).toBe(own);
+        await expectAll(own, own, cases.env);
+        cases.git(own, "config", "--unset", key);
+      }
+    }
   });
 
   it.runIf(gitIs(56))("reads the refs and HEAD where a ref storage puts them", async () => {
@@ -583,9 +745,11 @@ describe("GitRepository where the environment names another repository's parts",
   });
 
   it.runIf(gitIs(56))(
-    "answers no ref of a ref storage in a linked work tree's git directory, where git crashes",
+    "answers no ref of a ref storage where git crashes, its git directory a linked one named by no path",
     async () => {
-      const { own } = pair();
+      const own = pair().own;
+      const apart = `${own}-apart`;
+      mkdirSync(apart);
       const root = `${own}/.git/worktrees/${basename(own)}-linked`;
       const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${own}/.git` };
       for (const [more, answers] of [
@@ -594,14 +758,48 @@ describe("GitRepository where the environment names another repository's parts",
         [{ GIT_REFERENCE_BACKEND: "files://" }, false],
         [{ GIT_DIR: root }, true],
         [{ GIT_REFERENCE_BACKEND: "files" }, true],
+        [{ GIT_WORK_TREE: apart }, false],
+        [{ GIT_WORK_TREE: root }, false],
       ] as const) {
         const asked = { ...env, ...more };
         const listed = await cases.expectRefs(root, ["HEAD", "main"], ["refs/"], asked);
         expect(listed.length > 0, JSON.stringify(more)).toBe(answers);
         await cases.expectTracked(root, {}, { env: asked });
       }
+      // gone to a work tree above, git has the directory's whole path
+      const above = { ...env, GIT_WORK_TREE: own };
+      for (const asked of [above, { ...above, GIT_DIR: "." }]) {
+        expect(await cases.expectRefs(root, ["HEAD", "main"], ["refs/"], asked)).not.toEqual([]);
+        await cases.expectChanges(root, undefined, { env: asked });
+      }
+      cases.git(own, "config", "core.repositoryFormatVersion", "1");
+      cases.git(own, "config", "extensions.worktreeConfig", "true");
+      cases.puts(root, { "config.worktree": `[core]\n\tworktree = ${own}\n` });
+      expect(await cases.expectRefs(root, ["HEAD", "main"], ["refs/"], env)).not.toEqual([]);
+
+      cases.puts(own, { ".git/commondir": ".\n" }); // makes a linked one of any
+      for (const [more, answers] of [
+        [{}, false],
+        [{ GIT_DIR: ".git" }, false],
+        [{ GIT_DIR: `${own}/.git` }, true],
+      ] as const) {
+        const asked = { ...env, ...more };
+        const listed = await cases.expectRefs(own, ["HEAD", "main"], ["refs/"], asked);
+        expect(listed.length > 0, JSON.stringify(more)).toBe(answers);
+      }
     },
   );
+
+  it.runIf(gitIs(56))("lists no ref where a ref storage's folder is a file, on which git fails", async () => {
+    const own = pair().own;
+    cases.git(own, "config", "--unset", "includeIf.onbranch:main.path");
+    const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${own}/.git/HEAD` };
+    const repository = cases.repository(own, env);
+    expect([await cases.refList(own, "", env), repository.refListSync()]).toEqual([null, null]);
+    expect([await cases.ask(own, ["log"], env), repository.logSync()]).toEqual([null, null]);
+    expect(await cases.configEntries(own, false, env)).toEqual(repository.configSync());
+    await cases.expectTracked(own, {}, { env });
+  });
 
   it.runIf(gitIs(56))("answers nothing for a ref storage git does not know", async () => {
     const dir = cases.repo(FILES);

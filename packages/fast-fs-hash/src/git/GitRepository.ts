@@ -566,7 +566,8 @@ export class GitRepository {
    *   file with CRLF line ends, a `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read; or, unless the environment sets `GIT_NO_REPLACE_OBJECTS`, the
    *   repository replaces objects (`git replace`);
-   * - the environment has git read other refs, objects or attributes.
+   * - the environment sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or, without `GIT_NO_REPLACE_OBJECTS`,
+   *   `GIT_REPLACE_REF_BASE`.
    *
    * @example
    * ```ts
@@ -597,8 +598,10 @@ export class GitRepository {
    *   tell where it is installed (never on Windows), or on Windows a `gitdir:` that matches only one spelling of the
    *   folder. A condition git 2.56 does not know never holds;
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
-   * - the `git` on `PATH` does not tell where the system's file is (a script that does more than `exec` another, say;
-   *   with none there it is `/etc`'s), `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never told on Windows;
+   * - the `git` on `PATH` does not tell where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
+   *   unset: it is a script that does more than `exec` another, or a relative or an empty folder comes before it, and
+   *   never on Windows. With no `git` there the file is `/etc/gitconfig`; with no `PATH`, git is looked for where
+   *   `exec` looks;
    * - the environment sets `GIT_CONFIG` and `local` is asked, which git refuses together, or it names `-`, git's input;
    * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
    *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,

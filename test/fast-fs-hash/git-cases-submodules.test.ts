@@ -241,6 +241,49 @@ describe("GitRepository: a submodule's own entry", () => {
     expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0");
   });
 
+  it.runIf(gitIs(56))(
+    "is compared by its own refs, whatever GIT_REFERENCE_BACKEND names for a git started in it",
+    async () => {
+      const dir = withSubmodules(["clean", "dirty", "moved"]);
+      const other = cases.repo({ f: "other\n" });
+      cases.puts(dir, { "dirty/f": "2\n" });
+      commitIn(`${dir}/moved`);
+      cases.git(dir, "fetch", "-q", other, "main");
+      const folders = ["", "://", `://${dir}/.git`, `://${other}/.git`];
+      for (const [i, folder] of [...folders, ...folders].entries()) {
+        if (i === folders.length) {
+          for (const name of ["clean", "dirty", "moved"]) {
+            cases.git(`${dir}/${name}`, "fetch", "-q", dir, "main"); // now a git there finds the commit of that HEAD
+            cases.git(`${dir}/${name}`, "fetch", "-q", other, "main");
+          }
+        }
+        const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files${folder}` };
+        for (const ignore of [undefined, "none", "dirty", "all"]) {
+          if (ignore !== undefined) {
+            cases.git(dir, "config", "diff.ignoreSubmodules", ignore);
+          }
+          for (const format of ["raw", "numstat"] as const) {
+            await cases.expectDiff(dir, { format }, { env });
+          }
+          const changes = await cases.expectChanges(dir, undefined, { env });
+          if (ignore === "dirty") {
+            const within = changes.filter((change) => change[1] !== " "); // against what is checked out there
+            expect(within, folder).toEqual([expect.stringMatching(/^.M moved$/)]);
+          }
+        }
+        cases.git(dir, "config", "--unset", "diff.ignoreSubmodules");
+        const states = await Promise.all(
+          ["clean", "dirty", "moved"].map(async (name) => {
+            const said = await cases.ask(dir, ["diff", "--ignore-submodules=none", "--name-only", "--", name], env);
+            return said && (said.length === 0 ? "clean" : "modified");
+          }),
+        );
+        const paths = ["clean", "dirty", "moved"].map((name) => `${dir}/${name}`);
+        expect(cases.repository(dir, env).statusSync(paths), folder).toEqual(states.map((state) => state ?? "unknown"));
+      }
+    },
+  );
+
   it("is told by its commit alone where git does not look inside, and not at all where that fails", async () => {
     const dir = withSubmodules(["s"]);
     const config = readFileSync(`${dir}/s/.git/config`, "utf8");

@@ -63,8 +63,8 @@ export interface GitRepositoryInfo {
  *   - a `filter` whose command is not Git LFS's own (`git-lfs filter-process`, `git-lfs clean -- %f`), or is, with no
  *     `git-lfs` on `PATH`, with a `lfs.extension.*` configured, or for a file under 1,024 bytes that names Git LFS and
  *     is no pointer;
- *   - any `filter` where the system's config is not known: on Windows, or with no `git` on `PATH`, unless
- *     `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
+ *   - any `filter` where the system's config is not known ({@link GitRepository.config}): on Windows, or by a `git` on
+ *     `PATH` that does not tell it, unless `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
  *   - a `working-tree-encoding` for a file over 128 MiB, and on Windows for any;
  *   - on Windows, that config not known, CRLF line ends while `core.autocrlf` is set nowhere else.
  */
@@ -116,8 +116,9 @@ export interface GitUntrackedOptions {
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
    *  directory). One that does not exist holds nothing, as git reads it. */
   indexFile?: string | undefined;
-  /** `--exclude-standard`: the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out.
-   *  Default `true`. */
+  /** `--exclude-standard`: the rules of `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out. A
+   *  relative `core.excludesFile` is, as for `git ls-files`, from the folder git is started in: the work tree's top
+   *  where that holds the repository's root, else the root. Default `true`. */
   excludeStandard?: boolean | undefined;
   /** `--ignored`: the entries those rules leave out, in place of the others. Default `false`. */
   ignored?: boolean | undefined;

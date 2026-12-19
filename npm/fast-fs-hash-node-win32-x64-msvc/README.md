@@ -594,8 +594,9 @@ from its common git directory); then `core.excludesFile` (unset: `$XDG_CONFIG_HO
 default) that tree's git files and `ignoreRules` match ignoring case. Git's config is read as git reads it, from the
 system config of the first `git` on `PATH`: Apple's `/usr/bin/git` first reads its developer folder's
 `usr/share/git-core/gitconfig`, then each git its prefix's `etc/gitconfig` (`/etc` for `/usr`, Homebrew's prefix for its
-Cellar), or the file `GIT_CONFIG_SYSTEM` names in its place; none on Windows nor under `GIT_CONFIG_NOSYSTEM` (a git
-built with another sysconfdir, as Nix builds it, needs `GIT_CONFIG_SYSTEM`). Then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
+Cellar), or the file `GIT_CONFIG_SYSTEM` names in its place; none on Windows nor under `GIT_CONFIG_NOSYSTEM`. A script there
+that does nothing but `exec` another git is followed, a relative folder is passed over, with no `git` there the file is `/etc/gitconfig`, and with no
+`PATH` git is looked for where `exec` looks (a git built with another sysconfdir, as Nix builds it on macOS, needs `GIT_CONFIG_SYSTEM`). Then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
 `~/.config/git/config`) then `~/.gitconfig`, then the repository's `config` (and `config.worktree` under its
 `extensions.worktreeConfig` where it sets a `core.repositoryformatversion`, as git takes no extension without one), then
 the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs),
@@ -825,8 +826,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
-where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder, relative with no work
-tree or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
+where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
 where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
 where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without

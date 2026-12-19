@@ -55,8 +55,8 @@ export interface NativeGitEnv {
   attrNoSystem: string;
   /** GIT_DISCOVERY_ACROSS_FILESYSTEM, a git boolean; empty when unset. */
   acrossFilesystem: string;
-  /** PATH: the git whose system files are read. */
-  path: string;
+  /** PATH: the git whose system files are read; null when unset. */
+  path: string | null;
   /** DEVELOPER_DIR: the developer folder Apple's `/usr/bin/git` runs from. */
   developerDir: string;
   /** GIT_CEILING_DIRECTORIES; empty when unset. */

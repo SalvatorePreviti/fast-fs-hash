@@ -35,14 +35,16 @@ namespace fast_fs_hash {
   }
 
   /** The commit the repository in the folder `path` has checked out into `head`, in hex, as git compares it with a
-   *  submodule's (read-cache.c ce_compare_gitlink); empty where there is no repository, or one with no commit yet.
-   *  False where git fails on it or only git can tell. */
+   *  submodule's (read-cache.c ce_compare_gitlink), by the refs that repository names for itself; empty where there is
+   * no repository, or one with no commit yet. False where git fails on it or only git can tell. */
   inline bool git_nested_head_(const GitEnv & env, const std::string & path, std::string & head) {
     head.clear();
     if (!git_nested_(path)) {
       return true;
     }
-    GitRepository repository(path, git_submodule_env_(env), true);
+    GitEnv own = git_submodule_env_(env);
+    own.refStorage.reset();
+    GitRepository repository(path, std::move(own), true);
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
     return settings != nullptr && settings->opens() && git_head_(*settings, head);
   }

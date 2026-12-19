@@ -45,7 +45,7 @@ namespace fast_fs_hash {
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
       .configGlobal = str(global),
       .hasConfigGlobal = global.IsString(),
-      .path = str(value.Get("path")),
+      .path = given(value.Get("path")),
       .developerDir = str(value.Get("developerDir")),
       .pwd = str(value.Get("pwd")),
       .ceilings = place(value.Get("ceilings")).value_or(std::string()),

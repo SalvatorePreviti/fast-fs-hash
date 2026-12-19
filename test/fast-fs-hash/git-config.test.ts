@@ -886,18 +886,56 @@ describe("GitRepository.config", () => {
         `#!/bin/sh\nexec $DIR/sys/bin/git "$@"\n`,
         `#!/usr/bin/perl\nexec ${join(dir, "sys/bin/git")} "$@"\n`,
         "#!/bin/sh\n",
+        `#!/bin/sh\nexec ${join(dir, "sys/bin/git")} "$@"\r\n`, // git is given a carriage return too
+        script(join(dir, "fifo")),
       ];
+      execFileSync("mkfifo", ["-m", "755", join(dir, "fifo")]);
       for (const text of untold) {
         put("other/bin/git", text);
         expect(ask(dir, at("other/bin")), text).toBeNull();
       }
       expect(ask(dir, at("itself/bin"))).toBeNull();
-      expect(ask(dir, at("none"))).toEqual(ask(dir, { ...at("none"), GIT_CONFIG_SYSTEM: "/etc/gitconfig" }));
+      const none = ask(dir, at("none"));
+      expect(none).toEqual(ask(dir, { ...at("none"), GIT_CONFIG_SYSTEM: "/etc/gitconfig" }));
+      // With no such file here nothing shows which one is read, only that no other answers for it
+      expect(none?.at(-1)).toEqual(["a.b", "1"]);
 
       const installed = process.env.PATH!.split(":").find((folder) => existsSync(join(folder, "git")))!;
       put("real/bin/git", script(join(installed, "git")));
       const real = { ...at("real/bin"), PATH: `${join(dir, "real/bin")}:${process.env.PATH}` };
       expect(ask(dir, real)).toEqual(gitSays(dir, real));
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "reads the system's file of the git that exec finds, and answers null for one of a relative folder",
+    () => {
+      const dir = tree("[a]\nb = 1\n", { "sys/bin/git": "\u{7f}ELF", "sys/etc/gitconfig": "[s]\nt = 1\n" });
+      chmodSync(join(dir, "sys/bin/git"), 0o755);
+      const at = (path: string | undefined) => envOf(dir, { GIT_CONFIG_NOSYSTEM: undefined, PATH: path });
+      const sys = join(dir, "sys/bin");
+      const read = [
+        ["s.t", "1"],
+        ["a.b", "1"],
+      ];
+
+      if (existsSync("/usr/bin/git") || existsSync("/bin/git")) {
+        expect(ask(dir, at(undefined))).toEqual(gitSays(dir, at(undefined)));
+      }
+      for (const [path, entries] of [
+        [`${sys}:bin`, read],
+        [`${sys}:`, read],
+        [`/none:${sys}`, read],
+        ["", null],
+        ["sys/bin", null],
+        [`bin:${sys}`, null],
+        [`:${sys}`, null],
+        ["/none:./bin:/none", null],
+        ["/none:", null],
+      ] as const) {
+        expect(ask(dir, at(path)), path).toEqual(entries);
+        expect(ask(dir, at(path), true), path).toEqual([["a.b", "1"]]);
+      }
     },
   );
 

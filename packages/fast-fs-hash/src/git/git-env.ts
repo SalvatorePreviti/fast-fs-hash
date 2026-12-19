@@ -47,7 +47,7 @@ export function gitEnv(env: GitVariables): NativeGitEnv {
     noSystem: env.GIT_CONFIG_NOSYSTEM ?? "",
     attrNoSystem: env.GIT_ATTR_NOSYSTEM ?? "",
     acrossFilesystem: env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "",
-    path: env.PATH ?? "",
+    path: env.PATH ?? null,
     developerDir: env.DEVELOPER_DIR ?? "",
     ceilings: env.GIT_CEILING_DIRECTORIES ?? "",
     config: configOf(env),
