@@ -1,7 +1,7 @@
 /** Repositories with generated histories, and what the real git answers about them. */
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { GitRepository } from "fast-fs-hash";
@@ -92,6 +92,13 @@ export class Git {
     mkdirSync(dir);
     this.run(dir, ["init", "-q", "-b", "main", ...args]);
     return realpathSync(dir);
+  }
+
+  /** A copy of the repository at `dir` in a folder of its own, for a test to change: `dir` stays as made. */
+  public copy(dir: string): string {
+    const to = join(this.root, `r${this.seq++}`);
+    cpSync(dir, to, { recursive: true });
+    return realpathSync(to);
   }
 
   /** An object written as it is, whatever it holds; its id. */
