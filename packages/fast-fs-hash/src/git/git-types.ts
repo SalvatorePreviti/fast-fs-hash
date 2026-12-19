@@ -77,7 +77,8 @@ export interface GitStatusOptions {
    *
    * A `.gitignore` marked skip-worktree that is not on disk is read from the index, as git reads it. An untracked file
    * answers `"unknown"` where only git can tell its rules: such a `.gitignore` above it cannot be read there; its name
-   * is not ASCII under `core.precomposeUnicode`; or {@link GitRepository.isIgnored} answers `null` for it.
+   * is not ASCII under `core.precomposeUnicode`; it is in a nested repository whose folder the index has files of; or
+   * {@link GitRepository.isIgnored} answers `null` for it.
    */
   ignored?: boolean | undefined;
 }
