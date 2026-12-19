@@ -41,6 +41,7 @@ namespace fast_fs_hash {
   struct GitPlace : GitDirs {
     std::string root;  // the folder asked, its links followed
     std::string top;  // the work tree's, its links followed, before the config has its say; empty: none
+    bool gone = false;  // top is no folder, which GIT_WORK_TREE may name
     bool treeless = false;  // found from inside its own git directory, not by a work tree's .git
     bool named = false;  // GIT_WORK_TREE names the top: the config has no say
     GitReads reads;
@@ -48,7 +49,7 @@ namespace fast_fs_hash {
     /** Whether the config read for `other` is this place's. */
     bool same(const GitPlace & other) const {
       return static_cast<const GitDirs &>(*this) == other && this->root == other.root && this->top == other.top &&
-        this->treeless == other.treeless && this->named == other.named;
+        this->gone == other.gone && this->treeless == other.treeless && this->named == other.named;
     }
   };
 
@@ -58,9 +59,10 @@ namespace fast_fs_hash {
     GitConfig config;
     GitConfigEntries entries;
     std::string top;  // where git puts the work tree, its links followed; empty: none
-    std::string composed;  // place->top as git compares it to a path asked; this and the next of every entry's read
-    std::string spelled;  // place->top as the folder asked spells it, or itself
-    bool misplaced = false;  // core.worktree leads to no folder: git fails
+    bool gone = false;  // top is no folder: git fails where a command goes there
+    std::string composed;  // top as git compares it to a path asked; this and the next of every entry's read
+    std::string spelled;  // top as the folder asked spells it, or itself
+    bool misplaced = false;  // core.worktree leads nowhere: git fails
     std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
     GitReads reads;
 
@@ -71,9 +73,14 @@ namespace fast_fs_hash {
         !this->entries.refusals.any(command);
     }
 
-    /** Whether the work tree is the folder the repository was found by: one put elsewhere is not looked into. `/` never
-     *  is one, as for git_work_tree_tops. */
-    bool hasTree() const noexcept { return this->top.size() > 1 && this->top == this->place->top; }
+    /** Whether there is a work tree to look into. `/` never is one, as for git_work_tree_tops. */
+    bool hasTree() const noexcept { return this->top.size() > 1 && !this->gone; }
+
+    /** The folder git is in once started: the work tree's top when that holds the one it is started in, else this one,
+     *  which only a command on the work tree leaves. */
+    const std::string & startedIn() const {
+      return this->hasTree() && watch_root_covers(this->top, this->place->root) ? this->top : this->place->root;
+    }
 
     /** For the paths of one call, to be spelled as `spelled`; with hasTree(). */
     GitAskedPaths askedPaths() const {
@@ -156,14 +163,16 @@ namespace fast_fs_hash {
       return this->systemUnknown_;
     }
 
-    /** The index of the settings' repository: `named` by the caller, else by GIT_INDEX_FILE, from the top when
-     * relative; empty where only git can tell. */
-    std::string indexFile(const GitSettings & settings, const std::string & named = std::string()) const {
+    /** The index of the settings' repository: `named` by the caller, else by GIT_INDEX_FILE; empty where git fails.
+     *  `enters`: for a command that goes to the top. */
+    std::string indexFile(
+      const GitSettings & settings, const std::string & named = std::string(), bool enters = true
+    ) const {
       if (named.empty() && !this->env.indexFile) {
         return settings.place->gitDir + "/index";
       }
       const std::string & file = named.empty() ? *this->env.indexFile : named;
-      return file.empty() || git_absolute_(file) ? file : settings.top + "/" + file;
+      return file.empty() ? file : from_(enters ? settings.top : settings.startedIn(), file);
     }
 
    private:
@@ -241,12 +250,13 @@ namespace fast_fs_hash {
       );
       if (place.named || (!config.bare && !config.worktree)) {
         settings->top = place.top;
+        settings->gone = place.gone;
       } else if (!config.bare) {
-        settings->top = worktreeOf_(place, *config.worktree, settings->reads);
+        settings->top = worktreeOf_(place, *config.worktree, settings->reads, settings->gone);
         settings->misplaced = settings->top.empty();
       }
       if (files == GitConfigFiles::ALL) {
-        settings->composed = place.top;
+        settings->composed = settings->top;
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
         settings->spelled = this->spell_(*settings);
         settings->rules = std::make_shared<GitIgnoreRules>(
@@ -256,9 +266,21 @@ namespace fast_fs_hash {
       return settings;
     }
 
-    /** The folder core.worktree (`named`) puts the work tree in, its links followed; empty: none there. */
-    static std::string worktreeOf_(const GitPlace & place, const std::string & named, GitReads & reads) {
-      return named.empty() ? std::string() : reads.folder(git_absolute_(named) ? named : place.gitDir + "/" + named);
+    /** Where core.worktree (`named`) puts the work tree, its links followed; empty where git fails: it goes there from
+     *  the git directory, but takes an absolute one's last name for granted. */
+    static std::string worktreeOf_(const GitPlace & place, const std::string & named, GitReads & reads, bool & gone) {
+      if (named.empty()) {
+        return named;
+      }
+      return git_absolute_(named) ? topAt_(named, reads, gone) : reads.folder(place.gitDir + "/" + named);
+    }
+
+    /** The absolute `path` of a work tree, its links followed, `gone` where no folder is; empty where git fails: more
+     *  than its last name is missing. */
+    static std::string topAt_(const std::string & path, GitReads & reads, bool & gone) {
+      std::string top = reads.folder(path);
+      gone = top.empty();
+      return gone ? reads.followed(path) : top;
     }
 
     /** GitConfigScope's `named` and `spelled` of the git directory `gitDir` (GIT_DIR, or the `.` git starts in) leads
@@ -284,7 +306,8 @@ namespace fast_fs_hash {
         GitConfigEntries entries;
         entries.of = GitConfigFiles::FORMAT;
         git_read_configs_(this->env, none, this->xdgGit, format, reads, place.gitDir, place.commonDir, &entries);
-        top = format.bare || !format.worktree ? std::string() : worktreeOf_(place, *format.worktree, reads);
+        bool gone = false;
+        top = format.bare || !format.worktree ? std::string() : worktreeOf_(place, *format.worktree, reads, gone);
       }
       if (top.empty() || top == place.root || !watch_root_covers(top, place.root)) {
         named = std::move(asNamed);  // else git runs below the work tree, and takes the realpath
@@ -330,12 +353,10 @@ namespace fast_fs_hash {
         return nullptr;
       }
       if (this->env.workTree) {
-        const std::string path = inRoot_(place, *this->env.workTree);
-        place.top = place.reads.folder(path);
+        place.top = topAt_(inRoot_(place, *this->env.workTree), place.reads, place.gone);
         place.named = true;
-        const size_t slash = path.find_last_of('/', path.size() - 2);  // but a trailing one
-        if (place.top.empty() && place.reads.folder(path.substr(0, slash + 1)).empty()) {
-          return nullptr;  // git resolves one that is missing, but not below a missing folder
+        if (place.top.empty()) {
+          return nullptr;
         }
       }
       if (!this->revalidate) {
@@ -455,7 +476,7 @@ namespace fast_fs_hash {
     /** The top as the folder asked spells it, whose paths a caller gives, where git finds it on that one's way; else
      * its own name. */
     std::string spell_(GitSettings & settings) const {
-      const std::string & top = settings.place->top;
+      const std::string & top = settings.top;
       if (top.empty() || watch_root_covers(top, this->asked)) {
         return top;
       }

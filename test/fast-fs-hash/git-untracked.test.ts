@@ -354,7 +354,7 @@ describe("GitRepository.untracked", () => {
     ["an index extension git must not skip", (top) => addIndexExtension(join(top, ".git", "index"), "zzzz")],
     ["an index that is none", (top) => writeFileSync(join(top, ".git", "index"), "DIRC, or not")],
     ["no git directory", (top) => rmSync(join(top, ".git", "HEAD"))],
-    ["a work tree elsewhere", configure("[core]\n\tworktree = ../a\n")],
+    ["a work tree elsewhere that is none", configure("[core]\n\tworktree = ../gone\n")],
     ["an empty core.worktree", configure("[core]\n\tworktree =\n")],
     ["rules under the home of no user", configure("[core]\n\texcludesFile = ~no such user/ignore\n")],
     [
@@ -389,7 +389,7 @@ describe("GitRepository.untracked", () => {
   if (!isWindows) {
     untellable.push(["a symlink asked for", (top) => symlinkSync("a", join(top, "link")), { folders: ["link"] }]);
   }
-  it.each<[string, (top: string) => void, { folder?: string; env?: NodeJS.ProcessEnv }?]>([
+  it.each<[string, (top: string) => void, { env?: NodeJS.ProcessEnv }?]>([
     ["a config it cannot parse", configure("[core\n")],
     ["a format it does not know", (top) => git(top, ["config", "core.repositoryformatversion", "2"])],
     [
@@ -400,7 +400,6 @@ describe("GitRepository.untracked", () => {
       },
     ],
     ["an include under an unknown user's home", configure("[include]\n\tpath = ~no-such-user/more\n")],
-    ["a root in the .git folder", () => {}, { folder: ".git" }],
     ["a core.excludesFile with no value", configure("[core]\n\texcludesFile\n")],
     ["a core.ignoreCase that is no boolean", configure("[core]\n\tignoreCase = maybe\n")],
     [
@@ -408,10 +407,10 @@ describe("GitRepository.untracked", () => {
       configure("[core]\n\texcludesFile = ~no-such-user/ignore\n\texcludesFile = /gone\n"),
     ],
     ["rules under the home, which is not set", configure("[core]\n\texcludesFile = ~/ignore\n"), { env: NO_HOME }],
-  ])("answers null, as tracked() does, where git stops at %s", (_, prepare, { folder = "", env = ENV } = {}) => {
-    const top = copy("commit");
-    prepare(top);
-    const root = join(top, folder);
+  ])("answers null, as tracked() does, where git stops at %s", (_, prepare, set) => {
+    const env = set?.env ?? ENV;
+    const root = copy("commit");
+    prepare(root);
     expect(spawnSync("git", ["ls-files", "--others"], { cwd: root, env }).status).toBe(128);
     expect({
       rules: new GitRepository({ root, env }).untrackedSync(),

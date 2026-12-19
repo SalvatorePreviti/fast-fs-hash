@@ -185,23 +185,19 @@ describe("GitRepository where the work tree is not the folder of its .git", () =
     ["core.worktree", "../../w"],
     ["core.worktree", `${top}/w`],
     ["core.bare", "true"],
-  ])("leaves every question on it to git, which refuses the files beside the .git: %s %s", async (key, value) => {
+  ])("answers as git, to which the files beside the .git are outside it: %s %s", async (key, value) => {
     const root = `${top}/m`;
     cases.git(root, "config", key, value);
     try {
       expect(await cases.ask(root, ["ls-files", "--", `${root}/a`])).toBe(null);
-      const repository = cases.repository(root);
-      const paths = ["a", "new"].map((name) => `${root}/${name}`);
-      expect([
-        repository.statusSync(paths),
-        repository.attributeSync(paths, "k"),
-        repository.isIgnoredSync(paths),
-        repository.trackedSync(),
-        repository.untrackedSync(),
-      ]).toEqual([["unknown", "unknown"], [null, null], [null, null], null, null]);
+      const paths = [`${root}/a`, `${root}/new`];
+      const none = [null, null, "unknown"];
+      expect(await cases.expectPlaced(root, paths)).toEqual({ [paths[0]!]: none, [paths[1]!]: none });
+      expect(await cases.expectTracked(root)).toEqual([".gitattributes", ".gitignore", "a"]);
+      await cases.expectUntracked(root);
       await cases.expectRefs(root, ["HEAD", "main"]);
       await cases.expectWorktrees(root);
-      expect(repository.configSync()).toEqual(await cases.configEntries(root));
+      expect(cases.repository(root).configSync()).toEqual(await cases.configEntries(root));
     } finally {
       cases.puts(root, { ".git/config": "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" });
     }

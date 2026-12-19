@@ -327,7 +327,7 @@ namespace fast_fs_hash {
           !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
       }
     }
-    const std::string & top = settings->place->top;
+    const std::string & top = settings->top;
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
       return indexed ? copies.copy(objects.index.copyOf(name), name, text) : GitIndexCopy::NONE;
@@ -648,6 +648,7 @@ namespace fast_fs_hash {
     GitDiffConfig config;
     bool myers = true;
     bool threshold = false;
+    const std::string & folder = side == GitDiffSide::WORK_TREE ? settings->top : settings->startedIn();
     std::optional<std::string> orderPath;  // the last entry's file to read: '' too, which git fails to read
     for (const auto & [key, value] : settings->entries.list) {
       if (key == "core.bigfilethreshold") {
@@ -661,8 +662,7 @@ namespace fast_fs_hash {
         config.indentHeuristic = git_config_truth_(value).value_or(false);
       } else if (key == "diff.orderfile") {
         GitReads reads;
-        std::optional<std::string> path =
-          value ? git_core_file_(&*value, std::string(), settings->top, reads) : std::nullopt;
+        std::optional<std::string> path = value ? git_core_file_(&*value, std::string(), folder, reads) : std::nullopt;
         if (!path) {
           return std::nullopt;  // its stat fails, or only git expands it
         }
@@ -875,7 +875,7 @@ namespace fast_fs_hash {
       }
       bool same = false;
       if (options.side == GitDiffSide::INDEX) {
-        if (!this->objects_.readIndex(this->repository_, options.indexFile)) {
+        if (!this->objects_.readIndex(this->repository_, options.indexFile, false)) {
           return false;
         }
         first.to.kind = Side::Kind::INDEX;

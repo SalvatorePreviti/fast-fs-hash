@@ -381,7 +381,8 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
 
     told("[core]\nbare = true\n");
     const treeless = { ...cases.env, GIT_INDEX_FILE: "index" };
-    expect(cases.repository(dir, treeless).resolveSync([":a", "HEAD"])).toEqual([undefined, id]);
+    expect(await cases.ask(dir, ["rev-parse", "--verify", ":a"], treeless)).toBeNull(); // from the folder asked
+    expect(cases.repository(dir, treeless).resolveSync([":a", "HEAD"])).toEqual([null, id]);
     told("");
     writeFileSync(`${dir}/.git/index`, "no index");
     expect(cases.repository(dir).resolveSync([":a", ":0:a", "HEAD"])).toEqual([undefined, undefined, id]);

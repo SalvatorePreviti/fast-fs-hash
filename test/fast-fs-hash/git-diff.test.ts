@@ -467,9 +467,11 @@ describe("GitRepository.diff: where objects are", () => {
     const bare = join(TMP_DIR, `b${dirSeq++}.git`);
     git(dir, ["clone", "-q", "--bare", dir, bare]);
     same(bare, { from, to });
-    expect(new GitRepository({ root: bare, env: ENV }).diffSync({ from, to: INDEX })).toBeNull();
-    git(bare, ["config", "diff.orderFile", "ord"]); // from the folder git runs in, which only git knows
-    expect(new GitRepository({ root: bare, env: ENV }).diffSync({ from, to })).toBeNull();
+    expect(same(bare, { from, to: INDEX })).not.toBe("");
+    const unordered = same(bare, { from, to });
+    git(bare, ["config", "diff.orderFile", "ord"]); // from the folder git is started in
+    writeFileSync(join(bare, "ord"), "tool\nsub*\n");
+    expect(same(bare, { from, to })).not.toBe(unordered);
     git(bare, ["config", "--unset", "diff.orderFile"]);
 
     mkdirSync(join(dir, "some/folder"), { recursive: true });

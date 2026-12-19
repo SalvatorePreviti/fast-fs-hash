@@ -25,7 +25,8 @@ export interface GitRepositoryOptions {
 
 /** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */
 export interface GitRepositoryInfo {
-  /** The top folder of the work tree; `null`: none, as in a bare repository or asked inside a git directory. */
+  /** The top folder of the work tree, there or not where `GIT_WORK_TREE` or an absolute `core.worktree` names it;
+   *  `null`: none, as in a bare repository or asked inside a git directory. */
   readonly top: string | null;
   /** The work tree's own git directory: its `HEAD`, its index. */
   readonly gitDir: string;
@@ -104,7 +105,8 @@ export interface GitTrackedOptions {
   stage?: boolean | undefined;
   /** Only the entries git status compares with nothing on disk, which `git ls-files -v` tags with a lower-case letter
    *  or `S`: marked assume-unchanged, or skip-worktree but, in a sparse checkout, for a file that is on disk (each one
-   *  marked is looked for there, unless `sparse.expectFilesOutsideOfPatterns` is true). Default `false`. */
+   *  marked is looked for there, unless `sparse.expectFilesOutsideOfPatterns` is true); `null` with no work tree.
+   *  Default `false`. */
   unchecked?: boolean | undefined;
 }
 

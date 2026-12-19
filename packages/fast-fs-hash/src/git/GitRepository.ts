@@ -345,8 +345,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
  *   `refStorage` with a path);
  * - `GIT_COMMON_DIR` names another repository's, where git itself reads half of each;
- * - `core.worktree` leads to no folder, or the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what
- *   `git -c` hands the commands it runs) add to the config are ones git refuses. Every method follows the others;
+ * - `core.worktree` leads nowhere: a relative one, from the git directory, to no folder, or an absolute one below a
+ *   missing folder. Where only its own folder is missing, as for `GIT_WORK_TREE`, what needs no work tree answers;
+ * - the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the
+ *   config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
  *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
@@ -356,8 +358,9 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a
  *   `diff.orderFile` git cannot read.
  *
- * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
- * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
+ * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
+ * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
+ * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository.
  *
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
@@ -678,8 +681,7 @@ export class GitRepository {
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
    * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or
-   *   git's install folder, or relative with no work tree; or the last names no file git reads, where a change is
-   *   found;
+   *   git's install folder; or the last names no file git reads, where a change is found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
@@ -690,7 +692,7 @@ export class GitRepository {
    * - `filter` holds letters of both cases, which git's versions read apart;
    * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
    *   apart from their accents, as git joins them;
-   * - for the index: there is no work tree, or the index cannot be read;
+   * - for the index: it cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
