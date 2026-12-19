@@ -598,6 +598,16 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await cases.expectChanges(twice, undefined, reading)).toEqual([]);
   });
 
+  it("asks git diff's counts last, for a file whose mode changed too, after every comparison", async () => {
+    for (const touched of ["a", "b", "c"]) {
+      const root = cases.repo({ a: "A\nB\n", b: "A\nB\n", c: "A\nB\n" });
+      cases.puts(root, { ".git/info/attributes": "* filter=x\n", a: "a\nb\nc\n", b: "a\nb\nc\n", c: "a\nb\nc\n" });
+      chmodSync(`${root}/${touched}`, 0o755);
+      configure(root, { "filter.x.process": processOf("abort") });
+      expect(await cases.expectDiff(root, { format: "numstat" }, { env })).toContain("\tb\0");
+    }
+  });
+
   it("starts none for a file rewritten in the second the index recorded, as git, which compares whole seconds", async () => {
     const root = cases.repo({ f: "abc\n" });
     const mtimeMs = statSync(`${root}/f`).mtimeMs;

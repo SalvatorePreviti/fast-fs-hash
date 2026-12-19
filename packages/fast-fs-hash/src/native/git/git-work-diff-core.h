@@ -493,7 +493,16 @@ namespace fast_fs_hash {
       if (this->failed_.load(std::memory_order_relaxed)) {
         return false;
       }
-      std::ranges::sort(this->later_);  // GitChanges::filtered_
+      // git compares before it hashes the added files for renames, and counts last (GitChanges::filtered_)
+      const auto turn = [this](uint32_t i) {
+        const File & file = this->files_[i];
+        const GitDiffRecord & record = this->changes_.list[file.record];
+        const int phase = file.compared && record.fromMode == record.toMode ? 0
+          : record.fromMode == 0 && this->pairs_()                          ? 1
+                                                                            : 2;
+        return std::pair(phase, i);
+      };
+      std::ranges::sort(this->later_, {}, turn);
       GitEntryJudge & judge = this->work_.judge(0);
       judge.asks = true;
       return std::ranges::all_of(this->later_, [&](uint32_t i) {
