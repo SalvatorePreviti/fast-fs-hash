@@ -1510,6 +1510,31 @@ for (const backend of WATCH_BACKENDS) {
       }
     });
 
+    it("applies the default excludes file while the one behind :(optional) is missing, not where git's stat of it fails", async () => {
+      const dir = freshDir();
+      const holder = join(dir, "holder");
+      files(dir, {
+        "xdg/git/ignore": "*.tmp\n",
+        holder: "",
+        "repo/.git/config": `[core]\n\texcludesFile = :(optional)${toPosix(holder)}/x\n`,
+        "repo/g.tmp": "1",
+      });
+      const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };
+      const batches = await startCollect(opts({ paths: join(dir, "repo"), gitignore: true, env }));
+      const after = async (entries: Record<string, string>) => {
+        rmSync(holder, { recursive: true });
+        await written(dir, entries);
+        return relEvents(batches.splice(0), join(dir, "repo"));
+      };
+
+      expect([
+        await after({ "holder/": "" }),
+        await after({ holder: "" }),
+        await after({ "holder/x/": "" }), // a folder in its place: git fails
+        await after({ "holder/": "" }),
+      ]).toEqual([["delete g.tmp"], ["create g.tmp"], [], ["delete g.tmp"]]);
+    });
+
     it("applies a change to an excludes file reached through a symlink", async () => {
       const dir = freshDir();
       files(dir, {
