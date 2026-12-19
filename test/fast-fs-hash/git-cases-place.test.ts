@@ -591,6 +591,7 @@ describe("GitRepository where the environment names another repository's parts",
       for (const [more, answers] of [
         [{}, false],
         [{ GIT_DIR: "." }, false],
+        [{ GIT_REFERENCE_BACKEND: "files://" }, false],
         [{ GIT_DIR: root }, true],
         [{ GIT_REFERENCE_BACKEND: "files" }, true],
       ] as const) {

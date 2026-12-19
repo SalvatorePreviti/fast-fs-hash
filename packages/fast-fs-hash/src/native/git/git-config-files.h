@@ -498,7 +498,7 @@ namespace fast_fs_hash {
   /** Where a repository has its refs, as extensions.refStorage or GIT_REFERENCE_BACKEND says: `FORMAT[://FOLDER]`. */
   struct GitRefStorage {
     bool reftable = false;
-    std::string folder;  // relative to the common directory; empty: that one
+    std::optional<std::string> folder;  // relative to the common directory; none or empty: that one
 
     /** Takes `text`; false where git knows no such format. */
     bool take(std::string_view text) {
@@ -506,7 +506,8 @@ namespace fast_fs_hash {
       const size_t at = text.find(mark);
       const std::string_view format = text.substr(0, at);
       this->reftable = format == "reftable";
-      this->folder = at == std::string_view::npos ? std::string_view() : text.substr(at + mark.size());
+      this->folder =
+        at == std::string_view::npos ? std::nullopt : std::optional(std::string(text.substr(at + mark.size())));
       return this->reftable || format == "files";
     }
   };

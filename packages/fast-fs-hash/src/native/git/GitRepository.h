@@ -356,11 +356,10 @@ namespace fast_fs_hash {
         storage = settings.entries.refStorage;
       }
       settings.reftable = storage.reftable;
-      if (!storage.folder.empty()) {
-        // git crashes on a linked work tree's, its git directory named ".", but where it leaves that for a work tree
-        settings.refs = place.refs != place.gitDir && !place.named && this->givenGitDir_(place) == "."
-          ? std::string()
-          : settings.reads.followed(git_path_from_(place.refs, storage.folder));
+      if (storage.folder && place.refs != place.gitDir && !place.named && this->givenGitDir_(place) == ".") {
+        settings.refs = std::string();  // git crashes on a linked work tree's, its git directory named "."
+      } else if (storage.folder && !storage.folder->empty()) {
+        settings.refs = settings.reads.followed(git_path_from_(place.refs, *storage.folder));
       }
       return true;
     }
