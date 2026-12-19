@@ -534,13 +534,16 @@ namespace fast_fs_hash {
         return GitFound::UNTOLD;
       }
       GitIndexTable & index = this->opened_.index;
-      const auto holds = [&path](std::string_view folder) {
-        return path.starts_with(folder);
-      };
-      if (!GitIndexObjects(this->opened_).expand(index, holds)) {
-        return GitFound::UNTOLD;
+      const GitIndexTable::Entry * entry = index.at(path, stage);
+      if (entry == nullptr && stage == 0 && index.collapses(path)) [[unlikely]] {
+        const auto holds = [&path](std::string_view folder) {
+          return path.starts_with(folder);
+        };
+        if (!GitIndexObjects(this->opened_).expand(index, holds)) {
+          return GitFound::UNTOLD;
+        }
+        entry = index.at(path, stage);
       }
-      const GitIndexTable::Entry * const entry = index.at(path, stage);
       if (entry != nullptr) {
         std::memcpy(oid, entry->oid, this->oidSize_);
       }

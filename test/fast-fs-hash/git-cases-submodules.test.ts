@@ -420,6 +420,7 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
     ["an update git has not", "", '[submodule "x"]\n\tupdate = Merge\n'],
     ["an update that is a command", "", '[submodule "x"]\n\tupdate = !x\n'],
     ["a shallow that is no boolean", "", '[submodule "x"]\n\tshallow = x\n'],
+    ["a shallow of no unit git has", "", '[submodule "x"]\n\tshallow = 1kb\n'],
     ["a fetchRecurseSubmodules git has not", "", '[submodule "x"]\n\tfetchRecurseSubmodules = On-demand\n'],
   ])("gives null where git fails: %s", async (_, own, modules) => {
     expect(await listed(own, MODULES + modules)).toBeNull();
@@ -459,6 +460,10 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
       "the other keys' values",
       '[submodule "x"]\n\tpath = dirty\n\tignore = all\n\tupdate = merge\n\tupdate = none\n\tshallow\n\tshallow = no\n' +
         "\tfetchRecurseSubmodules\n\tfetchRecurseSubmodules = on-demand\n\turl = -x\n\tbranch = .\n\tother\n",
+    ],
+    [
+      "booleans by numbers",
+      '[submodule "x"]\n\tpath = dirty\n\tignore = all\n\tshallow = 1k\n\tshallow = 0x0\n\tfetchRecurseSubmodules = -1\n',
     ],
   ])("finds a submodule in .gitmodules by its path: %s", async (_, modules, own = "") => {
     expect(await listed(own, modules)).toEqual(ALL.filter((entry) => entry !== " M dirty"));

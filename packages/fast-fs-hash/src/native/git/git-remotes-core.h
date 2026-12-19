@@ -130,7 +130,6 @@ namespace fast_fs_hash {
         if (const GitFound found = this->remote_(*of->remote, remote); found != GitFound::YES) {
           return found;
         }
-        remote = Remote();
       }
       const std::string name = of != nullptr && of->pushRemote ? *of->pushRemote
         : this->pushDefault_                                   ? *this->pushDefault_

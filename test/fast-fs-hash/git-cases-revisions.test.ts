@@ -143,55 +143,53 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
       const id = cases.git(dir, "rev-parse", "HEAD");
       const some = id.slice(0, 9);
       const blob = cases.git(dir, "rev-parse", "HEAD:a");
-      const names = [
-        "v1-2",
-        "nosuch-0",
-        "x-ab",
-        "v/1-0",
-        "v1",
-        "x-y",
-        "-1",
-        "a..b-1",
-        "a.lock-1",
-        "@-1",
-        "HEAD:a-1",
-        "x@{u}-1",
+      const tree = cases.git(dir, "rev-parse", "HEAD^{tree}");
+      const tag = cases.git(dir, "rev-parse", "v1");
+      const short = id.length === 40; // else there is no room for more digits
+      const rows: [revision: string, names: string | null][] = [
+        ...["v1-2", "nosuch-0", "x-ab", "v/1-0"].map((name): [string, string] => [`${name}-g${some}`, id]),
+        ...["v1", "x-y", "-1", "a..b-1", "a.lock-1", "@-1", "HEAD:a-1", "x@{u}-1"].map((name): [string, null] => [
+          `${name}-g${some}`,
+          null,
+        ]),
+        [`v1-2-g${some}^{tree}`, tree],
+        [`v1-2-g${some}~0`, id],
+        [`v1-2-g${some}^1`, null],
+        [`v1-2-g${some}:a`, blob],
+        [`v1-2-g${some}g`, null],
+        [`v1-2-g${blob.slice(0, 9)}`, blob],
+        [`v1-2-g${tag.slice(0, 9)}`, tag],
+        [`v1-2-g${id}`, id],
+        [`v1-2-G${some}`, null],
+        ["v1-2-gabc", null],
+        ["v1^{}:a{b}", id],
+        ["v1^{tree}:a{b}", tree],
+        ["v1^{commit}zz}", id],
+        ["v1^{}@{1}", id],
+        ["v1^{blob}:a}", null],
+        ["v1^{nosuch}", null],
+        ["v1^{", null],
+        ["v1^{}", id],
+        ["v1^{/}", id],
+        ["v1^{tree}:a", blob],
+        ["v1^{object}", tag],
+        ["HEAD:a~1", cases.blob(dir, "2\n")],
+        ["HEAD^{}:a{b}~0", id],
+        ["HEAD:nosuch~1", null],
+        ["HEAD~2147483648", null],
+        ["HEAD^99999999999999999999", null],
+        ["HEAD:a@{1}", null],
+        [`${id}0`, short ? id : null],
+        [`${id}0000`, short ? id : null],
+        [`${id}f`, null],
+        [`${id}0f^0`, null],
+        [`${id}g`, null],
+        [id + "0".repeat(64 - id.length), id],
+        [id + "0".repeat(65 - id.length), null],
+        [`${blob}ab`, null],
       ];
-      const types = [
-        "{}:a{b}",
-        "{tree}:a{b}",
-        "{commit}zz}",
-        "{}@{1}",
-        "{blob}:a}",
-        "{nosuch}",
-        "{",
-        "{}",
-        "{/}",
-        "{tree}:a",
-        "{object}",
-      ];
-      const more = ["0", "0000", "f", "0f^0", "g", "0".repeat(64 - id.length), "0".repeat(65 - id.length)];
-      const revisions = [
-        ...names.map((name) => `${name}-g${some}`),
-        ...["^{tree}", "~0", "^1", ":a", "g"].map((rest) => `v1-2-g${some}${rest}`),
-        `v1-2-g${blob.slice(0, 9)}`,
-        `v1-2-g${cases.git(dir, "rev-parse", "v1").slice(0, 9)}`,
-        `v1-2-g${id}`,
-        `v1-2-G${some}`,
-        "v1-2-gabc",
-        ...types.map((type) => `v1^${type}`),
-        "HEAD:a~1",
-        "HEAD^{}:a{b}~0",
-        "HEAD:nosuch~1",
-        "HEAD~2147483648",
-        "HEAD^99999999999999999999",
-        "HEAD:a@{1}",
-        ...more.map((rest) => id + rest),
-        `${blob}ab`,
-      ];
-      const loose = await expectRevisions(dir, revisions);
-      expect(loose.slice(0, 4)).toEqual([id, id, id, id]);
-      expect(loose.filter((found) => found !== null).length).toBeGreaterThan(15);
+      const revisions = rows.map((row) => row[0]);
+      expect(await expectRevisions(dir, revisions)).toEqual(rows.map((row) => row[1]));
       cases.git(dir, "repack", "-adfq");
       await expectRevisions(dir, revisions);
       const long = ["^{}", "~0"].map((step) => `HEAD${step.repeat(50_000)}`);
@@ -208,7 +206,10 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     const commits = Array.from({ length: 500 }, (_, i) =>
       ["commit refs/heads/more", `committer a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
     );
-    writeFileSync(`${dir}/.git/stream`, commits.join(""));
+    const tags = Array.from({ length: 700 }, (_, i) =>
+      [`tag t${i}`, "from refs/heads/more", `tagger a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
+    );
+    writeFileSync(`${dir}/.git/stream`, commits.join("") + tags.join(""));
     cases.git(dir, "-c", "alias.import=!git fast-import --quiet <.git/stream", "import");
     const groups = new Map<string, string[]>();
     const listed = cases.git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)");
@@ -217,22 +218,30 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
       groups.set(digits, [...(groups.get(digits) ?? []), line.split(" ")[1]!]);
     }
     const shared = [...groups].filter(([, types]) => types.length > 1);
-    const mixed = shared.filter(([, types]) => types.includes("commit") && types.includes("blob"));
-    expect(mixed.length).toBeGreaterThan(5);
-    const asked = [...mixed.slice(0, 4), ...shared.slice(0, 4)].map(([digits]) => digits);
+    const pairs = ["blob,commit", "blob,tag", "commit,tag"].map((pair) =>
+      shared.filter(([, types]) => types.sort().join() === pair),
+    );
+    expect(pairs.map((some) => some.length === 0)).toEqual([false, false, false]);
+    const asked = [...pairs, shared].flatMap((some) => some.slice(0, 3).map(([digits]) => digits));
     const none = asked.map(() => null);
     expect(await expectRevisions(dir, asked)).toEqual(none);
     const described = await expectRevisions(
       dir,
       asked.map((digits) => `x-1-g${digits}`),
     );
-    for (const value of ["commit", "Committish", "tree", "treeish", "blob", "none"]) {
+    const hinted = (value: string) => {
       cases.git(dir, "config", "core.disambiguate", value);
-      const ids = await expectRevisions(dir, asked);
-      expect(ids, value).toEqual(value.startsWith("ommit", 1) ? described : expect.anything());
+      return expectRevisions(dir, asked);
+    };
+    expect(await hinted("commit")).toEqual(described);
+    expect(await hinted("Committish")).not.toEqual(described); // a tag is one, or leads to one
+    for (const value of ["tree", "treeish", "blob"]) {
+      await hinted(value);
     }
-    cases.git(dir, "config", "core.disambiguate", "nosuch");
-    expect(await expectRevisions(dir, asked)).toEqual(none);
+    expect(await hinted("none")).toEqual(none);
+    expect(await hinted("nosuch")).toEqual(none);
+    cases.git(dir, "config", "includeIf.nosuch:x.path", "y");
+    expect(cases.repository(dir).resolveSync(asked)).toEqual(asked.map(() => undefined));
   });
 
   const marked = ["@{u}", "main@{UPSTREAM}", "HEAD@{u}", "@@{u}", "topic@{u}", "none@{u}", "a/b@{upstream}"];
@@ -259,8 +268,11 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
   const both = origin + fork + branch("main", "origin") + branch("topic", "origin", "refs/heads/main");
 
   /** Asks every form in a repository whose config each of `rows` ends in its turn; how many answered, by row. */
-  async function configured(rows: Readonly<Record<string, string>>): Promise<Readonly<Record<string, number>>> {
-    const dir = branches(init, refs).dir;
+  async function configured(
+    rows: Readonly<Record<string, string>>,
+    more: readonly string[] = [],
+  ): Promise<Readonly<Record<string, number>>> {
+    const dir = branches(init, [...refs, ...more]).dir;
     const own = readFileSync(`${dir}/.git/config`, "utf8");
     const counts = new Map<string, number>();
     for (const [name, text] of Object.entries(rows)) {
@@ -316,6 +328,57 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     expect(counts["both tracked"]).toBe(3);
     expect(counts["a local one gone"]).toBe(1);
     expect(counts["left out by name"]).toBeLessThan(counts["left out of a pattern"]!);
+  });
+
+  it("take refs/remotes/HEAD for a ref of that name, no remote's HEAD", async () => {
+    const rows = {
+      "a local merge": branch("main", ".", "refs/remotes/HEAD"),
+      "HEAD fetched": remote("origin", "fetch = HEAD:refs/remotes/HEAD") + branch("main", "origin", "HEAD"),
+      "heads fetched":
+        remote("origin", "fetch = +refs/heads/*:refs/remotes/*") + branch("main", "origin", "refs/heads/HEAD"),
+      "every ref fetched": remote("origin", "fetch = +refs/*:refs/remotes/*") + branch("main", "origin", "refs/HEAD"),
+    };
+    const answering = (count: number) => Object.fromEntries(Object.keys(rows).map((name) => [name, count]));
+    expect(await configured(rows)).toEqual(answering(0));
+    expect(await configured(rows, ["remotes/HEAD"])).toEqual(answering(1));
+  });
+
+  it("take HEAD for another ref of that name before its branch has a commit", async () => {
+    const { dir, ids } = branches(init, ["remotes/HEAD"]);
+    cases.git(dir, "symbolic-ref", "HEAD", "refs/heads/none");
+    const id = ids["remotes/HEAD"];
+    expect(await expectRevisions(dir, ["HEAD", "@", "HEAD^0", "HEAD:a"])).toEqual([id, id, id, cases.blob(dir, "1\n")]);
+    await cases.expectRefs(dir, ["HEAD", "@"]);
+    expect(cases.repository(dir).refsSync(["HEAD"])).toEqual([{ name: "refs/remotes/HEAD", oid: id, target: null }]);
+  });
+
+  it("leave to git what it reads elsewhere, or where its config or index cannot be read", async () => {
+    const dir = branches(init, refs).dir;
+    const config = `${dir}/.git/config`;
+    const own = `${readFileSync(config, "utf8")}[push]\ndefault = current\n`;
+    const told = (text: string) => {
+      writeFileSync(config, own + text);
+      return cases.repository(dir).resolveSync(["@{u}", "@{push}", "HEAD"])!;
+    };
+    const id = cases.git(dir, "rev-parse", "HEAD");
+    const left = [undefined, undefined, id];
+    const old = branch("main", "old");
+    expect(told(old)).toEqual([null, null, id]);
+    for (const folder of ["remotes", "branches"]) {
+      cases.puts(dir, { [`.git/${folder}/old`]: folder === "remotes" ? "URL: ../old\n" : "../old\n" });
+      expect(told(old), folder).toEqual(left);
+      rmSync(`${dir}/.git/${folder}/old`);
+    }
+    const secret = remote("origin", undefined, "https://a:b@nosuch.invalid/x") + branch("main", "origin");
+    expect(told(`${secret}[transfer]\ncredentialsInUrl = die\n`)).toEqual(left);
+    expect(told(`${both}[includeIf "nosuch:x"]\npath = y\n`)).toEqual(left);
+
+    told("[core]\nbare = true\n");
+    const treeless = { ...cases.env, GIT_INDEX_FILE: "index" };
+    expect(cases.repository(dir, treeless).resolveSync([":a", "HEAD"])).toEqual([undefined, id]);
+    told("");
+    writeFileSync(`${dir}/.git/index`, "no index");
+    expect(cases.repository(dir).resolveSync([":a", ":0:a", "HEAD"])).toEqual([undefined, undefined, id]);
   });
 
   it("take where a branch is pushed from its remote, its refspecs and push.default", async () => {
@@ -374,7 +437,18 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
 
   it("are none by a config git refuses", async () => {
     const inRemote = [
-      ...["url", "pushUrl", "push", "fetch", "vcs", "proxy", "mirror = 2x", "prune = no!", "fetch = a:b:c?"],
+      ...[
+        "url",
+        "pushUrl",
+        "push",
+        "fetch",
+        "vcs",
+        "proxy",
+        "mirror = 2x",
+        "prune = no!",
+        "prune = 08",
+        "fetch = a:b:c?",
+      ],
       ...["fetch = refs/*:refs/x", "fetch = refs/*", "fetch = ^a:b", "fetch = ^", "push = a:", "push = refs/*:b"],
       "push = x..y",
     ];
@@ -396,6 +470,9 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
       "[push]\ndefault = simple\n",
       "[transfer]\ncredentialsInUrl = warn\n",
       '[remote "other"]\nmirror\n',
+      ...["prune = 1k", "mirror = 0x1", "prune = 010", "pruneTags = -1", "skipFetchAll = +1", "mirror = 00"].map(
+        (line) => `[remote "other"]\n${line}\n`,
+      ),
     ];
     const counts = await configured(Object.fromEntries([...rows, ...taken].map((row) => [row, both + row])));
     expect(counts).toEqual(Object.fromEntries([...rows.map((row) => [row, 0]), ...taken.map((row) => [row, 3])]));
@@ -456,10 +533,10 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
       expect(ours.aheadBehindSync(revision, "HEAD"), revision).toEqual({ ahead: +counts[0]!, behind: +counts[1]! });
       expect(ours.isAncestorSync("main~1", revision), revision).toBe(true);
       const merged = lines(await text("for-each-ref", "--format=%(refname)", `--merged=${revision}`));
-      const names = ours.mergedIntoSync(revision, { prefix: "refs/" })?.map(({ name }) => name);
+      const names = ours.mergedIntoSync(revision, { prefix: "refs/" })?.map((ref) => ref.name);
       expect(names, revision).toEqual(merged);
-      const changed = await cases.expectDiff(dir, { from: revision, to: "HEAD" });
-      expect(changed?.length, revision).toBeGreaterThan(0);
+      const changed = await cases.expectDiff(dir, { from: revision, to: "HEAD", format: "name-status" });
+      expect(changed, revision).toBe("A\0d/h\0");
     }
     await cases.expectDiff(dir, { from: "HEAD:./d", to: ":./a" });
     expect((await cases.expectDiff(dir, { from: "HEAD", to: "HEAD:./" }))?.length).toBe(0);

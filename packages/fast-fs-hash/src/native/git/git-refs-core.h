@@ -222,7 +222,7 @@ namespace fast_fs_hash {
       if (name.size() == this->hexSize_ && git_take_oid_(name, this->hexSize_, oid)) {
         return {};  // an object id
       }
-      const size_t tried = name == "HEAD" || name.starts_with("refs/") ? 1 : RULES.size();
+      const size_t tried = name.starts_with("refs/") ? 1 : RULES.size();
       std::string dangling;
       for (size_t rule = 0; rule < tried; ++rule) {
         std::string full(RULES[rule]);
@@ -252,12 +252,16 @@ namespace fast_fs_hash {
       }
       for (size_t rule = RULES.size() - 1; rule != 0; --rule) {
         std::string_view rest = name;
-        const bool head = rule == RULES.size() - 1;
-        if (!rest.starts_with(RULES[rule]) || (head && !rest.ends_with(REMOTE_HEAD))) {
+        if (!rest.starts_with(RULES[rule])) {
           continue;
         }
         rest.remove_prefix(RULES[rule].size());
-        rest.remove_suffix(head ? REMOTE_HEAD.size() : 0);
+        if (rule == RULES.size() - 1) {
+          if (!rest.ends_with(REMOTE_HEAD)) {
+            continue;
+          }
+          rest.remove_suffix(REMOTE_HEAD.size());
+        }
         const auto taken = [&](std::string_view start) {
           return this->resolve(std::string(start).append(rest)).kind == GitRefValue::Kind::OID;
         };

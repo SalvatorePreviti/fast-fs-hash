@@ -14,11 +14,13 @@
 #include "git/git-reftable-core.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -350,36 +352,57 @@ namespace fast_fs_hash {
     return value.size() == word.size() && watch_equal_n(value.data(), word.data(), word.size(), true);
   }
 
-  /** A git config boolean (git-config(1)): a bare key and true/yes/on/a non-zero number are true. */
-  inline bool git_config_bool_(std::string value, bool bare) {
-    if (bare) {
-      return true;
+  /** The int a config value is, as git_parse_int reads it: in base 16 or 8 where it starts so, with a unit k, m or g or
+   *  none; nullopt where git fails. */
+  inline std::optional<int> git_config_int_(const std::string & value) {
+    char * end = nullptr;
+    errno = 0;
+    const long long number = std::strtoll(value.c_str(), &end, 0);
+    const std::string_view unit(end);
+    const int shift = unit.empty()     ? 0
+      : git_config_is_word_(unit, "k") ? 10
+      : git_config_is_word_(unit, "m") ? 20
+      : git_config_is_word_(unit, "g") ? 30
+                                       : -1;
+    if (errno == ERANGE || end == value.c_str() || shift < 0) {
+      return std::nullopt;
     }
-    for (char & letter : value) {
-      // ASCII case fold of a letter A-Z
-      // NOLINTNEXTLINE(bugprone-signed-bitwise)
-      letter = static_cast<char>(letter >= 'A' && letter <= 'Z' ? letter | 0x20 : letter);
-    }
-    if (value == "true" || value == "yes" || value == "on") {
-      return true;
-    }
-    return !value.empty() && value != "false" && value != "no" && value != "off" &&
-      std::strtol(value.c_str(), nullptr, 0) != 0;
+    const long long factor = 1LL << static_cast<unsigned>(shift);
+    const bool fits =
+      number <= std::numeric_limits<int>::max() / factor && number >= std::numeric_limits<int>::min() / factor;
+    return fits ? std::optional(static_cast<int>(number * factor)) : std::nullopt;
   }
 
-  /** Whether git takes an entry's value for a boolean (git_parse_maybe_bool); false too for a number with a unit or in
-   *  another base, which no config writes. */
-  inline bool git_config_is_bool_(const std::optional<std::string> & value) {
-    if (!value || value->empty() || *value == "0") {
-      return true;
-    }
-    const std::string_view text = *value;
-    for (const std::string_view word : {"true", "yes", "on", "false", "no", "off"}) {
-      if (git_config_is_word_(text, word)) {
+  /** The boolean a config value is a word for (git_parse_maybe_bool_text), an empty one for false; nullopt: none. */
+  inline std::optional<bool> git_config_bool_word_(std::string_view value) {
+    for (const std::string_view word : {"true", "yes", "on"}) {
+      if (git_config_is_word_(value, word)) {
         return true;
       }
     }
-    return text.size() < 10 && text[0] != '0' && text.find_first_not_of("0123456789") == std::string_view::npos;
+    for (const std::string_view word : {"", "false", "no", "off"}) {
+      if (git_config_is_word_(value, word)) {
+        return false;
+      }
+    }
+    return std::nullopt;
+  }
+
+  /** The boolean a config value is, by a word or a number (git_parse_maybe_bool); nullopt where git fails. */
+  inline std::optional<bool> git_config_truth_(const std::string & value) {
+    const std::optional<bool> word = git_config_bool_word_(value);
+    const std::optional<int> number = word ? std::nullopt : git_config_int_(value);
+    return number ? std::optional(*number != 0) : word;
+  }
+
+  /** git_config_truth_ of a value, a bare key being true; false too where git fails. */
+  inline bool git_config_bool_(const std::string & value, bool bare) {
+    return bare || git_config_truth_(value).value_or(false);
+  }
+
+  /** Whether git takes an entry's value for a boolean. */
+  inline bool git_config_is_bool_(const std::optional<std::string> & value) {
+    return !value || git_config_truth_(*value).has_value();
   }
 
   /** What a read of the config gives: the entries of some files, or no entry. */
@@ -428,8 +451,9 @@ namespace fast_fs_hash {
         return true;
       }
       if (key == "core.repositoryformatversion") {
-        this->version1 = isOneOf({"1"});
-        return this->version1 || isOneOf({"0"});
+        const std::optional<int> version = value ? git_config_int_(*value) : std::nullopt;
+        this->version1 = version == 1;
+        return this->version1 || version == 0;
       }
       if (key == "extensions.worktreeconfig" || key == "extensions.preciousobjects") {
         return git_config_is_bool_(value);

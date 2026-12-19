@@ -249,6 +249,12 @@ namespace fast_fs_hash {
                                                                                                       : nullptr;
     }
 
+    /** Whether `name` lies in a folder held as one entry. */
+    bool collapses(std::string_view name) const noexcept {
+      const Entry * const at = this->first_(name);
+      return at != nullptr && at->mode == GIT_MODE_FOLDER;
+    }
+
     /** The entry git reads in place of the rules file `name`, as copyOf but for a conflict, which has none. */
     const Entry * fileOf(std::string_view name) const noexcept {
       const Entry * const at = this->first_(name);

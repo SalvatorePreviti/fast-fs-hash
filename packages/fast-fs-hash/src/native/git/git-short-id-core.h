@@ -28,31 +28,24 @@ namespace fast_fs_hash {
 
   /** core.abbrev as a count of digits into `digits`, 0 for git's own scale; false where git refuses it. */
   inline bool git_abbrev_digits_(const std::optional<std::string> & value, size_t most, size_t & digits) {
-    static constexpr size_t LEAST = 4;
+    static constexpr int LEAST = 4;
     if (!value) {
       return false;
     }
-    if (git_config_is_bool_(value) && !git_config_bool_(*value, false) && *value != "0") {
+    if (git_config_is_word_(*value, "auto")) {
+      digits = 0;
+      return true;
+    }
+    if (git_config_bool_word_(*value) == false) {
       digits = most;
       return true;
     }
-    digits = 0;
-    const std::string & text = *value;
-    if (git_config_is_word_(text, "auto")) {
-      return true;
-    }
-    if (
-      text.empty() || text.size() > 2 || text[0] == '0' ||  // octal
-      text.find_first_not_of("0123456789") != std::string::npos
-    ) {
+    const std::optional<int> count = git_config_int_(*value);
+    if (!count || *count < LEAST) {
       return false;
     }
-    for (const char digit : text) {
-      digits = (digits * 10) + static_cast<size_t>(digit - '0');
-    }
-    const bool taken = digits >= LEAST;
-    digits = std::min(digits, most);
-    return taken;
+    digits = std::min(static_cast<size_t>(*count), most);
+    return true;
   }
 
   /** The first digits of the id options' revision names that start no other object's of its repository into `out`;
