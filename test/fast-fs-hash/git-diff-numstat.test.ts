@@ -405,9 +405,11 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     rmSync(join(dir, "gone"));
     rmSync(join(dir, "moved-from"));
     const second = commit(dir);
-    for (const filter of ["M", "R", "A*", "X*", "d", "r"]) {
-      await cases.expectForms(dir, { from: first, to: second, filter }, COUNTED);
-    }
+    await Promise.all(
+      ["M", "R", "A*", "X*", "d", "r"].map(async (filter) => {
+        await cases.expectForms(dir, { from: first, to: second, filter }, COUNTED);
+      }),
+    );
     expect(await cases.expectDiff(dir, { from: first, to: second, filter: "X*", format: "numstat" })).toBe("");
     expect(
       await cases.expectDiff(dir, { from: first, to: second, filter: "R", format: "numstat", renames: true }),

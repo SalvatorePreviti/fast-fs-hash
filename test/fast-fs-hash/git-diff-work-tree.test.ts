@@ -160,10 +160,12 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       await every(dir, { folders });
     }
     expect(cases.repository(dir).diffSync({ untracked: true, folders: [] })?.toString()).toBe("");
-    for (const root of [join(dir, "deep/1"), dir]) {
-      const answer = cases.repository(root).diffSync({ untracked: true })?.toString("latin1");
-      expect(answer).toBe(await cases.diff(dir, { untracked: true }));
-    }
+    await Promise.all(
+      [join(dir, "deep/1"), dir].map(async (root) => {
+        const answer = cases.repository(root).diffSync({ untracked: true })?.toString("latin1");
+        expect(answer).toBe(await cases.diff(dir, { untracked: true }));
+      }),
+    );
   });
 
   it("gives the index's id where the stat is the index's, and zeros where it is not", async () => {
@@ -402,11 +404,15 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     cases.git(dir, "add", "staged");
 
     const short = cases.git(dir, "rev-parse", "--short", "other");
-    for (const from of ["HEAD", "@", "HEAD~1", "base", "other", short, "main^{tree}", "refs/heads/other", "index"]) {
-      for (const to of [undefined, INDEX, "main", "other~1"]) {
-        await cases.expectDiff(dir, { from, to });
-      }
-    }
+    await Promise.all(
+      ["HEAD", "@", "HEAD~1", "base", "other", short, "main^{tree}", "refs/heads/other", "index"].map(async (from) => {
+        await Promise.all(
+          [undefined, INDEX, "main", "other~1"].map(async (to) => {
+            await cases.expectDiff(dir, { from, to });
+          }),
+        );
+      }),
+    );
     expect(await statuses(dir, { from: "HEAD:sub", to: "base:sub" })).toEqual([]);
     expect(await statuses(dir, {})).toEqual(["M f", "A staged"]);
     expect(await statuses(dir, { from: "other" })).toEqual(["M f", "A ours", "A staged", "D theirs"]);
@@ -513,9 +519,11 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(unchanged, "no change: git reads no order file").toEqual(every.map(() => ""));
     cases.puts(dir, { a: "b\n" });
     const refused = async (why: string) => {
-      for (const form of every) {
-        expect(await cases.expectDiff(dir, form), `${why}: ${JSON.stringify(form)}`).toBeNull();
-      }
+      await Promise.all(
+        every.map(async (form) => {
+          expect(await cases.expectDiff(dir, form), `${why}: ${JSON.stringify(form)}`).toBeNull();
+        }),
+      );
     };
     await refused("diff.orderFile=.git/none, a change found");
     cases.git(dir, "config", "--unset", "diff.orderFile");

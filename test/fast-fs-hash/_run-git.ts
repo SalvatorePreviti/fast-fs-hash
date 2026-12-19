@@ -97,8 +97,32 @@ export function askGitSync(
   return { code: status, out: stdout, said: stderr.toString().trimEnd() };
 }
 
+/** The gits of one file that run at once: what a file asks past them waits, as more would only share the cores. */
+const AT_ONCE = 8;
+
+const line: (() => void)[] = [];
+let running = 0;
+
 /** {@link askGitSync} without waiting for it. */
-export function askGit(
+export async function askGit(cwd: string, args: readonly string[], run?: GitRun): Promise<GitEnd> {
+  if (running < AT_ONCE) {
+    ++running;
+  } else {
+    await new Promise<void>((go) => line.push(go));
+  }
+  try {
+    return await started(cwd, args, run);
+  } finally {
+    const next = line.shift(); // takes this one's place
+    if (next === undefined) {
+      --running;
+    } else {
+      next();
+    }
+  }
+}
+
+function started(
   cwd: string,
   args: readonly string[],
   { env = process.env, input, limit = LIMIT }: GitRun = {},
