@@ -644,8 +644,9 @@ export class GitRepository {
 
   /**
    * The repository's work trees as `git worktree list --porcelain` tells them and in its order, the main one (or the
-   * bare repository) first. `null` as {@link refs}, and where the order of two paths that differ in case hangs on a
-   * `core.ignoreCase` the environment may set.
+   * bare repository) first. `null` as {@link refs}, where the order of two paths that differ in case hangs on a
+   * `core.ignoreCase` the environment may set, and where `GIT_COMMON_DIR` leads to another repository and the refs are
+   * in a relative folder.
    */
   public async worktrees(): Promise<GitWorktree[] | null> {
     return worktreesOf(await gitWorktrees(this.#native));
