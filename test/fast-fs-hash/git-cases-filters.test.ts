@@ -646,6 +646,9 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   const noCommand = { "filter.x.clean": "", "filter.x.required": "true" };
   const gives = { "filter.x.process": processOf("abort") }; // up at b, upper case before
 
+  const TEN = Array.from({ length: 10 }, (_, i) => `LINE ${i}\n`).join("");
+  const longer = `${TEN.toLowerCase()}more\n`; // renamed from it, once in upper case
+
   it.each<
     [
       name: string,
@@ -746,6 +749,12 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
         [{ format: "numstat", renames: true }, "0\t0\tb\x000\t0\t\0o\0n\0", "n b"],
       ],
     ],
+    [
+      "keeps the exact renames of a program that then gives up",
+      { a: [null, "N\n", `${TEN.toLowerCase()}`], b: [null, "B\n", "b\n"], d: [TEN, TEN, null] },
+      gives,
+      [[{ format: "numstat", renames: true }, "0\t0\t\0d\0a\x001\t0\tb\0", "a b"]],
+    ],
   ])("git diff %s", async (_name, files, config, answers, racy) => {
     const root = arranged(files, racy);
     cases.puts(root, { ".git/order": "c\nb\na\n" });
@@ -759,6 +768,68 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       expect([ours, asked()], JSON.stringify(options)).toEqual([listed, names]);
       expect([await cases.diff(root, options, { env }), asked()], "git's").toEqual([listed, names]);
     }
+  });
+
+  it.each<[name: string, files: Readonly<Record<string, Sides>>, GitDiffOptions, gits: string | null]>([
+    ["counts", { a: [null, "N\n", longer], d: [TEN, TEN, null] }, { format: "numstat" }, "11\t10\t\0d\0a\x001\t0\tb\0"],
+    [
+      "finds no rename, between two sources",
+      { a: [null, "N\n", longer], c: ["X\n", "X\n", null], d: [TEN, TEN, null] },
+      { format: "name-status" },
+      "A\0a\0A\0b\0D\0c\0D\0d\0",
+    ],
+    [
+      "gives up as it counts",
+      { b: [null, "B\n", ""], n: [null, "N\n", longer], d: [TEN, TEN, null] },
+      { format: "numstat" },
+      "0\t0\tb\x0011\t10\t\0d\0n\0",
+    ],
+    ["fails", { a: [null, "N\n", longer], d: [TEN, TEN, null] }, { format: "numstat" }, null],
+  ])(
+    "has no answer where git reads a file it compared for a rename once more, its program gone: it %s",
+    async (name, files, options, gits) => {
+      const root = arranged({ b: [null, "B\n", "b\n"], ...files });
+      configure(root, gives);
+      if (name === "fails") {
+        configure(root, { "filter.x.required": "true", "filter.y.process": gives["filter.x.process"] });
+        cases.puts(root, { ".git/info/attributes": "* filter=x\nb filter=y\n" });
+      }
+      const asked = { ...options, renames: true };
+      expect(cases.repository(root, env).diffSync(asked)).toBeNull();
+      expect(await cases.diff(root, asked, { env })).toBe(gits);
+      // with no renames each text stands
+      if (name !== "fails") {
+        expect(await cases.expectDiff(root, options, { env })).not.toBeNull();
+      }
+    },
+  );
+
+  it("has no changes there either, where git status finds other renames", async () => {
+    const root = arranged({ c: ["X\n", "X\n"], d: [TEN, TEN] });
+    rmSync(`${root}/c`);
+    rmSync(`${root}/d`);
+    cases.puts(root, { a: longer, b: "b\n" });
+    cases.git(root, "add", "-N", "a", "b");
+    configure(root, gives);
+    const repository = cases.repository(root, env);
+    expect(repository.changesSync({ renames: true })).toBeNull();
+    const says = await cases.ask(root, ["status", "--porcelain", "-z"], env);
+    expect(says?.toString()).toBe(" A a\0 A b\0 D c\0 D d\0");
+    expect(await cases.expectChanges(root, undefined, { env })).toEqual([" A a", " A b", " D c", " D d"]);
+  });
+
+  it("calls a conflict unmerged where its required filter fails, as git status, which asks of none", async () => {
+    const root = arranged({ f: ["F\n", "F\n", "<<<\n"] });
+    const id = cases.git(root, "rev-parse", "HEAD:f").trim();
+    const stages = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\tf\n`).join("");
+    cases.puts(root, { ".git/stages": `0 ${"0".repeat(id.length)}\tf\n${stages}` });
+    expect(
+      await cases.ask(root, ["update-index", "--index-info"], env, readFileSync(`${root}/.git/stages`, "utf8")),
+    ).not.toBeNull();
+    configure(root, failing);
+    expect(cases.repository(root, env).statusSync([`${root}/f`])).toEqual(["unmerged"]);
+    expect(await cases.expectChanges(root, undefined, { env })).toEqual(["UU f"]);
+    expect(await cases.states(root, ["f"], false, env), "git diff").toBeNull();
   });
 
   it("answers where git fails only as it refreshes its index, its answer given", async () => {

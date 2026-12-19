@@ -38,6 +38,10 @@ export interface GitRepositoryOptions {
    *  file, or the whole call, has no answer. What git asks only to refresh its index, its answer already given, is not
    *  asked: where that alone fails, git ends with an error and this answers.
    *
+   *  No answer either for a whole call where a `process` gives up (`status=abort`) after it converted a file that was
+   *  compared with others to find renames, not of one content, or one too long to be kept: git reads that again as it
+   *  is.
+   *
    *  A program that hangs hangs the call, as it does git; a `Sync` method waits for it on the JS thread, another on one
    *  of the native pool's, at most 32, which everything else here shares. One that still runs at `process.exit()` may
    *  outlive the process. */
@@ -72,7 +76,7 @@ export interface GitRepositoryInfo {
  *   commit; or behind a folder that is now a symlink).
  * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
  * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
- * - `"unmerged"`: a conflict.
+ * - `"unmerged"`: a conflict, as `git status` has it: whatever is on disk, where a `filter` fails too.
  * - `"tracked"`: anything but a file (a folder, the top too, a symlink, a FIFO) or a path gone, entries below it
  *   (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it

@@ -65,6 +65,7 @@ namespace fast_fs_hash {
     bool alike = false;  // once counted: modified to the same content, which git --numstat does not list
     bool fromOwn = false;  // git reads the side from disk, so the blob itself, which another replaces
     bool toOwn = false;
+    bool likened = false;  // its new side was held against others for a rename, after which git reads it anew
     uint16_t cleaned = 0;  // with `disk`: how git converts the file, in GitWorkDiff's cleanings_; 0: it does not
   };
 
@@ -364,6 +365,7 @@ namespace fast_fs_hash {
       if (this->unread_ || !this->readSize_(from) || !this->readSize_(to)) {
         return false;
       }
+      this->records_[to.record].likened = true;
       const uint64_t most = std::max(from.size, to.size);
       const uint64_t apart = most - std::min(from.size, to.size);
       if (most == 0 || most * (GIT_SCORE_MAX - least) < apart * GIT_SCORE_MAX) {

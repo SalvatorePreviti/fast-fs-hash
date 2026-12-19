@@ -753,8 +753,8 @@ export class GitRepository {
    * which this git diff does not read, and where
    * - `from` is left out or `mergeBase` asked, and `HEAD` has no commit yet;
    * - only git can tell what it converts a file to, as {@link GitFileStatus} `"unknown"` says, whose content is needed:
-   *   one whose stat is not the index's or that `from` has otherwise than the index, or with `renames` any added one
-   *   where another is deleted;
+   *   of those whose stat is not the index's, one of the mode `from` has it in; with `renames`, an added one where
+   *   another is deleted; and, counting lines, each one listed;
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
    *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's

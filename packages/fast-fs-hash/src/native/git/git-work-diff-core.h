@@ -86,7 +86,7 @@ namespace fast_fs_hash {
         return false;
       }
       this->settle_();
-      return git_diff_write_(
+      const bool told = git_diff_write_(
         this->repository_,
         this->work_.objects(),
         this->options_,
@@ -99,6 +99,7 @@ namespace fast_fs_hash {
         &this->pool_,
         out
       );
+      return told && !this->rereads_();
     }
 
     /** Whether run() failed at a file that was another than when it was first asked: a new run may tell. */
@@ -126,9 +127,12 @@ namespace fast_fs_hash {
         }
       }
       const bool unread = this->work_.judge(0).refuses();
-      if (!git_diff_renames_(
-            this->repository_, this->work_.objects(), this->options_, unread, this->changes_, this->reader_()
-          )) {
+      if (
+        !git_diff_renames_(
+          this->repository_, this->work_.objects(), this->options_, unread, this->changes_, this->reader_()
+        ) ||
+        this->rereads_()
+      ) {
         return false;
       }
       for (size_t i = 0; i < this->changes_.list.size(); ++i) {
@@ -495,6 +499,21 @@ namespace fast_fs_hash {
       others(nullptr);
     }
 
+    /** Whether a file was held against others for a rename by a text whose program gave up since. git may read such a
+     *  one as it is, between two of those others too, by which it finds other renames and counts other lines: not
+     *  followed. */
+    bool rereads_() const {
+      return std::ranges::any_of(this->changes_.list, [this](const GitDiffRecord & record) {
+        return record.likened && this->outlived_(record);
+      });
+    }
+
+    /** GitFilterPrograms::outlived, of `record`'s file. */
+    bool outlived_(const GitDiffRecord & record) const {
+      return record.cleaned != 0 && this->cleanings_[record.cleaned - 1].filtered &&
+        this->work_.programs().outlived(std::string(this->changes_.nameOf(record)));
+    }
+
     /** Of files_, all, or (`added`) those with no old side. */
     std::vector<uint32_t> filesOf_(bool added) const {
       std::vector<uint32_t> files;
@@ -678,7 +697,8 @@ namespace fast_fs_hash {
         record.cleaned == 0 ? !readBytes_(path, bytes.get(), size)
                             : !this->readCleaned_(record, path, bytes.get(), size)
       ) {
-        this->moved_.store(true, std::memory_order_relaxed);  // it was read once, for its id
+        // It was read once, for its id; a text not kept is gone with its program, however often it is read
+        this->moved_.store(this->moved() || !this->outlived_(record), std::memory_order_relaxed);
         return false;
       }
       const size_t oidSize = this->work_.objects().oidSize;

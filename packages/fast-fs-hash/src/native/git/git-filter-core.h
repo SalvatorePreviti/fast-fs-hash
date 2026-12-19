@@ -117,6 +117,7 @@ namespace fast_fs_hash {
     }
     static Text again(const std::string & /*name*/, const std::string & /*path*/) { return nullptr; }
     static bool gaveUp() { return false; }
+    static bool outlived(const std::string & /*name*/) { return false; }
   };
 #else
   /** The variables that name one repository (git rev-parse --local-env-vars), which git takes away as it goes into a
@@ -363,6 +364,14 @@ namespace fast_fs_hash {
         };
       }
       return filtered;
+    }
+
+    /** Whether the program that gave a text of the file `name` gave up since: git, where it reads that again, reads it
+     *  as it is. */
+    bool outlived(const std::string & name) {
+      const std::scoped_lock lock(this->mutex_);
+      const auto at = this->answers_.find(name);
+      return at != this->answers_.end() && !at->second.failed && this->gaveUp_(*at->second.filter);
     }
 
     /** The text ask() gave of the file `name`, which is `path`; null where it gives none now. */
