@@ -241,7 +241,6 @@ namespace fast_fs_hash {
         const bool both = staged.letter != 0 && staged.name == name;
         char first = both ? staged.letter : ' ';
         char second = this->letters_[i++];
-        std::string_view source = both ? staged.source : std::string_view();
         if (entry.stage != 0) {
           uint32_t stages = 1U << (entry.stage - 1U);
           for (; i < this->asked_.size() && entries[this->asked_[i]].text() == name; ++i) {
@@ -249,11 +248,18 @@ namespace fast_fs_hash {
           }
           first = UNMERGED[stages][0];
           second = UNMERGED[stages][1];
-        } else if (second == 'R' || second == 'C') {
-          source = entries[this->asked_[*from++]].text();
         }
         if (first != ' ' || second != ' ') {
-          append_(out, first, second, name, source);
+          const bool renamed = second == 'R' || second == 'C';
+          append_(
+            out,
+            first,
+            second,
+            name,
+            renamed  ? entries[this->asked_[*from++]].text()
+              : both ? staged.source
+                     : ""
+          );
         }
         if (both) {
           staged.next();
