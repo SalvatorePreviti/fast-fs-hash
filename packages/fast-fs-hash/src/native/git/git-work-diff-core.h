@@ -13,6 +13,7 @@
 #include "core/WalkCrew.h"
 #include "git/GitRepository.h"
 #include "git/git-changes-core.h"
+#include "git/git-clean-core.h"
 #include "git/git-config-files.h"
 #include "git/git-diff-core.h"
 #include "git/git-index-core.h"
@@ -27,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -316,19 +318,38 @@ namespace fast_fs_hash {
       const bool compared = file.compared && record.fromMode == record.toMode;
       const bool named = record.fromMode == 0 && this->pairs_();
       if (compared || named || git_diff_counts_(this->options_.format)) {
-        uint8_t oid[GIT_OID_MAX];
+        GitEntryJudge::Blob blob;
         const size_t oidSize = this->work_.objects().oidSize;
-        if (!judge.blob(path, st, oid)) {
+        if (!judge.blob(path, st, blob)) {
           return false;
         }
-        if (compared && std::memcmp(oid, record.from, oidSize) == 0) {
+        if (compared && std::memcmp(blob.oid, record.from, oidSize) == 0) {
           return true;
         }
-        std::memcpy(record.to, oid, oidSize);
+        std::memcpy(record.to, blob.oid, oidSize);
         record.unnamed = !named;
+        record.size = blob.size;
+        if (blob.how != GitCleaning() && !this->keepCleaning_(blob.how, st.size, record)) {
+          return false;
+        }
       }
       record.status = git_diff_status_(record.fromMode, record.toMode);
       return true;
+    }
+
+    /** How `record`'s file of `bytes` bytes is converted, for readBlob_; false where only git can tell. */
+    bool keepCleaning_(const GitCleaning & how, uint64_t bytes, GitDiffRecord & record) {
+      const std::scoped_lock lock(this->cleaningsLock_);
+      size_t at = 0;
+      while (at < this->cleanings_.size() && this->cleanings_[at] != how) {
+        ++at;
+      }
+      if (at == this->cleanings_.size()) {
+        this->cleanings_.push_back(how);
+      }
+      record.cleaned = static_cast<uint16_t>(at + 1);
+      // git takes a file this long for binary, whatever it becomes
+      return at < UINT16_MAX && (bytes <= GIT_OBJECT_MAX || !git_diff_counts_(this->options_.format));
     }
 
     void settle_() {
@@ -356,7 +377,10 @@ namespace fast_fs_hash {
       if (!bytes) {
         return false;
       }
-      if (!readBytes_(path, bytes.get(), size)) {
+      if (
+        record.cleaned == 0 ? !readBytes_(path, bytes.get(), size)
+                            : !GitCleaner(path, this->cleanings_[record.cleaned - 1]).read(bytes.get(), size)
+      ) {
         return false;
       }
       const size_t oidSize = this->work_.objects().oidSize;
@@ -414,6 +438,8 @@ namespace fast_fs_hash {
     std::vector<File> files_;
     Crew * crew_ = nullptr;
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
+    std::mutex cleaningsLock_;  // while the crew runs
+    std::vector<GitCleaning> cleanings_;  // the ways files were converted, each once: few
     bool adds_ = false;
     bool deletes_ = false;
     std::atomic<bool> failed_{false};

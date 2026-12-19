@@ -707,19 +707,22 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 
 #### Git status of named files
 
-| Answer        | Meaning                                                                                                                                                        |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                               |
-| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit                                                                                   |
-| `"added"`     | added with `git add -N`                                                                                                                                        |
-| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                     |
-| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                           |
-| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                      |
-| `"unmerged"`  | a conflict                                                                                                                                                     |
-| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                |
-| `"unknown"`   | only git can tell: in or at another repository, a file git may convert first (a `filter`, line ends), in a sparse index's folder it cannot read, and all above |
+| Answer        | Meaning                                                                                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                            |
+| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit                                                                                |
+| `"added"`     | added with `git add -N`                                                                                                                                     |
+| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                  |
+| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                        |
+| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                   |
+| `"unmerged"`  | a conflict                                                                                                                                                  |
+| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                             |
+| `"unknown"`   | only git can tell: in or at another repository, a file touched that a `filter`'s command converts, in a sparse index's folder it cannot read, and all above |
 
-A file is read only when its size and time cannot tell. Paths are spelled as `root` is: below another spelling of the
+A file is read only when its size and time cannot tell, and compared as git would store it: line ends (`text`, `eol`,
+`core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here. Only git can tell what the
+command of another `filter` makes of a file, and on Windows what an encoding does, or, unless the environment tells the
+system's config, a CRLF while `core.autocrlf` is set nowhere else. Paths are spelled as `root` is: below another spelling of the
 work tree, as by a link, one is `"unknown"`.
 
 #### Git tracked and untracked files
@@ -794,7 +797,7 @@ where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
-file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
+file would decide that the command of a `filter` other than Git LFS's, or on Windows a `working-tree-encoding`, converts. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
 renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where

@@ -617,7 +617,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(changed(dir, { untracked }, all)).toEqual(printed(dir, { untracked }, all));
   });
 
-  it("has no answer for a file touched that git converts, objects replaced, a HEAD or an index that does not read", () => {
+  it("has no answer for a file touched that a filter's command converts, objects replaced, a HEAD or an index that does not read", () => {
     const copied = (change: (top: string) => void, env = ENV) => {
       const top = join(TMP_DIR, `r${seq++}`);
       cpSync(dir, top, { recursive: true });
@@ -631,8 +631,11 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1", GIT_REPLACE_REF_BASE: "refs/other" })).toEqual([""]);
     expect(copied((top) => put(top, { ".git/HEAD": `${"1".repeat(40)}\n` }))).toBeNull();
     expect(copied((top) => put(top, { ".git/index": "DIRC" }))).toBeNull();
-    expect(copied((top) => put(top, { ".gitattributes": "c filter=x\n", c: "2\n" }))).toBeNull();
-    expect(copied((top) => put(top, { ".gitattributes": "c text\n", c: "1\r\n" }))).toBeNull();
+    const filtered = (top: string) => {
+      put(top, { ".gitattributes": "c filter=x\n", c: "2\n" });
+      git(top, ["config", "filter.x.clean", "cat"]);
+    };
+    expect(copied(filtered)).toBeNull();
     if (!isWindows) {
       const fifo = (top: string) => {
         remove(top, "c");

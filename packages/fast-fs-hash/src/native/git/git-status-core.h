@@ -13,6 +13,7 @@
 #include "git/GitIgnoreRules.h"
 #include "git/GitRepository.h"
 #include "git/git-attribute-core.h"
+#include "git/git-clean-core.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-index-core.h"
@@ -503,13 +504,22 @@ namespace fast_fs_hash {
      *  built as it comes (without USE_NSEC: in whole seconds). */
     bool touched = false;
 
-    /** `index`: its stamp, taken before it was read; `inIndex`: each .gitattributes'. */
+    /** A file's blob as git would store it. */
+    struct Blob {
+      uint8_t oid[GIT_OID_MAX];
+      uint64_t size = 0;
+      GitCleaning how;  // its encoding valid while the judge lives
+    };
+
+    /** `index`: its stamp, taken before it was read; `sizeTells`: a file of another size than the index recorded is
+     *  modified, as git status has it, whatever git makes of its content. */
     GitEntryJudge(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
       const GitFileStamp & index,
-      GitInIndex inIndex
+      GitInIndex inIndex,
+      bool sizeTells
     ) :
       folders(top),
       unchecked(top, settings.config),
@@ -517,6 +527,7 @@ namespace fast_fs_hash {
       settings_(settings),
       top_(top),
       inIndex_(std::move(inIndex)),
+      sizeTells_(sizeTells),
 #ifdef _WIN32
       indexSec_((index.mtime / 10000000ULL) - 11644473600ULL) {
     }  // git_stamp_'s FILETIME ticks
@@ -566,19 +577,20 @@ namespace fast_fs_hash {
       if (!changed && !resized && !untrusted && this->indexSec_ > entry.field(2)) {
         return GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
       }
-      // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
-      const uint8_t level = this->conversion_(path, st);
-      if (level == GIT_CONVERTS_MORE) {
-        return GIT_STATUS_UNKNOWN;  // the content git compares is what a filter or an encoding makes of it
-      }
-      if (resized && indexedSize != 0 && level == GIT_CONVERTS_NONE) {  // 0: git smudged a racily clean entry
+      const bool otherSize = resized && indexedSize != 0;  // 0: git smudged a racily clean entry
+      if (otherSize && this->sizeTells_) {
         return GIT_STATUS_MODIFIED;
       }
-      uint8_t oid[32];
-      if (git_status_blob_id_(path, st.link, st.size, config.sha256, level == GIT_CONVERTS_EOL, oid) != GIT_BLOB_READ) {
-        return GIT_STATUS_UNKNOWN;  // gone or changed while read, or a CR a line-ending conversion would change
+      // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
+      const GitConversion by = this->conversion_(path, st);
+      if (otherSize && by.linesOnly() && by.lines == GitLineEnds::KEPT) {
+        return GIT_STATUS_MODIFIED;
       }
-      if (std::memcmp(oid, entry.oid, oidSize) != 0) {
+      Blob blob;
+      if (!this->blob_(path, st, by, entry.oid, blob)) {
+        return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
+      }
+      if (std::memcmp(blob.oid, entry.oid, oidSize) != 0) {
         return GIT_STATUS_MODIFIED;
       }
       this->touched = resized || untrusted || entry.field(2) != st.mtimeSec ||
@@ -588,19 +600,40 @@ namespace fast_fs_hash {
       return GIT_STATUS_CLEAN;
     }
 
-    /** The id of the blob git makes of the file `path`, of stat `st`, into `oid`; false where only git can tell. */
-    bool blob(const std::string & path, const GitWorkStat & st, uint8_t * oid) {
-      const uint8_t level = this->conversion_(path, st);
-      return level != GIT_CONVERTS_MORE &&
-        git_status_blob_id_(path, st.link, st.size, this->settings_.config.sha256, level == GIT_CONVERTS_EOL, oid) ==
-        GIT_BLOB_READ;
+    /** The blob git makes of the file `path`, of stat `st`; false where only git can tell. */
+    bool blob(const std::string & path, const GitWorkStat & st, Blob & out) {
+      return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
     }
 
    private:
-    /** GIT_CONVERTS_* for the file `path`. */
-    uint8_t conversion_(const std::string & path, const GitWorkStat & st) {
+    /** blob(), `by` the file's conversion; with `entry`, only whether its id is that one is told. */
+    bool blob_(
+      const std::string & path, const GitWorkStat & st, const GitConversion & by, const uint8_t * entry, Blob & out
+    ) {
+      const bool sha256 = this->settings_.config.sha256;
+      if (!by.told) {
+        return false;
+      }
+      if (by.linesOnly()) {
+        const bool converts = by.lines != GitLineEnds::KEPT;
+        const uint8_t read = git_status_blob_id_(path, st.link, st.size, sha256, converts, out.oid);
+        if (read != GIT_BLOB_CR) {
+          out.size = st.size;
+          return read == GIT_BLOB_READ;
+        }
+      }
+      GitCleaner cleaner(path);
+      const auto inIndex = [&](std::string & text) {
+        return this->inIndex_(path.substr(this->top_.size() + 1), text);
+      };
+      const bool told = cleaner.id(by, st.size, sha256, entry, inIndex, out.oid, out.size);
+      out.how = cleaner.how;
+      return told;
+    }
+
+    GitConversion conversion_(const std::string & path, const GitWorkStat & st) {
       if (st.link) {
-        return GIT_CONVERTS_NONE;
+        return {};
       }
       if (!this->conversions_) {
         this->conversions_.emplace(this->repository_, this->settings_, this->top_, this->inIndex_);
@@ -612,6 +645,7 @@ namespace fast_fs_hash {
     const GitSettings & settings_;
     const std::string & top_;
     GitInIndex inIndex_;
+    const bool sizeTells_;
     const uint64_t indexSec_;
     std::optional<GitConversions> conversions_;  // once a file's content must tell
   };
@@ -735,7 +769,7 @@ namespace fast_fs_hash {
       );
     };
 
-    GitEntryJudge judge(repository, *settings, top, indexStamp, [&](const std::string & name, std::string & text) {
+    const auto inIndex = [&](const std::string & name, std::string & text) {
       const GitIndexCopy copy = objects.copy(index.copyOf(name), name, text);
       // git looks for the name as it spells the path: one the index spells otherwise is git's to tell.
       return copy == GitIndexCopy::NONE &&
@@ -747,7 +781,8 @@ namespace fast_fs_hash {
           )
         ? GitIndexCopy::UNKNOWN
         : copy;
-    });
+    };
+    GitEntryJudge judge(repository, *settings, top, indexStamp, inIndex, false);
     std::optional<GitIgnoreRules> indexed;  // not to keep: they hold what this index does
     if (ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
           return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");

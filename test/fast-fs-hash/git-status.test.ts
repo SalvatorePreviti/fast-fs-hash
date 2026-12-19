@@ -77,10 +77,11 @@ function repo(files: Record<string, string>, init: readonly string[] = []): stri
   }
   git(dir, "add", "-A");
   git(dir, "commit", "-qm", "c");
+  appendFileSync(join(dir, ".git", "config"), '[filter "x"]\n\tclean = cat\n');
   return realpathSync(dir);
 }
 
-/** Attributes putting a filter on every .txt file. */
+/** Attributes putting the filter each {@link repo} configures on every .txt file: what it makes only git can tell. */
 const FILTER = "*.txt filter=x\n";
 
 /** A work tree committing a.txt (and `files`), then a.txt written with other content of another size. */
@@ -132,49 +133,28 @@ function kinds(tops: readonly string[] = [""]): { dir: string; names: string[] }
 const execGit = promisify(execFile);
 
 /**
- * What status() owes each of `names` by git's own answers, under each of `configs`, which differ in how they treat line
- * ends alone: its status, but unknown for a changed-looking file whose attributes (git check-attr, asked once for all)
- * or core.autocrlf may have git convert its content: any named filter counts.
+ * What status() owes each of `names` under each of `envs`: modified where git diff lists it, but unknown for a file
+ * touched whose filter is x.
  */
 async function gitSays(
   dir: string,
   names: string[],
-  configs: readonly { env: Record<string, string | undefined>; autocrlf: boolean }[],
+  envs: readonly Record<string, string | undefined>[],
 ): Promise<Record<string, string>[]> {
   const run = async (env: Record<string, string | undefined>, ...args: string[]) =>
     (await execGit("git", args, { cwd: dir, env, encoding: "utf8" })).stdout.split("\0");
-  const asked = ["filter", "ident", "working-tree-encoding", "text", "crlf", "eol"];
-  // Without the lock git status would write the stats it reads into the index.
-  const [fields, ...statuses] = await Promise.all([
-    run(configs[0]!.env, "check-attr", "-z", ...asked, "--", ...names),
-    ...configs.map((config) => run(config.env, "--no-optional-locks", "status", "--porcelain", "-z")),
+  const [fields, ...listed] = await Promise.all([
+    run(envs[0]!, "check-attr", "-z", "filter", "--", ...names),
+    ...envs.map((env) => run(env, "--no-optional-locks", "diff", "--name-only", "-z")),
   ]);
-  return configs.map((config, i) => {
-    const modified = new Set(statuses[i]!.map((line) => line.slice(3)));
-    return convertedStates(names, asked, fields, modified, config.autocrlf);
-  });
-}
-
-/** The status of each of `names`, by the fields check-attr printed of the attributes `asked` and the names git calls
- *  modified. */
-function convertedStates(
-  names: readonly string[],
-  asked: readonly string[],
-  fields: readonly string[],
-  modified: ReadonlySet<string>,
-  autocrlf: boolean,
-): Record<string, string> {
-  const none = new Set(["unspecified", "unset", "set"]);
-  const asIs = new Set(["unspecified", "unset", "", "utf-8", "utf8"]); // git's git_path_check_encoding
-  const says = names.map((name, i): [string, string] => {
-    const [filter, ident, encoding, text, crlf, eol] = asked.map((_, k) => fields[(i * asked.length + k) * 3 + 2]!);
-    const named = [text!, crlf!].find((state) => ["set", "unset", "auto", "input"].includes(state));
-    const lines = (named ?? (/^(?:cr)?lf$/.test(eol!) || autocrlf ? "set" : "unset")) !== "unset";
-    const converted =
-      !none.has(filter!) || ident === "set" || !asIs.has(encoding!.toLowerCase()) || (lines && name.includes("crlf."));
-    return [name, converted && !name.includes("kept.") ? "unknown" : modified.has(name) ? "modified" : "clean"];
-  });
-  return Object.fromEntries(says);
+  return listed.map((modified) =>
+    Object.fromEntries(
+      names.map((name, i) => {
+        const runs = fields[i * 3 + 2] === "x" && !name.includes("kept.");
+        return [name, runs ? "unknown" : modified.includes(name) ? "modified" : "clean"];
+      }),
+    ),
+  );
 }
 
 /** Each of `names` git lists as untracked or ignored, git ls-files, status --ignored and check-ignore telling alike. */
@@ -287,7 +267,7 @@ describe("GitRepository.status", () => {
     "reads the system attributes of the git on PATH, its prefix's etc (on macOS Apple's developer folder's too), unless GIT_ATTR_NOSYSTEM; a file naming no conversion converts nothing",
     () => {
       const dir = repo({ "a.txt": "one\n" });
-      writeFileSync(join(dir, "a.txt"), "two\r\n"); // modified, unless a filter or a line-ending rule converts it
+      writeFileSync(join(dir, "a.txt"), "one\r\n"); // modified, unless a filter or a line-ending rule converts it
       const sys = join(TMP_DIR, "sys");
       fakeGit(join(sys, "pre", "bin", "git"));
       mkdirSync(join(sys, "pre", "etc"));
@@ -336,9 +316,9 @@ describe("GitRepository.status", () => {
         shim: process.platform === "darwin" ? "unknown" : "modified",
         shimBundle: process.platform === "darwin" ? "unknown" : "modified",
         inert: "modified",
-        text: "unknown",
-        eol: "unknown",
-        crlf: "unknown",
+        text: "clean",
+        eol: "clean",
+        crlf: "clean",
       });
     },
   );
@@ -522,20 +502,20 @@ describe("GitRepository.status", () => {
     expect(statuses(dir, ["a.txt", "empty.txt"])).toEqual({ "a.txt": "modified", "empty.txt": "clean" });
   });
 
-  it("follows core.autocrlf: answers unknown for a conversion git would make, modified for another size", () => {
+  it("follows core.autocrlf: answers clean for a CRLF git converts back, modified for another content", () => {
     const crlf = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" });
     git(crlf, "config", "core.autocrlf", "true");
     writeFileSync(join(crlf, "a.txt"), "one\r\n");
     writeFileSync(join(crlf, "c.txt"), "one more\n");
 
     expect(statuses(crlf, ["a.txt", "b.txt", "c.txt"])).toEqual({
-      "a.txt": "unknown",
+      "a.txt": "clean",
       "b.txt": "clean",
       "c.txt": "modified",
     });
   });
 
-  it("follows .gitattributes: answers modified for bytes with no CR, unknown for a CR it would convert or a filter", () => {
+  it("follows .gitattributes: converts a CRLF back, and answers unknown for a filter that runs a command", () => {
     const attributed = repo({
       "a.txt": "one\n",
       "b.txt": "one\n",
@@ -543,25 +523,25 @@ describe("GitRepository.status", () => {
       "f/c.txt": "one\n",
       "f/.gitattributes": "*.txt filter=x\n",
     });
-    writeFileSync(join(attributed, "a.txt"), "ONE\n"); // line endings only: bytes with no CR hash as they are
-    writeFileSync(join(attributed, "b.txt"), "on\r\n");
+    writeFileSync(join(attributed, "a.txt"), "ONE\n");
+    writeFileSync(join(attributed, "b.txt"), "one\r\n");
     writeFileSync(join(attributed, "f/c.txt"), "ONE\n");
 
     expect(statuses(attributed, ["a.txt", "b.txt", "f/c.txt"])).toEqual({
       "a.txt": "modified",
-      "b.txt": "unknown",
+      "b.txt": "clean",
       "f/c.txt": "unknown",
     });
   });
 
-  it("answers each file by its own attributes as git resolves them, unknown only for a named filter, ident, an encoding or a CR", async () => {
+  it("answers each file by its own attributes as git resolves them, unknown only for a filter that runs a command", async () => {
     const user = join(TMP_DIR, "user-attributes");
     const info = ".git/info/attributes";
     const files: Record<string, Record<string, string>> = {
       none: {},
       "a filter matching none": { "": "*.zip filter=lfs\n" },
       "a filter matching some": { "": "*.psd filter=lfs diff=lfs merge=lfs -text\n" },
-      "a filter matching all": { "": "* filter=lfs\n" },
+      "a filter matching all": { "": "* filter=x\n" },
       "a folder's": { "": "/sub/*.psd filter=lfs\n/sub/** -text\n" },
       "info/attributes": { [info]: "*.psd filter=lfs\n*.txt !filter\n", "": "* filter=x\n" },
       "the user's file": { user: "*.psd filter=lfs\n" },
@@ -593,11 +573,7 @@ describe("GitRepository.status", () => {
       const config = join(TMP_DIR, `config${i}`);
       const head = `[core]\nattributesFile = ${user.replaceAll("\\", "/")}\nsafecrlf = false\n`;
       writeFileSync(config, `${head}${line}\n`);
-      return {
-        env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: config },
-        autocrlf: /^autocrlf = (?:true|Input)/.test(line),
-        line,
-      };
+      return { env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: config }, line };
     });
     // Rules of the work tree's top alone are its whole state; the other sets are each a folder of one work tree
     const needsTop = (texts: Record<string, string>) =>
@@ -621,7 +597,11 @@ describe("GitRepository.status", () => {
       }
       const paths = names.map((name) => join(dir, name));
       const answers = configs.map((config) => new GitRepository({ root: dir, env: config.env }).statusSync(paths));
-      const expected = await gitSays(dir, names, configs);
+      const expected = await gitSays(
+        dir,
+        names,
+        configs.map((config) => config.env),
+      );
       for (const [i, { line }] of configs.entries()) {
         const ours = Object.fromEntries(names.map((name, k) => [name, answers[i]![k]]));
         expect(ours, `${JSON.stringify(laid.map(([, texts]) => texts))} ${line}`).toEqual(expected[i]);
@@ -633,7 +613,7 @@ describe("GitRepository.status", () => {
     expect([...seen].sort()).toEqual(["clean", "modified", "unknown"]);
   });
 
-  it("answers unknown only for an encoding git hash-object converts from", () => {
+  it("converts from a working-tree-encoding, unless it names none or UTF-8; on Windows, with no iconv, answers unknown", () => {
     const states = ["-", "!", ...["", "UTF-8", "Utf8", "UTF-16LE"].map((name) => `=${name}`)];
     const names = states.map((_, i) => `f${i}.txt`);
     const dir = repo(Object.fromEntries(names.map((name) => [name, "one\n"])));
@@ -643,19 +623,18 @@ describe("GitRepository.status", () => {
     });
     writeFileSync(join(dir, ".gitattributes"), lines.join(""));
     for (const name of names) {
-      writeFileSync(join(dir, name), "two\n");
+      writeFileSync(join(dir, name), "one\n", "utf16le");
     }
-    const asIs = git(dir, "hash-object", "--no-filters", ...names).split("\n");
-    const added = git(dir, "hash-object", ...names).split("\n");
-    const expected = names.map((_, i) => (asIs[i] === added[i] ? "modified" : "unknown"));
 
-    expect(expected).toEqual([...Array.from({ length: 5 }, () => "modified"), "unknown"]);
-    expect(Object.values(statuses(dir, names))).toEqual(expected);
+    const converted = isWindows ? "unknown" : "clean";
+    expect(Object.values(statuses(dir, names))).toEqual([...Array.from({ length: 5 }, () => "modified"), converted]);
+    expect(git(dir, "diff", "--name-only").split("\n")).toEqual(names.slice(0, 5));
   });
 
   it("answers the files no filter line matches, and the matched ones whose stat git trusts", () => {
     const dir = kinds().dir;
-    writeFileSync(join(dir, ".gitattributes"), "*.psd filter=lfs\n*.zip filter=set\nlonger.txt filter=set\n");
+    writeFileSync(join(dir, ".gitattributes"), "*.psd filter=x\n*.zip filter=set\nlonger.txt filter=set\n");
+    git(dir, "config", "filter.set.clean", "cat");
 
     expect(statuses(dir, ["kept.psd", "touched.psd", "other.psd", "touched.txt", "other.txt", "longer.txt"])).toEqual({
       "kept.psd": "clean",
