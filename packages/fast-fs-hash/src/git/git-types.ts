@@ -16,10 +16,10 @@ export interface GitRepositoryOptions {
    *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}. Default `true`.
    *
    *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored} and
-   *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path and
-   *  what that folder is, which grow with the folders asked about, to a bound when `true`. Read at each call in both
-   *  cases: the index, the refs, the objects, the attributes files, the ignore files of {@link GitRepository.untracked}
-   *  and the paths asked about. */
+   *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path, of
+   *  the path itself asked as a folder (`x/`), and what that folder is, which grow with the folders asked about, to a
+   *  bound when `true`. Read at each call in both cases: the index, the refs, the objects, the attributes files, the
+   *  ignore files of {@link GitRepository.untracked} and any other path asked about. */
   revalidate?: boolean | undefined;
 }
 

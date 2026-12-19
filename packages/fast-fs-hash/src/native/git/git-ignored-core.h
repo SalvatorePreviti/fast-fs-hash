@@ -37,7 +37,7 @@ namespace fast_fs_hash {
       std::string & path = paths[i];
       const bool folder = git_cut_slash_(path);
       if (path == top) {
-        out[i] = GIT_IGNORED_NO;
+        out[i] = settings->rules->ofTop(call);
         continue;
       }
       if (!settings->holds(path) || (folder && git_is_link_(path))) {

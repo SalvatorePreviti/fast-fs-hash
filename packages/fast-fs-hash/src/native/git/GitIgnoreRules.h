@@ -120,6 +120,20 @@ namespace fast_fs_hash {
       return ignored ? GIT_IGNORED_YES : GIT_IGNORED_NO;
     }
 
+    /** GIT_IGNORED_* for the top itself, which git judges as an empty path. */
+    uint8_t ofTop(uint64_t call) {
+      const std::scoped_lock lock(this->mutex_);
+      const GitFolderRules & rules = *this->folder_(this->top_, call);
+      if (!rules.told) {
+        return GIT_IGNORED_UNKNOWN;
+      }
+      int8_t said = 0;
+      for (const GitFrame & frame : rules.frames) {  // the lowest first
+        said = frame.rules != nullptr && frame.rules->stars != 0 ? frame.rules->stars : said;
+      }
+      return said > 0 ? GIT_IGNORED_YES : GIT_IGNORED_NO;
+    }
+
    private:
     static constexpr size_t KEPT_MAX = size_t{1} << 15;  // some 20 MB
 

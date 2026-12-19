@@ -390,6 +390,9 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
       [counted(one, ["nodot", "x"]), ["a.file"], "refused"],
       [{ GIT_CONFIG_PARAMETERS: `${two} unquoted` }, ["a.file"], "refused"],
       [{ ...counted(one), GIT_CONFIG_COUNT: "2" }, ["a.file"], "refused"],
+      [counted(one, ["core.bare", "maybe"]), ["a.file"], "refused"],
+      [{ ...counted(one), GIT_CONFIG_NOSYSTEM: "maybe" }, ["a.file"], "refused"],
+      [counted(["include.path", "inc"], one), ["a.one"], "refused"], // git has no file to start from: that entry alone
     ];
     const rels = ["a.file", "a.one", "a.two", "up.txt"];
     const answers = rows.map(([entries]) => {

@@ -126,6 +126,18 @@ describe("GitRepository.attribute", () => {
     }
   });
 
+  it("takes a path ending in `/.` or `/..` for the folder it leads to, as with a `/`", async () => {
+    const dir = cases.repo({ ".gitattributes": "* k=name\nall/ k=folder\n" });
+    cases.puts(dir, { "all/b/f": "" });
+    expect(await cases.expectAttributes(dir, ["all", "all/", "all/.", "all/b/..", "all/b/../."])).toEqual({
+      all: "name",
+      "all/": "folder",
+      "all/.": "folder",
+      "all/b/..": "folder",
+      "all/b/../.": "folder",
+    });
+  });
+
   it.skipIf(isWindows || process.getuid?.() === 0)(
     "takes a file it cannot read, a folder or a link in its place for none, as git does",
     async () => {

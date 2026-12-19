@@ -261,10 +261,11 @@ namespace fast_fs_hash {
     std::vector<IgnorePattern> patterns;
     bool hasDirOnly = false;
     bool hasAnchored = false;
+    int8_t stars = 0;  // what the last line of stars alone says, the one kind matching an empty path: 1 `*`, -1 `!*`
 
     /** Parse one gitignore line as git does: blank and `#` lines, a lone `!` and a line ending in an unescaped `\\`
      *  (it never matches) add nothing; trailing spaces are dropped unless escaped; a `**` not between slashes is a
-     *  plain `*`. */
+     *  plain `*`; a `/` alone is a folder with an empty name. */
     void add(const std::string & line) {
       size_t end = 0;  // past the last character that is not an unescaped trailing space
       for (size_t i = 0; i < line.size(); ++i) {
@@ -290,8 +291,14 @@ namespace fast_fs_hash {
         pattern.dirOnly = true;
         --end;
       }
-      if (end <= pos || !pattern.parse(std::string_view(line).substr(pos, end - pos))) {
+      const std::string_view text = std::string_view(line).substr(pos, end - pos);
+      if (text.empty() && pattern.dirOnly) {
+        pattern.kind = IgnoreKind::Literal;
+      } else if (!pattern.parse(text)) {
         return;
+      }
+      if (!pattern.dirOnly && text.find_first_not_of('*') == std::string_view::npos) {
+        this->stars = pattern.negated ? -1 : 1;
       }
       this->hasDirOnly = this->hasDirOnly || pattern.dirOnly;
       this->hasAnchored = this->hasAnchored || pattern.anchored;

@@ -232,11 +232,14 @@ const isOf = (bytes: Buffer | null): boolean | null => bytes && bytes[0] === 49;
 const listOf = (value: string | readonly string[] | undefined): readonly string[] =>
   typeof value === "string" ? [value] : (value ?? []);
 
-/** A path asked about, the `/` at its end that makes it a folder's kept. */
+/** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
+const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
+
+/** A path asked about, a folder's by its end with a `/` there. */
 function askedPath(path: string): string {
-  const asked = toAbsPosix(path);
-  const last = path.charCodeAt(path.length - 1);
-  return last === 0x2f /* '/' */ || (!posixPaths && last === 0x5c) /* '\\' */ ? `${asked}/` : asked;
+  const last = path.at(-1);
+  const asksFolder = (last === "/" || last === "." || last === "\\") && FOLDER_END.test(path);
+  return asksFolder ? `${toAbsPosix(path)}/` : toAbsPosix(path);
 }
 
 /** `options.folders`: a wrong type would silently stand for every folder. */
@@ -372,13 +375,13 @@ export class GitRepository {
 
   /**
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
-   * exist, and is a folder's with a `/` at its end), as `git check-attr` prints it: `"set"`, `"unset"`,
-   * `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside the work tree, its
-   * top too, an attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and not on disk,
-   * `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. On Windows
-   * also where no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file
-   * is not looked for there. For every path where a config file cannot be read or parsed, or has an include only git
-   * can follow.
+   * exist, and is a folder's with a `/` at its end, or ending in `/.` or `/..`), as `git check-attr` prints it:
+   * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside
+   * the work tree, its top too, an attribute git computes (`builtin_…`), a `.gitattributes` that is in the index and
+   * not on disk, `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. On Windows also where
+   * no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not
+   * looked for there. For every path where a config file cannot be read or parsed, or has an include only git can
+   * follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
@@ -398,8 +401,9 @@ export class GitRepository {
    * Whether git's ignore rules (`.gitignore`, `info/exclude`, `core.excludesFile`) leave out each of `paths` (relative:
    * against the working directory), tracked or not, as `git check-ignore --no-index` tells; in a nested repository by
    * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
-   * with a `/` at its end is a folder whatever is there and, as git also judges it, that path with its `/`: `x/` is
-   * ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. `null` outside the work tree,
+   * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
+   * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
+   * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree,
    * below a file, a symlink or a `.git` that is no repository's, where an ignore file fails to be read, and for every
    * path where a config file cannot be read or parsed, or has an include only git can follow.
    */

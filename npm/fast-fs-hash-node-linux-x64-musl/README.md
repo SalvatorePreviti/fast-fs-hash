@@ -598,8 +598,10 @@ Cellar), or the file `GIT_CONFIG_SYSTEM` names in its place; none on Windows nor
 built with another sysconfdir, as Nix builds it, needs `GIT_CONFIG_SYSTEM`). Then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
 `~/.config/git/config`) then `~/.gitconfig`, then the repository's `config` (and `config.worktree` under its
 `extensions.worktreeConfig` where it sets a `core.repositoryformatversion`, as git takes no extension without one), then
-the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs; none of them
-where git refuses their count, a key or the quoting), later ones winning. Each `include.path` is read where it stands, a relative path from
+the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs),
+later ones winning. None of these entries applies where git fails whatever it is asked (on their count, a key or the
+quoting, or on a `core.bare` among them or a `GIT_CONFIG_NOSYSTEM` that is no boolean), nor where one is not UTF-8; a
+relative `include.path` among them, where git fails too, is skipped alone. Each `include.path` is read where it stands, a relative path from
 its file's folder, `~/` the home (an include 10 levels deep is the last followed, where git stops with an error), and
 so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
 work tree, as git decides it (a `gitdir:` pattern matches the git directory's real path or the spelling the watcher

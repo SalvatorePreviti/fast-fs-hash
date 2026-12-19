@@ -333,11 +333,14 @@ export class GitCases {
     return Object.fromEntries(paths.map((path, i) => [path, says[i]!]));
   }
 
-  /** Expects of each path, relative to `root`, whether git check-ignore --no-index says it is, and gives those. */
+  /** Expects of each path, absolute or relative to `root`, whether git check-ignore --no-index says it is, and gives
+   *  those. */
   public async expectIgnored(root: string, paths: readonly string[], env: Env = this.env): Promise<string[]> {
     const said = await this.ask(root, ["check-ignore", "--no-index", "-z", "--stdin"], env, zeroEnded(paths));
     const ignored = new Set(namesOf(said!));
-    const ours = this.repository(root, env).isIgnoredSync(paths.map((path) => `${root}/${path}`));
+    const ours = this.repository(root, env).isIgnoredSync(
+      paths.map((path) => (isAbsolute(path) ? path : `${root}/${path}`)),
+    );
     expect(paths.map((path, i) => [path, ours[i]])).toEqual(paths.map((path) => [path, ignored.has(path)]));
     return paths.filter((path) => ignored.has(path));
   }

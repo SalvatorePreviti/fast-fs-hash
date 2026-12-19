@@ -26,6 +26,7 @@
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
  *   ignored-no-descriptor: prints isIgnored of a/f and a/ with no descriptor left, then of a/f with them back.
+ *   ignored-here: prints isIgnored of each name against the working directory.
  *   watch-ref: starts a watcher and reports ready, then lets the event loop decide.
  *              Whether this process exits on its own is the assertion — keepalive
  *              is only observable in a process the test runner does not hold open.
@@ -131,6 +132,10 @@ if (args.mode === "watch-close-then-start") {
   void b.close();
   const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify({ backend, codes })}\n`);
+}
+
+if (args.mode === "ignored-here") {
+  console.log(JSON.stringify(new GitRepository({ root: args.dir }).isIgnoredSync(args.names)));
 }
 
 if (args.mode === "ignored-no-descriptor") {
