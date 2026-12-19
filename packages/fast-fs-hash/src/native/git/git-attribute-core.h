@@ -1,6 +1,6 @@
 /**
  * git-attribute-core.h — a work tree's attributes files read in git's order (attr.c), at each query, keeping nothing:
- * the reader GitEntryJudge (what a conversion may change) and git_attribute_run (an attribute's value) share.
+ * the reader GitEntryJudge (what git converts) and git_attribute_run (an attribute's value) share.
  */
 
 #ifndef _FAST_FS_HASH_GIT_ATTRIBUTE_CORE_H
@@ -386,12 +386,27 @@ namespace fast_fs_hash {
     GitAttributeLine line_;
   };
 
-  // What git's add may do to a file's bytes: nothing, only CRLF into LF, or more (a filter, an encoding, ident).
-  inline constexpr uint8_t GIT_CONVERTS_NONE = 0;
-  inline constexpr uint8_t GIT_CONVERTS_EOL = 1;
-  inline constexpr uint8_t GIT_CONVERTS_MORE = 2;
+  /** Whether git's add makes a LF of each CRLF. */
+  enum class GitLineEnds : uint8_t {
+    KEPT,
+    TEXT,
+    AUTO,  // but in a file that is binary by its content, or whose copy in the index is a text with a CRLF
+    MAYBE,  // AUTO or KEPT, by a config only git finds
+  };
 
-  /** What git's add may do to a path's bytes, by its attributes and core.autocrlf (convert.c's convert_attrs). */
+  /** What git's add does to a path's bytes, a member after the other. */
+  struct GitConversion {
+    bool told = true;  // false: only git can tell, or it fails
+    bool pointer = false;  // Git LFS's filter: a pointer stands for the content
+    std::string_view encoding;  // the one it is decoded from, valid while the GitConversions lives; empty: none
+    GitLineEnds lines = GitLineEnds::KEPT;
+    bool ident = false;  // `$Id: …$` becomes `$Id$`
+
+    /** Whether at most its line ends change. */
+    bool linesOnly() const noexcept { return this->told && !this->pointer && this->encoding.empty() && !this->ident; }
+  };
+
+  /** What git's add does to a path's bytes, by its attributes and config (convert.c's convert_attrs). */
   class GitConversions {
    public:
     /** `top`, `inIndex`: GitAttributeValues'. */
@@ -405,34 +420,106 @@ namespace fast_fs_hash {
         std::move(inIndex),
         {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"}
       ),
+      repository_(repository),
+      entries_(settings.entries),
+      unsaid_(settings.config.autocrlf == 1 ? GitLineEnds::AUTO : GitLineEnds::KEPT) {
 #ifdef _WIN32
-      autocrlf_(settings.config.autocrlf != 0) {  // Git for Windows' system config sets it
-#else
-      autocrlf_(settings.config.autocrlf == 1) {
+      if (settings.config.autocrlf < 0 && !repository.systemKnown()) {
+        this->unsaid_ = GitLineEnds::MAYBE;  // Git for Windows' system config sets it
+      }
 #endif
     }
 
-    /** GIT_CONVERTS_* for `path`, below the top. */
-    uint8_t of(const std::string & path) {
-      if (!this->values_.resolve(path)) {
-        return GIT_CONVERTS_MORE;
+    /** What becomes of `path`, below the top. */
+    GitConversion of(const std::string & path) {
+      GitConversion how;
+      const auto state = [this](size_t i) {
+        return this->values_.state(i);
+      };
+      if (!this->values_.resolve(path) || (isValue_(state(0)) && !this->filter_(state(0), how.pointer))) {
+        how.told = false;
+        return how;
       }
-      if (
-        isValue_(this->values_.state(0)) || is_(this->values_.state(1), GIT_ATTRIBUTE_SET) ||
-        encodes_(this->values_.state(2))
-      ) {
-        return GIT_CONVERTS_MORE;
+      how.ident = is_(state(1), GIT_ATTRIBUTE_SET);
+      if (encodes_(state(2))) {
+#ifdef _WIN32
+        how.told = false;  // no iconv
+#else
+        how.told = isValue_(state(2));  // on one set with no name git stops
+        how.encoding = state(2);
+#endif
       }
-      int8_t text = text_(this->values_.state(3));
-      text = text < 0 ? text_(this->values_.state(4)) : text;
-      const std::string_view eol = this->values_.state(5);
-      if (text < 0 && (eol == "lf" || eol == "crlf")) {
-        text = 1;
-      }
-      return text > 0 || (text < 0 && this->autocrlf_) ? GIT_CONVERTS_EOL : GIT_CONVERTS_NONE;
+      const std::optional<GitLineEnds> text = lines_(state(3));
+      const std::optional<GitLineEnds> said = text ? text : lines_(state(4));
+      const std::string_view eol = state(5);
+      how.lines = said ? *said : eol == "lf" || eol == "crlf" ? GitLineEnds::TEXT : this->unsaid_;
+      return how;
     }
 
    private:
+    /** The config of one filter, as convert.c's read_convert_config keeps it. */
+    struct Driver {
+      std::optional<std::string> clean;
+      std::optional<std::string> process;
+      bool required = false;
+      bool refused = false;  // git fails on a value
+    };
+
+    /** Whether what the filter `name` does to a file is told: nothing, or Git LFS's `pointer`. */
+    bool filter_(std::string_view name, bool & pointer) {
+      const auto [at, added] = this->filters_.try_emplace(std::string(name));
+      if (added) {
+        at->second = this->readFilter_(name);
+      }
+      pointer = at->second.second;
+      return at->second.first;
+    }
+
+    /** filter_'s answer, then its `pointer`. */
+    std::pair<bool, bool> readFilter_(std::string_view name) {
+      if (!this->repository_.systemKnown()) {
+        return {false, false};
+      }
+      const std::string section = "filter." + std::string(name) + ".";
+      Driver driver;
+      bool extended = false;  // Git LFS adds lines to its pointers
+      for (const auto & [key, value] : this->entries_.list) {
+        extended = extended || key.starts_with("lfs.extension.");
+        if (!key.starts_with(section)) {
+          continue;
+        }
+        const std::string_view last = std::string_view(key).substr(section.size());
+        if (last == "required") {
+          driver.required = git_config_bool_(value.value_or(std::string()), !value);
+          driver.refused = driver.refused || !git_config_is_bool_(value);
+        } else if (last == "clean" || last == "process") {
+          (last == "clean" ? driver.clean : driver.process) = value;
+          driver.refused = driver.refused || !value;
+        } else if (last == "smudge") {
+          driver.refused = driver.refused || !value;  // git reads it too
+        }
+      }
+      // git takes the process where one is set, an empty one too
+      const std::string command = driver.process.value_or(driver.clean.value_or(std::string()));
+      if (driver.refused || command.empty()) {
+        return {!driver.refused && !driver.required, false};
+      }
+      const bool pointer = !extended &&
+        (driver.process ? command == "git-lfs filter-process" || command == "git-lfs filter-process --skip"
+                        : command == "git-lfs clean -- %f" || command == "git-lfs clean %f") &&
+        this->installed_();
+      return {pointer, pointer};
+    }
+
+    /** Whether git finds git-lfs: without it, it fails or takes the file as it is. */
+    bool installed_() const {
+#ifdef _WIN32
+      return true;  // it comes with Git for Windows, in a folder git adds to PATH
+#else
+      return !git_on_path_(this->repository_.env.path, "git-lfs").empty();
+#endif
+    }
+
     /** Whether `state` is that one of git's three, and no value spelled alike. */
     static bool is_(std::string_view state, std::string_view which) noexcept { return state.data() == which.data(); }
 
@@ -441,12 +528,15 @@ namespace fast_fs_hash {
         !is_(state, GIT_ATTRIBUTE_UNSPECIFIED);
     }
 
-    /** `text` or its old name `crlf`: 1 a text file, or one git tells by its content, 0 none, -1 not said. */
-    static int8_t text_(std::string_view state) noexcept {
+    /** What `text`, or its old name `crlf`, says; nullopt: nothing. */
+    static std::optional<GitLineEnds> lines_(std::string_view state) noexcept {
       if (is_(state, GIT_ATTRIBUTE_UNSET)) {
-        return 0;
+        return GitLineEnds::KEPT;
       }
-      return is_(state, GIT_ATTRIBUTE_SET) || state == "auto" || state == "input" ? 1 : -1;
+      if (is_(state, GIT_ATTRIBUTE_SET) || state == "input") {
+        return GitLineEnds::TEXT;
+      }
+      return state == "auto" ? std::optional(GitLineEnds::AUTO) : std::nullopt;
     }
 
     /** Whether git decodes a file of this `working-tree-encoding` (git_path_check_encoding): one named, but UTF-8; on
@@ -460,7 +550,10 @@ namespace fast_fs_hash {
     }
 
     GitAttributeValues values_;
-    bool autocrlf_;  // core.autocrlf true or input
+    GitRepository & repository_;
+    const GitConfigEntries & entries_;
+    GitLineEnds unsaid_;  // what core.autocrlf makes of a path no attribute says it of
+    std::unordered_map<std::string, std::pair<bool, bool>> filters_;  // readFilter_'s, by name
   };
 
   /** The state of the attribute `name` for each of `paths` (absolute, `/`-separated; one ending in `/` is a folder)

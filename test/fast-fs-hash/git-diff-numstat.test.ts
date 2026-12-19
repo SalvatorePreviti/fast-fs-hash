@@ -420,7 +420,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(await counted(dir, { from: first, to: second, filter: "X*" })).toEqual([]);
   });
 
-  it("gives null where git's config or a conversion decides the counts, where raw still answers", async () => {
+  it("gives null where git's config or a filter's command decides the counts, where raw still answers", async () => {
     const dir = cases.init(...init);
     cases.puts(dir, { ".gitattributes": "*.t text\n*.up filter=up\n", a: "a\n" });
     const first = commit(dir);
@@ -464,9 +464,6 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "config", "filter.up.clean", "tr a-z A-Z");
     const untracked = { untracked: true } as const;
     cases.puts(dir, { "new.t": "1\r\n2\r\n" });
-    await cases.expectDiff(dir, untracked);
-    uncounted(dir, untracked, "a CR an EOL rule converts");
-    cases.puts(dir, { "new.t": "1\n2\n" });
     expect(await counted(dir, untracked)).toContain("2\t0\tnew.t");
     cases.puts(dir, { "new.up": "n\n" });
     await cases.expectDiff(dir, untracked);

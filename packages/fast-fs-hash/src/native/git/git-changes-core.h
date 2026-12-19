@@ -320,7 +320,8 @@ namespace fast_fs_hash {
           this->stamp_,
           [this](const std::string & name, std::string & text) {
             return this->copies_->copy(this->objects_.index.copyOf(name), name, text);
-          }
+          },
+          !this->forDiff_
         );
       }
       return *judge;

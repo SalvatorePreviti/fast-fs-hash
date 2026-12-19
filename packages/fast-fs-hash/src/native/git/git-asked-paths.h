@@ -68,7 +68,8 @@ namespace fast_fs_hash {
       size_t len = above.top;
       if (len == 0 && above.resolves) {
         std::string real = above.real;
-        len = git_follow_(real, path.substr(slash + 1)) && this->isTop_(real) ? path.size() : 0;
+        int links = above.links;
+        len = git_follow_(real, path.substr(slash + 1), links) && this->isTop_(real) ? path.size() : 0;
       }
       if (len != 0) {
         this->way_.assign(path, 0, len);
@@ -81,6 +82,7 @@ namespace fast_fs_hash {
     struct Folder {
       std::string real;  // its links followed, as far as the top
       size_t top = 0;  // topOn's
+      int links = 0;  // followed so far: git bounds those of a whole path
       bool resolves = true;
     };
 
@@ -105,7 +107,7 @@ namespace fast_fs_hash {
 #endif
       while (start < path.size()) {
         const size_t end = std::min(path.find('/', start + 1), path.size());
-        if (!git_follow_(out.real, path.substr(start + 1, end - start - 1))) {
+        if (!git_follow_(out.real, path.substr(start + 1, end - start - 1), out.links)) {
           out.resolves = false;
           return;
         }

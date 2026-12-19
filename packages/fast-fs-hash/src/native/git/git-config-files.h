@@ -116,23 +116,30 @@ namespace fast_fs_hash {
   }
 #endif
 
+#ifndef _WIN32
+  /** The first program `name` on `pathVar`; empty: none. */
+  inline std::string git_on_path_(const std::string & pathVar, std::string_view name) {
+    for (size_t start = 0; start <= pathVar.size();) {
+      const size_t colon = std::min(pathVar.find(':', start), pathVar.size());
+      std::string candidate = pathVar.substr(start, colon - start);
+      start = colon + 1;
+      if (candidate.empty() || candidate[0] != '/') {
+        continue;  // the current folder: a watcher's or a service's is no shell's
+      }
+      candidate.append("/").append(name);
+      struct stat st{};
+      if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) {
+        return candidate;
+      }
+    }
+    return {};
+  }
+#endif
+
   inline GitSystemDirs git_system_dirs_(const std::string & pathVar, const std::string & developerDir) {
     GitSystemDirs dirs;
 #ifndef _WIN32
-    std::string found;
-    for (size_t start = 0; found.empty() && start <= pathVar.size();) {
-      const size_t colon = std::min(pathVar.find(':', start), pathVar.size());
-      const std::string dir = pathVar.substr(start, colon - start);
-      start = colon + 1;
-      if (dir.empty() || dir[0] != '/') {
-        continue;  // the current folder: a watcher's or a service's is no shell's
-      }
-      const std::string candidate = dir + "/git";
-      struct stat st{};
-      if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(candidate.c_str(), X_OK) == 0) {
-        found = candidate;
-      }
-    }
+    const std::string found = git_on_path_(pathVar, "git");
     static constexpr std::string_view BIN = "/bin/git";
     std::string prefix = found.empty() ? std::string() : git_real_file_(found);
     if (!prefix.ends_with(BIN)) {

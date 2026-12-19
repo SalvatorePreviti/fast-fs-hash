@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type {
@@ -83,6 +83,8 @@ export class GitCases {
   /** The file's folder, `/`-separated; its home is `home` in it. */
   public readonly dir: string;
   public readonly env: Env;
+  /** The last git {@link ask} gave null for: its arguments, its exit code and what it said. */
+  public failure = "";
   #made = 0;
 
   public constructor(name: string) {
@@ -114,12 +116,24 @@ export class GitCases {
     return this.gitIn(cwd, undefined, ...args);
   }
 
-  /** {@link git} reading `input`. Without the upkeep a commit leaves running. */
+  /** {@link git} reading `input`, from a file: on macOS one reading a pipe of execFileSync was seen to wait for
+   *  ever. Without the upkeep a commit leaves running. */
   public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
     const all = ["-c", "maintenance.auto=false", ...args];
-    return execFileSync("git", all, { cwd, env: this.env, input, maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] })
-      .toString()
-      .trimEnd();
+    const held = `${this.dir}/home/.stdin`;
+    if (input !== undefined) {
+      writeFileSync(held, input);
+    }
+    const stdin = input === undefined ? "ignore" : openSync(held, "r");
+    try {
+      return execFileSync("git", all, { cwd, env: this.env, maxBuffer: 1 << 28, stdio: [stdin, "pipe", "pipe"] })
+        .toString()
+        .trimEnd();
+    } finally {
+      if (typeof stdin === "number") {
+        closeSync(stdin);
+      }
+    }
   }
 
   /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. */
@@ -127,11 +141,14 @@ export class GitCases {
     return new Promise((done, failed) => {
       const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
       const options = { cwd, env: own, encoding: "buffer", maxBuffer: 1 << 28 } as const;
-      const child = execFile("git", args, options, (error, out) => {
-        if (error !== null && typeof error.code !== "number") {
-          failed(error);
+      const child = execFile("git", args, options, (error, out, said) => {
+        if (error === null || error.code === 1) {
+          done(out);
+        } else if (typeof error.code === "number") {
+          this.failure = `git ${args.join(" ")}: exit ${error.code}: ${said.toString().trimEnd()}`;
+          done(null);
         } else {
-          done(error === null || error.code === 1 ? out : null);
+          failed(error);
         }
       });
       // git may end before it has read all, where it fails
@@ -242,7 +259,7 @@ export class GitCases {
     const ours = this.repository(root, env).statusSync(paths, { ignored });
     const says = await this.states(dir, names, ignored, env);
     const rows = (states: readonly GitFileStatus[] | null) => states?.map((state, i) => [names[i], state]) ?? null;
-    expect(rows(says), "git").toEqual(rows(Object.values(all)));
+    expect(rows(says), says === null ? this.failure : "git").toEqual(rows(Object.values(all)));
     expect(rows(ours), "ours").toEqual(names.map((name) => [name, name in left ? "unknown" : expected[name]]));
   }
 

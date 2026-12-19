@@ -59,7 +59,7 @@ namespace fast_fs_hash {
     uint32_t toMode = 0;
     uint8_t from[GIT_OID_MAX]{};
     uint8_t to[GIT_OID_MAX]{};
-    uint64_t size = 0;  // with `disk`: the file's
+    uint64_t size = 0;  // with `disk`: of the blob its file makes, once its id is known, else the file's
     uint32_t source = NONE;  // an added file's: the record it was renamed or copied from
     uint32_t score = 0;
     uint32_t added = 0;  // the lines the new side adds, once counted
@@ -69,6 +69,7 @@ namespace fast_fs_hash {
     bool disk = false;  // its new side is the work tree's file, which no object may hold
     bool unnamed = false;  // `to` is known here but git shows zeros, not having worked it out
     bool binary = false;  // once counted: git counts no lines of it
+    uint16_t cleaned = 0;  // with `disk`: how git converts the file, in GitWorkDiff's cleanings_; 0: it does not
   };
 
   /** Changes in the order of their paths. */

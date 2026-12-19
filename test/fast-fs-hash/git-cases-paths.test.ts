@@ -131,6 +131,23 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
     expect(says[`${dir}-above/${name}/a/f`]).toEqual([false, "own", "clean"]);
   });
 
+  it.skipIf(process.platform === "win32")("is outside past the links git follows in one path", async () => {
+    const dir = linkedRepo();
+    const chain = `${dir}-chain`;
+    for (let i = 0; i < 40; ++i) {
+      mkdirSync(`${chain}/${i}`, { recursive: true });
+      symlinkSync(`../${i + 1}`, `${chain}/${i}/on`);
+      symlinkSync(dir, `${chain}/${i}/top`);
+    }
+    const ways = Array.from({ length: 12 }, (_, i) => `${chain}/0${"/on".repeat(i + 25)}/top`);
+    const paths = ways.map((way) => `${way}/a/f`);
+    const says = await cases.expectPlaced(dir, [...paths, ...ways]);
+    expect([says[paths[0]!], says[paths.at(-1)!]]).toEqual([
+      [false, "own", "clean"],
+      [null, null, "unknown"],
+    ]);
+  });
+
   it("answers for paths of many ways asked at once, in any order, as for each alone", async () => {
     const dir = linkedRepo();
     const states = {

@@ -546,14 +546,13 @@ namespace fast_fs_hash {
 
   /** Goes on from `out`, a folder whose links are followed (empty: `/`), by the names of `rest`, following links as git
    *  does, each other name kept as written (realpath gives the one on disk where the file system folds); false when it
-   *  does not resolve. */
-  inline bool git_follow_(std::string & out, std::string rest) {
+   *  does not resolve. `links`: those followed so far. */
+  inline bool git_follow_(std::string & out, std::string rest, [[maybe_unused]] int & links) {
 #ifdef _WIN32
     out = git_realpath_(out.empty() ? rest : out + "/" + rest);
     return !out.empty();
 #else
     char target[PATH_MAX];
-    int links = 0;
     for (size_t start = 0; start < rest.size();) {
       const size_t end = std::min(rest.find('/', start), rest.size());
       const std::string name = rest.substr(start, end - start);
@@ -588,7 +587,8 @@ namespace fast_fs_hash {
   /** The absolute `path` by git_follow_; empty when it does not resolve. */
   inline std::string git_follow_links_(const std::string & path) {
     std::string out;
-    return git_follow_(out, path) ? out : std::string();
+    int links = 0;
+    return git_follow_(out, path, links) ? out : std::string();
   }
 
   /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */

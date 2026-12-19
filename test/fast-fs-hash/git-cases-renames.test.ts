@@ -267,6 +267,28 @@ describe("GitRepository.changes with renames", () => {
     expect(await renamed(dir)).toBe("R  a2|a|D  b|A  b2");
   });
 
+  it.skipIf(isWindows)("pairs a file on disk by what git converts it to", async () => {
+    const dir = cases.repo({ lines: text("lines"), wide: text("wide"), id: `${text("id")}$Id$\n`, over: text("over") });
+    cases.puts(dir, {
+      ".gitattributes": "*.lf text\n*.utf16 working-tree-encoding=UTF-16LE\n*.id ident\n*.drv filter=gone\n",
+    });
+    cases.commit(dir);
+    for (const [from, to] of ["lines lines.lf", "wide wide.utf16", "id id.id"].map((pair) => pair.split(" "))) {
+      moveOnDisk(dir, from!, to!);
+    }
+    cases.puts(dir, {
+      "lines.lf": text("lines").replaceAll("\n", "\r\n"),
+      "id.id": `${text("id")}$Id: 0123456789012345678901234567890123456789 $\n`,
+    });
+    writeFileSync(`${dir}/wide.utf16`, `${text("wide")}more\n`, "utf16le");
+    expect(await renamed(dir)).toBe(" R id.id|id| R lines.lf|lines| R wide.utf16|wide");
+
+    cases.git(dir, "config", "filter.gone.clean", "cat");
+    moveOnDisk(dir, "over", "over.drv");
+    const changes = await cases.repository(dir).changes({ renames: true });
+    expect(changes, "a filter's command is git's to run").toBeNull();
+  });
+
   it.skipIf(isWindows)("pairs a symlink by its target, an executable file, a FIFO as an empty file", async () => {
     const dir = cases.repo({ a: text("a"), empty: "" });
     symlinkSync("target", `${dir}/l`);
