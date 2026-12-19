@@ -37,6 +37,7 @@ namespace fast_fs_hash {
     bool pruned = false;  // an ignored folder: its .gitignore is not read
     bool top = false;  // a work tree's
     bool fold = false;  // a top's core.ignoreCase
+    bool gitignoreTold = true;  // false: its .gitignore failed to be read
     std::shared_ptr<const IgnoreRules> gitignore;
     std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude
     std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile
@@ -90,22 +91,50 @@ namespace fast_fs_hash {
       return ++this->calls_;
     }
 
-    /** GIT_IGNORED_* for `path`, below the top, by the rules of the innermost repository holding it; `folder`: it is
-     *  judged as one, whatever is on disk. */
+    /** GIT_IGNORED_* for `path`, below the top, by the rules of the innermost repository holding it; `folder`: judged
+     *  as one whatever is on disk, then as git judges `path/`: by the rules above and its own .gitignore, last name
+     *  empty, a folder-only line by the disk. */
     uint8_t of(const std::string & path, uint64_t call, bool folder) {
       const std::scoped_lock lock(this->mutex_);
       const GitFolderRules & rules = *this->folder_(path.substr(0, path.rfind('/')), call);
       if (!rules.told) {
         return GIT_IGNORED_UNKNOWN;
       }
-      if (rules.ignored) {
+      if (rules.ignored || (folder && this->judged_(rules, nullptr, path, true))) {
         return GIT_IGNORED_YES;
       }
-      bool ignored = this->judged_(rules, path, folder);
-      if (!folder && rules.dirOnly && this->judged_(rules, path, true) != ignored) {
+      const IgnoreRules * own = nullptr;
+      std::string slashed;
+      if (folder) {
+        const GitFolderFiles & files = *this->folder_(path, call)->files;
+        if (!files.gitignoreTold) {
+          return GIT_IGNORED_UNKNOWN;
+        }
+        own = files.gitignore.get();
+        slashed = path + '/';
+      }
+      const std::string & judged = folder ? slashed : path;
+      bool ignored = this->judged_(rules, own, judged, false);
+      if (
+        (rules.dirOnly || (own != nullptr && own->hasDirOnly)) && this->judged_(rules, own, judged, true) != ignored
+      ) {
         ignored = ignored != (git_entry_kind_(path) == GitEntryKind::FOLDER);
       }
       return ignored ? GIT_IGNORED_YES : GIT_IGNORED_NO;
+    }
+
+    /** GIT_IGNORED_* for the top itself, which git judges as an empty path. */
+    uint8_t ofTop(uint64_t call) {
+      const std::scoped_lock lock(this->mutex_);
+      const GitFolderRules & rules = *this->folder_(this->top_, call);
+      if (!rules.told) {
+        return GIT_IGNORED_UNKNOWN;
+      }
+      int8_t said = 0;
+      for (const GitFrame & frame : rules.frames) {  // the lowest first
+        said = frame.rules != nullptr && frame.rules->stars != 0 ? frame.rules->stars : said;
+      }
+      return said > 0 ? GIT_IGNORED_YES : GIT_IGNORED_NO;
     }
 
    private:
@@ -116,7 +145,15 @@ namespace fast_fs_hash {
       uint64_t asked = 0;  // the call the disk was asked for, the folders above asked for it or a later one
     };
 
-    bool judged_(const GitFolderRules & rules, const std::string & path, bool folder) const noexcept {
+    /** Whether `rules` ignore `path`, an entry of their folder; `own`: the rules of a `path` ending in `/`, deciding
+     *  first. */
+    bool judged_(
+      const GitFolderRules & rules, const IgnoreRules * own, const std::string & path, bool folder
+    ) const noexcept {
+      const int mine = own != nullptr ? own->verdict("", folder) : 0;  // `""` holds no letter to fold
+      if (mine != 0) {
+        return mine > 0;
+      }
       const uint32_t base = rules.frames.back().top + 1;
       return this->none_.ruled(path.c_str(), &base, 1, rules.frames.data(), rules.frames.size(), folder);
     }
@@ -135,7 +172,7 @@ namespace fast_fs_hash {
       std::shared_ptr<const GitFolderFiles> files = held.rules == nullptr ? nullptr : held.rules->files;
       const bool pruned = !moved
         ? files->pruned
-        : above != nullptr && above->told && (above->ignored || this->judged_(*above, folder, true));
+        : above != nullptr && above->told && (above->ignored || this->judged_(*above, nullptr, folder, true));
       if (files == nullptr || files->pruned != pruned || files->failed || !files->reads.hold()) {
         files = this->read_(folder, above == nullptr, pruned);
       }
@@ -197,28 +234,29 @@ namespace fast_fs_hash {
         std::string gitDir;
         std::string commonDir;
         git_top_dirs_(folder, reads, gitDir, commonDir);
-        if (!git_is_directory_(gitDir, commonDir, reads)) {
-          files->told = false;
-          return files;
+        if (git_is_directory_(gitDir, commonDir, reads)) {
+          GitConfig config;
+          GitConfigEntries entries;
+          git_read_configs_(this->env_, this->system_, this->xdgGit_, config, reads, gitDir, commonDir, &entries);
+          files->failed = entries.failed;
+          files->told = !entries.failed && entries.opens(config.versioned) && config.rules == GitRulesConfig::TAKEN;
+          this->readTop_(*files, folder, commonDir, config);
+        } else {
+          files->told = false;  // its .gitignore still judges the folder asked with its `/`
         }
-        GitConfig config;
-        GitConfigEntries entries;
-        git_read_configs_(this->env_, this->system_, this->xdgGit_, config, reads, gitDir, commonDir, &entries);
-        files->failed = entries.failed;
-        files->told = !entries.failed && entries.opens(config.versioned) && config.rules == GitRulesConfig::TAKEN;
-        this->readTop_(*files, folder, commonDir, config);
       }
       if (files->top || !pruned) {
-        files->gitignore = rules_(*files, folder + "/.gitignore", true);
+        const std::string path = folder + "/.gitignore";
+        files->gitignore = rules_(*files, path, true, files->gitignoreTold);
         if (files->gitignore == nullptr && this->inIndex_) [[unlikely]] {
-          const std::string path = folder + "/.gitignore";
           std::string text;
           switch (git_index_copy_(path, path.substr(this->top_.size() + 1), this->inIndex_, text)) {
             case GitIndexCopy::READ: files->gitignore = git_parse_rules_(text); break;
-            case GitIndexCopy::UNKNOWN: files->told = false; break;
+            case GitIndexCopy::UNKNOWN: files->gitignoreTold = false; break;
             case GitIndexCopy::NONE: break;
           }
         }
+        files->told = files->told && files->gitignoreTold;
       }
       return files;
     }
@@ -228,7 +266,7 @@ namespace fast_fs_hash {
     ) const {
       files.top = true;
       files.fold = config.ignoreCase == 1;
-      files.exclude = rules_(files, commonDir + "/info/exclude", false);
+      files.exclude = rules_(files, commonDir + "/info/exclude", false, files.told);
       const std::optional<std::string> file = git_core_file_(
         config.hasExcludesFile ? &config.excludesFile : nullptr,
         this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore",
@@ -237,18 +275,20 @@ namespace fast_fs_hash {
       );
       files.told = files.told && file;
       if (file && !file->empty()) {
-        files.excludesFile = rules_(files, *file, false);
+        files.excludesFile = rules_(files, *file, false, files.told);
       }
     }
 
     /** The lines of `path`: none of a file not there or that may not be read, as git, which fails on a folder named
-     *  for rules, but not on a .gitignore (`noFollow`) that is one. */
-    static std::shared_ptr<const IgnoreRules> rules_(GitFolderFiles & files, const std::string & path, bool noFollow) {
+     *  for rules, but not on a .gitignore (`noFollow`) that is one; `told` cleared where a read fails. */
+    static std::shared_ptr<const IgnoreRules> rules_(
+      GitFolderFiles & files, const std::string & path, bool noFollow, bool & told
+    ) {
       std::string text;
       const GitFileRead got = files.reads.read(path, text, noFollow);
       if (got == GitFileRead::OTHER && git_stamp_(path, noFollow, !noFollow).present) [[unlikely]] {
         files.failed = true;
-        files.told = false;
+        told = false;
       }
       return got == GitFileRead::READ ? git_parse_rules_(text) : nullptr;
     }

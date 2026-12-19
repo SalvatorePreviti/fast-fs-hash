@@ -431,6 +431,154 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     await none({ from: "main", mergeBase: true });
   });
 
+  it("orders the changes as diff.orderFile does, in every format, and has no answer where git reads no such file", async () => {
+    const dir = made({ ...texts("a.c", "b.h", "sub/z.h", "sub/y.c", "m.txt"), old: text("old") }, init);
+    const first = cases.git(dir, "rev-parse", "HEAD");
+    cases.puts(dir, { "a.c": "2\n", "b.h": "2\n", "sub/z.h": "2\n", "sub/y.c": "2\n", "m.txt": "2\n" });
+    renameSync(join(dir, "old"), join(dir, "zz-new"));
+    // a comment and an empty line, then patterns whose `*` crosses `/`, and a folder's name for what is in it
+    cases.puts(dir, { ".git/ord": "# headers first\n\n*.h\nsub\n", ".git/new-first": "z*\n" });
+    cases.git(dir, "config", "diff.orderFile", ".git/ord");
+    const every = [...FORMS, { format: "hunks" } as const];
+    for (const form of every) {
+      await cases.expectDiff(dir, form);
+    }
+    cases.git(dir, "add", "-A");
+    for (const form of every) {
+      await cases.expectDiff(dir, { ...form, to: INDEX });
+    }
+    cases.git(dir, "commit", "-qm", "2");
+    for (const form of every) {
+      await cases.expectDiff(dir, { ...form, from: first, to: "HEAD" });
+    }
+    const two = { from: first, to: "HEAD" } as const;
+    expect(await cases.expectDiff(dir, { ...two, format: "name-only" })).toBe(
+      "b.h\0sub/z.h\0sub/y.c\0a.c\0m.txt\0old\0zz-new\0",
+    );
+    cases.git(dir, "config", "diff.orderFile", ".git/new-first"); // a renamed one by its new name
+    expect(await cases.expectDiff(dir, { ...two, format: "name-status", renames: true })).toBe(
+      "R100\0old\0zz-new\0M\0a.c\0M\0b.h\0M\0m.txt\0M\0sub/y.c\0M\0sub/z.h\0",
+    );
+    const named = async (value: string) => {
+      cases.git(dir, "config", "diff.orderFile", value);
+      return await cases.expectDiff(dir, { ...two, format: "name-only" });
+    };
+    const ordered = "b.h\0sub/z.h\0sub/y.c\0a.c\0m.txt\0old\0zz-new\0";
+    const byName = "a.c\0b.h\0m.txt\0old\0sub/y.c\0sub/z.h\0zz-new\0";
+    expect(await named(join(dir, ".git/ord")), "an absolute path").toBe(ordered);
+    expect(await named(":(optional).git/ord"), "optional, there").toBe(ordered);
+    expect(await named(":(optional).git/none"), "optional, missing").toBe(byName);
+    expect(await named(":(optional)"), "optional, empty").toBe(byName);
+    expect(await named(":(optional)a.c/x"), "optional, through a file").toBeNull();
+    if (!isWindows) {
+      expect(await named("/dev/null"), "the null device: an empty file").toBe(byName);
+      expect(await named(":(optional)/dev/null"), "optional, the null device").toBe(byName);
+    }
+    symlinkSync("../a.c/x", join(dir, ".git/through"));
+    symlinkSync("loop", join(dir, ".git/loop"));
+    expect(await named(":(optional).git/through"), "optional, a link through a file").toBeNull();
+    expect(await named(":(optional).git/loop"), "optional, a link to itself").toBeNull();
+    symlinkSync("nowhere", join(dir, ".git/dangle"));
+    expect(await named(":(optional).git/dangle"), "optional, a link to nothing: missing").toBe(byName);
+    cases.git(dir, "config", "diff.orderFile", ".git/ord");
+    cases.git(dir, "config", "--add", "diff.orderFile", ":(optional).git/miss");
+    expect(await cases.expectDiff(dir, { ...two, format: "name-only" }), "a later optional one missing unsets").toBe(
+      byName,
+    );
+    cases.git(dir, "config", "--unset-all", "diff.orderFile");
+    expect(await named(""), "empty").toBeNull();
+    cases.git(dir, "config", "diff.orderFile", ".git/none");
+    cases.git(dir, "config", "--add", "diff.orderFile", ".git/ord");
+    expect(await cases.expectDiff(dir, { ...two, format: "name-only" }), "an earlier one missing, the last read").toBe(
+      ordered,
+    );
+    cases.git(dir, "config", "--unset-all", "diff.orderFile");
+    cases.puts(dir, { ".git/comments": "# none\n\n", ".git/range": "[c-b]*\nsub[/]y*\nsub[/-0]z*\n" });
+    expect(await named(".git/comments"), "comments alone").toBe(byName);
+    // git's wildmatch: a reversed range is its first character, and a bracket takes a `/` here
+    expect(await named(".git/range")).toBe("sub/y.c\0sub/z.h\0a.c\0b.h\0m.txt\0old\0zz-new\0");
+    cases.puts(dir, { "~/ord": "*.h\n" }); // read from the top were `~` not the home
+    expect(await named("~/ord"), "the home's").toBeNull();
+    cases.git(dir, "config", "diff.orderFile", ".git/none");
+    expect(await cases.expectDiff(dir, two), "no such file").toBeNull();
+    cases.git(dir, "config", "--unset", "diff.orderFile");
+    appendFileSync(join(dir, ".git", "config"), "[diff]\n\torderFile\n");
+    expect(await cases.expectDiff(dir, two), "a bare key").toBeNull();
+  });
+
+  it("has no answer in any format where git diff refuses a value of its config, and reads past text no key of its own", async () => {
+    const dir = made(texts("a"), init);
+    const every = [...FORMS, { format: "hunks" } as const];
+    cases.git(dir, "config", "diff.orderFile", ".git/none");
+    for (const form of every) {
+      expect(await cases.expectDiff(dir, form), "no change: git reads no order file").toBe("");
+    }
+    cases.puts(dir, { a: "b\n" });
+    const refused = async (why: string) => {
+      for (const form of every) {
+        expect(await cases.expectDiff(dir, form), `${why}: ${JSON.stringify(form)}`).toBeNull();
+      }
+    };
+    await refused("diff.orderFile=.git/none, a change found");
+    cases.git(dir, "config", "--unset", "diff.orderFile");
+    cases.puts(dir, { ".git/ord": "a\n" });
+    for (const earlier of [":(optional)a/x", "~nosuchuserxyz/ord"]) {
+      cases.git(dir, "config", "diff.orderFile", earlier);
+      cases.git(dir, "config", "--add", "diff.orderFile", ".git/ord");
+      await refused(`an earlier diff.orderFile=${earlier}`);
+      cases.git(dir, "config", "--unset-all", "diff.orderFile");
+    }
+    appendFileSync(join(dir, ".git", "config"), "[diff]\n\torderFile\n");
+    cases.git(dir, "config", "--add", "diff.orderFile", ".git/ord");
+    await refused("an earlier bare diff.orderFile");
+    cases.git(dir, "config", "--unset-all", "diff.orderFile");
+    cases.git(dir, "config", "diff.algorithm", "foo");
+    cases.git(dir, "config", "--add", "diff.algorithm", "myers"); // git dies on the first, wherever it stands
+    await refused("diff.algorithm=foo");
+    cases.git(dir, "config", "--unset-all", "diff.algorithm");
+    cases.git(dir, "config", "diff.algorithm", "Patience"); // git reads its name in any case
+    expect(await cases.expectDiff(dir, {})).toContain("a");
+    cases.git(dir, "config", "--unset", "diff.algorithm");
+    for (const key of ["submodule", "algorithm", "orderFile"]) {
+      appendFileSync(join(dir, ".git", "config"), `[diff]\n\t${key}\n`);
+      await refused(`a bare diff.${key}`);
+      cases.git(dir, "config", "--unset-all", `diff.${key}`);
+    }
+    cases.puts(dir, { "q[": "1\n", ".git/brackets": "q[\n" });
+    cases.git(dir, "add", "q[");
+    cases.git(dir, "config", "diff.orderFile", ".git/brackets");
+    expect(await cases.expectDiff(dir, { format: "name-only" }), "an unclosed bracket matches nothing").toBe("a\0q[\0");
+    cases.git(dir, "config", "--unset", "diff.orderFile");
+    const own = readFileSync(join(dir, ".git", "config"));
+    appendFileSync(join(dir, ".git", "config"), "[broken\n");
+    expect(() => cases.git(dir, "diff", "--raw"), "a config git cannot parse").toThrow(/bad config line/);
+    for (const form of every) {
+      expect(cases.repository(dir).diffSync(form), `a config git cannot parse: ${JSON.stringify(form)}`).toBeNull();
+    }
+    writeFileSync(join(dir, ".git", "config"), own);
+    appendFileSync(join(dir, ".git", "config"), Buffer.from([...Buffer.from("[user]\n\tname = "), 0xe9, 0x0a]));
+    for (const form of every) {
+      expect(await cases.expectDiff(dir, form), "Latin-1 in user.name").not.toBeNull();
+    }
+  });
+
+  it("has no answer for the formats that count where no git on PATH tells where the system's config is", async () => {
+    const dir = made(texts("a"), init);
+    cases.puts(dir, { a: "b\n" });
+    const every = [...FORMS, { format: "hunks" } as const];
+    // only the formats that count read that file: the others answer as git with no system file
+    const unknown = new GitRepository({
+      root: dir,
+      env: { ...cases.env, PATH: "/nonexistent", GIT_CONFIG_NOSYSTEM: undefined },
+    });
+    for (const form of every) {
+      const known = cases.repository(dir).diffSync(form);
+      expect(unknown.diffSync(form), `system config unknown: ${JSON.stringify(form)}`).toEqual(
+        form.format === "numstat" || form.format === "raw-numstat" || form.format === "hunks" ? null : known,
+      );
+    }
+  });
+
   it("has all the index holds as added before the first commit, and no answer for the work tree", async () => {
     const dir = cases.init(...init);
     cases.puts(dir, { x: "x\n", y: "y\n" });

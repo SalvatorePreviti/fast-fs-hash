@@ -105,7 +105,14 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
 ];
 
 /** GitDiffFormat by the native format code. */
-const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = ["raw", "name-only", "name-status", "numstat", "raw-numstat"];
+const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
+  "raw",
+  "name-only",
+  "name-status",
+  "numstat",
+  "raw-numstat",
+  "hunks",
+];
 
 /** GitUntrackedMode by the native code. */
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
@@ -225,11 +232,14 @@ const isOf = (bytes: Buffer | null): boolean | null => bytes && bytes[0] === 49;
 const listOf = (value: string | readonly string[] | undefined): readonly string[] =>
   typeof value === "string" ? [value] : (value ?? []);
 
-/** A path asked about, the `/` at its end that makes it a folder's kept. */
+/** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
+const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
+
+/** A path asked about, a folder's by its end with a `/` there. */
 function askedPath(path: string): string {
-  const asked = toAbsPosix(path);
-  const last = path.charCodeAt(path.length - 1);
-  return last === 0x2f /* '/' */ || (!posixPaths && last === 0x5c) /* '\\' */ ? `${asked}/` : asked;
+  const last = path.at(-1);
+  const asksFolder = (last === "/" || last === "." || last === "\\") && FOLDER_END.test(path);
+  return asksFolder ? `${toAbsPosix(path)}/` : toAbsPosix(path);
 }
 
 /** `options.folders`: a wrong type would silently stand for every folder. */
@@ -365,15 +375,15 @@ export class GitRepository {
 
   /**
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
-   * exist, and is a folder's with a `/` at its end), as `git check-attr` prints it: `"set"`, `"unset"`,
-   * `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside the work tree, its
-   * top too, an attribute git computes (`builtin_…`), a `.gitattributes` read from the index that cannot be read
-   * there, `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. As git, it reads from the
-   * index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index holds as one
-   * entry the one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On Windows also where
-   * no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not
-   * looked for there. For every path where a config file cannot be read or parsed, or has an include only git can
-   * follow.
+   * exist, and is a folder's with a `/` at its end, or ending in `/.` or `/..`), as `git check-attr` prints it:
+   * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside
+   * the work tree, its top too, an attribute git computes (`builtin_…`), a `.gitattributes` read from the index that
+   * cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. As git, it
+   * reads from the index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index
+   * holds as one entry the one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On
+   * Windows also where no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set:
+   * that file is not looked for there. For every path where a config file cannot be read or parsed, or has an include
+   * only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
@@ -392,10 +402,12 @@ export class GitRepository {
   /**
    * Whether git's ignore rules (`.gitignore`, `info/exclude`, `core.excludesFile`) leave out each of `paths` (relative:
    * against the working directory), tracked or not, as `git check-ignore --no-index` tells; in a nested repository by
-   * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file, and one given
-   * with a `/` at its end for a folder, whatever is there. `null` outside the work tree, below a file, a symlink or a
-   * `.git` that is no repository's, where an ignore file fails to be read, and for every path where a config file
-   * cannot be read or parsed, or has an include only git can follow.
+   * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
+   * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
+   * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
+   * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree,
+   * below a file, a symlink or a `.git` that is no repository's, where an ignore file fails to be read, and for every
+   * path where a config file cannot be read or parsed, or has an include only git can follow.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(askedPath);
@@ -584,14 +596,18 @@ export class GitRepository {
 
   /**
    * The files that differ between a tree and the work tree, the index or another tree, byte for byte as `git diff`
-   * prints them at the top, in the order of their names; empty when nothing differs:
+   * prints them at the top, in git's order: `diff.orderFile`'s, else their names'; empty when nothing differs:
    * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
-   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat` or
-   * `--raw --numstat` in place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but
-   * `diff.<driver>.binary` and, by those formats, `diff.algorithm` and `diff.<driver>.algorithm`, which give `null`
-   * but for git's default algorithm. Two trees cost what their change costs, as folders equal on both sides are not
-   * read; the index is read whole, and against the work tree each file it has is asked for
-   * its stat. Counting lines reads both sides of each change listed, on several threads.
+   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
+   * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
+   * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
+   * patterns order the changes as git's, `diff.algorithm` and `diff.submodule`, whose values git refuses give `null` in
+   * every format, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
+   * `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for `"hunks"`
+   * `diff.indentHeuristic` and `diff.submodule`. Two trees cost
+   * what their change costs, as folders equal on both sides are not read; the index is read whole, and against the
+   * work tree each file it has is asked for its stat. Counting lines reads both sides of each change listed, on
+   * several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -599,6 +615,11 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
+   * - git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` the config files read here hold
+   *   (any entry bare, `diff.algorithm` naming none git has, `diff.orderFile` an `:(optional)` path whose stat fails
+   *   but for its absence), or on the last `diff.orderFile` naming no file git reads, where a change is found; also
+   *   where an entry of `diff.orderFile` is from the home or git's install folder, or relative with no work tree.
+   *   Git's failure on the other `diff.*` values it refuses is not checked;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
@@ -616,7 +637,10 @@ export class GitRepository {
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell, or whose driver's `diff.<driver>.binary` is neither a boolean nor `auto`; there
    *   is no work tree; `diff.algorithm`, or that of the driver of a file counted, of the old path of one renamed, or of
-   *   an unmerged one, is other than `myers` or `default`, or `core.bigFileThreshold` is set at all.
+   *   an unmerged one, is other than `myers` or `default`, `core.bigFileThreshold` is set at all, or no `git` on `PATH`
+   *   tells where the system's config is (never told on Windows), `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset;
+   *   for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule`
+   *   git knows is `diff`.
    *
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
    * read, whatever is configured of submodules, and where

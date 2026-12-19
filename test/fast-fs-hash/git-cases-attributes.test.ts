@@ -126,6 +126,18 @@ describe("GitRepository.attribute", () => {
     }
   });
 
+  it("takes a path ending in `/.` or `/..` for the folder it leads to, as with a `/`", async () => {
+    const dir = cases.repo({ ".gitattributes": "* k=name\nall/ k=folder\n" });
+    cases.puts(dir, { "all/b/f": "" });
+    expect(await cases.expectAttributes(dir, ["all", "all/", "all/.", "all/b/..", "all/b/../."])).toEqual({
+      all: "name",
+      "all/": "folder",
+      "all/.": "folder",
+      "all/b/..": "folder",
+      "all/b/../.": "folder",
+    });
+  });
+
   it.skipIf(isWindows || process.getuid?.() === 0)(
     "takes a file it cannot read, a folder or a link in its place for none, as git does",
     async () => {
@@ -170,6 +182,9 @@ describe("GitRepository.attribute", () => {
     ];
     if (gitIs(52)) {
       rows.push([[`:(optional)${dir}/A`], "A"], [[`${dir}/A`, `:(optional)${dir}/none`], undefined]);
+      if (!isWindows) {
+        rows.push([["/dev/null"], "unspecified"], [[":(optional)/dev/null"], "unspecified"]); // read as an empty file
+      }
     }
     try {
       for (const [files, wanted] of rows) {
@@ -177,6 +192,12 @@ describe("GitRepository.attribute", () => {
         writeFileSync(`${dir}/.git/config`, `${own}[core]\n${lines}`);
         const state = (await cases.expectAttributes(dir, ["x"])).x;
         expect([files, state]).toEqual([files, wanted ?? state]);
+      }
+      if (gitIs(52)) {
+        // a path through a file: git's stat fails
+        writeFileSync(`${dir}/.git/config`, `${own}[core]\n\tattributesFile = :(optional)${dir}/A/x\n`);
+        expect(await cases.attributes(dir, ["x"], "k")).toBeNull();
+        expect(cases.repository(dir).attributeSync([`${dir}/x`], "k")).toEqual([null]);
       }
     } finally {
       rmSync(`${cases.dir}/home/xdg`, { recursive: true });

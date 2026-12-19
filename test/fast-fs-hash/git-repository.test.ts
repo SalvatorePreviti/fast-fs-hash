@@ -620,6 +620,37 @@ function valueOf(repository: GitRepository, name: string): string | null | undef
 }
 
 describe("GitRepository: what it keeps", () => {
+  it.runIf(gitIs(52))(
+    "judges by the excludes file behind :(optional) anew once it is missing, fails or is there",
+    async () => {
+      const dir = repo();
+      const env = { ...ENV, XDG_CONFIG_HOME: `${dir}-xdg` };
+      put(`${dir}-xdg/git/ignore`, "*.log\n");
+      put(`${dir}/a.c`, "");
+      git(dir, "config", "core.excludesFile", ":(optional)a.c/x");
+      await pause(100); // older than their stamps' tick, so nothing is read again but for what moves
+      const repository = new GitRepository({ root: dir, env });
+      const verdicts = async () => {
+        const says = await said(dir, env, "check-ignore", "-q", "x.log");
+        return [says.code > 1 ? null : says.code === 0, ...repository.isIgnoredSync([`${dir}/x.log`])];
+      };
+      expect(await verdicts(), "through a file: git fails").toEqual([null, null]);
+      rmSync(`${dir}/a.c`);
+      mkdirSync(`${dir}/a.c`);
+      expect(await verdicts(), "missing: the default file").toEqual([true, true]);
+      mkdirSync(`${dir}/a.c/x`);
+      expect(await verdicts(), "a folder: git fails").toEqual([null, null]);
+      rmSync(`${dir}/a.c/x`, { recursive: true });
+      expect(await verdicts(), "missing again").toEqual([true, true]);
+      put(`${dir}/a.c/x`, "");
+      expect(await verdicts(), "there, without a rule").toEqual([false, false]);
+      rmSync(`${dir}/a.c`, { recursive: true });
+      expect(await verdicts(), "missing with its folder").toEqual([true, true]);
+      put(`${dir}/a.c`, "");
+      expect(await verdicts(), "through a file again").toEqual([null, null]);
+    },
+  );
+
   it("reads each config file again once it is made, changed or removed", () => {
     const dir = repo();
     const home = `${dir}-home`;

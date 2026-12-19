@@ -139,6 +139,9 @@ namespace fast_fs_hash {
       return this->system_;
     }
 
+    /** Whether the system config git reads is known: named by the environment, turned off, or told by git on PATH. */
+    bool systemKnown() { return this->env.hasConfigSystemFile || this->env.noSystem || !this->systemUnknown(); }
+
     /** Whether another file than system() names may be the system's config: git_system_unknown_. */
     bool systemUnknown() {
       std::call_once(this->unknownOnce_, [this] {
@@ -200,8 +203,15 @@ namespace fast_fs_hash {
       settings->place = at;
       settings->entries.of = files;
       static const GitSystemFiles none;
-      const bool inside = place.treeless && place.root == place.gitDir;
-      const bool dotGit = place.root == place.top && place.spelled != place.top && place.gitDir == place.top + "/.git";
+      std::string named;
+      std::string spelled;
+      if (this->env.gitDir) {
+        this->nameGitDir_(place, *this->env.gitDir, settings->reads, named, spelled);
+      } else if (place.treeless && place.root == place.gitDir) {
+        this->nameGitDir_(place, ".", settings->reads, named, spelled);  // as git names the one it starts in
+      } else if (place.root == place.top && place.spelled != place.top && place.gitDir == place.top + "/.git") {
+        spelled = place.spelled + "/.git";
+      }
       git_read_configs_(
         this->env,
         files == GitConfigFiles::ALL ? this->system() : none,
@@ -211,17 +221,13 @@ namespace fast_fs_hash {
         place.gitDir,
         place.commonDir,
         &settings->entries,
-        inside     ? this->asked
-          : dotGit ? place.spelled + "/.git"
-                   : std::string(),
-        inside
+        spelled,
+        named
       );
       if (place.named || (!config.bare && !config.worktree)) {
         settings->top = place.top;
       } else if (!config.bare) {
-        const std::string & named = *config.worktree;
-        const std::string folder = named.empty() || git_absolute_(named) ? named : place.gitDir + "/" + named;
-        settings->top = named.empty() ? std::string() : settings->reads.folder(folder);
+        settings->top = worktreeOf_(place, *config.worktree, settings->reads);
         settings->misplaced = settings->top.empty();
       }
       if (files == GitConfigFiles::ALL) {
@@ -240,10 +246,49 @@ namespace fast_fs_hash {
       return settings;
     }
 
-    /** `path` of the environment, from the folder git runs in when relative. */
-    static std::string inRoot_(const GitPlace & place, const std::string & path) {
-      return git_absolute_(path) ? path : place.root + "/" + path;
+    /** The folder core.worktree (`named`) puts the work tree in, its links followed; empty: none there. */
+    static std::string worktreeOf_(const GitPlace & place, const std::string & named, GitReads & reads) {
+      return named.empty() ? std::string() : reads.folder(git_absolute_(named) ? named : place.gitDir + "/" + named);
     }
+
+    /** GitConfigScope's `named` and `spelled` of the git directory `gitDir` (GIT_DIR, or the `.` git starts in) leads
+     *  to, as setup_explicit_git_dir: `gitDir` as it is, but the realpath where it is a .git file or the work tree
+     *  (GIT_WORK_TREE, else core.worktree) lies above the folder git runs in. */
+    void nameGitDir_(
+      const GitPlace & place, const std::string & gitDir, GitReads & reads, std::string & named, std::string & spelled
+    ) const {
+      named = reads.real(place.gitDir);
+      spelled = named;
+      std::string asNamed = inRoot_(place, gitDir);
+      if (this->env.gitDir && place.gitDir != asNamed) {
+        return;  // a .git file, whose target git names by its realpath
+      }
+      std::string asSpelled = from_(this->asked, gitDir);
+      if (asNamed == named && asSpelled == named) {
+        return;
+      }
+      std::string top = place.top;
+      if (!place.named) {
+        static const GitSystemFiles none;
+        GitConfig format;
+        GitConfigEntries entries;
+        entries.of = GitConfigFiles::FORMAT;
+        git_read_configs_(this->env, none, this->xdgGit, format, reads, place.gitDir, place.commonDir, &entries);
+        top = format.bare || !format.worktree ? std::string() : worktreeOf_(place, *format.worktree, reads);
+      }
+      if (top.empty() || top == place.root || !watch_root_covers(top, place.root)) {
+        named = std::move(asNamed);  // else git runs below the work tree, and takes the realpath
+        spelled = std::move(asSpelled);
+      }
+    }
+
+    /** `path` of the environment, from `folder` when relative. */
+    static std::string from_(const std::string & folder, const std::string & path) {
+      return git_absolute_(path) ? path : folder + (folder.ends_with('/') ? "" : "/") + path;
+    }
+
+    /** `path` of the environment, from the folder git runs in when relative. */
+    static std::string inRoot_(const GitPlace & place, const std::string & path) { return from_(place.root, path); }
 
     std::shared_ptr<const GitPlace> find_() const {
       for (const std::optional<std::string> * path :

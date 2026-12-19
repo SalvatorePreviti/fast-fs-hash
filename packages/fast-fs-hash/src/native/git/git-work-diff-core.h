@@ -72,8 +72,8 @@ namespace fast_fs_hash {
       },
       work_(repository, asked_, pool, &options) {}
 
-    /** The answer into `out`; false where only git can tell. */
-    bool run(std::string & out) {
+    /** The answer into `out`, `config` git diff's; false where only git can tell. */
+    bool run(std::string & out, const GitDiffConfig & config) {
       if (!this->work_.gather()) {
         return false;
       }
@@ -86,7 +86,7 @@ namespace fast_fs_hash {
         return this->readBlob_(record, blob);
       };
       return git_diff_write_(
-        this->repository_, this->work_.objects(), this->options_, this->changes_, disk, &this->pool_, out
+        this->repository_, this->work_.objects(), this->options_, config, this->changes_, disk, &this->pool_, out
       );
     }
 
@@ -423,13 +423,17 @@ namespace fast_fs_hash {
   inline bool git_diff_run(
     GitRepository & repository, const GitDiffOptions & options, ThreadPool * pool, std::string & out
   ) {
+    const std::optional<GitDiffConfig> config = git_diff_config_(repository);
+    if (!config) {
+      return false;
+    }
     if (options.side == GitDiffSide::WORK_TREE) {
-      return pool != nullptr && GitWorkDiff(repository, options, *pool).run(out);
+      return pool != nullptr && GitWorkDiff(repository, options, *pool).run(out, *config);
     }
     GitRepositoryObjects objects;
     GitDiffOptions named = options;
     return objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) && git_diff_resolve_(objects, named) &&
-      GitTreeDiff(repository, objects, named).run(out, pool);
+      GitTreeDiff(repository, objects, named).run(out, pool, *config);
   }
 
 }  // namespace fast_fs_hash

@@ -597,8 +597,11 @@ system config of the first `git` on `PATH`: Apple's `/usr/bin/git` first reads i
 Cellar), or the file `GIT_CONFIG_SYSTEM` names in its place; none on Windows nor under `GIT_CONFIG_NOSYSTEM` (a git
 built with another sysconfdir, as Nix builds it, needs `GIT_CONFIG_SYSTEM`). Then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
 `~/.config/git/config`) then `~/.gitconfig`, then the repository's `config` (and `config.worktree` under its
-`extensions.worktreeConfig` where it sets a `core.repositoryformatversion`, as git takes no extension without one), later
-files winning. Each `include.path` is read where it stands, a relative path from
+`extensions.worktreeConfig` where it sets a `core.repositoryformatversion`, as git takes no extension without one), then
+the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs),
+later ones winning. None of these entries applies where git fails whatever it is asked (on their count, a key or the
+quoting, or on a `core.bare` among them or a `GIT_CONFIG_NOSYSTEM` that is no boolean), nor where one is not UTF-8; a
+relative `include.path` among them, where git fails too, is skipped alone. Each `include.path` is read where it stands, a relative path from
 its file's folder, `~/` the home (an include 10 levels deep is the last followed, where git stops with an error), and
 so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
 work tree, as git decides it (a `gitdir:` pattern matches the git directory's real path or the spelling the watcher
@@ -606,7 +609,7 @@ was given; another condition never holds). An included file is checked as the ot
 `HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
 repository's rules. A file git tracks is not ignored by git, though its rules match it: with `gitTracked: true`
 each work tree's index is read and such a file is watched as `files` are (see below); without, it is not watched. `HOME`,
-`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` are read from the `env` option when the watcher is made or the snapshot
+`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT` with the keys and values it counts, `GIT_CONFIG_PARAMETERS`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` are read from the `env` option when the watcher is made or the snapshot
 function called; it replaces `process.env` whole (a variable it lacks is unset), so a service can apply each client's
 git config. Unset, they are the calling thread's `process.env` (a worker's own). Each file is read as the watcher
 first needs it. A `.gitignore` in a watched tree is read again when it changes: what it now ignores is reported
@@ -782,28 +785,36 @@ const staged = await repository.diff({ to: { index: true }, format: "name-status
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
-| Option      | Default       | Meaning                                                                                        |
-| ----------- | ------------- | ---------------------------------------------------------------------------------------------- |
-| `from`      | `"HEAD"`      | the old side, a revision                                                                       |
-| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`           |
-| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                              |
-| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N` |
-| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"` or `"raw-numstat"` (lines added, removed) |
-| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                  |
-| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                   |
-| `folders`   | everything    | files and folders, literal names from the top; `[]` lists nothing                              |
+| Option      | Default       | Meaning                                                                                                   |
+| ----------- | ------------- | --------------------------------------------------------------------------------------------------------- |
+| `from`      | `"HEAD"`      | the old side, a revision                                                                                  |
+| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                      |
+| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                         |
+| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`            |
+| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"` |
+| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                             |
+| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                              |
+| `folders`   | everything    | files and folders, literal names from the top; `[]` lists nothing                                         |
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
-whose stat alone moved is left out. The answer is `null` where a revision names no object there is (a partial clone),
+whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
+where git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` (one bare, an algorithm git has
+not, an `:(optional)` order file whose stat fails but for its absence; git's failure on its other `diff.*` values is
+not checked), where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or relative with no work
+tree, where a revision names no object there is (a partial clone),
 where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
-file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, are also `null`, where a file is counted, in a repository with
+file that a filter, an encoding or a CRLF rule converts would decide. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
+`git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
-renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, for
-a file so converted, and for a submodule with no commit checked out or checked out at
-the old side's commit.
+renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where
+no `git` on `PATH` tells where the system's config is (never told on Windows; `GIT_CONFIG_SYSTEM` and
+`GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), for
+a file so converted, and for a submodule with no commit checked out or checked out at the old side's commit;
+`"hunks"` also where `diff.indentHeuristic` is false, and for a submodule where the last value of
+`diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
 
 ### Dispose
 

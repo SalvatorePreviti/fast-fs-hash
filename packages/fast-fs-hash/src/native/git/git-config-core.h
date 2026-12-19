@@ -43,12 +43,8 @@ namespace fast_fs_hash {
   /** A repository's config entries in the order git reads them, those of the files `of` names, in its settings; null
    *  where git fails or only git can tell. */
   inline std::shared_ptr<const GitSettings> git_config_run(GitRepository & repository, GitConfigFiles of) {
-    const GitEnv & env = repository.env;
     std::shared_ptr<const GitSettings> settings = repository.openWhole(of);
-    if (
-      settings == nullptr ||
-      (of == GitConfigFiles::ALL && !env.hasConfigSystemFile && !env.noSystem && repository.systemUnknown())
-    ) {
+    if (settings == nullptr || (of == GitConfigFiles::ALL && !repository.systemKnown())) {
       return nullptr;
     }
     for (const auto & [key, value] : settings->entries.list) {

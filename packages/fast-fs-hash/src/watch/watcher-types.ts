@@ -166,9 +166,13 @@ export interface WatchOptions {
    * case. Git's config, found by {@link WatchOptions.env} as the watcher is made: the system config of the `git` on
    * `PATH`, or `GIT_CONFIG_SYSTEM` in its place (none under `GIT_CONFIG_NOSYSTEM`), `GIT_CONFIG_GLOBAL` else the XDG
    * `git/config` then `~/.gitconfig`, then the repository's `config` and, under its `extensions.worktreeConfig` with a
-   * `core.repositoryformatversion`, `config.worktree`, later files winning, each `include.path` read where it stands
-   * and each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds
-   * (`HEAD` checked as the config is). Each file is read as the watcher first needs it; a `.gitignore`
+   * `core.repositoryformatversion`, `config.worktree`, then the entries of `GIT_CONFIG_COUNT` and of
+   * `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), later ones winning, each `include.path` read
+   * where it stands and each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:`
+   * condition holds (`HEAD` checked as the config is). None of the environment's entries applies where git fails
+   * whatever it is asked (on their count, a key or the quoting, or on a `core.bare` among them or a
+   * `GIT_CONFIG_NOSYSTEM` that is no boolean), nor where one is not UTF-8; a relative `include.path` among them, where
+   * git fails too, is skipped alone. Each file is read as the watcher first needs it; a `.gitignore`
    * in a watched tree is read again when it changes, what it now ignores reported deleted and what it lets in created
    * and watched, and so is a `.git` made or removed in a watched folder; the files no event of the trees reaches (a
    * `.gitignore` a rule ignores, a root's parent folders, the git directory, `core.excludesFile`, git's config) are
@@ -181,7 +185,8 @@ export interface WatchOptions {
   /**
    * The environment git's config is found by for {@link WatchOptions.gitignore}, read as the watcher is made: `HOME`
    * (on Windows, unset, `USERPROFILE`), `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
-   * `GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` (whose `git`'s system files are read).
+   * `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT` with the keys and values it counts, `GIT_CONFIG_PARAMETERS`,
+   * `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` (whose `git`'s system files are read).
    * It replaces `process.env` whole, names matched exactly. Default the calling thread's `process.env`.
    */
   env?: Readonly<Record<string, string | undefined>> | undefined;

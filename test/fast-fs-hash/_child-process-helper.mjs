@@ -25,12 +25,14 @@
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
+ *   ignored-no-descriptor: prints isIgnored of a/f and a/ with no descriptor left, then of a/f with them back.
+ *   ignored-here: prints isIgnored of each name against the working directory.
  *   watch-ref: starts a watcher and reports ready, then lets the event loop decide.
  *              Whether this process exits on its own is the assertion — keepalive
  *              is only observable in a process the test runner does not hold open.
  */
 
-import { cloneTree, digestFile, FileHashCache, threadPoolTrim, watch } from "fast-fs-hash";
+import { cloneTree, digestFile, FileHashCache, GitRepository, threadPoolTrim, watch } from "fast-fs-hash";
 
 const args = JSON.parse(process.argv[2]);
 
@@ -130,6 +132,29 @@ if (args.mode === "watch-close-then-start") {
   void b.close();
   const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify({ backend, codes })}\n`);
+}
+
+if (args.mode === "ignored-here") {
+  console.log(JSON.stringify(new GitRepository({ root: args.dir }).isIgnoredSync(args.names)));
+}
+
+if (args.mode === "ignored-no-descriptor") {
+  const { closeSync, openSync } = await import("node:fs");
+  const ignored = (repository, name) => repository.isIgnoredSync([`${args.dir}/${name}`]);
+  const repository = new GitRepository({ root: args.dir, revalidate: false });
+  ignored(repository, "top"); // the config and the top's rules read
+  const fds = [];
+  try {
+    for (;;) {
+      fds.push(openSync("/dev/null", "r"));
+    }
+  } catch {
+    // EMFILE: every descriptor taken
+  }
+  const answers = [ignored(repository, "a/f"), ignored(repository, "a/")];
+  fds.forEach((fd) => closeSync(fd));
+  answers.push(ignored(new GitRepository({ root: args.dir }), "a/f"));
+  console.log(JSON.stringify(answers));
 }
 
 if (args.mode === "watch-limit") {

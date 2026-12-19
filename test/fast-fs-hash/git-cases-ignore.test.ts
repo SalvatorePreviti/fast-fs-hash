@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -86,6 +88,146 @@ describe("GitRepository.isIgnored", () => {
     const all = rules.flatMap(([, ignored, kept], i) => [...ignored, ...kept].map((name) => `s${i}/${name}`));
     const ignored = rules.flatMap(([, names], i) => names.map((name) => `s${i}/${name}`));
     expect(await cases.expectIgnored(dir, all)).toEqual(ignored);
+  });
+
+  it("judges a folder asked with a `/` at its end also as the path with its `/`, by the rules above and its own", async () => {
+    const dir = cases.init();
+    for (const name of ["inner", "nest", "keepnest"]) {
+      cases.git(dir, "init", "-q", name);
+    }
+    cases.puts(dir, {
+      ".gitignore":
+        "all/*\ngone/*\nfile/*\nglob/**\n**/deep/*\ndirs/*/\ngonedirs/*/\nfiledirs/*/\nneg/*\n!neg/\nover/*\nnest/*\n",
+      ".git/info/exclude": "excluded/*\n",
+      "all/f": "",
+      file: "",
+      "glob/f": "",
+      "in/deep/f": "",
+      "dirs/f": "",
+      filedirs: "",
+      "neg/f": "",
+      "b/.gitignore": "*\n!x\n",
+      "b/x/f": "",
+      "own/.gitignore": "*\n",
+      "own2/.gitignore": "/*\n",
+      "ownd/.gitignore": "*/\n",
+      "ownnot/.gitignore": "*.c\n",
+      "over/.gitignore": "!*\n",
+      "excluded/f": "",
+      "inner/.gitignore": "*\n",
+      "keepnest/.git/info/exclude": "*\n",
+      "left/.git": "gitdir: ../none\n",
+      "left/.gitignore": "*\n",
+    });
+    const names = ["all", "all/", "all/f", "gone/", "file/", "glob/", "in/deep/", "deep/", "dirs/", "gonedirs/"];
+    names.push("filedirs/", "neg", "neg/", "b/x", "b/x/", "own", "own/", "own2/", "ownd/", "ownnot/", "over/");
+    names.push("excluded/", "inner", "inner/", "nest/", "keepnest/", "left/");
+    expect(await cases.expectIgnored(dir, names)).toEqual([
+      "all/",
+      "all/f",
+      "gone/",
+      "file/",
+      "glob/",
+      "in/deep/",
+      "deep/",
+      "dirs/",
+      "neg/",
+      "b/x/",
+      "own/",
+      "own2/",
+      "ownd/",
+      "excluded/",
+      "inner/",
+      "nest/",
+      "left/",
+    ]);
+    // A folder-only line of its own alone, none above
+    const lone = cases.init();
+    cases.puts(lone, { "ownd/.gitignore": "*/\n" });
+    expect(await cases.expectIgnored(lone, ["ownd", "ownd/", "gone/"])).toEqual(["ownd/"]);
+  });
+
+  it("judges the work tree's top by the lines of stars alone, whichever way it is asked", async () => {
+    const dir = cases.init();
+    cases.puts(dir, { "all/f": "" });
+    const asked = [".", "./", "all/..", dir, `${dir}/`];
+    const rows: readonly (readonly [rules: string, exclude: string, ignored: boolean])[] = [
+      ["*", "", true],
+      ["**", "", true],
+      ["*\n!/\n!*/\n!/*\n!**/*", "", true],
+      ["*\n!*", "", false],
+      ["/*\n/**\n**/*\n/\n//\n*/\n?\nall", "", false],
+      ["!all", "*", true],
+      ["!*", "*", false],
+      ["", "", false],
+    ];
+    for (const [rules, exclude, ignored] of rows) {
+      cases.puts(dir, { ".gitignore": `${rules}\n`, ".git/info/exclude": `${exclude}\n` });
+      expect([rules, exclude, await cases.expectIgnored(dir, asked)]).toEqual([rules, exclude, ignored ? asked : []]);
+    }
+  });
+
+  it("takes a line of a `/` alone for a folder with no name: one asked with its `/`, when on disk", async () => {
+    const dir = cases.init();
+    cases.puts(dir, {
+      "own/.gitignore": "/\n",
+      "own/in/f": "",
+      "kept/.gitignore": "*\n!/\n",
+      "back/.gitignore": "/\n!/\n",
+    });
+    expect(await cases.expectIgnored(dir, ["own", "own/", "own/in/", "own/gone/", "kept/", "kept/f", "back/"])).toEqual(
+      ["own/", "own/in/", "kept/f"],
+    );
+  });
+
+  it("takes a path ending in `/.` or `/..` for the folder it leads to, with its `/`", async () => {
+    const dir = cases.init();
+    cases.puts(dir, { ".gitignore": "all/*\ngone/\ndot./*\n", "all/b/f": "", file: "" });
+    const asked = [
+      "all",
+      "all/.",
+      "all/b/..",
+      "all/b/../.",
+      "all/gone/..",
+      "gone",
+      "gone/.",
+      "gone/x/..",
+      "dot.",
+      "file/.",
+    ];
+    const ignored = ["all/.", "all/b/..", "all/b/../.", "all/gone/..", "gone/.", "gone/x/.."];
+    expect(await cases.expectIgnored(dir, asked)).toEqual(ignored);
+
+    // Against the working directory
+    const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
+    const names = [".", "./", "b/..", "..", "b"];
+    const own = spawnSync(process.execPath, [helper, JSON.stringify({ mode: "ignored-here", dir, names })], {
+      cwd: `${dir}/all`,
+      encoding: "utf8",
+      env: cases.env,
+      timeout: 20_000,
+    });
+    const said = spawnSync("git", ["check-ignore", "--no-index", ...names], {
+      cwd: `${dir}/all`,
+      encoding: "utf8",
+      env: cases.env,
+    });
+    expect(said.stdout.trim().split("\n")).toEqual([".", "./", "b/..", "b"]);
+    expect(JSON.parse(own.stdout)).toEqual([true, true, true, false, true]);
+  });
+
+  it.skipIf(isWindows)("tells nothing of a folder whose .gitignore fails to be read, nor of what it holds", () => {
+    const dir = cases.init();
+    cases.puts(dir, { "a/.gitignore": "f\n", "a/f": "", top: "" });
+    const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
+    const args = [process.execPath, helper, JSON.stringify({ mode: "ignored-no-descriptor", dir })];
+    const r = spawnSync("sh", ["-c", 'ulimit -n 64 && exec "$0" "$1" "$2"', ...args], {
+      encoding: "utf8",
+      env: cases.env,
+      timeout: 20_000,
+    });
+
+    expect(JSON.parse(r.stdout)).toEqual([[null], [null], [true]]);
   });
 
   it("finds no rule in a file of UTF-16, with a mark or in big-endian order", async () => {

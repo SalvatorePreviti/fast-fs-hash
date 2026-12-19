@@ -16,10 +16,10 @@ export interface GitRepositoryOptions {
    *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}. Default `true`.
    *
    *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored} and
-   *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path and
-   *  what that folder is, which grow with the folders asked about, to a bound when `true`. Read at each call in both
-   *  cases: the index, the refs, the objects, the attributes files, the ignore files of {@link GitRepository.untracked}
-   *  and the paths asked about. */
+   *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path, of
+   *  the path itself asked as a folder (`x/`), and what that folder is, which grow with the folders asked about, to a
+   *  bound when `true`. Read at each call in both cases: the index, the refs, the objects, the attributes files, the
+   *  ignore files of {@link GitRepository.untracked} and any other path asked about. */
   revalidate?: boolean | undefined;
 }
 
@@ -179,8 +179,12 @@ export interface GitWorktree {
  *  - `"name-status"`: the status, then the name;
  *  - `"numstat"`: the lines added and removed, `-` and `-` for a binary file, then the name, or an empty field, the old
  *    name and the new one (`--numstat`);
- *  - `"raw-numstat"`: every `"raw"` change, then every `"numstat"` one (`--raw --numstat`). */
-export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat";
+ *  - `"raw-numstat"`: every `"raw"` change, then every `"numstat"` one (`--raw --numstat`);
+ *  - `"hunks"`: each `"name-status"` change, then a line for each hunk as `git diff -U0 --inter-hunk-context=0`
+ *    heads it, up to the function name: `@@ -<start>[,<count>] +<start>[,<count>] @@\n`. None for a binary file, a
+ *    mode alone or an unmerged one in the index; a type change has those of the old file deleted, then of the new one
+ *    added. */
+export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks";
 
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {

@@ -21,8 +21,24 @@ function parsed(dir: string, revision: string): string | null {
   return /^[0-9a-f]{40,64}$/.test(told) ? told : null;
 }
 
-/** A repository of two commits, a merge, tags of each kind, a submodule and names that could be ids. */
-function names(formats?: readonly string[]): { dir: string; first: string; head: string } {
+interface Names {
+  readonly dir: string;
+  readonly first: string;
+  readonly head: string;
+}
+
+const made = new Map<string, Names>();
+
+/** A repository of two commits, a merge, tags of each kind, a submodule and names that could be ids: made once per
+ *  format (some thirty git processes), each call given a copy of its own to change. */
+function names(formats: readonly string[] = FORMATS[0]![1]): Names {
+  const key = formats.join(" ");
+  const once = made.get(key) ?? make(formats);
+  made.set(key, once);
+  return { ...once, dir: git.copy(once.dir) };
+}
+
+function make(formats: readonly string[]): Names {
   const dir = git.init(formats);
   mkdirSync(join(dir, "a/b"), { recursive: true });
   for (const [name, content] of Object.entries({ "a/b/f": "1", "a/g": "2", "a.x": "3", top: "3", "a-b": "" })) {

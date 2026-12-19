@@ -382,6 +382,43 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     },
   );
 
+  it("lists in name order, as git status does, where diff.orderFile names a file", () => {
+    const dir = init(...format);
+    put(dir, { "a.c": "1\n", "b.h": "1\n", "c.c": "1\n" });
+    commitAll(dir);
+    put(dir, { "a.c": "22\n", "b.h": "22\n" });
+    git(dir, ["add", "a.c", "b.h"]);
+    put(dir, { "a.c": "333\n", ".git/ord": "*.h\n" });
+    git(dir, ["config", "diff.orderFile", ".git/ord"]);
+    expect(printed(dir, { untracked: "no" })).toEqual(["MM a.c", "M  b.h", ""]);
+    expect(changed(dir, { untracked: "no" })).toEqual(["MM a.c", "M  b.h", ""]);
+  });
+
+  it("reads git's default excludes file where core.excludesFile is an empty :(optional)", () => {
+    const dir = init(...format);
+    put(dir, { "x.log": "1\n", "../xdg/git/ignore": "*.log\n" });
+    onTestFinished(() => rmSync(join(TMP_DIR, "xdg"), { recursive: true, force: true }));
+    git(dir, ["config", "core.excludesFile", ":(optional)"]);
+    expect(printed(dir)).toEqual([""]);
+    expect(changed(dir)).toEqual([""]);
+    if (!isWindows) {
+      // the null device is there: an empty file, not the default one
+      git(dir, ["config", "core.excludesFile", ":(optional)/dev/null"]);
+      expect(printed(dir)).toEqual(["?? x.log", ""]);
+      expect(changed(dir)).toEqual(["?? x.log", ""]);
+    }
+    // a path through a file fails git; once that file is a folder without it, it is missing: the default file is read
+    put(dir, { "a.c": "1\n" });
+    git(dir, ["config", "core.excludesFile", ":(optional)a.c/x"]);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    expect(() => printed(dir)).toThrow();
+    expect(repository.changesSync()).toBeNull();
+    rmSync(join(dir, "a.c"));
+    mkdirSync(join(dir, "a.c"));
+    expect(printed(dir)).toEqual([""]);
+    expect(lines(repository.changesSync())).toEqual([""]);
+  });
+
   it("gives nothing of a work tree as committed, the main one or a linked one", () => {
     const dir = init(...format);
     put(dir, { "a/b/c": "1\n", "a/d": "1\n", e: "1\n" });

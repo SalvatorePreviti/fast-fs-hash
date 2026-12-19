@@ -173,7 +173,7 @@ namespace fast_fs_hash {
 
     bool head_() {
       GitTreeDiff tree(this->repository_, this->objects_, this->diff_);
-      return this->forDiff_ ? tree.collect(this->records_) : tree.run(this->staged_, nullptr);
+      return this->forDiff_ ? tree.collect(this->records_) : tree.run(this->staged_, nullptr, GitDiffConfig());
     }
 
     GitEntryJudge & judge_(int thread) {
