@@ -712,8 +712,8 @@ There is no answer where
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
 - for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` against the work tree: there is no
   work tree, or `core.worktree` puts it elsewhere than where its `.git` is; for `diff` to the index: there is no work tree;
-- for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an
-  include only git can follow.
+- for all but `info`, the refs, `worktrees` and, where no object is replaced, the methods on revisions: a config file
+  cannot be read or parsed, or has an include only git can follow.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`. A repository git refuses for its owner (`safe.directory`) is read, and so is
@@ -818,7 +818,8 @@ not checked), where the last `diff.orderFile` names a file git cannot read and a
 tree, where a revision names no object there is (a partial clone),
 where there is no merge base or more than one,
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the index or the work
-tree under `core.sparseCheckout` lines are counted or `renames` asked and the blob of a changed file is replaced,
+tree under `core.sparseCheckout` lines are counted, or deleted files compared with added ones for `renames`, and the blob the index
+has of a changed file is replaced,
 where against the work tree or the index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as

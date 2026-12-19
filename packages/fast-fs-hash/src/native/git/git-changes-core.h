@@ -321,7 +321,8 @@ namespace fast_fs_hash {
           [this](const std::string & name, std::string & text) {
             return this->copies_->copy(this->objects_.index.copyOf(name), name, text);
           },
-          !this->forDiff_
+          *this->copies_,
+          this->forDiff_ ? GitEntryJudge::As::INDEX : GitEntryJudge::As::STATUS
         );
       }
       return *judge;

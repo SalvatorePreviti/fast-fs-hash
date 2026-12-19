@@ -34,6 +34,29 @@ namespace fast_fs_hash {
     return file.empty() || git_absolute_(file) ? file : (inside ? settings.top : root) + "/" + file;
   }
 
+  /** What git reads other objects for in `repository`, of `settings`, into `out`; false where it fails to tell. */
+  inline bool git_replacements_(GitRepository & repository, const GitSettings & settings, GitReplacements & out) {
+    if (!repository.env.replaceBase) {
+      return true;
+    }
+    GitFileStamp none = repository.unreplacing();
+    const bool read = GitRefStore(settings).replacements(*repository.env.replaceBase, out, none);
+    repository.unreplacing(none);
+    if (read && out.empty()) {
+      return true;
+    }
+    // Any file of the config may turn them off, and only here is it worth reading whole
+    const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL);
+    if (whole == nullptr || !whole->config.replaceRefs) {
+      return false;
+    }
+    if (!*whole->config.replaceRefs) {
+      out = {};
+      return true;
+    }
+    return read;
+  }
+
   /** One call's reads of a repository's objects and of its index. */
   class GitRepositoryObjects : NonCopyable {
    public:
@@ -60,27 +83,11 @@ namespace fast_fs_hash {
         env.graftFile ? git_from_where_it_runs_(*this->settings, *env.graftFile) : place.commonDir + "/info/grafts";
       this->shallow =
         env.shallowFile ? git_from_where_it_runs_(*this->settings, *env.shallowFile) : place.commonDir + "/shallow";
-      GitObjectStore::ReadReplacements replacements;
-      if (env.replaceBase) {
-        replacements = [&repository, settings = this->settings, base = *env.replaceBase](GitReplacements & out) {
-          const bool read = GitRefStore(*settings).replacements(base, out);
-          if (read && out.empty()) {
-            return true;
-          }
-          // Any file of the config may turn them off, and only here is it worth reading whole
-          const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL);
-          if (whole == nullptr || !whole->config.replaceRefs) {
-            return false;
-          }
-          if (!*whole->config.replaceRefs) {
-            out = {};
-            return true;
-          }
-          return read;
-        };
-      }
-      this->store =
-        std::make_unique<GitObjectStore>(place.objects, env.alternates, this->oidSize, std::move(replacements));
+      this->store = std::make_unique<GitObjectStore>(
+        place.objects, env.alternates, this->oidSize, [&repository, settings = this->settings](GitReplacements & out) {
+          return git_replacements_(repository, *settings, out);
+        }
+      );
       return true;
     }
 
@@ -161,11 +168,36 @@ namespace fast_fs_hash {
         return GitIndexCopy::READ;  // git holds it without a file
       }
       GitObject blob;
-      if (!store->read(oid, blob) || blob.type != GIT_OBJECT_BLOB) {
+      if (!store->read(oid, blob)) {
         return GitIndexCopy::UNKNOWN;
+      }
+      if (blob.type != GIT_OBJECT_BLOB) {
+        return GitIndexCopy::NONE;  // as git has it of a blob replaced by another object
       }
       text.assign(reinterpret_cast<const char *>(blob.bytes.get()), blob.size);
       return GitIndexCopy::READ;
+    }
+
+    /** Makes `oid` the id of what git reads for it; false where git fails to, or only git can tell. */
+    bool real(uint8_t * oid) {
+      const std::scoped_lock lock(this->mutex_);
+      if (!this->plain_) {  // the refs tell, also of objects only git can open
+        GitReplacements some;
+        this->plain_ = this->store_ != nullptr
+          ? this->store_->plain()
+          : git_replacements_(*this->repository_, *this->settings_, some) && some.empty();
+      }
+      if (*this->plain_) {
+        return true;
+      }
+      GitObjectStore * const store = this->opened_();
+      const uint8_t * const read = store != nullptr && !store->plain() ? store->real(oid) : nullptr;
+      GitObject object;
+      if (read == nullptr || (read != oid && !store->readSize(oid, object))) {
+        return false;
+      }
+      std::memmove(oid, read, store->oidSize());
+      return true;
     }
 
    private:
@@ -202,18 +234,20 @@ namespace fast_fs_hash {
     }
 
     GitObjectStore * opened_() {
-      if (this->repository_ != nullptr) {
-        if (this->objects_.open(*this->repository_, std::move(this->settings_))) {
+      if (this->repository_ != nullptr && !this->asked_) {
+        this->asked_ = true;
+        if (this->objects_.open(*this->repository_, this->settings_)) {
           this->store_ = this->objects_.store.get();
         }
-        this->repository_ = nullptr;
       }
       return this->store_;
     }
 
-    GitRepository * repository_ = nullptr;  // until opened
+    GitRepository * repository_ = nullptr;  // null: store_ was given
     std::shared_ptr<const GitSettings> settings_;
     std::mutex mutex_;  // the rest
+    bool asked_ = false;  // objects_ to open
+    std::optional<bool> plain_;  // whether nothing is replaced, once asked
     GitRepositoryObjects objects_;
     GitObjectStore * store_ = nullptr;
   };

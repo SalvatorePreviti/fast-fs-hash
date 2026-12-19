@@ -742,7 +742,7 @@ namespace fast_fs_hash {
       return copies.copy(objects.index.copyOf(name), name, text);
     };
     const GitFileStamp stamp = git_stamp_(repository.indexFile(settings, options.indexFile), false);
-    GitEntryJudge judge(repository, settings, settings.top, stamp, inIndex, false);
+    GitEntryJudge judge(repository, settings, settings.top, stamp, inIndex, copies, GitEntryJudge::As::INDEX);
     for (GitDiffRecord & record : changes.list) {
       const std::string name(changes.nameOf(record));
       const GitIndexTable::Entry * const entry = objects.index.fileOf(name);
@@ -779,7 +779,7 @@ namespace fast_fs_hash {
     const auto contents = [&](const std::vector<std::string> & names) {
       return git_diff_contents_(repository, objects, options, names);
     };
-    return options.detect == GitDetect::NONE ||
+    return !GitRenames::pairs(changes, options.detect) ||
       (git_diff_own_(repository, objects, options, changes) &&
        GitRenames(*objects.store, changes, options.detect, options.renameLimit, contents, disk).run());
   }
@@ -797,6 +797,7 @@ namespace fast_fs_hash {
     ThreadPool * pool,
     std::string & out
   ) {
+    const bool paired = GitRenames::pairs(changes, options.detect);
     if (!git_diff_renames_(repository, objects, options, changes, disk)) {
       return false;
     }
@@ -811,7 +812,7 @@ namespace fast_fs_hash {
     std::vector<std::vector<GitHunk>> hunks(options.format == GIT_DIFF_HUNKS ? changes.list.size() : 0);
     if (
       git_diff_counts_(options.format) &&
-      ((options.detect == GitDetect::NONE && !git_diff_own_(repository, objects, options, changes)) ||
+      ((!paired && !git_diff_own_(repository, objects, options, changes)) ||
        !GitDiffCounts(repository, objects, options, config, changes, disk, hunks.empty() ? nullptr : &hunks).run(pool))
     ) {
       return false;

@@ -113,12 +113,21 @@ namespace fast_fs_hash {
       contents_(std::move(contents)),
       disk_(std::move(disk)) {}
 
-    /** Marks each rename and copy in the records; false where only git can tell. */
+    /** Whether `changes` hold an added file and one it may come from: else git reads none of them. */
+    static bool pairs(const GitDiffRecords & changes, GitDetect detect) {
+      const bool copies = detect == GitDetect::COPIES;
+      return detect != GitDetect::NONE && std::ranges::any_of(changes.list, isAdded_) &&
+        std::ranges::any_of(changes.list, [copies](const GitDiffRecord & record) {
+               return isSource_(record, copies);
+             });
+    }
+
+    /** Marks each rename and copy in the records, of which some pairs(); false where only git can tell. */
     bool run() {
       for (uint32_t i = 0; i < this->records_.size(); ++i) {
         const GitDiffRecord & record = this->records_[i];
-        const bool added = record.fromMode == 0;
-        if (added ? record.toMode == 0 : record.status != 'D' && !this->copies_) {
+        const bool added = isAdded_(record);
+        if (!added && !isSource_(record, this->copies_)) {
           continue;
         }
         const uint32_t mode = added ? record.toMode : record.fromMode;
@@ -137,9 +146,6 @@ namespace fast_fs_hash {
             }
           );
       }
-      if (this->sources_.empty() || this->added_.empty()) {
-        return true;
-      }
       this->matchSame_();
       this->dropMatched_();
       if (!this->copies_) {
@@ -156,6 +162,11 @@ namespace fast_fs_hash {
     }
 
    private:
+    static bool isAdded_(const GitDiffRecord & record) { return record.fromMode == 0 && record.toMode != 0; }
+    static bool isSource_(const GitDiffRecord & record, bool copies) {
+      return record.fromMode != 0 && (record.status == 'D' || copies);
+    }
+
     /** How many of a file's bytes are in chunks of one hash. */
     struct Span {
       uint32_t hash;

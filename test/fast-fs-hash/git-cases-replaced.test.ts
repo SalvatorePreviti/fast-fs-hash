@@ -1,11 +1,12 @@
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 
-import type { GitDiffOptions } from "fast-fs-hash";
+import type { GitDiffOptions, GitFileStatus } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
 
 const cases = new GitCases("git-cases-replaced");
+const isWindows = process.platform === "win32";
 
 afterAll(() => cases.clean());
 
@@ -203,6 +204,76 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     await expectAnswers(repo);
   });
 
+  it.skipIf(isWindows)("compares a link with what its blob is replaced by, whatever then decides", async () => {
+    const repo = made(init);
+    const dir = repo.dir;
+    const link = `${dir}/l`;
+    const point = (to: string, time: number) => {
+      rmSync(link, { force: true });
+      symlinkSync(to, link);
+      lutimesSync(link, time, time);
+    };
+    const told = async (state: GitFileStatus, changes: readonly string[]) => {
+      await cases.expectStates(dir, { l: state });
+      expect(await cases.expectChanges(dir)).toEqual(changes);
+      await cases.expectDiff(dir, { format: "raw" });
+      await cases.expectDiff(dir, { format: "numstat" });
+    };
+    point("b", 1);
+    cases.git(dir, "add", "l");
+    cases.git(dir, "commit", "-q", "-m", "link");
+    replace(repo, cases.git(dir, "rev-parse", "HEAD:l"), cases.blob(dir, "c"));
+    await told("clean", []); // by its stat alone
+    utimesSync(`${dir}/.git/index`, 1, 1);
+    await told("modified", [" M l"]); // as new as the index
+    utimesSync(`${dir}/.git/index`, 9, 9);
+    lutimesSync(link, 5, 5);
+    await told("modified", [" M l"]);
+    point("c", 5);
+    await told("clean", []);
+    point("a", 1);
+    cases.git(dir, "add", "l");
+    replace(repo, cases.git(dir, "rev-parse", ":l"), cases.blob(dir, "d"));
+    await told("clean", ["M  l"]);
+    lutimesSync(link, 5, 5);
+    await told("modified", ["MM l"]);
+  });
+
+  it("compares a file with what its blob is replaced by for status(), by its id for changes()", async () => {
+    const repo = made(init);
+    const dir = repo.dir;
+    const told = async (state: GitFileStatus, changes: readonly string[]) => {
+      await cases.expectStates(dir, { c: state });
+      expect(await cases.expectChanges(dir)).toEqual(changes);
+      await cases.expectDiff(dir, { format: "raw" });
+    };
+    const write = (text: string, time: number) => {
+      writeFileSync(`${dir}/c`, text);
+      utimesSync(`${dir}/c`, time, time);
+    };
+    write("1\n2\n", 1);
+    writeFileSync(`${dir}/.gitattributes`, "c text=auto\n");
+    cases.git(dir, "add", "c", ".gitattributes");
+    cases.git(dir, "commit", "-q", "-m", "c");
+    const id = cases.git(dir, "rev-parse", "HEAD:c");
+    replace(repo, id, cases.blob(dir, "3\n4\n"));
+    utimesSync(`${dir}/.git/index`, 1, 1);
+    await told("clean", []); // as new as the index, git diff asks first by the id too
+    utimesSync(`${dir}/.git/index`, 9, 9);
+    write("1\n2\n", 5);
+    await told("modified", []);
+    write("3\n4\n", 5);
+    await told("clean", [" M c"]);
+    write("1\r\n2\r\n", 1);
+    cases.git(dir, "add", "c");
+    write("1\r\n2\r\n", 5);
+    await told("modified", []);
+    replace(repo, id, cases.blob(dir, "1\r\n2\r\n")); // git converts no file whose copy in the index has a CRLF
+    await told("clean", [" M c"]);
+    replace(repo, id, cases.git(dir, "rev-parse", "HEAD^{tree}")); // which git takes for no copy there
+    expect(await cases.expectChanges(dir)).toEqual([]);
+  });
+
   it("counts the file on disk for a replaced blob where git reads it: not one left unchecked, null in a sparse checkout", async () => {
     const repo = made(init);
     const dir = repo.dir;
@@ -216,6 +287,7 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     }
     cases.git(dir, "config", "core.sparseCheckout", "true");
     expect(cases.repository(dir).diffSync(staged)).toBeNull(); // by the patterns too, git reads the file
+    expect(await cases.expectDiff(dir, { ...staged, format: "raw", renames: true })).not.toBe(""); // nothing to pair
     expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", format: "numstat" })).toBe("3\t1\ta\0");
   });
 
@@ -322,6 +394,21 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     expect(cases.repository(dir).resolveSync(["HEAD"])).toEqual([ids[3]]);
   });
 
+  it("sees, kept between questions, what is replaced since, packed or not, and what no longer is", () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const kept = cases.repository(dir);
+    const count = () => kept.logSync()?.length;
+    cases.git(dir, "pack-refs", "--all");
+    expect([count(), count()]).toEqual([4, 4]);
+    replace(repo, ids[1]!, alone(repo));
+    expect(count()).toBe(3);
+    cases.git(dir, "pack-refs", "--all");
+    expect([count(), count()]).toEqual([3, 3]);
+    cases.git(dir, "update-ref", "-d", `refs/replace/${ids[1]}`);
+    expect([count(), count()]).toEqual([4, 4]);
+  });
+
   it("replaces by the refs GIT_REPLACE_REF_BASE names, and by none where the environment or the config turns it off", async () => {
     const repo = made(init);
     const { dir, ids } = repo;
@@ -366,6 +453,16 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     cases.git(dir, "config", "extensions.worktreeConfig", "true");
     cases.git(dir, "config", "--worktree", "core.useReplaceRefs", "false");
     expect(await logs({})).toBe(4);
+
+    cases.git(dir, "config", "--worktree", "--unset", "core.useReplaceRefs");
+    writeFileSync(file, '[includeIf "later:x"]\n\tpath = y\n');
+    const later = { ...cases.env, GIT_CONFIG_GLOBAL: file };
+    const says = await cases.ask(dir, ["log", "--format=%H"], later);
+    expect(says?.toString()).toBe(`${ids[3]}\n${ids[2]}\n${ids[1]}\n`);
+    const moment = cases.repository(dir, later);
+    expect([moment.logSync(), moment.resolveSync(["HEAD~1"])]).toEqual([null, [undefined]]); // only git can follow it
+    const none = cases.repository(dir, { ...later, GIT_REPLACE_REF_BASE: "refs/nosuch/" });
+    expect(none.logSync()).toHaveLength(4);
 
     const env = { ...cases.env, ...set("bogus") };
     const refused = [["log"], ["cat-file", "-p", "HEAD"], ["diff", "HEAD~1", "HEAD"], ["status"]];

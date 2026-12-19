@@ -459,7 +459,6 @@ namespace fast_fs_hash {
       const std::string & objects, const std::string & alternates, size_t oidSize, ReadReplacements replacements
     ) :
       oidSize_(oidSize), readReplacements_(std::move(replacements)), inflater_(::libdeflate_alloc_decompressor()) {
-      this->plain_ = !this->readReplacements_;
       this->addFolder_(objects, 0);
 #ifdef _WIN32
       static constexpr char SEPARATOR = ';';

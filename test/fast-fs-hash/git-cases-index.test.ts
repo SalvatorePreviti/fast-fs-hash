@@ -261,7 +261,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     const far = cases.git(dir, "rev-parse", "HEAD:far");
     const twice = cases.gitIn(dir, `040000 tree ${far}\tx\n040000 tree ${far}\ty\n`, "mktree");
     cases.git(dir, "update-ref", `refs/replace/${far}`, twice);
-    // In a process of its own first: a walk that does not end takes all memory too
+    // git lists the rest and says so on stderr alone. A process of its own: a walk without an end takes all memory too
     const code = `const { GitRepository } = require(${JSON.stringify(PACKAGE)});
       console.log(new GitRepository({ root: process.argv[1] }).trackedSync());`;
     const child = { env: cases.env, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" } as const;

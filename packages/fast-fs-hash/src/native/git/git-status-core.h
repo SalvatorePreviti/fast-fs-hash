@@ -536,15 +536,22 @@ namespace fast_fs_hash {
       GitCleaning how;  // its encoding valid while the judge lives
     };
 
-    /** `index`: its stamp, taken before it was read; `sizeTells`: a file of another size than the index recorded is
-     *  modified, as git status has it, whatever git makes of its content. */
+    /** Which git is answered for, where a file's stat does not tell. */
+    enum class As : uint8_t {
+      STATUS,  // git status: one of another size than the index recorded is modified, else its blob's id tells
+      INDEX,  // the blob's id tells, whatever git diff then finds
+      DIFF,  // git diff: its content tells, against what git reads for the index's blob
+    };
+
+    /** `index`: its stamp, taken before it was read; `objects`: those `inIndex` reads. */
     GitEntryJudge(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
       const GitFileStamp & index,
       GitInIndex inIndex,
-      bool sizeTells
+      GitIndexObjects & objects,
+      As as
     ) :
       folders(top),
       unchecked(top, settings.config),
@@ -552,7 +559,8 @@ namespace fast_fs_hash {
       settings_(settings),
       top_(top),
       inIndex_(std::move(inIndex)),
-      sizeTells_(sizeTells),
+      objects_(objects),
+      as_(as),
 #ifdef _WIN32
       indexSec_((index.mtime / 10000000ULL) - 11644473600ULL) {
     }  // git_stamp_'s FILETIME ticks
@@ -608,20 +616,34 @@ namespace fast_fs_hash {
         return GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
       }
       const bool otherSize = resized && indexedSize != 0;  // 0: git smudged a racily clean entry
-      if (otherSize && this->sizeTells_) {
+      if (otherSize && this->as_ == As::STATUS) {
         return GIT_STATUS_MODIFIED;
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
       const GitConversion by = this->conversion_(path, st);
-      if (otherSize && by.linesOnly() && by.lines == GitLineEnds::KEPT) {
-        return GIT_STATUS_MODIFIED;
-      }
-      Blob blob;
-      if (!this->blob_(path, st, by, entry.oid, blob)) {
-        return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
-      }
-      if (std::memcmp(blob.oid, entry.oid, oidSize) != 0) {
-        return GIT_STATUS_MODIFIED;
+      // What git reads for the entry's blob tells of a link, and to git diff of a file too, once it is not the entry's
+      const bool racy = !changed && !resized && !untrusted;
+      for (bool reads = st.link || (this->as_ == As::DIFF && !racy), again = false;; reads = again = true) {
+        uint8_t real[GIT_OID_MAX];
+        std::memcpy(real, entry.oid, oidSize);
+        if ((reads || by.lines == GitLineEnds::AUTO) && !this->objects_.real(real)) {
+          return GIT_STATUS_UNKNOWN;
+        }
+        const bool replaced = std::memcmp(real, entry.oid, oidSize) != 0;
+        if (!replaced && (again || (otherSize && by.linesOnly() && by.lines == GitLineEnds::KEPT))) {
+          return GIT_STATUS_MODIFIED;
+        }
+        const uint8_t * const old = reads ? real : entry.oid;
+        Blob blob;
+        if (!this->blob_(path, st, by, reads || !replaced ? old : nullptr, blob)) {
+          return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
+        }
+        if (std::memcmp(blob.oid, old, oidSize) == 0) {
+          break;
+        }
+        if (reads || this->as_ != As::DIFF) {
+          return GIT_STATUS_MODIFIED;
+        }
       }
       this->touched = resized || untrusted || entry.field(2) != st.mtimeSec ||
         (!config.checkStatMinimal &&
@@ -701,7 +723,8 @@ namespace fast_fs_hash {
     const GitSettings & settings_;
     const std::string & top_;
     GitInIndex inIndex_;
-    const bool sizeTells_;
+    GitIndexObjects & objects_;
+    const As as_;
     const uint64_t indexSec_;
     std::optional<GitConversions> conversions_;  // once a file's content must tell
   };
@@ -851,7 +874,7 @@ namespace fast_fs_hash {
         ? GitIndexCopy::UNKNOWN
         : copy;
     };
-    GitEntryJudge judge(repository, *settings, top, indexStamp, inIndex, false);
+    GitEntryJudge judge(repository, *settings, top, indexStamp, inIndex, objects, GitEntryJudge::As::DIFF);
     std::optional<GitIgnoreRules> indexed;  // not to keep: they hold what this index does
     if (ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {
           return (named.entry.extended & 0x4000) != 0 && named.name.ends_with(".gitignore");
