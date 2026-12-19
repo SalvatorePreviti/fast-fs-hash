@@ -1097,8 +1097,11 @@ namespace fast_fs_hash {
 
     /** A loose object's file: its type and size, a NUL, then its bytes, deflated as one. */
     bool inflateLoose_(const FileMap & map, GitObject & out, bool sizeOnly) {
+      // A guess, as most then inflate once; past what is cheap to have for nothing, its start, whose size tells the room
       size_t room = std::max<size_t>(map.size() * 4, 1024);
-      room = sizeOnly ? std::min(room, START_ROOM) : room;
+      if (room > (sizeOnly ? START_ROOM : KEPT_MAX)) {
+        room = START_ROOM;
+      }
       for (;;) {
         const std::shared_ptr<uint8_t> bytes = git_new_bytes_(room);
         if (!bytes) [[unlikely]] {
