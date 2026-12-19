@@ -172,11 +172,10 @@ namespace fast_fs_hash {
       }
       this->setTop_(state, folder, hasGit);
       if (!state.gitignoreRead) {
-        state.gitignoreRead = true;
+        state.gitignoreStamp = GitFileStamp();  // as the listing showed it
         state.gitignore = hasGitignore ? readRules_(folder + "/.gitignore", true, state.gitignoreStamp) : nullptr;
-        if (!hasGitignore) {
-          state.gitignoreStamp = GitFileStamp();  // as the listing showed it
-        }
+        // One listed and not found may be away with a folder above: read again when next needed.
+        state.gitignoreRead = !hasGitignore || state.gitignoreStamp.present;
       }
       const bool top = state.isTop == 1;
       if (top) {
@@ -684,12 +683,26 @@ namespace fast_fs_hash {
 
     Folder & folderLocked_(const std::string & folder) {
       Folder & state = this->folders_[folder];
+      if (state.isTop >= 0 && state.gitignoreRead) [[likely]] {
+        return state;
+      }
+      const bool hasGit = state.isTop < 0 && git_exists_(folder + "/.git");
+      GitFileStamp stamp;
+      std::shared_ptr<const IgnoreRules> rules;
+      if (!state.gitignoreRead) {
+        rules = readRules_(folder + "/.gitignore", true, stamp);
+      }
+      // A folder above renamed hides both: they are asked for again when next needed.
+      if (!hasGit && !stamp.present && !git_exists_(folder)) {
+        return state;
+      }
       if (state.isTop < 0) {
-        this->setTop_(state, folder, git_exists_(folder + "/.git"), true);
+        this->setTop_(state, folder, hasGit, true);
       }
       if (!state.gitignoreRead) {
         state.gitignoreRead = true;
-        state.gitignore = readRules_(folder + "/.gitignore", true, state.gitignoreStamp);
+        state.gitignore = std::move(rules);
+        state.gitignoreStamp = stamp;
       }
       return state;
     }
