@@ -25,6 +25,7 @@ namespace fast_fs_hash {
     std::vector<GitConfigEntry> entries;
     bool refused = false;  // git fails on them whatever it is asked, or their bytes are not known
     std::optional<bool> bare;  // core.bare, which here has its say after the repository's own
+    bool bareRefused = false;  // one is no boolean: but to list them, git fails
 
     void take(std::string key, std::optional<std::string> value) {
       constexpr std::string_view replaced = "\xef\xbf\xbd";  // what Node reads a byte that is not UTF-8 as

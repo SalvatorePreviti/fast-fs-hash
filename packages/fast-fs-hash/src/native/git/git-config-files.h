@@ -1248,7 +1248,9 @@ namespace fast_fs_hash {
     if (config.worktreeConfig) {
       git_config_read_(gitDir + "/config.worktree", config, reads, scope, GitConfigRole::WORKTREE);
     }
-    if (!env.config.refused && !env.config.entries.empty()) {
+    // Who answers though git fails leaves the entries out; GitConfigRefusals tells it to the others
+    const bool refused = env.config.refused || (scope.entries == nullptr && env.config.bareRefused);
+    if (!refused && !env.config.entries.empty()) {
       git_read_env_(env, config, reads, scope);
     }
   }
