@@ -8,6 +8,7 @@
 #define _FAST_FS_HASH_GIT_REPOSITORY_BINDING_H
 
 #include "core/AddonData.h"
+#include "core/napi-args.h"
 #include "git/GitRepository.h"
 #include "git/GitRepositoryWorker.h"
 #include "git/git-attribute-core.h"
@@ -48,7 +49,7 @@ namespace fast_fs_hash {
     }
     const auto list = value.As<Napi::Array>();
     const uint32_t n = list.Length();
-    out.reserve(n);
+    out.reserve(arg_room_(n));
     for (uint32_t i = 0; i < n; ++i) {
       out.push_back(git_text_(list.Get(i)));
     }

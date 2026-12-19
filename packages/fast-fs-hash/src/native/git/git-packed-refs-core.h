@@ -200,9 +200,10 @@ namespace fast_fs_hash {
       uint64_t size = 0;
     };
 
-    /** The file's bytes from `from` to `to`; empty, and the file not valid, where they are no longer there. */
-    std::string_view text_(uint64_t from, uint64_t to) {
-      const char * const text = this->view_.at(from, to - from);
+    /** The file's bytes from `from` to `to`; empty, and the file not valid, where they are no longer there or are more
+     *  than `most`. */
+    std::string_view text_(uint64_t from, uint64_t to, uint64_t most = GIT_LINE_MAX) {
+      const char * const text = to - from > most ? nullptr : this->view_.at(from, to - from);
       this->valid_ = this->valid_ && text != nullptr;
       return text == nullptr ? std::string_view() : std::string_view(text, static_cast<size_t>(to - from));
     }
@@ -298,8 +299,8 @@ namespace fast_fs_hash {
       if (this->end_ == 0) {
         return true;
       }
-      if (this->end_ / LOOKUP_BYTES < this->names_) {
-        this->text_(0, this->end_);
+      if (this->end_ <= GIT_READ_MAX && this->end_ / LOOKUP_BYTES < this->names_) {
+        this->text_(0, this->end_, GIT_READ_MAX);
       }
       bool sorted = false;
       if (this->text_(0, 1) == "#") {
@@ -353,7 +354,10 @@ namespace fast_fs_hash {
 
     /** The refs of a writer that did not sort them, sorted. */
     bool sort_() {
-      const std::string_view text = this->text_(this->start_, this->end_);
+      const std::string_view text = this->text_(this->start_, this->end_, GIT_READ_MAX);
+      if (!text.ends_with('\n')) [[unlikely]] {
+        return text.empty();  // written since ends_ read it
+      }
       std::vector<std::pair<std::string_view, std::string_view>> refs;  // the name, and its record
       for (size_t at = 0; at < text.size();) {
         const size_t end = text.find('\n', at);

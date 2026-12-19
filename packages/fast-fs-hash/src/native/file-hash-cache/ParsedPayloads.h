@@ -3,6 +3,7 @@
 
 #include "file-hash-cache/file-hash-cache-format.h"
 #include "core/OwnedBuf.h"
+#include "core/napi-args.h"
 
 #include <vector>
 
@@ -53,7 +54,7 @@ namespace fast_fs_hash {
         return;
       }
       auto * slices = reinterpret_cast<PayloadSlice *>(this->items_buf.ptr);
-      this->refs.reserve(len);
+      this->refs.reserve(arg_room_(len));
       size_t total_size = 0;
       for (uint32_t i = 0; i < len; ++i) {
         const auto item = arr.Get(i);

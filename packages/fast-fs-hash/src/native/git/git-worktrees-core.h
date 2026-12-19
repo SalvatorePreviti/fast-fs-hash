@@ -75,7 +75,11 @@ namespace fast_fs_hash {
       return bare;
     }
     std::string text;
-    if (git_read_(place.commonDir + "/config.worktree", text) != GitFileRead::READ) {
+    const GitFileRead got = git_read_(place.commonDir + "/config.worktree", text);
+    if (got == GitFileRead::LARGE) [[unlikely]] {
+      return std::nullopt;
+    }
+    if (got != GitFileRead::READ) {
       return false;
     }
     const GitConfigList entries = git_config_list_(text);
@@ -117,7 +121,9 @@ namespace fast_fs_hash {
     std::string dotGit = leadsTo(GIT_SPACE);
     // To prune, git drops line ends alone.
     tree.prunable = text.find_first_not_of("\r\n") == std::string::npos || !git_exists_(leadsTo("\r\n"));
-    if (git_read_file_(folder + "/locked", text, false, nullptr)) {
+    if (const GitFileRead got = git_read_(folder + "/locked", text); got == GitFileRead::LARGE) [[unlikely]] {
+      tree.locked.emplace();
+    } else if (got == GitFileRead::READ) {
       const size_t start = std::min(text.find_first_not_of(GIT_SPACE), text.size());
       tree.locked = text.substr(start, text.find_last_not_of(GIT_SPACE) + 1 - start);
     }

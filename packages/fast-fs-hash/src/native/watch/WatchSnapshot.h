@@ -131,16 +131,9 @@ namespace fast_fs_hash {
    protected:
     void Execute() override {
       std::unordered_map<std::string, FileMeta> oldSnap;
-      FfshFile file(this->snapshotPath_.c_str());
-      if (file) {
-        const int64_t size = file.fsize();
-        if (size > 0) {
-          std::string buf;
-          buf.resize(static_cast<size_t>(size));
-          if (file.read_at_most(buf.data(), static_cast<size_t>(size)) == size) {
-            watch_deserialize(reinterpret_cast<const uint8_t *>(buf.data()), static_cast<size_t>(size), oldSnap);
-          }
-        }
+      {
+        const std::string bytes = watch_read_snapshot(this->snapshotPath_);
+        watch_deserialize(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size(), oldSnap);
       }
       std::unordered_map<std::string, FileMeta> cur;
       watch_scan_root(this->root_, *this->ignore_, this->follow_, cur);

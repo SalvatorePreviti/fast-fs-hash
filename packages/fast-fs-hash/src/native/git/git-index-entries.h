@@ -259,14 +259,18 @@ namespace fast_fs_hash {
     std::vector<uint64_t> deleted;
     std::vector<uint64_t> replaced;
 
+    /** The shared index of the repository at `gitDir`. */
+    std::string path(const std::string & gitDir) const { return gitDir + "/sharedindex." + this->shared; }
+
     static bool has(const std::vector<uint64_t> & bits, size_t entry) noexcept {
       return entry / 64 < bits.size() && ((bits[entry / 64] >> (entry % 64)) & 1U) != 0;
     }
   };
 
   /** One EWAH bitmap as git serializes it (ewah/ewah_io.c): its bits, its words, each run-length word followed by
-   *  its literal words, then the last run-length word's position. False when malformed. */
-  inline bool git_read_ewah_(GitIndexReader & reader, uint64_t & left, std::vector<uint64_t> & bits) {
+   *  its literal words, then the last run-length word's position. False when malformed. `bits` holds `most` words at
+   *  most: none past them names an entry, and a damaged count must size no allocation. */
+  inline bool git_read_ewah_(GitIndexReader & reader, uint64_t & left, uint64_t most, std::vector<uint64_t> & bits) {
     if (left < 8 || !reader.need(8)) [[unlikely]] {
       return false;
     }
@@ -278,6 +282,7 @@ namespace fast_fs_hash {
       return false;
     }
     bits.clear();
+    uint64_t read = 0;  // of the cap's words
     for (uint32_t word = 0; word < words;) {
       if (!reader.need(8)) [[unlikely]] {
         return false;
@@ -287,15 +292,18 @@ namespace fast_fs_hash {
       ++word;
       const uint64_t run = (marker >> 1) & 0xFFFFFFFFU;
       const uint64_t literals = marker >> 33;
-      if (literals > words - word || run + literals > cap - bits.size()) [[unlikely]] {
-        return false;  // past its own words or its bits: a corrupt bitmap must not size an allocation
+      if (literals > words - word || run + literals > cap - read) [[unlikely]] {
+        return false;  // past its own words or its bits
       }
-      bits.insert(bits.end(), run, (marker & 1U) != 0 ? ~uint64_t{0} : 0);
+      read += run + literals;
+      bits.insert(bits.end(), std::min(run, most - bits.size()), (marker & 1U) != 0 ? ~uint64_t{0} : 0);
       for (uint64_t k = 0; k < literals; ++k, ++word) {
         if (!reader.need(8)) [[unlikely]] {
           return false;
         }
-        bits.push_back(git_be64_(reader.at()));
+        if (bits.size() < most) [[likely]] {
+          bits.push_back(git_be64_(reader.at()));
+        }
         reader.advance(8);
       }
     }
@@ -309,7 +317,9 @@ namespace fast_fs_hash {
 
   /** The `link` extension whose `left` bytes `reader` is at into `link`, `left` then those not read; false when
    *  malformed. */
-  inline bool git_read_link_(GitIndexReader & reader, uint64_t & left, size_t oidSize, GitIndexLink & link) {
+  inline bool git_read_link_(
+    GitIndexReader & reader, uint64_t & left, const std::string & gitDir, size_t oidSize, GitIndexLink & link
+  ) {
     if (left < oidSize || !reader.need(oidSize)) [[unlikely]] {
       return false;
     }
@@ -326,12 +336,20 @@ namespace fast_fs_hash {
     }
     reader.advance(oidSize);
     left -= oidSize;
-    return left == 0 || (git_read_ewah_(reader, left, link.deleted) && git_read_ewah_(reader, left, link.replaced));
+    if (left == 0) {
+      return true;
+    }
+    // An entry takes its stat data, its object id, its flags and a name's end at least.
+    const GitFileStamp stamp = link.shared.empty() ? GitFileStamp() : git_stamp_(link.path(gitDir), false);
+    const uint64_t most = ((stamp.present ? stamp.size : 0) / (40 + oidSize + 2) / 64) + 1;
+    return git_read_ewah_(reader, left, most, link.deleted) && git_read_ewah_(reader, left, most, link.replaced);
   }
 
   /** The extensions after the last entry of `entries` read for a `link` one into `link`: false when malformed;
    *  `link.shared` empty when the index is not split. False too for one git may not skip that this does not know. */
-  inline bool git_index_link_(GitIndexEntries & entries, size_t oidSize, GitIndexLink & link) {
+  inline bool git_index_link_(
+    GitIndexEntries & entries, const std::string & gitDir, size_t oidSize, GitIndexLink & link
+  ) {
     link.shared.clear();
     GitIndexReader & reader = entries.reader();
     const auto end = static_cast<uint64_t>(reader.size()) - oidSize;  // the trailing checksum
@@ -346,7 +364,7 @@ namespace fast_fs_hash {
       }
       uint64_t left = git_be32_(reader.at() + 4);
       reader.advance(8);
-      if (isLink && !git_read_link_(reader, left, oidSize, link)) [[unlikely]] {
+      if (isLink && !git_read_link_(reader, left, gitDir, oidSize, link)) [[unlikely]] {
         return false;
       }
       while (left != 0) {
@@ -375,13 +393,13 @@ namespace fast_fs_hash {
       }
     }
     GitIndexLink link;
-    if (!entries.valid() || !git_index_link_(entries, oidSize, link)) [[unlikely]] {
+    if (!entries.valid() || !git_index_link_(entries, gitDir, oidSize, link)) [[unlikely]] {
       return false;
     }
     if (link.shared.empty()) [[likely]] {
       return true;
     }
-    GitIndexEntries shared(gitDir + "/sharedindex." + link.shared, oidSize);
+    GitIndexEntries shared(link.path(gitDir), oidSize);
     size_t replaced = 0;
     for (size_t index = 0; shared.next(); ++index) {
       if (GitIndexLink::has(link.deleted, index)) {

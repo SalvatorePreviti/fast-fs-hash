@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "core/glob.h"
+#include "core/napi-args.h"
 #include "core/napi-helpers.h"
 #include "git/GitIgnoreCache.h"
 #include "git/git-env-binding.h"
@@ -23,26 +24,9 @@
 
 namespace fast_fs_hash {
 
-  static std::vector<std::string> watch_read_string_array_(Napi::Value value) {
-    std::vector<std::string> out;
-    if (!value.IsArray()) {
-      return out;
-    }
-    const auto arr = value.As<Napi::Array>();
-    const uint32_t n = arr.Length();
-    out.reserve(n);
-    for (uint32_t i = 0; i < n; ++i) {
-      const Napi::Value item = arr.Get(i);
-      if (item.IsString()) {
-        out.push_back(item.As<Napi::String>().Utf8Value());
-      }
-    }
-    return out;
-  }
-
   /** Absolute paths from JS, each spelled as native code spells it (watch_native_path). */
   static std::vector<std::string> watch_read_path_array_(Napi::Value value) {
-    std::vector<std::string> out = watch_read_string_array_(value);
+    std::vector<std::string> out = arg_string_array_(value);
     for (std::string & path : out) {
       watch_native_path(path);
     }
@@ -108,7 +92,7 @@ namespace fast_fs_hash {
     // conversion of it aborts the process.
     const auto obj = spec.As<Napi::Object>();
     ignore->prefixes = watch_read_path_array_(obj.Get("paths"));
-    for (const auto & line : watch_read_string_array_(obj.Get("final"))) {
+    for (const auto & line : arg_string_array_(obj.Get("final"))) {
       ignore->finalRules.add(line);
     }
     const Napi::Value depth = obj.Get("depth");
@@ -118,10 +102,10 @@ namespace fast_fs_hash {
         ignore->depth = static_cast<uint32_t>(depthValue);
       }
     }
-    for (const auto & line : watch_read_string_array_(obj.Get("rules"))) {
+    for (const auto & line : arg_string_array_(obj.Get("rules"))) {
       ignore->userRules.add(line);
     }
-    for (const auto & line : watch_read_string_array_(obj.Get("defaults"))) {
+    for (const auto & line : arg_string_array_(obj.Get("defaults"))) {
       ignore->defaultRules.add(line);
     }
     const Napi::Value git = obj.Get("gitignore");

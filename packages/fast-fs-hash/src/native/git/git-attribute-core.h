@@ -303,14 +303,15 @@ namespace fast_fs_hash {
       this->key_.assign(path, 0, len).append("/.gitattributes");
       const auto [it, added] = this->folders_.try_emplace(this->key_);
       std::string & text = it->second.text;
-      const bool read = added && git_read_file_(this->key_, text, true);
-      if (added && (!read || text.size() >= GIT_RULES_SIZE)) {
+      const GitFileRead got = added ? git_read_(this->key_, text, true) : GitFileRead::READ;
+      const bool large = got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE;
+      if (added && (got != GitFileRead::READ || large)) {
         const std::string name = this->key_.substr(this->top_.size() + 1);
-        if (read) {
-          text.clear();  // too large: to git as one that does not open
+        if (large) {
+          text.clear();  // to git as one that does not open
         }
         const GitIndexCopy copy =
-          read ? this->inIndex_(name, text) : git_index_copy_(this->key_, name, this->inIndex_, text);
+          large ? this->inIndex_(name, text) : git_index_copy_(this->key_, name, this->inIndex_, text);
         it->second.onlyGit = copy == GitIndexCopy::UNKNOWN;
         if (copy == GitIndexCopy::READ) {
           // To git this one ends at its first NUL, and a byte order mark is of its first line: one before it keeps it

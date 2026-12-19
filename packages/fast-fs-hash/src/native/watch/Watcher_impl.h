@@ -280,14 +280,7 @@ namespace fast_fs_hash {
 
   inline void Watcher::loadSnapshot_() {
     if (!this->snapshotPath_.empty()) {
-      FfshFile file(this->snapshotPath_.c_str());
-      const int64_t size = file ? file.fsize() : -1;
-      if (size >= 0) {
-        this->snapshotBytes_.resize(static_cast<size_t>(size));
-        if (file.read_at_most(this->snapshotBytes_.data(), static_cast<size_t>(size)) != size) {
-          this->snapshotBytes_.clear();
-        }
-      }
+      this->snapshotBytes_ = watch_read_snapshot(this->snapshotPath_);
       if (this->snapshotBytes_.empty()) {
         this->reportError("cannot read the watch snapshot " + this->snapshotPath_, "ESNAPSHOT");
         return;

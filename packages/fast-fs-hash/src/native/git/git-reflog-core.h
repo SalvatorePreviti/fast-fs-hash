@@ -131,6 +131,9 @@ namespace fast_fs_hash {
         ended = true;
         text = text.substr(0, end);
       }
+      if (rest.size() > GIT_LINE_MAX) [[unlikely]] {
+        return GitLogRead::UNTOLD;
+      }
       rest.insert(0, text);
     }
     // Its first line empty, with more after it, fails an assertion of git's that reads so far.

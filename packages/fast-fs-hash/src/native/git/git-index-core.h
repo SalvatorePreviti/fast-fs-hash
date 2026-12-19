@@ -100,13 +100,11 @@ namespace fast_fs_hash {
       constexpr bool whole = std::is_same_v<Keep, GitIndexAll>;
       GitIndexLink link;
       // A split index's entries with no name replace shared ones by their order: each is kept until joined.
-      const bool parsed = this->parse_<whole>(this->map_, this->entries_, &link, [&](const Entry & entry) {
+      const bool parsed = this->parse_<whole>(this->map_, gitDir, this->entries_, &link, [&](const Entry & entry) {
         this->held_ += entry.size != 0 ? 1 : 0;
         return entry.size == 0 || keep(entry.text(), entry.mode);
       });
-      return parsed &&
-        (link.shared.empty() ? !this->nameless_
-                             : this->join_<whole>(gitDir + "/sharedindex." + link.shared, link, keep));
+      return parsed && (link.shared.empty() ? !this->nameless_ : this->join_<whole>(gitDir, link, keep));
     }
 
     const std::vector<Entry> & entries() const noexcept { return this->entries_; }
@@ -287,7 +285,13 @@ namespace fast_fs_hash {
     /** Appends to `entries` each entry of `map` that `take` returns true for. `link`: null for a shared index, which
      *  has neither one nor folders of its own. */
     template <bool Whole, typename Take>
-    bool parse_(const GitIndexBytes & map, std::vector<Entry> & entries, GitIndexLink * link, const Take & take) {
+    bool parse_(
+      const GitIndexBytes & map,
+      const std::string & gitDir,
+      std::vector<Entry> & entries,
+      GitIndexLink * link,
+      const Take & take
+    ) {
       const uint8_t * at = map.data();
       if (map.size() < 12 + this->oidSize_ || std::memcmp(at, "DIRC", 4) != 0) {
         return false;
@@ -377,7 +381,7 @@ namespace fast_fs_hash {
         if (id == "link" && link != nullptr) {
           GitIndexReader reader(at, size);
           uint64_t left = size;
-          if (!git_read_link_(reader, left, this->oidSize_, *link)) [[unlikely]] {
+          if (!git_read_link_(reader, left, gitDir, this->oidSize_, *link)) [[unlikely]] {
             return false;
           }
         } else if (id == "TREE" && link != nullptr) {
@@ -500,16 +504,16 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The entries of the shared index at `path` with what this one, read as its own, deletes, replaces and adds, those
-     *  `keep` takes. */
+    /** The entries of the shared index in `gitDir` with what this one, read as its own, deletes, replaces and adds,
+     * those `keep` takes. */
     template <bool Whole, typename Keep>
-    bool join_(const std::string & path, const GitIndexLink & link, const Keep & keep) {
+    bool join_(const std::string & gitDir, const GitIndexLink & link, const Keep & keep) {
       std::vector<Entry> joined;
       size_t index = 0;
       size_t replacing = 0;  // the entries with no name come first, one for each replaced
       bool told = true;
-      this->sharedMap_ = GitIndexBytes(path);
-      const bool parsed = this->parse_<Whole>(this->sharedMap_, joined, nullptr, [&](Entry & entry) {
+      this->sharedMap_ = GitIndexBytes(link.path(gitDir));
+      const bool parsed = this->parse_<Whole>(this->sharedMap_, gitDir, joined, nullptr, [&](Entry & entry) {
         const size_t at = index++;
         if (GitIndexLink::has(link.deleted, at)) {
           return false;

@@ -249,7 +249,13 @@ namespace fast_fs_hash {
     ABSENT,  // told apart on POSIX alone, as DENIED
     DENIED,
     OTHER,  // a folder, a device, with `noFollow` a symlink, or a failure
+    LARGE,  // past GIT_READ_MAX: left unread
   };
+
+  /** The most this reads at once of a file git keeps for itself: a longer one is damaged, and sizes no allocation. */
+  inline constexpr uint64_t GIT_READ_MAX = uint64_t{512} << 20;
+  /** As GIT_READ_MAX, of one line of a file read in pieces. */
+  inline constexpr uint64_t GIT_LINE_MAX = uint64_t{16} << 20;
 
   /** What an index holds in place of a file that does not open. */
   enum class GitIndexCopy : uint8_t {
@@ -279,6 +285,9 @@ namespace fast_fs_hash {
     std::wstring w;
     if (!s.present || !git_wide_(path, w)) {
       return GitFileRead::OTHER;
+    }
+    if (s.size > GIT_READ_MAX) [[unlikely]] {
+      return GitFileRead::LARGE;
     }
     std::FILE * f = ::_wfopen(w.c_str(), L"rb");
     if (!f) {
@@ -312,6 +321,10 @@ namespace fast_fs_hash {
     const GitFileStamp fileStamp = ::fstat(fd, &st) == 0 ? git_stamp_of_(st) : GitFileStamp();
     if (stamp != nullptr) {
       *stamp = fileStamp;
+    }
+    if (fileStamp.present && fileStamp.size > GIT_READ_MAX) [[unlikely]] {
+      ::close(fd);
+      return GitFileRead::LARGE;
     }
     bool ok = fileStamp.present;
     char buf[4096];

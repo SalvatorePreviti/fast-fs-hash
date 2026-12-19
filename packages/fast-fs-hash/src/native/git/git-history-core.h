@@ -127,12 +127,16 @@ namespace fast_fs_hash {
   };
 
   /** Calls `take` with each id of the shallow file `path`, empty for none, and sets `there` where git reads one; false
-   * at a line git fails on. */
+   * at a line git fails on, and for a file past GIT_READ_MAX. */
   template <typename Take>
   bool git_read_shallow_(const std::string & path, size_t oidSize, bool & there, const Take & take) {
     static constexpr size_t LINE_MAX_SIZE = 1023;  // git reads no more at once
     std::string text;
-    there = !path.empty() && git_read_file_(path, text);
+    const GitFileRead got = path.empty() ? GitFileRead::ABSENT : git_read_(path, text);
+    there = got == GitFileRead::READ;
+    if (got == GitFileRead::LARGE) [[unlikely]] {
+      return false;
+    }
     for (size_t start = 0; start < text.size();) {
       uint8_t oid[GIT_OID_MAX];
       if (!git_parse_oid_(std::string_view(text).substr(start, oidSize * 2), oidSize, oid)) {
@@ -320,13 +324,14 @@ namespace fast_fs_hash {
 
     bool openSources_() {
       const bool plain = this->objects_.plain();
-      this->readGrafts_();
+      const bool grafted = this->readGrafts_();
       bool shallow = false;
-      const bool good = git_read_shallow_(this->sources_.shallow, this->oidSize_, shallow, [this](const uint8_t * oid) {
-        Node & node = this->node_(this->number(oid));
-        node.parentCount = 0;  // a graft's too
-        node.told = true;
-      });
+      const bool good =
+        grafted && git_read_shallow_(this->sources_.shallow, this->oidSize_, shallow, [this](const uint8_t * oid) {
+          Node & node = this->node_(this->number(oid));
+          node.parentCount = 0;  // a graft's too
+          node.told = true;
+        });
       // git uses no commit-graph beside any of these
       if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph) {
         this->graph_.open(this->objects_.folders(), this->oidSize_);
@@ -334,11 +339,14 @@ namespace fast_fs_hash {
       return good;
     }
 
-    /** Each line a commit's id and its parents', one space character between; git passes over any other line. */
-    void readGrafts_() {
+    /** Each line a commit's id and its parents', one space character between; git passes over any other line. False for
+     * a file past GIT_READ_MAX. */
+    bool readGrafts_() {
       std::string text;
-      if (this->sources_.grafts.empty() || !git_read_file_(this->sources_.grafts, text)) {
-        return;
+      const GitFileRead got =
+        this->sources_.grafts.empty() ? GitFileRead::ABSENT : git_read_(this->sources_.grafts, text);
+      if (got != GitFileRead::READ) {
+        return got != GitFileRead::LARGE;
       }
       const size_t hexSize = this->oidSize_ * 2;
       std::vector<std::array<uint8_t, GIT_OID_MAX>> oids;
@@ -370,6 +378,7 @@ namespace fast_fs_hash {
         node.parentCount = static_cast<uint32_t>(oids.size() - 1);
         node.told = true;
       }
+      return true;
     }
 
     /** The number of `oid` into `commit` where it is in the graph or loaded; else false. */
