@@ -17,6 +17,7 @@
 #include "git/git-revision-core.h"
 #include "git/git-tree-core.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -275,8 +276,8 @@ namespace fast_fs_hash {
   };
 
   /** (handle, revisions[]): an `<id> <type> <size>` line each, the bytes and a line end after it; or as gitResolve's.
-   *  → Buffer | null, or an array of it and a Buffer of each object past GitObjectStore::KEPT_MAX, whose line ends in
-   *  ` +`: the memory it was read into. */
+   *  → Buffer[] | null: what they fill, a line and its bytes in one, the next where one ends; and after the one being
+   *  filled, as it is, each object past GitObjectStore::KEPT_MAX, whose line ends in ` +`. */
   struct GitReadCall : GitCall {
     explicit GitReadCall(const Napi::CallbackInfo & info) : names(git_texts_(info[GIT_HISTORY_ASKED])) {}
 
@@ -287,8 +288,8 @@ namespace fast_fs_hash {
       if (!this->told) {
         return;
       }
-      std::string & out = this->bytes;
       git.refs().expect(this->names.size());
+      std::string line;
       for (const std::string & name : this->names) {
         uint8_t oid[GIT_OID_MAX];
         GitObject object;
@@ -297,17 +298,22 @@ namespace fast_fs_hash {
         if (found == GitFound::YES && !git.objects().read(oid, object)) {
           found = git.commits().missing(oid);
         }
-        if (found != GitFound::YES) {
-          out += found == GitFound::UNTOLD ? "?\n" : "\n";
-          continue;
+        if (found == GitFound::YES) {
+          const bool apart = object.size > GitObjectStore::KEPT_MAX;
+          line.clear();
+          git_append_hex_(line, oid, git.objects().oidSize());
+          line.append(TYPES[object.type]).append(std::to_string(object.size)).append(apart ? " +\n" : "\n");
+          if (this->put_(line, apart ? std::string_view() : object.text(), apart ? "" : "\n")) {
+            if (apart) {
+              this->parts.push_back({.bytes = std::move(object.bytes), .size = object.size});
+            }
+            continue;
+          }
+          found = GitFound::UNTOLD;  // no memory for it
         }
-        git_append_hex_(out, oid, git.objects().oidSize());
-        out.append(TYPES[object.type]).append(std::to_string(object.size));
-        if (object.size > GitObjectStore::KEPT_MAX) {
-          out.append(" +\n");
-          this->large.push_back(std::move(object));
-        } else {
-          out.append("\n").append(object.text()).append("\n");
+        if (!this->put_(found == GitFound::UNTOLD ? "?\n" : "\n", {}, {})) [[unlikely]] {
+          this->told = false;
+          return;
         }
       }
     }
@@ -316,28 +322,65 @@ namespace fast_fs_hash {
       if (!this->told) {
         return env.Null();
       }
-      const auto lines = Napi::Buffer<char>::Copy(env, this->bytes.data(), this->bytes.size());
-      if (this->large.empty()) {
-        return lines;
-      }
-      auto all = Napi::Array::New(env, this->large.size() + 1);
-      all.Set(0U, lines);
-      for (uint32_t i = 0; i < this->large.size(); ++i) {
-        auto * const held = new GitObject(this->large[i]);
+      auto all = Napi::Array::New(env, this->parts.size());
+      for (uint32_t i = 0; i < this->parts.size(); ++i) {
+        const Part & part = this->parts[i];
         // No one else has the bytes, which the store did not keep
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-        auto * const own = const_cast<uint8_t *>(held->bytes.get());
-        const auto drop = [](Napi::Env, uint8_t *, GitObject * object) {
-          delete object;
+        auto * const own = const_cast<uint8_t *>(part.bytes.get());
+        if (part.size <= GitObjectStore::KEPT_MAX) {
+          all.Set(i, Napi::Buffer<uint8_t>::Copy(env, own, part.size));
+          continue;
+        }
+        const auto drop = [](Napi::Env, uint8_t *, Part * held) {
+          delete held;
         };
-        all.Set(i + 1, Napi::Buffer<uint8_t>::New(env, own, held->size, drop, held));
+        all.Set(i, Napi::Buffer<uint8_t>::New(env, own, part.size, drop, new Part(part)));
       }
       return all;
     }
 
+   private:
+    struct Part {
+      std::shared_ptr<const uint8_t> bytes;
+      size_t size = 0;
+    };
+
+    /** The memory of the parts filled: each has twice that of the one before, up to the most, so that no list of names
+     *  asks for more at once. */
+    static constexpr size_t ROOM_MIN = size_t{64} << 10;
+    static constexpr size_t ROOM_MAX = size_t{64} << 20;
+
+    /** Puts `line`, `bytes` and `end` after what the part being filled has, or in a new one; false without memory. */
+    bool put_(std::string_view line, std::string_view bytes, std::string_view end) {
+      const size_t size = line.size() + bytes.size() + end.size();
+      if (this->parts.empty() || size > this->room_ - this->parts[this->filled_].size) {
+        size_t room = std::max(size, std::clamp(this->room_ * 2, ROOM_MIN, ROOM_MAX));
+        std::shared_ptr<uint8_t> made = git_new_bytes_(room);
+        if (!made) [[unlikely]] {
+          room = size;
+          made = git_new_bytes_(room);
+          if (!made) {
+            return false;
+          }
+        }
+        this->to_ = made.get();
+        this->room_ = room;
+        this->filled_ = this->parts.size();
+        this->parts.push_back({.bytes = std::move(made)});
+      }
+      for (const std::string_view one : {line, bytes, end}) {
+        this->to_ = std::ranges::copy(one, this->to_).out;
+      }
+      this->parts[this->filled_].size += size;
+      return true;
+    }
+
     const std::vector<std::string> names;
-    std::string bytes;
-    std::vector<GitObject> large;
+    std::vector<Part> parts;
+    uint8_t * to_ = nullptr;  // past what parts[filled_] has, of room_
+    size_t filled_ = 0;
+    size_t room_ = 0;
     bool told = false;
   };
 

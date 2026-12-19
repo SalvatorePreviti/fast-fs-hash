@@ -201,14 +201,19 @@ function idsOf(bytes: Buffer | null): (string | null | undefined)[] | null {
   return linesOf(bytes)?.map((line) => (line.length > 1 ? line : nothingOf(line))) ?? null;
 }
 
-function objectsOf(read: Buffer | Buffer[] | null): (GitObject | null | undefined)[] | null {
-  if (read === null) {
+function objectsOf(parts: readonly Buffer[] | null): (GitObject | null | undefined)[] | null {
+  if (parts === null) {
     return null;
   }
-  const [bytes, ...large] = Array.isArray(read) ? (read as [Buffer, ...Buffer[]]) : [read];
   const objects: (GitObject | null | undefined)[] = [];
   let taken = 0;
-  for (let at = 0; at < bytes.length;) {
+  let bytes = parts[taken++];
+  for (let at = 0; bytes !== undefined;) {
+    if (at === bytes.length) {
+      bytes = parts[taken++];
+      at = 0;
+      continue;
+    }
     const end = bytes.indexOf(10, at);
     const line = bytes.toString("latin1", at, end);
     at = end + 1;
@@ -218,7 +223,7 @@ function objectsOf(read: Buffer | Buffer[] | null): (GitObject | null | undefine
     }
     const [id, type, size, apart] = line.split(" ") as [string, GitObject["type"], string, string?];
     if (apart !== undefined) {
-      objects.push({ id, type, data: large[taken++]! });
+      objects.push({ id, type, data: parts[taken++]! });
       continue;
     }
     objects.push({ id, type, data: bytes.subarray(at, at + Number(size)) });

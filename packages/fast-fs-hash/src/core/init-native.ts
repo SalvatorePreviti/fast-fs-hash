@@ -600,10 +600,10 @@ export interface BindingExportNative {
   /** A line per revision: its id, empty for none, `?` where only git can tell. */
   gitResolve(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
   gitResolveSync(this: void, ...args: NativeGitRevisions): Buffer | null;
-  /** As gitResolve, an id followed by the object's type and size, then on the next line its bytes: of a large one no
-   *  line but a `+` after the size, and a Buffer of its own in the array, in their order. */
-  gitRead(this: void, ...args: NativeGitRevisions): Promise<Buffer | Buffer[] | null>;
-  gitReadSync(this: void, ...args: NativeGitRevisions): Buffer | Buffer[] | null;
+  /** As gitResolve, an id followed by the object's type and size, then on the next line its bytes. Where a Buffer ends
+   *  the lines go on in the next one; but an object whose size has a `+` after it is a whole one, the next by then. */
+  gitRead(this: void, ...args: NativeGitRevisions): Promise<Buffer[] | null>;
+  gitReadSync(this: void, ...args: NativeGitRevisions): Buffer[] | null;
   gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
   gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
   /** An id a line. */

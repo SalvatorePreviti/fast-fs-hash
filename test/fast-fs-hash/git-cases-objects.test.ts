@@ -229,6 +229,21 @@ describe("an object in a file of its own", () => {
   });
 });
 
+it("gives many objects in memory of a bounded size", async () => {
+  const MIB = 2 ** 20;
+  const dir = cases.repo({ a: "a\n" });
+  const [small, large] = [randomBytes(3 * MIB), randomBytes(5 * MIB)];
+  const [smallId, largeId] = [loose(objectsOf(dir), small), loose(objectsOf(dir), large)];
+  const names = Array.from({ length: 50 }, (_, i) => (i % 10 === 5 ? largeId : i % 10 === 7 ? "none" : smallId));
+  const read = await cases.repository(dir).read(names);
+  expect(read?.map((object) => object && object.id + blobId(object.data))).toEqual(
+    names.map((name) => (name === "none" ? null : name + name)),
+  );
+  for (const object of read ?? []) {
+    expect(object?.data.buffer.byteLength ?? 0).toBeLessThanOrEqual(64 * MIB);
+  }
+});
+
 describe("GIT_OBJECT_DIRECTORY, relative", () => {
   const FULL = "full";
   const EMPTY = "empty";
