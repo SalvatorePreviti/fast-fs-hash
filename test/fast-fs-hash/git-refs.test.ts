@@ -808,6 +808,22 @@ describe("GitRepository.refs, refList and worktrees", () => {
     await expectAsGit(dir, ENV, ["caf\u{e9}", "cafe\u{301}"], ["refs/heads", "refs/heads/cafe\u{301}"]);
   });
 
+  it("answer null where a packed name or what a symbolic ref names is not UTF-8", async () => {
+    const { dir, git: gitDir, oid } = repo();
+    const main = [{ name: "refs/heads/main", oid, target: null }];
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const packed = join(gitDir, "packed-refs");
+    writeFileSync(packed, Buffer.concat([Buffer.from(`${oid} refs/heads/`), Buffer.from([0xe9, 0x0a])]));
+    expect(git(dir, "for-each-ref", "--format=%(refname)").split("\n")).toHaveLength(2);
+    expect([repository.refListSync(), await repository.refList()]).toEqual([null, null]);
+    expect(repository.refsSync(["refs/heads/main"])).toEqual(main);
+
+    rmSync(packed);
+    expect(repository.refListSync()).toEqual(main);
+    writeFileSync(join(gitDir, "SYM"), Buffer.concat([Buffer.from("ref: refs/heads/"), Buffer.from([0xe9, 0x0a])]));
+    expect([repository.refsSync(["SYM"]), await repository.refs(["SYM"])]).toEqual([null, null]);
+  });
+
   it.runIf(process.platform === "linux")("answer null where a name is not UTF-8", () => {
     const { dir, git: gitDir, oid } = repo();
     writeFileSync(Buffer.concat([Buffer.from(join(gitDir, "refs/heads/")), Buffer.from([0xe9])]), `${oid}\n`);

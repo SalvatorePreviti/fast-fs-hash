@@ -294,12 +294,19 @@ describe("GitRepository.log", () => {
       }
     });
 
-    it("has no answer where git log refuses the config, and no need of it without a message", () => {
+    it("goes by the user's config too, and has no answer where git refuses that", () => {
       const dir = git.init();
-      const id = git.write(dir, "commit", `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\n\nword\n`);
-      writeFileSync(join(dir, ".git/config"), "[core]\nrepositoryformatversion = 0\n[i18n]\nlogOutputEncoding\n");
-      expect(git.ask(dir, ["log", "--format=%H", "-F", "--grep=word", id])).toBeNull();
-      expect(git.open(dir).logSync({ from: id, message: "word" })).toBeNull();
+      const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
+      const id = git.write(dir, "commit", `${head}\ncaf\u{e9}\n`);
+      const config = join(git.root, "user-config");
+      const env = { ...git.env, GIT_CONFIG_GLOBAL: config };
+      const repository = new GitRepository({ root: dir, env });
+      writeFileSync(config, "[i18n]\nlogOutputEncoding = latin1\n");
+      expect(git.ask(dir, ["log", "--format=%H", "-F", "--grep=caf\u{e9}", id], env)).toBe("");
+      expect(repository.logSync({ from: id, message: "caf\u{e9}" })).toEqual([]);
+      writeFileSync(config, "[i18n]\nlogOutputEncoding\n");
+      expect(git.ask(dir, ["log", "--format=%H", "-F", "--grep=caf", id], env)).toBeNull();
+      expect(repository.logSync({ from: id, message: "caf" })).toBeNull();
     });
   });
 

@@ -624,3 +624,133 @@ describe("GitRepository's revisions of one call", () => {
     expect(cases.repository(dir).resolveSync([...asked].reverse())).toEqual([...alone].reverse());
   });
 });
+
+describe("GitRepository's revisions by a message", () => {
+  const isMac = process.platform === "darwin"; // where git's regcomp is the system's: elsewhere only git can tell
+  const TIED = 1_700_000_005;
+
+  /** Commits a second apart but the last two, on branches of their own at one time; main is at `merge`. */
+  function spoken(): { readonly dir: string; readonly ids: Readonly<Record<string, string>> } {
+    const dir = cases.repo(FILES);
+    const tree = cases.git(dir, "rev-parse", "HEAD^{tree}");
+    const ids: Record<string, string> = {};
+    const make = (name: string, parents: readonly string[], time: number, message: string, extra = "\n") => {
+      const lines = [`tree ${tree}`, ...parents.map((parent) => `parent ${ids[parent]}`), "author fix <a@x> 1 +0000"];
+      const head = `${lines.join("\n")}\ncommitter a <a@x> ${time} +0000\n`;
+      const args = ["hash-object", "-t", "commit", "-w", "--literally", "--stdin"];
+      ids[name] = cases.gitIn(dir, `${head}${extra}${message}`, ...args).trim();
+    };
+    make("root", [], TIED - 5, "first\n");
+    make("fix", ["root"], TIED - 4, "fix a.b\n\nbody word9\n");
+    make("side", ["root"], TIED - 3, "Add (x)\n");
+    make("accent", ["fix"], TIED - 2, "caf\u{e9}\n");
+    make("merge", ["accent", "side"], TIED - 1, "merge, fix\n");
+    make("bare", ["merge"], TIED, "", "");
+    make("left", ["merge"], TIED, "!tied one\n");
+    make("right", ["bare"], TIED, "!tied two\n");
+    for (const [ref, name] of Object.entries({ "heads/main": "merge", "heads/left": "left", "x/right": "right" })) {
+      cases.git(dir, "update-ref", `refs/${ref}`, ids[name]!);
+    }
+    cases.git(dir, "tag", "-a", "-m", "fix", "v1", ids.fix!);
+    cases.git(dir, "update-ref", "refs/tags/tree", tree);
+    return { dir, ids };
+  }
+
+  const TEXTS = [
+    "fix",
+    "^fix",
+    "fix$",
+    "a.b",
+    "a[.]b",
+    "(x)",
+    "[(]x",
+    "word[0-9]+",
+    "^body",
+    "first|Add",
+    "tied",
+    "none",
+  ];
+  const REFUSED = ["(", "[", "*", "a{2,1}", "!", "!x"];
+  const TURNED = ["!!tied", "!-tied", "!-e", "!-", "!-.", "fix^{tree}", "fix~1"];
+  const C = { LC_ALL: "C" };
+
+  it.runIf(isMac)("finds the youngest commit of HEAD and every ref whose message the expression fits", async () => {
+    const { dir, ids } = spoken();
+    const env = { ...cases.env, ...C };
+    const found = await expectRevisions(
+      dir,
+      [...TEXTS, ...REFUSED, ...TURNED].map((text) => `:/${text}`),
+      env,
+    );
+    const of = (text: string) => found[[...TEXTS, ...REFUSED, ...TURNED].indexOf(text)];
+    expect([of("fix"), of("^fix"), of("[(]x"), of("none"), of("(")]).toEqual([
+      ids.merge,
+      ids.fix,
+      ids.side,
+      null,
+      null,
+    ]);
+    cases.git(dir, "update-ref", "--no-deref", "HEAD", ids.left!);
+    await expectRevisions(dir, [":/tied", ":/!-fix"], env);
+    cases.git(dir, "symbolic-ref", "HEAD", "refs/heads/unborn");
+    await expectRevisions(dir, [":/tied", ":/fix", "HEAD^{/fix}"], env);
+    cases.git(dir, "commit-graph", "write", "--reachable");
+    cases.git(dir, "pack-refs", "--all");
+    await expectRevisions(dir, [":/tied", ":/fix", ":/first"], env);
+  });
+
+  it.runIf(isMac)("finds the youngest one a commit leads to, and goes on from it", async () => {
+    const { dir, ids } = spoken();
+    const revisions = [...TEXTS, ...REFUSED, "!!tied", "!-tied", "!-"].map((text) => `refs/x/right^{/${text}}`);
+    const steps = [
+      "main^{/fix}~1",
+      "main~1^{/fix}",
+      "v1^{/first}",
+      "main^{/Add}:a",
+      "main^{/fix}^{tree}",
+      "tree^{/fix}",
+    ];
+    const env = { ...cases.env, ...C };
+    const found = await expectRevisions(dir, [...revisions, ...steps, "none^{/fix}", "main:a^{/fix}"], env);
+    expect(found.slice(revisions.length, revisions.length + 2)).toEqual([ids.accent, ids.fix]);
+    expect(cases.repository(dir, env).logSync({ from: ":/^fix" })).toEqual([ids.fix, ids.root]);
+  });
+
+  it.runIf(isMac).each([
+    [{ LC_ALL: "en_US.UTF-8", LC_CTYPE: "C", LANG: "C" }, "en_US.UTF-8"],
+    [{ LC_ALL: "", LC_CTYPE: "en_US.UTF-8", LANG: "C" }, "en_US.UTF-8"],
+    [{ LC_ALL: undefined, LC_CTYPE: "", LANG: "en_US.ISO8859-1" }, "en_US.ISO8859-1"],
+    [{ LC_ALL: "C", LC_CTYPE: "en_US.UTF-8", LANG: "en_US.UTF-8" }, "C"],
+  ])("reads letters by the locale of %j", async (set, locale) => {
+    const dir = spoken().dir;
+    const revisions = [":/^caf.$", ":/^caf.\n$", ":/^caf..\n$", ":/caf[[:alpha:]]", ":/\u{e9}", ":/[\u{e9}]"];
+    // The helper has git's own LC_ALL be C: an alias of the shell sets another
+    const alias = `alias.spoken=!LC_ALL=${locale} git rev-parse --verify -q`;
+    const told = await Promise.all(revisions.map((name) => cases.ask(dir, ["-c", alias, "spoken", name])));
+    const asked = told.map((id) => id?.toString().trim() || null);
+    expect(asked).toContain(null);
+    expect(new Set(asked).size).toBeGreaterThan(1);
+    expect(cases.repository(dir, { ...cases.env, ...set }).resolveSync(revisions)).toEqual(asked);
+  });
+
+  it.runIf(isMac)("has no answer for letters past ASCII where no locale there is is named", () => {
+    const { dir, ids } = spoken();
+    for (const LANG of [undefined, "no_SUCH"]) {
+      const repository = cases.repository(dir, { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG });
+      const revisions = [":/merge", ":/first", ":/\u{e9}", "main~2^{/first}"];
+      expect(repository.resolveSync(revisions)).toEqual([ids.merge, undefined, undefined, ids.root]);
+    }
+  });
+
+  it.skipIf(isMac)("has no answer where git's regcomp may be its own", () => {
+    const dir = spoken().dir;
+    const repository = cases.repository(dir);
+    expect(repository.resolveSync([":/fix", "main^{/fix}", "main^{/}", ":/!x"])).toEqual([
+      undefined,
+      undefined,
+      cases.git(dir, "rev-parse", "main"),
+      null,
+    ]);
+    expect(repository.readSync([":/fix"])).toEqual([undefined]);
+  });
+});

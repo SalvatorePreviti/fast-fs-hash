@@ -613,7 +613,8 @@ export class GitRepository {
    *
    * A ref is `null` where there is none: for an object id, an expression (`main~2`), a name git refuses, or a ref that
    * holds no object id. The object is not looked for. The whole answer is `null` also where the repository's own config
-   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, or a name is not valid UTF-8.
+   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, or a name is not valid
+   * UTF-8, which a string cannot hold.
    *
    * @example
    * ```ts
@@ -651,8 +652,8 @@ export class GitRepository {
 
   /**
    * The repository's work trees as `git worktree list --porcelain` tells them and in its order, the main one (or the
-   * bare repository) first. `null` as {@link refs}, and where the order of two paths that differ in case hangs on a
-   * `core.ignoreCase` the environment may set.
+   * bare repository) first. `null` as {@link refs}, a path's or a lock's text as a name's, and where the order of two
+   * paths that differ in case hangs on a `core.ignoreCase` the environment may set.
    */
   public async worktrees(): Promise<GitWorktree[] | null> {
     return worktreesOf(await gitWorktrees(this.#native));
