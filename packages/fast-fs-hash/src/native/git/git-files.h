@@ -662,14 +662,15 @@ namespace fast_fs_hash {
 #endif
 
 #ifndef _WIN32
+  inline GitEntryKind git_mode_kind_(mode_t mode) noexcept {
+    return S_ISDIR(mode)               ? GitEntryKind::FOLDER
+      : S_ISREG(mode) || S_ISLNK(mode) ? GitEntryKind::FILE
+                                       : GitEntryKind::OTHER;
+  }
+
   inline GitEntryKind git_entry_kind_(int dirFd, const char * path) noexcept {
     struct stat st{};
-    if (::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      return git_failed_kind_(errno);
-    }
-    return S_ISDIR(st.st_mode)                     ? GitEntryKind::FOLDER
-      : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? GitEntryKind::FILE
-                                                   : GitEntryKind::OTHER;
+    return ::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0 ? git_failed_kind_(errno) : git_mode_kind_(st.st_mode);
   }
 #else
   /** Whether `w`, with `attributes`, is a link as git for Windows' lstat reads it (a symlink; a junction is a

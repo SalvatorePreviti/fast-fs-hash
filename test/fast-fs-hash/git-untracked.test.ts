@@ -37,8 +37,7 @@ function git(cwd: string, args: string[], input = "", env: NodeJS.ProcessEnv = E
   return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, env, input });
 }
 
-/** The list git gives for the same options, at the work tree's top, less what git adds beside the folders asked (an
- *  entry left out whose name starts as a folder's does). */
+/** The list git gives for the same options, at the work tree's top. */
 function listed(top: string, options: GitUntrackedOptions & GitRepositoryOptions = {}): string[] {
   const args = ["--literal-pathspecs", "ls-files", "-z", "--others"];
   if (options.excludeStandard !== false) {
@@ -50,11 +49,7 @@ function listed(top: string, options: GitUntrackedOptions & GitRepositoryOptions
   if (options.directory) {
     args.push("--directory");
   }
-  const asked = options.folders?.map((name) => name.replace(/\/?$/, "/"));
-  const spelled = asked?.flatMap((folder) => [folder, folder.normalize("NFC")]); // as listed under precomposeUnicode
-  return split(git(top, [...args, "--", ...(options.folders ?? [])])).filter(
-    (name) => !spelled || name === "" || spelled.some((folder) => `${name}/`.startsWith(folder)),
-  );
+  return split(git(top, [...args, "--", ...(options.folders ?? [])]));
 }
 
 function split(list: Buffer | null): string[] {
@@ -369,9 +364,6 @@ describe("GitRepository.untracked", () => {
     ["a folder out of the top", () => {}, { folders: ["a/../../gone"] }],
     ["an empty folder name", () => {}, { folders: [""] }],
   ];
-  if (!isWindows) {
-    untellable.push(["a symlink asked for", (top) => symlinkSync("a", join(top, "link")), { folders: ["link"] }]);
-  }
   it.each<[string, (top: string) => void, { folder?: string; env?: NodeJS.ProcessEnv }?]>([
     ["a config it cannot parse", configure("[core\n")],
     ["a format it does not know", (top) => git(top, ["config", "core.repositoryformatversion", "2"])],

@@ -1,6 +1,7 @@
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   linkSync,
   mkdirSync,
   readdirSync,
@@ -835,6 +836,86 @@ it("GitRepository lists nothing asked for below a submodule, as git", async () =
   expect(await cases.expectChanges(dir, ["sub/x", "new"])).toEqual(["?? new"]);
 });
 
+it("GitRepository lists what lies in a submodule not checked out as git does", async () => {
+  const dir = cases.repo({ top: "1\n" });
+  cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},in/S`);
+  cases.puts(dir, { "in/S/a/f": "f\n", "in/S/g": "g\n", "in/h": "h\n" });
+  for (const fold of ["true", "false"]) {
+    cases.git(dir, "config", "core.ignoreCase", fold);
+    // git ls-files then reads the index of what lies in S/a alone
+    expect((await cases.expectUntracked(dir, ["in/S/a/f"]))[0]).toEqual(["in/S/a/f"]);
+    for (const folders of [["in/S/a"], ["in/S/a/"], ["in/S/g"], ["in/S"], ["in/S/"], ["in"], ["in/S/a/f", "in/h"]]) {
+      expect((await cases.expectUntracked(dir, folders))[0]).not.toContain("in/S/g");
+    }
+    for (const folders of [undefined, ["in/S/a/f"], ["in/S/a/"], ["in/S"]]) {
+      expect(await cases.expectChanges(dir, folders)).not.toContain("?? in/S/a/f");
+    }
+  }
+});
+
+it("GitRepository lists the ignored folders whose names start as one asked for does, as git", async () => {
+  const dir = cases.repo({ ".gitignore": "foobar/\nf/\nig/\n", "foot/t": "1\n", "fort/t": "1\n" });
+  cases.git(dir, "init", "-q", "foobar/nest");
+  cases.puts(dir, { "foobar/in/x": "", "f/y": "", "foot/ig/z": "", "fort/ig/z": "", "other/ig/z": "", "foo.txt": "" });
+  for (const folders of [
+    ["foo"],
+    ["foo/"],
+    ["foot"],
+    ["foo", "other/ig"],
+    ["foobar/in/x"],
+    ["foobar/n"],
+    ["o/x"],
+    ["fo"],
+  ]) {
+    await cases.expectUntracked(dir, folders);
+  }
+  const ignored = cases.repository(dir).untrackedSync({ folders: ["foo"], ignored: true, directory: true });
+  expect(ignored?.toString()).toBe("f/\0foobar/\0foot/ig/\0");
+});
+
+it("GitRepository asked for the top beside names in it goes into the folders on their way, as git", async () => {
+  const dir = cases.repo({ top: "1\n" });
+  cases.puts(dir, { "a/b/x": "", "a/y": "", "c/d": "" });
+  cases.git(dir, "init", "-q", "g/h");
+  const repository = cases.repository(dir);
+  const list = ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard"];
+  for (const folders of [
+    [".", "a/b"],
+    ["a/b", "./"],
+    ["a/b/", "a/..", "c"],
+    [".", "a"],
+    ["."],
+    ["g/", "g/h/x"],
+    [".", "../a"],
+    [".", ""],
+  ]) {
+    expect(repository.untrackedSync({ folders })).toEqual(await cases.ask(dir, [...list, "--", ...folders]));
+    const directory = await cases.ask(dir, [...list, "--directory", "--", ...folders]);
+    expect(repository.untrackedSync({ folders, directory: true })).toEqual(directory);
+    await cases.expectChanges(dir, folders);
+  }
+  expect(repository.untrackedSync({ folders: [".", "a/b"], directory: true })?.toString()).toBe("a/b/\0a/y\0c/\0g/\0");
+});
+
+it("GitRepository lists names asked for in other letters than the disk's, and by a symlink, as git does", async () => {
+  const dir = cases.repo({ top: "1\n", "Dir/t": "1\n" });
+  cases.puts(dir, { "Dir/In/f": "", "Dir/g": "" });
+  const folds = existsSync(`${dir}/dIR`);
+  const links = isWindows ? [] : [["link"], ["link/"], ["link/In"], ["link/In/f"], ["Dir/ln"], ["Dir/ln/f"], ["LINK"]];
+  if (links.length > 0) {
+    symlinkSync("Dir", `${dir}/link`);
+    symlinkSync("In", `${dir}/Dir/ln`);
+  }
+  const names = [["dir"], ["dir/"], ["dir/in"], ["dir/in/"], ["dir/In"], ["dir/In", "Dir/g"], ["dir/In/f", "dir/g"]];
+  for (const fold of ["true", "false"]) {
+    cases.git(dir, "config", "core.ignoreCase", fold);
+    for (const folders of [...names, ...links]) {
+      await cases.expectUntracked(dir, folders);
+    }
+    expect((await cases.expectUntracked(dir, ["dir/In/f"]))[0]).toEqual(folds ? ["dir/In/f"] : []);
+  }
+});
+
 describe("GitRepository, names that differ in case alone under core.ignoreCase", () => {
   /** What the index holds, by name a text or a commit's id for a submodule, and what is on disk. */
   type Twins = readonly [title: string, index: Readonly<Record<string, string>>, disk: readonly string[]];
@@ -867,16 +948,15 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
     ["submodules", { S: LINK, s: LINK }, ["s/y"]],
     ["a folder and a submodule", { "S/x": "1", s: LINK }, ["S/x", "S/y", "S/in/z"]],
     ["a submodule and a folder", { S: LINK, "s/x": "1" }, ["S/x", "S/y"]],
+    ["a folder in one of another name", { "b/c": "1" }, ["B/b/A"]],
   ])("answers as git: %s", async (_title, index, disk) => {
     const dir = twins(index, disk);
     const folders = new Set(
       disk.flatMap((name) => name.split("/").map((_, i, parts) => parts.slice(0, i + 1).join("/"))),
     );
-    for (const asked of [
-      undefined,
-      ...Array.from(folders, (folder) => [folder]),
-      ...(folders.size > 1 ? [[...folders]] : []),
-    ]) {
+    // Beside them one gone and a file, each asked for as a folder: git counts both in what the names share
+    const alone = [...folders].flatMap((folder) => [[folder], [`${folder}/`], [folder, "none/"], [`${folder}/`, "z/"]]);
+    for (const asked of [undefined, ...alone, ...(folders.size > 1 ? [[...folders]] : [])]) {
       await cases.expectUntracked(dir, asked);
       await cases.expectChanges(dir, asked);
     }
@@ -897,9 +977,36 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
     expect(await repository.status(paths)).toEqual(states);
     expect(await repository.untracked()).toEqual(repository.untrackedSync());
   });
+
+  it.each(["Foo", "foo"])("reads the .gitignore of the index that %s on disk names", async (folder) => {
+    const other = folder === "Foo" ? "foo" : "Foo";
+    const dir = twins({ "Foo/.gitignore": "x*\n", "foo/.gitignore": "y*\n" }, [`${folder}/x1`, `${folder}/y1`]);
+    cases.git(dir, "update-index", "--skip-worktree", "Foo/.gitignore", "foo/.gitignore");
+    const left = folder === "Foo" ? "Foo/y1" : "foo/x1";
+    for (const marked of ["both", "one"]) {
+      for (const asked of [undefined, [folder], [`${folder}/`, "none/"]]) {
+        expect((await cases.expectUntracked(dir, asked))[0], marked).toEqual([left]);
+        expect(await cases.expectChanges(dir, asked), marked).toContain(`?? ${left}`);
+      }
+      cases.git(dir, "update-index", "--no-skip-worktree", `${other}/.gitignore`);
+    }
+  });
 });
 
-const CLOSED = ["t", "shut", "ig", "u/shut", "nest"];
+const CLOSED = ["t", "shut", "ig", "u/shut", "nest", "p"];
+
+/** Names in those folders: files, folders and neither, with a `/` and without, alone, together and beside others. */
+const BELOW: readonly (readonly string[])[] = [
+  ...["shut/q", "shut/in", "shut/in/z", "shut/none", "ig/q", "ig/in", "ig/in/z", "t/left", "t/kept", "nest/f"].flatMap(
+    (name) => [[name], [`${name}/`]],
+  ),
+  ["u/shut/z", "u/v"],
+  ["shut/q", "shut/in"],
+  ["shut/in/", "shut/in/z"],
+  ["shut/in/z", "top/"],
+  ["u/shut", "u/shut/z"],
+  ["ig/q", "new"],
+];
 
 describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", (_name, init) => {
   /** Entries of every kind in `t`, names not in the index in and beside the folders of CLOSED. */
@@ -907,7 +1014,7 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
     const inner = cases.repo({ f: "1\n" }, ...init);
     const dir = cases.init(...init);
     cases.puts(dir, { ".gitignore": "ig/\n*.o\n", top: "1\n", "t/both": "1\n", "t/staged": "1\n", "t/out": "1\n" });
-    cases.puts(dir, { "t/kept": "1\n", "t/changed": "1\n", "t/gone": "1\n" });
+    cases.puts(dir, { "t/kept": "1\n", "t/changed": "1\n", "t/gone": "1\n", "p/k": "1\n", "p/in/k": "1\n" });
     renameSync(inner, `${dir}/t/sub`);
     cases.commit(dir);
     cases.puts(dir, { "t/changed": "other\n", "t/staged": "2\n", "t/added": "1\n", "t/meant": "1\n", "t/left": "1\n" });
@@ -919,7 +1026,8 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
     const zero = ids[0]!.replaceAll(/./g, "0");
     const stages = ids.map((id, i) => `100644 ${id} ${i + 1}\tt/both\n`).join("");
     cases.gitIn(dir, `0 ${zero}\tt/both\n${stages}`, "update-index", "--index-info");
-    cases.puts(dir, { "shut/q": "", "shut/q.o": "", "shut/in/z": "", "ig/q": "", "u/shut/z": "", "u/v": "", new: "" });
+    cases.puts(dir, { "shut/q": "", "shut/q.o": "", "shut/in/z": "", "ig/q": "", "ig/in/z": "" });
+    cases.puts(dir, { "u/shut/z": "", "u/v": "", "p/in/new": "", new: "" });
     cases.git(dir, "init", "-q", "nest");
     cases.puts(dir, { "nest/f": "" });
     return dir;
@@ -929,9 +1037,7 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
     const modes = (to: number) => CLOSED.forEach((name) => chmodSync(`${dir}/${name}`, to));
     modes(mode);
     try {
-      const asked = [undefined, ["shut"], ["u"], ["t"], ["t/kept"], ["nest"]];
-      // Asked for a folder in one, git opens that one and goes by its names: only one it may not enter answers alike
-      for (const folders of mode === 0 ? [...asked, ["shut/in"], ["u/shut/z"]] : asked) {
+      for (const folders of [undefined, ["shut"], ["u"], ["t"], ["t/kept"], ["nest"], ["shut/q"], ["u/shut/z"]]) {
         await cases.expectUntracked(dir, folders);
         await cases.expectChanges(dir, folders);
         await cases.expectChanges(dir, folders, { renames: true });
@@ -943,6 +1049,10 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
         if (mode !== 0o444) {
           await cases.expectDiff(dir, { folders, untracked: true }); // git add fails where it sees but a file's name
         }
+      }
+      for (const folders of BELOW) {
+        await cases.expectUntracked(dir, folders);
+        await cases.expectChanges(dir, folders);
       }
       const repository = cases.repository(dir);
       expect(await repository.untracked()).toEqual(repository.untrackedSync());

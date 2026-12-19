@@ -266,9 +266,11 @@ function normalName(name: string): string | null {
   return parts.join("/") + (folder ? "/" : "");
 }
 
-/** `folders` as git normalizes them, undefined where one is the top, so for everything; those given where one is null:
- *  natively none is listed. */
-function normalNames(folders: readonly string[]): readonly string[] | undefined {
+/** What no name is read as, natively. */
+const REFUSED: readonly string[] = [""];
+
+/** `folders` as git normalizes them, the top as `.`; {@link REFUSED} where one is null. */
+function normalNames(folders: readonly string[]): readonly string[] {
   if (!folders.some((name) => ODD_NAME.test(name))) {
     return folders;
   }
@@ -276,11 +278,11 @@ function normalNames(folders: readonly string[]): readonly string[] | undefined 
   for (const folder of folders) {
     const name = normalName(folder);
     if (name === null) {
-      return folders;
+      return REFUSED;
     }
-    names.push(name);
+    names.push(name || ".");
   }
-  return names.includes("") ? undefined : names;
+  return names;
 }
 
 /** `options.folders`: a wrong type would silently stand for every folder, or for none. */
@@ -293,6 +295,12 @@ function foldersOf(
     throw new TypeError("expected folders to be an array of names");
   }
   return folders && normalNames(folders);
+}
+
+/** {@link foldersOf}, undefined where the top is among them: the names beside it change nothing. */
+function everyFolderOf(options: Parameters<typeof foldersOf>[0]): readonly string[] | undefined {
+  const folders = foldersOf(options);
+  return folders?.includes(".") ? undefined : folders;
 }
 
 function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFiles {
@@ -505,9 +513,10 @@ export class GitRepository {
    * - a folder the walk enters is, on Windows, a junction, or cannot be read but for a lack of permission: of one the
    *   user may not open nothing is listed, as git goes on past it with a warning;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
-   * - a name in `folders` is a symlink, is spelled otherwise than on disk, or lies in a folder git may
-   *   list whole (a nested repository, an ignored one with `ignored` and `directory`). One below a submodule lists
-   *   nothing, as git lists nothing of a submodule's files.
+   * - with `ignored` and `directory`, an ignored folder lies above the one all of `folders` lie in, where git stops.
+   *
+   * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
+   * of `folders` lie in.
    * @throws TypeError when `folders` is no array of strings.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
@@ -904,7 +913,7 @@ export class GitRepository {
   }
 
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
-    const folders = foldersOf(options);
+    const folders = everyFolderOf(options);
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
@@ -937,7 +946,7 @@ export class GitRepository {
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
-    const folders = foldersOf(options);
+    const folders = everyFolderOf(options);
     const from = options?.from;
     const to = options?.to;
     const mergeBase = options?.mergeBase ?? false;
@@ -995,7 +1004,7 @@ export class GitRepository {
   }
 
   #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree | null {
-    const folders = foldersOf(options);
+    const folders = everyFolderOf(options);
     const recursive = options?.recursive ?? false;
     if (folders === undefined && !recursive && (options?.folders?.length ?? 0) > 1) {
       return null; // the top beside other names: git enters the folders on their way
