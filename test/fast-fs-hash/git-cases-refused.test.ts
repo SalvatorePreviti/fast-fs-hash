@@ -64,8 +64,12 @@ describe("a repository of another owner", () => {
       ["directory = ~/link", true],
       ["directory = ~/none", false],
       ["directory = ~/none/none", false],
-      [`directory = :(optional)${dir}`, true],
-      [`directory = :(optional)${dir}/none`, false],
+      ...(gitIs(52) // an older one takes the mark for a part of the path
+        ? ([
+            [`directory = :(optional)${dir}`, true],
+            [`directory = :(optional)${dir}/none`, false],
+          ] as const)
+        : []),
       [`directory = ${upper}`, false],
       ["directory", false],
       ["directory =", false],
@@ -373,7 +377,8 @@ describe("a config value git refuses", () => {
         ["index.sparse", SETTINGS, ["maybe"], ["no"]],
         ["core.commitGraph", SETTINGS, ["maybe"], ["no"]],
         ["index.threads", INDEX, ["maybe"], ["2", "true"]],
-        ["core.preloadIndex", ["status", "changes", "diff"], ["maybe"], ["no"]],
+        // Any command of an older git ends by it
+        ...(gitIs(51) ? ([["core.preloadIndex", ["status", "changes", "diff"], ["maybe"], ["no"]]] as const) : []),
         ["core.warnAmbiguousRefs", REVISIONS, ["maybe"], ["no"]],
         ["diff.x.binary", [...DIFFS, "read"], ["maybe"], ["AUTO"]],
         ["diff.noPrefix", DIFFS, ["maybe"], ["no"]],
@@ -733,11 +738,12 @@ describe("a damaged file", () => {
     cases.git(dir, "pack-refs", "--all");
     rmSync(`${dir}/.git/refs/heads`, { recursive: true });
     const names = ["refs/heads/a/b/c", "a/b/c", "refs/heads/d", "refs/heads/a"];
-    expect(await asked(dir, names, ["refs/heads/"], "no folder")).toBe("1110 3");
+    const prefixes = ["refs/heads/", "refs/heads/a/b/c", "refs/heads/d", "refs/heads/a", "refs/heads/a/b/"];
+    expect(await asked(dir, names, prefixes, "no folder")).toBe("1110 31111");
     mkdirSync(`${dir}/.git/refs/heads/d`, { recursive: true });
-    expect(await asked(dir, names, ["refs/heads/"], "folders")).toBe("1110 3");
+    expect(await asked(dir, names, prefixes, "folders")).toBe("1110 31111");
     writeFileSync(`${dir}/.git/refs/heads/a`, `${id}\n`);
-    expect(await asked(dir, names, ["refs/heads/"], "a file above")).toBe("0011 4");
+    expect(await asked(dir, names, prefixes, "a file above")).toBe("0011 41121");
   });
 
   it.skipIf(isWindows)("that is a link leading nowhere hides a packed ref too", async () => {
@@ -747,10 +753,18 @@ describe("a damaged file", () => {
     cases.git(dir, "pack-refs", "--all");
     mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
     symlinkSync("nowhere", `${dir}/.git/refs/heads/a`);
-    expect(await asked(dir, ["refs/heads/a", "main"], [], "a link")).toBe("01 ");
+    expect(await asked(dir, ["refs/heads/a", "main"], ["refs/heads/", "refs/heads/a"], "a link")).toBe("01 21");
   });
 
-  it.runIf(gitIs(45))("of reftables has each name end its line", async () => {
+  it.skipIf(isWindows)("of packed refs is none where a name is too long for a file's: git lists it alone", async () => {
+    const dir = cases.init();
+    const id = cases.commit(dir);
+    const name = `refs/heads/${"l".repeat(256)}`;
+    writeFileSync(`${dir}/.git/packed-refs`, `# pack-refs with: peeled fully-peeled sorted \n${id} ${name}\n`);
+    expect(await asked(dir, [name], ["refs/heads/", name, `${name}/`], "too long")).toBe("0 210");
+  });
+
+  it.runIf(gitIs(52))("of reftables has each name end its line", async () => {
     const dir = cases.init("--ref-format=reftable");
     cases.commit(dir);
     const list = `${dir}/.git/reftable/tables.list`;

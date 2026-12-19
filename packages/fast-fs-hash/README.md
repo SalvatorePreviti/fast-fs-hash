@@ -688,8 +688,8 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 
 The `env` option (default `process.env`, read at the construction and at `clear()`) is the environment git would run
 with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
-`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM` are followed, and
-the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
+repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
 
 There is no answer where
 
@@ -703,9 +703,11 @@ There is no answer where
   work tree, or `core.worktree` puts it elsewhere than where its `.git` is; for `diff` to the index: there is no work tree;
 - for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an
   include only git can follow;
-- git refuses a value of the config the command asked reads, such as `core.fileMode=maybe` or `core.abbrev=2` (`config`
-  lists them, as git does). `info`, the refs, `worktrees` and the methods on revisions but `shortId` judge the
-  repository's own files and the environment's entries alone, so a bad value of the user's config goes unseen there.
+- git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
+  `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
+  `info`, the refs, `worktrees`, the methods on revisions but `shortId`, `@{upstream}` and `@{push}`, and
+  `config({ local: true })` judge the repository's own files and the environment's entries alone, so a bad value of the
+  user's config goes unseen there.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.

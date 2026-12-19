@@ -619,7 +619,7 @@ namespace fast_fs_hash {
     std::string out;
     int links = 0;
     if (git_follow_(out, path, links, unmade)) {
-      return out;
+      return out.empty() ? "/" : out;
     }
 #ifdef _WIN32
     const size_t slash = path.find_last_of('/');

@@ -126,7 +126,7 @@ namespace fast_fs_hash {
 #ifndef _WIN32
     DIR * const dir = ::opendir(folder.c_str());
     if (dir == nullptr) {
-      return errno == ENOENT || errno == ENOTDIR;
+      return errno == ENOENT || errno == ENOTDIR || errno == ENAMETOOLONG;
     }
     for (;;) {
       errno = 0;
@@ -304,7 +304,11 @@ namespace fast_fs_hash {
       }
       const bool loose = this->asSpelled_(at);
       if (!below && at != "refs") {
-        this->append_(at, this->follow_(at, loose ? this->read(at) : this->readPacked_(at)), out);
+        GitRefValue value = loose ? this->read(at) : GitRefValue();
+        if (value.kind == GitRefValue::Kind::ABSENT && !this->reftable_) {
+          value = this->readPacked_(at);  // whatever hides it from read(): git lists by what its folders hold
+        }
+        this->append_(at, this->follow_(at, std::move(value)), out);
       }
       at += '/';
       std::vector<Own> own;

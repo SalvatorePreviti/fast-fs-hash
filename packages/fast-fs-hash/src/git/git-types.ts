@@ -132,14 +132,15 @@ export type GitUntrackedMode = "all" | "normal" | "no";
 
 /** Options for {@link GitRepository.changes}. */
 export interface GitChangesOptions {
-  /** Default `"normal"`, git's own; `status.showUntrackedFiles` is not read. */
+  /** Default `"normal"`, git's own: `status.showUntrackedFiles` changes nothing but by a value git refuses. */
   untracked?: GitUntrackedMode | undefined;
   /** Files and folders to compare, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..`
    *  and empty parts taken off as git does). None (`[]`) compares nothing. Default everything. */
   folders?: readonly string[] | undefined;
   /** `true`: the renames `git status` finds without being asked, as `status.renames`, else `diff.renames`, and the
    *  same two's `renameLimit` have it: none under `false`, copies too under `copies`. An entry renamed (`R`) or copied
-   *  (`C`) has one more name and NUL after its own: what it was. Default `false`, `--no-renames`. */
+   *  (`C`) has one more name and NUL after its own: what it was. Default `false`, `--no-renames`, where these
+   *  change nothing but by a value git refuses. */
   renames?: boolean | undefined;
 }
 
