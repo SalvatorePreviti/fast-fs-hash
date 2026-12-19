@@ -479,8 +479,13 @@ export class GitCases {
 
 /** The state of `path` by the entries git lists for it and their changes: its own, or "tracked" for a folder's. */
 function stateOf(path: string, entries: readonly string[], changes: readonly string[]): GitFileStatus {
-  const last = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-  const isOwn = (name: string) => name.slice(name.lastIndexOf("/") + 1).toLowerCase() === last;
+  const lastOf = (name: string) =>
+    name
+      .slice(name.lastIndexOf("/") + 1)
+      .normalize()
+      .toLowerCase();
+  const last = lastOf(path);
+  const isOwn = (name: string) => lastOf(name) === last;
   if (entries.length > 0 && !entries.some(isOwn)) {
     return "tracked";
   }

@@ -5,6 +5,7 @@
 #ifndef _FAST_FS_HASH_GIT_FILES_H
 #define _FAST_FS_HASH_GIT_FILES_H
 
+#include "core/NonCopyable.h"
 #include "core/includes.h"
 #include "io/path-spelling.h"
 
@@ -29,6 +30,7 @@
 #  include <unistd.h>
 #endif
 #ifdef __APPLE__
+#  include <iconv.h>
 #  include <sys/attr.h>
 #  include <sys/vnode.h>
 #endif
@@ -42,6 +44,58 @@ namespace fast_fs_hash {
     return !w.empty();
   }
 #endif
+
+  /** Names as git reads them from disk under core.precomposeUnicode: through the same system converter. */
+  class GitNameComposer : NonCopyable {
+   public:
+#ifndef __APPLE__
+    explicit GitNameComposer(bool /*enabled*/) noexcept {}
+
+    /** Only git for macOS composes. */
+    bool compose(std::string & /*name*/, size_t /*from*/ = 0) const noexcept { return true; }
+#else
+    explicit GitNameComposer(bool enabled) noexcept : enabled_(enabled) {}
+    ~GitNameComposer() {
+      if (this->open_) {
+        ::iconv_close(this->converter_);
+      }
+    }
+
+    /** `name` from `from` on composed in place, kept when it cannot be; false when the system has no converter (git
+     *  stops there). */
+    bool compose(std::string & name, size_t from = 0) {
+      if (!this->enabled_ || std::ranges::all_of(std::string_view(name).substr(from), [](char byte) {
+            return (byte & 0x80) == 0;
+          })) [[likely]] {
+        return true;
+      }
+      if (!this->open_) {
+        this->converter_ = ::iconv_open("UTF-8", "UTF-8-MAC");
+        // iconv_open's failure is a cast -1
+        // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast)
+        this->open_ = this->converter_ != (iconv_t)-1;
+        if (!this->open_) {
+          return false;
+        }
+      }
+      std::string composed(std::max<size_t>(name.size() - from, NAME_MAX) + 1, '\0');
+      char * in = name.data() + from;
+      size_t inLeft = name.size() - from + 1;  // its NUL too: it ends the last composition
+      char * out = composed.data();
+      size_t outLeft = composed.size();
+      if (::iconv(this->converter_, &in, &inLeft, &out, &outLeft) != static_cast<size_t>(-1) && inLeft == 0) {
+        composed.resize(std::strlen(composed.c_str()));
+        name.replace(from, std::string::npos, composed);
+      }
+      return true;
+    }
+
+   private:
+    iconv_t converter_{};
+    bool open_ = false;
+    bool enabled_;
+#endif
+  };
 
   /** What a rule file was when read, to tell a later change: a regular file's size, mtime and inode (0 on Windows),
    *  else absent. Of a folder, where one is asked for, its identity. */

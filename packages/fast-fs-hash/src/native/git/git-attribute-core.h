@@ -136,7 +136,7 @@ namespace fast_fs_hash {
   struct GitAttributeRule {
     IgnorePattern pattern;
     std::vector<GitAttributeSet> sets;
-    bool stars = false;  // the pattern holds nothing else: the one kind matching an empty path
+    bool stars = false;  // the pattern is of `*` alone, or the empty `""`: what matches an empty path
   };
 
   /** An attributes file read: its text (empty when it has none), and its lines that may set an attribute asked. */
@@ -324,7 +324,7 @@ namespace fast_fs_hash {
         std::string & pattern = this->line_.name;
         rule.pattern.dirOnly = git_cut_slash_(pattern);
         rule.stars = pattern.find_first_not_of('*') == std::string::npos;
-        if (!rule.sets.empty() && !pattern.starts_with('!') && rule.pattern.parse(pattern)) {
+        if (!rule.sets.empty() && !pattern.starts_with('!') && (pattern.empty() || rule.pattern.parse(pattern))) {
           file.rules.push_back(std::move(rule));
         }
       });
@@ -488,7 +488,7 @@ namespace fast_fs_hash {
     if (path.empty() || !index.read(path, settings->place->gitDir, settings->oidSize(), keep)) {
       return;  // an index it cannot read
     }
-    const std::string & top = settings->place->spelled;
+    const std::string & top = settings->spelled;
     GitIndexObjects objects(repository, settings);
     GitAttributeValues values(
       repository,

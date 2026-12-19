@@ -18,29 +18,32 @@
 
 namespace fast_fs_hash {
 
-  /** The paths of one call (absolute, `/`-separated, none at their end). git takes for the work tree's top the first
-   *  folder on a path's way that leads there (abspath_part_inside_repo), so the same one through a link or, under
-   *  core.ignoreCase, in other letters; a link to a folder below the top leads outside. */
+  /** The paths of one call (absolute, `/`-separated, none at their end), composed as git does. Its top is the first
+   *  folder on a path's way that leads there (abspath_part_inside_repo), in other letters under core.ignoreCase; a link
+   *  whose target names the top uncomposed, or a folder below it, leads outside. */
   class GitAskedPaths : NonCopyable {
    public:
-    /** `top`: the work tree's, its links followed; `spelled`: as take() is to spell it. */
-    GitAskedPaths(const std::string & top, const std::string & spelled, bool fold) :
-      top_(top), spelled_(spelled), fold_(fold) {}
+    /** `top`: the work tree's, its links followed, composed; `spelled`: as take() is to spell it. */
+    GitAskedPaths(const std::string & top, const std::string & spelled, bool fold, bool precompose) :
+      top_(top), spelled_(spelled), fold_(fold), composer_(precompose) {}
 
     /** Spells the top on `path`'s way as asked to; false where none is, and git fails. */
     bool take(std::string & path) {
-      if (below_(path, this->spelled_)) [[likely]] {
-        return true;
-      }
-      const size_t len = this->topOn(path);
-      if (len != 0) {
+      if (!below_(path, this->spelled_)) [[unlikely]] {
+        const size_t len = this->topOn(path);
+        if (len == 0) {
+          return false;
+        }
         path.replace(0, len, this->spelled_);
       }
-      return len != 0;
+      return this->composer_.compose(path, this->spelled_.size());
     }
 
-    /** How much of `path` leads to the top, the least that does; 0: nothing. */
-    size_t topOn(const std::string & path) {
+    /** Composes `path`; how much of it leads to the top, the least that does, 0 for nothing. */
+    size_t topOn(std::string & path) {
+      if (!this->composer_.compose(path)) {
+        return 0;
+      }
       if (
         path.size() >= this->top_.size() && this->isTop_(std::string_view(path).substr(0, this->top_.size())) &&
         (path.size() == this->top_.size() || path[this->top_.size()] == '/')
@@ -117,6 +120,7 @@ namespace fast_fs_hash {
     const std::string & top_;
     const std::string & spelled_;
     const bool fold_;
+    GitNameComposer composer_;
     std::string way_;  // the last one found to the top, but the two above
     std::unordered_map<std::string, Folder> folders_;  // by path
     const std::pair<const std::string, Folder> * last_ = nullptr;  // of folders_, the last path's: neighbours share it

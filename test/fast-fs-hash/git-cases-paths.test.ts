@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -192,27 +192,64 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
     }
   });
 
-  it("leads to the top in other letters under core.ignoreCase alone, where the volume folds them", async () => {
-    const dir = linkedRepo();
-    const upper = `${cases.dir}/${dir.slice(cases.dir.length + 1).toUpperCase()}`;
-    const paths = [upper, `${upper}/a/f`, `${upper}/a/x.log`, `${upper}-BY/changed`, `${upper}-IN/f`];
-    const folds = existsSync(upper);
-    const says = await cases.expectPlaced(dir, paths);
-    expect([says[upper]![2], says[`${upper}/a/f`], says[`${upper}-BY/changed`]]).toEqual(
-      folds
-        ? ["tracked", [false, "own", "clean"], [false, "all", "modified"]]
-        : ["unknown", [null, null, "unknown"], [null, null, "unknown"]],
-    );
+  it.each(["true", "false"])(
+    "leads to the top in other letters where the volume folds them and core.ignoreCase is true, whatever root's: %s",
+    async (ignoreCase) => {
+      const dir = linkedRepo();
+      cases.git(dir, "config", "core.ignoreCase", ignoreCase);
+      const upper = `${cases.dir}/${dir.slice(cases.dir.length + 1).toUpperCase()}`;
+      const paths = ["", "/a/f", "/a/x.log", "-BY/changed", "-IN/f"].map((name) => upper + name);
+      if (!isWindows) {
+        symlinkSync("..", `${dir}/a/up`);
+        paths.push(`${upper}/a/up`, `${upper}/a/up/changed`);
+      }
+      const folds = existsSync(upper);
+      const below = isWindows ? ["", "/a"] : ["", "/a", "/a/up"];
+      for (const root of folds ? [dir, ...below.map((name) => upper + name)] : [dir]) {
+        const says = await cases.expectPlaced(root, paths);
+        if (folds && !isWindows) {
+          const own = [says[upper], says[`${upper}/a/f`], says[`${upper}-BY/changed`]];
+          const outside = [null, null, "unknown"];
+          expect(own, root).toEqual(
+            ignoreCase === "true"
+              ? [
+                  [false, "all", "tracked"],
+                  [false, "own", "clean"],
+                  [false, "all", "modified"],
+                ]
+              : [outside, outside, [false, "all", "modified"]],
+          );
+        }
+      }
+    },
+  );
 
-    cases.git(dir, "config", "core.ignoreCase", "false");
-    const exact = await cases.expectPlaced(dir, paths);
-    if (!isWindows) {
-      expect([exact[`${upper}/a/f`], exact[`${upper}-BY/changed`]]).toEqual([
-        [null, null, "unknown"],
-        folds ? [false, "all", "modified"] : [null, null, "unknown"],
-      ]);
-    }
-  });
+  it.runIf(process.platform === "darwin").each([
+    ["NFC", "true"],
+    ["NFC", "false"],
+    ["NFD", "true"],
+    ["NFD", "false"],
+  ])(
+    "leads to a top named in %s as git composes a path, core.precomposeUnicode being %s",
+    async (form, precomposes) => {
+      const base = `${cases.dir}/${form}-${precomposes}-`;
+      const top = base + "né".normalize(form);
+      renameSync(cases.repo({ ".gitattributes": "é/f k=own\n", "é/f": "" }), top);
+      cases.git(top, "config", "core.precomposeUnicode", precomposes);
+      symlinkSync(top, `${base}by`);
+      const ways = ["né", "né".normalize("NFD"), "by"].map((way) => base + way);
+      const paths = ways.flatMap((way) => ["é", "é".normalize("NFD")].map((name) => `${way}/${name}/f`));
+      const isFound = precomposes === "true" ? [true, true, form === "NFC"] : [form === "NFC", form === "NFD", true];
+      for (const root of ways) {
+        const says = await cases.expectPlaced(root, paths);
+        // By the link the top has the name its target is written with, which git composes not
+        expect(
+          [0, 2, 4].map((i) => says[paths[i]!]),
+          root,
+        ).toEqual(isFound.map((found) => (found ? [false, "own", "clean"] : [null, null, "unknown"])));
+      }
+    },
+  );
 
   it.runIf(process.platform === "darwin")("is outside by a firmlink, which git does not see", async () => {
     const path = `/System/Volumes/Data${linkedRepo()}/a/f`;
@@ -224,14 +261,14 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
 
   it("is the top itself: an empty path to the attributes, a folder of what the index holds to the status", async () => {
     const dir = cases.init();
-    const patterns = "* /* ** /** **/* **/ */ / . ? [!a] a* *a */* /**/ !* [*] \\*".split(" ");
+    const patterns = '* /* ** /** **/* **/ */ / . ? [!a] a* *a */* /**/ !* [*] \\* ""'.split(" ");
     cases.puts(dir, { ".gitattributes": patterns.map((pattern, i) => `${pattern} k${i}\n`).join("") });
     const set: string[] = [];
     for (const [i, pattern] of patterns.entries()) {
       const states = await cases.expectAttributes(dir, ["."], `k${i}`);
       set.push(...(states["."] === "set" ? [pattern] : []));
     }
-    expect(set).toEqual(["*", "**"]);
+    expect(set).toEqual(["*", "**", '""']);
 
     cases.puts(dir, { ".gitattributes": "* k=file\n[attr]m k=macro\n", ".git/info/attributes": "* m\n" });
     expect(await cases.expectPlaced(dir, [dir])).toEqual({ [dir]: [false, "macro", "unknown"] });
@@ -270,8 +307,7 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
     const kept = async () => {
       const ignored = await cases.expectIgnored(dir, names);
       const ours = repository.isIgnoredSync(names.map((name) => `${dir}/${name}`));
-      expect(names.filter((_, i) => ours[i] === true)).toEqual(ignored);
-      expect(ours).not.toContain(null);
+      expect(ours).toEqual(names.map((name) => ignored.includes(name)));
       return ignored;
     };
     const below = ["whole/x", "part/x", "part/x/", "part/y.log", "part/own", "deep/a/b", "deep/a/b/c"];

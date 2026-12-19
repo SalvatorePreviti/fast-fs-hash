@@ -9,7 +9,6 @@
 #include "git/GitIgnoreRules.h"
 #include "git/GitRepository.h"
 #include "git/git-files.h"
-#include "git/git-untracked-core.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -30,10 +29,9 @@ namespace fast_fs_hash {
     if (settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN) {
       return;
     }
-    const std::string & top = settings->place->spelled;
+    const std::string & top = settings->spelled;
     const uint64_t call = settings->rules->begin();
     GitAskedPaths asked = settings->askedPaths();
-    GitNameComposer composer(settings->config.precomposeUnicode);
     for (size_t i = 0; i < paths.size(); ++i) {
       std::string & path = paths[i];
       const bool folder = git_cut_slash_(path);
@@ -47,11 +45,7 @@ namespace fast_fs_hash {
       if (folder && git_is_link_(path)) {
         continue;  // beyond a symlink, git takes nothing
       }
-      std::string name = path.substr(top.size());
-      if (composer.compose(name)) {
-        path.replace(top.size(), std::string::npos, name);
-        out[i] = settings->rules->of(path, call, folder);
-      }
+      out[i] = settings->rules->of(path, call, folder);
     }
   }
 

@@ -630,15 +630,14 @@ namespace fast_fs_hash {
     if (settings == nullptr || !settings->hasTree() || settings->rulesConfig == GitRulesConfig::REFUSED) {
       return;
     }
-    const std::string & top = settings->place->spelled;
+    const std::string & top = settings->spelled;
     const std::string & gitDir = settings->place->gitDir;
     const GitConfig & config = settings->config;
     const size_t oidSize = settings->oidSize();
     const bool fold = config.ignoreCase == 1;
 
-    // Each path's name under top (empty: outside, or the top), and the names its answer reads in the index: itself,
-    // each folder above (a submodule's) and their .gitattributes. A folder a sparse index holds as one entry is told by
-    // `expanded`.
+    // Each path's name under top (empty: outside, or the top), and what its answer reads in the index: itself, each
+    // folder above (a submodule's, or one a sparse index holds as one entry) and their .gitattributes.
     std::vector<std::string> rels(paths.size());
     std::vector<bool> folders(paths.size());  // those asked as one
     GitAskedPaths taken = settings->askedPaths();
@@ -761,7 +760,7 @@ namespace fast_fs_hash {
         repository.env,
         repository.system(),
         repository.xdgGit,
-        settings->place->spelled,
+        settings->spelled,
         settings->place->commonDir,
         config,
         settings->rulesConfig == GitRulesConfig::TAKEN,

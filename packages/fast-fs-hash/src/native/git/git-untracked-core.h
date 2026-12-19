@@ -42,9 +42,6 @@
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
-#ifdef __APPLE__
-#  include <iconv.h>
-#endif
 
 namespace fast_fs_hash {
 
@@ -56,57 +53,6 @@ namespace fast_fs_hash {
     bool empty = true;  // with directory: an untracked folder that holds no untracked file is listed too
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
-  };
-
-  /** Names as git reads them from disk under core.precomposeUnicode: through the same system converter. */
-  class GitNameComposer : NonCopyable {
-   public:
-#ifndef __APPLE__
-    explicit GitNameComposer(bool /*enabled*/) noexcept {}
-
-    /** Only git for macOS composes. */
-    bool compose(std::string & /*name*/) const noexcept { return true; }
-#else
-    explicit GitNameComposer(bool enabled) noexcept : enabled_(enabled) {}
-    ~GitNameComposer() {
-      if (this->open_) {
-        ::iconv_close(this->converter_);
-      }
-    }
-
-    /** `name` composed in place, kept when it cannot be; false when the system has no converter (git stops there). */
-    bool compose(std::string & name) {
-      if (!this->enabled_ || std::ranges::all_of(name, [](char byte) {
-            return (byte & 0x80) == 0;
-          })) [[likely]] {
-        return true;
-      }
-      if (!this->open_) {
-        this->converter_ = ::iconv_open("UTF-8", "UTF-8-MAC");
-        // iconv_open's failure is a cast -1
-        // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast)
-        this->open_ = this->converter_ != (iconv_t)-1;
-        if (!this->open_) {
-          return false;
-        }
-      }
-      std::string composed(std::max<size_t>(name.size(), NAME_MAX) + 1, '\0');
-      char * in = name.data();
-      size_t inLeft = name.size() + 1;  // its NUL too: it ends the last composition
-      char * out = composed.data();
-      size_t outLeft = composed.size();
-      if (::iconv(this->converter_, &in, &inLeft, &out, &outLeft) != static_cast<size_t>(-1) && inLeft == 0) {
-        composed.resize(std::strlen(composed.c_str()));
-        name = std::move(composed);
-      }
-      return true;
-    }
-
-   private:
-    iconv_t converter_{};
-    bool open_ = false;
-    bool enabled_;
-#endif
   };
 
   /** Whether git reads `name`, a file's or with a `/` at its end a folder's, as that one from the top and no other. */

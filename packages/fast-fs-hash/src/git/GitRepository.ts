@@ -283,13 +283,13 @@ function normalNames(folders: readonly string[]): readonly string[] | undefined 
   return names.includes("") ? undefined : names;
 }
 
-/** `options.folders`: a wrong type would silently stand for every folder. */
+/** `options.folders`: a wrong type would silently stand for every folder, or for none. */
 function foldersOf(
   options: { readonly folders?: readonly string[] | undefined } | undefined,
 ): readonly string[] | undefined {
   refusePath(options, "folders");
   const folders = options?.folders;
-  if (folders !== undefined && !Array.isArray(folders)) {
+  if (folders !== undefined && !(Array.isArray(folders) && folders.every((name) => typeof name === "string"))) {
     throw new TypeError("expected folders to be an array of names");
   }
   return folders && normalNames(folders);
@@ -349,8 +349,8 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
  *
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
- * a link, or in other letters under `core.ignoreCase`. Through a link to a folder below the top it is outside, as it
- * is to git.
+ * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
+ * a link to a folder below the top it is outside, as it is to git.
  *
  * A repository git refuses for its owner (`safe.directory`) or for being bare (`safe.bareRepository`) is read.
  *
@@ -478,7 +478,7 @@ export class GitRepository {
    * ```ts
    * const names = (await repository.tracked())?.toString().split("\0").slice(0, -1);
    * ```
-   * @throws TypeError when `folders` is no array.
+   * @throws TypeError when `folders` is no array of strings.
    */
   public async tracked(options?: GitTrackedOptions): Promise<Buffer | null> {
     const args = this.#trackedArgs(options);
@@ -503,7 +503,7 @@ export class GitRepository {
    * - a name in `folders` is a symlink, is spelled otherwise than on disk or in the index, or lies in a folder git may
    *   list whole (a nested repository, an ignored one with `ignored` and `directory`). One below a submodule lists
    *   nothing, as git lists nothing of a submodule's files.
-   * @throws TypeError when `folders` is no array.
+   * @throws TypeError when `folders` is no array of strings.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
     const args = this.#untrackedArgs(options);
@@ -533,7 +533,7 @@ export class GitRepository {
    * ```ts
    * const changes = (await repository.changes({ untracked: "all" }))?.toString().split("\0").slice(0, -1);
    * ```
-   * @throws TypeError when `untracked` is none of git's, or `folders` is no array.
+   * @throws TypeError when `untracked` is none of git's, or `folders` is no array of strings.
    */
   public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
     const args = this.#changesArgs(options);
@@ -702,7 +702,7 @@ export class GitRepository {
    * const staged = await repository.diff({ to: { index: true } });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, or `folders` no array.
+   *  `{ index: true }` nor null, or `folders` no array of strings.
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
     const args = this.#diffArgs(options);
@@ -784,7 +784,7 @@ export class GitRepository {
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
    * in `folders` is empty, absolute, leads out of the top by `..` or, not `recursive`, is the top beside others.
-   * @throws TypeError when `folders` is no array.
+   * @throws TypeError when `folders` is no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
     const args = this.#treeArgs(revision, options);

@@ -233,8 +233,9 @@ export interface GitObject {
 export interface GitTreeOptions {
   /** The files and submodules of every folder below, in place of the folders. Default `false`. */
   recursive?: boolean | undefined;
-  /** Only what has one of these names from the top: a folder's own entry (or, `recursive`, what is in it), with a `/`
-   *  at its end the entries in it. None (`[]`) lists nothing. Default everything. */
+  /** Only what has one of these names from the top (`.`, `..` and empty parts taken off as git does): a folder's own
+   *  entry (or, `recursive`, what is in it), with a `/` at its end the entries in it. None (`[]`) lists nothing.
+   *  Default everything. */
   folders?: readonly string[] | undefined;
 }
 

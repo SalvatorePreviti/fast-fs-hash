@@ -734,15 +734,15 @@ const names = (await repository.tracked({ folders: ["src"] }))?.toString().split
 const left = await repository.untracked({ ignored: true, directory: true });
 ```
 
-| Option            | Default    | Meaning                                                                                                   |
-| ----------------- | ---------- | --------------------------------------------------------------------------------------------------------- |
-| `folders`         | everything | literal names from the top: only what is at or under one is listed; one ending in `/` is a folder's alone |
-| `indexFile`       | git's own  | the index to read                                                                                         |
-| `stage`           | `false`    | `tracked`: `--stage`, the mode, the object id and the stage before each name                              |
-| `unchecked`       | `false`    | `tracked`: only the entries `git status` compares with nothing on disk (assume-unchanged, skip-worktree)  |
-| `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                       |
-| `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                 |
-| `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                     |
+| Option            | Default    | Meaning                                                                                                                                                    |
+| ----------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `folders`         | everything | literal names from the top, `.`, `..` and empty parts taken off as git does: only what is at or under one is listed; one ending in `/` is a folder's alone |
+| `indexFile`       | git's own  | the index to read                                                                                                                                          |
+| `stage`           | `false`    | `tracked`: `--stage`, the mode, the object id and the stage before each name                                                                               |
+| `unchecked`       | `false`    | `tracked`: only the entries `git status` compares with nothing on disk (assume-unchanged, skip-worktree)                                                   |
+| `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                                                                        |
+| `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                                                                  |
+| `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                      |
 
 #### Git changes in the work tree
 
@@ -755,10 +755,10 @@ const changes = await repository.changes({ untracked: "all", folders: ["packages
 const dirty = changes && changes.length > 0; // null: ask git
 ```
 
-| Option      | Default    | Meaning                                                                                     |
-| ----------- | ---------- | ------------------------------------------------------------------------------------------- |
-| `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"` |
-| `folders`   | everything | only these files and folders, literal names from the work tree's top                        |
+| Option      | Default    | Meaning                                                                                                               |
+| ----------- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                           |
+| `folders`   | everything | only these files and folders, literal names from the work tree's top, `.`, `..` and empty parts taken off as git does |
 
 #### Git differences of a tree
 
@@ -773,16 +773,16 @@ const staged = await repository.diff({ to: { index: true }, format: "name-status
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
-| Option      | Default       | Meaning                                                                                                   |
-| ----------- | ------------- | --------------------------------------------------------------------------------------------------------- |
-| `from`      | `"HEAD"`      | the old side, a revision                                                                                  |
-| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                      |
-| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                         |
-| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`            |
-| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"` |
-| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                             |
-| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                              |
-| `folders`   | everything    | files and folders, literal names from the top; `[]` lists nothing                                         |
+| Option      | Default       | Meaning                                                                                                            |
+| ----------- | ------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `from`      | `"HEAD"`      | the old side, a revision                                                                                           |
+| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                               |
+| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                  |
+| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                     |
+| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"`          |
+| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                                      |
+| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                       |
+| `folders`   | everything    | files and folders, literal names from the top, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
