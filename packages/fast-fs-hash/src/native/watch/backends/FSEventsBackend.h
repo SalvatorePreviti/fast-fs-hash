@@ -1238,7 +1238,8 @@ namespace fast_fs_hash {
 
     /** The physical folders fseventsd drops (at most 8, existing first): what absolute `ignore` paths and final rules
      *  ignore as file and folder under every root reaching it, holding no streamed path (a listed file's folder is a
-     *  root). None with followSymlinks: a followed link may spell a path there otherwise. */
+     *  root). One that is a link, or behind one, is left out, as fseventsd resolves each path when the stream is made
+     * and never again. None with followSymlinks: a followed link may spell a path there otherwise. */
     std::vector<std::string> wantedExclusions_() const {
       std::vector<std::string> wanted;
       const IgnoreSet * ign = this->ignore_.get();
@@ -1284,7 +1285,7 @@ namespace fast_fs_hash {
           );
       };
       std::vector<std::string> absent;
-      struct stat st;
+      std::string physical;
       for (const std::string & excluded : candidates) {
         bool safe = std::ranges::find(wanted, excluded) == wanted.end() &&
           std::ranges::find(absent, excluded) == absent.end() &&
@@ -1304,8 +1305,10 @@ namespace fast_fs_hash {
             safe = fixedIgnored(root.substr(0, rootLen) + excluded.substr(realLen));
           }
         }
-        if (safe) {
-          (::lstat(excluded.c_str(), &st) == 0 ? wanted : absent).push_back(excluded);
+        if (safe && !watch_realpath(excluded.c_str(), physical)) {
+          absent.push_back(excluded);
+        } else if (safe && physical == excluded) {
+          wanted.push_back(excluded);
         }
       }
       for (std::string & excluded : absent) {

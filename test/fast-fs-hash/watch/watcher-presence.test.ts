@@ -199,6 +199,17 @@ for (const backend of WATCH_BACKENDS) {
           },
         },
         {
+          name: "an ignored folder between it and another root moved, a link left at its path",
+          root: "O/A/P",
+          outer: "O",
+          ignore: ["A"],
+          setup: (base: string) => mkdirSync(join(base, "O", "A", "P"), { recursive: true }),
+          move: (base: string) => {
+            renameSync(join(base, "O", "A"), join(base, "O", "B"));
+            symlinkSync(join(base, "O", "B"), join(base, "O", "A"));
+          },
+        },
+        {
           name: "a folder above it renamed by case alone",
           caseOnly: true,
           root: "A/P",
@@ -240,7 +251,7 @@ for (const backend of WATCH_BACKENDS) {
           opts(
             c.mode === "files"
               ? { files: [join(root, "a.txt"), ...outer.map((dir) => join(dir, "x.txt"))] }
-              : { paths: [root, ...outer] },
+              : { paths: [root, ...outer], ignore: c.ignore },
           ),
         );
         const w = watchers[watchers.length - 1];

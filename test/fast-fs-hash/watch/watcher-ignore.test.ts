@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
@@ -9,6 +9,7 @@ import { WATCH_BACKENDS } from "./_backends";
 import { renameSync } from "./_fs-steps";
 import { waitFor } from "./_wait-for";
 import {
+  CASE_INSENSITIVE,
   WINDOWS,
   watchers,
   freshDir,
@@ -214,6 +215,28 @@ for (const backend of WATCH_BACKENDS) {
       await watchers[watchers.length - 1].flush();
 
       expect(relEvents(batches, dir)).toEqual(["create x"]);
+    });
+
+    it.skipIf(WINDOWS).each(
+      [
+        { name: "is a symlink to it", links: "link", ignored: "link" },
+        { name: "lies behind a symlink", links: "link", ignored: "link/in" },
+        { name: "spells it in another case", links: undefined, ignored: "Real", insensitive: true },
+      ].filter((c) => !c.insensitive || CASE_INSENSITIVE),
+    )("reports the writes in a folder where an absolute ignore path $name", async ({ links, ignored }) => {
+      const dir = freshDir();
+      const file = join(dir, "real", "in", "f.txt");
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "1");
+      if (links !== undefined) {
+        symlinkSync(join(dir, "real"), join(dir, links));
+      }
+      const batches = await startCollect(opts({ paths: dir, ignore: [join(dir, ignored)] }));
+
+      writeFileSync(file, "22");
+      await watchers[watchers.length - 1].flush();
+
+      expect(netIn(dir, batches)).toEqual(["update real/in/f.txt"]);
     });
 
     it("watches a root listed inside node_modules, and nothing else of node_modules", async () => {
