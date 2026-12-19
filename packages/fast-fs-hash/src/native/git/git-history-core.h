@@ -11,8 +11,10 @@
 #include "git/git-commit-graph-core.h"
 #include "git/git-files.h"
 #include "git/git-objects-core.h"
+#include "git/git-refs-core.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -31,6 +33,7 @@ namespace fast_fs_hash {
     NONE,  // there is no such thing
     OTHER,  // it leads to an object of another type
     LOST,  // it leads to an object that is not there
+    MISTAKEN,  // an object replaces it of another type than what leads there says
     UNTOLD,  // only git can tell, as where an object does not read
   };
 
@@ -122,39 +125,58 @@ namespace fast_fs_hash {
     std::string utf8_;
   };
 
+  /** Calls `take` with each id of the shallow file `path`, empty for none, and sets `there` where git reads one; false
+   * at a line git fails on. */
+  template <typename Take>
+  bool git_read_shallow_(const std::string & path, size_t oidSize, bool & there, const Take & take) {
+    static constexpr size_t LINE_MAX_SIZE = 1023;  // git reads no more at once
+    std::string text;
+    there = !path.empty() && git_read_file_(path, text);
+    for (size_t start = 0; start < text.size();) {
+      uint8_t oid[GIT_OID_MAX];
+      if (!git_parse_oid_(std::string_view(text).substr(start, oidSize * 2), oidSize, oid)) {
+        return false;
+      }
+      take(oid);
+      const size_t end = text.find('\n', start);
+      start = std::min(end == std::string::npos ? text.size() : end + 1, start + LINE_MAX_SIZE);
+    }
+    return true;
+  }
+
   /** Commits by number: in the commit-graph their positions there, and after those, each other one as it is met. */
   class GitCommitTable : NonCopyable {
    public:
     static constexpr uint64_t OUTSIDE = UINT64_MAX;  // the generation of a commit not in the graph
 
-    explicit GitCommitTable(GitObjectStore & objects) : objects_(objects), oidSize_(objects.oidSize()) {}
+    /** Where git learns of commits beside their objects. */
+    struct Sources {
+      std::string grafts;  // the files' paths, empty for none
+      std::string shallow;
+      bool graph;  // core.commitGraph
+    };
 
-    /** `useGraph`: core.commitGraph. False where only git can tell: commits are grafted, or a file does not read. */
-    bool open(const std::string & commonDir, bool useGraph) {
-      std::string text;
-      if (git_read_file_(commonDir + "/info/grafts", text) && !text.empty()) {
-        return false;
+    GitCommitTable(GitObjectStore & objects, Sources sources) :
+      objects_(objects), oidSize_(objects.oidSize()), sources_(std::move(sources)) {}
+
+    /** Reads the sources, once, before any commit is given; false where git fails at each commit it reads. */
+    bool open() {
+      if (!this->opened_) {
+        this->opened_ = true;
+        this->readable_ = this->openSources_();
       }
-      const std::string shallow = commonDir + "/shallow";
-      if (!git_read_file_(shallow, text)) {
-        if (git_exists_(shallow)) {
-          return false;
-        }
-        if (useGraph) {
-          this->graph_.open(this->objects_.folders(), this->oidSize_);
-        }
-        return true;
+      return this->readable_;
+    }
+
+    /** Where objects are replaced, forgets the commits met, as another run of git has: see isParent(). */
+    void forget() {
+      if (this->opened_ && !this->objects_.plain()) {
+        this->opened_ = false;
+        this->nodes_.clear();
+        this->ids_.clear();
+        this->parents_.clear();
+        this->slots_.clear();
       }
-      for (size_t start = 0; start < text.size();) {
-        const size_t end = std::min(text.find('\n', start), text.size());
-        uint8_t oid[GIT_OID_MAX];
-        if (!git_parse_oid_(std::string_view(text).substr(start, end - start), this->oidSize_, oid)) {
-          return false;
-        }
-        this->node_(this->number(oid)).shallow = true;
-        start = end + 1;
-      }
-      return true;
     }
 
     /** One past the highest number given. */
@@ -199,6 +221,31 @@ namespace fast_fs_hash {
         this->take_(commit, this->object_.text());
     }
 
+    /** Whether a commit loaded names `oid` its parent: git then takes nothing else for it. */
+    bool isParent(const uint8_t * oid) noexcept {
+      const uint32_t slot = this->slots_.empty() ? EMPTY : this->slotOf_(oid);
+      return slot != EMPTY && std::ranges::any_of(this->nodes_, [&](const Node & node) {
+               const uint32_t * const parents = this->parents_.data() + node.parents;
+               return node.loaded &&
+                 std::find(parents, parents + node.parentCount, this->graph_.count() + slot) !=
+                 parents + node.parentCount;
+             });
+    }
+
+    /** Of one load() failed at: whether git finds no commit there, and goes on. It ends where a replacement is missing,
+     *  but for one a broken ref names. */
+    bool isNone(uint32_t commit) {
+      const uint8_t * const oid = this->id(commit);
+      if (this->objects_.read(oid, this->object_)) {
+        return this->object_.type != GIT_OBJECT_COMMIT;
+      }
+      const uint8_t * const real = this->objects_.real(oid);
+      const bool ends = real == nullptr || (real != oid && std::any_of(real, real + this->oidSize_, [](uint8_t byte) {
+                                              return byte != 0;
+                                            }));
+      return !ends && this->objects_.absent(oid);
+    }
+
     uint64_t time(uint32_t commit) const noexcept {
       return this->inGraph(commit) ? this->graph_.time(commit) : this->nodes_[commit - this->graph_.count()].time;
     }
@@ -218,9 +265,11 @@ namespace fast_fs_hash {
 
     /** The commit `oid` is, or leads to as a tag, into `commit`, loaded. */
     GitFound peel(const uint8_t * oid, GitGraphWord word, uint32_t & commit) {
+      const bool readable = this->open();
       uint8_t at[GIT_OID_MAX];
       std::memcpy(at, oid, this->oidSize_);
       GitObject object;
+      uint8_t told = 0;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
         const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
@@ -230,17 +279,20 @@ namespace fast_fs_hash {
         if (!this->objects_.read(at, object)) {
           return this->missing(at, depth != 0);
         }
+        if ((told != 0 && told != object.type) || (object.type != GIT_OBJECT_COMMIT && this->isParent(at))) {
+          return GitFound::MISTAKEN;
+        }
         if (object.type == GIT_OBJECT_COMMIT) {
+          if (!readable) {
+            return GitFound::UNTOLD;
+          }
           commit = this->number(at);
           return this->inGraph(commit) || this->take_(commit, object.text()) ? GitFound::YES : GitFound::UNTOLD;
         }
         if (object.type != GIT_OBJECT_TAG) {
           return GitFound::OTHER;
         }
-        if (
-          !object.text().starts_with("object ") ||
-          !git_parse_oid_(object.text().substr(7, this->oidSize_ * 2), this->oidSize_, at)
-        ) {
+        if (!git_led_to_(object, this->oidSize_, at, told)) {
           return GitFound::UNTOLD;
         }
       }
@@ -262,8 +314,62 @@ namespace fast_fs_hash {
       uint32_t parents = 0;  // where they start in parents_
       uint32_t parentCount = 0;
       bool loaded = false;
-      bool shallow = false;  // git has no parents of it
+      bool told = false;  // its parents come from a graft or the shallow file, whatever its object says
     };
+
+    bool openSources_() {
+      const bool plain = this->objects_.plain();
+      this->readGrafts_();
+      bool shallow = false;
+      const bool good = git_read_shallow_(this->sources_.shallow, this->oidSize_, shallow, [this](const uint8_t * oid) {
+        Node & node = this->node_(this->number(oid));
+        node.parentCount = 0;  // a graft's too
+        node.told = true;
+      });
+      // git uses no commit-graph beside any of these
+      if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph) {
+        this->graph_.open(this->objects_.folders(), this->oidSize_);
+      }
+      return good;
+    }
+
+    /** Each line a commit's id and its parents', one space character between; git passes over any other line. */
+    void readGrafts_() {
+      std::string text;
+      if (this->sources_.grafts.empty() || !git_read_file_(this->sources_.grafts, text)) {
+        return;
+      }
+      const size_t hexSize = this->oidSize_ * 2;
+      std::vector<std::array<uint8_t, GIT_OID_MAX>> oids;
+      for (size_t start = 0, end = 0; start < text.size(); start = end + 1) {
+        end = std::min(text.find('\n', start), text.size());
+        std::string_view line = std::string_view(text).substr(start, end - start);
+        line = line.substr(0, line.find_last_not_of(GIT_SPACE) + 1);
+        line = line.substr(0, line.find('\0'));
+        oids.clear();
+        bool good = true;
+        do {
+          line.remove_prefix(oids.empty() ? 0 : 1);
+          good = git_parse_oid_(line.substr(0, hexSize), this->oidSize_, oids.emplace_back().data());
+          line.remove_prefix(std::min(line.size(), hexSize));
+        } while (good && !line.empty() && GIT_SPACE.find(line.front()) != std::string_view::npos);
+        if (!good || !line.empty()) {
+          continue;
+        }
+        const uint32_t commit = this->number(oids.front().data());
+        if (this->node_(commit).told) {
+          continue;  // the first line of a commit counts
+        }
+        const auto parents = static_cast<uint32_t>(this->parents_.size());
+        for (size_t i = 1; i < oids.size(); ++i) {
+          this->parents_.push_back(this->number(oids[i].data()));
+        }
+        Node & node = this->node_(commit);
+        node.parents = parents;
+        node.parentCount = static_cast<uint32_t>(oids.size() - 1);
+        node.told = true;
+      }
+    }
 
     /** The number of `oid` into `commit` where it is in the graph or loaded; else false. */
     bool known_(const uint8_t * oid, uint32_t & commit) noexcept {
@@ -295,19 +401,21 @@ namespace fast_fs_hash {
       constexpr std::string_view KEY = "parent ";
       const size_t parentSize = KEY.size() + hexSize + 1;
       const auto start = static_cast<uint32_t>(this->parents_.size());
-      const bool cut = this->node_(commit).shallow;
+      const bool told = this->node_(commit).told;
       for (; text.size() > parentSize && text.starts_with(KEY); text.remove_prefix(parentSize)) {
         if (text[parentSize - 1] != '\n' || !git_parse_oid_(text.substr(KEY.size(), hexSize), this->oidSize_, oid))
           [[unlikely]] {
           return false;
         }
-        if (!cut) {
+        if (!told) {
           this->parents_.push_back(this->number(oid));
         }
       }
       Node & node = this->node_(commit);
-      node.parents = start;
-      node.parentCount = static_cast<uint32_t>(this->parents_.size()) - start;
+      if (!told) {
+        node.parents = start;
+        node.parentCount = static_cast<uint32_t>(this->parents_.size()) - start;
+      }
       node.time = git_commit_time_(text);
       node.loaded = true;
       return true;
@@ -334,6 +442,9 @@ namespace fast_fs_hash {
 
     GitObjectStore & objects_;
     size_t oidSize_;
+    Sources sources_;
+    bool opened_ = false;
+    bool readable_ = false;
     GitCommitGraph graph_;
     std::vector<Node> nodes_;  // of the commits after the graph's
     std::vector<uint8_t> ids_;  // theirs
@@ -389,9 +500,10 @@ namespace fast_fs_hash {
     static constexpr uint8_t RIGHT = 2;
     static constexpr uint8_t BOTH = LEFT | RIGHT;
 
-    /** `firstParent`: LEFT goes to the first parent alone. */
-    explicit GitCommitMarks(GitCommitTable & commits, bool firstParent = false) :
-      commits_(commits), passed_(firstParent ? RIGHT : BOTH), marks_(commits.count()) {}
+    /** `firstParent`: LEFT goes to the first parent alone; `lenient`: the mark that may be given to what is no commit.
+     */
+    explicit GitCommitMarks(GitCommitTable & commits, bool firstParent = false, uint8_t lenient = 0) :
+      commits_(commits), passed_(firstParent ? RIGHT : BOTH), lenient_(lenient), marks_(commits.count()) {}
 
     /** Adds `marks` to `commit`. */
     void mark(uint32_t commit, uint8_t marks) {
@@ -413,6 +525,9 @@ namespace fast_fs_hash {
         --this->waiting_[was];
       } else if (this->commits_.load(commit)) [[likely]] {
         this->queue_.push(this->commits_.generation(commit), this->commits_.time(commit), commit);
+      } else if ((marks & this->lenient_) != 0 && this->commits_.isNone(commit)) {
+        this->marks_[commit] = after;
+        --this->waiting_[side];
       } else {
         this->failed_ = true;
       }
@@ -478,6 +593,7 @@ namespace fast_fs_hash {
 
     GitCommitTable & commits_;
     uint8_t passed_;  // the marks that go to every parent
+    uint8_t lenient_;
     std::vector<uint8_t> marks_;
     std::vector<uint32_t> common_;
     GitCommitQueue queue_;
@@ -556,7 +672,7 @@ namespace fast_fs_hash {
   inline bool git_merged_(
     GitCommitTable & commits, uint32_t commit, const std::vector<uint32_t> & asked, std::vector<bool> & out
   ) {
-    GitCommitMarks marks(commits);
+    GitCommitMarks marks(commits, false, GitCommitMarks::LEFT);
     uint64_t lowest = GitCommitTable::OUTSIDE;
     for (const uint32_t one : asked) {
       marks.want(one);
@@ -582,7 +698,7 @@ namespace fast_fs_hash {
 
   /** The commits git log shows, in its default order, into `out`; false where only git can tell. */
   inline bool git_log_(GitCommitTable & commits, const GitLogOptions & options, std::vector<uint32_t> & out) {
-    GitCommitMarks marks(commits, options.firstParent);
+    GitCommitMarks marks(commits, options.firstParent, GitCommitMarks::RIGHT);
     if (!options.without.empty()) {
       for (const uint32_t commit : options.from) {
         marks.mark(commit, GitCommitMarks::LEFT);
@@ -628,8 +744,8 @@ namespace fast_fs_hash {
       }
       if (held == GitFound::YES) {
         out.push_back(commit);
-        if (out.size() == options.limit) {
-          break;
+        if (out.size() == options.limit && commits.objects().plain()) {
+          break;  // else git's failure at a parent counts
         }
       }
       bool first = true;

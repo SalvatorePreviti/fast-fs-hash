@@ -80,8 +80,12 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   objects: string | undefined;
   /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
   alternates: string | undefined;
-  /** Whether git reads refs/replace; `null`: it reads other refs in their place. */
-  replaced: boolean | null;
+  /** GIT_GRAFT_FILE. */
+  graftFile: string | undefined;
+  /** GIT_SHALLOW_FILE. */
+  shallowFile: string | undefined;
+  /** GIT_REPLACE_REF_BASE; `null`: git replaces no object. */
+  replaceBase: string | null | undefined;
 }
 
 /** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */
@@ -165,8 +169,6 @@ export type NativeGitDiffArgs = [
   renames: boolean,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
-  /** Whether refs or history may be read elsewhere: then only full ids of the repository's hash answer. */
-  historyElsewhere: boolean,
 ];
 
 /** One gitShortId call's. */
@@ -174,8 +176,8 @@ export type NativeGitShortIdArgs = [
   revision: string,
   /** 0 = `core.abbrev`'s. */
   length: number,
-  /** As {@link NativeGitDiffArgs}'. */
-  historyElsewhere: boolean,
+  /** Whether refs are read elsewhere: then only a full id of the repository's hash answers. */
+  refsElsewhere: boolean,
 ];
 
 /** What gitInfo gives: folders absolute and `/`-separated, `top` null without a work tree. */

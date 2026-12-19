@@ -157,10 +157,17 @@ namespace fast_fs_hash {
     struct File {
       uint32_t record;
       uint32_t mode;  // its index entry's, 0 for none
-      bool compared;  // the tree's content may be its own: then it is no change
+      bool compared;  // the old side's content may be its own: then it is no change
+      bool lost;  // git fails to read that side
     };
 
     const GitSettings & settings_() { return *this->work_.objects().settings; }
+
+    /** Whether git reads another object for `oid`, or fails to. */
+    bool replaced_(const uint8_t * oid) {
+      GitObjectStore & store = *this->work_.objects().store;
+      return !store.plain() && store.real(oid) != oid;
+    }
 
     GitRenames::DiskReader reader_() {
       return [this](const GitDiffRecord & record, GitObject & blob) {
@@ -256,9 +263,14 @@ namespace fast_fs_hash {
     void addFile_(
       std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry, uint32_t mode
     ) {
-      this->add_(name, staged, entry);
+      const uint8_t * const from = this->add_(name, staged, entry).from;
+      const bool replaced = this->replaced_(from);
+      GitObject object;
       this->files_.push_back(
-        {.record = static_cast<uint32_t>(this->changes_.list.size() - 1), .mode = mode, .compared = staged != nullptr}
+        {.record = static_cast<uint32_t>(this->changes_.list.size() - 1),
+         .mode = mode,
+         .compared = staged != nullptr || replaced,
+         .lost = replaced && !this->work_.objects().store->readSize(from, object)}
       );
     }
 
@@ -326,7 +338,7 @@ namespace fast_fs_hash {
           record.status = git_diff_status_(record.fromMode, record.toMode);
           std::memcpy(record.to, entry.oid, this->work_.objects().oidSize);
         }
-      } else if (letter == GitChanges::TOUCHED) {
+      } else if (letter == GitChanges::TOUCHED && !this->replaced_(staged != nullptr ? staged->from : entry.oid)) {
         if (staged != nullptr) {
           this->addUnnamed_(name, staged, old, entry.mode, entry.oid);
         }
@@ -437,6 +449,9 @@ namespace fast_fs_hash {
       record.disk = true;
       const bool compared = file.compared && record.fromMode == record.toMode;
       const bool named = record.fromMode == 0 && this->pairs_();
+      if (compared && file.lost) {
+        return false;
+      }
       if (st.other) [[unlikely]] {
         if (record.fromMode == record.toMode && git_is_empty_blob_(record.from, this->work_.objects().oidSize)) {
           return true;  // of no size, it is empty to git, which fails at what else it would read there
@@ -450,7 +465,8 @@ namespace fast_fs_hash {
         if (!judge.blob(path, st, blob)) {
           return false;
         }
-        if (compared && std::memcmp(blob.oid, record.from, oidSize) == 0) {
+        // git compares the contents, the old one as it reads it
+        if (compared && std::memcmp(blob.oid, this->work_.objects().store->real(record.from), oidSize) == 0) {
           return true;
         }
         std::memcpy(record.to, blob.oid, oidSize);

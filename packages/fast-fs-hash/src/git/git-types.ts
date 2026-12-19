@@ -53,7 +53,7 @@ export interface GitRepositoryInfo {
  * - `"tracked"`: anything but a file (a folder, the top too, a symlink, a FIFO) or a path gone, entries below it
  *   (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
- *   has no entry for; a submodule git fails on or that replaces objects; neither on disk nor in the index; below a
+ *   has no entry for; a submodule git fails on; neither on disk nor in the index; below a
  *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
  *   FIFO with no entry below it; the index, or what decides the file's attributes, cannot be read; or git fails on a
  *   touched file or converts it by what is not worked out here:

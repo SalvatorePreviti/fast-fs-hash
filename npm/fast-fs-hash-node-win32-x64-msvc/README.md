@@ -744,8 +744,8 @@ to the top of the work tree through a link, as git takes them; through a link to
 
 Both give names from the top of the work tree in byte order, each ended by a NUL. A folder a sparse index holds as one
 entry is read from its tree, by `untracked` only where something is on disk at its name; `null` where such a tree is to
-be read and it is not there (a partial clone), the environment names a relative `GIT_OBJECT_DIRECTORY` or, unless
-`GIT_NO_REPLACE_OBJECTS` is set, the repository replaces any object (`git replace`) or `GIT_REPLACE_REF_BASE` is set:
+be read and it is not there (a partial clone) or the environment names a relative `GIT_OBJECT_DIRECTORY`. Objects
+replaced by `git replace`, grafts and shallow clones are followed here and in each method below, as git follows them:
 
 ```ts
 const names = (await repository.tracked({ folders: ["src"] }))?.toString().split("\0").slice(0, -1);
@@ -815,7 +815,7 @@ where git fails on an entry of `diff.orderFile`, `diff.algorithm`, `diff.submodu
 not, an `:(optional)` order file whose stat fails but for its absence; git's failure on its other `diff.*` values is
 not checked), where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or relative with no work
 tree, where a revision names no object there is (a partial clone),
-where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
+where there is no merge base or more than one,
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules), or where the content of a

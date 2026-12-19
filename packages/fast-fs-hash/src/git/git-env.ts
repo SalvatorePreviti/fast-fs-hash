@@ -66,12 +66,9 @@ export interface GitRepositoryEnv {
   readonly refsElsewhere: boolean;
   /** `GIT_ATTR_SOURCE`, or `GIT_BASENAME_FACTOR`, by which renames are scored: a diff may differ. */
   readonly diffElsewhere: boolean;
-  /** Other refs or parents of a commit than those read here. */
-  readonly historyElsewhere: boolean;
 }
 
 export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
-  const replaced = env.GIT_NO_REPLACE_OBJECTS === undefined;
   return {
     native: {
       ...gitEnv(env),
@@ -81,13 +78,13 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       indexFile: env.GIT_INDEX_FILE,
       objects: env.GIT_OBJECT_DIRECTORY,
       alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
-      replaced: replaced && env.GIT_REPLACE_REF_BASE !== undefined ? null : replaced,
+      graftFile: env.GIT_GRAFT_FILE,
+      shallowFile: env.GIT_SHALLOW_FILE,
+      replaceBase: env.GIT_NO_REPLACE_OBJECTS === undefined ? env.GIT_REPLACE_REF_BASE : null,
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
     configElsewhere: env.GIT_CONFIG !== undefined,
     refsElsewhere: env.GIT_REFERENCE_BACKEND !== undefined,
     diffElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,
-    historyElsewhere:
-      env.GIT_REFERENCE_BACKEND !== undefined || env.GIT_GRAFT_FILE !== undefined || env.GIT_SHALLOW_FILE !== undefined,
   };
 }

@@ -225,7 +225,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     await expectIndex(dir);
   });
 
-  it("answers where the trees can be read alone, and not from replaced ones", async () => {
+  it("answers where the trees can be read alone, replaced or not", async () => {
     const dir = sparse();
     const out = cases.git(dir, "rev-parse", "HEAD:far");
     const other = cases.gitIn(dir, `100644 blob ${cases.blob(dir, "o\n")}\tother\n`, "mktree");
@@ -235,9 +235,13 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
       return [repository.trackedSync()?.toString() ?? null, ...repository.statusSync([`${dir}/far/z`, `${dir}/top`])];
     };
     const names = "far/z\0p/a/1\0p/a/b/2\0p/f\0p/in/x\0p/z/3\0top\0";
-    expect(all()).toEqual([null, "unknown", "clean"]);
+    const replaced = await cases.expectTracked(dir);
+    expect(replaced).toEqual(["far/other", ...names.split("\0").slice(1, -1)]);
+    expect(all()).toEqual([`${replaced.join("\0")}\0`, "unknown", "clean"]);
     expect(all({ ...cases.env, GIT_NO_REPLACE_OBJECTS: "1" })).toEqual([names, "clean", "clean"]);
     cases.git(dir, "replace", "-d", out);
+    expect(await cases.ask(dir, ["ls-files"], { ...cases.env, GIT_REPLACE_REF_BASE: "refs/other/" })).not.toBeNull();
+    expect(all({ ...cases.env, GIT_REPLACE_REF_BASE: "refs/other/" })).toEqual([names, "clean", "clean"]);
     expect(all({ ...cases.env, GIT_REPLACE_REF_BASE: "refs/other" })).toEqual([null, "unknown", "clean"]);
     expect(all()).toEqual([names, "clean", "clean"]);
 
@@ -249,7 +253,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "clean", "clean"]);
   });
 
-  it("answers under replaced objects while it opens no folder held as one entry", async () => {
+  it("answers under replaced objects, opening a folder held as one entry or not", async () => {
     const dir = sparse();
     cases.git(dir, "replace", "HEAD", cases.git(dir, "commit-tree", "-m", "other", "HEAD^{tree}"));
     cases.puts(dir, { "p/in/new": "", new: "" });
@@ -258,9 +262,8 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     await cases.expectStates(dir, { "p/in/x": "clean", "p/in/new": "untracked", top: "clean" });
 
     cases.puts(dir, { "p/a/new": "" });
-    const repository = cases.repository(dir);
-    expect(repository.untrackedSync()).toBeNull();
-    expect(repository.trackedSync({ folders: ["p/a"] })).toBeNull();
+    expect((await cases.expectUntracked(dir))[0]).toContain("p/a/new");
+    expect(await cases.expectTracked(dir, { folders: ["p/a"] })).toEqual(["p/a/1", "p/a/b/2"]);
   });
 
   it.each(["gone", "damaged", "damaged at its start"])(

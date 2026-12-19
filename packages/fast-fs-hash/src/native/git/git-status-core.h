@@ -630,6 +630,32 @@ namespace fast_fs_hash {
       return GIT_STATUS_CLEAN;
     }
 
+    /** Whether git reads the file `name` for the blob of its `entry`: checked out, its stat the index's (`refreshed`:
+     * or made so before), and nothing to convert; none where only git can tell. */
+    std::optional<bool> stands(const std::string & name, const GitIndexEntry & entry, bool refreshed) {
+      const GitConfig & config = this->settings_.config;
+      const std::string path = this->top_ + "/" + name;
+      GitWorkStat st;
+      if (config.sparseCheckout) {
+        return std::nullopt;  // its patterns tell too
+      }
+      if (this->unchecked.holds(name, entry)) {
+        return false;
+      }
+      const uint8_t code = this->of(path, entry);
+      if (code == GIT_STATUS_UNKNOWN) {
+        return std::nullopt;
+      }
+      if (
+        code != GIT_STATUS_CLEAN || (this->touched && !refreshed) ||
+        git_status_lstat_(path, this->folders, st, nullptr) != code
+      ) {
+        return false;
+      }
+      const GitConversion by = this->conversion_(path, st);
+      return by.told ? std::optional(by.linesOnly() && by.lines == GitLineEnds::KEPT) : std::nullopt;
+    }
+
     /** The blob git makes of the file `path`, of stat `st`; false where only git can tell. */
     bool blob(const std::string & path, const GitWorkStat & st, Blob & out) {
       return this->blob_(path, st, this->conversion_(path, st), nullptr, out);

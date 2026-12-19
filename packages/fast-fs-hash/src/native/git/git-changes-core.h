@@ -358,6 +358,7 @@ namespace fast_fs_hash {
       }
       this->diff_.fromNothing = this->diff_.from.empty();
       this->diff_.side = GitDiffSide::INDEX;
+      this->diff_.refreshed = !this->forDiff_;
       if (this->options_.untracked != GIT_UNTRACKED_NO) {
         if (!this->walk_.take(settings, index, *this->copies_)) {
           return false;

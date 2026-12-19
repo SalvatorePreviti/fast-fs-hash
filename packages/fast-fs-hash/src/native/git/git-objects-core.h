@@ -12,10 +12,12 @@
 #include "libdeflate.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <new>
 #include <string>
@@ -144,6 +146,7 @@ namespace fast_fs_hash {
     std::shared_ptr<const uint8_t> bytes;
     size_t size = 0;
     uint8_t type = 0;
+    bool mistaken = false;  // git gives these bytes, but parses them to nothing: the empty tree, where it is replaced
 
     std::string_view text() const noexcept { return {reinterpret_cast<const char *>(this->bytes.get()), this->size}; }
   };
@@ -379,12 +382,84 @@ namespace fast_fs_hash {
     uint32_t count_ = 0;
   };
 
-  /** A repository's objects by id. One thread's. */
+  /** The id the commit or tag `object` leads to into `oid`, and the type git has it be, whatever is read for it, into
+   *  `type`; false where it does not tell. */
+  inline bool git_led_to_(const GitObject & object, size_t oidSize, uint8_t * oid, uint8_t & type) {
+    const bool isCommit = object.type == GIT_OBJECT_COMMIT;
+    const std::string_view key = isCommit ? "tree " : "object ";
+    const std::string_view text = object.text();
+    if (!text.starts_with(key) || !git_parse_oid_(text.substr(key.size(), oidSize * 2), oidSize, oid)) {
+      return false;
+    }
+    const std::string_view after = text.substr(key.size() + (oidSize * 2));
+    type = isCommit                          ? GIT_OBJECT_TREE
+      : after.starts_with("\ntype commit\n") ? GIT_OBJECT_COMMIT
+      : after.starts_with("\ntype tree\n")   ? GIT_OBJECT_TREE
+      : after.starts_with("\ntype blob\n")   ? GIT_OBJECT_BLOB
+      : after.starts_with("\ntype tag\n")    ? GIT_OBJECT_TAG
+                                             : uint8_t{0};
+    return type != 0;
+  }
+
+  /** The objects git reads in place of others (git-replace(1)). */
+  class GitReplacements {
+   public:
+    /** `by` is read for `of`; null: nothing is. */
+    void add(const uint8_t * of, const uint8_t * by, size_t oidSize) {
+      Row & row = this->rows_.emplace_back();
+      std::memcpy(row.of.data(), of, oidSize);
+      if (by != nullptr) {
+        std::memcpy(row.by.data(), by, oidSize);
+      }
+    }
+
+    /** After the last add(); false where one object is replaced twice, which git fails on. */
+    bool sort() {
+      std::ranges::sort(this->rows_, {}, &Row::of);
+      return std::ranges::adjacent_find(this->rows_, {}, &Row::of) == this->rows_.end();
+    }
+
+    bool empty() const noexcept { return this->rows_.empty(); }
+
+    /** The id of what git reads for `oid`: `oid` itself where nothing replaces it, the null one for nothing; null
+     *  where more replacements follow each other than git follows. */
+    const uint8_t * of(const uint8_t * oid, size_t oidSize) const noexcept {
+      for (size_t depth = 0; depth < DEPTH_MAX; ++depth) {
+        const auto row = std::ranges::partition_point(this->rows_, [&](const Row & one) {
+          return std::memcmp(one.of.data(), oid, oidSize) < 0;
+        });
+        if (row == this->rows_.end() || std::memcmp(row->of.data(), oid, oidSize) != 0) {
+          return oid;
+        }
+        oid = row->by.data();
+      }
+      return nullptr;
+    }
+
+   private:
+    static constexpr size_t DEPTH_MAX = 5;  // the ids git looks up, the last of which must not be replaced
+
+    struct Row {
+      std::array<uint8_t, GIT_OID_MAX> of{};
+      std::array<uint8_t, GIT_OID_MAX> by{};
+    };
+
+    std::vector<Row> rows_;
+  };
+
+  /** A repository's objects by id, each what git reads for it. One thread's. */
   class GitObjectStore : NonCopyable {
    public:
-    /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES. */
-    GitObjectStore(const std::string & objects, const std::string & alternates, size_t oidSize) :
-      oidSize_(oidSize), inflater_(::libdeflate_alloc_decompressor()) {
+    /** Gives what is replaced; false where git fails on that. */
+    using ReadReplacements = std::function<bool(GitReplacements &)>;
+
+    /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES; `replacements`
+     *  is asked at the first object read, or is null. */
+    GitObjectStore(
+      const std::string & objects, const std::string & alternates, size_t oidSize, ReadReplacements replacements
+    ) :
+      oidSize_(oidSize), readReplacements_(std::move(replacements)), inflater_(::libdeflate_alloc_decompressor()) {
+      this->plain_ = !this->readReplacements_;
       this->addFolder_(objects, 0);
 #ifdef _WIN32
       static constexpr char SEPARATOR = ';';
@@ -398,29 +473,45 @@ namespace fast_fs_hash {
 
     size_t oidSize() const noexcept { return this->oidSize_; }
 
-    /** The object `oid` into `out`; false when it is missing or no copy of it reads. */
-    bool read(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false); }
+    /** The object `oid` into `out`; false when it is missing or no copy of it reads. `own`: itself, replaced or not. */
+    bool read(const uint8_t * oid, GitObject & out, bool own = false) { return this->find_(oid, out, false, own); }
 
     /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. */
-    bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
+    bool readSize(const uint8_t * oid, GitObject & out, bool own = false) { return this->find_(oid, out, true, own); }
 
-    /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. */
-    bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree) {
+    /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. `parsed`: where git parses
+     * the tree, so takes none that is replaced by another kind of object; else it follows that too. */
+    bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed = true) {
       std::memmove(tree, oid, this->oidSize_);
+      uint8_t type = 0;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX && this->read(tree, out); ++depth) {
-        if (out.type == GIT_OBJECT_TREE) {
-          return true;
+        if (type != 0 && out.type != type && (parsed || type != GIT_OBJECT_TREE)) {
+          return false;
         }
-        const std::string_view key = out.type == GIT_OBJECT_COMMIT ? "tree " : "object ";
-        const std::string_view text = out.text();
-        if (
-          out.type == GIT_OBJECT_BLOB || !text.starts_with(key) ||
-          !git_parse_oid_(text.substr(key.size(), this->oidSize_ * 2), this->oidSize_, tree)
-        ) {
+        if (out.type == GIT_OBJECT_TREE) {
+          return !out.mistaken || (!parsed && type != 0);
+        }
+        if (out.type == GIT_OBJECT_BLOB || !git_led_to_(out, this->oidSize_, tree, type)) {
           return false;
         }
       }
       return false;
+    }
+
+    /** Whether git reads each object for itself; false too where it fails on what replaces them. */
+    bool plain() {
+      if (!this->plain_ && this->readReplacements_) [[unlikely]] {
+        const ReadReplacements read = std::exchange(this->readReplacements_, nullptr);
+        this->unreadable_ = !read(this->replacements_) || !this->replacements_.sort();
+        this->plain_ = !this->unreadable_ && this->replacements_.empty();
+      }
+      return this->plain_;
+    }
+
+    /** The id of what git reads for `oid`, as GitReplacements::of; null too where git fails on every object. For any
+     *  thread once an object was read. */
+    const uint8_t * real(const uint8_t * oid) const noexcept {
+      return this->plain_ ? oid : this->unreadable_ ? nullptr : this->replacements_.of(oid, this->oidSize_);
     }
 
     /** Asked after a miss: whether every object git would find is found here too, as each folder it reads is read and
@@ -429,7 +520,8 @@ namespace fast_fs_hash {
 
     /** Asked of `oid` after it did not read: whether git finds it nowhere either, rather than unreadable. */
     bool absent(const uint8_t * oid) const {
-      return this->complete() && !this->hasPacked_(oid) && !this->hasLoose_(oid);
+      const uint8_t * const read = this->real(oid);
+      return read != nullptr && this->complete() && !this->hasPacked_(read) && !this->hasLoose_(read);
     }
 
     /** The objects folders, the repository's own first. */
@@ -622,11 +714,16 @@ namespace fast_fs_hash {
     }
 
     /** `sizeOnly`: as readSize. */
-    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
+    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool own) {
+      const uint8_t * const real = this->plain() || own ? oid : this->real(oid);
+      if (real == nullptr) [[unlikely]] {
+        return false;
+      }
       if (this->isEmptyTree_(oid)) {
-        out = GitObject{.type = GIT_OBJECT_TREE};
+        out = GitObject{.type = GIT_OBJECT_TREE, .mistaken = real != oid};
         return true;
       }
+      oid = real;
       if (this->inflater_ == nullptr) [[unlikely]] {
         return false;
       }
@@ -1089,6 +1186,10 @@ namespace fast_fs_hash {
     }
 
     size_t oidSize_;
+    bool plain_ = false;  // nothing is replaced, known once readReplacements_ was asked
+    bool unreadable_ = false;  // git fails on what is
+    GitReplacements replacements_;
+    ReadReplacements readReplacements_;
     std::vector<Folder> folders_;
     bool whole_ = true;  // every objects folder git reads is in folders_ and was listed
     bool promised_ = false;  // a partial clone: git fetches an object it misses

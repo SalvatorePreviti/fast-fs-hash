@@ -62,7 +62,9 @@ namespace fast_fs_hash {
     std::optional<std::string> indexFile;  // GIT_INDEX_FILE
     std::optional<std::string> objects;  // GIT_OBJECT_DIRECTORY
     std::string alternates;  // GIT_ALTERNATE_OBJECT_DIRECTORIES
-    std::optional<bool> replaced = true;  // git reads refs/replace; none: other refs in their place
+    std::optional<std::string> replaceBase = "refs/replace/";  // GIT_REPLACE_REF_BASE; none: nothing is replaced
+    std::optional<std::string> graftFile;  // GIT_GRAFT_FILE
+    std::optional<std::string> shallowFile;  // GIT_SHALLOW_FILE
     std::string configSystemFile;  // GIT_CONFIG_SYSTEM, when hasConfigSystemFile
     bool hasConfigSystemFile = false;
     bool noSystem = false;  // GIT_CONFIG_NOSYSTEM
@@ -272,6 +274,7 @@ namespace fast_fs_hash {
     std::string attributesFile;  // core.attributesFile, as excludesFile
     bool attrTree = false;  // attr.tree: git reads the tree's attributes from a commit, not from disk
     bool commitGraph = true;  // core.commitGraph
+    bool replaceRefs = true;  // core.useReplaceRefs
     bool sparseCheckout = false;  // core.sparseCheckout
     bool sparseExpectsFiles = false;  // sparse.expectFilesOutsideOfPatterns
     GitRulesConfig rules = GitRulesConfig::TAKEN;
@@ -801,6 +804,8 @@ namespace fast_fs_hash {
         this->config_.attrTree = true;
       } else if (this->section_ == Section::CORE && key == "commitgraph") {
         this->config_.commitGraph = git_config_bool_(value, bare);
+      } else if (this->section_ == Section::CORE && key == "usereplacerefs") {
+        this->config_.replaceRefs = git_config_bool_(value, bare);
       } else if (this->section_ == Section::CORE && key == "sparsecheckout") {
         this->config_.sparseCheckout = git_config_bool_(value, bare);
       } else if (this->section_ == Section::SPARSE && key == "expectfilesoutsideofpatterns") {

@@ -64,6 +64,9 @@ namespace fast_fs_hash {
     bool disk = false;  // its new side is the work tree's file, which no object may hold
     bool unnamed = false;  // `to` is known here but git shows zeros, not having worked it out
     bool binary = false;  // once counted: git counts no lines of it
+    bool alike = false;  // once counted: modified to the same content, which git --numstat does not list
+    bool fromOwn = false;  // git reads the side from disk, so the blob itself, which another replaces
+    bool toOwn = false;
     uint16_t cleaned = 0;  // with `disk`: how git converts the file, in GitWorkDiff's cleanings_; 0: it does not
   };
 
@@ -128,6 +131,7 @@ namespace fast_fs_hash {
               .uses = record.status == 'D' || added ? 0U : 1U,
               .mode = mode,
               .oid = added ? record.to : record.from,
+              .own = added ? record.toOwn : record.fromOwn,
               .base = baseName_(this->changes_.nameOf(record)),
               .size = record.size
             }
@@ -166,6 +170,7 @@ namespace fast_fs_hash {
       uint32_t uses = 0;  // as a rename or a copy, and one for a source that is still there
       uint32_t mode;
       const uint8_t * oid;
+      bool own = false;  // GitDiffRecord's, of its side
       std::string_view base;
       uint64_t size = 0;
       GitObject blob;  // where finding its size read it, until its spans are made
@@ -201,6 +206,7 @@ namespace fast_fs_hash {
       record.score = score;
       record.fromMode = source.fromMode;
       std::memcpy(record.from, source.from, GIT_OID_MAX);
+      record.fromOwn = source.fromOwn;
       source.moved = source.status == 'D';
     }
 
@@ -372,7 +378,7 @@ namespace fast_fs_hash {
 
     bool readSize_(File & file) {
       if (!file.sized) [[unlikely]] {
-        file.sized = this->store_.readSize(file.oid, file.blob);
+        file.sized = this->store_.readSize(file.oid, file.blob, file.own);
         file.size = file.blob.size;
       }
       return file.sized;
@@ -386,10 +392,7 @@ namespace fast_fs_hash {
       GitObject blob = std::exchange(file.blob, GitObject());
       const GitDiffRecord & record = this->records_[file.record];
       const bool disk = record.disk && file.oid == record.to;
-      if (!blob.bytes && !(disk ? this->disk_(record, blob) : this->store_.read(file.oid, blob))) {
-        return false;
-      }
-      if (blob.type != GIT_OBJECT_BLOB) {
+      if (!blob.bytes && !(disk ? this->disk_(record, blob) : this->store_.read(file.oid, blob, file.own))) {
         return false;
       }
       file.read = true;

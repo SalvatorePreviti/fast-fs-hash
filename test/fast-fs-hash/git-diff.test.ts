@@ -921,39 +921,51 @@ describe("GitRepository.diff: where only git can tell", () => {
     expect(ask()).toBeNull();
   });
 
-  it("replaced objects, by a loose ref or a packed one", () => {
-    const { dir, ask } = made();
+  it("but for objects replaced by a loose ref or a packed one, the file sorted or not", () => {
+    const range = { from: "main~1", to: "main" };
+    const own = { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" };
+    const dir = made().dir;
     for (let i = 0; i < 30; ++i) {
       git(dir, ["update-ref", `refs/${i % 2 === 0 ? "heads" : "tags"}/r${i}`, "main"]);
     }
     git(dir, ["tag", "-a", "-m", "t", "annotated", "main"]);
     git(dir, ["pack-refs", "--all"]);
-    expect(ask()).not.toBeNull();
-    git(dir, ["replace", "main", "main~1"]);
-    expect(ask()).toBeNull();
+    const plain = same(dir, range);
+    git(dir, [
+      "replace",
+      "main",
+      git(dir, ["commit-tree", "main~1^{tree}", "-p", "main~1", "-m", "r"]).toString().trim(),
+    ]);
+    expect(same(dir, range)).toBe("");
     git(dir, ["pack-refs", "--all"]);
     rmSync(join(dir, ".git/refs/replace"), { recursive: true, force: true });
     const file = join(dir, ".git/packed-refs");
     const refs = readFileSync(file, "utf8");
     expect(refs).toContain("refs/replace/");
-    expect(ask()).toBeNull();
-    expect(ask({ GIT_NO_REPLACE_OBJECTS: "1" })).not.toBeNull();
+    expect(same(dir, range)).toBe("");
+    expect(same(dir, range, own)).toBe(plain);
     writeFileSync(file, refs.replace(" sorted", ""));
-    expect(ask()).toBeNull();
+    expect(same(dir, range)).toBe("");
     writeFileSync(file, refs.replace(/^.* refs\/replace\/.*\n/m, ""));
-    expect(ask()).not.toBeNull();
+    expect(same(dir, range)).toBe(plain);
   });
 
-  it.runIf(gitIs(45))("replaced objects, by a ref in a reftable", () => {
+  it.runIf(gitIs(45))("a reftable that is gone, not objects replaced by a ref in one", () => {
     const { dir, ask } = made("--ref-format=reftable");
-    expect(ask()).not.toBeNull();
-    git(dir, ["replace", "main", "main~1"]);
-    expect(ask()).toBeNull();
-    expect(ask({ GIT_NO_REPLACE_OBJECTS: "1" })).not.toBeNull();
+    const range = { from: "main~1", to: "main" };
+    const plain = same(dir, range);
+    git(dir, [
+      "replace",
+      "main",
+      git(dir, ["commit-tree", "main~1^{tree}", "-p", "main~1", "-m", "r"]).toString().trim(),
+    ]);
+    expect(same(dir, range)).toBe("");
+    expect(same(dir, range, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).toBe(plain);
     git(dir, ["replace", "-d", line(dir, "rev-parse", "main")]);
-    expect(ask()).not.toBeNull();
+    expect(same(dir, range)).toBe(plain);
     writeFileSync(join(dir, ".git/reftable/tables.list"), "gone.ref\n");
     expect(ask()).toBeNull();
+    expect(ask({ GIT_NO_REPLACE_OBJECTS: "1" })).not.toBeNull();
   });
 
   it("a partial clone without the objects", () => {
@@ -1170,16 +1182,16 @@ describe("GitRepository.shortId", () => {
     expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(id)).toBe(short(dir, id));
   });
 
-  it("gives the same where objects are replaced", () => {
+  it("gives that of the id asked where objects are replaced", () => {
     const dir = init();
     const ids = commit(dir, history(6, 3));
     git(dir, ["replace", ids[0]!, ids[1]!]);
     const repository = new GitRepository({ root: dir, env: ENV });
     expect(repository.shortIdSync(ids[0]!)).toBe(short(dir, ids[0]!));
-    expect(repository.shortIdSync("HEAD")).toBeNull();
+    expect(repository.shortIdSync("HEAD")).toBe(short(dir, "HEAD"));
   });
 
-  it("gives that of a name, but where history is read elsewhere", () => {
+  it("gives that of a name, but where refs are read elsewhere", () => {
     const dir = init();
     const id = commit(dir, history(6, 3))[0]!;
     git(dir, ["tag", "-a", "v1", "-m", "v1", id]);
@@ -1190,7 +1202,7 @@ describe("GitRepository.shortId", () => {
       return said.stdout.toString().trim() || null;
     });
     expect(revisions.map((revision) => given(revision))).toEqual(expected);
-    const elsewhere = { ...ENV, GIT_SHALLOW_FILE: join(dir, "none") };
+    const elsewhere = { ...ENV, GIT_REFERENCE_BACKEND: "files" };
     expect([given("HEAD", elsewhere), given(id, elsewhere)]).toEqual([null, short(dir, id)]);
   });
 

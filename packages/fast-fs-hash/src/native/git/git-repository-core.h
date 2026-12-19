@@ -11,8 +11,7 @@
 #include "git/git-files.h"
 #include "git/git-index-core.h"
 #include "git/git-objects-core.h"
-#include "git/git-reftable-core.h"
-#include "io/FileMap.h"
+#include "git/git-refs-core.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -27,52 +26,12 @@
 
 namespace fast_fs_hash {
 
-  /** Whether refs/replace holds a ref, loose, packed or in a `reftable`, or cannot be read: git then reads other
-   * objects than the ids name. */
-  inline bool git_has_replaced_(const std::string & commonDir, bool reftable, size_t oidSize) {
-    static constexpr std::string_view PREFIX = "refs/replace/";
-    bool held = false;
-    if (reftable) {
-      GitRefStack stack;
-      const auto hold = [&](std::string_view, const GitRefValue &) {
-        held = true;
-      };
-      return !stack.open(commonDir + "/reftable", oidSize) || !stack.each(PREFIX, hold) || held;
-    }
-    const bool listed = git_list_names_(commonDir + "/refs/replace", [&](std::string_view name) {
-      held = held || (name != "." && name != "..");
-    });
-    if (held || !listed) {
-      return true;
-    }
-    const FileMap map(commonDir + "/packed-refs");
-    const std::string_view text(reinterpret_cast<const char *>(map.data()), map.size());
-    const auto past = [text](size_t start) noexcept {
-      const size_t end = text.find('\n', start);
-      return end == std::string_view::npos ? text.size() : end + 1;
-    };
-    size_t low = past(0);
-    if (!text.starts_with('#') || text.substr(0, low).find(" sorted") == std::string_view::npos) {
-      return text.find(" refs/replace/") != std::string_view::npos;
-    }
-    const auto lineOf = [&](size_t at) noexcept {
-      const size_t before = at == low ? std::string_view::npos : text.rfind('\n', at - 1);
-      return before == std::string_view::npos ? low : std::max(low, before + 1);
-    };
-    for (size_t high = text.size(); low < high;) {
-      size_t start = lineOf(low + ((high - low) / 2));
-      while (start != low && text[start] == '^') {  // a peeled id: the line above names its ref
-        start = lineOf(start - 1);
-      }
-      const std::string_view line = text.substr(start, past(start) - start);
-      const size_t space = line.find(' ');
-      if (space == std::string_view::npos || line.substr(space + 1) < PREFIX) {
-        low = start + line.size();
-      } else {
-        high = start;
-      }
-    }
-    return text.substr(low, past(low) - low).find(" refs/replace/") != std::string_view::npos;
+  /** The path of `file`, named by a variable of the environment, from where git runs: the top of the work tree, or
+   *  outside it the folder it was started in. */
+  inline std::string git_from_where_it_runs_(const GitSettings & settings, const std::string & file) {
+    const std::string & root = settings.place->root;
+    const bool inside = !settings.top.empty() && watch_root_covers(settings.top, root);
+    return file.empty() || git_absolute_(file) ? file : (inside ? settings.top : root) + "/" + file;
   }
 
   /** One call's reads of a repository's objects and of its index. */
@@ -82,10 +41,11 @@ namespace fast_fs_hash {
     size_t oidSize = 20;
     std::unique_ptr<GitObjectStore> store;  // packs are named by what they hold, and listed again at the first miss
     GitIndexTable index;  // empty until readIndex
+    std::string grafts;  // the path of git's graft file, empty for none
+    std::string shallow;  // the shallow one's
 
-    /** Opens the objects of `repository` by `opened`, its settings or null; false where only git can read it, or where
-     *  it reads other objects than the ids name, which counts only `byContent`: not for a call asking of ids alone. */
-    bool open(const GitRepository & repository, std::shared_ptr<const GitSettings> opened, bool byContent = true) {
+    /** Opens the objects of `repository` by `opened`, its settings or null; false where only git can read it. */
+    bool open(const GitRepository & repository, std::shared_ptr<const GitSettings> opened) {
       const GitEnv & env = repository.env;
       this->settings = std::move(opened);
       if (
@@ -96,14 +56,18 @@ namespace fast_fs_hash {
       }
       const GitPlace & place = *this->settings->place;
       this->oidSize = this->settings->oidSize();
-      if (
-        byContent &&
-        (!env.replaced ||
-         (*env.replaced && git_has_replaced_(place.commonDir, this->settings->entries.reftable, this->oidSize)))
-      ) {
-        return false;
+      this->grafts =
+        env.graftFile ? git_from_where_it_runs_(*this->settings, *env.graftFile) : place.commonDir + "/info/grafts";
+      this->shallow =
+        env.shallowFile ? git_from_where_it_runs_(*this->settings, *env.shallowFile) : place.commonDir + "/shallow";
+      GitObjectStore::ReadReplacements replacements;
+      if (env.replaceBase && this->settings->config.replaceRefs) {
+        replacements = [settings = this->settings, base = *env.replaceBase](GitReplacements & out) {
+          return GitRefStore(*settings).replacements(base, out);
+        };
       }
-      this->store = std::make_unique<GitObjectStore>(place.objects, env.alternates, this->oidSize);
+      this->store =
+        std::make_unique<GitObjectStore>(place.objects, env.alternates, this->oidSize, std::move(replacements));
       return true;
     }
 
@@ -180,7 +144,7 @@ namespace fast_fs_hash {
           return found;
         }
       }
-      if (git_is_empty_blob_(oid, store->oidSize())) {
+      if (git_is_empty_blob_(oid, store->oidSize()) && (store->plain() || store->real(oid) == oid)) {
         return GitIndexCopy::READ;  // git holds it without a file
       }
       GitObject blob;

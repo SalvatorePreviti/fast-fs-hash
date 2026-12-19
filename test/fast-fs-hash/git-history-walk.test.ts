@@ -346,14 +346,14 @@ describe("a history cut or changed", () => {
   });
 
   it.each(FORMATS)(
-    "is git's to tell where commits are grafted, objects replaced or variables name other files, in %s",
+    "goes by grafts and replaced objects, and is git's to tell where variables name other refs or objects, in %s",
     (_, formats) => {
       const dir = git.init(formats);
       const ids = git.import(dir, [[], [0], [1]], [1, 2, 3]).ids;
       const ask = (env = git.env) => new GitRepository({ root: dir, env }).logSync({ from: "b2" });
       const full = [...ids].reverse();
       expect(ask()).toEqual(full);
-      for (const name of ["GIT_GRAFT_FILE", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_REFERENCE_BACKEND"]) {
+      for (const name of ["GIT_REPLACE_REF_BASE", "GIT_REFERENCE_BACKEND"]) {
         expect(ask({ ...git.env, [name]: "x" }), name).toBeNull();
       }
       expect(ask({ ...git.env, GIT_OBJECT_DIRECTORY: "" })).toBeNull();
@@ -362,12 +362,12 @@ describe("a history cut or changed", () => {
       mkdirSync(join(dir, ".git/info"), { recursive: true });
       writeFileSync(grafts, `${ids[2]} ${ids[0]}\n`);
       expect(git.lines(dir, "rev-list", "b2")).toEqual([ids[2], ids[0]]);
-      expect(ask()).toBeNull();
+      expect(ask()).toEqual([ids[2], ids[0]]);
       writeFileSync(grafts, "");
       expect(ask()).toEqual(full);
       git.run(dir, ["replace", ids[1]!, ids[0]!]);
-      expect(git.lines(dir, "rev-list", "b2")).toHaveLength(2);
-      expect(ask()).toBeNull();
+      expect(git.lines(dir, "rev-list", "b2")).toEqual([ids[2], ids[1]]);
+      expect(ask()).toEqual([ids[2], ids[1]]);
       const plain = { ...git.env, GIT_NO_REPLACE_OBJECTS: "1" };
       for (const env of [plain, { ...plain, GIT_REPLACE_REF_BASE: "refs/other/" }]) {
         expect(ask(env)).toEqual(git.run(dir, ["rev-list", "b2"], undefined, env).toString().trim().split("\n"));
@@ -431,7 +431,7 @@ describe("a history cut or changed", () => {
       expect(refs(name), name).toEqual(merged(name)?.filter((ref) => ref !== "refs/heads/b1") ?? null);
     }
     expect(merged("b3")).not.toContain("refs/heads/b1");
-    expect(refs("b3")).toEqual(state === "a commit-graph" ? merged("b3") : null);
+    expect(refs("b3")).toEqual(merged("b3"));
   });
 
   it.each(FORMATS)("is read at each call: a commit made, HEAD moved, revalidated or not, in %s", (_, formats) => {

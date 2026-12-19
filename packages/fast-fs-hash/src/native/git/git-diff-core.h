@@ -20,6 +20,7 @@
 #include "git/git-rename-core.h"
 #include "git/git-repository-core.h"
 #include "git/git-revision-core.h"
+#include "git/git-status-core.h"
 #include "git/git-untracked-core.h"
 #include "core/glob.h"
 #include "wildmatch.h"
@@ -81,7 +82,7 @@ namespace fast_fs_hash {
     bool everything = true;
     std::vector<std::string> folders;  // unless everything
     std::string indexFile;  // empty: the one git reads
-    bool historyElsewhere = false;  // grafts or a shallow file named elsewhere: only full ids of this hash answer
+    bool refreshed = false;  // git status': it first notes the stat of each file of the index's content
   };
 
   /** HEAD's commit in hex into `oid`, empty before the first one; false where only git can tell. */
@@ -101,9 +102,6 @@ namespace fast_fs_hash {
     uint8_t oid[GIT_OID_MAX];
     const bool named = !options.from.empty();
     const bool two = options.side == GitDiffSide::REVISION;
-    if (options.historyElsewhere) {  // full ids need no parent, nor a ref to be read
-      return named && !options.mergeBase && objects.id(options.from, oid) && (!two || objects.id(options.to, oid));
-    }
     if (!named) {
       if (!git_head_(*objects.settings, options.from)) {
         return false;
@@ -118,12 +116,14 @@ namespace fast_fs_hash {
     }
     const GitSettings & settings = *objects.settings;
     GitRevisions revisions(repository, objects);
-    if (!revisions.open()) {
-      return false;
-    }
     GitCommitTable & commits = revisions.commits();
     const auto resolve = [&](std::string & revision) {
-      if (revisions.resolve(revision, oid) != GitFound::YES) {
+      uint32_t commit = 0;
+      if (
+        revisions.resolve(revision, oid) != GitFound::YES ||
+        (!objects.store->plain() && commits.isParent(oid) &&
+         commits.peel(oid, GitGraphWord::ALL, commit) != GitFound::YES)
+      ) {
         return false;
       }
       revision.clear();
@@ -210,6 +210,9 @@ namespace fast_fs_hash {
       }
       std::string & out = this->out_;
       if (format == GIT_DIFF_NUMSTAT) {
+        if (record.alike) {
+          return;
+        }
         if (record.binary) {
           out += "-\t-\t";
         } else {
@@ -492,7 +495,7 @@ namespace fast_fs_hash {
       for (const bool to : {false, true}) {
         GitObject & object = to ? item.to : item.from;
         if (stored_(record, to)) {
-          if (!store.readSize(to ? record.to : record.from, object)) {
+          if (!store.readSize(to ? record.to : record.from, object, to ? record.toOwn : record.fromOwn)) {
             return false;
           }
           item.weight += object.size;
@@ -529,13 +532,13 @@ namespace fast_fs_hash {
           }
         } else {
           const std::scoped_lock lock(this->store_);
-          if (!this->objects_.store->read(to ? record.to : record.from, object)) {
+          if (!this->objects_.store->read(to ? record.to : record.from, object, to ? record.toOwn : record.fromOwn)) {
             return false;
           }
         }
       }
       text = object.text();
-      return object.type == GIT_OBJECT_BLOB;
+      return true;  // whatever its type, as git reads it
     }
 
     /** Whether git takes a side for binary: so its path's `diff` attribute says, else a NUL in its first bytes. */
@@ -572,6 +575,9 @@ namespace fast_fs_hash {
       const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;
       const bool fromHeadless = fromBinary || (commits && gitlink_(record, false));
       const bool toHeadless = toBinary || (commits && gitlink_(record, true));
+      // git --numstat compares no contents of one id, which may be read as two where it is replaced
+      const bool same = this->hunks_ == nullptr && !record.unnamed && record.fromMode != 0 && record.toMode != 0 &&
+        std::memcmp(record.from, record.to, this->objects_.oidSize) == 0;
       GitLineDiff & lines = this->lines_[thread];
       if (this->hunks_ != nullptr && record.status == 'T') {
         // git -U0 shows the old file deleted and the new one added, each alone
@@ -585,7 +591,7 @@ namespace fast_fs_hash {
           }
         }
       } else {
-        if (!record.binary && !lines.run(from, to, this->hunks_ != nullptr)) {
+        if (!record.binary && !same && !lines.run(from, to, this->hunks_ != nullptr)) {
           return false;
         }
         if (this->hunks_ != nullptr && !fromHeadless && !toHeadless) {
@@ -593,8 +599,10 @@ namespace fast_fs_hash {
           (*this->hunks_)[item.record] = inside ? std::vector<GitHunk>{{1, 1, 1, 1}} : lines.hunks;
         }
       }
-      record.added = record.binary ? 0 : lines.added;
-      record.removed = record.binary ? 0 : lines.removed;
+      record.alike = !record.binary && !same && record.status == 'M' && record.fromMode == record.toMode &&
+        lines.added + lines.removed == 0;
+      record.added = record.binary || same ? 0 : lines.added;
+      record.removed = record.binary || same ? 0 : lines.removed;
       item.from = GitObject();
       item.to = GitObject();
       return true;
@@ -715,6 +723,50 @@ namespace fast_fs_hash {
     return order.size();
   }
 
+  /** Marks the sides of `changes` git reads from disk for a blob that is replaced (reuse_worktree_file), which the
+   *  index's entry there is of; false where only git can tell. */
+  inline bool git_diff_own_(
+    GitRepository & repository, GitRepositoryObjects & objects, const GitDiffOptions & options, GitDiffRecords & changes
+  ) {
+    GitObjectStore & store = *objects.store;
+    if (options.side == GitDiffSide::REVISION || store.plain()) [[likely]] {
+      return true;
+    }
+    const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL);
+    if (whole == nullptr) {
+      return false;
+    }
+    const GitSettings & settings = *whole;
+    GitIndexObjects copies(objects);
+    const auto inIndex = [&](const std::string & name, std::string & text) {
+      return copies.copy(objects.index.copyOf(name), name, text);
+    };
+    const GitFileStamp stamp = git_stamp_(repository.indexFile(settings, options.indexFile), false);
+    GitEntryJudge judge(repository, settings, settings.top, stamp, inIndex, false);
+    for (GitDiffRecord & record : changes.list) {
+      const std::string name(changes.nameOf(record));
+      const GitIndexTable::Entry * const entry = objects.index.fileOf(name);
+      const auto mark = [&](uint32_t mode, const uint8_t * oid, bool & own) {
+        if (
+          (mode & 0170000U) != 0100000U || store.real(oid) == oid || entry == nullptr ||
+          (entry->mode & 0170000U) != 0100000U || std::memcmp(entry->oid, oid, objects.oidSize) != 0
+        ) {
+          return true;
+        }
+        const std::optional<bool> stands = judge.stands(name, objects.index.fields(*entry), options.refreshed);
+        own = stands.value_or(false);
+        return stands.has_value();
+      };
+      if (!mark(record.fromMode, record.from, record.fromOwn)) {
+        return false;
+      }
+      if (!record.disk && !mark(record.toMode, record.to, record.toOwn)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** Marks the renames among `changes`, all there are, where the options ask; false where only git can tell. `disk`:
    *  GitRenames'. */
   inline bool git_diff_renames_(
@@ -728,7 +780,8 @@ namespace fast_fs_hash {
       return git_diff_contents_(repository, objects, options, names);
     };
     return options.detect == GitDetect::NONE ||
-      GitRenames(*objects.store, changes, options.detect, options.renameLimit, contents, disk).run();
+      (git_diff_own_(repository, objects, options, changes) &&
+       GitRenames(*objects.store, changes, options.detect, options.renameLimit, contents, disk).run());
   }
 
   /** Writes `changes`, all there are, into `out`, those that are renames as such where the options ask, the lines
@@ -758,7 +811,8 @@ namespace fast_fs_hash {
     std::vector<std::vector<GitHunk>> hunks(options.format == GIT_DIFF_HUNKS ? changes.list.size() : 0);
     if (
       git_diff_counts_(options.format) &&
-      !GitDiffCounts(repository, objects, options, config, changes, disk, hunks.empty() ? nullptr : &hunks).run(pool)
+      ((options.detect == GitDetect::NONE && !git_diff_own_(repository, objects, options, changes)) ||
+       !GitDiffCounts(repository, objects, options, config, changes, disk, hunks.empty() ? nullptr : &hunks).run(pool))
     ) {
       return false;
     }
@@ -873,12 +927,16 @@ namespace fast_fs_hash {
       const GitDiffOptions & options = this->options_;
       uint8_t from[GIT_OID_MAX];
       uint8_t to[GIT_OID_MAX];
+      bool commits = false;
+      const auto readTree = [this, &commits](const std::string & name, GitObject & object, uint8_t * tree) {
+        uint8_t oid[GIT_OID_MAX];
+        const bool read = this->objects_.id(name, oid) &&
+          this->store_->readTree(oid, object, tree, this->options_.side != GitDiffSide::REVISION);
+        commits = commits || (read && !this->sameOid_(oid, tree));
+        return read;
+      };
       Frame first{.whole = options.everything};
-      if (
-        !this->readFolders_() ||
-        (!options.fromNothing &&
-         (!this->objects_.id(options.from, from) || !this->store_->readTree(from, first.from.object, from)))
-      ) {
+      if (!this->readFolders_() || (!options.fromNothing && !readTree(options.from, first.from.object, from))) {
         return false;
       }
       if (!options.fromNothing) {
@@ -894,15 +952,21 @@ namespace fast_fs_hash {
         first.to.folder = this->index_.root();
         if (first.to.folder != GitIndexTable::NONE) {
           const GitIndexTable::Folder & all = this->index_.folder(first.to.folder);
-          same =
-            !options.fromNothing && all.oid != nullptr && all.entries == first.to.high && this->sameOid_(all.oid, from);
+          // git compares the top folder's names even of one id, which tells where its tree is replaced
+          same = !options.fromNothing && all.oid != nullptr && all.entries == first.to.high &&
+            this->sameOid_(all.oid, from) && this->store_->real(from) == from;
         }
       } else {
-        if (!this->objects_.id(options.to, to) || !this->store_->readTree(to, first.to.object, to)) {
+        if (!readTree(options.to, first.to.object, to)) {
           return false;
         }
         setTree_(first.to);
         same = this->sameOid_(from, to);
+      }
+      bool shallow = false;
+      if (commits && !git_read_shallow_(this->objects_.shallow, this->store_->oidSize(), shallow, [](const uint8_t *) {
+          })) {
+        return false;
       }
       return same || this->walk_(std::move(first));
     }
@@ -1066,7 +1130,8 @@ namespace fast_fs_hash {
         side.folder = item.folder;
         return true;
       }
-      if (!this->store_->read(item.oid, side.object) || side.object.type != GIT_OBJECT_TREE) {
+      uint8_t tree[GIT_OID_MAX];
+      if (!this->store_->readTree(item.oid, side.object, tree, false)) {
         return false;
       }
       setTree_(side);
