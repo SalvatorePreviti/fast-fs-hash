@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -15,13 +15,15 @@ import type { GitConfigEntry, GitConfigOptions } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { gitIs } from "./_git-version";
+import type { GitEnd } from "./_run-git";
+import { askGitSync, GitKilled } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-config");
 const isWindows = process.platform === "win32";
 /** Whether the git here reads files as the calls do: 2.45 keeps a tab inside a value, 2.44 knows refStorage. */
-const [major, minor] = execFileSync("git", ["version"], { encoding: "utf8" }).match(/\d+/g)!.map(Number);
-const asOurs = major! > 2 || (major === 2 && minor! >= 45);
+const asOurs = gitIs(45);
 
 beforeAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
@@ -69,18 +71,23 @@ function tree(config: string | null, files: Record<string, string> = {}, head?: 
   return dir;
 }
 
-/** What git config --list says: its entries, or null when it fails. */
+/** What git config --list says: its entries, or null when it fails, or crashes, as at a remote's URL of no value. */
 function gitSays(dir: string, env: Env = envOf(dir), local = false): Entries {
   const args = local ? ["--local", "--includes"] : [];
-  const { status, stdout } = spawnSync("git", ["config", ...args, "--list", "-z"], {
-    cwd: dir,
-    env,
-    encoding: "utf8",
-  });
-  if (status !== 0) {
+  let listed: GitEnd;
+  try {
+    listed = askGitSync(dir, ["config", ...args, "--list", "-z"], { env });
+  } catch (error) {
+    if (error instanceof GitKilled) {
+      return null;
+    }
+    throw error;
+  }
+  if (listed.code !== 0) {
     return null;
   }
-  return stdout
+  return listed.out
+    .toString()
     .split("\0")
     .slice(0, -1)
     .map((entry): GitConfigEntry => {
@@ -696,10 +703,10 @@ describe("GitRepository.config", () => {
         expect(gitSays(link, envOf(led), local)).toEqual([["which.is", "led"]]);
       }
     }
-    expect(gitSays(join(led, "gone"), envOf(led))).toBeNull();
-    expect(ask(join(led, "gone"), envOf(led))).toBeNull();
-    expect(gitSays(join(led, "sub/file"), envOf(led))).toBeNull();
-    expect(ask(join(led, "sub/file"), envOf(led))).toBeNull();
+    for (const none of ["gone", "sub/file"]) {
+      expect(askGitSync(led, ["-C", none, "config", "--list"], { env: envOf(led) }).code).toBe(128);
+      expect(ask(join(led, none), envOf(led))).toBeNull();
+    }
   });
 
   it("reads the repository above a folder whose .git holds no valid HEAD, as git", () => {

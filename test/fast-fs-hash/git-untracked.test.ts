@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
 import { emptyTree, fillTree, numbers } from "./_git-untracked-tree";
+import { askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-untracked");
@@ -32,10 +33,8 @@ const ENV = {
 
 const NO_HOME = { ...ENV, HOME: undefined, USERPROFILE: undefined, HOMEDRIVE: undefined, HOMEPATH: undefined };
 
-/** Without the upkeep a commit leaves running in .git/objects, where a copy of the work tree meets it. */
-function git(cwd: string, args: string[], input = "", env: NodeJS.ProcessEnv = ENV): Buffer {
-  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, env, input });
-}
+const git = (cwd: string, args: string[], input = "", env: NodeJS.ProcessEnv = ENV) =>
+  runGit(cwd, args, { env, input });
 
 /** The list git gives for the same options, at the work tree's top. */
 function listed(top: string, options: GitUntrackedOptions & GitRepositoryOptions = {}): string[] {
@@ -386,7 +385,7 @@ describe("GitRepository.untracked", () => {
     const env = set?.env ?? ENV;
     const root = copy("commit");
     prepare(root);
-    expect(spawnSync("git", ["ls-files", "--others"], { cwd: root, env }).status).toBe(128);
+    expect(askGitSync(root, ["ls-files", "--others"], { env }).code).toBe(128);
     expect({
       rules: new GitRepository({ root, env }).untrackedSync(),
       noRules: new GitRepository({ root, env }).untrackedSync({ excludeStandard: false }),

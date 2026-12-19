@@ -18,6 +18,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
+import { readGit, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-changes");
@@ -50,12 +51,7 @@ Object.assign(ENV, {
   GIT_OPTIONAL_LOCKS: "0", // git status would write the index, and with it which files it trusts
 });
 
-/** Without the upkeep a command may leave running, which would move the objects under the test. */
-const QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "advice.addEmbeddedRepo=false"];
-
-function git(cwd: string, args: readonly string[], input: string | Buffer = ""): Buffer {
-  return execFileSync("git", [...QUIET, ...args], { cwd, env: ENV, input, maxBuffer: 1 << 28 });
-}
+const git = (cwd: string, args: readonly string[], input?: string | Buffer) => runGit(cwd, args, { env: ENV, input });
 
 let seq = 0;
 
@@ -87,10 +83,10 @@ function commitAll(dir: string): void {
 const lines = (list: Buffer | null) => list && list.toString().split("\0");
 
 /** What git prints for the same options, an item per entry and an empty one. Not through `git -c`, which would hand the
- *  commands git status runs a config of their own. */
+ *  commands git status runs a config of their own, so not by runGit. */
 function printed(dir: string, { untracked = "normal", folders = [] }: GitChangesOptions = {}, env = ENV): string[] {
   const args = ["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", `--untracked-files=${untracked}`];
-  return lines(execFileSync("git", [...args, "--", ...folders], { cwd: dir, env, maxBuffer: 1 << 28 }))!;
+  return lines(readGit(dir, [...args, "--", ...folders], { env }))!;
 }
 
 const changed = (dir: string, options?: GitChangesOptions, env = ENV) =>
@@ -411,7 +407,7 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
     put(dir, { "a.c": "1\n" });
     git(dir, ["config", "core.excludesFile", ":(optional)a.c/x"]);
     const repository = new GitRepository({ root: dir, env: ENV });
-    expect(() => printed(dir)).toThrow();
+    expect(() => printed(dir)).toThrow("exit 128:");
     expect(repository.changesSync()).toBeNull();
     rmSync(join(dir, "a.c"));
     mkdirSync(join(dir, "a.c"));
@@ -452,7 +448,7 @@ describe("GitRepository.changes: submodules", () => {
     embed("becomes-file/in", "becomes-link/in");
     // Their repository in .git/modules, a `.git` file and core.worktree between them
     for (const name of ["dirty", "new", "same"]) {
-      git(dir, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", module, `sub/${name}`]);
+      git(dir, ["submodule", "--quiet", "add", module, `sub/${name}`]);
     }
     git(join(dir, "sub/outer"), ["add", "inner"]);
     commitIn("sub/outer");

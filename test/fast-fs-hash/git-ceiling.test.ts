@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { GitRepository, Watcher } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { askGitSync } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-ceiling").replaceAll("\\", "/");
@@ -63,7 +63,7 @@ function envOf(ceilings: string | undefined): Record<string, string | undefined>
 /** Whether git started in root finds a work tree. */
 function gitFinds(root: string, ceilings: string | undefined): boolean {
   const env = { ...envOf(ceilings), PWD: root };
-  return spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: root, env }).status === 0;
+  return askGitSync(root, ["rev-parse", "--show-toplevel"], { env }).code === 0;
 }
 
 /** What each call answers from root of the work tree whose top is spelled top. */

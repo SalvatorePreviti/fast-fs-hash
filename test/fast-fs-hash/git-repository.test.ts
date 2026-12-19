@@ -1,4 +1,3 @@
-import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -21,6 +20,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
+import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-repository").replaceAll("\\", "/");
@@ -45,18 +45,16 @@ const AUTHOR: Env = {
 };
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, env: { ...ENV, ...AUTHOR }, encoding: "utf8" }).trim();
+  return runGit(cwd, args, { env: { ...ENV, ...AUTHOR } })
+    .toString()
+    .trim();
 }
 
 /** What git prints, its exit code beside it. */
-function said(cwd: string, env: Env, ...args: string[]): Promise<{ code: number; out: string }> {
-  return new Promise((done) => {
-    // Commands run at once: the index lock of a status would be another's untracked file
-    const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
-    execFile("git", args, { cwd, env: own, encoding: "utf8" }, (error, out) => {
-      done({ code: error === null ? 0 : Number(error.code ?? -1), out });
-    });
-  });
+async function said(cwd: string, env: Env, ...args: string[]): Promise<{ code: number; out: string }> {
+  // Commands run at once: the index lock of a status would be another's untracked file
+  const { code, out } = await askGit(cwd, args, { env: { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" } });
+  return { code, out: out.toString() };
 }
 
 function put(file: string, text: string): void {
@@ -1140,7 +1138,7 @@ describe("GitRepository: what it takes as read, not to be revalidated", () => {
       mark: repository.attributeSync([file], "mark"),
       folder: repository.isIgnoredSync([`${dir}/kind`]),
     });
-    const printed = (...args: string[]) => execFileSync("git", args, { cwd: dir, env: ENV, encoding: "utf8" });
+    const printed = (...args: string[]) => runGit(dir, args, { env: ENV }).toString();
     const theirs = () => ({
       status: [statusOf(printed("status", "--porcelain", "--", file))],
       tracked: printed("ls-files", "-z"),
@@ -1150,7 +1148,7 @@ describe("GitRepository: what it takes as read, not to be revalidated", () => {
         target: git(dir, "symbolic-ref", "HEAD"),
       },
       mark: [git(dir, "check-attr", "mark", "--", "f.txt").slice("f.txt: mark: ".length)],
-      folder: [spawnSync("git", ["check-ignore", "-q", "--no-index", "kind"], { cwd: dir, env: ENV }).status === 0],
+      folder: [askGitSync(dir, ["check-ignore", "-q", "--no-index", "kind"], { env: ENV }).code === 0],
     });
     put(`${dir}/.git/info/exclude`, "kind/\n");
     const before = answers();

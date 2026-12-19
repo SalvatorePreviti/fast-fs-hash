@@ -1,0 +1,132 @@
+/** How the tests start git. */
+
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+
+import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
+
+export type Env = Readonly<Record<string, string | undefined>>;
+
+export interface GitRun {
+  /** Default: this process's own. LC_ALL is C in either, as tests compare what git says. */
+  readonly env?: Env;
+  /** What git reads. */
+  readonly input?: string | Buffer;
+  /** The milliseconds git has, default a minute: no time limit of a test acts while the thread waits for one. */
+  readonly limit?: number;
+}
+
+/** How git ended. */
+export interface GitEnd {
+  readonly code: number;
+  readonly out: Buffer;
+  /** Its stderr. */
+  readonly said: string;
+}
+
+const LIMIT = 60_000;
+
+/** Without the upkeep a command may leave running, which would change the objects under a test or a copy of them, and
+ *  with submodules taken from a folder, which git refuses unless told. */
+const QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.file.allow=always"];
+
+const failure = (cwd: string, args: readonly string[], how: string) =>
+  new Error(`git ${args.join(" ")} in ${cwd}: ${how}`);
+
+/** Thrown for a git a signal ended, as a crash does: it has no exit code. */
+export class GitKilled extends Error {}
+
+const killed = (cwd: string, args: readonly string[], signal: string | null) =>
+  new GitKilled(failure(cwd, args, `ended by ${signal}`).message);
+
+let inputs = 0;
+
+/** A git's stdin: a file, as on macOS a child may never be told the end of a pipe spawnSync writes
+ *  (nodejs/node#67280). */
+function stdinOf(input: string | Buffer | undefined): number | "ignore" {
+  if (!input) {
+    return "ignore";
+  }
+  const path = tmpRoot(`git-stdin${inputs++}`);
+  mkdirSync(TMP_ROOTS, { recursive: true });
+  writeFileSync(path, input);
+  const opened = openSync(path, "r");
+  rmSync(path);
+  return opened;
+}
+
+/** Runs `git args` in `cwd`, whatever its exit code; throws where it has none, stopped at the limit or ended by a
+ *  signal. */
+export function askGitSync(
+  cwd: string,
+  args: readonly string[],
+  { env = process.env, input, limit = LIMIT }: GitRun = {},
+): GitEnd {
+  const stdin = stdinOf(input);
+  const { error, status, signal, stdout, stderr } = spawnSync("git", args, {
+    cwd,
+    env: { ...env, LC_ALL: "C" },
+    stdio: [stdin, "pipe", "pipe"],
+    maxBuffer: 1 << 28,
+    timeout: limit,
+    killSignal: "SIGKILL",
+  });
+  if (stdin !== "ignore") {
+    closeSync(stdin);
+  }
+  if (error !== undefined) {
+    throw failure(cwd, args, "code" in error && error.code === "ETIMEDOUT" ? `no end in ${limit} ms` : error.message);
+  }
+  if (status === null) {
+    throw killed(cwd, args, signal);
+  }
+  return { code: status, out: stdout, said: stderr.toString().trimEnd() };
+}
+
+/** {@link askGitSync} without waiting for it. */
+export function askGit(
+  cwd: string,
+  args: readonly string[],
+  { env = process.env, input, limit = LIMIT }: GitRun = {},
+): Promise<GitEnd> {
+  return new Promise((done, failed) => {
+    const stdin = stdinOf(input);
+    const git = spawn("git", args, { cwd, env: { ...env, LC_ALL: "C" }, stdio: [stdin, "pipe", "pipe"] });
+    if (stdin !== "ignore") {
+      closeSync(stdin);
+    }
+    const out: Buffer[] = [];
+    const said: Buffer[] = [];
+    git.stdout!.on("data", (part: Buffer) => out.push(part));
+    git.stderr!.on("data", (part: Buffer) => said.push(part));
+    const late = setTimeout(() => {
+      git.kill("SIGKILL");
+      failed(failure(cwd, args, `no end in ${limit} ms`));
+    }, limit);
+    git.on("error", (error) => {
+      clearTimeout(late);
+      failed(failure(cwd, args, error.message));
+    });
+    git.on("close", (code, signal) => {
+      clearTimeout(late);
+      if (code === null) {
+        failed(killed(cwd, args, signal));
+      } else {
+        done({ code, out: Buffer.concat(out), said: Buffer.concat(said).toString().trimEnd() });
+      }
+    });
+  });
+}
+
+/** What `git args` prints in `cwd`; throws where it fails. */
+export function readGit(cwd: string, args: readonly string[], run?: GitRun): Buffer {
+  const { code, out, said } = askGitSync(cwd, args, run);
+  if (code !== 0) {
+    throw failure(cwd, args, `exit ${code}: ${said}`);
+  }
+  return out;
+}
+
+/** {@link readGit} for a command that may write: with {@link QUIET}. */
+export const runGit = (cwd: string, args: readonly string[], run?: GitRun): Buffer =>
+  readGit(cwd, [...QUIET, ...args], run);

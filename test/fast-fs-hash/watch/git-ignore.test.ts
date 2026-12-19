@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -7,6 +6,7 @@ import type { WatchBatch } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { askGitSync } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
 
 const TMP_DIR = tmpRoot("git-ignore");
@@ -405,10 +405,10 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     const rels = ["a.file", "a.one", "a.two", "up.txt"];
     const answers = rows.map(([entries]) => {
       const env = { ...base, ...entries };
-      const said = spawnSync("git", ["check-ignore", "--no-index", ...rels], { cwd: repo, env, encoding: "utf8" });
+      const said = askGitSync(repo, ["check-ignore", "--no-index", ...rels], { env });
       const rules = new Watcher({ paths: repo, env });
       return {
-        git: said.status === 128 ? "refused" : said.stdout.trim().split("\n"),
+        git: said.code === 128 ? "refused" : said.out.toString().trim().split("\n"),
         own: leftOut(repo, rels, (p) => rules.isIgnored(p, false)),
       };
     });
@@ -484,8 +484,8 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     });
     const rels = ["a/c/d", "a/c/c/d", "a/c/x/c/d"];
     const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
-    const said = spawnSync("git", ["check-ignore", "--no-index", ...rels], { cwd: dir, env, encoding: "utf8" });
-    const ignored = said.stdout.trim().split("\n");
+    const said = askGitSync(dir, ["check-ignore", "--no-index", ...rels], { env });
+    const ignored = said.out.toString().trim().split("\n");
 
     expect(ignored).toEqual(["a/c/c/d", "a/c/x/c/d"]);
     expect(leftOut(dir, rels, (p) => new Watcher({ paths: dir }).isIgnored(p, false))).toEqual(ignored);
@@ -502,9 +502,9 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
         ".git/config.worktree": "[core]\nexcludesFile = w.ign\n",
         "w.ign": "*.tmp\n",
       });
-      const said = spawnSync("git", ["check-ignore", "a.tmp", "b.txt"], { cwd: dir, env, encoding: "utf8" });
+      const said = askGitSync(dir, ["check-ignore", "a.tmp", "b.txt"], { env });
       const own = leftOut(dir, ["a.tmp", "b.txt"], (p) => new Watcher({ paths: dir, env }).isIgnored(p, false));
-      return { git: said.stdout.trim(), own };
+      return { git: said.out.toString().trim(), own };
     });
 
     expect(ignored).toEqual([

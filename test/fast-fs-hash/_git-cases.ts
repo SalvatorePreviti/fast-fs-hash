@@ -1,5 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type {
@@ -17,9 +16,9 @@ import { GitRepository } from "fast-fs-hash";
 import { expect } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
+import type { Env } from "./_run-git";
+import { askGit, GitKilled, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
-
-type Env = Readonly<Record<string, string | undefined>>;
 
 /** Where a question is asked: the folder git is started in, default the repository's, and its environment. */
 interface Asked {
@@ -116,45 +115,28 @@ export class GitCases {
     return this.gitIn(cwd, undefined, ...args);
   }
 
-  /** {@link git} reading `input`, from a file: on macOS one reading a pipe of execFileSync was seen to wait for
-   *  ever. Without the upkeep a commit leaves running. */
+  /** {@link git} reading `input`. */
   public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
-    const all = ["-c", "maintenance.auto=false", ...args];
-    const held = `${this.dir}/home/.stdin`;
-    if (input !== undefined) {
-      writeFileSync(held, input);
-    }
-    const stdin = input === undefined ? "ignore" : openSync(held, "r");
-    try {
-      return execFileSync("git", all, { cwd, env: this.env, maxBuffer: 1 << 28, stdio: [stdin, "pipe", "pipe"] })
-        .toString()
-        .trimEnd();
-    } finally {
-      if (typeof stdin === "number") {
-        closeSync(stdin);
-      }
-    }
+    return runGit(cwd, args, { env: this.env, input }).toString().trimEnd();
   }
 
-  /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. */
-  public ask(cwd: string, args: readonly string[], env: Env = this.env, input = ""): Promise<Buffer | null> {
-    return new Promise((done, failed) => {
-      const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
-      const options = { cwd, env: own, encoding: "buffer", maxBuffer: 1 << 28 } as const;
-      const child = execFile("git", args, options, (error, out, said) => {
-        if (error === null || error.code === 1) {
-          done(out);
-        } else if (typeof error.code === "number" || error.signal) {
-          this.failure = `git ${args.join(" ")}: exit ${error.code ?? error.signal}: ${said.toString().trimEnd()}`;
-          done(null);
-        } else {
-          failed(error);
-        }
-      });
-      // git may end before it has read all, where it fails
-      child.stdin!.on("error", () => {});
-      child.stdin!.end(input);
-    });
+  /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no, or where it crashes,
+   *  as one does at a safe.bareRepository of no value. */
+  public async ask(cwd: string, args: readonly string[], env: Env = this.env, input?: string): Promise<Buffer | null> {
+    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
+    try {
+      const { code, out, said } = await askGit(cwd, args, { env: own, input });
+      if (code === 0 || code === 1) {
+        return out;
+      }
+      this.failure = `git ${args.join(" ")}: exit ${code}: ${said}`;
+    } catch (error) {
+      if (!(error instanceof GitKilled)) {
+        throw error;
+      }
+      this.failure = error.message;
+    }
+    return null;
   }
 
   /** A new repository on the branch main. */
