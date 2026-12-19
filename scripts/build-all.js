@@ -9,7 +9,6 @@
  *   node scripts/build-all.js --debug   # debug native + TS
  */
 
-import { writeBuildHash } from "./build-hash.js";
 import { elapsed, getPackage, logError, logOk, logTitle, ROOT_DIR, runScript } from "./lib/utils.js";
 
 const { distDir: DIST_DIR } = getPackage("fast-fs-hash");
@@ -33,8 +32,6 @@ if (failures.length > 0) {
   logError(`Build failed after ${elapsed(t0)}`);
   process.exit(1);
 }
-
-await writeBuildHash();
 
 // Smoke test: the built dist, end to end. build-all builds for this machine only (a cross build runs build-native.js
 // --arch), so a dist that cannot load here is a failed build.

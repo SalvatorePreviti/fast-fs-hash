@@ -266,34 +266,6 @@ export class SyncTracker {
   syncJson(destPath, obj) {
     return this.syncFile(destPath, formatJson(destPath, obj));
   }
-
-  /**
-   * Async version of syncFile.
-   */
-  async syncFileAsync(destPath, content) {
-    const rel = path.relative(ROOT_DIR, destPath);
-    let existing = "";
-    try {
-      existing = await fs.promises.readFile(destPath, "utf8");
-    } catch {}
-
-    if (content === existing) {
-      this.#upToDate++;
-      if (!this.quiet) {
-        logOk(rel);
-      }
-      return true;
-    }
-
-    if (isCI) {
-      this.recordOutOfDate(rel);
-    } else {
-      this.#updated++;
-      await fs.promises.writeFile(destPath, content, "utf8");
-      logChanged(`${rel} updated`);
-    }
-    return false;
-  }
 }
 
 //  - Platform helpers
