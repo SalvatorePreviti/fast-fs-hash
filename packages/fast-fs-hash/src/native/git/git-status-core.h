@@ -644,6 +644,10 @@ namespace fast_fs_hash {
         return GIT_STATUS_MODIFIED;
       }
       this->compares = by.filter != nullptr && !by.pointer;
+      if (this->compares && st.size == 0 && !this->sizeTells_ && (changed || resized || untrusted)) {
+        this->touched = git_is_empty_blob_(entry.oid, oidSize);  // empty to git diff, whatever the filter makes of it
+        return GIT_STATUS_MODIFIED;
+      }
       if (otherSize && this->compares && !this->asks) {
         return GIT_STATUS_MODIFIED;
       }

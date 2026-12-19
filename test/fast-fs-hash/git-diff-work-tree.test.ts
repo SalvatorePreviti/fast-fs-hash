@@ -604,7 +604,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     }
   });
 
-  it("answers for a file a filter's command converts as long as its content is not needed", async () => {
+  it("answers for a file a required filter fails to convert as long as its content is not needed", async () => {
     const attributes = "*.up filter=up\n*.t text\n*.bin -text\n";
     const dir = made({ ".gitattributes": attributes, "a.up": "a\n", "a.t": "1\n2\n", "a.bin": "1\r\n" }, init);
     cases.git(dir, "config", "filter.up.clean", "tr a-z A-Z");
@@ -615,6 +615,8 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const repository = cases.repository(dir);
     rmSync(join(dir, "a.bin"));
     expect(await statuses(dir, { untracked: true })).toEqual(["D a.bin", "A b.bin", "A b.t", "A b.up"]);
+    cases.git(dir, "config", "filter.up.clean", "false");
+    cases.git(dir, "config", "filter.up.required", "true");
     expect(repository.diffSync({ untracked: true, renames: true })).toBeNull();
     rmSync(join(dir, "b.up"));
     await cases.expectDiff(dir, { untracked: true, renames: true });

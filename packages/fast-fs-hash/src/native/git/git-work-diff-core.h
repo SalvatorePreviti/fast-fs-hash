@@ -483,10 +483,9 @@ namespace fast_fs_hash {
       if (compared || named || git_diff_counts_(this->options_.format)) {
         GitEntryJudge::Blob blob;
         const size_t oidSize = this->work_.objects().oidSize;
-        const bool empty = st.size == 0 && !st.link;
-        if (empty && !named) {
-          this->nameBlob_({}, blob.oid);  // git asks no filter what it makes of nothing, but for an id
-        } else if (!judge.blob(path, st, blob) || (empty && blob.size != 0)) {
+        if (st.size == 0) {
+          this->nameBlob_({}, blob.oid);  // whatever a filter makes of it
+        } else if (!judge.blob(path, st, blob)) {
           return false;
         }
         if (compared && std::memcmp(blob.oid, record.from, oidSize) == 0) {

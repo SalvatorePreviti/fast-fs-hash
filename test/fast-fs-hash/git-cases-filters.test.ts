@@ -171,6 +171,8 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       cases.git(root, "config", key, value);
     }
   };
+  /** Gives the file f of `root` a stat git's index has not, as each git diff writes there what it found. */
+  const unsettle = (root: string, seconds: number) => utimesSync(`${root}/f`, seconds, seconds);
 
   /** A repository whose files are all under the filter `x` of that config. */
   const filtered = (config: Readonly<Record<string, string>>, rows: Parameters<GitCases["stage"]>[1]) => {
@@ -371,14 +373,17 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
 
   it("takes a program that stops reading early, and one that prints before it has read all", async () => {
     const root = filtered({}, [["f", "A\n", "0123456789abcde\n".repeat(70_000)]]);
-    for (const [command, state] of [
-      ["echo A", "clean"],
-      ["head -c 3 >/dev/null; echo A", "clean"],
-      ["exec <&-; echo A", "clean"],
-      ["cat; echo A", "modified"],
-      ["cat; cat %f", "modified"],
-    ] as const) {
+    for (const [i, [command, state]] of (
+      [
+        ["echo A", "clean"],
+        ["head -c 3 >/dev/null; echo A", "clean"],
+        ["exec <&-; echo A", "clean"],
+        ["cat; echo A", "modified"],
+        ["cat; cat %f", "modified"],
+      ] as const
+    ).entries()) {
       configure(root, { "filter.x.clean": command });
+      unsettle(root, 1e9 + i);
       await cases.expectStates(root, { f: state }, { env });
       await cases.expectDiff(root, { format: "numstat" }, { env });
     }
@@ -393,16 +398,19 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       "not/upper": "exit 1\n",
     });
     chmodSync(`${root}/bin/upper`, 0o755);
-    for (const [command, path, state] of [
-      ["upper", `${root}/bin`, "clean"],
-      ["upper", "bin", "clean"],
-      ["upper", `${root}/none:${root}/not:${root}/bin`, "clean"],
-      ["upper", "/nowhere", "modified"],
-      ["bin/upper", "/nowhere", "clean"],
-      [`${root}/bin/upper`, "/nowhere", "clean"],
-    ] as const) {
+    for (const [i, [command, path, state]] of (
+      [
+        ["upper", `${root}/bin`, "clean"],
+        ["upper", "bin", "clean"],
+        ["upper", `${root}/none:${root}/not:${root}/bin`, "clean"],
+        ["upper", "/nowhere", "modified"],
+        ["bin/upper", "/nowhere", "clean"],
+        [`${root}/bin/upper`, "/nowhere", "clean"],
+      ] as const
+    ).entries()) {
       configure(root, { "filter.x.clean": command });
       for (const folder of ["", "/s"]) {
+        unsettle(root, 1e9 + i * 4 + folder.length);
         const asked = { env: { ...env, PATH: `${path}:${env.PATH}` }, root: `${root}${folder}` };
         await cases.expectStates(root, { f: state }, asked);
       }
@@ -506,6 +514,27 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await ask(() => repository.status(paths))).toEqual([states("f3"), 1, 1]);
   });
 
+  it("gives a program no file descriptor but its own three, another program's pipes open too", async () => {
+    const root = filtered({ "filter.x.process": processOf("ok"), "filter.y.clean": "cat; ls /dev/fd >.git/fds" }, [
+      ["a", "ABC\n", "abc\n"],
+      ["f", "ABC\n", "abc\n"],
+    ]);
+    cases.puts(root, { ".git/info/attributes": "a filter=x\nf filter=y\n" });
+    expect(await cases.repository(root, env).changes()).not.toBeNull();
+    expect(startsOf(logged()), "the process beside it").toBe(1);
+    const open = readFileSync(`${root}/.git/fds`, "utf8");
+    expect(await cases.ask(root, ["--no-optional-locks", "status"], env)).not.toBeNull();
+    expect(open).toBe(readFileSync(`${root}/.git/fds`, "utf8")); // as many as git's, with those ls opens
+    expect(open.split("\n").length).toBeLessThan(8);
+  });
+
+  it("asks again for a file that changes while its program runs", async () => {
+    const once = "tr a-z A-Z; [ -e .git/once ] || { : >.git/once; echo abc >f; }";
+    const root = filtered({ "filter.x.clean": once }, [["f", "ABC\n", "xyz\n"]]);
+    expect(await cases.repository(root, env).status([`${root}/f`])).toEqual(["clean"]);
+    expect(await cases.states(root, ["f"], false, env)).toEqual(["clean"]);
+  });
+
   it("takes an empty file for an empty one, whatever its filter makes of it, where git diff does", async () => {
     const text = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
     const root = filtered({ "filter.x.clean": 'cat; i=0; while [ $i -lt 20 ]; do echo "line $i"; i=$((i+1)); done' }, [
@@ -514,7 +543,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       ["other", "a\n", ""],
     ]);
     expect(await cases.expectChanges(root, undefined, { env })).toEqual([" M empty", " M other"]);
-    await cases.expectStates(root, { empty: "clean", full: "clean", other: "modified" }, { env });
+    await cases.expectStates(root, { empty: "clean", full: "modified", other: "modified" }, { env });
     for (const format of ["raw", "numstat", "hunks"] as const) {
       expect(await cases.expectDiff(root, { format }, { env }), format).not.toContain("empty");
     }

@@ -81,7 +81,7 @@ function repo(files: Record<string, string>, init: readonly string[] = []): stri
   return realpathSync(dir);
 }
 
-/** Attributes putting the filter each {@link repo} configures on every .txt file: what it makes only git can tell. */
+/** Attributes putting the filter each {@link repo} configures on every .txt file: no answer where filters is false. */
 const FILTER = "*.txt filter=x\n";
 
 /** A work tree committing a.txt (and `files`), then a.txt written with other content of another size. */
@@ -91,13 +91,13 @@ function changed(files: Record<string, string> = {}): string {
   return dir;
 }
 
-/** Each path's status (sync), the names given relative to `dir`. */
+/** Each path's status (sync), the names given relative to `dir`; "unknown" where a filter's program would tell. */
 function statuses(
   dir: string,
   names: string[],
   options: GitStatusOptions & GitRepositoryOptions = {},
 ): Record<string, string> {
-  const answers = new GitRepository({ root: dir, env: GIT_ENV, ...options }).statusSync(
+  const answers = new GitRepository({ root: dir, env: GIT_ENV, filters: false, ...options }).statusSync(
     names.map((name) => join(dir, name)),
     { ...options },
   );
@@ -289,6 +289,7 @@ describe("GitRepository.status", () => {
         new GitRepository({
           root: dir,
           env: { ...GIT_ENV, GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: undefined, ...env },
+          filters: false,
         }).statusSync([join(dir, "a.txt")])[0];
       const pre = join(sys, "pre", "bin");
       // Off macOS, /usr/bin/git is the host's: its /etc files left out, as no Apple developer folder is read there.
@@ -515,7 +516,7 @@ describe("GitRepository.status", () => {
     });
   });
 
-  it("follows .gitattributes: converts a CRLF back, and answers unknown for a filter that runs a command", () => {
+  it("follows .gitattributes: converts a CRLF back, and answers unknown for a filter whose program may not start", () => {
     const attributed = repo({
       "a.txt": "one\n",
       "b.txt": "one\n",
@@ -534,7 +535,7 @@ describe("GitRepository.status", () => {
     });
   });
 
-  it("answers each file by its own attributes as git resolves them, unknown only for a filter that runs a command", async () => {
+  it("answers each file by its own attributes as git resolves them, unknown only for a filter whose program may not start", async () => {
     const user = join(TMP_DIR, "user-attributes");
     const info = ".git/info/attributes";
     const files: Record<string, Record<string, string>> = {
@@ -596,7 +597,9 @@ describe("GitRepository.status", () => {
         writeFileSync(join(dir, top, "sub", ".gitattributes"), texts["sub/"] ?? "# none\n");
       }
       const paths = names.map((name) => join(dir, name));
-      const answers = configs.map((config) => new GitRepository({ root: dir, env: config.env }).statusSync(paths));
+      const answers = configs.map((config) =>
+        new GitRepository({ root: dir, env: config.env, filters: false }).statusSync(paths),
+      );
       const expected = await gitSays(
         dir,
         names,
@@ -988,7 +991,7 @@ describe("GitRepository.status", () => {
     writeFileSync(join(attributed, "a.txt"), "two more\n");
     const attributedAs = (value: string, env: Record<string, string | undefined>) => {
       git(attributed, "config", "core.attributesFile", value);
-      return new GitRepository({ root: attributed, env }).statusSync([join(attributed, "a.txt")])[0];
+      return new GitRepository({ root: attributed, env, filters: false }).statusSync([join(attributed, "a.txt")])[0];
     };
 
     expect({
@@ -1075,7 +1078,8 @@ describe("GitRepository.status", () => {
     mkdirSync(join(xdgEnv.XDG_CONFIG_HOME, "git"), { recursive: true });
     writeFileSync(join(xdgEnv.XDG_CONFIG_HOME, "git", "attributes"), FILTER);
 
-    expect(new GitRepository({ root: xdg, env: xdgEnv }).statusSync([join(xdg, "a.txt")])).toEqual(["unknown"]);
+    const repository = new GitRepository({ root: xdg, env: xdgEnv, filters: false });
+    expect(repository.statusSync([join(xdg, "a.txt")])).toEqual(["unknown"]);
   });
 
   it("reads a .gitattributes git keeps only in the index", () => {
@@ -1191,7 +1195,7 @@ describe("GitRepository.status", () => {
       const said = execFileSync("git", ["check-attr", "filter", "a.txt"], { cwd: dir, env, encoding: "utf8" });
       return {
         git: said.trim(),
-        status: new GitRepository(options).statusSync([file]),
+        status: new GitRepository({ ...options, filters: false }).statusSync([file]),
         attribute: new GitRepository(options).attributeSync([file], "filter"),
       };
     });
