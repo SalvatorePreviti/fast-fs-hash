@@ -557,7 +557,8 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      if (record.disk && gitlink_(record, true) && gitlink_(record, false) && from == to) {
+      const bool inside = gitlink_(record, true) && gitlink_(record, false) && from == to;  // a submodule's changes
+      if (inside && record.disk) {
         return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
       }
       // git loads a diff driver only for a regular file: a link or a submodule is binary by its content alone
@@ -588,7 +589,8 @@ namespace fast_fs_hash {
           return false;
         }
         if (this->hunks_ != nullptr && !fromHeadless && !toHeadless) {
-          (*this->hunks_)[item.record] = lines.hunks;
+          // git -p ends the new side's line in -dirty
+          (*this->hunks_)[item.record] = inside ? std::vector<GitHunk>{{1, 1, 1, 1}} : lines.hunks;
         }
       }
       record.added = record.binary ? 0 : lines.added;

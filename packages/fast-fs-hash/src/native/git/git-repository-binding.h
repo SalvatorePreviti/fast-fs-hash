@@ -99,8 +99,12 @@ namespace fast_fs_hash {
     explicit GitStatusCall(const Napi::CallbackInfo & info) :
       paths(git_texts_(info[1])), ignored(info[2].ToBoolean()) {}
 
-    void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      git_status_run(repository, this->paths, this->ignored, this->codes);
+    void run(GitRepository & repository, ThreadPool * pool) {
+      const auto elsewhere =
+        [&](const std::string & path, const GitIndexEntry & entry, auto & folders, size_t oidSize) {
+          return git_status_elsewhere_(repository, pool, path, entry, folders, oidSize);
+        };
+      git_status_run(repository, std::move(this->paths), this->ignored, elsewhere, this->codes);
     }
 
     Napi::Value result(Napi::Env env) const { return git_codes_to_js_(env, this->codes); }

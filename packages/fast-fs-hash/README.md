@@ -707,17 +707,17 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 
 #### Git status of named files
 
-| Answer        | Meaning                                                                                                                                                     |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                            |
-| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit                                                                                |
-| `"added"`     | added with `git add -N`                                                                                                                                     |
-| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                  |
-| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                        |
-| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                   |
-| `"unmerged"`  | a conflict                                                                                                                                                  |
-| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                             |
-| `"unknown"`   | only git can tell: in or at another repository, a file touched that a `filter`'s command converts, in a sparse index's folder it cannot read, and all above |
+| Answer        | Meaning                                                                                                                                                                                                  |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                                                                         |
+| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit; a submodule with any change                                                                                                |
+| `"added"`     | added with `git add -N`                                                                                                                                                                                  |
+| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                                                               |
+| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                                                                     |
+| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                                                                |
+| `"unmerged"`  | a conflict                                                                                                                                                                                               |
+| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                                                          |
+| `"unknown"`   | only git can tell: in another repository the index has no file of, a submodule git fails on, a touched file that a `filter`'s command converts, in a sparse index's folder it cannot read, and all above |
 
 A file is read only when its size and time cannot tell, and compared as git would store it: line ends (`text`, `eol`,
 `core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here. What only git can tell, the
@@ -725,7 +725,8 @@ command of another `filter` first, the JSDoc of `GitFileStatus` lists under `"un
 another length than the index recorded modified without reading it, as `git status` does, also where `status()` and
 `diff()`, as `git diff`, find that it converts to the index's content.
 
-Paths are spelled as `root` is: below another spelling of the work tree, as by a link, one is `"unknown"`.
+Paths given to `status`, `attribute` and `isIgnored` may lead
+to the top of the work tree through a link, as git takes them; through a link to a folder below it they are outside.
 
 #### Git tracked and untracked files
 
@@ -739,15 +740,15 @@ const names = (await repository.tracked({ folders: ["src"] }))?.toString().split
 const left = await repository.untracked({ ignored: true, directory: true });
 ```
 
-| Option            | Default    | Meaning                                                                                                   |
-| ----------------- | ---------- | --------------------------------------------------------------------------------------------------------- |
-| `folders`         | everything | literal names from the top: only what is at or under one is listed; one ending in `/` is a folder's alone |
-| `indexFile`       | git's own  | the index to read                                                                                         |
-| `stage`           | `false`    | `tracked`: `--stage`, the mode, the object id and the stage before each name                              |
-| `unchecked`       | `false`    | `tracked`: only the entries `git status` compares with nothing on disk (assume-unchanged, skip-worktree)  |
-| `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                       |
-| `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                 |
-| `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                     |
+| Option            | Default    | Meaning                                                                                                                                                    |
+| ----------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `folders`         | everything | literal names from the top, `.`, `..` and empty parts taken off as git does: only what is at or under one is listed; one ending in `/` is a folder's alone |
+| `indexFile`       | git's own  | the index to read                                                                                                                                          |
+| `stage`           | `false`    | `tracked`: `--stage`, the mode, the object id and the stage before each name                                                                               |
+| `unchecked`       | `false`    | `tracked`: only the entries `git status` compares with nothing on disk (assume-unchanged, skip-worktree)                                                   |
+| `excludeStandard` | `true`     | `untracked`: `.gitignore`, `info/exclude` and `core.excludesFile` leave entries out                                                                        |
+| `ignored`         | `false`    | `untracked`: the entries left out, in place of the others                                                                                                  |
+| `directory`       | `false`    | `untracked`: an untracked folder is one entry, its name ending in `/`                                                                                      |
 
 #### Git changes in the work tree
 
@@ -760,10 +761,13 @@ const changes = await repository.changes({ untracked: "all", folders: ["packages
 const dirty = changes && changes.length > 0; // null: ask git
 ```
 
-| Option      | Default    | Meaning                                                                                     |
-| ----------- | ---------- | ------------------------------------------------------------------------------------------- |
-| `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"` |
-| `folders`   | everything | only these files and folders, literal names from the work tree's top                        |
+| Option      | Default    | Meaning                                                                                                               |
+| ----------- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                           |
+| `folders`   | everything | only these files and folders, literal names from the work tree's top, `.`, `..` and empty parts taken off as git does |
+
+Of a submodule's changes it leaves out what `diff.ignoreSubmodules`, `submodule.NAME.ignore` and `.gitmodules` have git
+status pass over.
 
 #### Git differences of a tree
 
@@ -778,16 +782,16 @@ const staged = await repository.diff({ to: { index: true }, format: "name-status
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
-| Option      | Default       | Meaning                                                                                                   |
-| ----------- | ------------- | --------------------------------------------------------------------------------------------------------- |
-| `from`      | `"HEAD"`      | the old side, a revision                                                                                  |
-| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                      |
-| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                         |
-| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`            |
-| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"` |
-| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                             |
-| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                              |
-| `folders`   | everything    | files and folders, literal names from the top; `[]` lists nothing                                         |
+| Option      | Default       | Meaning                                                                                                            |
+| ----------- | ------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `from`      | `"HEAD"`      | the old side, a revision                                                                                           |
+| `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                               |
+| `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                  |
+| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                     |
+| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"`          |
+| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                                      |
+| `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                       |
+| `folders`   | everything    | files and folders, literal names from the top, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
@@ -805,7 +809,8 @@ no work tree, where `diff.algorithm` is other than `myers` or `default` or the d
 renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where
 no `git` on `PATH` tells where the system's config is (never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), for
-a file so converted, and for a submodule with no commit checked out or checked out at the old side's commit;
+a file so converted, and for a submodule checked out at the old side's commit where the index has anything else (git counts nothing of it, and
+lists it for `"hunks"`);
 `"hunks"` also where `diff.indentHeuristic` is false, and for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
 

@@ -42,9 +42,6 @@
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
-#ifdef __APPLE__
-#  include <iconv.h>
-#endif
 
 namespace fast_fs_hash {
 
@@ -56,57 +53,6 @@ namespace fast_fs_hash {
     bool empty = true;  // with directory: an untracked folder that holds no untracked file is listed too
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
-  };
-
-  /** Names as git reads them from disk under core.precomposeUnicode: through the same system converter. */
-  class GitNameComposer : NonCopyable {
-   public:
-#ifndef __APPLE__
-    explicit GitNameComposer(bool /*enabled*/) noexcept {}
-
-    /** Only git for macOS composes. */
-    bool compose(std::string & /*name*/) const noexcept { return true; }
-#else
-    explicit GitNameComposer(bool enabled) noexcept : enabled_(enabled) {}
-    ~GitNameComposer() {
-      if (this->open_) {
-        ::iconv_close(this->converter_);
-      }
-    }
-
-    /** `name` composed in place, kept when it cannot be; false when the system has no converter (git stops there). */
-    bool compose(std::string & name) {
-      if (!this->enabled_ || std::ranges::all_of(name, [](char byte) {
-            return (byte & 0x80) == 0;
-          })) [[likely]] {
-        return true;
-      }
-      if (!this->open_) {
-        this->converter_ = ::iconv_open("UTF-8", "UTF-8-MAC");
-        // iconv_open's failure is a cast -1
-        // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast)
-        this->open_ = this->converter_ != (iconv_t)-1;
-        if (!this->open_) {
-          return false;
-        }
-      }
-      std::string composed(std::max<size_t>(name.size(), NAME_MAX) + 1, '\0');
-      char * in = name.data();
-      size_t inLeft = name.size() + 1;  // its NUL too: it ends the last composition
-      char * out = composed.data();
-      size_t outLeft = composed.size();
-      if (::iconv(this->converter_, &in, &inLeft, &out, &outLeft) != static_cast<size_t>(-1) && inLeft == 0) {
-        composed.resize(std::strlen(composed.c_str()));
-        name = std::move(composed);
-      }
-      return true;
-    }
-
-   private:
-    iconv_t converter_{};
-    bool open_ = false;
-    bool enabled_;
-#endif
   };
 
   /** Whether git reads `name`, a file's or with a `/` at its end a folder's, as that one from the top and no other. */
@@ -313,10 +259,11 @@ namespace fast_fs_hash {
           added = isNew;
           if (!added) {
             uint8_t & held = it->second.flags;
-            if (it->first != name || ((held & ENTRY) != 0 && held != ((held & FOLDER) | flags))) {
+            if (it->first != name) {
               return false;
             }
-            held |= flags;
+            // Unmerged, of both kinds: git takes any for a submodule or, where it folds case, the last
+            held = static_cast<uint8_t>((this->names_.key_eq().fold ? held & FOLDER : held) | flags);
           }
         }
         if (base != folder.size() || !name.starts_with(folder)) {
@@ -781,24 +728,8 @@ namespace fast_fs_hash {
       return this->readRules_(path, true, held.folder, at);
     }
 
-    /** Whether git takes `folder`, which may hold a .git, for another repository (setup.c is_nonbare_repository_dir).
-     */
-    bool nested_(const std::string & folder) const {
-      const std::string git = folder + "/.git";
-      if (!git_exists_(git)) {
-        return false;
-      }
-      GitReads reads;
-      std::string gitDir;
-      std::string commonDir;
-      git_top_dirs_(folder, reads, gitDir, commonDir);
-      std::string text;
-      if (git_stamp_(git, false).present && !git_read_file_(git, text, false, nullptr)) {
-        return true;  // a file git cannot read: it errs on this side
-      }
-      return git_is_directory_(gitDir, commonDir, reads) &&
-        git_realpath_(git) != git_realpath_(this->settings_->place->gitDir);
-    }
+    /** Whether git takes `folder`, which may hold a .git, for another repository. */
+    bool nested_(const std::string & folder) const { return git_nested_(folder, this->settings_->place->gitDir); }
 
     /** Where a name from the top starts in an absolute path. */
     size_t relative_() const noexcept {

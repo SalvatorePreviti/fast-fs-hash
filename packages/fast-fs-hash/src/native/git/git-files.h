@@ -5,6 +5,7 @@
 #ifndef _FAST_FS_HASH_GIT_FILES_H
 #define _FAST_FS_HASH_GIT_FILES_H
 
+#include "core/NonCopyable.h"
 #include "core/includes.h"
 #include "io/path-spelling.h"
 
@@ -29,6 +30,7 @@
 #  include <unistd.h>
 #endif
 #ifdef __APPLE__
+#  include <iconv.h>
 #  include <sys/attr.h>
 #  include <sys/vnode.h>
 #endif
@@ -42,6 +44,58 @@ namespace fast_fs_hash {
     return !w.empty();
   }
 #endif
+
+  /** Names as git reads them from disk under core.precomposeUnicode: through the same system converter. */
+  class GitNameComposer : NonCopyable {
+   public:
+#ifndef __APPLE__
+    explicit GitNameComposer(bool /*enabled*/) noexcept {}
+
+    /** Only git for macOS composes. */
+    bool compose(std::string & /*name*/, size_t /*from*/ = 0) const noexcept { return true; }
+#else
+    explicit GitNameComposer(bool enabled) noexcept : enabled_(enabled) {}
+    ~GitNameComposer() {
+      if (this->open_) {
+        ::iconv_close(this->converter_);
+      }
+    }
+
+    /** `name` from `from` on composed in place, kept when it cannot be; false when the system has no converter (git
+     *  stops there). */
+    bool compose(std::string & name, size_t from = 0) {
+      if (!this->enabled_ || std::ranges::all_of(std::string_view(name).substr(from), [](char byte) {
+            return (byte & 0x80) == 0;
+          })) [[likely]] {
+        return true;
+      }
+      if (!this->open_) {
+        this->converter_ = ::iconv_open("UTF-8", "UTF-8-MAC");
+        // iconv_open's failure is a cast -1
+        // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast)
+        this->open_ = this->converter_ != (iconv_t)-1;
+        if (!this->open_) {
+          return false;
+        }
+      }
+      std::string composed(std::max<size_t>(name.size() - from, NAME_MAX) + 1, '\0');
+      char * in = name.data() + from;
+      size_t inLeft = name.size() - from + 1;  // its NUL too: it ends the last composition
+      char * out = composed.data();
+      size_t outLeft = composed.size();
+      if (::iconv(this->converter_, &in, &inLeft, &out, &outLeft) != static_cast<size_t>(-1) && inLeft == 0) {
+        composed.resize(std::strlen(composed.c_str()));
+        name.replace(from, std::string::npos, composed);
+      }
+      return true;
+    }
+
+   private:
+    iconv_t converter_{};
+    bool open_ = false;
+    bool enabled_;
+#endif
+  };
 
   /** What a rule file was when read, to tell a later change: a regular file's size, mtime and inode (0 on Windows),
    *  else absent. Of a folder, where one is asked for, its identity. */
@@ -490,14 +544,14 @@ namespace fast_fs_hash {
   inline constexpr int GIT_MAX_LINKS = 33;
 #endif
 
-  /** The absolute `path` with its links followed as git follows them, each name kept as written (realpath gives the one
-   *  on disk where the file system folds); empty when it does not resolve. */
-  inline std::string git_follow_links_(const std::string & path) {
+  /** Goes on from `out`, a folder whose links are followed (empty: `/`), by the names of `rest`, following links as git
+   *  does, each other name kept as written (realpath gives the one on disk where the file system folds); false when it
+   *  does not resolve. */
+  inline bool git_follow_(std::string & out, std::string rest) {
 #ifdef _WIN32
-    return git_realpath_(path);
+    out = git_realpath_(out.empty() ? rest : out + "/" + rest);
+    return !out.empty();
 #else
-    std::string out;
-    std::string rest = path;
     char target[PATH_MAX];
     int links = 0;
     for (size_t start = 0; start < rest.size();) {
@@ -516,19 +570,25 @@ namespace fast_fs_hash {
       const ssize_t len = ::readlink(out.c_str(), target, sizeof(target));
       if (len < 0) {
         if (errno != EINVAL) {
-          return std::string();
+          return false;
         }
         continue;  // no link
       }
       if (++links > GIT_MAX_LINKS) {
-        return std::string();
+        return false;
       }
       out.resize(target[0] == '/' ? 0 : parent);
       rest = std::string(target, static_cast<size_t>(len)) + (start < rest.size() ? "/" + rest.substr(start) : "");
       start = 0;
     }
-    return out;
+    return true;
 #endif
+  }
+
+  /** The absolute `path` by git_follow_; empty when it does not resolve. */
+  inline std::string git_follow_links_(const std::string & path) {
+    std::string out;
+    return git_follow_(out, path) ? out : std::string();
   }
 
   /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */
@@ -589,7 +649,7 @@ namespace fast_fs_hash {
   inline GitEntryKind git_entry_kind_(int dirFd, const char * path) noexcept {
     struct stat st{};
     if (::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      return errno == ENOENT ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
+      return errno == ENOENT || errno == ENOTDIR ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
     }
     return S_ISDIR(st.st_mode)                     ? GitEntryKind::FOLDER
       : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? GitEntryKind::FILE
@@ -676,6 +736,9 @@ namespace fast_fs_hash {
 
     /** What the symlink `path` holds; empty: it is none. */
     std::string link(const std::string & path) { return this->answer_(Question::LINK, path).text; }
+
+    /** git_is_link_'s, `path` being no folder. */
+    bool isLink(const std::string & path) { return !this->answer_(Question::OWN_FILE, path).stamp.present; }
 
     /** Whether git can search the folder `path`. */
     bool searchable(const std::string & path) { return this->answer_(Question::SEARCHABLE, path).stamp.present; }

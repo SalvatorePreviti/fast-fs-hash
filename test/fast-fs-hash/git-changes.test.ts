@@ -500,8 +500,9 @@ describe("GitRepository.changes: submodules", () => {
     const ignored = printed(dir, { untracked }, ignoring);
     expect(changed(dir, { untracked }, ignoring)).toEqual(ignored);
     expect(ignored.join() === expected.join()).toBe(untracked === "no");
-    expect(changed(dir, { untracked }, configured("diff.ignoreSubmodules", "all"))).toBeNull();
-    expect(changed(dir, { untracked }, configured("submodule.clean.ignore", "none"))).toBeNull();
+    for (const env of [configured("diff.ignoreSubmodules", "all"), configured("submodule.clean.ignore", "none")]) {
+      expect(changed(dir, { untracked }, env)).toEqual(printed(dir, { untracked }, env));
+    }
     const own = untracked === "no" ? [] : ["all", "new"];
     const beside = [
       "becomes-file",
@@ -548,7 +549,7 @@ describe("GitRepository.changes: submodules", () => {
     expect(changed(top)).toBeNull();
   });
 
-  it("leaves to git a submodule with no commit, and those config may have it pass over", () => {
+  it("answers for a submodule with no commit, and those config has git pass over", () => {
     const modules = join(dir, ".gitmodules");
     const config = join(dir, ".git/config");
     const before = changed(dir);
@@ -557,22 +558,29 @@ describe("GitRepository.changes: submodules", () => {
       [modules, "\tIgnore = all\n"],
       [config, '[submodule "clean"]\n\tignore = none\n'],
       [config, "[diff]\n\tignoreSubmodules = dirty\n"],
-      [join(dir, "sub/all/.git/config"), "[status]\n\tshowUntrackedFiles = false\n"],
-      [join(dir, "sub/all/.git/config"), "[status]\n\tshowUntrackedFiles = bogus\n"],
+      ...(gitIs(45) ? [[join(dir, "sub/all/.git/config"), "[status]\n\tshowUntrackedFiles = false\n"] as const] : []),
       [join(dir, "sub/clean/.git/HEAD"), "ref: refs/heads/none\n"],
     ] as const) {
       const held = readFileSync(file, "utf8");
       writeFileSync(file, file.endsWith("HEAD") ? text : held + text);
-      expect(changed(dir), text).toBeNull();
-      expect(changed(dir, { untracked: "no" }), text).toBeNull();
+      for (const untracked of MODES) {
+        expect(changed(dir, { untracked }), text).toEqual(printed(dir, { untracked }));
+      }
       writeFileSync(file, held);
       expect(changed(dir), text).toEqual(before);
     }
+    const inner = join(dir, "sub/all/.git/config");
+    writeFileSync(inner, `${readFileSync(inner, "utf8")}[status]\n\tshowUntrackedFiles = bogus\n`);
+    for (const untracked of MODES) {
+      expect(() => printed(dir, { untracked })).toThrow("Invalid untracked files mode");
+      expect(changed(dir, { untracked })).toBeNull();
+    }
+    rmSync(join(dir, "sub/all"), { recursive: true });
     rmSync(modules);
-    expect(changed(dir)).toBeNull();
+    expect(changed(dir)).toEqual(printed(dir));
   });
 
-  it("leaves to git a submodule gone or replaced that config may have it pass over", () => {
+  it("passes over a submodule gone or replaced where config has git do so", () => {
     const top = init();
     put(top, { "sub/file": "1\n" });
     git(join(top, "sub"), ["init", "-q"]);
@@ -584,7 +592,7 @@ describe("GitRepository.changes: submodules", () => {
       expect(printed(top)).toEqual([` ${letter} sub`, ""]);
       expect(changed(top)).toEqual([` ${letter} sub`, ""]);
       expect(printed(top, {}, ignoring)).toEqual([""]);
-      expect(changed(top, {}, ignoring)).toBeNull();
+      expect(changed(top, {}, ignoring)).toEqual([""]);
       put(top, { sub: "1\n" });
     }
   });
@@ -641,7 +649,7 @@ describe("GitRepository.changes: what only git can tell", () => {
         remove(top, "c");
         execFileSync("mkfifo", [join(top, "c")]);
       };
-      expect(copied(fifo)).toBeNull();
+      expect(copied(fifo)).toEqual([" M c", ""]);
     }
   });
 

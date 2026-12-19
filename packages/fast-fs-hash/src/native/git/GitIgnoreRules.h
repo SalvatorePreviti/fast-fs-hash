@@ -228,7 +228,8 @@ namespace fast_fs_hash {
       } else if (
         const GitEntryKind kind = reads.kind(folder); kind != GitEntryKind::FOLDER && kind != GitEntryKind::JUNCTION
       ) {
-        files->told = kind == GitEntryKind::GONE;  // a file or a symlink: git takes nothing beyond it
+        // Below a file git takes the names for a missing folder's; beyond a symlink nothing.
+        files->told = kind != GitEntryKind::UNREADABLE && (kind != GitEntryKind::FILE || !reads.isLink(folder));
         return files;
       } else if (reads.entry(folder + "/.git").present) {
         std::string gitDir;
@@ -241,9 +242,7 @@ namespace fast_fs_hash {
           files->failed = entries.failed;
           files->told = !entries.failed && entries.opens(config.versioned) && config.rules == GitRulesConfig::TAKEN;
           this->readTop_(*files, folder, commonDir, config);
-        } else {
-          files->told = false;  // its .gitignore still judges the folder asked with its `/`
-        }
+        }  // a .git that leads nowhere: a plain folder
       }
       if (files->top || !pruned) {
         const std::string path = folder + "/.gitignore";

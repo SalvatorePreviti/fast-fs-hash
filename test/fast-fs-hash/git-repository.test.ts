@@ -499,16 +499,16 @@ describe("GitRepository: the folders it goes by", () => {
     expect(repository.attributeSync(files, "mark")).toEqual([null, null, null]);
   });
 
-  it("takes paths by the spelling of the folder asked", () => {
+  it("takes paths by the spelling of the folder asked and by the top's own", () => {
     const dir = repo("spelled");
     const link = `${dir}-link`;
     symlinkSync(dir, link, "junction");
     const repository = new GitRepository({ root: `${link}/sub`, env: ENV });
     const files = [`${link}/f.txt`, `${dir}/f.txt`];
 
-    expect(repository.statusSync(files)).toEqual(["modified", "unknown"]);
-    expect(repository.attributeSync(files, "mark")).toEqual(["spelled", null]);
-    expect(repository.isIgnoredSync([`${link}/x.spelled`, `${dir}/x.spelled`])).toEqual([true, null]);
+    expect(repository.statusSync(files)).toEqual(["modified", "modified"]);
+    expect(repository.attributeSync(files, "mark")).toEqual(["spelled", "spelled"]);
+    expect(repository.isIgnoredSync([`${link}/x.spelled`, `${dir}/x.spelled`])).toEqual([true, true]);
     expect(repository.infoSync()?.top).toBe(dir);
   });
 });
@@ -595,7 +595,7 @@ describe("GitRepository.isIgnored", () => {
     expect(asked.map((name, i) => [name, ignored[i], marks[i]])).toEqual(theirs);
   });
 
-  it("answers null outside the work tree and beyond a file or a link", () => {
+  it("answers null outside the work tree and beyond a link, by the rules below a file", () => {
     const dir = repo();
     put(`${dir}/.gitignore`, "*.log\n");
     symlinkSync(`${dir}/sub`, `${dir}/link`, "junction");
@@ -603,7 +603,7 @@ describe("GitRepository.isIgnored", () => {
 
     expect(
       repository.isIgnoredSync([`${TMP_DIR}/x.log`, `${dir}/f.txt/x.log`, `${dir}/link/x.log`, `${dir}/link`, dir]),
-    ).toEqual([null, null, null, false, false]);
+    ).toEqual([null, true, null, false, false]);
   });
 });
 

@@ -45,25 +45,28 @@ describe("a call whose options name the path", () => {
     await expect(repository.refList(path)).rejects.toThrow(TypeError);
   });
 
-  it.each(["a", null])("throws a TypeError for folders that is %j, never listing everything", async (folders) => {
-    const repository = new GitRepository();
-    // @ts-expect-error deliberate wrong type
-    expect(() => repository.trackedSync({ folders })).toThrow(TypeError);
-    // @ts-expect-error deliberate wrong type
-    expect(() => repository.untrackedSync({ folders })).toThrow(TypeError);
-    // @ts-expect-error deliberate wrong type
-    expect(() => repository.changesSync({ folders })).toThrow(TypeError);
-    // @ts-expect-error deliberate wrong type
-    await expect(repository.tracked({ folders })).rejects.toThrow(TypeError);
-    // @ts-expect-error deliberate wrong type
-    await expect(repository.untracked({ folders })).rejects.toThrow(TypeError);
-    // @ts-expect-error deliberate wrong type
-    expect(() => repository.treeSync("HEAD", { folders })).toThrow(TypeError);
-    // @ts-expect-error deliberate wrong type
-    expect(() => repository.diffSync({ folders })).toThrow(TypeError);
-    // @ts-expect-error deliberate wrong type
-    await expect(repository.diff({ folders })).rejects.toThrow(TypeError);
-  });
+  it.each([["a"], [null], [[5]], [["./a", 5]], [["a", null]]])(
+    "throws a TypeError for folders that is %j, never listing everything",
+    async (folders) => {
+      const repository = new GitRepository();
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.trackedSync({ folders })).toThrow(TypeError);
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.untrackedSync({ folders })).toThrow(TypeError);
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.changesSync({ folders })).toThrow(TypeError);
+      // @ts-expect-error deliberate wrong type
+      await expect(repository.tracked({ folders })).rejects.toThrow(TypeError);
+      // @ts-expect-error deliberate wrong type
+      await expect(repository.untracked({ folders })).rejects.toThrow(TypeError);
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.treeSync("HEAD", { folders })).toThrow(TypeError);
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.diffSync({ folders })).toThrow(TypeError);
+      // @ts-expect-error deliberate wrong type
+      await expect(repository.diff({ folders })).rejects.toThrow(TypeError);
+    },
+  );
 
   it("takes null options as none in diff, as changes does", async () => {
     const dir = cases.init();
