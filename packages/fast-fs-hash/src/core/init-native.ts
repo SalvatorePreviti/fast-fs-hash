@@ -61,6 +61,9 @@ export interface NativeGitEnv {
   developerDir: string;
   /** GIT_CEILING_DIRECTORIES; empty when unset. */
   ceilings: string;
+  /** GIT_CONFIG_PARAMETERS, then the keys and values GIT_CONFIG_COUNT counts, in turn; `null`: git fails on these;
+   *  `undefined`: neither is set. */
+  config: readonly string[] | null | undefined;
 }
 
 /** The environment a repository is found by too; `undefined`: the variable is not set. */
@@ -77,8 +80,6 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   objects: string | undefined;
   /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
   alternates: string | undefined;
-  /** GIT_CONFIG_PARAMETERS, then the keys and values GIT_CONFIG_COUNT counts, in turn; `null`: git fails on these. */
-  config: readonly string[] | null | undefined;
 }
 
 /** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */

@@ -10,45 +10,11 @@ export type GitVariables = Readonly<Record<string, string | undefined>>;
 
 const isWindows = process.platform === "win32";
 
-/** What git finds its config and its ignore files by, and what bounds its search for the work tree. */
-export function gitEnv(env: GitVariables): NativeGitEnv {
-  return {
-    home: env.HOME || (isWindows ? env.USERPROFILE : undefined) || "",
-    xdgConfigHome: env.XDG_CONFIG_HOME ?? "",
-    configGlobal: env.GIT_CONFIG_GLOBAL ?? null,
-    configSystem: env.GIT_CONFIG_SYSTEM ?? null,
-    noSystem: env.GIT_CONFIG_NOSYSTEM ?? "",
-    attrNoSystem: env.GIT_ATTR_NOSYSTEM ?? "",
-    acrossFilesystem: env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "",
-    path: env.PATH ?? "",
-    developerDir: env.DEVELOPER_DIR ?? "",
-    ceilings: env.GIT_CEILING_DIRECTORIES ?? "",
-  };
-}
-
-/** What a repository's methods take from the environment. Where git would read what is not read here, or fail, a flag
- *  says so: the methods it touches have no answer. */
-export interface GitRepositoryEnv {
-  readonly native: NativeGitRepositoryEnv;
-  /** `GIT_ATTR_SOURCE`: a file's attributes are read from a tree. */
-  readonly attributesElsewhere: boolean;
-  /** `GIT_CONFIG`: `git config` lists that file alone. */
-  readonly configElsewhere: boolean;
-  /** `GIT_REFERENCE_BACKEND`: the refs are stored elsewhere. */
-  readonly refsElsewhere: boolean;
-  /** Other objects or scores than those read here. */
-  readonly objectsElsewhere: boolean;
-  /** Other refs, objects or parents of a commit than those read here. */
-  readonly historyElsewhere: boolean;
-  /** Git reads `refs/replace`. */
-  readonly replaced: boolean;
-}
-
 /** A count as git reads one. */
 const CONFIG_COUNT = /^(?:[\t-\r ]*(?:\+?\d+|-0+))?$/;
 const CONFIG_COUNT_MAX = 0x7fffffff;
 
-/** {@link NativeGitRepositoryEnv.config}; `undefined`: the environment sets none. */
+/** {@link NativeGitEnv.config}; `undefined`: the environment sets none. */
 function configOf(env: GitVariables): string[] | null | undefined {
   const counted = env.GIT_CONFIG_COUNT ?? "";
   const parameters = env.GIT_CONFIG_PARAMETERS ?? "";
@@ -71,6 +37,41 @@ function configOf(env: GitVariables): string[] | null | undefined {
   return config;
 }
 
+/** What git finds its config and its ignore files by, and what bounds its search for the work tree. */
+export function gitEnv(env: GitVariables): NativeGitEnv {
+  return {
+    home: env.HOME || (isWindows ? env.USERPROFILE : undefined) || "",
+    xdgConfigHome: env.XDG_CONFIG_HOME ?? "",
+    configGlobal: env.GIT_CONFIG_GLOBAL ?? null,
+    configSystem: env.GIT_CONFIG_SYSTEM ?? null,
+    noSystem: env.GIT_CONFIG_NOSYSTEM ?? "",
+    attrNoSystem: env.GIT_ATTR_NOSYSTEM ?? "",
+    acrossFilesystem: env.GIT_DISCOVERY_ACROSS_FILESYSTEM ?? "",
+    path: env.PATH ?? "",
+    developerDir: env.DEVELOPER_DIR ?? "",
+    ceilings: env.GIT_CEILING_DIRECTORIES ?? "",
+    config: configOf(env),
+  };
+}
+
+/** What a repository's methods take from the environment. Where git would read what is not read here, or fail, a flag
+ *  says so: the methods it touches have no answer. */
+export interface GitRepositoryEnv {
+  readonly native: NativeGitRepositoryEnv;
+  /** `GIT_ATTR_SOURCE`: a file's attributes are read from a tree. */
+  readonly attributesElsewhere: boolean;
+  /** `GIT_CONFIG`: `git config` lists that file alone. */
+  readonly configElsewhere: boolean;
+  /** `GIT_REFERENCE_BACKEND`: the refs are stored elsewhere. */
+  readonly refsElsewhere: boolean;
+  /** Other objects or scores than those read here. */
+  readonly objectsElsewhere: boolean;
+  /** Other refs, objects or parents of a commit than those read here. */
+  readonly historyElsewhere: boolean;
+  /** Git reads `refs/replace`. */
+  readonly replaced: boolean;
+}
+
 export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
   return {
     native: {
@@ -81,7 +82,6 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       indexFile: env.GIT_INDEX_FILE,
       objects: env.GIT_OBJECT_DIRECTORY,
       alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
-      config: configOf(env),
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
     configElsewhere: env.GIT_CONFIG !== undefined,

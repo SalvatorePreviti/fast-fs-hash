@@ -585,8 +585,9 @@ system config of the first `git` on `PATH`: Apple's `/usr/bin/git` first reads i
 Cellar), or the file `GIT_CONFIG_SYSTEM` names in its place; none on Windows nor under `GIT_CONFIG_NOSYSTEM` (a git
 built with another sysconfdir, as Nix builds it, needs `GIT_CONFIG_SYSTEM`). Then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
 `~/.config/git/config`) then `~/.gitconfig`, then the repository's `config` (and `config.worktree` under its
-`extensions.worktreeConfig` where it sets a `core.repositoryformatversion`, as git takes no extension without one), later
-files winning. Each `include.path` is read where it stands, a relative path from
+`extensions.worktreeConfig` where it sets a `core.repositoryformatversion`, as git takes no extension without one), then
+the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs; none of them
+where git refuses their count, a key or the quoting), later ones winning. Each `include.path` is read where it stands, a relative path from
 its file's folder, `~/` the home (an include 10 levels deep is the last followed, where git stops with an error), and
 so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
 work tree, as git decides it (a `gitdir:` pattern matches the git directory's real path or the spelling the watcher
@@ -594,7 +595,7 @@ was given; another condition never holds). An included file is checked as the ot
 `HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
 repository's rules. A file git tracks is not ignored by git, though its rules match it: with `gitTracked: true`
 each work tree's index is read and such a file is watched as `files` are (see below); without, it is not watched. `HOME`,
-`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` are read from the `env` option when the watcher is made or the snapshot
+`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT` with the keys and values it counts, `GIT_CONFIG_PARAMETERS`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` are read from the `env` option when the watcher is made or the snapshot
 function called; it replaces `process.env` whole (a variable it lacks is unset), so a service can apply each client's
 git config. Unset, they are the calling thread's `process.env` (a worker's own). Each file is read as the watcher
 first needs it. A `.gitignore` in a watched tree is read again when it changes: what it now ignores is reported

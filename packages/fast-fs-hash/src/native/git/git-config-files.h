@@ -1083,7 +1083,7 @@ namespace fast_fs_hash {
 
   /** A top's config files in git's order into `config`: the system config, the global one (GIT_CONFIG_GLOBAL, else
    *  XDG git/config then HOME's .gitconfig), the common directory's config, config.worktree under its
-   *  extensions.worktreeConfig, then the environment's entries. */
+   *  extensions.worktreeConfig, then the environment's entries unless they are refused. */
   inline void git_read_configs_once_(
     const GitEnv & env,
     const GitSystemFiles & system,
@@ -1149,7 +1149,7 @@ namespace fast_fs_hash {
     if (config.worktreeConfig) {
       git_config_read_(gitDir + "/config.worktree", config, reads, scope, GitConfigRole::WORKTREE);
     }
-    if (!env.config.entries.empty()) {
+    if (!env.config.refused && !env.config.entries.empty()) {
       git_read_env_(env, config, reads, scope);
     }
   }

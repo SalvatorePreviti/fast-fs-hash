@@ -345,6 +345,66 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     }).toEqual({ system: ["a.tmp"], globalOver: ["a.bak"], noSystem: [] });
   });
 
+  it("takes the config entries of the environment after the files', as git does, and none where git fails on them", () => {
+    const dir = tree({
+      "repo/.git/objects/": "",
+      "repo/.git/refs/": "",
+      "repo/.git/HEAD": "ref: refs/heads/main\n",
+      "repo/.git/config": "[core]\n\texcludesFile = file.ign\n",
+      "repo/.gitignore": "UP.txt\n",
+      "repo/file.ign": "a.file\n",
+      "repo/one.ign": "a.one\n",
+      "repo/two.ign": "a.two\n",
+      inc: "[core]\n\texcludesFile = two.ign\n",
+      "xdg/": "",
+    });
+    const repo = join(dir, "repo");
+    const inc = join(dir, "inc").replaceAll("\\", "/");
+    const base = {
+      // A test runner may hand its own entries on
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_CONFIG_"))),
+      XDG_CONFIG_HOME: join(dir, "xdg"),
+      GIT_CONFIG_GLOBAL: "",
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+    const counted = (...entries: readonly (readonly [string, string])[]) => ({
+      GIT_CONFIG_COUNT: String(entries.length),
+      ...Object.fromEntries(
+        entries.flatMap(([key, value], i) => [
+          [`GIT_CONFIG_KEY_${i}`, key],
+          [`GIT_CONFIG_VALUE_${i}`, value],
+        ]),
+      ),
+    });
+    const one = ["core.excludesFile", "one.ign"] as const;
+    const two = "'core.excludesFile'='two.ign'";
+    const rows: readonly (readonly [Record<string, string>, readonly string[], "refused"?])[] = [
+      [{}, ["a.file"]],
+      [counted(one), ["a.one"]],
+      [{ GIT_CONFIG_PARAMETERS: two }, ["a.two"]],
+      [{ ...counted(one), GIT_CONFIG_PARAMETERS: two }, ["a.two"]],
+      [counted(["core.ignoreCase", "true"]), ["a.file", "up.txt"]],
+      [counted(["include.path", inc]), ["a.two"]],
+      [counted(["includeIf.onbranch:main.path", inc]), ["a.two"]],
+      [counted(["includeIf.onbranch:other.path", inc]), ["a.file"]],
+      [counted(one, ["nodot", "x"]), ["a.file"], "refused"],
+      [{ GIT_CONFIG_PARAMETERS: `${two} unquoted` }, ["a.file"], "refused"],
+      [{ ...counted(one), GIT_CONFIG_COUNT: "2" }, ["a.file"], "refused"],
+    ];
+    const rels = ["a.file", "a.one", "a.two", "up.txt"];
+    const answers = rows.map(([entries]) => {
+      const env = { ...base, ...entries };
+      const said = spawnSync("git", ["check-ignore", "--no-index", ...rels], { cwd: repo, env, encoding: "utf8" });
+      const rules = new Watcher({ paths: repo, env });
+      return {
+        git: said.status === 128 ? "refused" : said.stdout.trim().split("\n"),
+        own: leftOut(repo, rels, (p) => rules.isIgnored(p, false)),
+      };
+    });
+
+    expect(answers).toEqual(rows.map(([, own, refused]) => ({ git: refused ?? own, own })));
+  });
+
   it("matches a '*' never across a '/', and '**/' before a name or path in every folder, as gitignore(5) says", () => {
     const rules =
       "/*\n!/keep\n**/sub/x.txt\nbuild-*.zip\nab*ba\n**/AGENTS.md\nkeep/lib/*.js\nz\n*.b?k\n[xy].tmp\n\\!a\n*.min.*\n**/gen?/out.txt\n**/cache/*.tmp\n??\n";
