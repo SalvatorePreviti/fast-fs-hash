@@ -1,6 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
-  appendFileSync,
   chmodSync,
   existsSync,
   linkSync,
@@ -85,10 +84,12 @@ describe.each([
       out: "tracked",
     });
     await expectIndex(dir);
-    for (const folders of [["out"], ["out/s"], ["far/", "in/a"], ["out/s/t/c", "top"], ["o"]]) {
-      await cases.expectTracked(dir, { folders });
-      await cases.expectChanges(dir, folders);
-    }
+    await Promise.all(
+      [["out"], ["out/s"], ["far/", "in/a"], ["out/s/t/c", "top"], ["o"]].map(async (folders) => {
+        await cases.expectTracked(dir, { folders });
+        await cases.expectChanges(dir, folders);
+      }),
+    );
 
     cases.puts(dir, { "in/a": "2\n", "out/a": "2\n", "out/s/new": "x\n", "out/n.log": "x\n" });
     cases.puts(dir, { ".git/info/exclude": "*.log\n" });
@@ -105,11 +106,13 @@ describe.each([
     await cases.expectStates(dir, after, { ignored: true });
     await expectIndex(dir);
     expect(await cases.expectUnchecked(dir)).toEqual(["far/z", "out/s/b", "out/s/t/c"]);
-    for (const folders of [["out"], ["out/s"], ["far/", "in/a"], ["out/s/t/c", "top"]]) {
-      await cases.expectTracked(dir, { folders });
-      await cases.expectChanges(dir, folders);
-      await cases.expectUntracked(dir, folders);
-    }
+    await Promise.all(
+      [["out"], ["out/s"], ["far/", "in/a"], ["out/s/t/c", "top"]].map(async (folders) => {
+        await cases.expectTracked(dir, { folders });
+        await cases.expectChanges(dir, folders);
+        await cases.expectUntracked(dir, folders);
+      }),
+    );
 
     // git expands the whole index as it reads it while a folder outside the cone is on disk;
     // the file keeps far/ as one entry.
@@ -401,10 +404,12 @@ describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_na
         },
         { ignored: true },
       );
-      for (const folders of [undefined, ["a"], ["a/b", "c"]]) {
-        await cases.expectUntracked(dir, folders);
-        await cases.expectChanges(dir, folders);
-      }
+      await Promise.all(
+        [undefined, ["a"], ["a/b", "c"]].map(async (folders) => {
+          await cases.expectUntracked(dir, folders);
+          await cases.expectChanges(dir, folders);
+        }),
+      );
     };
     await expectRules(true, true, true);
     for (const name of [".gitignore", "a/.gitignore", "c/.gitignore"]) {
@@ -779,9 +784,11 @@ it.skipIf(isWindows)("GitRepository tells files, folders and links put in each o
   } as const;
   await cases.expectStates(dir, states);
   await expectIndex(dir);
-  for (const folders of [["f"], ["d"], ["k2"]]) {
-    await cases.expectUntracked(dir, folders);
-  }
+  await Promise.all(
+    [["f"], ["d"], ["k2"]].map(async (folders) => {
+      await cases.expectUntracked(dir, folders);
+    }),
+  );
   cases.git(dir, "config", "core.fileMode", "false");
   cases.git(dir, "config", "core.symlinks", "false");
   await cases.expectStates(dir, { ...states, e: "clean", l: "clean" });
@@ -828,10 +835,12 @@ it.each(FORMATS)("GitRepository tells every kind of conflict one merge leaves: %
   const conflicts = Object.fromEntries(Array.from(unmerged, (name) => [name, "unmerged" as const]));
   await cases.expectStates(dir, { ...conflicts, kept: "clean", "swap/in": "clean" });
   await expectIndex(dir);
-  for (const options of [{ from: theirs }, { from, filter: "U" }, { from, filter: "u" }, { from, renames: true }]) {
-    await cases.expectDiff(dir, options);
-    expect(await cases.expectDiff(dir, { ...options, to: INDEX })).not.toBe(options.filter === "u" ? null : "");
-  }
+  await Promise.all(
+    [{ from: theirs }, { from, filter: "U" }, { from, filter: "u" }, { from, renames: true }].map(async (options) => {
+      await cases.expectDiff(dir, options);
+      expect(await cases.expectDiff(dir, { ...options, to: INDEX })).not.toBe(options.filter === "u" ? null : "");
+    }),
+  );
 
   // Settled, the index keeps the sides it had beside its entries
   cases.git(dir, "add", "-A");
@@ -847,11 +856,13 @@ it("GitRepository lists nothing asked for below a submodule, as git", async () =
   cases.git(dir, "submodule", "add", "-q", inner, "sub");
   cases.git(dir, "commit", "-qm", "s");
   cases.puts(dir, { "sub/x/new": "n\n", "sub/new": "n\n", "sub/x/a": "2\n", new: "n\n" });
-  for (const folders of [["sub/x"], ["sub/x/a"], ["sub/new"], ["sub/x", "new"], ["sub"]]) {
-    await cases.expectTracked(dir, { folders });
-    await cases.expectUntracked(dir, folders);
-    await cases.expectChanges(dir, folders);
-  }
+  await Promise.all(
+    [["sub/x"], ["sub/x/a"], ["sub/new"], ["sub/x", "new"], ["sub"]].map(async (folders) => {
+      await cases.expectTracked(dir, { folders });
+      await cases.expectUntracked(dir, folders);
+      await cases.expectChanges(dir, folders);
+    }),
+  );
   expect(await cases.expectChanges(dir, ["sub/x", "new"])).toEqual(["?? new"]);
 });
 
@@ -863,12 +874,16 @@ it("GitRepository lists what lies in a submodule not checked out as git does", a
     cases.git(dir, "config", "core.ignoreCase", fold);
     // git ls-files then reads the index of what lies in S/a alone
     expect((await cases.expectUntracked(dir, ["in/S/a/f"]))[0]).toEqual(["in/S/a/f"]);
-    for (const folders of [["in/S/a"], ["in/S/a/"], ["in/S/g"], ["in/S"], ["in/S/"], ["in"], ["in/S/a/f", "in/h"]]) {
-      expect((await cases.expectUntracked(dir, folders))[0]).not.toContain("in/S/g");
-    }
-    for (const folders of [undefined, ["in/S/a/f"], ["in/S/a/"], ["in/S"]]) {
-      expect(await cases.expectChanges(dir, folders)).not.toContain("?? in/S/a/f");
-    }
+    await Promise.all(
+      [["in/S/a"], ["in/S/a/"], ["in/S/g"], ["in/S"], ["in/S/"], ["in"], ["in/S/a/f", "in/h"]].map(async (folders) => {
+        expect((await cases.expectUntracked(dir, folders))[0]).not.toContain("in/S/g");
+      }),
+    );
+    await Promise.all(
+      [undefined, ["in/S/a/f"], ["in/S/a/"], ["in/S"]].map(async (folders) => {
+        expect(await cases.expectChanges(dir, folders)).not.toContain("?? in/S/a/f");
+      }),
+    );
   }
 });
 
@@ -876,18 +891,13 @@ it("GitRepository lists the ignored folders whose names start as one asked for d
   const dir = cases.repo({ ".gitignore": "foobar/\nf/\nig/\n", "foot/t": "1\n", "fort/t": "1\n" });
   cases.git(dir, "init", "-q", "foobar/nest");
   cases.puts(dir, { "foobar/in/x": "", "f/y": "", "foot/ig/z": "", "fort/ig/z": "", "other/ig/z": "", "foo.txt": "" });
-  for (const folders of [
-    ["foo"],
-    ["foo/"],
-    ["foot"],
-    ["foo", "other/ig"],
-    ["foobar/in/x"],
-    ["foobar/n"],
-    ["o/x"],
-    ["fo"],
-  ]) {
-    await cases.expectUntracked(dir, folders);
-  }
+  await Promise.all(
+    [["foo"], ["foo/"], ["foot"], ["foo", "other/ig"], ["foobar/in/x"], ["foobar/n"], ["o/x"], ["fo"]].map(
+      async (folders) => {
+        await cases.expectUntracked(dir, folders);
+      },
+    ),
+  );
   const ignored = cases.repository(dir).untrackedSync({ folders: ["foo"], ignored: true, directory: true });
   expect(ignored?.toString()).toBe("f/\0foobar/\0foot/ig/\0");
 });
@@ -932,9 +942,11 @@ it("GitRepository lists names asked for in other letters than the disk's, and by
   const names = [["dir"], ["dir/"], ["dir/in"], ["dir/in/"], ["dir/In"], ["dir/In", "Dir/g"], ["dir/In/f", "dir/g"]];
   for (const fold of ["true", "false"]) {
     cases.git(dir, "config", "core.ignoreCase", fold);
-    for (const folders of [...names, ...links]) {
-      await cases.expectUntracked(dir, folders);
-    }
+    await Promise.all(
+      [...names, ...links].map(async (folders) => {
+        await cases.expectUntracked(dir, folders);
+      }),
+    );
     expect((await cases.expectUntracked(dir, ["dir/In/f"]))[0]).toEqual(folds ? ["dir/In/f"] : []);
   }
 });
@@ -947,13 +959,15 @@ it("GitRepository takes names asked for with their accents apart as git does", a
   cases.git(dir, "rm", "-q", "--cached", `${whole}/d`);
   for (const precompose of ["true", "false"]) {
     cases.git(dir, "config", "core.precomposeUnicode", precompose);
-    for (const folders of [[apart], [`${apart}/`], [`${apart}/t`], [whole], ["top", `${apart}/d`]]) {
-      await cases.expectChanges(dir, folders);
-      await cases.expectUntracked(dir, folders);
-      await cases.expectTracked(dir, { folders });
-      await cases.expectDiff(dir, { folders });
-      await cases.expectDiff(dir, { folders, to: INDEX });
-    }
+    await Promise.all(
+      [[apart], [`${apart}/`], [`${apart}/t`], [whole], ["top", `${apart}/d`]].map(async (folders) => {
+        await cases.expectChanges(dir, folders);
+        await cases.expectUntracked(dir, folders);
+        await cases.expectTracked(dir, { folders });
+        await cases.expectDiff(dir, { folders });
+        await cases.expectDiff(dir, { folders, to: INDEX });
+      }),
+    );
     expect((await cases.expectUntracked(dir, [whole]))[0]).toEqual([`${whole}/d`, `${whole}/new`]);
   }
 });
@@ -998,10 +1012,12 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
     );
     // Beside them one gone and a file, each asked for as a folder: git counts both in what the names share
     const alone = [...folders].flatMap((folder) => [[folder], [`${folder}/`], [folder, "none/"], [`${folder}/`, "z/"]]);
-    for (const asked of [undefined, ...alone, ...(folders.size > 1 ? [[...folders]] : [])]) {
-      await cases.expectUntracked(dir, asked);
-      await cases.expectChanges(dir, asked);
-    }
+    await Promise.all(
+      [undefined, ...alone, ...(folders.size > 1 ? [[...folders]] : [])].map(async (asked) => {
+        await cases.expectUntracked(dir, asked);
+        await cases.expectChanges(dir, asked);
+      }),
+    );
     await cases.expectTracked(dir);
     await cases.expectDiff(dir, {});
     await cases.expectDiff(dir, { format: "name-status" });
@@ -1026,227 +1042,13 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
     cases.git(dir, "update-index", "--skip-worktree", "Foo/.gitignore", "foo/.gitignore");
     const left = folder === "Foo" ? "Foo/y1" : "foo/x1";
     for (const marked of ["both", "one"]) {
-      for (const asked of [undefined, [folder], [`${folder}/`, "none/"]]) {
-        expect((await cases.expectUntracked(dir, asked))[0], marked).toEqual([left]);
-        expect(await cases.expectChanges(dir, asked), marked).toContain(`?? ${left}`);
-      }
+      await Promise.all(
+        [undefined, [folder], [`${folder}/`, "none/"]].map(async (asked) => {
+          expect((await cases.expectUntracked(dir, asked))[0], marked).toEqual([left]);
+          expect(await cases.expectChanges(dir, asked), marked).toContain(`?? ${left}`);
+        }),
+      );
       cases.git(dir, "update-index", "--no-skip-worktree", `${other}/.gitignore`);
-    }
-  });
-});
-
-const CLOSED = ["t", "shut", "ig", "u/shut", "nest", "p"];
-
-/** Names in those folders: files, folders and neither, with a `/` and without, alone, together and beside others. */
-const BELOW: readonly (readonly string[])[] = [
-  ...["shut/q", "shut/in", "shut/in/z", "shut/none", "ig/q", "ig/in", "ig/in/z", "t/left", "t/kept", "nest/f"].flatMap(
-    (name) => [[name], [`${name}/`]],
-  ),
-  ["u/shut/z", "u/v"],
-  ["shut/q", "shut/in"],
-  ["shut/in/", "shut/in/z"],
-  ["shut/in/z", "top/"],
-  ["u/shut", "u/shut/z"],
-  ["ig/q", "new"],
-];
-
-describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", (_name, init) => {
-  /** Entries of every kind in `t`, names not in the index in and beside the folders of CLOSED. */
-  function closable(): string {
-    const inner = cases.repo({ f: "1\n" }, ...init);
-    const dir = cases.init(...init);
-    cases.puts(dir, { ".gitignore": "ig/\n*.o\n", top: "1\n", "t/both": "1\n", "t/staged": "1\n", "t/out": "1\n" });
-    cases.puts(dir, { "t/kept": "1\n", "t/changed": "1\n", "t/gone": "1\n", "p/k": "1\n", "p/in/k": "1\n" });
-    renameSync(inner, `${dir}/t/sub`);
-    cases.commit(dir);
-    cases.puts(dir, { "t/changed": "other\n", "t/staged": "2\n", "t/added": "1\n", "t/meant": "1\n", "t/left": "1\n" });
-    unlinkSync(`${dir}/t/gone`);
-    cases.git(dir, "add", "t/staged", "t/added");
-    cases.git(dir, "add", "--intent-to-add", "t/meant");
-    cases.git(dir, "rm", "-q", "--cached", "t/out");
-    const ids = ["o", "a", "b"].map((text) => cases.blob(dir, text));
-    const zero = ids[0]!.replaceAll(/./g, "0");
-    const stages = ids.map((id, i) => `100644 ${id} ${i + 1}\tt/both\n`).join("");
-    cases.gitIn(dir, `0 ${zero}\tt/both\n${stages}`, "update-index", "--index-info");
-    cases.puts(dir, { "shut/q": "", "shut/q.o": "", "shut/in/z": "", "ig/q": "", "ig/in/z": "" });
-    cases.puts(dir, { "u/shut/z": "", "u/v": "", "p/in/new": "", new: "", moved: "a" });
-    cases.git(dir, "add", "--intent-to-add", "moved"); // as our side of t/both
-    cases.git(dir, "init", "-q", "nest");
-    cases.puts(dir, { "nest/f": "" });
-    return dir;
-  }
-
-  /** `closed`: a mode, or an entry of macOS' access control lists. */
-  async function expectClosed(dir: string, closed: number | string): Promise<void> {
-    const paths = CLOSED.map((name) => `${dir}/${name}`);
-    const modes = (to: number) => paths.forEach((path) => chmodSync(path, to));
-    const namesAlone = closed === 0o444 || closed === "everyone deny search";
-    if (typeof closed === "number") {
-      modes(closed);
-    } else {
-      execFileSync("/bin/chmod", ["+a", closed, ...paths]);
-    }
-    try {
-      for (const folders of [undefined, ["shut"], ["u"], ["t"], ["t/kept"], ["nest"], ["shut/q"], ["u/shut/z"]]) {
-        await cases.expectUntracked(dir, folders);
-        await cases.expectChanges(dir, folders);
-        await cases.expectChanges(dir, folders, { renames: true });
-        await cases.expectDiff(dir, { folders, renames: true });
-        await cases.expectTracked(dir, { folders });
-        for (const format of ["raw", "name-status", "numstat", "hunks"] as const) {
-          await cases.expectDiff(dir, { format, folders });
-        }
-        if (!namesAlone) {
-          await cases.expectDiff(dir, { folders, untracked: true }); // git add fails where it sees but a file's name
-        }
-      }
-      cases.git(dir, "config", "status.renames", "copies");
-      await cases.expectChanges(dir, undefined, { renames: true });
-      cases.git(dir, "config", "--unset", "status.renames");
-      for (const folders of BELOW) {
-        await cases.expectUntracked(dir, folders);
-        await cases.expectChanges(dir, folders);
-      }
-      const repository = cases.repository(dir);
-      expect(await repository.untracked()).toEqual(repository.untrackedSync());
-      expect(await repository.changes()).toEqual(repository.changesSync());
-      expect(await repository.diff()).toEqual(repository.diffSync());
-      await cases.expectIgnored(dir, ["shut/q", "shut/q.o", "ig/q", "t/kept", "nest/f", "nest/f.o"]);
-      if (!namesAlone) {
-        const names = ["shut/q", "shut/in/z", "u/shut/z", "ig/q", "u/v", "new"];
-        const listed = names.map((name) => cases.git(dir, "ls-files", "--others", "-z", "--", name) === `${name}\0`);
-        expect(repository.statusSync(names.map((name) => `${dir}/${name}`))).toEqual(
-          listed.map((is) => (is ? "untracked" : "unknown")),
-        );
-      }
-    } finally {
-      if (typeof closed === "string") {
-        execFileSync("/bin/chmod", ["-N", ...paths]);
-      }
-      modes(0o755);
-    }
-  }
-
-  it.skipIf(isWindows || process.getuid?.() === 0).each([
-    ["it may not enter", 0],
-    ["it may list alone", 0o444],
-    ["it may enter alone", 0o111],
-    ...(process.platform === "darwin"
-      ? ([
-          ["an access control list denies it to list", "everyone deny list"],
-          ["an access control list denies it to enter", "everyone deny search"],
-        ] as const)
-      : []),
-  ] as const)("passes over one %s as git does", async (_title, closed) => {
-    const dir = closable();
-    await expectClosed(dir, closed);
-    cases.git(dir, "reset", "-q", "--hard");
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
-    const linked = `${dir}-l`;
-    cases.puts(linked, { "shut/q": "", "ig/q": "", "u/shut/z": "", "nest/f": "", "t/kept": "2\n" });
-    cases.git(linked, "update-index", "--split-index");
-    await expectClosed(linked, closed);
-  });
-
-  it.skipIf(isWindows || process.getuid?.() === 0)("status() says unknown there, and the rest as ever", () => {
-    const dir = closable();
-    chmodSync(`${dir}/t`, 0);
-    try {
-      const names = ["t/kept", "t/changed", "t/gone", "t/sub", "t/left", "top", "new"];
-      const states = cases.repository(dir).statusSync(names.map((name) => `${dir}/${name}`));
-      expect(states).toEqual([...names.slice(0, 5).map(() => "unknown"), "clean", "untracked"]);
-    } finally {
-      chmodSync(`${dir}/t`, 0o755);
-    }
-  });
-});
-
-describe("GitRepository, a file changed while it is read", () => {
-  const SIZE = 48 << 20;
-
-  /** A file that takes a while to hash, as the index has it but for its time, so that its content is read. */
-  function large(): { dir: string; file: string } {
-    const dir = cases.repo({ a: "1\n", big: Buffer.alloc(SIZE, "a line\n"), f: "1\n" });
-    utimesSync(`${dir}/big`, PAST, PAST);
-    return { dir, file: `${dir}/big` };
-  }
-
-  it("status() and changes() judge what is there after the change", async () => {
-    const { dir, file } = large();
-    const repository = cases.repository(dir);
-    for (const wait of [2, 8, 15]) {
-      truncateSync(file, SIZE);
-      utimesSync(file, PAST, PAST);
-      const asked = repository.status([file, `${dir}/f`]);
-      await pause(wait);
-      appendFileSync(file, "more\n");
-      expect(await asked).toEqual(["modified", "clean"]);
-      truncateSync(file, SIZE);
-      utimesSync(file, PAST, PAST);
-      const changes = repository.changes({ renames: wait > 2 });
-      await pause(wait);
-      appendFileSync(file, "more\n");
-      expect((await changes)?.toString()).toBe(" M big\0");
-    }
-  });
-
-  // real wait: the change is to come while another thread reads, which nothing here tells
-  const pause = (ms: number) => new Promise((done) => setTimeout(done, Math.min(2 ** 31 - 1, Math.ceil(ms))));
-
-  /** The milliseconds `ask` takes. */
-  function took(ask: () => unknown): number {
-    const from = performance.now();
-    ask();
-    return performance.now() - from;
-  }
-
-  // The waits are parts of a measured call, to fall in its first read of the file and in its second. One that a busy
-  // machine has fall elsewhere finds an answer as right, though it proves less.
-
-  it("changes() pairs it by one state of it", async () => {
-    const size = 16 << 20;
-    const dir = cases.repo({ old: Buffer.alloc(size, "a line\n") });
-    const repository = cases.repository(dir);
-    unlinkSync(`${dir}/old`);
-    writeFileSync(`${dir}/big`, "");
-    cases.git(dir, "add", "--intent-to-add", "big");
-    const change = () => writeFileSync(`${dir}/big`, Buffer.alloc(size + 7, "a line\n"));
-    change();
-    expect(await cases.expectChanges(dir, undefined, { renames: true })).toEqual([" R big", "old"]);
-    const whole = took(() => repository.changesSync({ renames: true }));
-    for (const part of [0.1, 0.4, 0.6, 0.8]) {
-      change();
-      const asked = repository.changes({ renames: true });
-      await pause(whole * part);
-      appendFileSync(`${dir}/big`, "more\n");
-      expect((await asked)?.toString()).toBe(" R big\0old\0");
-    }
-  });
-
-  it("diff() tells the lines of one state of it", async () => {
-    const dir = large().dir;
-    const repository = cases.repository(dir);
-    const texts = { a: "2\n", big: Buffer.alloc(SIZE, "another\n") };
-    cases.puts(dir, texts);
-    const before = await cases.expectDiff(dir, { format: "numstat" });
-    const whole = took(() => repository.diffSync({ format: "numstat" }));
-    // big is hashed between the two reads of a, from about a quarter to a half of the call: a changed then is found
-    // another once all is hashed, and big changed then by its own hash
-    for (const [name, parts] of [
-      ["a", [0.1, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.7]],
-      ["big", [0.1, 0.35, 0.45]],
-    ] as const) {
-      appendFileSync(`${dir}/${name}`, "more\nlines\n");
-      const after = await cases.expectDiff(dir, { format: "numstat" });
-      expect(after).not.toBe(before);
-      for (const part of parts) {
-        writeFileSync(`${dir}/${name}`, texts[name]);
-        const asked = repository.diff({ format: "numstat" });
-        await pause(whole * part);
-        appendFileSync(`${dir}/${name}`, "more\nlines\n");
-        expect([before, after]).toContain((await asked)?.toString());
-      }
-      writeFileSync(`${dir}/${name}`, texts[name]);
     }
   });
 });

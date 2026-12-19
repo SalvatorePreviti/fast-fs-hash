@@ -1,7 +1,8 @@
 /** How the tests start git. */
 
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
@@ -25,6 +26,27 @@ export interface GitEnd {
 }
 
 const LIMIT = 60_000;
+
+function isProgram(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** The git on this process's PATH: on macOS a spawn by name costs a process per folder before git's. */
+const GIT =
+  process.platform === "win32"
+    ? "git"
+    : (process.env["PATH"]
+        ?.split(delimiter)
+        .map((folder) => join(folder, "git"))
+        .find(isProgram) ?? "git");
+
+/** What to start for `git` in `env`, the git of another PATH being looked for there. */
+const gitOf = (env: Env): string => (env["PATH"] === process.env["PATH"] ? GIT : "git");
 
 /** Without the upkeep a command may leave running, which would change the objects under a test or a copy of them, and
  *  with submodules taken from a folder, which git refuses unless told. */
@@ -63,7 +85,8 @@ export function askGitSync(
   { env = process.env, input, limit = LIMIT }: GitRun = {},
 ): GitEnd {
   const stdin = stdinOf(input);
-  const { error, status, signal, stdout, stderr } = spawnSync("git", args, {
+  const { error, status, signal, stdout, stderr } = spawnSync(gitOf(env), args, {
+    argv0: "git",
     cwd,
     env: { ...env, LC_ALL: "C" },
     stdio: [stdin, "pipe", "pipe"],
@@ -83,15 +106,44 @@ export function askGitSync(
   return { code: status, out: stdout, said: stderr.toString().trimEnd() };
 }
 
+/** The gits of one file that run at once: what a file asks past them waits, as more would only share the cores. */
+const AT_ONCE = 8;
+
+const line: (() => void)[] = [];
+let running = 0;
+
 /** {@link askGitSync} without waiting for it. */
-export function askGit(
+export async function askGit(cwd: string, args: readonly string[], run?: GitRun): Promise<GitEnd> {
+  if (running < AT_ONCE) {
+    ++running;
+  } else {
+    await new Promise<void>((go) => line.push(go));
+  }
+  try {
+    return await started(cwd, args, run);
+  } finally {
+    const next = line.shift(); // takes this one's place
+    if (next === undefined) {
+      --running;
+    } else {
+      next();
+    }
+  }
+}
+
+function started(
   cwd: string,
   args: readonly string[],
   { env = process.env, input, limit = LIMIT }: GitRun = {},
 ): Promise<GitEnd> {
   return new Promise((done, failed) => {
     const stdin = stdinOf(input);
-    const git = spawn("git", args, { cwd, env: { ...env, LC_ALL: "C" }, stdio: [stdin, "pipe", "pipe"] });
+    const git = spawn(gitOf(env), args, {
+      argv0: "git",
+      cwd,
+      env: { ...env, LC_ALL: "C" },
+      stdio: [stdin, "pipe", "pipe"],
+    });
     if (stdin !== "ignore") {
       closeSync(stdin);
     }

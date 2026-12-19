@@ -39,8 +39,7 @@ function commit(dir: string): string {
 
 /** Expects git's answer in each counting form; git's --numstat rows, a rename's as `added removed old new`. */
 async function counted(dir: string, options: GitDiffOptions = {}): Promise<string[]> {
-  const [numstat] = await Promise.all(COUNTED.map((form) => cases.expectDiff(dir, { ...options, ...form })));
-  const renamed = await cases.expectDiff(dir, { ...options, format: "numstat", renames: true });
+  const [numstat, renamed] = await cases.expectForms(dir, options, COUNTED);
   const rows: string[] = [];
   for (const text of [numstat!, renamed!]) {
     const fields = text.split("\0").slice(0, -1);
@@ -406,11 +405,11 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     rmSync(join(dir, "gone"));
     rmSync(join(dir, "moved-from"));
     const second = commit(dir);
-    for (const filter of ["M", "R", "A*", "X*", "d", "r"]) {
-      for (const form of COUNTED) {
-        await cases.expectDiff(dir, { from: first, to: second, filter, ...form });
-      }
-    }
+    await Promise.all(
+      ["M", "R", "A*", "X*", "d", "r"].map(async (filter) => {
+        await cases.expectForms(dir, { from: first, to: second, filter }, COUNTED);
+      }),
+    );
     expect(await cases.expectDiff(dir, { from: first, to: second, filter: "X*", format: "numstat" })).toBe("");
     expect(
       await cases.expectDiff(dir, { from: first, to: second, filter: "R", format: "numstat", renames: true }),

@@ -60,9 +60,11 @@ describe.each(FORMATS)("GitRepository.worktrees, %s", (_name, init) => {
       "é ü": "n3",
     });
     mkdirSync(`${top}/b/below`);
-    for (const root of ["b", "b/below", "m/.git", "m/.git/worktrees/b", "m/.git/worktrees", "m/.git/objects"]) {
-      expect(await cases.expectWorktrees(`${top}/${root}`)).toEqual(trees);
-    }
+    await Promise.all(
+      ["b", "b/below", "m/.git", "m/.git/worktrees/b", "m/.git/worktrees", "m/.git/objects"].map(async (root) => {
+        expect(await cases.expectWorktrees(`${top}/${root}`)).toEqual(trees);
+      }),
+    );
   });
 
   it("names the branch of one in the middle of a rebase or a bisect as git does", async () => {
@@ -87,16 +89,20 @@ describe.each(FORMATS)("GitRepository.worktrees, %s", (_name, init) => {
     cases.git(apart, "init", "-q", "-b", "main", ...init, "--separate-git-dir", `${apart}/git`, "m");
     cases.commit(`${apart}/m`);
     cases.git(`${apart}/m`, "worktree", "add", "-q", "--detach", "../l");
-    for (const root of ["m", "l", "git"]) {
-      expect(await cases.expectWorktrees(`${apart}/${root}`)).toHaveLength(2);
-    }
+    await Promise.all(
+      ["m", "l", "git"].map(async (root) => {
+        expect(await cases.expectWorktrees(`${apart}/${root}`)).toHaveLength(2);
+      }),
+    );
 
     const top = parent(["l"], ...init);
     cases.git(`${top}/m`, "config", "extensions.worktreeConfig", "true");
     cases.git(`${top}/m`, "config", "--worktree", "core.bare", "true");
-    for (const root of ["m", "l"]) {
-      expect((await cases.expectWorktrees(`${top}/${root}`))[0]?.bare).toBe(true);
-    }
+    await Promise.all(
+      ["m", "l"].map(async (root) => {
+        expect((await cases.expectWorktrees(`${top}/${root}`))[0]?.bare).toBe(true);
+      }),
+    );
     cases.git(`${top}/m`, "config", "--worktree", "core.bare", "false");
     mkdirSync(`${top}/z`);
     for (const name of ["m", "l"]) {

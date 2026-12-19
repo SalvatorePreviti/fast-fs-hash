@@ -26,8 +26,10 @@ const FILES = {
 /** What {@link alter} leaves of {@link FILES}, as git status prints it. */
 const CHANGES = [" M d/x", " D gone", "?? d/new", "?? new"];
 
-/** Asked below the top. */
-const NAMES = ["", "/d", "/d/x", "/d/y.log", "/d/new", "/f", "/gone", "/new", "/z.log", "/none", "/.gitattributes"];
+/** Asked below the top, itself the first. */
+const NAMES = ["", "d", "d/x", "d/y.log", "d/new", "f", "gone", "new", "z.log", "none", ".gitattributes"];
+
+const pathsIn = (top: string): string[] => NAMES.map((name) => (name === "" ? top : `${top}/${name}`));
 
 /** Changes the files of {@link FILES} at `top`: one is another, one gone, two new and one ignored. */
 function alter(top: string): void {
@@ -52,20 +54,17 @@ function split(): { dir: string; git: string; top: string } {
 /** Expects of each method on the work tree `top` what git says, started in `root`; gives what git status prints. */
 async function expectTree(root: string, top: string, git: string, env = cases.env): Promise<string[]> {
   const asked = { root, env };
-  await cases.expectPlaced(
-    root,
-    NAMES.map((name) => top + name),
-    env,
-  );
-  if (!root.startsWith(`${top}/`)) {
-    await cases.expectUntracked(root, undefined, { env }); // git ls-files lists only what is below where it is started
-    await cases.expectTracked(root, {}, { env });
-  }
-  for (const format of ["raw", "numstat", "hunks"] as const) {
-    await cases.expectDiff(git, { format }, asked);
-  }
-  await cases.expectDiff(git, { to: INDEX }, asked);
-  return cases.expectChanges(root, undefined, { env });
+  const [changes] = await Promise.all([
+    cases.expectChanges(root, undefined, { env }),
+    cases.expectBelow(root, top, NAMES, env),
+    cases.expectForms(git, {}, [{ format: "raw" }, { format: "numstat" }, { format: "hunks" }], asked),
+    cases.expectDiff(git, { to: INDEX }, asked),
+    // git ls-files lists only what is below where it is started
+    ...(root.startsWith(`${top}/`)
+      ? []
+      : [cases.expectUntracked(root, undefined, { env }), cases.expectTracked(root, {}, { env })]),
+  ]);
+  return changes;
 }
 
 describe("GitRepository where core.worktree puts the work tree elsewhere than its .git", () => {
@@ -78,18 +77,22 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
     ];
     for (const [value, roots] of named) {
       cases.git(git, "config", "core.worktree", value);
-      for (const root of roots) {
-        expect(await expectTree(root, top, git), `${value} in ${root}`).toEqual(CHANGES);
-        const pathspecs = [`${top}/f*`, `${top}/d`];
-        const some = await cases.expectChanges(root, undefined, { pathspecs });
-        expect(some, `${value} in ${root}`).toEqual([" M d/x", "?? d/new"]);
-        await cases.expectDiff(root, { pathspecs });
-      }
+      await Promise.all(
+        roots.map(async (root) => {
+          expect(await expectTree(root, top, git), `${value} in ${root}`).toEqual(CHANGES);
+          const pathspecs = [`${top}/f*`, `${top}/d`];
+          const some = await cases.expectChanges(root, undefined, { pathspecs });
+          expect(some, `${value} in ${root}`).toEqual([" M d/x", "?? d/new"]);
+          await cases.expectDiff(root, { pathspecs });
+        }),
+      );
     }
     const env = { ...cases.env, GIT_DIR: git };
-    for (const root of [top, `${top}/d`, cases.dir, dir]) {
-      expect(await expectTree(root, top, git, env), root).toEqual(CHANGES);
-    }
+    await Promise.all(
+      [top, `${top}/d`, cases.dir, dir].map(async (root) => {
+        expect(await expectTree(root, top, git, env), root).toEqual(CHANGES);
+      }),
+    );
     expect(cases.repository(top).infoSync()).toBeNull(); // none is found from there
   });
 
@@ -135,9 +138,11 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
 
     cases.git(held, "config", "core.bare", "false");
     cases.git(held, "config", "core.worktree", "..");
-    for (const root of [home, `${home}/d`, cases.dir]) {
-      expect(await expectTree(root, home, held, env), root).toEqual(CHANGES);
-    }
+    await Promise.all(
+      [home, `${home}/d`, cases.dir].map(async (root) => {
+        expect(await expectTree(root, home, held, env), root).toEqual(CHANGES);
+      }),
+    );
     expect(await expectTree(held, home, held)).toEqual(CHANGES);
     writeFileSync(`${home}/.git`, "gitdir: .dotfiles\n");
     expect(await expectTree(home, home, held)).toEqual(CHANGES);
@@ -212,13 +217,15 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
       ["core.bare", "true"],
     ] as const) {
       cases.git(git, "config", key, value);
-      for (const root of [dir, git]) {
-        expect(await cases.expectTracked(root)).toHaveLength(5);
-        await cases.expectTracked(root, { folders: ["d"] });
-        await cases.expectUntracked(root); // goes into the work tree: git fails
-        expect(cases.repository(root).trackedSync({ unchecked: true })).toBeNull();
-        expect(await cases.expectDiff(git, { to: INDEX }, { root })).toBe("");
-      }
+      await Promise.all(
+        [dir, git].map(async (root) => {
+          expect(await cases.expectTracked(root)).toHaveLength(5);
+          await cases.expectTracked(root, { folders: ["d"] });
+          await cases.expectUntracked(root); // goes into the work tree: git fails
+          expect(cases.repository(root).trackedSync({ unchecked: true })).toBeNull();
+          expect(await cases.expectDiff(git, { to: INDEX }, { root })).toBe("");
+        }),
+      );
     }
   });
 });
@@ -229,12 +236,15 @@ const valuesOf = (entries: readonly GitConfigEntry[] | null, name: string): (str
 /** Expects in `root`, in the repository whose top is `top`, what git says by the config it reads; gives its entries. */
 async function expectRead(root: string, top: string, env: Env): Promise<GitConfigEntry[] | null> {
   const repository = cases.repository(root, env);
-  const entries = await cases.configEntries(root, false, env);
+  const [entries, local, short] = await Promise.all([
+    cases.configEntries(root, false, env),
+    cases.configEntries(root, true, env),
+    cases.ask(root, ["rev-parse", "--short", "HEAD"], env),
+    expectTree(root, top, `${top}/.git`, env),
+  ]);
   expect(repository.configSync(), root).toEqual(entries);
-  expect(repository.configSync({ local: true }), root).toEqual(await cases.configEntries(root, true, env));
-  const short = await cases.ask(root, ["rev-parse", "--short", "HEAD"], env);
+  expect(repository.configSync({ local: true }), root).toEqual(local);
   expect(repository.shortIdSync("HEAD"), root).toBe(short && short.toString().trimEnd());
-  await expectTree(root, top, `${top}/.git`, env);
   return entries;
 }
 
@@ -267,13 +277,17 @@ describe("GitRepository where the environment names the user's files by relative
       [{ GIT_CONFIG_GLOBAL: "none" }, []],
       [{ GIT_CONFIG_SYSTEM: "h/more", GIT_CONFIG_NOSYSTEM: undefined }, ["by.more"]],
     ];
-    for (const [more, hits] of rows) {
-      const env = { ...cases.env, ...more };
-      for (const root of [dir, `${dir}/d`]) {
-        const read = (await expectRead(root, dir, env))?.map(([key]) => key).filter((key) => key.startsWith("by."));
-        expect(read, `${JSON.stringify(more)} in ${root}`).toEqual(hits);
-      }
-    }
+    await Promise.all(
+      rows.map(async ([more, hits]) => {
+        const env = { ...cases.env, ...more };
+        await Promise.all(
+          [dir, `${dir}/d`].map(async (root) => {
+            const read = (await expectRead(root, dir, env))?.map(([key]) => key).filter((key) => key.startsWith("by."));
+            expect(read, `${JSON.stringify(more)} in ${root}`).toEqual(hits);
+          }),
+        );
+      }),
+    );
     const env = { ...cases.env, XDG_CONFIG_HOME: "h" };
     expect(await cases.expectPlaced(`${dir}/d`, [`${dir}/left`, `${dir}/f`], env)).toEqual({
       [`${dir}/left`]: [true, "unspecified", "ignored"],
@@ -335,10 +349,7 @@ describe("GitRepository where the environment names the user's files by relative
     expect(await cases.expectUntracked(git)).toEqual(listed(["d/new", "ex", "new", "sub/ex"])); // no ex there
     const changes = await cases.expectChanges(dir);
     expect([changes.includes("?? new"), changes.includes("?? d/new")]).toEqual([true, false]);
-    await cases.expectIgnored(
-      dir,
-      NAMES.map((name) => top + name),
-    );
+    await cases.expectIgnored(dir, pathsIn(top));
   });
 });
 
@@ -608,28 +619,24 @@ describe("GitRepository where the environment names another repository's parts",
   /** Expects every method's answer in `root` to be git's; gives the names of the refs it lists. */
   const expectAll = async (root: string, top: string, env: Env): Promise<string[]> => {
     const repository = cases.repository(root, env);
-    const paths = NAMES.map((name) => top + name);
-    await cases.expectIgnored(root, paths, env);
-    await cases.expectAttributes(
-      top,
-      NAMES.slice(1).map((name) => name.slice(1)),
-      "k",
-      env,
-    );
-    for (const format of ["raw", "numstat"] as const) {
-      await cases.expectDiff(root, { format }, { env });
-    }
-    await cases.expectUntracked(top, undefined, { env });
-    await cases.expectTracked(top, {}, { env });
-    await cases.expectChanges(root, undefined, { env });
-    await cases.expectWorktrees(root, env);
-    const compared = await cases.ask(root, ["diff-files", "--name-only"], env);
-    expect(repository.statusSync([`${top}/f`])).toEqual([compared ? "clean" : "unknown"]);
-    expect(repository.configSync()).toEqual(await cases.configEntries(root, false, env));
     const names = ["HEAD", "main", "side", "only-0", "only-1", "main-worktree/HEAD", "refs/worktree/w"];
-    const listed = await cases.expectRefs(root, names, ["refs/worktree/", "refs/"], env);
-    const said = await cases.ask(root, ["log", "--format=%H"], env);
-    expect(repository.logSync()).toEqual(said && said.toString().split("\n").slice(0, -1));
+    const ask = (...args: string[]) => cases.ask(root, args, env);
+    const [listed, compared, entries, log] = await Promise.all([
+      cases.expectRefs(root, names, ["refs/worktree/", "refs/"], env),
+      ask("diff-files", "--name-only"),
+      cases.configEntries(root, false, env),
+      ask("log", "--format=%H"),
+      cases.expectIgnored(root, pathsIn(top), env),
+      cases.expectAttributes(top, NAMES.slice(1), "k", env),
+      cases.expectForms(root, {}, [{ format: "raw" }, { format: "numstat" }], { env }),
+      cases.expectUntracked(top, undefined, { env }),
+      cases.expectTracked(top, {}, { env }),
+      cases.expectChanges(root, undefined, { env }),
+      cases.expectWorktrees(root, env),
+    ]);
+    expect(repository.statusSync([`${top}/f`])).toEqual([compared ? "clean" : "unknown"]);
+    expect(repository.configSync()).toEqual(entries);
+    expect(repository.logSync()).toEqual(log && log.toString().split("\n").slice(0, -1));
     return listed.map((ref) => ref.name);
   };
 
@@ -714,16 +721,19 @@ describe("GitRepository where the environment names another repository's parts",
       cases.git(other, "worktree", "add", "-q", `${other}-twin/${name}`); // a record of the same name
       const heads = new Set<string>();
       const folders = ["", `${own}/.git`, `${other}/.git`, `../../${basename(other)}/.git`, "../.git", "none"];
-      for (const root of [own, linked]) {
-        for (const folder of folders) {
-          for (const common of [undefined, `${other}/.git`]) {
-            const env = { ...cases.env, GIT_REFERENCE_BACKEND: `${format}://${folder}`, GIT_COMMON_DIR: common };
-            const trees = await cases.expectWorktrees(root, env);
-            heads.add(trees.map((tree) => `${tree.branch} ${tree.head}`).join());
-            await cases.expectRefs(root, ["HEAD", `worktrees/${name}/HEAD`, "main-worktree/HEAD"], [], env);
-          }
-        }
-      }
+      const asks = [own, linked].flatMap((root) =>
+        folders.flatMap((folder) => [undefined, `${other}/.git`].map((common) => ({ root, folder, common }))),
+      );
+      await Promise.all(
+        asks.map(async ({ root, folder, common }) => {
+          const env = { ...cases.env, GIT_REFERENCE_BACKEND: `${format}://${folder}`, GIT_COMMON_DIR: common };
+          const [trees] = await Promise.all([
+            cases.expectWorktrees(root, env),
+            cases.expectRefs(root, ["HEAD", `worktrees/${name}/HEAD`, "main-worktree/HEAD"], [], env),
+          ]);
+          heads.add(trees.map((tree) => `${tree.branch} ${tree.head}`).join());
+        }),
+      );
       expect(heads.size, "the storages differ in what they list").toBeGreaterThan(3);
     },
   );
@@ -835,14 +845,16 @@ describe("GitRepository where the environment names another repository's parts",
     const config = readFileSync(`${own}/.git/config`, "utf8");
     for (const [storage, branch] of rows) {
       const env = { ...cases.env, GIT_REFERENCE_BACKEND: storage };
-      for (const root of [own, `${own}/d`, linked]) {
-        const top = root === linked ? linked : own;
-        const listed = await expectAll(root, top, env);
-        expect(
-          listed.find((name) => name.includes("/only-")),
-          `${storage} in ${root}`,
-        ).toBe(branch);
-      }
+      await Promise.all(
+        [own, `${own}/d`, linked].map(async (root) => {
+          const top = root === linked ? linked : own;
+          const listed = await expectAll(root, top, env);
+          expect(
+            listed.find((name) => name.includes("/only-")),
+            `${storage} in ${root}`,
+          ).toBe(branch);
+        }),
+      );
       const extended = config.replace("repositoryformatversion = 0", "repositoryformatversion = 1");
       writeFileSync(`${own}/.git/config`, `${extended}[extensions]\nrefStorage = ${storage}\n`);
       const listed = await expectAll(own, own, cases.env);
@@ -904,10 +916,12 @@ describe("GitRepository where the environment names another repository's parts",
       }
       // gone to a work tree above, git has the directory's whole path
       const above = { ...env, GIT_WORK_TREE: own };
-      for (const asked of [above, { ...above, GIT_DIR: "." }]) {
-        expect(await cases.expectRefs(root, ["HEAD", "main"], ["refs/"], asked)).not.toEqual([]);
-        await cases.expectChanges(root, undefined, { env: asked });
-      }
+      await Promise.all(
+        [above, { ...above, GIT_DIR: "." }].map(async (asked) => {
+          expect(await cases.expectRefs(root, ["HEAD", "main"], ["refs/"], asked)).not.toEqual([]);
+          await cases.expectChanges(root, undefined, { env: asked });
+        }),
+      );
       cases.git(own, "config", "core.repositoryFormatVersion", "1");
       cases.git(own, "config", "extensions.worktreeConfig", "true");
       cases.puts(root, { "config.worktree": `[core]\n\tworktree = ${own}\n` });
