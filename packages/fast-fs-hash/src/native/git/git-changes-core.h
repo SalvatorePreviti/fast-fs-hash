@@ -125,6 +125,7 @@ namespace fast_fs_hash {
   class GitChanges : NonCopyable {
    public:
     static constexpr char TOUCHED = 't';  // the index's content under another stat
+    static constexpr char COMPARED = 'c';  // a file modified as far as GitEntryJudge::compares goes
     static constexpr char INSIDE = 'm';  // a submodule at the index's commit, with changes of its own
     static constexpr char NESTED = 'r';  // a repository with a commit in a file's place
     static constexpr char DENIED = 'x';  // git_submodule_letter_'s alone: the user may not look
@@ -463,6 +464,7 @@ namespace fast_fs_hash {
             : code == GIT_STATUS_DENIED                  ? this->denied_()
             : code == GIT_STATUS_ADDED                   ? 'A'
             : code == GIT_STATUS_RETYPED                 ? 'T'
+            : this->forDiff_ && judge.compares           ? COMPARED
                                                          : 'M';
         } else if (this->forDiff_ && judge.touched) {
           this->letters_[i] = TOUCHED;

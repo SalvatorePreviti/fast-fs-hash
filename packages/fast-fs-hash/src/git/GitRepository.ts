@@ -342,10 +342,13 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
 }
 
 /**
- * The git repository a folder is in, read without a git process: each method answers as the git command it names,
- * started in `root`, or `null` where git would fail or only git can tell, never a guess. Nothing is read before the
- * first call; where the repository is, its config and its ignore rules are kept, and read again once a file they came
- * from moved ({@link GitRepositoryOptions.revalidate}), so any number of calls may follow, at once too.
+ * The git repository a folder is in, read without a git process: the one program it may start is that of a `filter`
+ * attribute, for a touched file ({@link GitRepositoryOptions.filters}).
+ *
+ * Each method answers as the git command it names, started in `root`, or `null` where git would fail or only git can
+ * tell, never a guess. Nothing is read before the first call; where the repository is, its config and its ignore rules
+ * are kept, and read again once a file they came from moved ({@link GitRepositoryOptions.revalidate}), so any number of
+ * calls may follow, at once too.
  *
  * Each method runs on the native thread pool; its `Sync` twin answers the same and blocks the JS thread.
  *
@@ -432,7 +435,7 @@ export class GitRepository {
    * attributes are read only where git does not trust the file's stat, its content only where the size does not tell.
    * One given with a `/` at its end, or ending in `/.` or `/..`, is a folder: never a file's state. Every path is
    * `"unknown"`, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
-   * follow.
+   * follow. A filter's program that gives up (`status=abort`) does so for the path it was asked alone.
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
     const names = paths.map(askedPath);

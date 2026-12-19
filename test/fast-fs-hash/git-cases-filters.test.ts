@@ -506,6 +506,41 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await ask(() => repository.status(paths))).toEqual([states("f3"), 1, 1]);
   });
 
+  it("takes an empty file for an empty one, whatever its filter makes of it, where git diff does", async () => {
+    const text = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
+    const root = filtered({ "filter.x.clean": 'cat; i=0; while [ $i -lt 20 ]; do echo "line $i"; i=$((i+1)); done' }, [
+      ["empty", "", ""],
+      ["full", text, ""],
+      ["other", "a\n", ""],
+    ]);
+    expect(await cases.expectChanges(root, undefined, { env })).toEqual([" M empty", " M other"]);
+    await cases.expectStates(root, { empty: "clean", full: "clean", other: "modified" }, { env });
+    for (const format of ["raw", "numstat", "hunks"] as const) {
+      expect(await cases.expectDiff(root, { format }, { env }), format).not.toContain("empty");
+    }
+  });
+
+  it("asks a program of a file of another size where git diff compares it, and not where it was staged as new", async () => {
+    const root = filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]);
+    const past = new Date(1e12);
+    cases.puts(root, { new: "N\n" });
+    cases.git(root, "-c", "filter.x.clean=", "add", "new");
+    utimesSync(`${root}/f`, past, past);
+    cases.git(root, "update-index", "--refresh", "f");
+    cases.puts(root, { new: "longer\n", f: "abcabc\n" });
+    const repository = cases.repository(root, env);
+    for (const [format, starts] of [
+      ["name-status", 1],
+      ["numstat", 2],
+    ] as const) {
+      logged();
+      const listed = repository.diffSync({ format })?.toString();
+      expect(startsOf(logged()), format).toBe(starts);
+      expect(listed).toBe(await cases.diff(root, { format }, { env }));
+      expect(startsOf(logged()), `git's, ${format}`).toBeGreaterThanOrEqual(starts);
+    }
+  });
+
   it("starts none for another user's repository, nor with `filters` false", async () => {
     const root = filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]);
     const asked = async (repository: GitRepository) => [

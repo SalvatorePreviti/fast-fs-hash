@@ -72,10 +72,12 @@ export interface GitRepositoryInfo {
  *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
  *   FIFO with no entry below it; in a folder the user may not enter or, not in the index, may not list; a file that
  *   changes at each of three reads; the index, or what decides the file's attributes, cannot be read; or git fails on a
- *   touched file or converts it by what is not worked out here:
- *   - a `filter` whose command is not Git LFS's own (`git-lfs filter-process`, `git-lfs clean -- %f`), or is, with no
- *     `git-lfs` on `PATH`, with a `lfs.extension.*` configured, or for a file under 1,024 bytes that names Git LFS and
- *     is no pointer;
+ *   touched file, as where the program of a `filter` with `required` fails on it, or converts it by what is not worked
+ *   out here:
+ *   - a `filter` with a command, on Windows or with {@link GitRepositoryOptions.filters} `false`: but Git LFS's own
+ *     (`git-lfs filter-process`, `git-lfs clean -- %f`) with `git-lfs` on `PATH`, no `lfs.extension.*` configured,
+ *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
+ *   - a `filter` that makes over 512 MiB of a file;
  *   - any `filter` where the system's config is not known: on Windows, or with no `git` on `PATH`, unless
  *     `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
  *   - a `working-tree-encoding` for a file over 128 MiB, and on Windows for any;

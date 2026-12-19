@@ -521,10 +521,13 @@ namespace fast_fs_hash {
     GitUncheckedEntries unchecked;
     /** Of a file of() has last called clean: its content is the entry's and its stat is not, as git compares them when
      *  built as it comes (without USE_NSEC: in whole seconds). Or called modified: git status alone lists it, as git
-     *  diff finds nothing in the FIFO there, nor in the entry. */
+     *  diff finds nothing in the FIFO or the empty file there (whatever a filter makes of that), nor in the entry. */
     bool touched = false;
     /** The file was another once read than its stat said: an answer of that read would be of two states. */
     bool moved = false;
+    /** Of a file of() called modified, under a filter with a program: git diff compares it once more, by what that then
+     *  says, and not before where its size is another. */
+    bool compares = false;
     bool asks = false;  // it may start a filter's program: one judge at a time, the files in the index's order
     /** A program must tell the file, and it may not ask. */
     bool deferred = false;
@@ -593,6 +596,7 @@ namespace fast_fs_hash {
       this->touched = false;
       this->moved = false;
       this->deferred = false;
+      this->compares = false;
       if (const uint8_t read = git_status_lstat_(path, this->folders, st, found); read != GIT_STATUS_CLEAN) {
         return read;
       }
@@ -639,11 +643,16 @@ namespace fast_fs_hash {
       if (otherSize && by.linesOnly() && by.lines == GitLineEnds::KEPT) {
         return GIT_STATUS_MODIFIED;
       }
+      this->compares = by.filter != nullptr && !by.pointer;
+      if (otherSize && this->compares && !this->asks) {
+        return GIT_STATUS_MODIFIED;
+      }
       Blob blob;
       if (!this->blob_(path, st, by, entry.oid, blob)) {
         return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
       }
       if (std::memcmp(blob.oid, entry.oid, oidSize) != 0) {
+        this->touched = st.size == 0 && !st.link && git_is_empty_blob_(entry.oid, oidSize);
         return GIT_STATUS_MODIFIED;
       }
       this->touched = resized || untrusted || entry.field(2) != st.mtimeSec ||
