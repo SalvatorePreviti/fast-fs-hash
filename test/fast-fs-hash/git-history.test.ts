@@ -129,22 +129,9 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
     expect(git.open(dir).resolveSync([first, first.slice(0, 7)])).toEqual([first, head]);
   });
 
-  it("leaves the forms that read a log or messages to git", () => {
+  it("leaves the forms that read messages to git", () => {
     const dir = names(formats).dir;
-    const revisions = [
-      "HEAD@{0}",
-      "@{1}",
-      "@{-1}",
-      "main@{1 day ago}",
-      "main@{2020-01-01 10:00:00}:a",
-      "HEAD@{0}~1",
-      // git takes these braces for the log's where the type is none the commit leads to
-      "@{0}^{blob}",
-      "HEAD@{0^{blob}",
-      ":/one",
-      "HEAD^{/one}",
-      "HEAD^{/a:b}",
-    ];
+    const revisions = [":/one", "HEAD^{/one}", "HEAD^{/a:b}", "@{0}^{/one}"];
     expect(git.open(dir).resolveSync(revisions)).toEqual(revisions.map(() => undefined));
   });
 
@@ -154,7 +141,7 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
     expect(git.open(dir).resolveSync([])).toEqual([]);
     expect(git.open(git.root).resolveSync(["HEAD"])).toBeNull();
     const full = names(formats).dir;
-    const revisions = ["HEAD", "none", "@{1}"];
+    const revisions = ["HEAD", "none", ":/one"];
     expect(await git.open(full).resolve(revisions)).toEqual(git.open(full).resolveSync(revisions));
   });
 
@@ -279,7 +266,7 @@ describe.each(FORMATS)("GitRepository.read, in %s", (_, formats) => {
       "none",
       first,
       "HEAD:none",
-      "@{1}",
+      ":/one",
     ];
     const read = git.open(dir).readSync(revisions)!;
     for (const [i, revision] of revisions.slice(0, -1).entries()) {
@@ -371,7 +358,7 @@ describe("GitRepository.tree", () => {
 
   it("gives null for no tree and for what is no name from the top", () => {
     const dir = names().dir;
-    for (const revision of ["of-blob", "HEAD:top", "none", "@{1}", "f".repeat(40)]) {
+    for (const revision of ["of-blob", "HEAD:top", "none", ":/one", "f".repeat(40)]) {
       expect(git.open(dir).treeSync(revision), revision).toBeNull();
     }
     for (const name of ["", "/", "/a", "/a/./b", "..", "a/../../a"]) {

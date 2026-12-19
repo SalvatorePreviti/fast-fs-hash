@@ -147,6 +147,30 @@ describe.each(FORMATS)("GitRepository's refs, %s", (_name, init) => {
     expect(await cases.expectRefs(dir, asked)).toHaveLength(9);
   });
 
+  it("find a full name below what each of git's rules puts before it, one missing beside it", async () => {
+    const { dir, one, two } = twoCommits(...init);
+    const tree = `${dir}-full`;
+    cases.git(dir, "worktree", "add", "-q", "--detach", tree, two);
+    const asked = ["refs/heads/none", "refs/heads/full", "refs/tags/none", "main"];
+    for (const ref of ["refs/", "tags/refs/", "heads/refs/", "remotes/refs/"].map((at) => `refs/${at}heads/full`)) {
+      for (const full of ref.startsWith("refs/remotes/") ? [ref, `${ref}/HEAD`] : [ref]) {
+        const expectFull = async () => {
+          for (const root of [dir, tree]) {
+            await cases.expectRefs(root, asked);
+            const found = cases.repository(root).refsSync(asked)!;
+            expect(found.map((own) => own?.name ?? null)).toEqual([null, full, null, "refs/heads/main"]);
+          }
+        };
+        cases.git(dir, "update-ref", full, one);
+        await expectFull();
+        cases.git(dir, "pack-refs", "--all");
+        await expectFull();
+        cases.git(dir, "update-ref", "-d", full);
+        expect(cases.repository(dir).refsSync(["refs/heads/full"])).toEqual([null]);
+      }
+    }
+  });
+
   it("keep those of each work tree apart, and find them from another by its name", async () => {
     const { dir, one, two } = twoCommits(...init);
     const trees = [dir, `${dir}-l1`, `${dir}-l2`];

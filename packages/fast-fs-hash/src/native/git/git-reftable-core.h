@@ -1,6 +1,6 @@
 /**
- * git-reftable-core.h — the refs a reftable directory holds (git's Documentation/technical/reftable): each table read
- * where a name needs it, by its index and its blocks' restarts.
+ * git-reftable-core.h — the refs a reftable directory holds and their logs (git's Documentation/technical/reftable):
+ * each table read where a name needs it, by its index and its blocks' restarts.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REFTABLE_CORE_H
@@ -9,7 +9,9 @@
 #include "core/NonCopyable.h"
 #include "git/git-files.h"
 #include "git/git-packed-refs-core.h"
+#include "libdeflate.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +35,15 @@ namespace fast_fs_hash {
     std::string text;
   };
 
+  /** What a reflog tells of one change of its ref; its ids are bytes, all 0 for none. */
+  struct GitLogEntry {
+    const uint8_t * from = nullptr;
+    const uint8_t * to = nullptr;
+    uint64_t time = 0;
+    int zone = 0;  // where it was made: +0130 is 130
+    std::string_view message;
+  };
+
   /** zlib's CRC-32. */
   inline uint32_t git_crc32_(const uint8_t * bytes, size_t size) noexcept {
     uint32_t crc = ~0U;
@@ -45,9 +56,13 @@ namespace fast_fs_hash {
     return ~crc;
   }
 
-  /** One table's refs in the order of their names, deletions too, from where seek() puts it. */
+  /** One table's refs in the order of their names, deletions too, from where seek() puts it; or the entries of their
+   *  logs, by the ref's name and a NUL, then the last first. */
   class GitReftable : NonCopyable {
    public:
+    /** Which records seek() goes to: the type of the blocks that hold them. */
+    enum class Section : uint8_t { REFS = 'r', LOGS = 'g' };
+
     /** False when `path` holds no table of this repository's object ids this reader knows. */
     bool open(const std::string & path, size_t oidSize) {
       // A stamp first, as opening a FIFO waits.
@@ -77,19 +92,25 @@ namespace fast_fs_hash {
         return false;
       }
       this->index_ = git_be64_(bytes + this->headerSize_);
+      this->logs_ = git_be64_(bytes + this->headerSize_ + 24);
+      this->logIndex_ = git_be64_(bytes + this->headerSize_ + 32);
       this->end_ = size - footerSize;
       return true;
     }
 
-    /** Whether all read so far was a table's. */
+    /** Whether all read since seek() was a table's. */
     bool valid() const noexcept { return this->valid_; }
 
-    /** To the first ref whose name is not below `name`: false past the last one. */
-    bool seek(std::string_view name) {
-      uint64_t position = 0;
-      if (this->index_ != 0) {
-        position = this->index_;
-        while (!this->load_(position, 'r')) {
+    /** To the first record of `section` whose name is not below `name`: false past the last one. */
+    bool seek(std::string_view name, Section section = Section::REFS) {
+      const bool logs = section == Section::LOGS;
+      const auto type = static_cast<uint8_t>(section);
+      this->valid_ = true;
+      const uint64_t index = logs ? this->logIndex_ : this->index_;
+      uint64_t position = logs ? this->logs_ : 0;
+      if (index != 0) {
+        position = index;
+        while (!this->load_(position, type)) {
           if (!this->valid_ || !this->load_(position, 'i')) {
             return this->valid_ = false;
           }
@@ -106,7 +127,7 @@ namespace fast_fs_hash {
           position = this->child_;
         }
       }
-      for (; this->load_(position, 'r'); position = this->next_) {
+      for (; this->load_(position, type); position = this->next_) {
         if (this->seekInBlock_(name)) {
           return true;
         }
@@ -118,7 +139,7 @@ namespace fast_fs_hash {
       if (this->record_()) {
         return true;
       }
-      if (!this->valid_ || !this->load_(this->next_, 'r')) {
+      if (!this->valid_ || !this->load_(this->next_, this->blockType_)) {
         return false;
       }
       this->key_.clear();
@@ -145,6 +166,12 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Whether the record says that what an older table holds by its name is gone. */
+    bool deletes() const noexcept { return this->type_ == 0; }
+
+    /** The log's entry, no deletion, asked as value(); its bytes are valid as long. */
+    const GitLogEntry & entry() const noexcept { return this->entry_; }
+
    private:
     static uint32_t be24_(const uint8_t * bytes) noexcept {
       return (static_cast<uint32_t>(bytes[0]) << 16U) | (static_cast<uint32_t>(bytes[1]) << 8U) | bytes[2];
@@ -169,19 +196,49 @@ namespace fast_fs_hash {
         return false;
       }
       const uint32_t size = be24_(block + head + 1);
-      // With the byte after it: a zero there pads the block to the table's block size.
-      block = size > left ? nullptr : this->at_(position, size < left ? size + 1 : size);
+      uint64_t stored = size;
+      if (type == static_cast<uint8_t>(Section::LOGS)) {
+        block = this->inflated_(position, head + 4, size, stored);
+      } else {
+        // With the byte after it: a zero there pads the block to the table's block size.
+        block = size > left ? nullptr : this->at_(position, size < left ? size + 1 : size);
+        stored =
+          block != nullptr && size < this->blockSize_ && size < left && block[size] == 0 ? this->blockSize_ : size;
+      }
       const size_t restarts = block == nullptr || size < head + 6 ? 0 : (block[size - 2] << 8U) | block[size - 1];
       if (restarts == 0 || (restarts * 3) + head + 6 > size) {
         return this->valid_ = false;
       }
       this->block_ = block;
-      this->indexes_ = type == 'i';
+      this->blockType_ = type;
       this->first_ = this->recordAt_ = head + 4;
       this->restarts_ = restarts;
       this->recordsEnd_ = size - 2 - (restarts * 3);
-      this->next_ = position + (size < this->blockSize_ && size < left && block[size] == 0 ? this->blockSize_ : size);
+      this->next_ = position + stored;
       return true;
+    }
+
+    /** The block of `size` bytes at `position`, of which zlib holds those after `head`; null when it does not read.
+     *  `stored`: what the block takes of the file. */
+    const uint8_t * inflated_(uint64_t position, size_t head, size_t size, uint64_t & stored) {
+      const uint64_t most = size + (size / 64) + 64;  // what zlib makes of bytes it cannot shrink
+      const uint64_t held = std::min<uint64_t>(this->end_ - position, most);
+      const uint8_t * const bytes = size < head ? nullptr : this->at_(position, held);
+      if (this->inflater_ == nullptr) {
+        this->inflater_.reset(::libdeflate_alloc_decompressor());
+      }
+      if (bytes == nullptr || this->inflater_ == nullptr) {
+        return nullptr;
+      }
+      this->inflatedBlock_.resize(size);
+      uint8_t * const to = this->inflatedBlock_.data();
+      std::memcpy(to, bytes, head);
+      size_t read = 0;
+      const bool whole = ::libdeflate_zlib_decompress_ex(
+                           this->inflater_.get(), bytes + head, held - head, to + head, size - head, &read, nullptr
+                         ) == LIBDEFLATE_SUCCESS;
+      stored = head + read;
+      return whole ? to : nullptr;
     }
 
     static bool varint_(const uint8_t *& at, const uint8_t * end, uint64_t & value) noexcept {
@@ -218,10 +275,17 @@ namespace fast_fs_hash {
       this->key_.resize(kept);
       this->key_.append(reinterpret_cast<const char *>(at), added);
       at += added;
+      if (this->blockType_ == static_cast<uint8_t>(Section::LOGS)) {
+        if (this->type_ > 1 || (this->type_ == 1 && !this->logged_(at, end))) {
+          return this->valid_ = false;
+        }
+        this->recordAt_ = static_cast<size_t>(at - this->block_);
+        return true;
+      }
       if (!varint_(at, end, number)) {  // of an index, the block's position; of a ref, its update
         return this->valid_ = false;
       }
-      if (this->indexes_) {
+      if (this->blockType_ == 'i') {
         this->child_ = number;
       } else {
         uint64_t size = this->type_ * this->oidSize_;
@@ -235,6 +299,34 @@ namespace fast_fs_hash {
         at += size;
       }
       this->recordAt_ = static_cast<size_t>(at - this->block_);
+      return true;
+    }
+
+    /** The log entry at `at`, moved past it: two ids, who made it, when, in which zone, and why. */
+    bool logged_(const uint8_t *& at, const uint8_t * end) noexcept {
+      if (static_cast<size_t>(end - at) < this->oidSize_ * 2) {
+        return false;
+      }
+      this->entry_.from = at;
+      this->entry_.to = at + this->oidSize_;
+      at += this->oidSize_ * 2;
+      uint64_t size = 0;
+      for (int text = 0; text < 2; ++text) {  // the name and the address
+        if (!varint_(at, end, size) || size > static_cast<uint64_t>(end - at)) {
+          return false;
+        }
+        at += size;
+      }
+      if (!varint_(at, end, this->entry_.time) || end - at < 2) {
+        return false;
+      }
+      this->entry_.zone = static_cast<int16_t>((at[0] << 8U) | at[1]);
+      at += 2;
+      if (!varint_(at, end, size) || size > static_cast<uint64_t>(end - at)) {
+        return false;
+      }
+      this->entry_.message = {reinterpret_cast<const char *>(at), static_cast<size_t>(size)};
+      at += size;
       return true;
     }
 
@@ -273,12 +365,21 @@ namespace fast_fs_hash {
       return this->recordAt_ >= this->first_ && this->recordAt_ < this->recordsEnd_;
     }
 
+    struct FreeInflater_ {
+      void operator()(libdeflate_decompressor * one) const noexcept { ::libdeflate_free_decompressor(one); }
+    };
+
     GitFileView view_;
     std::string key_;
+    GitLogEntry entry_;
+    std::unique_ptr<libdeflate_decompressor, FreeInflater_> inflater_;  // from the first block of logs on
+    std::vector<uint8_t> inflatedBlock_;
     const uint8_t * block_ = nullptr;
     const uint8_t * value_ = nullptr;
     uint64_t valueSize_ = 0;
     uint64_t index_ = 0;
+    uint64_t logs_ = 0;
+    uint64_t logIndex_ = 0;
     uint64_t end_ = 0;  // where the footer starts
     uint64_t next_ = 0;
     uint64_t child_ = 0;
@@ -290,7 +391,7 @@ namespace fast_fs_hash {
     size_t restarts_ = 0;
     uint32_t blockSize_ = 0;
     uint8_t type_ = 0;
-    bool indexes_ = false;
+    uint8_t blockType_ = 0;  // of the block read
     bool valid_ = true;
   };
 
@@ -328,19 +429,50 @@ namespace fast_fs_hash {
       return true;
     }
 
+    /** Whether a table names a ref that starts with `prefix`, one deleted since too; true where one cannot be read. */
+    bool mayHold(std::string_view prefix) {
+      return std::ranges::any_of(this->tables_, [&](const auto & table) {
+        return table->seek(prefix) ? table->name().starts_with(prefix) : !table->valid();
+      });
+    }
+
     /** Each ref whose name starts with `prefix` as `each(name, value)`, in their order; false as read(). */
     template <typename Each>
     bool each(std::string_view prefix, const Each & each) {
+      GitRefValue value;
+      return this->merge_(prefix, GitReftable::Section::REFS, [&](const GitReftable & table, std::string_view name) {
+        table.value(value);
+        if (value.kind != GitRefValue::Kind::ABSENT) {
+          each(name, value);
+        }
+        return true;
+      });
+    }
+
+    /** Each entry of the log of the ref `name`, the last first, until `each(entry)` is false; false as read(). One
+     *  with no id at all says that there is a log. */
+    template <typename Each>
+    bool eachLogged(std::string_view name, const Each & each) {
+      const std::string prefix = std::string(name) + '\0';
+      return this->merge_(prefix, GitReftable::Section::LOGS, [&](const GitReftable & table, std::string_view) {
+        return table.deletes() || each(table.entry());
+      });
+    }
+
+   private:
+    /** Each name of `section` that starts with `prefix`, in their order, as `each(table, name)` with the newest table
+     *  that holds it, until it is false; false when a table cannot be read. */
+    template <typename Each>
+    bool merge_(std::string_view prefix, GitReftable::Section section, const Each & each) {
       std::vector<GitReftable *> live;
       for (const auto & table : this->tables_) {
-        if (table->seek(prefix)) {
+        if (table->seek(prefix, section)) {
           live.push_back(table.get());
         } else if (!table->valid()) {
           return false;
         }
       }
       std::string name;
-      GitRefValue value;
       while (!live.empty()) {
         const GitReftable * newest = live.front();
         for (const GitReftable * const table : live) {
@@ -352,9 +484,8 @@ namespace fast_fs_hash {
           break;
         }
         name = newest->name();
-        newest->value(value);
-        if (value.kind != GitRefValue::Kind::ABSENT) {
-          each(std::string_view(name), value);
+        if (!each(*newest, std::string_view(name))) {
+          return true;
         }
         for (size_t i = 0; i < live.size();) {
           if (live[i]->name() != name || live[i]->next()) {
@@ -369,7 +500,6 @@ namespace fast_fs_hash {
       return true;
     }
 
-   private:
     bool openTables_(const std::string & directory, std::string_view list, size_t oidSize) {
       this->tables_.clear();
       if (!list.empty() && !list.ends_with('\n')) {

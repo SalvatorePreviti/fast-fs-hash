@@ -11,26 +11,9 @@ afterAll(() => cases.clean());
 
 type Env = GitCases["env"];
 
-/** The id git gives each of `revisions`, asked one by one in `root`, null where it fails: as GitRepository does. */
-async function expectRevisions(
-  root: string,
-  revisions: readonly string[],
-  env: Env = cases.env,
-  opens = true, // whether git takes the config
-): Promise<(string | null)[]> {
-  const ids = await Promise.all(
-    revisions.map(async (revision) => {
-      const said = await cases.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
-      return said?.toString().match(/^[0-9a-f]{40,64}$/m)?.[0] ?? null;
-    }),
-  );
-  const answer = cases.repository(root, env).resolveSync(revisions);
-  expect(answer !== null, root).toBe(opens);
-  const ours = answer ?? revisions.map(() => null);
-  const shown = (of: readonly (string | null | undefined)[]) => revisions.map((name, i) => `${name} = ${of[i]}`);
-  expect(shown(ours), root).toEqual(shown(ids));
-  return ids;
-}
+const isWindows = process.platform === "win32";
+
+const expectRevisions = cases.expectRevisions.bind(cases);
 
 const FILES = { a: "1\n", "a~1": "2\n", "d/e/f": "3\n", "d/g": "4\n" };
 
@@ -389,6 +372,46 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     expect(cases.repository(dir).resolveSync([":a", ":0:a", "HEAD"])).toEqual([undefined, undefined, id]);
   });
 
+  it("take the upstream of remote . from the one ref its name means, else from the name as it is", async () => {
+    const dir = cases.repo(FILES, ...init);
+    const [one, two, three] = [cases.commit(dir), cases.commit(dir), cases.commit(dir)];
+    const to: Record<string, string> = {
+      "refs/tags/refs/heads/one": one,
+      "refs/tags/refs/heads/two": one,
+      "refs/heads/refs/heads/two": two,
+      "refs/heads/there": three,
+      "refs/tags/refs/heads/there": one,
+      "refs/tags/short": one,
+      "refs/heads/tags/short": two,
+    };
+    cases.gitIn(
+      dir,
+      Object.entries(to)
+        .flatMap(([ref, id]) => `create ${ref} ${id}\n`)
+        .join(""),
+      "update-ref",
+      "--stdin",
+    );
+    cases.git(dir, "config", "branch.main.remote", ".");
+    const upstream = async (merge: string, warn: string) => {
+      cases.git(dir, "config", "branch.main.merge", merge);
+      const env = {
+        ...cases.env,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.warnAmbiguousRefs",
+        GIT_CONFIG_VALUE_0: warn,
+      };
+      return await expectRevisions(dir, ["@{u}", "@{u}@{0}"], env);
+    };
+    expect(await upstream("refs/heads/one", "true")).toEqual([one, null]);
+    expect(await upstream("refs/heads/two", "true")).toEqual([null, null]);
+    expect(await upstream("refs/heads/two", "false")).toEqual([one, two]);
+    expect(await upstream("refs/heads/there", "true")).toEqual([three, three]);
+    expect(await upstream("refs/heads/there", "false")).toEqual([three, three]);
+    expect(await upstream("tags/short", "true")).toEqual([one, two]);
+    expect(await upstream("tags/short", "false")).toEqual([one, null]);
+  });
+
   it("take where a branch is pushed from its remote, its refspecs and push.default", async () => {
     const rows: [string, string][] = [];
     for (const value of ["", "nothing", "matching", "simple", "upstream", "tracking", "current"]) {
@@ -548,5 +571,55 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     }
     await cases.expectDiff(dir, { from: "HEAD:./d", to: ":./a" });
     expect((await cases.expectDiff(dir, { from: "HEAD", to: "HEAD:./" }))?.length).toBe(0);
+  });
+});
+
+describe("GitRepository's revisions of one call", () => {
+  const overwrite = (path: string, change: (bytes: Buffer) => Buffer) => {
+    const bytes = change(readFileSync(path));
+    rmSync(path);
+    writeFileSync(path, bytes);
+  };
+  const tableOf = (dir: string) =>
+    `${dir}/.git/reftable/${readFileSync(`${dir}/.git/reftable/tables.list`, "utf8").split("\n")[0]}`;
+
+  const damaged = [
+    {
+      of: "a ref's file",
+      runs: !isWindows && process.getuid?.() !== 0,
+      init: [],
+      damage: (dir: string) => {
+        mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
+        writeFileSync(`${dir}/.git/refs/heads/z045`, "", { mode: 0 });
+      },
+    },
+    {
+      of: "a line of packed-refs",
+      runs: true,
+      init: [],
+      damage: (dir: string) =>
+        overwrite(`${dir}/.git/packed-refs`, (bytes) => Buffer.from(bytes.toString().replace(/^.(?=.*z045$)/m, "x"))),
+    },
+    {
+      of: "a block of a reftable",
+      runs: gitIs(45),
+      init: ["--ref-format=reftable"],
+      damage: (dir: string) => overwrite(tableOf(dir), (bytes) => bytes.fill(0xff, 1600, 1606)),
+    },
+  ].filter((row) => row.runs);
+
+  it.each(damaged)("are each told as alone, beside one read from $of that does not read", ({ init, damage }) => {
+    const dir = cases.repo(FILES, ...init);
+    const names = Array.from({ length: 120 }, (_, i) => `z${String(i).padStart(3, "0")}`);
+    cases.gitIn(dir, names.map((name) => `create refs/heads/${name} HEAD\n`).join(""), "update-ref", "--stdin");
+    cases.git(dir, "pack-refs", "--all");
+    const id = cases.git(dir, "rev-parse", "HEAD");
+    damage(dir);
+    const asked = ["main", ...names, "none", "HEAD", "main:a"];
+    const alone = asked.map((name) => cases.repository(dir).resolveSync([name])![0]);
+    expect([alone[0], alone.at(-2)]).toEqual([id, id]);
+    expect(alone).toContain(undefined);
+    expect(cases.repository(dir).resolveSync(asked)).toEqual(alone);
+    expect(cases.repository(dir).resolveSync([...asked].reverse())).toEqual([...alone].reverse());
   });
 });

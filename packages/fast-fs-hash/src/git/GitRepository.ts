@@ -617,8 +617,8 @@ export class GitRepository {
   /**
    * The ref each of `names` means to git, in their order, looked up as `git rev-parse` does: itself (`HEAD`,
    * `worktrees/NAME/HEAD`), then below `refs/`, `refs/tags/`, `refs/heads/` and `refs/remotes/`, then a remote's
-   * `HEAD`; `@` is `HEAD`; a name that starts with `refs/` is that ref alone. A symbolic ref that leads to none (`HEAD`
-   * of a new repository) is given, its `oid` `null`, where no other answers.
+   * `HEAD`, one that starts with `refs/` too; `@` is `HEAD`. A symbolic ref that leads to none (`HEAD` of a new
+   * repository) is given, its `oid` `null`, where no other answers.
    *
    * A ref is `null` where there is none: for an object id, an expression (`main~2`), a name git refuses, or a ref that
    * holds no object id. The object is not looked for. The whole answer is `null` also where the repository's own config
@@ -765,13 +765,17 @@ export class GitRepository {
   /**
    * The full id of the object each of `revisions` names, as `git rev-parse --verify` reads one: a ref, a full or short
    * id, `HEAD~2`, `v1^{commit}`, `main@{upstream}`, `main@{push}`, `v1-2-g1a2b3c4` (as `git describe` names a commit),
-   * `main:packages/a`, `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other
-   * way, to an id's first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git
-   * names no object by it, as a short id of several; `undefined`: only git can tell, as for `@{1}` or `@{-1}`, which
-   * read a reflog, `:/text`, or an object or an index that does not read. `@{upstream}`, `@{push}` and a short id of
-   * several objects are `undefined` also where the config cannot be read as {@link config} reads it or git refuses a
-   * value of it, the first two where the remote is one of `.git/remotes` or `.git/branches`, or
-   * `transfer.credentialsInUrl` is `die` and a URL of it has an `@`.
+   * by a reflog `main@{1}`, `main@{2.days.ago}` and `@{-1}` (the branch checked out before), `main:packages/a`,
+   * `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other way, to an id's
+   * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
+   * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
+   * `:/text`, or an object, an index, a file of the refs or a reflog that does not read. `@{upstream}`, `@{push}` and a
+   * short id of several objects are `undefined` also where the config cannot be read as {@link config} reads it or git
+   * refuses a value of it, the first two where the remote is one of `.git/remotes` or `.git/branches`, or
+   * `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is read as git reads one, from the clock
+   * back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038) or later, where it counts back more
+   * than 2^31 seconds (68 years) in weeks or less, has a larger number that is no time in seconds from 1970 to 2099, or
+   * is in the local time zone with `TZ` of `env` not the process's own (on Windows: set).
    *
    * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
    * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,

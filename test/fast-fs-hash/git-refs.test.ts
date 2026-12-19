@@ -388,13 +388,22 @@ describe("GitRepository.refs, refList and worktrees", () => {
     expect(await new GitRepository({ root: join(TMP_DIR, "none"), env: ENV }).refList()).toBeNull();
   });
 
-  it("take refs/ names for that ref alone, an expression and an object id for no ref", () => {
+  it("look a refs/ name up by each rule, and take an expression and an object id for no ref", () => {
     const { dir, oid } = repo();
     git(dir, "update-ref", "refs/heads/refs/heads/deep", oid);
     git(dir, "update-ref", `refs/heads/${oid}`, oid);
-    const names = ["refs/heads/deep", "main~0", "main^{commit}", oid, "refs/heads/refs/heads/deep", `heads/${oid}`];
+    const names = [
+      "refs/heads/deep",
+      "refs/heads/none",
+      "main~0",
+      "main^{commit}",
+      oid,
+      "refs/heads/refs/heads/deep",
+      `heads/${oid}`,
+    ];
 
     expect(new GitRepository({ root: dir, env: ENV }).refsSync(names)!.map((ref) => ref?.name ?? null)).toEqual([
+      "refs/heads/refs/heads/deep",
       null,
       null,
       null,
@@ -537,6 +546,16 @@ describe("GitRepository.refs, refList and worktrees", () => {
     chmodSync(shut, 0o700);
 
     expect(listed).toBeNull();
+  });
+
+  it.skipIf(isWindows || process.getuid?.() === 0)("answer null where a rule's folder cannot be searched", () => {
+    const { dir, git: gitDir } = repo();
+    const tags = join(gitDir, "refs/tags");
+    chmodSync(tags, 0);
+    const found = new GitRepository({ root: dir, env: ENV }).refsSync(["refs/heads/none"]);
+    chmodSync(tags, 0o700);
+
+    expect(found).toBeNull();
   });
 
   it("read packed-refs of every writer: sorted, unsorted, with no header, with no peeled line", () => {

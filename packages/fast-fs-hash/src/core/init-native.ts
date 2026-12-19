@@ -82,6 +82,10 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   alternates: string | undefined;
   /** Whether git reads refs/replace; `null`: it reads other refs in their place. */
   replaced: boolean | null;
+  /** TZ. */
+  timeZone: string | undefined;
+  /** GIT_TEST_DATE_NOW. */
+  dateNow: string | undefined;
   /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's; empty when unset. */
   otherOwner: string;
   /** SUDO_UID: whose repositories root opens beside its own; empty when unset. */

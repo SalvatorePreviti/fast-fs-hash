@@ -703,6 +703,9 @@ with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJEC
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
 
+A revision is whatever git takes for one but `:/text` and `^{/text}`: `HEAD~2`, `main@{upstream}`, `v1^{commit}`,
+`main:src/a.ts`, `:2:a`, and by the reflog `main@{1}`, `main@{yesterday}` or `@{-1}`, the branch checked out before.
+
 There is no answer where
 
 - `root` is no folder or in no repository, or the repository has a format or an extension this library does not read;
