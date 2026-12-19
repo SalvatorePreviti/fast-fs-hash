@@ -97,7 +97,7 @@ namespace fast_fs_hash {
 
   /** Puts full ids in place of the names in `options`, the merge base's where it is asked for; false where git diff
    *  fails on them or only git can tell. */
-  inline bool git_diff_resolve_(const GitRepositoryObjects & objects, GitDiffOptions & options) {
+  inline bool git_diff_resolve_(GitRepository & repository, GitRepositoryObjects & objects, GitDiffOptions & options) {
     uint8_t oid[GIT_OID_MAX];
     const bool named = !options.from.empty();
     const bool two = options.side == GitDiffSide::REVISION;
@@ -117,12 +117,11 @@ namespace fast_fs_hash {
       return true;
     }
     const GitSettings & settings = *objects.settings;
-    GitRefStore refs(settings);
-    GitCommitTable commits(*objects.store);
-    GitRevisions revisions(refs, *objects.store, commits);
-    if (!commits.open(settings.place->commonDir, settings.config.commitGraph)) {
+    GitRevisions revisions(repository, objects);
+    if (!revisions.open()) {
       return false;
     }
+    GitCommitTable & commits = revisions.commits();
     const auto resolve = [&](std::string & revision) {
       if (revisions.resolve(revision, oid) != GitFound::YES) {
         return false;

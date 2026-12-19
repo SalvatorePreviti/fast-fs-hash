@@ -1174,7 +1174,24 @@ describe("GitRepository.shortId", () => {
     const dir = init();
     const ids = commit(dir, history(6, 3));
     git(dir, ["replace", ids[0]!, ids[1]!]);
-    expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(ids[0]!)).toBe(short(dir, ids[0]!));
+    const repository = new GitRepository({ root: dir, env: ENV });
+    expect(repository.shortIdSync(ids[0]!)).toBe(short(dir, ids[0]!));
+    expect(repository.shortIdSync("HEAD")).toBeNull();
+  });
+
+  it("gives that of a name, but where history is read elsewhere", () => {
+    const dir = init();
+    const id = commit(dir, history(6, 3))[0]!;
+    git(dir, ["tag", "-a", "v1", "-m", "v1", id]);
+    const given = (revision: string, env = ENV) => new GitRepository({ root: dir, env }).shortIdSync(revision);
+    const revisions = ["HEAD", "v1", "v1^{}", "main~1", "HEAD:", "gone", ""];
+    const expected = revisions.map((revision) => {
+      const said = spawnSync("git", ["rev-parse", "--short", "--verify", "-q", revision], { cwd: dir, env: ENV });
+      return said.stdout.toString().trim() || null;
+    });
+    expect(revisions.map((revision) => given(revision))).toEqual(expected);
+    const elsewhere = { ...ENV, GIT_SHALLOW_FILE: join(dir, "none") };
+    expect([given("HEAD", elsewhere), given(id, elsewhere)]).toEqual([null, short(dir, id)]);
   });
 
   it.each([
@@ -1193,7 +1210,6 @@ describe("GitRepository.shortId", () => {
   it("gives null for no full id and for a core.abbrev git refuses", () => {
     const dir = init();
     const id = commit(dir, history(7, 3))[0]!;
-    expect(new GitRepository({ root: dir, env: ENV }).shortIdSync("HEAD")).toBeNull();
     expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(id.slice(1))).toBeNull();
     const refused = (env: typeof ENV) => {
       for (const [length, arg] of [

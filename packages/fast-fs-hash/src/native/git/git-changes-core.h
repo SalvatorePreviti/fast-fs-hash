@@ -352,7 +352,8 @@ namespace fast_fs_hash {
         return false;
       }
       this->copies_.emplace(this->repository_, settings);
-      if (!(this->forDiff_ ? git_diff_resolve_(this->objects_, this->diff_) : git_head_(*settings, this->diff_.from))) {
+      if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
+                           : git_head_(*settings, this->diff_.from))) {
         return false;
       }
       this->diff_.fromNothing = this->diff_.from.empty();
