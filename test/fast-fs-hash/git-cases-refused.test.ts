@@ -237,8 +237,11 @@ describe("safe.bareRepository", () => {
       await expectOpened(within, by("=explicit"), true, within);
       await expectOpened(within, by("=bogus"), false, within);
     }
-    for (const value of ["", "=", "=Explicit", "=true"]) {
+    const unknown = ["=", "=Explicit", "=true"];
+    for (const value of unknown) {
       await expectOpened(`${dir}-b`, by(value), false, value);
+    }
+    for (const value of ["", ...unknown]) {
       await expectOpened(dir, by(value), true, value);
       await expectOpened(`${dir}-l`, by(value), true, value);
     }
@@ -251,6 +254,14 @@ describe("safe.bareRepository", () => {
       true,
       "the last one",
     );
+  });
+
+  it("turns down a bare repository for a key of no value, where git crashes", () => {
+    const dir = cases.repo({ a: "a" });
+    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
+    const env = { ...cases.env, GIT_CONFIG_PARAMETERS: "'safe.barerepository'" };
+    const repository = cases.repository(`${dir}-b`, env);
+    expect([repository.infoSync(), repository.refsSync(["HEAD"]), repository.configSync()]).toEqual([null, null, null]);
   });
 
   it("is not read from the repository's own config, and from the user's again once that moves", async () => {

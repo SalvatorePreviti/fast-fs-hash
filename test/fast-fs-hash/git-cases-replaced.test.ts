@@ -111,7 +111,8 @@ async function expectHistory(
   const lines = async (...args: string[]) => (await ask(...args))?.split("\n").filter(Boolean) ?? null;
   const repository = cases.repository(root, env);
   const parsed = async (options: readonly string[], asked: readonly string[]) => {
-    const all = apart ? null : await lines("rev-parse", ...options, ...asked); // ends at one that names nothing
+    // Ends at one that names nothing, and takes but one with an option
+    const all = apart || options.length > 0 ? null : await lines("rev-parse", ...options, ...asked);
     return all?.length === asked.length
       ? all
       : Promise.all(

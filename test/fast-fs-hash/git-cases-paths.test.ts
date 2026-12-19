@@ -101,14 +101,16 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
     const dir = linkedRepo();
     const ways = [dir, `${dir}-by`];
     const paths = ways.flatMap((way) => BELOW.map((name) => `${way}${name}`));
-    for (const root of [...ways, `${dir}/a`, `${dir}-by/a`, `${dir}-in`]) {
-      const says = await cases.expectPlaced(root, paths);
-      expect([says[`${dir}/a/f`], says[`${dir}-by/a/f`], says[`${dir}-by`]]).toEqual([
-        [false, "own", "clean"],
-        [false, "own", "clean"],
-        [false, "all", "tracked"],
-      ]);
-    }
+    await Promise.all(
+      [...ways, `${dir}/a`, `${dir}-by/a`, `${dir}-in`].map(async (root) => {
+        const says = await cases.expectPlaced(root, paths);
+        expect([says[`${dir}/a/f`], says[`${dir}-by/a/f`], says[`${dir}-by`]]).toEqual([
+          [false, "own", "clean"],
+          [false, "own", "clean"],
+          [false, "all", "tracked"],
+        ]);
+      }),
+    );
   });
 
   it("is outside through a link to a folder below the top, beside it, above it or where nothing is", async () => {
@@ -170,15 +172,17 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       repository.isIgnoredSync([path])[0],
     ]);
     expect(alone.map(([state]) => state)).toEqual(Object.values(states));
-    for (const order of [paths, Array.from(paths).reverse()]) {
-      const [found, marks, ignored] = await Promise.all([
-        repository.status(order),
-        repository.attribute(order, "k"),
-        repository.isIgnored(order),
-      ]);
-      const at = paths.map((path) => order.indexOf(path));
-      expect(at.map((i) => [found[i], marks[i], ignored[i]])).toEqual(alone);
-    }
+    await Promise.all(
+      [paths, Array.from(paths).reverse()].map(async (order) => {
+        const [found, marks, ignored] = await Promise.all([
+          repository.status(order),
+          repository.attribute(order, "k"),
+          repository.isIgnored(order),
+        ]);
+        const at = paths.map((path) => order.indexOf(path));
+        expect(at.map((i) => [found[i], marks[i], ignored[i]])).toEqual(alone);
+      }),
+    );
   });
 
   it.skipIf(isWindows)(
@@ -189,13 +193,15 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       symlinkSync("gone", `${dir}/a/dangling`);
       const names = ["/a/up", "/a/up/", "/a/up/changed", "/a/up/a/f", "/a/dangling", "/a/dangling/x"];
       const paths = [dir, `${dir}-by`].flatMap((way) => names.map((name) => `${way}${name}`));
-      for (const root of [dir, `${dir}/a/up`, `${dir}-by/a/up`, `${dir}-by/a/up/a`]) {
-        const says = await cases.expectPlaced(root, paths);
-        expect([says[`${dir}-by/a/up`], says[`${dir}-by/a/up/changed`]]).toEqual([
-          [false, "a", "untracked"],
-          [null, "all", "unknown"],
-        ]);
-      }
+      await Promise.all(
+        [dir, `${dir}/a/up`, `${dir}-by/a/up`, `${dir}-by/a/up/a`].map(async (root) => {
+          const says = await cases.expectPlaced(root, paths);
+          expect([says[`${dir}-by/a/up`], says[`${dir}-by/a/up/changed`]]).toEqual([
+            [false, "a", "untracked"],
+            [null, "all", "unknown"],
+          ]);
+        }),
+      );
     },
   );
 
@@ -203,10 +209,12 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
     const dir = linkedRepo();
     const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: `${dir}-by` };
     const paths = [dir, `${dir}-by`].flatMap((way) => ["", "/a/f", "/a/x.log", "/changed"].map((name) => way + name));
-    for (const root of [dir, cases.dir]) {
-      const says = await cases.expectPlaced(root, paths, env);
-      expect(says[`${dir}/a/f`]).toEqual([false, "own", "clean"]);
-    }
+    await Promise.all(
+      [dir, cases.dir].map(async (root) => {
+        const says = await cases.expectPlaced(root, paths, env);
+        expect(says[`${dir}/a/f`]).toEqual([false, "own", "clean"]);
+      }),
+    );
   });
 
   it.each(["true", "false"])(
@@ -257,14 +265,16 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       const ways = ["né", "né".normalize("NFD"), "by"].map((way) => base + way);
       const paths = ways.flatMap((way) => ["é", "é".normalize("NFD")].map((name) => `${way}/${name}/f`));
       const isFound = precomposes === "true" ? [true, true, form === "NFC"] : [form === "NFC", form === "NFD", true];
-      for (const root of ways) {
-        const says = await cases.expectPlaced(root, paths);
-        // By the link the top has the name its target is written with, which git composes not
-        expect(
-          [0, 2, 4].map((i) => says[paths[i]!]),
-          root,
-        ).toEqual(isFound.map((found) => (found ? [false, "own", "clean"] : [null, null, "unknown"])));
-      }
+      await Promise.all(
+        ways.map(async (root) => {
+          const says = await cases.expectPlaced(root, paths);
+          // By the link the top has the name its target is written with, which git composes not
+          expect(
+            [0, 2, 4].map((i) => says[paths[i]!]),
+            root,
+          ).toEqual(isFound.map((found) => (found ? [false, "own", "clean"] : [null, null, "unknown"])));
+        }),
+      );
     },
   );
 

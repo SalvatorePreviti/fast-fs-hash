@@ -325,24 +325,22 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
 
 /** info() as git rev-parse tells it, null where git fails. */
 async function gitInfo(root: string, env: Env): Promise<GitRepositoryInfo | null> {
-  const [found, top] = await Promise.all([
-    said(
-      root,
-      env,
-      "rev-parse",
-      "--absolute-git-dir",
-      "--git-common-dir",
-      "--is-bare-repository",
-      "--show-object-format",
-    ),
-    said(root, env, "rev-parse", "--show-toplevel"),
-  ]);
-  if (found.code !== 0) {
+  const told = await said(
+    root,
+    env,
+    "rev-parse",
+    "--absolute-git-dir",
+    "--git-common-dir",
+    "--is-bare-repository",
+    "--show-object-format",
+    "--show-toplevel", // last: git fails at it alone where there is none, what it says of the others printed
+  );
+  const [gitDir, commonDir, bare, objectFormat, top] = told.out.split("\n");
+  if (objectFormat === undefined) {
     return null;
   }
-  const [gitDir, commonDir, bare, objectFormat] = found.out.split("\n");
   return {
-    top: top.code === 0 ? top.out.trim() : null,
+    top: top || null,
     gitDir: gitDir!,
     commonDir: isAbsolute(commonDir!) ? commonDir! : resolve(root, commonDir!).replaceAll("\\", "/"),
     bare: bare === "true",

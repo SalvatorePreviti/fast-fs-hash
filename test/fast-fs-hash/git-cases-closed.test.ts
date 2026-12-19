@@ -1,0 +1,141 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, renameSync, unlinkSync } from "node:fs";
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { FORMATS, GitCases } from "./_git-cases";
+
+const cases = new GitCases("git-cases-closed");
+const isWindows = process.platform === "win32";
+
+afterAll(() => cases.clean());
+
+/** What lists a change each in its way, and the one that reads the files. */
+const LISTS = [{ format: "raw" }, { format: "name-status" }, { format: "numstat" }, { format: "hunks" }] as const;
+
+const CLOSED = ["t", "shut", "ig", "u/shut", "nest", "p"];
+
+/** Names in those folders: files, folders and neither, with a `/` and without, alone, together and beside others. */
+const BELOW: readonly (readonly string[])[] = [
+  ...["shut/q", "shut/in", "shut/in/z", "shut/none", "ig/q", "ig/in", "ig/in/z", "t/left", "t/kept", "nest/f"].flatMap(
+    (name) => [[name], [`${name}/`]],
+  ),
+  ["u/shut/z", "u/v"],
+  ["shut/q", "shut/in"],
+  ["shut/in/", "shut/in/z"],
+  ["shut/in/z", "top/"],
+  ["u/shut", "u/shut/z"],
+  ["ig/q", "new"],
+];
+
+describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", (_name, init) => {
+  /** Entries of every kind in `t`, names not in the index in and beside the folders of CLOSED. */
+  function closable(): string {
+    const inner = cases.repo({ f: "1\n" }, ...init);
+    const dir = cases.init(...init);
+    cases.puts(dir, { ".gitignore": "ig/\n*.o\n", top: "1\n", "t/both": "1\n", "t/staged": "1\n", "t/out": "1\n" });
+    cases.puts(dir, { "t/kept": "1\n", "t/changed": "1\n", "t/gone": "1\n", "p/k": "1\n", "p/in/k": "1\n" });
+    renameSync(inner, `${dir}/t/sub`);
+    cases.commit(dir);
+    cases.puts(dir, { "t/changed": "other\n", "t/staged": "2\n", "t/added": "1\n", "t/meant": "1\n", "t/left": "1\n" });
+    unlinkSync(`${dir}/t/gone`);
+    cases.git(dir, "add", "t/staged", "t/added");
+    cases.git(dir, "add", "--intent-to-add", "t/meant");
+    cases.git(dir, "rm", "-q", "--cached", "t/out");
+    const ids = ["o", "a", "b"].map((text) => cases.blob(dir, text));
+    const zero = ids[0]!.replaceAll(/./g, "0");
+    const stages = ids.map((id, i) => `100644 ${id} ${i + 1}\tt/both\n`).join("");
+    cases.gitIn(dir, `0 ${zero}\tt/both\n${stages}`, "update-index", "--index-info");
+    cases.puts(dir, { "shut/q": "", "shut/q.o": "", "shut/in/z": "", "ig/q": "", "ig/in/z": "" });
+    cases.puts(dir, { "u/shut/z": "", "u/v": "", "p/in/new": "", new: "", moved: "a" });
+    cases.git(dir, "add", "--intent-to-add", "moved"); // as our side of t/both
+    cases.git(dir, "init", "-q", "nest");
+    cases.puts(dir, { "nest/f": "" });
+    return dir;
+  }
+
+  /** `closed`: a mode, or an entry of macOS' access control lists. */
+  async function expectClosed(dir: string, closed: number | string): Promise<void> {
+    const paths = CLOSED.map((name) => `${dir}/${name}`);
+    const modes = (to: number) => paths.forEach((path) => chmodSync(path, to));
+    const namesAlone = closed === 0o444 || closed === "everyone deny search";
+    if (typeof closed === "number") {
+      modes(closed);
+    } else {
+      execFileSync("/bin/chmod", ["+a", closed, ...paths]);
+    }
+    try {
+      const sets = [undefined, ["shut"], ["u"], ["t"], ["t/kept"], ["nest"], ["shut/q"], ["u/shut/z"]];
+      // git add fails where it sees but a file's name
+      const forms = [...LISTS, { renames: true }, ...(namesAlone ? [] : [{ untracked: true }])];
+      await Promise.all(
+        sets.flatMap((folders) => [
+          cases.expectUntracked(dir, folders),
+          cases.expectChanges(dir, folders),
+          cases.expectChanges(dir, folders, { renames: true }),
+          cases.expectTracked(dir, { folders }),
+          cases.expectForms(dir, { folders }, forms),
+        ]),
+      );
+      cases.git(dir, "config", "status.renames", "copies");
+      await cases.expectChanges(dir, undefined, { renames: true });
+      cases.git(dir, "config", "--unset", "status.renames");
+      await Promise.all(
+        BELOW.map(async (folders) => {
+          await cases.expectUntracked(dir, folders);
+          await cases.expectChanges(dir, folders);
+        }),
+      );
+      const repository = cases.repository(dir);
+      expect(await repository.untracked()).toEqual(repository.untrackedSync());
+      expect(await repository.changes()).toEqual(repository.changesSync());
+      expect(await repository.diff()).toEqual(repository.diffSync());
+      await cases.expectIgnored(dir, ["shut/q", "shut/q.o", "ig/q", "t/kept", "nest/f", "nest/f.o"]);
+      if (!namesAlone) {
+        const names = ["shut/q", "shut/in/z", "u/shut/z", "ig/q", "u/v", "new"];
+        const listed = names.map((name) => cases.git(dir, "ls-files", "--others", "-z", "--", name) === `${name}\0`);
+        expect(repository.statusSync(names.map((name) => `${dir}/${name}`))).toEqual(
+          listed.map((is) => (is ? "untracked" : "unknown")),
+        );
+      }
+    } finally {
+      if (typeof closed === "string") {
+        execFileSync("/bin/chmod", ["-N", ...paths]);
+      }
+      modes(0o755);
+    }
+  }
+
+  it.skipIf(isWindows || process.getuid?.() === 0).each([
+    ["it may not enter", 0],
+    ["it may list alone", 0o444],
+    ["it may enter alone", 0o111],
+    ...(process.platform === "darwin"
+      ? ([
+          ["an access control list denies it to list", "everyone deny list"],
+          ["an access control list denies it to enter", "everyone deny search"],
+        ] as const)
+      : []),
+  ] as const)("passes over one %s as git does", async (_title, closed) => {
+    const dir = closable();
+    await expectClosed(dir, closed);
+    cases.git(dir, "reset", "-q", "--hard");
+    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
+    const linked = `${dir}-l`;
+    cases.puts(linked, { "shut/q": "", "ig/q": "", "u/shut/z": "", "nest/f": "", "t/kept": "2\n" });
+    cases.git(linked, "update-index", "--split-index");
+    await expectClosed(linked, closed);
+  });
+
+  it.skipIf(isWindows || process.getuid?.() === 0)("status() says unknown there, and the rest as ever", () => {
+    const dir = closable();
+    chmodSync(`${dir}/t`, 0);
+    try {
+      const names = ["t/kept", "t/changed", "t/gone", "t/sub", "t/left", "top", "new"];
+      const states = cases.repository(dir).statusSync(names.map((name) => `${dir}/${name}`));
+      expect(states).toEqual([...names.slice(0, 5).map(() => "unknown"), "clean", "untracked"]);
+    } finally {
+      chmodSync(`${dir}/t`, 0o755);
+    }
+  });
+});

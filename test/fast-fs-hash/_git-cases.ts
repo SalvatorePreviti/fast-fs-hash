@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import type {
   GitConfigEntry,
   GitConfigOptions,
+  GitDiffFormat,
   GitDiffOptions,
   GitFileStatus,
   GitRef,
@@ -17,7 +18,7 @@ import { expect } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
 import type { Env } from "./_run-git";
-import { askGit, GitKilled, runGit } from "./_run-git";
+import { askGit, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 /** Where a question is asked: the folder git is started in, default the repository's, and its environment. */
@@ -56,6 +57,9 @@ const CHANGE_STATES: Readonly<Record<string, GitFileStatus>> = {
   "!!": "ignored",
 };
 
+/** A revision that rev-parse may print as more ids than one, or as none, where it is not asked to verify it. */
+const ALONE = /^[-^]|\.\.|\^[@!-]|^$/;
+
 const UNTRACKED_FORMS: readonly GitUntrackedOptions[] = [
   {},
   { directory: true },
@@ -71,6 +75,15 @@ const literals = (folders: readonly string[] | undefined): string[] =>
   folders === undefined ? [] : ["--", ...folders.map((name) => `:(top,literal)${name}`)];
 
 const namesOf = (listed: Buffer): string[] => listed.toString().split("\0").slice(0, -1);
+
+/** The entries of git status before those of files not tracked, a rename's being two. */
+function trackedChanges(entries: readonly string[]): string[] {
+  let end = 0;
+  while (end < entries.length && !entries[end]!.startsWith("?? ")) {
+    end += /[RC]/.test(entries[end]!.slice(0, 2)) ? 2 : 1;
+  }
+  return entries.slice(0, end);
+}
 
 const zeroEnded = (names: readonly string[]): string => names.map((name) => `${name}\0`).join("");
 
@@ -120,22 +133,15 @@ export class GitCases {
     return runGit(cwd, args, { env: this.env, input }).toString().trimEnd();
   }
 
-  /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no, or where it crashes,
-   *  as one does at a safe.bareRepository of no value. */
+  /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. One that a signal ends
+   *  fails the test, so that no state is one git crashes at. */
   public async ask(cwd: string, args: readonly string[], env: Env = this.env, input?: string): Promise<Buffer | null> {
     const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
-    try {
-      const { code, out, said } = await askGit(cwd, args, { env: own, input });
-      if (code === 0 || code === 1) {
-        return out;
-      }
-      this.failure = `git ${args.join(" ")}: exit ${code}: ${said}`;
-    } catch (error) {
-      if (!(error instanceof GitKilled)) {
-        throw error;
-      }
-      this.failure = error.message;
+    const { code, out, said } = await askGit(cwd, args, { env: own, input });
+    if (code === 0 || code === 1) {
+      return out;
     }
+    this.failure = `git ${args.join(" ")}: exit ${code}: ${said}`;
     return null;
   }
 
@@ -189,13 +195,12 @@ export class GitCases {
   ): Promise<GitFileStatus[] | null> {
     const diff = ["diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-status", "-z"];
     const others = ["ls-files", "-z", "--others"];
-    const [changes, entries, untracked, left] = await Promise.all([
+    const [changes, listed, left] = await Promise.all([
       this.ask(dir, diff, env),
-      this.ask(dir, ["ls-files", "-z"], env),
-      this.ask(dir, others, env),
+      this.ask(dir, ["ls-files", "-z", "-t", "--cached", "--others"], env), // "? " before the name of an untracked one
       ignored ? this.ask(dir, [...others, "--ignored", "--exclude-standard"], env) : Buffer.alloc(0),
     ]);
-    if (changes === null || entries === null || untracked === null || left === null) {
+    if (changes === null || listed === null || left === null) {
       return null;
     }
     const changed = new Map<string, GitFileStatus>();
@@ -206,9 +211,15 @@ export class GitCases {
         changed.set(fields[i + 1]!, DIFF_STATES[fields[i]!]!);
       }
     }
-    const tracked = new Set(namesOf(entries));
+    const namesIn = (untracked: boolean) =>
+      new Set(
+        namesOf(listed)
+          .filter((line) => line.startsWith("? ") === untracked)
+          .map((line) => line.slice(2)),
+      );
+    const tracked = namesIn(false);
     const folders = new Set(Array.from(tracked).flatMap((name) => parents(name)));
-    const unknown = new Set(namesOf(untracked));
+    const unknown = namesIn(true);
     const out = new Set(namesOf(left));
     return names.map((name) => {
       const state = changed.get(name);
@@ -248,16 +259,15 @@ export class GitCases {
   /** Expects git's tracked names, with and without their entries, and gives them. */
   public async expectTracked(dir: string, options: GitTrackedOptions = {}, asked: Asked = {}): Promise<string[]> {
     const { root = dir, env = this.env } = asked;
-    const forms = [options, { ...options, stage: true }];
-    const says = await Promise.all(
-      forms.map((form) =>
-        this.ask(dir, ["ls-files", "-z", ...(form.stage ? ["-s"] : []), ...literals(options.folders)], env),
-      ),
-    );
+    const said = await this.ask(dir, ["ls-files", "-z", "-s", ...literals(options.folders)], env);
+    const names = said && namesOf(said).map((entry) => entry.slice(entry.indexOf("\t") + 1));
     const repository = this.repository(root, env);
-    const texts = says.map((said) => said?.toString() ?? null);
-    expect(forms.map((form) => repository.trackedSync(form)?.toString() ?? null)).toEqual(texts);
-    return says[0] === null ? [] : namesOf(says[0]!);
+    const forms = [options, { ...options, stage: true }];
+    expect(forms.map((form) => repository.trackedSync(form)?.toString() ?? null)).toEqual([
+      names && zeroEnded(names),
+      said?.toString() ?? null,
+    ]);
+    return names ?? [];
   }
 
   /** Expects the entries git compares with nothing on disk, and gives them. */
@@ -271,7 +281,14 @@ export class GitCases {
   /** Expects git's untracked names in every form of the list, and gives those of each form. */
   public async expectUntracked(dir: string, folders?: readonly string[], asked: Asked = {}): Promise<string[][]> {
     const { root = dir, env = this.env } = asked;
-    const says = await Promise.all(UNTRACKED_FORMS.map((form) => this.ask(dir, untrackedArgs(form, folders), env)));
+    const asks = (form: GitUntrackedOptions) => this.ask(dir, untrackedArgs(form, folders), env);
+    const [first, ...others] = UNTRACKED_FORMS;
+    const told = await Promise.all(others.map(asks));
+    // The first form lists what no rule leaves out: of every name, those not among the ignored
+    const [, left, , every] = told;
+    const ignored = left && new Set(namesOf(left));
+    const kept = ignored && every && namesOf(every).filter((name) => !ignored.has(name));
+    const says = [kept ? Buffer.from(zeroEnded(kept)) : await asks(first!), ...told];
     const repository = this.repository(root, env);
     const rows = (lists: readonly (Buffer | null)[]) =>
       lists.map((list, i) => [JSON.stringify(UNTRACKED_FORMS[i]), list?.toString() ?? null]);
@@ -291,38 +308,103 @@ export class GitCases {
     const literal = pathspecs === undefined ? ["--literal-pathspecs"] : [];
     const status = [...literal, "status", "--porcelain", "-z", ...(renames ? [] : ["--no-renames"])];
     const names = pathspecs ?? folders ?? [];
-    const says = await Promise.all(
-      UNTRACKED_MODES.map((untracked) =>
-        this.ask(dir, [...status, `--untracked-files=${untracked}`, "--", ...names], env),
-      ),
-    );
+    const asks = async (untracked: GitUntrackedMode) => {
+      const said = await this.ask(dir, [...status, `--untracked-files=${untracked}`, "--", ...names], env);
+      return said && namesOf(said);
+    };
+    const [all, normal] = await Promise.all([asks("all"), asks("normal")]);
+    // The changes of tracked files come first, the same in each mode but for a submodule: "no" looks for no file in it.
+    // Their names are from the work tree's top, so only there do they tell which is one
+    const isTop = existsSync(`${dir}/.git`) && env["GIT_DIR"] === undefined && env["GIT_WORK_TREE"] === undefined;
+    const tracked = normal && trackedChanges(normal);
+    const isTold = tracked?.every((entry) => isTop && !existsSync(`${dir}/${entry.slice(3)}/.`));
+    const says = [all, normal, isTold ? tracked! : await asks("no")];
     const repository = this.repository(root, env);
-    const rows = (lists: readonly (Buffer | null)[]) =>
-      lists.map((list, i) => [UNTRACKED_MODES[i], list && namesOf(list)]);
+    const rows = (lists: readonly (readonly string[] | null)[]) => lists.map((list, i) => [UNTRACKED_MODES[i], list]);
     const ours = UNTRACKED_MODES.map((untracked) => repository.changesSync({ untracked, folders, pathspecs, renames }));
-    expect(rows(ours), `changes in ${pathspecs?.join(" ") ?? folders?.join() ?? "every folder"}`).toEqual(rows(says));
-    return says[0] ? namesOf(says[0]) : [];
+    expect(
+      rows(ours.map((list) => list && namesOf(list))),
+      `changes in ${pathspecs?.join(" ") ?? folders?.join() ?? "every folder"}`,
+    ).toEqual(rows(says));
+    return all ?? [];
   }
 
   /** What git diff prints for the options, the untracked files put in a copy of the index where they ask for them. */
   public async diff(dir: string, options: GitDiffOptions, asked: Asked = {}): Promise<string | null> {
-    const { root = dir, env = this.env } = asked;
+    const text = await this.#printed(dir, options, FLAGS[options.format ?? "raw"], asked);
+    return text !== null && options.format === "hunks" ? inFormat(text, "hunks") : text;
+  }
+
+  /** {@link expectDiff} of `options` with each of `forms`: one git answers for those that differ in their format alone,
+   *  and each has its own where that one fails. */
+  public async expectForms(
+    dir: string,
+    options: GitDiffOptions,
+    forms: readonly GitDiffOptions[],
+    asked: Asked = {},
+  ): Promise<(string | null)[]> {
+    const rows = forms.map((form) => {
+      const { format = "raw", ...others } = { ...options, ...form };
+      return { format, others, key: JSON.stringify(others) };
+    });
+    const joint = new Map<string, Promise<string | null>>();
+    for (const { others, key } of rows) {
+      const formats = rows.filter((row) => row.key === key).map((row) => row.format);
+      if (formats.length > 1 && !joint.has(key)) {
+        // Every answer but the counts and the patch is told by --raw
+        const flags = new Set([
+          "--raw",
+          ...formats.filter((format) => !format.startsWith("name-")).flatMap((format) => FLAGS[format]),
+        ]);
+        joint.set(key, this.#printed(dir, others, [...flags], asked));
+      }
+    }
+    return Promise.all(
+      rows.map(async ({ format, others, key }) => {
+        const said = (await joint.get(key)) ?? null;
+        const form = { ...others, format };
+        return this.#expectText(
+          dir,
+          form,
+          said === null ? await this.diff(dir, form, asked) : inFormat(said, format),
+          asked,
+        );
+      }),
+    );
+  }
+
+  /** Expects `text` of GitRepository, and gives it. */
+  #expectText(dir: string, form: GitDiffOptions, text: string | null, { root = dir, env = this.env }: Asked) {
+    const ours = this.repository(root, env).diffSync(form)?.toString("latin1") ?? null;
+    expect(ours, JSON.stringify(form)).toEqual(text);
+    return text;
+  }
+
+  /** What git diff prints with `flags` in place of the options' format. */
+  async #printed(
+    dir: string,
+    options: GitDiffOptions,
+    flags: readonly string[],
+    { root = dir, env = this.env }: Asked,
+  ): Promise<string | null> {
     // From a copy of the index: git diff rewrites it where only a file's stat moved, GIT_OPTIONAL_LOCKS=0 or not
     const own = options.to === undefined ? await this.#copied(dir, env, options.untracked === true) : env;
-    const said = await this.ask(root, diffArgs(options), own);
-    if (options.format !== "hunks" || said === null) {
-      return said?.toString("latin1") ?? null;
-    }
-    const patch = await this.ask(root, patchArgs(options), own);
-    return patch === null ? null : withHunks(said.toString("latin1"), patch.toString("latin1"));
+    return (await this.ask(root, diffArgs(options, flags), own))?.toString("latin1") ?? null;
+  }
+
+  /** The git directory of `dir`, asked of git where it is neither `dir` nor a folder in it. */
+  async #gitDir(dir: string): Promise<string> {
+    const found = [`${dir}/.git`, dir].find((of) => existsSync(`${of}/HEAD`) && existsSync(`${of}/objects`));
+    return found !== undefined
+      ? found
+      : (await this.ask(dir, ["rev-parse", "--absolute-git-dir"]))!.toString().trimEnd();
   }
 
   /** `env` with a copy of the index of `dir`, its `untracked` files in it by `git add --intent-to-add`. */
   async #copied(dir: string, env: Env, untracked: boolean): Promise<Env> {
     const copy = `${this.dir}/index-${this.#made++}`;
     const own = { ...env, GIT_INDEX_FILE: copy };
-    const gitDir = await this.ask(dir, ["rev-parse", "--absolute-git-dir"]);
-    const index = `${gitDir!.toString().trimEnd()}/index`;
+    const index = `${await this.#gitDir(dir)}/index`;
     if (existsSync(index)) {
       cpSync(index, copy, { preserveTimestamps: true }); // the files as new as the index are told by its time
     }
@@ -341,11 +423,7 @@ export class GitCases {
 
   /** Expects git's list of the changes the options ask for, and gives git's. */
   public async expectDiff(dir: string, options: GitDiffOptions, asked: Asked = {}): Promise<string | null> {
-    const { root = dir, env = this.env } = asked;
-    const text = await this.diff(dir, options, asked);
-    const ours = this.repository(root, env).diffSync(options)?.toString("latin1") ?? null;
-    expect(ours, JSON.stringify(options)).toEqual(text);
-    return text;
+    return this.#expectText(dir, options, await this.diff(dir, options, asked), asked);
   }
 
   /** The state of the attribute `name` git gives each path, relative to `root`. */
@@ -372,18 +450,54 @@ export class GitCases {
   }
 
   /**
-   * Expects of each absolute path what git, asked for it alone in `root`, says of it, and gives that: whether it is
-   * ignored, its attribute `k`, its state; null and "unknown" where git fails.
+   * Expects of each absolute path what git, asked in `root`, says of it, and gives that: whether it is ignored, its
+   * attribute `k`, its state, asked of it alone; null and "unknown" where git fails.
    */
   public async expectPlaced(
     root: string,
     paths: readonly string[],
     env: Env = this.env,
   ): Promise<Record<string, Placed>> {
-    const says: Placed[] = [];
-    for (const path of paths) {
-      says.push(await this.#placed(root, path, env)); // in turn: four processes each
-    }
+    const [rules, states] = await Promise.all([
+      this.#ruled(root, paths, env),
+      Promise.all(paths.map((path) => this.#stateAlone(root, path, env))),
+    ]);
+    return this.#expectSaid(root, paths, env, rules, states);
+  }
+
+  /** {@link expectPlaced} of `names` below the folder `top`, "" for itself, each spelled as git has it: one git tells
+   *  the states of all. */
+  public async expectBelow(
+    root: string,
+    top: string,
+    names: readonly string[],
+    env: Env = this.env,
+  ): Promise<Record<string, Placed>> {
+    const paths = names.map((name) => (name === "" ? top : `${top}/${name}`));
+    const [rules, listed] = await Promise.all([this.#ruled(root, paths, env), this.#listed(root, paths, env)]);
+    const states =
+      listed === null
+        ? await Promise.all(paths.map((path) => this.#stateAlone(root, path, env))) // it fails at one path for all
+        : names.map((name, i) => {
+            const isOf = (of: string) => name === "" || of === name || of.startsWith(`${name}/`);
+            return stateOf(
+              paths[i]!,
+              listed.entries.filter(isOf),
+              listed.changes.filter((change) => isOf(change.slice(3))),
+            );
+          });
+    return this.#expectSaid(root, paths, env, rules, states);
+  }
+
+  /** Expects of GitRepository what git said of each path, and gives that. */
+  #expectSaid(
+    root: string,
+    paths: readonly string[],
+    env: Env,
+    rules: readonly (readonly [boolean | null, string | null])[],
+    told: readonly GitFileStatus[],
+  ): Record<string, Placed> {
+    const says = rules.map((rule, i): Placed => [...rule, told[i]!]);
     const repository = this.repository(root, env);
     const ignored = repository.isIgnoredSync(paths);
     const attributes = repository.attributeSync(paths, "k");
@@ -395,16 +509,74 @@ export class GitCases {
     return Object.fromEntries(paths.map((path, i) => [path, says[i]!]));
   }
 
-  async #placed(root: string, path: string, env: Env): Promise<Placed> {
-    const status = ["status", "--porcelain", "-z", "-uall", "--ignored", "--no-renames"];
-    const [left, attribute, entries, changes] = await Promise.all([
-      this.ask(root, ["check-ignore", "--no-index", "--", path], env),
-      this.ask(root, ["check-attr", "-z", "k", "--", path], env),
-      this.ask(root, ["--literal-pathspecs", "ls-files", "--full-name", "-z", "--", path], env),
-      this.ask(root, ["--literal-pathspecs", ...status, "--", path], env),
+  /** Whether git ignores each of `paths`, and the attribute `k` it gives it; null where it fails. */
+  async #ruled(
+    root: string,
+    paths: readonly string[],
+    env: Env,
+  ): Promise<(readonly [ignored: boolean | null, k: string | null])[]> {
+    if (paths.some((path) => /[^\0-\x7f]/.test(path))) {
+      // Each by an argument, whose accents git composes, as it does none of what it reads
+      return Promise.all(
+        paths.map(async (path) => {
+          const left = await this.ask(root, ["check-ignore", "--no-index", "--", path], env);
+          const attribute = await this.ask(root, ["check-attr", "-z", "k", "--", path], env);
+          return [left && left.length > 0, attribute && namesOf(attribute)[2]!];
+        }),
+      );
+    }
+    const [rules, values] = await Promise.all([
+      this.#eachPath(root, ["check-ignore", "-z", "--no-index", "-v", "-n"], 4, paths, env),
+      this.#eachPath(root, ["check-attr", "-z", "k"], 3, paths, env),
     ]);
-    const state = entries === null || changes === null ? "unknown" : stateOf(path, namesOf(entries), namesOf(changes));
-    return [left && left.length > 0, attribute && namesOf(attribute)[2]!, state];
+    // The pattern is "" where none matches, and starts with `!` where it takes the path back
+    return paths.map((_, i) => [rules[i]! && /^[^!]/.test(rules[i]![2]!), values[i]?.[2] ?? null]);
+  }
+
+  /** The `width` fields the git `args` prints of each of `paths`, null for one it ends at: the next git is asked for
+   *  those after it. */
+  async #eachPath(
+    root: string,
+    args: readonly string[],
+    width: number,
+    paths: readonly string[],
+    env: Env,
+  ): Promise<(string[] | null)[]> {
+    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
+    const says: (string[] | null)[] = [];
+    while (says.length < paths.length) {
+      const input = zeroEnded(paths.slice(says.length));
+      const { code, out } = await askGit(root, [...args, "--stdin"], { env: own, input });
+      const fields = namesOf(out);
+      for (let i = 0; i < fields.length; i += width) {
+        says.push(fields.slice(i, i + width));
+      }
+      if (code > 1) {
+        says.push(null);
+      } else if (fields.length === 0) {
+        throw new Error(`git ${args.join(" ")} said nothing of ${paths[says.length]}`);
+      }
+    }
+    return says;
+  }
+
+  async #stateAlone(root: string, path: string, env: Env): Promise<GitFileStatus> {
+    const listed = await this.#listed(root, [path], env);
+    return listed === null ? "unknown" : stateOf(path, listed.entries, listed.changes);
+  }
+
+  /** What git lists of its index for `paths`, and of their changes; null where it fails, as at one path outside. */
+  async #listed(
+    root: string,
+    paths: readonly string[],
+    env: Env,
+  ): Promise<{ readonly entries: readonly string[]; readonly changes: readonly string[] } | null> {
+    const status = ["status", "--porcelain", "-z", "-uall", "--ignored", "--no-renames"];
+    const [entries, changes] = await Promise.all([
+      this.ask(root, ["--literal-pathspecs", "ls-files", "--full-name", "-z", "--", ...paths], env),
+      this.ask(root, ["--literal-pathspecs", ...status, "--", ...paths], env),
+    ]);
+    return entries && changes && { entries: namesOf(entries), changes: namesOf(changes) };
   }
 
   /** Expects of each path, absolute or relative to `root`, whether git check-ignore --no-index says it is, and gives
@@ -459,19 +631,40 @@ export class GitCases {
     return lists.at(-1) ?? [];
   }
 
-  /** The id git gives each of `revisions`, asked one by one in `root`, null where it fails: as GitRepository does. */
+  /** The id git rev-parse gives each of `revisions`, null where it fails: one git answers for all up to the first it
+   *  fails at, the next for those after it, and a revision {@link ALONE} is asked by itself. */
+  async #resolved(root: string, revisions: readonly string[], env: Env): Promise<(string | null)[]> {
+    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
+    const ids = new Map<string, string | null>();
+    const together = new Set(revisions.filter((revision) => !ALONE.test(revision)));
+    const alone = async (revision: string) => {
+      const said = await this.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
+      ids.set(revision, said?.toString().match(/^[0-9a-f]{40,64}$/m)?.[0] ?? null);
+    };
+    const asks = revisions.filter((revision) => ALONE.test(revision)).map(alone);
+    for (let left = [...together]; left.length > 0; left = left.filter((revision) => !ids.has(revision))) {
+      const { code, out } = await askGit(root, ["rev-parse", "-q", ...left, "--"], { env: own });
+      const lines = out.toString().split("\n").slice(0, -1);
+      const told = code === 0 ? left.length : lines.length;
+      for (const [i, revision] of left.slice(0, told).entries()) {
+        ids.set(revision, lines[i]!);
+      }
+      if (code !== 0) {
+        ids.set(left[told]!, null);
+      }
+    }
+    await Promise.all(asks);
+    return revisions.map((revision) => ids.get(revision)!);
+  }
+
+  /** The id git gives each of `revisions` in `root`, null where it fails: as GitRepository does. */
   public async expectRevisions(
     root: string,
     revisions: readonly string[],
     env: Env = this.env,
     opens = true, // whether git takes the config
   ): Promise<(string | null)[]> {
-    const ids = await Promise.all(
-      revisions.map(async (revision) => {
-        const said = await this.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
-        return said?.toString().match(/^[0-9a-f]{40,64}$/m)?.[0] ?? null;
-      }),
-    );
+    const ids = await this.#resolved(root, revisions, env);
     const answer = this.repository(root, env).resolveSync(revisions);
     expect(answer !== null, root).toBe(opens);
     const ours = answer ?? revisions.map(() => null);
@@ -544,12 +737,20 @@ function untrackedArgs(form: GitUntrackedOptions, folders: readonly string[] | u
   return args.concat(literals(folders));
 }
 
-export function diffArgs(options: GitDiffOptions): string[] {
-  const { from = "HEAD", mergeBase, to, format = "raw", filter, renames, folders, pathspecs } = options;
-  const flags =
-    format === "raw-numstat"
-      ? ["--raw", "--numstat"]
-      : [format === "raw" ? "--raw" : format === "hunks" ? "--name-status" : `--${format}`];
+/** A patch of hunk headers as the hunks format has them. */
+const PATCH = ["-p", "-U0", "--inter-hunk-context=0", "--no-color"];
+
+const FLAGS: Readonly<Record<GitDiffFormat, readonly string[]>> = {
+  raw: ["--raw"],
+  "name-status": ["--name-status"],
+  "name-only": ["--name-only"],
+  numstat: ["--numstat"],
+  "raw-numstat": ["--raw", "--numstat"],
+  hunks: ["--raw", ...PATCH],
+};
+
+export function diffArgs(options: GitDiffOptions, flags = FLAGS[options.format ?? "raw"]): string[] {
+  const { from = "HEAD", mergeBase, to, filter, renames, folders, pathspecs } = options;
   const args = ["diff", ...flags, "--no-abbrev", "-z"];
   args.push("--no-ext-diff", "--no-textconv", "--ignore-submodules=untracked");
   args.push(...(mergeBase ? ["--merge-base"] : []));
@@ -563,11 +764,45 @@ export function diffArgs(options: GitDiffOptions): string[] {
   return args.concat(from, typeof to === "string" ? to : [], "--", pathspecs ?? literals(folders).slice(1));
 }
 
-/** git diff -U0's arguments for the options, its hunk headers the hunks format's. */
-function patchArgs(options: GitDiffOptions): string[] {
-  const args = diffArgs(options).filter((arg) => arg !== "--name-status" && arg !== "-z");
-  args.splice(1, 0, "-p", "-U0", "--inter-hunk-context=0", "--no-color");
-  return args;
+/** What git diff prints in `format`, from what it prints of --raw, of --numstat where a count is asked for, and of a
+ *  patch at once: each list in that order, and a NUL before the patch. */
+function inFormat(text: string, format: GitDiffFormat): string {
+  const fieldEnd = (from: number, count: number): number => {
+    let end = from;
+    for (let i = 0; i < count; ++i) {
+      end = text.indexOf("\0", end) + 1;
+    }
+    return end;
+  };
+  let records = "";
+  let names = "";
+  let at = 0;
+  while (text[at] === ":") {
+    const name = fieldEnd(at, 1);
+    const status = text.slice(text.lastIndexOf(" ", name) + 1, name);
+    const last = /^[RC]/.test(status) ? fieldEnd(name, 1) : name;
+    at = fieldEnd(last, 1);
+    records += status + text.slice(name, at);
+    names += text.slice(last, at);
+  }
+  const counts = at;
+  for (let line = text.slice(at, at + 40); /^(?:\d+|-)\t(?:\d+|-)\t/.test(line); line = text.slice(at, at + 40)) {
+    at = fieldEnd(at, /^\S+\t\S+\t\0/.test(line) ? 3 : 1); // a name left out: the two of a rename follow
+  }
+  switch (format) {
+    case "raw":
+      return text.slice(0, counts);
+    case "name-status":
+      return records;
+    case "name-only":
+      return names;
+    case "raw-numstat":
+      return text.slice(0, at);
+    case "numstat":
+      return text.slice(counts, at);
+    case "hunks":
+      return withHunks(records, text.slice(at + 1));
+  }
 }
 
 /**
