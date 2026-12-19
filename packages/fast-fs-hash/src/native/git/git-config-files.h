@@ -716,7 +716,8 @@ namespace fast_fs_hash {
     if (path.state != GitIncludePattern::State::READY) {
       return path.state == GitIncludePattern::State::ROOTLESS;  // git says so, and goes on as if it held
     }
-    if (path.matches(reads.real(scope.gitDir))) {
+    const std::string real = reads.real(scope.gitDir);
+    if (path.matches(real)) {
       return true;
     }
     if (scope.start == nullptr || scope.start->root == nullptr) {
@@ -724,15 +725,18 @@ namespace fast_fs_hash {
       return scope.gitDir.ends_with("/.git") && path.matches(scope.gitDir);
     }
     const GitConfigStart & start = *scope.start;
-    const auto mayMatch = [&](const std::string & folder) {
-      return path.matches(git_path_from_(folder, start.gitDir));
+    const auto mayMatch = [&](const std::string & text) {
+      return text != real && path.matches(text);
     };
     if (start.gitDir.empty()) {
       return false;
     }
 #ifndef _WIN32
-    if (!path.matches(scope.gitDir) && !mayMatch(*start.root) && (scope.env.pwd.empty() || !mayMatch(scope.env.pwd)))
-      [[likely]] {
+    const std::string & pwd = scope.env.pwd;
+    if (
+      !mayMatch(scope.gitDir) && !mayMatch(git_path_from_(*start.root, start.gitDir)) &&
+      (pwd.empty() || pwd == *start.root || !mayMatch(git_path_from_(pwd, start.gitDir)))
+    ) [[likely]] {
       return false;
     }
 #endif
