@@ -1,9 +1,10 @@
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 
 import type { GitRepository } from "fast-fs-hash";
 import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
+import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-cases-refused");
 const isWindows = process.platform === "win32";
@@ -528,5 +529,174 @@ describe("a config value git refuses", () => {
     expect(answers()).toEqual([false, false]);
     write("");
     expect(answers()).toEqual([true, true]);
+  });
+});
+
+describe("a damaged file", () => {
+  const mark = String.fromCodePoint(0xfeff); // a byte order mark
+
+  /** What expectPlaced says of `names`, in one line each. */
+  async function placed(dir: string, names: readonly string[]): Promise<string[]> {
+    const rows = await cases.expectPlaced(
+      dir,
+      names.map((name) => `${dir}/${name}`),
+    );
+    return Object.values(rows).map((row, i) => `${names[i]} ${row.join(" ")}`);
+  }
+
+  it("of rules has each line end at its first NUL", async () => {
+    const dir = cases.repo({ "x/y": "", z: "" });
+    cases.puts(dir, { a: "", b: "", c: "", d: "", aq: "" });
+    writeFileSync(`${dir}/.gitignore`, "a\0q\n\0b\nc\0\r\n");
+    writeFileSync(`${dir}/.git/info/exclude`, "d\0\n");
+    writeFileSync(`${dir}/.gitattributes`, "a k=1\0 k=2\nb k\0=3\n\0c k\nd\0 k\naq k=4\0\r\n");
+    expect(await placed(dir, ["a", "b", "c", "d", "aq"])).toEqual([
+      "a true 1 ignored",
+      "b false set untracked",
+      "c true unspecified ignored",
+      "d true unspecified ignored",
+      "aq false 4 untracked",
+    ]);
+  });
+
+  it("of attributes the index alone has ends at its first NUL, and starts with its byte order mark", async () => {
+    for (const [text, says] of [
+      ["a k=1\0\nb k=2\n", "1 unspecified"],
+      ["a k=1\n\0b k=2\nb k=3\n", "1 unspecified"],
+      [`${mark}a k=1\nb k=2\r\n`, "unspecified 2"],
+    ] as const) {
+      const dir = cases.repo({ ".gitattributes": text, a: "", b: "" });
+      rmSync(`${dir}/.gitattributes`);
+      const states = await cases.expectAttributes(dir, ["a", "b"]);
+      expect(Object.values(states).join(" "), JSON.stringify(text)).toBe(says);
+    }
+  });
+
+  it("of rules is left out from 100 MiB on, and ends what reads it where it is no .gitignore", async () => {
+    const LIMIT = 100 * 1024 * 1024;
+    const dir = cases.repo({ ".gitattributes": "a k=index\n", tracked: "" });
+    cases.puts(dir, { a: "", b: "" });
+    const sized = async (name: string, text: string, size: number) => {
+      const whole = readFileSync(`${dir}/${name}`);
+      writeFileSync(`${dir}/${name}`, text);
+      truncateSync(`${dir}/${name}`, size); // NULs, which take no place on a disk
+      const says = await placed(dir, ["a", "b"]);
+      writeFileSync(`${dir}/${name}`, whole);
+      return says;
+    };
+    writeFileSync(`${dir}/.gitignore`, "");
+    expect(await sized(".gitignore", "a\n", LIMIT - 1)).toEqual([
+      "a true index ignored",
+      "b false unspecified untracked",
+    ]);
+    expect(await sized(".gitignore", "a\n", LIMIT)).toEqual([
+      "a false index untracked",
+      "b false unspecified untracked",
+    ]);
+    expect(await sized(".gitattributes", "b k=own\n", LIMIT - 1)).toEqual([
+      "a false unspecified untracked",
+      "b false own untracked",
+    ]);
+    expect(await sized(".gitattributes", "b k=own\n", LIMIT)).toEqual([
+      "a false index untracked",
+      "b false unspecified untracked",
+    ]);
+    expect(await sized(".git/info/exclude", "a\n", LIMIT)).toEqual(["a  index unknown", "b  unspecified unknown"]);
+  }, 60_000);
+
+  /** Expects git's answer of each ref alone and of each list, and gives whether git has one: 1 or 0 of a name, how many
+   *  of a list, - where it fails. */
+  async function asked(dir: string, names: readonly string[], prefixes: readonly string[], title: string) {
+    const ids = await Promise.all(
+      names.map(async (name) => {
+        const said = await cases.ask(dir, ["rev-parse", "--verify", "-q", "--end-of-options", name]);
+        return said?.toString().trim() || null;
+      }),
+    );
+    const lists = await Promise.all(prefixes.map((prefix) => cases.refList(dir, prefix)));
+    const ours = names.map((name) => cases.repository(dir).resolveSync([name])?.[0] ?? null);
+    const listed = prefixes.map((prefix) => cases.repository(dir).refListSync({ prefix }));
+    expect([ours, listed], title).toEqual([ids, lists]);
+    return [ids.map((id) => (id ? 1 : 0)).join(""), lists.map((list) => list?.length ?? "-").join("")].join(" ");
+  }
+
+  it("of packed refs fails what meets the damage, and nothing else", async () => {
+    const dir = cases.init();
+    const id = cases.commit(dir);
+    cases.git(dir, "checkout", "-q", "--detach");
+    rmSync(`${dir}/.git/refs/heads/main`);
+    const sorted = "# pack-refs with: peeled fully-peeled sorted ";
+    const [a, b, t] = [`${id} refs/heads/a`, `${id} refs/heads/b`, `${id} refs/tags/t`];
+    const peeled = `^${id}`;
+    const rows: readonly (readonly [lines: readonly string[], says: string])[] = [
+      [[sorted, a, b, t, peeled], "111 321"],
+      [[sorted, a, b, peeled, peeled, t], "111 --1"],
+      [[sorted, peeled, a, b, t], "111 321"],
+      [[sorted, a, b, t, `${peeled} `], "111 ---"],
+      [[sorted, a, b, t, peeled.slice(0, -1)], "111 ---"],
+      [[sorted, "# more", a, b, t], "111 321"],
+      [[sorted, a, "# more", b, t], "111 --1"],
+      [[sorted, a, "", b, t], "111 --1"],
+      [[sorted, a.slice(2), b, t], "011 211"],
+      [[sorted, a.replace(" ", "\t"), b.replace(" ", "x"), t], "111 --1"],
+      [[sorted, a, `z${b.slice(1)}`, t], "101 --1"],
+      [[sorted, a, `${id} refs/heads/a..b`, b, t], "111 321"],
+      [[sorted, a, `${id} refs/heads/a/../b`, b, t], "111 --1"],
+      [[sorted, a, `${id} refs/heads/a\0`, b, t], "111 --1"],
+      [[sorted, a, b, t, `${id} zed`], "111 321"],
+      [[sorted, a, b, t, `${id} z..d`], "111 -2-"],
+      [[sorted, a, b, t, id], "000 ---"],
+      [[sorted, a, b, `${peeled}\t`, t], "111 --1"],
+      [[sorted, a, b.replace(" ", "  "), t], "001 101"],
+      [[`${sorted}\r`, `${a}\r`, `${b}\r`, `${t}\r`], "000 000"],
+      [[a, b, t, id, t], "000 ---"],
+      [["# pack-refs with: sorted", b, a, t], "101 321"],
+      [["# pack-refs with: peeled", b, a, t], "111 321"],
+      [["# pack-refs with:", a, b, t], "000 ---"],
+    ];
+    const names = ["refs/heads/a", "refs/heads/b", "refs/tags/t"];
+    const prefixes = ["refs/", "refs/heads/", "refs/tags/"];
+    const says: [readonly string[], string][] = [];
+    for (const [lines] of rows) {
+      writeFileSync(`${dir}/.git/packed-refs`, `${lines.join("\n")}\n`, "latin1");
+      says.push([lines, await asked(dir, names, prefixes, lines.join("\n"))]);
+    }
+    expect(says).toEqual(rows);
+  });
+
+  it("where a packed ref's folder should be hides the ref from its name, not from the list", async () => {
+    const dir = cases.init();
+    const id = cases.commit(dir);
+    cases.git(dir, "branch", "a/b/c");
+    cases.git(dir, "branch", "d");
+    cases.git(dir, "pack-refs", "--all");
+    rmSync(`${dir}/.git/refs/heads`, { recursive: true });
+    const names = ["refs/heads/a/b/c", "a/b/c", "refs/heads/d", "refs/heads/a"];
+    expect(await asked(dir, names, ["refs/heads/"], "no folder")).toBe("1110 3");
+    mkdirSync(`${dir}/.git/refs/heads/d`, { recursive: true });
+    expect(await asked(dir, names, ["refs/heads/"], "folders")).toBe("1110 3");
+    writeFileSync(`${dir}/.git/refs/heads/a`, `${id}\n`);
+    expect(await asked(dir, names, ["refs/heads/"], "a file above")).toBe("0011 4");
+  });
+
+  it.skipIf(isWindows)("that is a link leading nowhere hides a packed ref too", async () => {
+    const dir = cases.init();
+    cases.commit(dir);
+    cases.git(dir, "branch", "a");
+    cases.git(dir, "pack-refs", "--all");
+    mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
+    symlinkSync("nowhere", `${dir}/.git/refs/heads/a`);
+    expect(await asked(dir, ["refs/heads/a", "main"], [], "a link")).toBe("01 ");
+  });
+
+  it.runIf(gitIs(45))("of reftables has each name end its line", async () => {
+    const dir = cases.init("--ref-format=reftable");
+    cases.commit(dir);
+    const list = `${dir}/.git/reftable/tables.list`;
+    const text = readFileSync(list, "utf8");
+    expect(await asked(dir, ["refs/heads/main"], ["refs/"], "whole")).toBe("1 1");
+    writeFileSync(list, text.trimEnd());
+    expect(await asked(dir, ["refs/heads/main"], [], "cut")).toBe("0 ");
+    expect(cases.repository(dir).refListSync()).toBeNull(); // git says no error, and lists no ref
   });
 });

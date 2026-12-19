@@ -414,6 +414,9 @@ namespace fast_fs_hash {
     return text.size() >= 40 && text.find_first_not_of("0123456789abcdefABCDEF") >= 40;
   }
 
+  /** Git reads no ignore or attributes file as large as this. */
+  inline constexpr size_t GIT_RULES_SIZE = size_t{100} * 1024 * 1024;
+
   /** Each line of an ignore or attributes file to `each`, a UTF-8 BOM and CRLF endings as git reads them. */
   template <typename Each>
   inline void git_each_line_(std::string_view text, const Each & each) {
@@ -427,7 +430,8 @@ namespace fast_fs_hash {
       if (lineEnd > pos && text[lineEnd - 1] == '\r') {
         --lineEnd;
       }
-      each(text.substr(pos, lineEnd - pos));
+      const std::string_view line = text.substr(pos, lineEnd - pos);
+      each(line.substr(0, line.find('\0')));  // to git a line ends there
       pos = end + 1;
     }
   }

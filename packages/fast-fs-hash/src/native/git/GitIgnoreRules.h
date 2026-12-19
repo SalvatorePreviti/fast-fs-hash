@@ -286,6 +286,10 @@ namespace fast_fs_hash {
         files.failed = true;
         told = false;
       }
+      if (text.size() >= GIT_RULES_SIZE) [[unlikely]] {
+        told = told && noFollow;  // one that is no .gitignore ends git
+        return nullptr;
+      }
       return got == GitFileRead::READ ? git_parse_rules_(text) : nullptr;
     }
 

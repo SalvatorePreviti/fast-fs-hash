@@ -372,6 +372,9 @@ namespace fast_fs_hash {
    private:
     bool openTables_(const std::string & directory, std::string_view list, size_t oidSize) {
       this->tables_.clear();
+      if (!list.empty() && !list.ends_with('\n')) {
+        return false;
+      }
       for (size_t start = 0; start < list.size();) {
         const size_t end = std::min(list.find('\n', start), list.size());
         if (end > start) {
