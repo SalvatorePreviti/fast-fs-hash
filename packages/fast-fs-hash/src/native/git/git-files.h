@@ -46,6 +46,7 @@ namespace fast_fs_hash {
    *  else absent. Of a folder, where one is asked for, its identity. */
   struct GitFileStamp {
     static constexpr uint64_t FOLDER = UINT64_MAX;  // as the size: then mtime is its volume
+    static constexpr uint64_t STAT = UINT64_MAX - 1;  // as the size, `present` false: then ino is git_stat_'s answer
 
     uint64_t mtime = 0;
     uint64_t ctime = 0;  // 0 on Windows; GitReads compares it, == does not: a mode alone changes no rule
@@ -279,8 +280,13 @@ namespace fast_fs_hash {
     FAILED,  // another error: git fails on it
   };
 
-  inline GitStat git_stat_(const std::string & path) {
+  /** `stamp`: git_stamp_'s, of a regular file there. */
+  inline GitStat git_stat_(const std::string & path, GitFileStamp & stamp) {
 #ifdef _WIN32
+    stamp = git_stamp_(path, false);
+    if (stamp.present) {
+      return GitStat::THERE;
+    }
     // git for Windows' stat: a link followed; ENOTDIR where the nearest folder above is a file
     // (has_valid_directory_prefix)
     std::wstring wide;
@@ -317,10 +323,22 @@ namespace fast_fs_hash {
 #else
     struct stat st{};
     if (::stat(path.c_str(), &st) == 0) {
+      stamp = git_stamp_of_(st);
       return GitStat::THERE;
     }
     return errno == ENOENT ? GitStat::MISSING : GitStat::FAILED;
 #endif
+  }
+
+  /** git_stat_'s answer as a stamp, to tell a later change of it: a regular file's own, else one of size STAT. */
+  inline GitFileStamp git_stat_stamp_(const std::string & path) {
+    GitFileStamp stamp;
+    const GitStat stat = git_stat_(path, stamp);
+    if (!stamp.present) {
+      stamp.size = GitFileStamp::STAT;
+      stamp.ino = static_cast<uint64_t>(stat);
+    }
+    return stamp;
   }
 
   /** Whether a ref file's `text` starts with an object id. */
@@ -628,6 +646,12 @@ namespace fast_fs_hash {
     /** The stamp of what `path` leads to, a folder's too. */
     GitFileStamp entry(const std::string & path) { return this->answer_(Question::ENTRY, path).stamp; }
 
+    /** git_stat_'s. */
+    GitStat stat(const std::string & path) {
+      const GitFileStamp & stamp = this->answer_(Question::STAT, path).stamp;
+      return stamp.present ? GitStat::THERE : static_cast<GitStat>(stamp.ino);
+    }
+
     /** git_real_folder_'s, with which folder that is. */
     std::string folder(const std::string & path) { return this->answer_(Question::FOLDER, path).text; }
 
@@ -664,17 +688,18 @@ namespace fast_fs_hash {
       });
     }
 
-    /** Adds the files asked for to `out`, in order, as git_stamp_ stamps them. */
+    /** Adds the files asked for to `out`, in order, as git_stamp_ stamps them, or git_stat_stamp_ what stat() found no
+     *  regular file. */
     void addFiles(GitStampedFiles & out) const {
       for (const Asked & asked : this->asked_) {
-        if (asked.question == Question::FILE || asked.question == Question::ENTRY) {
+        if (asked.question == Question::FILE || asked.question == Question::ENTRY || asked.question == Question::STAT) {
           out.emplace_back(asked.path, asked.stamp.folder() ? GitFileStamp() : asked.stamp);
         }
       }
     }
 
    private:
-    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, FOLDER, REAL, KIND, LINK, SEARCHABLE };
+    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, STAT, FOLDER, REAL, KIND, LINK, SEARCHABLE };
 
     struct Asked {
       Question question;
@@ -683,13 +708,14 @@ namespace fast_fs_hash {
       std::string text;
     };
 
-    /** The place of a new question's answer: one after the entry() of the same path takes that one's. */
+    /** The place of a new question's answer: one after the entry() of the same path, or a stat() that found a regular
+     *  file there, takes that one's. */
     Asked & ask_(Question question, const std::string & path) {
       if (!this->asked_.empty()) {
         Asked & last = this->asked_.back();
         if (
-          last.question == Question::ENTRY && (question == Question::FILE || question == Question::ENTRY) &&
-          last.path == path
+          (last.question == Question::ENTRY || (last.question == Question::STAT && last.stamp.present)) &&
+          (question == Question::FILE || question == Question::ENTRY) && last.path == path
         ) {
           last.question = question;
           return last;
@@ -711,6 +737,7 @@ namespace fast_fs_hash {
         case Question::FILE: stamp = git_stamp_(path, false); break;
         case Question::OWN_FILE: stamp = git_stamp_(path, true); break;
         case Question::ENTRY: stamp = git_stamp_(path, false, true); break;
+        case Question::STAT: stamp = git_stat_stamp_(path); break;
         case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
         case Question::REAL: text = git_realpath_(path); break;
         case Question::KIND: stamp.ino = static_cast<uint64_t>(git_entry_kind_(path)); break;

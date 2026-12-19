@@ -377,7 +377,8 @@ namespace fast_fs_hash {
         if (check.kind == Kind::GIT) {
           now.present = git_exists_(check.path);
         } else {
-          now = git_stamp_(check.path, check.kind == Kind::GITIGNORE);
+          now = check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path)
+                                                     : git_stamp_(check.path, check.kind == Kind::GITIGNORE);
         }
         if (now != check.was) [[unlikely]] {
           changed.push_back(&check);

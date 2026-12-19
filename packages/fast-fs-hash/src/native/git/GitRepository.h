@@ -251,10 +251,9 @@ namespace fast_fs_hash {
       return named.empty() ? std::string() : reads.folder(git_absolute_(named) ? named : place.gitDir + "/" + named);
     }
 
-    /** GitConfigScope's `named` and `spelled` for the git directory that `gitDir`, GIT_DIR or the `.` git starts in,
-     * leads to, as setup_explicit_git_dir: `gitDir` as it is where it names the folder, but where the work tree
-     * (GIT_WORK_TREE, else core.worktree of the files git opens the repository by) lies above the folder git runs in;
-     * else the realpath. */
+    /** GitConfigScope's `named` and `spelled` of the git directory `gitDir` (GIT_DIR, or the `.` git starts in) leads
+     *  to, as setup_explicit_git_dir: `gitDir` as it is, but the realpath where it is a .git file or the work tree
+     *  (GIT_WORK_TREE, else core.worktree) lies above the folder git runs in. */
     void nameGitDir_(
       const GitPlace & place, const std::string & gitDir, GitReads & reads, std::string & named, std::string & spelled
     ) const {
