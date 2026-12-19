@@ -55,6 +55,47 @@ function linkedRepo(): string {
   return dir;
 }
 
+describe("names given to GitRepository's lists as folders", () => {
+  it("lose their `.`, `..` and empty parts as git takes them off, the top itself being everything", async () => {
+    const dir = linkedRepo();
+    const lists = [["./a"], ["a//b/"], ["a/../a/b", "new"], ["a/b/.."], ["a/b/x.b/."], ["."], ["./"], ["a/.."]];
+    const refused = [[".."], ["a/../.."], ["../a"], [""], ["./a", ".."], [".", "../a"]];
+    const from = cases.git(dir, "mktree", "--missing");
+    const repository = cases.repository(dir);
+    const given: number[] = [];
+    const beside = ["a/b", "."];
+    expect([
+      repository.trackedSync({ folders: beside }),
+      repository.treeSync("HEAD", { recursive: true, folders: beside }),
+      repository.treeSync("HEAD", { folders: beside }), // git's to tell
+    ]).toEqual([repository.trackedSync(), repository.treeSync("HEAD", { recursive: true }), null]);
+    for (const folders of [...lists, ...refused]) {
+      const says = await Promise.all(
+        [
+          ["ls-files", "-z"],
+          ["ls-files", "-z", "--others", "--exclude-standard"],
+          ["status", "--porcelain", "-z", "--no-renames"],
+          ["diff", "--name-only", "-z", "--no-renames", from],
+          ["ls-tree", "--full-tree", "-z", "HEAD"],
+          ["ls-tree", "--full-tree", "-z", "-r", "HEAD"],
+        ].map((args) => cases.ask(dir, ["--literal-pathspecs", ...args, "--", ...folders])),
+      );
+      const ours = [
+        repository.trackedSync({ folders }),
+        repository.untrackedSync({ folders }),
+        repository.changesSync({ folders }),
+        repository.diffSync({ from, format: "name-only", folders }),
+        repository.treeSync("HEAD", { folders }),
+        repository.treeSync("HEAD", { recursive: true, folders }),
+      ];
+      const texts = (answers: readonly (Buffer | null)[]) => answers.map((answer) => answer?.toString() ?? null);
+      expect(texts(ours), folders.join()).toEqual(texts(says));
+      given.push(says.filter((said) => said !== null).length);
+    }
+    expect(given).toEqual([...lists.map(() => 6), ...refused.map(() => 0)]);
+  });
+});
+
 describe("a path given to GitRepository's isIgnored, attribute and status", () => {
   it("leads to the work tree's top by its own name or through a link, whichever way root does", async () => {
     const dir = linkedRepo();

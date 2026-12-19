@@ -243,6 +243,46 @@ function askedPath(path: string): string {
   return asksFolder ? `${toAbsPosix(path)}/` : toAbsPosix(path);
 }
 
+/** A name with a part git normalizes away: `.`, `..` or an empty one, but for a `/` at either end. */
+const ODD_NAME = /(?:^|\/)\.\.?(?:\/|$)|.\/\//;
+
+/** `name`, from the top, as git normalizes it, empty for the top itself; null where git fails or it is absolute. */
+function normalName(name: string): string | null {
+  if (name === "" || name.startsWith("/")) {
+    return null;
+  }
+  const parts: string[] = [];
+  let last = "";
+  for (last of name.split("/")) {
+    if (last === "..") {
+      if (parts.pop() === undefined) {
+        return null;
+      }
+    } else if (last !== "" && last !== ".") {
+      parts.push(last);
+    }
+  }
+  const folder = parts.length > 0 && (last === "" || last === "." || last === "..");
+  return parts.join("/") + (folder ? "/" : "");
+}
+
+/** `folders` as git normalizes them, undefined where one is the top, so for everything; those given where one is null:
+ *  natively none is listed. */
+function normalNames(folders: readonly string[]): readonly string[] | undefined {
+  if (!folders.some((name) => ODD_NAME.test(name))) {
+    return folders;
+  }
+  const names: string[] = [];
+  for (const folder of folders) {
+    const name = normalName(folder);
+    if (name === null) {
+      return folders;
+    }
+    names.push(name);
+  }
+  return names.includes("") ? undefined : names;
+}
+
 /** `options.folders`: a wrong type would silently stand for every folder. */
 function foldersOf(
   options: { readonly folders?: readonly string[] | undefined } | undefined,
@@ -252,7 +292,7 @@ function foldersOf(
   if (folders !== undefined && !Array.isArray(folders)) {
     throw new TypeError("expected folders to be an array of names");
   }
-  return folders;
+  return folders && normalNames(folders);
 }
 
 function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFiles {
@@ -432,8 +472,7 @@ export class GitRepository {
    * library does not know; such a tree is to be read and an object is missing (a partial clone), the repository
    * replaces any object (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it sets
    * `GIT_NO_REPLACE_OBJECTS`, or it sets a relative `GIT_OBJECT_DIRECTORY`; a config file cannot be read or parsed, or
-   * has an include only git can follow; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty
-   * part.
+   * has an include only git can follow; or a name in `folders` is empty, absolute, or leads out of the top by `..`.
    *
    * @example
    * ```ts
@@ -633,8 +672,8 @@ export class GitRepository {
    * - the environment sets `GIT_REFERENCE_BACKEND`; or `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is
    *   asked or a side is no full id of the repository's hash;
    * - `filter` holds letters of both cases, which git's versions read apart;
-   * - a name in `folders` is empty, absolute, or holds `.`, `..` or `//`; on macOS, also one whose letters are apart
-   *   from their accents, as git joins them;
+   * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
+   *   apart from their accents, as git joins them;
    * - for the index: there is no work tree, or the index cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or whose
    *   driver's `diff.<driver>.binary` is neither a boolean nor `auto`; between two revisions, as git, no
@@ -744,7 +783,7 @@ export class GitRepository {
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
-   * in `folders` is empty, absolute, or holds `.`, `..` or `//`.
+   * in `folders` is empty, absolute, leads out of the top by `..` or, not `recursive`, is the top beside others.
    * @throws TypeError when `folders` is no array.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
@@ -934,8 +973,12 @@ export class GitRepository {
 
   #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree | null {
     const folders = foldersOf(options);
+    const recursive = options?.recursive ?? false;
+    if (folders === undefined && !recursive && (options?.folders?.length ?? 0) > 1) {
+      return null; // the top beside other names: git enters the folders on their way
+    }
     const args = this.#historyArgs();
-    return args && [...args, revision, options?.recursive ?? false, folders];
+    return args && [...args, revision, recursive, folders];
   }
 
   #logArgs(options: GitLogOptions | undefined): NativeGitLog | null {

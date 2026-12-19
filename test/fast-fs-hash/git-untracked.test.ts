@@ -383,7 +383,7 @@ describe("GitRepository.untracked", () => {
       { folders: ["C/in"] },
     ],
     ["an absolute folder", () => {}, { folders: ["/gone"] }],
-    ["a folder through ..", () => {}, { folders: ["a/../gone"] }],
+    ["a folder out of the top", () => {}, { folders: ["a/../../gone"] }],
     ["an empty folder name", () => {}, { folders: [""] }],
   ];
   if (!isWindows) {

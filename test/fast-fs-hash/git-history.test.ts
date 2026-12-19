@@ -391,7 +391,7 @@ describe("GitRepository.tree", () => {
     for (const revision of ["of-blob", "HEAD:top", "none", "@{1}", "f".repeat(40)]) {
       expect(git.open(dir).treeSync(revision), revision).toBeNull();
     }
-    for (const name of ["", "/", "/a", "./a", "a/../a", "a//b"]) {
+    for (const name of ["", "/", "/a", "/a/./b", "..", "a/../../a"]) {
       expect(git.open(dir).treeSync("HEAD", { folders: [name] }), name).toBeNull();
     }
   });
