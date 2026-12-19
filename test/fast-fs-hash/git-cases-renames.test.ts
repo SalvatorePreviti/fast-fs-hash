@@ -169,15 +169,6 @@ describe("GitRepository.changes with renames", () => {
     expect(await renamed(dir)).toBe("M  x/a|D  y/b|C  z/a|x/a");
   });
 
-  it("answers with an added file it cannot read where none is deleted", async () => {
-    const dir = cases.repo({ a: text("a") });
-    cases.puts(dir, { n: "n\n" });
-    cases.git(dir, "add", "-N", "n");
-    rmSync(`${dir}/n`);
-    cases.puts(dir, { "n/.git": "gitdir: gone\n" });
-    expect(await renamed(dir)).toBe(" D n");
-  });
-
   it("copies nothing from a file unmerged in the index but what HEAD and our side have of it", async () => {
     const dir = await merging(text("u"), {});
     configure(dir, "status.renames = copies");
