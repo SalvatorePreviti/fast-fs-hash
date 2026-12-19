@@ -712,6 +712,33 @@ namespace fast_fs_hash {
 #endif
   }
 
+  /** FOLDER where git can list the folder `path`, else why not. */
+  inline GitEntryKind git_listable_(const std::string & path) {
+#ifndef _WIN32
+    // Half the cost of opening it
+    return ::faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) == 0 ? GitEntryKind::FOLDER : git_failed_kind_(errno);
+#else
+    std::wstring wide;
+    if (!git_wide_(path, wide)) {
+      return GitEntryKind::UNREADABLE;
+    }
+    const HANDLE h = ::CreateFileW(
+      wide.c_str(),
+      FILE_LIST_DIRECTORY,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      nullptr,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS,  // a folder
+      nullptr
+    );
+    if (h == INVALID_HANDLE_VALUE) {
+      return git_failed_kind_(::GetLastError());
+    }
+    ::CloseHandle(h);
+    return GitEntryKind::FOLDER;
+#endif
+  }
+
   /** Whether `path` is a symlink. */
   inline bool git_is_link_(const std::string & path) {
     return git_entry_kind_(path) == GitEntryKind::FILE && !git_stamp_(path, true).present;

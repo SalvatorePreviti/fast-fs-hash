@@ -55,8 +55,8 @@ export interface GitRepositoryInfo {
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
  *   has no entry for; a submodule git fails on or that replaces objects; neither on disk nor in the index; below a
  *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
- *   FIFO with no entry below it; in a folder the user may not enter; a file that changes at each of three reads; the
- *   index, or what decides the file's attributes, cannot be read; or git fails on a
+ *   FIFO with no entry below it; in a folder the user may not enter or, not in the index, may not list; a file that
+ *   changes at each of three reads; the index, or what decides the file's attributes, cannot be read; or git fails on a
  *   touched file or converts it by what is not worked out here:
  *   - a `filter` whose command is not Git LFS's own (`git-lfs filter-process`, `git-lfs clean -- %f`), or is, with no
  *     `git-lfs` on `PATH`, with a `lfs.extension.*` configured, or for a file under 1,024 bytes that names Git LFS and

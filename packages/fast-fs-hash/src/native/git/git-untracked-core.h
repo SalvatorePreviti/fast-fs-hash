@@ -114,34 +114,11 @@ namespace fast_fs_hash {
 
     /** Whether git could list the folder; this is the answer where it cannot. */
     bool opens() {
-#ifndef _WIN32
-      if (::faccessat(AT_FDCWD, this->abs.c_str(), R_OK, AT_EACCESS) != 0) {  // half the cost of opening it
-        this->failed_(git_failed_kind_(errno));
-        return false;
+      const GitEntryKind kind = git_listable_(this->abs);
+      if (kind != GitEntryKind::FOLDER) {
+        this->failed_(kind);
       }
-      return true;
-#else
-      std::wstring wide;
-      if (!git_wide_(this->abs, wide)) {
-        this->outcome = Outcome::UNREADABLE;
-        return false;
-      }
-      const HANDLE h = ::CreateFileW(
-        wide.c_str(),
-        FILE_LIST_DIRECTORY,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_FLAG_BACKUP_SEMANTICS,  // a folder
-        nullptr
-      );
-      if (h == INVALID_HANDLE_VALUE) {
-        this->failed_(git_failed_kind_(::GetLastError()));
-        return false;
-      }
-      ::CloseHandle(h);
-      return true;
-#endif
+      return kind == GitEntryKind::FOLDER;
     }
 
     void add(std::string_view name, GitEntryKind kind) {

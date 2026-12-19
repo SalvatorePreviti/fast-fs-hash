@@ -1063,6 +1063,13 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
       expect(await repository.changes()).toEqual(repository.changesSync());
       expect(await repository.diff()).toEqual(repository.diffSync());
       await cases.expectIgnored(dir, ["shut/q", "shut/q.o", "ig/q", "t/kept", "nest/f", "nest/f.o"]);
+      if (mode !== 0o444) {
+        const names = ["shut/q", "shut/in/z", "u/shut/z", "ig/q", "u/v", "new"];
+        const listed = names.map((name) => cases.git(dir, "ls-files", "--others", "-z", "--", name) === `${name}\0`);
+        expect(repository.statusSync(names.map((name) => `${dir}/${name}`))).toEqual(
+          listed.map((is) => (is ? "untracked" : "unknown")),
+        );
+      }
     } finally {
       modes(0o755);
     }

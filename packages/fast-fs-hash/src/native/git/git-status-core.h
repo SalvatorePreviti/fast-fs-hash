@@ -164,10 +164,25 @@ namespace fast_fs_hash {
       return *known.entered;
     }
 
+    /** Whether git can list `folder`, the top or one entered() was asked of. Its mode tells, but an ACL that denies it
+     *  is not seen: access() costs as much as ten stats, so it is asked only where the mode does not let the user. */
+    bool listed(const std::string & folder) {
+      const auto [it, added] = this->folders_.try_emplace(folder);
+      Folder & known = it->second;
+      if (added) {
+        readOne_(folder, known);
+      }
+      if (!known.listed) {
+        known.listed = git_listable_(folder) == GitEntryKind::FOLDER;
+      }
+      return *known.listed;
+    }
+
    private:
     struct Folder {
       uint8_t answer = GIT_STATUS_CLEAN;
       std::optional<bool> entered;
+      std::optional<bool> listed;  // none: to ask
     };
 
     Folder & of_(const std::string & folder) {
@@ -176,33 +191,40 @@ namespace fast_fs_hash {
       if (added) {
         known.answer = this->read(folder.substr(0, folder.rfind('/')));
         if (known.answer == GIT_STATUS_CLEAN) {
-          known.answer = readOne_(folder);
+          readOne_(folder, known);
         }
       }
       return known;
     }
 
-    static uint8_t readOne_(const std::string & folder) {
+    static void readOne_(const std::string & folder, Folder & known) {
 #ifdef _WIN32
+      known.listed = true;  // only an ACL denies it
       std::wstring wide;
       if (!git_wide_(folder, wide)) {
-        return GIT_STATUS_UNKNOWN;
+        known.answer = GIT_STATUS_UNKNOWN;
+        return;
       }
       const DWORD attributes = ::GetFileAttributesW(wide.c_str());
       if (attributes == INVALID_FILE_ATTRIBUTES) {
-        return git_failed_status_(git_failed_kind_(::GetLastError()));
+        known.answer = git_failed_status_(git_failed_kind_(::GetLastError()));
+        return;
       }
       const uint8_t link = git_win_link_(wide, attributes);  // 0: a junction too, a folder to git
-      if (link == 0) {
-        return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? GIT_STATUS_CLEAN : GIT_STATUS_DELETED;
-      }
-      return link == 1 ? GIT_STATUS_DELETED : GIT_STATUS_UNKNOWN;
+      known.answer = link == 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? GIT_STATUS_CLEAN
+        : link <= 1                                                            ? GIT_STATUS_DELETED
+                                                                               : GIT_STATUS_UNKNOWN;
 #else
       struct stat st{};
       if (::lstat(folder.c_str(), &st) != 0) {
-        return git_failed_status_(git_failed_kind_(errno));
+        known.answer = git_failed_status_(git_failed_kind_(errno));
+        return;
       }
-      return S_ISDIR(st.st_mode) ? GIT_STATUS_CLEAN : GIT_STATUS_DELETED;
+      known.answer = S_ISDIR(st.st_mode) ? GIT_STATUS_CLEAN : GIT_STATUS_DELETED;
+      const mode_t reads = st.st_uid == ::geteuid() ? S_IRUSR : S_IRUSR | S_IRGRP | S_IROTH;
+      if ((st.st_mode & reads) == reads) {
+        known.listed = true;
+      }
 #endif
     }
 
@@ -211,8 +233,9 @@ namespace fast_fs_hash {
   };
 
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
-   *  (absent, a folder, a FIFO, in a `.git`, behind a symlinked folder, or in one git does not enter, a nested
-   *  repository: `enters(folder)`). `holder`: no regular file, so index entries may lie below it (GIT_STATUS_TRACKED).
+   *  (absent, a folder, a FIFO, in a `.git`, in a folder it cannot list, behind a symlinked one, or in one it does not
+   *  enter, a nested repository: `enters(folder)`). `holder`: no regular file, so index entries may lie below it
+   * (GIT_STATUS_TRACKED).
    */
   template <typename Enters>
   inline uint8_t git_status_untracked_(
@@ -257,7 +280,7 @@ namespace fast_fs_hash {
       }
       start = slash + 1;
     }
-    return GIT_STATUS_UNTRACKED;
+    return folders.listed(path.substr(0, path.rfind('/'))) ? GIT_STATUS_UNTRACKED : GIT_STATUS_UNKNOWN;
   }
 
   /** A work tree entry's stat in the fields git's index records, as git reads them (git for Windows' lstat there). */
