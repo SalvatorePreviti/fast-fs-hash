@@ -437,7 +437,7 @@ describe("GitRepository.status", () => {
           "ita.txt": "added",
           "staged.txt": "clean",
           "deep/er/f.txt": "clean",
-          sub: "unknown",
+          sub: "deleted",
           "sub/inside.txt": "unknown",
         },
         async: [
@@ -458,7 +458,7 @@ describe("GitRepository.status", () => {
           "added",
           "clean",
           "clean",
-          "unknown",
+          "deleted",
           "unknown",
           "clean",
           "unknown", // outside the work tree
@@ -764,7 +764,7 @@ describe("GitRepository.status", () => {
     expect(statuses(dir, names)).toEqual(Object.fromEntries(gitSays));
   });
 
-  it("leaves to git a tracked file where a nested repository is now, whose commit git compares", () => {
+  it("tells a tracked file where a nested repository is now, whose commit git compares", () => {
     const dir = repo({ "committed.txt": "one\n" });
     writeFileSync(join(dir, "meant.txt"), "new\n");
     git(dir, "add", "-N", "meant.txt");
@@ -777,7 +777,7 @@ describe("GitRepository.status", () => {
     }
 
     expect(git(dir, "diff", "--name-status").split("\n")).toEqual(["T\tcommitted.txt", "A\tmeant.txt"]);
-    expect(statuses(dir, names)).toEqual({ "committed.txt": "unknown", "meant.txt": "unknown" });
+    expect(statuses(dir, names)).toEqual({ "committed.txt": "modified", "meant.txt": "added" });
   });
 
   it("takes a size git records as 0x80000000, a multiple of 4 GiB, for unchanged", () => {
@@ -1051,7 +1051,7 @@ describe("GitRepository.status", () => {
 
       try {
         expect(statuses(special, ["fifo.txt", "pipe", "gone", "sock", "socket", "locked.txt"])).toEqual({
-          "fifo.txt": "unknown",
+          "fifo.txt": "modified",
           pipe: "unknown",
           gone: "tracked",
           sock: "tracked",

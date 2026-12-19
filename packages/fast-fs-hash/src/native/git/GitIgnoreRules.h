@@ -241,9 +241,7 @@ namespace fast_fs_hash {
           files->failed = entries.failed;
           files->told = !entries.failed && entries.opens(config.versioned) && config.rules == GitRulesConfig::TAKEN;
           this->readTop_(*files, folder, commonDir, config);
-        } else {
-          files->told = false;  // its .gitignore still judges the folder asked with its `/`
-        }
+        }  // a .git that leads nowhere: a plain folder
       }
       if (files->top || !pruned) {
         const std::string path = folder + "/.gitignore";

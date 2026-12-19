@@ -781,24 +781,8 @@ namespace fast_fs_hash {
       return this->readRules_(path, true, held.folder, at);
     }
 
-    /** Whether git takes `folder`, which may hold a .git, for another repository (setup.c is_nonbare_repository_dir).
-     */
-    bool nested_(const std::string & folder) const {
-      const std::string git = folder + "/.git";
-      if (!git_exists_(git)) {
-        return false;
-      }
-      GitReads reads;
-      std::string gitDir;
-      std::string commonDir;
-      git_top_dirs_(folder, reads, gitDir, commonDir);
-      std::string text;
-      if (git_stamp_(git, false).present && !git_read_file_(git, text, false, nullptr)) {
-        return true;  // a file git cannot read: it errs on this side
-      }
-      return git_is_directory_(gitDir, commonDir, reads) &&
-        git_realpath_(git) != git_realpath_(this->settings_->place->gitDir);
-    }
+    /** Whether git takes `folder`, which may hold a .git, for another repository. */
+    bool nested_(const std::string & folder) const { return git_nested_(folder, this->settings_->place->gitDir); }
 
     /** Where a name from the top starts in an absolute path. */
     size_t relative_() const noexcept {

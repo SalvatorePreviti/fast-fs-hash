@@ -41,17 +41,21 @@ export interface GitRepositoryInfo {
  * `git ls-files --others` tell it:
  * - `"clean"`: its content and mode are the index's, or git does not compare it: marked assume-unchanged, or
  *   skip-worktree but, in a sparse checkout, for a file that is on disk.
- * - `"modified"`: other content, another type (a file now a symlink) or, with `core.fileMode`, another executable bit.
+ * - `"modified"`: other content, another type (a file now a symlink, a FIFO or a repository with a commit) or, with
+ *   `core.fileMode`, another executable bit; a submodule with another commit checked out or any change in it, untracked
+ *   files too, whatever the config has git pass over.
  * - `"added"`: added with `git add -N` (intent to add).
- * - `"deleted"`: in the index, gone from disk (or a plain folder now, or behind a folder that is now a symlink).
+ * - `"deleted"`: in the index, gone from disk (or, but for a submodule, a folder now that is no repository with a
+ *   commit; or behind a folder that is now a symlink).
  * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
  * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
  * - `"unmerged"`: a conflict.
  * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
- * - `"unknown"`: only git can tell. Outside the work tree, in or at another repository; neither on disk nor in the
- *   index; below a folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a
- *   folder or a FIFO with no entry below it; a file git may convert first (a `filter`, `ident`, an encoding, line
- *   ends); or the index, or what decides the file's attributes, cannot be read.
+ * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
+ *   has no entry for; a submodule git fails on or that replaces objects; neither on disk nor in the index; below a
+ *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
+ *   FIFO with no entry below it; a file git may convert first (a `filter`, `ident`, an encoding, line ends); or the
+ *   index, or what decides the file's attributes, cannot be read.
  */
 export type GitFileStatus =
   | "clean"

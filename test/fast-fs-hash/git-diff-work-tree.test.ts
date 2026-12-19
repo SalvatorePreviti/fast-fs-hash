@@ -645,11 +645,9 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
 
     rmSync(join(dir, "a"));
     fifo(join(dir, "a"));
-    expect(ask()).toBeNull();
+    expect(await cases.expectDiff(dir, {})).toMatch(/ M\0a\0$/);
+    expect(ask({}, { format: "numstat" })).toBeNull(); // git cannot read it
     rmSync(join(dir, "a"));
-    cases.git(dir, "init", "-q", "a");
-    expect(ask()).toBeNull();
-    rmSync(join(dir, "a"), { recursive: true });
     cases.git(dir, "checkout", "-q", "--", "a");
     expect(ask()).toBe("");
     cases.git(dir, "update-index", "--split-index");

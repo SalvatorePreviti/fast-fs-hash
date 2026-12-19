@@ -865,31 +865,11 @@ namespace fast_fs_hash {
     bool listed_;  // the section's entries go to the scope's
   };
 
-  /** Reads a config file into `config` in git-config(1)'s syntax; a file it cannot read sets nothing, a line git
-   *  refuses what it can (`scope.entries`: both end the read). Each file read goes to `reads`. */
-  inline void git_config_read_(
-    const std::string & path,
-    GitConfig & config,
-    GitReads & reads,
-    GitConfigScope & scope,
-    GitConfigRole role,
-    int depth
-  ) {
-    std::string text;
-    if (const GitFileRead got = reads.read(path, text); got != GitFileRead::READ) {
-      // Asked for the repository's own entries, git fails without its file
-      const bool needed = role == GitConfigRole::REPOSITORY && scope.entries != nullptr &&
-        scope.entries->of != GitConfigFiles::ALL && !scope.entries->formatOnly();
-      if (needed || (scope.entries != nullptr && !git_config_skipped_(got, path, scope.userFile && depth == 0))) {
-        scope.refuse();
-      }
-      return;
-    }
-    if (scope.entries != nullptr && (depth > GIT_CONFIG_MAX_INCLUDE_DEPTH || text.find('\0') != std::string::npos)) {
-      scope.refuse();
-      return;
-    }
-    GitConfigReader reader(path, config, reads, scope, role, depth);
+  /** Gives `reader` each section and each entry of `text`, in git-config(1)'s syntax, in their order: section() and
+   *  take() as GitConfigReader's, take() false to end. A line git refuses gives what it can, unless `refuse()`, called
+   * at it, is true: the read ends. */
+  template <typename Reader, typename Refuse>
+  inline void git_config_lines_(const std::string & text, Reader & reader, const Refuse & refuse) {
     const size_t n = text.size();
     const auto lower = [](char letter) {
       // ASCII case fold of a letter A-Z
@@ -933,7 +913,7 @@ namespace fast_fs_hash {
           }
         }
         wellFormed = wellFormed && i < n && text[i] == ']' && (sub || (i == nameEnd && !name.empty()));
-        if (!wellFormed && scope.refuse()) {
+        if (!wellFormed && refuse()) {
           return;
         }
         i += i < n && text[i] == ']' ? 1 : 0;
@@ -943,11 +923,11 @@ namespace fast_fs_hash {
         for (; i < n && isName(text[i]); ++i) {
           key.push_back(lower(text[i]));
         }
-        if ((key.empty() || key[0] < 'a') && scope.refuse()) {
+        if ((key.empty() || key[0] < 'a') && refuse()) {
           return;  // a digit, a hyphen or no name
         }
         while (i < n && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r')) {
-          if (text[i] == '\r' && (i + 1 >= n || text[i + 1] != '\n') && scope.refuse()) {
+          if (text[i] == '\r' && (i + 1 >= n || text[i + 1] != '\n') && refuse()) {
             return;
           }
           ++i;
@@ -979,7 +959,7 @@ namespace fast_fs_hash {
                 decoded = '\t';
               } else if (escaped == 'b') {
                 decoded = '\b';
-              } else if (escaped != '\\' && escaped != '"' && scope.refuse()) {
+              } else if (escaped != '\\' && escaped != '"' && refuse()) {
                 return;
               }
               value.push_back(decoded);
@@ -1000,11 +980,11 @@ namespace fast_fs_hash {
             }
           }
           value.resize(keep);
-          if (quoted && scope.refuse()) {
+          if (quoted && refuse()) {
             return;
           }
         } else if (i < n && text[i] != '\n') {
-          if (scope.refuse()) {
+          if (refuse()) {
             return;
           }
           if (text[i] != '#' && text[i] != ';') {
@@ -1017,6 +997,36 @@ namespace fast_fs_hash {
         }
       }
     }
+  }
+
+  /** Reads a config file into `config` in git-config(1)'s syntax; a file it cannot read sets nothing, a line git
+   *  refuses what it can (`scope.entries`: both end the read). Each file read goes to `reads`. */
+  inline void git_config_read_(
+    const std::string & path,
+    GitConfig & config,
+    GitReads & reads,
+    GitConfigScope & scope,
+    GitConfigRole role,
+    int depth
+  ) {
+    std::string text;
+    if (const GitFileRead got = reads.read(path, text); got != GitFileRead::READ) {
+      // Asked for the repository's own entries, git fails without its file
+      const bool needed = role == GitConfigRole::REPOSITORY && scope.entries != nullptr &&
+        scope.entries->of != GitConfigFiles::ALL && !scope.entries->formatOnly();
+      if (needed || (scope.entries != nullptr && !git_config_skipped_(got, path, scope.userFile && depth == 0))) {
+        scope.refuse();
+      }
+      return;
+    }
+    if (scope.entries != nullptr && (depth > GIT_CONFIG_MAX_INCLUDE_DEPTH || text.find('\0') != std::string::npos)) {
+      scope.refuse();
+      return;
+    }
+    GitConfigReader reader(path, config, reads, scope, role, depth);
+    git_config_lines_(text, reader, [&scope] {
+      return scope.refuse();
+    });
     if (role == GitConfigRole::REPOSITORY && !config.versioned) {  // known only now: the version may come last
       config.worktreeConfig = false;
       config.sha256 = false;
@@ -1058,6 +1068,24 @@ namespace fast_fs_hash {
       gitDir = git_named_dir_(gitDir, reads);
     }
     commonDir = git_common_dir_(gitDir, reads);
+  }
+
+  /** Whether git takes `folder` for another repository than the one of the git directory `own`, if given (setup.c
+   *  is_nonbare_repository_dir): what its .git leads to is a git directory, or that is a file git cannot read. */
+  inline bool git_nested_(const std::string & folder, const std::string & own = {}) {
+    const std::string git = folder + "/.git";
+    if (!git_exists_(git)) {
+      return false;
+    }
+    GitReads reads;
+    std::string gitDir;
+    std::string commonDir;
+    git_top_dirs_(folder, reads, gitDir, commonDir);
+    std::string text;
+    if (git_stamp_(git, false).present && !git_read_file_(git, text, false, nullptr)) {
+      return true;  // git errs on this side
+    }
+    return git_is_directory_(gitDir, commonDir, reads) && (own.empty() || git_realpath_(git) != git_realpath_(own));
   }
 
   /** git's XDG config folder: `$XDG_CONFIG_HOME/git`, else `.config/git` in the home folder, else none. */

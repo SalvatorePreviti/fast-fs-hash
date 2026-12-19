@@ -406,7 +406,7 @@ export class GitRepository {
    * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
    * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
    * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree,
-   * below a file, a symlink or a `.git` that is no repository's, where an ignore file fails to be read, and for every
+   * below a file or a symlink, where an ignore file fails to be read, and for every
    * path where a config file cannot be read or parsed, or has an include only git can follow.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
@@ -475,12 +475,14 @@ export class GitRepository {
   /**
    * What became of the work tree, byte for byte as `git status --porcelain -z --no-renames --untracked-files=normal`
    * prints it: for each path that changed two letters, `HEAD` against the index and the index against the work tree, a
-   * space, its name from the top and a NUL; then `?? ` before each untracked name. A submodule counts as git's
-   * default has it, its own untracked files too. `null` as {@link untracked} (but for `indexFile`), and where
-   * - {@link status} says `"unknown"` of a tracked file, or a FIFO or a repository is in the place of one;
-   * - a submodule checked out has no commit yet or cannot be answered for itself, or config or `.gitmodules` may have
-   *   git pass over what became of one (`diff.ignoreSubmodules`, `submodule.NAME.ignore`);
-   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `no`, `normal` and `all`;
+   * space, its name from the top and a NUL; then `?? ` before each untracked name. A submodule counts as git has it,
+   * its own untracked files too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in
+   * `.gitmodules` have git pass over. `null` as {@link untracked} (but for `indexFile`), and where
+   * - {@link status} says `"unknown"` of a tracked file;
+   * - a submodule cannot be answered for itself: its `.git` is no repository's, it replaces objects;
+   * - git refuses `diff.ignoreSubmodules` or, where a submodule is compared, `submodule.NAME.ignore` or
+   *   `.gitmodules`;
+   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean;
    * - `HEAD`, its commit or a tree does not read; or, unless the environment sets `GIT_NO_REPLACE_OBJECTS`, the
    *   repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes.
@@ -642,14 +644,14 @@ export class GitRepository {
    *   for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule`
    *   git knows is `diff`.
    *
-   * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles`, which git diff does not
-   * read, whatever is configured of submodules, and where
+   * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles` and what is configured of
+   * submodules, which this git diff does not read, and where
    * - `from` is left out or `mergeBase` asked, and `HEAD` has no commit yet;
    * - a filter, an encoding or a CRLF line end converts a file whose content is needed: one whose stat is not the
    *   index's or that `from` has otherwise than the index, or with `renames` any added one where another is deleted;
-   * - a submodule is unmerged, or a file changes while it is read;
-   * - counting lines: a filter, an encoding or a CRLF line end converts a file listed, or a submodule listed has no
-   *   commit checked out, or the commit the old side has (then git leaves it out, or counts its changes inside).
+   * - a file changes while it is read;
+   * - counting lines: a filter, an encoding or a CRLF line end converts a file listed, a FIFO is listed, or a submodule
+   *   is checked out at the old side's commit, the index having another (git leaves it out).
    *
    * @example
    * ```ts
