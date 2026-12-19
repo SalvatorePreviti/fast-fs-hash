@@ -671,8 +671,9 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
-   * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or git's
-   *   install folder, or relative with no work tree; or the last names no file git reads, where a change is found;
+   * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or
+   *   git's install folder, or relative with no work tree; or the last names no file git reads, where a change is
+   *   found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
