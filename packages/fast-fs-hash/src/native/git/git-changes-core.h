@@ -50,7 +50,7 @@ namespace fast_fs_hash {
 
   /** What git status takes from the config. */
   struct GitStatusConfig {
-    uint8_t untracked = GIT_UNTRACKED_NORMAL;  // of the untracked files, when not asked
+    bool untracked = true;  // whether it lists the untracked files, when not asked
     GitSubmoduleIgnore ignore = GitSubmoduleIgnore::NONE;  // of any submodule
 
     /** False where git fails on a value, which it does on an earlier one too. */
@@ -58,10 +58,9 @@ namespace fast_fs_hash {
       for (const auto & [key, value] : settings.entries.list) {
         if (key == "status.showuntrackedfiles") {
           if (git_config_is_bool_(value)) {  // since git 2.45: an older one takes "no" alone
-            this->untracked =
-              git_config_bool_(value.value_or(std::string()), !value) ? GIT_UNTRACKED_NORMAL : GIT_UNTRACKED_NO;
+            this->untracked = git_config_bool_(value.value_or(std::string()), !value);
           } else if (*value == "normal" || *value == "all") {
-            this->untracked = *value == "all" ? GIT_UNTRACKED_ALL : GIT_UNTRACKED_NORMAL;
+            this->untracked = true;
           } else {
             return false;
           }
@@ -287,9 +286,10 @@ namespace fast_fs_hash {
         if (this->full_) {
           this->full_->take(i);
         }
-        // git diff compares an unmerged one by its first stage
+        // An unmerged one git diff compares by its first stage, and git status by ours, to fail where that fails
         const bool compared = entry.stage == 0 ||
-          (this->forDiff_ && (this->asked_.empty() || entries[this->asked_.back()].text() != entry.text()));
+          (this->forDiff_ ? this->asked_.empty() || entries[this->asked_.back()].text() != entry.text()
+                          : entry.stage == 2);
         if (type == GIT_MODE_TYPE_GITLINK && compared) {
           this->links_.push_back(static_cast<uint32_t>(this->asked_.size()));
         }
@@ -411,7 +411,7 @@ namespace fast_fs_hash {
           continue;
         }
         if (!this->forDiff_) {
-          ask = {.ignore = this->config_.ignore, .always = true};
+          ask = {.ignore = this->config_.ignore, .always = !entry.intended()};
           if (this->options_.untracked == GIT_UNTRACKED_NO) {
             ask.ignore = std::max(ask.ignore, GitSubmoduleIgnore::UNTRACKED);
           }
@@ -568,7 +568,7 @@ namespace fast_fs_hash {
       if (settings == nullptr || !config.read(*settings)) {
         return false;
       }
-      options.untracked = config.untracked;
+      options.untracked = config.untracked ? GIT_UNTRACKED_NORMAL : GIT_UNTRACKED_NO;
     }
     const auto changes = std::make_unique<GitChanges>(repository, options, pool);
     if (!changes->run(inside)) {
@@ -600,10 +600,15 @@ namespace fast_fs_hash {
       case GitEntryKind::FOLDER: break;
       case GitEntryKind::GONE: letter = all ? ' ' : 'D'; return true;
       case GitEntryKind::FILE:
+        if (ask.always && ask.ignore < GitSubmoduleIgnore::DIRTY && git_is_link_(path)) {
+          return false;  // "expected submodule path not to be a symbolic link"
+        }
+        [[fallthrough]];
       case GitEntryKind::OTHER: letter = all && !intended ? ' ' : 'T'; return true;
       default: return false;
     }
-    if (all || intended || !git_exists_(path + "/.git")) {
+    // A .git that is neither a file nor a folder is none to git
+    if (all || intended || !git_stamp_(path + "/.git", false, true).present) {
       letter = intended && !all ? 'A' : ' ';
       return true;
     }

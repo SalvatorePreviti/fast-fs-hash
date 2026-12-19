@@ -1,5 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  cpSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 
 import type { GitDiffFormat, GitFileStatus } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -32,6 +42,19 @@ function withSubmodules(names: readonly string[], ...format: string[]): string {
 function unborn(path: string, ...format: string[]): void {
   remove(`${path}/.git`);
   cases.git(path, "init", "-q", ...format);
+}
+
+/** `name` in conflict in the index, the mode and the id of each of its `stages`, 1 to 3, where it has one. */
+function conflict(dir: string, name: string, stages: readonly (readonly [mode: string, oid: string] | null)[]): void {
+  const info = `${cases.dir}/index-info`;
+  const lines = stages.map((stage, i) => (stage ? `${stage[0]} ${stage[1]} ${i + 1}\t${name}\n` : ""));
+  writeFileSync(info, `0 ${"0".repeat(40)}\t${name}\n${lines.join("")}`);
+  const input = openSync(info, "r");
+  try {
+    execFileSync("git", ["update-index", "--index-info"], { cwd: dir, env: cases.env, stdio: [input, "pipe", "pipe"] });
+  } finally {
+    closeSync(input);
+  }
 }
 
 async function expectDiffs(dir: string, formats: readonly GitDiffFormat[] = ["raw", "numstat", "hunks"]) {
@@ -99,6 +122,109 @@ describe("GitRepository: a submodule's own entry", () => {
     const [raw, counts] = await expectDiffs(dir);
     expect(raw).toContain("100755");
     expect(counts).toBeNull(); // git cannot hash it
+  });
+
+  it.skipIf(isWindows).each<[string, (dir: string) => void, Record<string, string[] | null>, string | null]>([
+    ["the index's", () => {}, { none: null, untracked: null, dirty: [" T s"], all: [] }, "T\0s"],
+    [
+      "one git add -N put there",
+      (dir) => {
+        cases.git(dir, "rm", "-q", "--cached", "s");
+        cases.git(dir, "commit", "-qm", "m");
+        cases.git(dir, "add", "-N", "s");
+      },
+      { none: [" A s"], untracked: [" A s"], dirty: [" A s"], all: [" A s"] },
+      "A\0s",
+    ],
+    [
+      "an unmerged one",
+      (dir) => {
+        const stage = ["160000", cases.git(`${dir}/s`, "rev-parse", "HEAD")] as const;
+        conflict(dir, "s", [stage, stage, stage]);
+      },
+      { none: null, untracked: null, dirty: ["UU s"], all: ["UU s"] },
+      "T\0s",
+    ],
+  ])("has no answer where a link is in its place and git looks inside: %s", async (_, change, entries, listed) => {
+    const dir = withSubmodules(["s"]);
+    change(dir);
+    remove(`${dir}/s`);
+    symlinkSync("a", `${dir}/s`);
+    for (const [ignore, left] of Object.entries(entries)) {
+      cases.git(dir, "config", "diff.ignoreSubmodules", ignore);
+      expect(await cases.expectChanges(dir), ignore).toEqual(left ?? []);
+      expect(cases.repository(dir).changesSync() === null, ignore).toBe(left === null);
+    }
+    expect(await expectDiffs(dir)).toEqual([expect.stringContaining(listed!), expect.stringContaining("\ts\0"), null]);
+  });
+
+  it.skipIf(isWindows)("is not checked out where its .git is neither a file nor a folder", async () => {
+    const dir = withSubmodules(["s"]);
+    remove(`${dir}/s/.git`);
+    fifo(`${dir}/s/.git`);
+    cases.puts(dir, { "s/f": "2\n" });
+    await cases.expectStates(dir, { s: "clean" });
+    expect(await cases.expectChanges(dir)).toEqual([]);
+    expect(cases.repository(dir).changesSync()).not.toBeNull();
+    expect(await expectDiffs(dir)).toEqual(["", "", ""]);
+  });
+
+  it.each<[string, (dir: string) => void]>([
+    ["a config git refuses", (dir) => cases.git(`${dir}/s`, "config", "status.showUntrackedFiles", "x")],
+    ["a .gitmodules git refuses", (dir) => cases.puts(dir, { ".gitmodules": "<<<\n" })],
+    [
+      "a .git leading nowhere",
+      (dir) => {
+        remove(`${dir}/s/.git`);
+        cases.puts(dir, { "s/.git": "gitdir: ../none\n" });
+      },
+    ],
+  ])("has git fail, unmerged, by our side's alone: %s", async (what, change) => {
+    const dir = withSubmodules(["s"]);
+    const stage = ["160000", cases.git(`${dir}/s`, "rev-parse", "HEAD")] as const;
+    const listed = async () => {
+      const entries = await cases.expectChanges(dir, ["s"]);
+      return cases.repository(dir).changesSync({ folders: ["s"] }) && entries;
+    };
+    conflict(dir, "s", [stage, stage, stage]);
+    expect(await listed()).toEqual(["UU s"]);
+    await cases.expectStates(dir, { s: "unmerged" });
+    change(dir);
+    expect(await listed()).toBeNull();
+    const failed = !what.startsWith("a .gitmodules"); // which git diff, told what to ignore, does not read
+    expect(await cases.states(dir, ["s"])).toEqual(failed ? null : ["unmerged"]);
+    expect(cases.repository(dir).statusSync([`${dir}/s`])).toEqual([failed ? "unknown" : "unmerged"]);
+    conflict(dir, "s", [stage, null, stage]);
+    expect(await listed()).toEqual(["DU s"]);
+    await cases.expectStates(dir, { s: "unmerged" });
+  });
+
+  it.each([true, false])("is one kind of a name unmerged that is a file too, core.ignoreCase %s", async (fold) => {
+    const top = cases.repo({ a: "1\n" });
+    const file = ["100644", cases.git(top, "rev-parse", "HEAD:a")] as const;
+    const link = ["160000", cases.git(top, "rev-parse", "HEAD")] as const;
+    for (const stages of [
+      [file, file, link],
+      [file, link, file],
+      [link, file, file],
+      [null, link, file],
+    ]) {
+      for (const there of ["file", "folder", "repository"]) {
+        const dir = cases.repo({ a: "1\n" });
+        cases.git(dir, "config", "core.ignoreCase", String(fold));
+        conflict(dir, "s", stages);
+        cases.puts(dir, there === "file" ? { s: "1\n" } : { "s/f": "1\n" });
+        if (there === "repository") {
+          cases.git(`${dir}/s`, "init", "-q");
+          cases.commit(`${dir}/s`);
+        }
+        // Where it folds case git goes by the last stage: a folder is a file's, entered, or a submodule's
+        const entered = fold && there === "folder" && stages[2] === file;
+        const entries = [stages[0] ? "UU s" : "AA s", ...(entered ? ["?? s/f"] : [])];
+        expect(await cases.expectChanges(dir), there).toEqual(entries);
+        await cases.expectUntracked(dir);
+      }
+    }
   });
 
   it("has the line a change inside it makes of its commit, unless git lists the commits", async () => {
@@ -179,19 +305,20 @@ describe("GitRepository: a submodule's own entry", () => {
   it("is compared with its first stage where it is unmerged", async () => {
     const names = ["ours", "theirs", "ours-dirty", "both-new", "gone", "file"];
     const dir = withSubmodules(names);
-    const lines: string[] = [];
     for (const name of names) {
       const path = `${dir}/${name}`;
       const first = cases.git(path, "rev-parse", "HEAD");
       const second = commitIn(path) + cases.git(path, "rev-parse", "HEAD");
-      const stages = name === "both-new" ? { 2: second, 3: first } : { 1: first, 2: first, 3: second };
-      lines.push(...Object.entries(stages).map(([stage, oid]) => `160000 ${oid} ${stage}\t${name}\n`));
+      const stages = name === "both-new" ? [null, second, first] : [first, first, second];
+      conflict(
+        dir,
+        name,
+        stages.map((oid) => (oid === null ? null : ["160000", oid])),
+      );
       if (name.startsWith("ours")) {
         cases.git(path, "reset", "-q", "--hard", first);
       }
     }
-    cases.git(dir, "update-index", "--force-remove", ...names);
-    cases.gitIn(dir, lines.join(""), "update-index", "--index-info");
     cases.puts(dir, { "ours-dirty/f": "2\n" });
     remove(`${dir}/gone`);
     remove(`${dir}/file`);
@@ -401,9 +528,10 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
     await cases.expectChanges(top);
     expect(cases.repository(top).changesSync()).toBeNull();
 
-    const blob = cases.blob(top, `${named}\tignore = all\n`);
-    cases.git(top, "update-index", "--force-remove", ".gitmodules");
-    cases.gitIn(top, `100644 ${blob} 2\t.gitmodules\n100644 ${blob} 3\t.gitmodules\n`, "update-index", "--index-info");
+    put(`${named}\tignore = all\n`);
+    const stage = ["100644", cases.git(top, "rev-parse", ":.gitmodules")] as const;
+    remove(path);
+    conflict(top, ".gitmodules", [null, stage, stage]);
     expect(await said()).toBe(true);
     cases.puts(top, { ".gitmodules": `${named}\tignore = all\n` });
     expect(await said()).toBe(true);

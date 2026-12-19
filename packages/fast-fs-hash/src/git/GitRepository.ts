@@ -479,7 +479,8 @@ export class GitRepository {
    * its own untracked files too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in
    * `.gitmodules` have git pass over. `null` as {@link untracked} (but for `indexFile`), and where
    * - {@link status} says `"unknown"` of a tracked file;
-   * - a submodule cannot be answered for itself: its `.git` is no repository's, it replaces objects;
+   * - a submodule cannot be answered for itself: its `.git` is no repository's, a symlink is in its place, it replaces
+   *   objects;
    * - git refuses `diff.ignoreSubmodules` or, where a submodule is compared, `submodule.NAME.ignore` or
    *   `.gitmodules`;
    * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean;
@@ -651,7 +652,8 @@ export class GitRepository {
    *   index's or that `from` has otherwise than the index, or with `renames` any added one where another is deleted;
    * - a file changes while it is read;
    * - counting lines: a filter, an encoding or a CRLF line end converts a file listed, a FIFO is listed, or a submodule
-   *   is checked out at the old side's commit, the index having another (git leaves it out).
+   *   is checked out at the old side's commit, the index having anything else (git counts nothing of it, and lists it
+   *   for `"hunks"`).
    *
    * @example
    * ```ts

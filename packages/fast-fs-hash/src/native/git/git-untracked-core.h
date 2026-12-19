@@ -313,10 +313,11 @@ namespace fast_fs_hash {
           added = isNew;
           if (!added) {
             uint8_t & held = it->second.flags;
-            if (it->first != name || ((held & ENTRY) != 0 && held != ((held & FOLDER) | flags))) {
+            if (it->first != name) {
               return false;
             }
-            held |= flags;
+            // Unmerged, of both kinds: git takes any for a submodule or, where it folds case, the last
+            held = static_cast<uint8_t>((this->names_.key_eq().fold ? held & FOLDER : held) | flags);
           }
         }
         if (base != folder.size() || !name.starts_with(folder)) {

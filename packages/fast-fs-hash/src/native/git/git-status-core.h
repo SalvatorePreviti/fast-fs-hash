@@ -142,21 +142,37 @@ namespace fast_fs_hash {
     /** GIT_STATUS_CLEAN where `folder` (the top or below it) and those above it are folders, GIT_STATUS_DELETED where
      * one is a symlink, a file or gone, GIT_STATUS_UNKNOWN where one cannot be read. */
     uint8_t read(const std::string & folder) {
-      if (folder.size() <= this->topLen_) {
-        return GIT_STATUS_CLEAN;
+      return folder.size() <= this->topLen_ ? GIT_STATUS_CLEAN : this->of_(folder).answer;
+    }
+
+    /** Whether git looks for untracked files in `folder`, below the top: `enters(folder)`, of one read() finds. */
+    template <typename Enters>
+    bool entered(const std::string & folder, const Enters & enters) {
+      Folder & known = this->of_(folder);
+      if (!known.entered) {
+        known.entered = known.answer == GIT_STATUS_CLEAN && enters(folder);
       }
-      const auto [it, added] = this->folders_.try_emplace(folder, GIT_STATUS_CLEAN);
-      uint8_t & answer = it->second;  // stays in place while the folders above are added
-      if (added) {
-        answer = this->read(folder.substr(0, folder.rfind('/')));
-        if (answer == GIT_STATUS_CLEAN) {
-          answer = readOne_(folder);
-        }
-      }
-      return answer;
+      return *known.entered;
     }
 
    private:
+    struct Folder {
+      uint8_t answer = GIT_STATUS_CLEAN;
+      std::optional<bool> entered;
+    };
+
+    Folder & of_(const std::string & folder) {
+      const auto [it, added] = this->folders_.try_emplace(folder);
+      Folder & known = it->second;  // stays in place while the folders above are added
+      if (added) {
+        known.answer = this->read(folder.substr(0, folder.rfind('/')));
+        if (known.answer == GIT_STATUS_CLEAN) {
+          known.answer = readOne_(folder);
+        }
+      }
+      return known;
+    }
+
     static uint8_t readOne_(const std::string & folder) {
 #ifdef _WIN32
       std::wstring wide;
@@ -183,16 +199,16 @@ namespace fast_fs_hash {
     }
 
     size_t topLen_;
-    std::unordered_map<std::string, uint8_t> folders_;
+    std::unordered_map<std::string, Folder> folders_;
   };
 
   /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
-   *  (absent, a folder, a FIFO, in a `.git`, behind a symlinked folder, or in a nested repository git does not enter:
-   *  `enters(folder)`). `holder`: no regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
+   *  (absent, a folder, a FIFO, in a `.git`, behind a symlinked folder, or in one git does not enter, a nested
+   *  repository: `enters(folder)`). `holder`: no regular file, so index entries may lie below it (GIT_STATUS_TRACKED).
+   */
   template <typename Enters>
   inline uint8_t git_status_untracked_(
     const std::string & top,
-    const std::string & gitDir,
     const std::string & path,
     bool fold,
     GitStatusFolders & folders,
@@ -228,12 +244,8 @@ namespace fast_fs_hash {
       if (slash == std::string::npos) {
         break;
       }
-      const std::string folder = path.substr(0, slash);
-      if (folders.read(folder) != GIT_STATUS_CLEAN) {
-        return GIT_STATUS_UNKNOWN;  // git lists the link
-      }
-      if (git_exists_(folder + "/.git") && git_nested_(folder, gitDir) && !enters(folder)) {
-        return GIT_STATUS_UNKNOWN;  // a nested repository's file: git lists only its folder
+      if (!folders.entered(path.substr(0, slash), enters)) {
+        return GIT_STATUS_UNKNOWN;  // git lists the link, or a nested repository's folder
       }
       start = slash + 1;
     }
@@ -832,9 +844,10 @@ namespace fast_fs_hash {
             bool holder = false;
             // git enters a nested repository whose folder the index has files of, by the rules of this one alone
             const auto enters = [&](const std::string & folder) {
-              return !ignored && holding.contains(std::string_view(folder).substr(top.size() + 1));
+              return !git_nested_(folder, gitDir) ||
+                (!ignored && holding.contains(std::string_view(folder).substr(top.size() + 1)));
             };
-            code = git_status_untracked_(top, gitDir, path, fold, judge.folders, enters, holder);
+            code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
             if (holder && holding.contains(rel)) {
               code = GIT_STATUS_TRACKED;  // as git ls-files lists the entries below it
             } else if (ignored && code == GIT_STATUS_UNTRACKED) {
@@ -851,7 +864,13 @@ namespace fast_fs_hash {
       if (std::ranges::any_of(found, [](const GitStatusEntry & named) {
             return named.entry.stage != 0;
           })) {
-        out[i] = GIT_STATUS_UNMERGED;
+        // git compares our side's submodule too, and fails where that fails
+        const auto ours = std::ranges::find_if(found, [](const GitStatusEntry & named) {
+          return named.entry.stage == 2 && (named.entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK;
+        });
+        const bool fails =
+          ours != found.end() && elsewhere(path, ours->entry, judge.folders, oidSize) == GIT_STATUS_UNKNOWN;
+        out[i] = fails ? GIT_STATUS_UNKNOWN : GIT_STATUS_UNMERGED;
         continue;
       }
       const GitIndexEntry & entry = found.front().entry;
