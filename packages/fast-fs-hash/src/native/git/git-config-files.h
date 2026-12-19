@@ -57,6 +57,8 @@ namespace fast_fs_hash {
     std::string path;  // PATH: the git whose system files are read (git_system_files_)
     std::string developerDir;  // DEVELOPER_DIR
     std::string pwd;  // PWD
+    std::optional<std::string> configFile;  // GIT_CONFIG, which git config alone reads
+    std::optional<std::string> refStorage;  // GIT_REFERENCE_BACKEND
     std::string ceilings;  // GIT_CEILING_DIRECTORIES (git_ceiling_)
     // The repository the environment names (GitRepository), each none where its variable is not set.
     std::optional<std::string> gitDir;  // GIT_DIR
@@ -75,6 +77,8 @@ namespace fast_fs_hash {
     std::string otherOwner;  // GIT_TEST_ASSUME_DIFFERENT_OWNER: every repository is another user's to git
     std::string sudoUser;  // SUDO_UID
     GitConfigEnv config;  // the entries set beside the files
+    std::optional<std::string> timeZone;  // TZ
+    std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
   };
 
   /** git's system files for a GitEnv (git_system_files_), each in git's order. */
@@ -438,6 +442,22 @@ namespace fast_fs_hash {
     PROTECTED,  // ALL's but for the repository's own: what git reads before it opens one (git_protected_config)
   };
 
+  /** Where a repository has its refs, as extensions.refStorage or GIT_REFERENCE_BACKEND says: `FORMAT[://FOLDER]`. */
+  struct GitRefStorage {
+    bool reftable = false;
+    std::string folder;  // relative to the common directory; empty: that one
+
+    /** Takes `text`; false where git knows no such format. */
+    bool take(std::string_view text) {
+      constexpr std::string_view mark = "://";
+      const size_t at = text.find(mark);
+      const std::string_view format = text.substr(0, at);
+      this->reftable = format == "reftable";
+      this->folder = at == std::string_view::npos ? std::string_view() : text.substr(at + mark.size());
+      return this->reftable || format == "files";
+    }
+  };
+
   /** Every entry of a config, for a query answering as git: the read ends where git would fail or only git can tell
    *  (GitConfigScope::refuse). */
   struct GitConfigEntries {
@@ -446,10 +466,11 @@ namespace fast_fs_hash {
     bool failed = false;
     bool needsVersion1 = false;  // an extension git takes under version 1 only
     bool unknown = false;  // an extension not read here
-    bool reftable = false;  // extensions.refStorage is reftable
+    GitRefStorage refStorage;  // extensions.refStorage
     std::optional<bool> bare;  // core.bare in the files git opens the repository by
     GitConfigRefusals refusals;  // of every entry read, `list` holding it or not
     bool entersApart = false;  // a command on the work tree reads other entries than these
+    bool asksBranch = false;  // an include hangs on the branch checked out
 
     /** Whether git opens a repository of this `version`, as the latest git known here does: false for an extension not
      *  read here. Below 0 it looks at no extension. */
@@ -486,8 +507,7 @@ namespace fast_fs_hash {
       const bool objects = key == "extensions.objectformat";
       if (objects || key == "extensions.refstorage") {
         this->needsVersion1 = true;
-        this->reftable = objects ? this->reftable : isOneOf({"reftable"});
-        return objects ? isOneOf({"sha1", "sha256"}) : isOneOf({"files", "reftable"});
+        return objects ? isOneOf({"sha1", "sha256"}) : value && this->refStorage.take(*value);
       }
       const bool noop = key == "extensions.noop-v1";
       if (noop || key == "extensions.relativeworktrees" || key == "extensions.submodulepathconfig") {
@@ -744,6 +764,9 @@ namespace fast_fs_hash {
   /** git-config(1)'s `onbranch:` condition, as git's include_by_branch: HEAD's branch (none detached), a trailing `/`
    *  every branch under it. What leads to it goes to `reads`: a checkout reads the config again. */
   inline bool git_include_by_branch_(std::string pattern, GitReads & reads, const GitConfigScope & scope) {
+    if (scope.entries != nullptr) {
+      scope.entries->asksBranch = true;
+    }
     const std::string branch = scope.gitDir.empty() ? std::string() : git_head_branch_(reads, scope);
     if (branch.empty()) {
       return false;
@@ -1283,6 +1306,7 @@ namespace fast_fs_hash {
         }
         entries.failed = entries.failed || unlisted.failed;
         entries.entersApart = entries.entersApart || unlisted.entersApart;
+        entries.asksBranch = entries.asksBranch || unlisted.asksBranch;
       }
       return;
     }

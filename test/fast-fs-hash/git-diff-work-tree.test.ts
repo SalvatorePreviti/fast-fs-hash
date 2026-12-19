@@ -636,9 +636,8 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const id = cases.git(dir, "rev-parse", "HEAD");
     expect(ask({ GIT_GRAFT_FILE: "x" }, { from: id })).toBe("");
     expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id })).toBeNull();
-    // git fails on a backend it does not know, and reads refs/replace through one it knows
-    expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBeNull();
-    expect(ask({ GIT_REFERENCE_BACKEND: "files" }, { from: id, to: id })).toBeNull();
+    expect(ask({ GIT_REFERENCE_BACKEND: "x" }, { from: id, to: INDEX })).toBeNull(); // git knows no such format
+    expect(ask({ GIT_REFERENCE_BACKEND: "files" }, { from: id, to: id })).toBe("");
     expect(cases.repository(join(dir, ".git")).diffSync()).toBeNull();
 
     rmSync(join(dir, "a"));

@@ -31,6 +31,7 @@ namespace fast_fs_hash {
     NONE,  // there is no such thing
     OTHER,  // it leads to an object of another type
     LOST,  // it leads to an object that is not there
+    ENDED,  // git ends itself over the name, which it then reads no other way
     UNTOLD,  // only git can tell, as where an object does not read
   };
 

@@ -342,9 +342,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - the repository is another user's and no `safe.directory` names it, or is found by its own folder where
  *   `safe.bareRepository` is `explicit` (git 3's default, not followed): by the config of the system, the user and the
  *   environment, and not where `GIT_DIR` names the repository. {@link config} too, where git lists the user's files;
- * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`, a
- *   `refStorage` with a path);
- * - `GIT_COMMON_DIR` names another repository's, where git itself reads half of each;
+ * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`), or
+ *   `GIT_REFERENCE_BACKEND` names a format of refs git does not know. A folder of the refs it or `refStorage` names is
+ *   followed, as git 2.56 does;
+ * - `GIT_COMMON_DIR` is relative and `root` is not the folder git goes to, where git reads it from both;
  * - `core.worktree` leads nowhere: a relative one, from the git directory, to no folder, or an absolute one below a
  *   missing folder. Where only its own folder is missing, as for `GIT_WORK_TREE`, what needs no work tree answers;
  * - the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the
@@ -573,6 +574,7 @@ export class GitRepository {
    * Every entry of the config in the order git reads them, as `git config --list` prints them: the system's, the user's
    * and the repository's files, then the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS`, what each
    * includes where it stands. A key set several times is listed each time: git takes the last one of a single value.
+   * Where the environment sets `GIT_CONFIG`, that file alone, its includes not followed.
    * `null`, never a part of the list, where
    * - a file cannot be parsed or read (but one of the user's own that it may not read), or holds a NUL; with `local`
    *   the repository has none;
@@ -582,7 +584,7 @@ export class GitRepository {
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
    * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
    *   told on Windows;
-   * - the environment sets `GIT_CONFIG`;
+   * - the environment sets `GIT_CONFIG` and `local` is asked, which git refuses together, or it names `-`, git's input;
    * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
    *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,
    *   `core.hooksPath` too. Any other it refuses is listed, as git does;
@@ -594,26 +596,23 @@ export class GitRepository {
    * ```
    */
   public async config(options?: GitConfigOptions): Promise<GitConfigEntry[] | null> {
-    const of = configFilesOf(options);
-    return this.#env.configElsewhere ? null : gitConfig(this.#native, of);
+    return gitConfig(this.#native, configFilesOf(options));
   }
 
   /** {@link config} on the JS thread. */
   public configSync(options?: GitConfigOptions): GitConfigEntry[] | null {
-    const of = configFilesOf(options);
-    return this.#env.configElsewhere ? null : gitConfigSync(this.#native, of);
+    return gitConfigSync(this.#native, configFilesOf(options));
   }
 
   /**
    * The ref each of `names` means to git, in their order, looked up as `git rev-parse` does: itself (`HEAD`,
    * `worktrees/NAME/HEAD`), then below `refs/`, `refs/tags/`, `refs/heads/` and `refs/remotes/`, then a remote's
-   * `HEAD`; `@` is `HEAD`; a name that starts with `refs/` is that ref alone. A symbolic ref that leads to none (`HEAD`
-   * of a new repository) is given, its `oid` `null`, where no other answers.
+   * `HEAD`, one that starts with `refs/` too; `@` is `HEAD`. A symbolic ref that leads to none (`HEAD` of a new
+   * repository) is given, its `oid` `null`, where no other answers.
    *
    * A ref is `null` where there is none: for an object id, an expression (`main~2`), a name git refuses, or a ref that
    * holds no object id. The object is not looked for. The whole answer is `null` also where the repository's own config
-   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, a name is not valid UTF-8, or
-   * `GIT_REFERENCE_BACKEND` is set.
+   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, or a name is not valid UTF-8.
    *
    * @example
    * ```ts
@@ -623,12 +622,12 @@ export class GitRepository {
    * ```
    */
   public async refs(names: readonly string[]): Promise<(GitRef | null)[] | null> {
-    return this.#env.refsElsewhere ? null : refsOf(await gitRefs(this.#native, names));
+    return refsOf(await gitRefs(this.#native, names));
   }
 
   /** {@link refs} on the JS thread. */
   public refsSync(names: readonly string[]): (GitRef | null)[] | null {
-    return this.#env.refsElsewhere ? null : refsOf(gitRefsSync(this.#native, names));
+    return refsOf(gitRefsSync(this.#native, names));
   }
 
   /**
@@ -639,14 +638,14 @@ export class GitRepository {
   public async refList(options?: GitRefListOptions): Promise<GitRef[] | null> {
     refusePath(options, "prefix");
     const prefix = options?.prefix ?? DEFAULT_PREFIX;
-    return this.#env.refsElsewhere ? null : refListOf(await gitRefList(this.#native, prefix));
+    return refListOf(await gitRefList(this.#native, prefix));
   }
 
   /** {@link refList} on the JS thread. */
   public refListSync(options?: GitRefListOptions): GitRef[] | null {
     refusePath(options, "prefix");
     const prefix = options?.prefix ?? DEFAULT_PREFIX;
-    return this.#env.refsElsewhere ? null : refListOf(gitRefListSync(this.#native, prefix));
+    return refListOf(gitRefListSync(this.#native, prefix));
   }
 
   /**
@@ -655,12 +654,12 @@ export class GitRepository {
    * `core.ignoreCase` the environment may set.
    */
   public async worktrees(): Promise<GitWorktree[] | null> {
-    return this.#env.refsElsewhere ? null : worktreesOf(await gitWorktrees(this.#native));
+    return worktreesOf(await gitWorktrees(this.#native));
   }
 
   /** {@link worktrees} on the JS thread. */
   public worktreesSync(): GitWorktree[] | null {
-    return this.#env.refsElsewhere ? null : worktreesOf(gitWorktreesSync(this.#native));
+    return worktreesOf(gitWorktreesSync(this.#native));
   }
 
   /**
@@ -689,8 +688,8 @@ export class GitRepository {
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
    *   sets `GIT_NO_REPLACE_OBJECTS`; or it sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative
    *   `GIT_OBJECT_DIRECTORY`;
-   * - the environment sets `GIT_REFERENCE_BACKEND`; or `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is
-   *   asked or a side is no full id of the repository's hash;
+   * - the environment sets `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is asked or a side is no full id of
+   *   the repository's hash;
    * - `filter` holds letters of both cases, which git's versions read apart;
    * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
    *   apart from their accents, as git joins them;
@@ -755,19 +754,23 @@ export class GitRepository {
   /**
    * The full id of the object each of `revisions` names, as `git rev-parse --verify` reads one: a ref, a full or short
    * id, `HEAD~2`, `v1^{commit}`, `main@{upstream}`, `main@{push}`, `v1-2-g1a2b3c4` (as `git describe` names a commit),
-   * `main:packages/a`, `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other
-   * way, to an id's first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git
-   * names no object by it, as a short id of several; `undefined`: only git can tell, as for `@{1}` or `@{-1}`, which
-   * read a reflog, `:/text`, or an object or an index that does not read. `@{upstream}`, `@{push}` and a short id of
-   * several objects are `undefined` also where the config cannot be read as {@link config} reads it or git refuses a
-   * value of it, the first two where the remote is one of `.git/remotes` or `.git/branches`, or
-   * `transfer.credentialsInUrl` is `die` and a URL of it has an `@`.
+   * by a reflog `main@{1}`, `main@{2.days.ago}` and `@{-1}` (the branch checked out before), `main:packages/a`,
+   * `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other way, to an id's
+   * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
+   * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
+   * `:/text`, or an object, an index, a file of the refs or a reflog that does not read. `@{upstream}`, `@{push}` and a
+   * short id of several objects are `undefined` also where the config cannot be read as {@link config} reads it or git
+   * refuses a value of it, the first two where the remote is one of `.git/remotes` or `.git/branches`, or
+   * `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is read as git reads one, from the clock
+   * back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038) or later, where it counts back more
+   * than 2^31 seconds (68 years) in weeks or less, has a larger number that is no time in seconds from 1970 to 2099, or
+   * is in the local time zone with `TZ` of `env` not the process's own (on Windows: set).
    *
    * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
    * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,
    * `from` and a revision `to` full ids), also where commits are grafted; the repository replaces objects (`git
    * replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it sets `GIT_NO_REPLACE_OBJECTS`; or it sets
-   * `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE` or `GIT_REFERENCE_BACKEND`.
+   * `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`.
    *
    * @example
    * ```ts
@@ -932,8 +935,7 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const folders = foldersOf(options);
-    const { refsElsewhere, diffElsewhere } = this.#env;
-    return refsElsewhere || diffElsewhere ? null : [untracked, folders, options?.renames ?? false];
+    return this.#env.diffElsewhere ? null : [untracked, folders, options?.renames ?? false];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
@@ -950,13 +952,8 @@ export class GitRepository {
     }
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
-    const { refsElsewhere, historyElsewhere, diffElsewhere } = this.#env;
-    if (
-      diffElsewhere ||
-      refsElsewhere || // refs where this does not read: refs/replace among them, and a submodule's HEAD
-      filter === null ||
-      from === ""
-    ) {
+    const { historyElsewhere, diffElsewhere } = this.#env;
+    if (diffElsewhere || filter === null || from === "") {
       return null;
     }
     const revision = typeof to === "string" ? to : undefined;

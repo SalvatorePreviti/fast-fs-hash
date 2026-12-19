@@ -1,7 +1,7 @@
 /**
  * git-revision-core.h — what a revision names (gitrevisions(7)), read from the right as git 2.56 reads one: a ref, an
- * id, full or short, a branch's upstream, then its parents, what it leads to or a path in its tree; or a file of the
- * index. The forms that read a reflog or messages are left to git.
+ * id, full or short, a branch's upstream, what a ref was by its reflog, then its parents, what it leads to or a path in
+ * its tree; or a file of the index. The forms that read messages are left to git.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REVISION_CORE_H
@@ -10,10 +10,12 @@
 #include "core/NonCopyable.h"
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
+#include "git/git-date-core.h"
 #include "git/git-files.h"
 #include "git/git-history-core.h"
 #include "git/git-index-core.h"
 #include "git/git-objects-core.h"
+#include "git/git-reflog-core.h"
 #include "git/git-refs-core.h"
 #include "git/git-remotes-core.h"
 #include "git/git-repository-core.h"
@@ -22,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -97,11 +100,10 @@ namespace fast_fs_hash {
         if (type == 0 ? object.type != GIT_OBJECT_TAG : object.type == type) {
           return GitFound::YES;
         }
-        const bool isCommit = object.type == GIT_OBJECT_COMMIT;
-        if (object.type == GIT_OBJECT_BLOB || object.type == GIT_OBJECT_TREE || (isCommit && type != GIT_OBJECT_TREE)) {
+        if (object.type == GIT_OBJECT_BLOB || object.type == GIT_OBJECT_TREE) {
           return GitFound::OTHER;
         }
-        const std::string_view key = isCommit ? "tree " : "object ";
+        const std::string_view key = object.type == GIT_OBJECT_COMMIT ? "tree " : "object ";
         if (
           !object.text().starts_with(key) ||
           !git_parse_oid_(object.text().substr(key.size(), this->oidSize_ * 2), this->oidSize_, oid)
@@ -141,12 +143,16 @@ namespace fast_fs_hash {
       return std::string_view::npos;
     }
 
+    /** Whether a name that came to `found` is read no other way. */
+    static bool isLast_(GitFound found) noexcept { return found == GitFound::ENDED || found == GitFound::UNTOLD; }
+
     /** `named`: no step led to `oid`, whose object may be gone. */
     GitFound resolve_(std::string_view revision, uint8_t * oid, Means means, bool & named) {
+      this->refs_.renew();
       const size_t colon = colonOf_(revision);
       if (colon != 0) {
         const GitFound found = this->object_(revision, oid, means, named);
-        if (colon == std::string_view::npos || found == GitFound::YES || found == GitFound::UNTOLD) [[likely]] {
+        if (colon == std::string_view::npos || found == GitFound::YES || isLast_(found)) [[likely]] {
           return found;
         }
         const GitFound tree = this->object_(revision.substr(0, colon), oid, Means::TREE, named);
@@ -173,14 +179,13 @@ namespace fast_fs_hash {
       }
       GitFound found = this->start_(name, oid, means);
       named = true;
-      for (size_t i = steps.size(); i != 0 && found != GitFound::UNTOLD; --i) {
+      for (size_t i = steps.size(); i != 0 && !isLast_(found); --i) {
         const Step & step = steps[i - 1];
         found = found == GitFound::YES ? this->step_(step, oid, named) : found;
         named = false;
-        const bool failed = found != GitFound::YES && found != GitFound::UNTOLD;
+        const bool failed = found != GitFound::YES && !isLast_(found);
         if (failed && step.whole.ends_with('}') && step.whole.find("@{") != std::string_view::npos) {
-          std::string ref;  // git then reads the braces as the end of a reflog's
-          found = this->logged_(step.whole, ref) == GitFound::UNTOLD ? GitFound::UNTOLD : found;
+          found = this->ref_(step.whole, oid);  // git then reads the braces as the end of a reflog's
         }
       }
       return found;
@@ -234,10 +239,8 @@ namespace fast_fs_hash {
       if (name.empty()) {
         return GitFound::NONE;
       }
-      std::string ref;
-      const GitFound found = this->logged_(name, ref);
-      if (found != GitFound::NONE) {
-        return found == GitFound::YES && !git_parse_oid_(ref, this->oidSize_, oid) ? GitFound::NONE : found;
+      if (const GitFound found = this->ref_(name, oid); found != GitFound::NONE) {
+        return found;
       }
       const size_t digits = name.find_last_not_of("0123456789abcdefABCDEF") + 1;
       if (digits == 0) {
@@ -255,11 +258,12 @@ namespace fast_fs_hash {
       return described ? this->startShort_(name.substr(digits), oid, Means::COMMIT_ITSELF) : GitFound::NONE;
     }
 
-    /** The id a line of GitRefStore::find starts with into `ref`. */
-    GitFound take_(std::string line, std::string & ref) const {
-      ref = std::move(line);
-      ref.resize(std::min(ref.size(), this->oidSize_ * 2));
-      return this->refs_.failed() ? GitFound::UNTOLD : ref.empty() || ref[0] == ' ' ? GitFound::NONE : GitFound::YES;
+    /** The id a line of GitRefStore::find starts with into `oid`. */
+    GitFound take_(std::string_view line, uint8_t * oid) const {
+      if (this->refs_.failed()) {
+        return GitFound::UNTOLD;
+      }
+      return git_parse_oid_(line.substr(0, this->oidSize_ * 2), this->oidSize_, oid) ? GitFound::YES : GitFound::NONE;
     }
 
     /** The `@{upstream}`, `@{u}` or `@{push}` `text` starts with, in any letters, as written here; empty: none. */
@@ -272,46 +276,174 @@ namespace fast_fs_hash {
       return {};
     }
 
-    /** named_ for a `name` that may end in a place of the ref's reflog. */
-    GitFound logged_(std::string_view name, std::string & ref) {
-      if (name.starts_with("@{-")) {
-        return GitFound::UNTOLD;  // a branch checked out before
-      }
+    /** The id of the ref `name` means into `oid`, or what that ref was at the place of its reflog `name` ends in. */
+    GitFound ref_(std::string_view name, uint8_t * oid) {
       if (name.ends_with('}')) {
         const size_t last = name.substr(0, name.size() - 2).rfind("@{");  // git passes over an empty @{}
         if (last != std::string_view::npos && markOf_(name.substr(last)).empty()) {
-          if (last != 0 && name[last + 2] == '-') {
-            return GitFound::NONE;
+          if (name[last + 2] != '-') {
+            return this->logged_(name.substr(0, last), name.substr(last + 2, name.size() - last - 3), oid);
           }
-          const GitFound found = last == 0 ? GitFound::YES : this->named_(name.substr(0, last), ref);
-          return found == GitFound::YES ? GitFound::UNTOLD : found;  // in its reflog
+          return last == 0 ? this->checkedOut_(name, oid) : GitFound::NONE;
         }
       }
-      return this->named_(name, ref);
+      if (name.find("@{") == std::string_view::npos) [[likely]] {
+        return this->take_(this->refs_.find(std::string(name)), oid);
+      }
+      std::string ref;
+      bool full = false;
+      const GitFound found = this->expand_(name, ref, full);
+      return found != GitFound::YES ? found
+                                    : this->take_(full ? this->refs_.findShortened(ref) : this->refs_.find(ref), oid);
     }
 
-    /** The id of the ref `name` means, or of what tracks the branch before a mark, into `ref`. */
-    GitFound named_(std::string_view name, std::string & ref) {
-      size_t at = name.find("@{");
-      if (at == std::string_view::npos) [[likely]] {
-        return this->take_(this->refs_.find(std::string(name)), ref);
+    /** What `name`, `@{-<n>}` and maybe more that ends in a brace, names: a commit checked out whatever follows. */
+    GitFound checkedOut_(std::string_view name, uint8_t * oid) {
+      std::string branch;
+      size_t length = 0;
+      const GitFound found = this->before_(name, branch, length);
+      if (found != GitFound::YES) {
+        return found;
       }
-      std::string_view mark = markOf_(name.substr(at));
-      while (mark.empty()) {
-        at = name.find("@{", at + 1);
-        if (at == std::string_view::npos) {
-          return GitFound::NONE;
+      if (git_parse_oid_(branch, this->oidSize_, oid)) {
+        return hasEmptyPart_(name) ? GitFound::NONE : GitFound::YES;
+      }
+      return length == name.size() ? this->take_(this->refs_.find(branchOf_(std::move(branch))), oid) : GitFound::NONE;
+    }
+
+    /** The name to find a branch checked out before by: `@` is then no other name of HEAD. */
+    static std::string branchOf_(std::string before) { return before == "@" ? "refs/heads/@" : before; }
+
+    /** Whether a part of the path `name` is empty, or dots alone: git takes it for no ref. */
+    static bool hasEmptyPart_(std::string_view name) noexcept {
+      bool empty = true;
+      for (const char byte : name) {
+        if (byte == '/' && empty) {
+          return true;
         }
-        mark = markOf_(name.substr(at));
+        empty = byte == '/' || (empty && byte == '.');
       }
-      const std::string_view branch = name.substr(0, at);
-      if (at + mark.size() != name.size() || branch.find(':') != std::string_view::npos) {
+      return empty;
+    }
+
+    /** What HEAD was on before the checkout that `name` counts back to by the `@{-<n>}` it starts with, of `length`,
+     *  into `branch`: a branch, or the id of a commit. */
+    GitFound before_(std::string_view name, std::string & branch, size_t & length) {
+      const GitSignedNumber number = git_signed_number_(name.substr(3));
+      length = 3 + number.length + 1;
+      if (number.size == 0 || number.negative || length > name.size() || name[length - 1] != '}') {
         return GitFound::NONE;
       }
+      // a long, which git cuts to an int
+      auto left = static_cast<int32_t>(std::min<uint64_t>(number.size, std::numeric_limits<long>::max()));
+      bool found = false;
+      const GitLogRead read = this->refs_.eachLogged("HEAD", [&](const GitLogEntry & entry) {
+        static constexpr std::string_view MOVING = "checkout: moving from ";
+        const size_t end =
+          entry.message.starts_with(MOVING) ? entry.message.find(" to ", MOVING.size()) : std::string::npos;
+        if (end != std::string_view::npos && left > 0 && --left == 0) {
+          branch = entry.message.substr(MOVING.size(), end - MOVING.size());
+          found = true;
+        }
+        return !found;
+      });
+      return read == GitLogRead::UNTOLD ? GitFound::UNTOLD : found ? GitFound::YES : GitFound::NONE;
+    }
+
+    /** What the ref `name` was at `place` of its reflog, into `oid`; with no name, the branch HEAD is on. */
+    GitFound logged_(std::string_view name, std::string_view place, uint8_t * oid) {
+      std::string log;
+      if (name.empty()) {
+        const std::string head = this->refs_.find("HEAD");
+        if (const GitFound found = this->take_(head, oid); found != GitFound::YES) {
+          return found;
+        }
+        log = head.substr(head.rfind(' ') + 1);
+      } else {
+        std::string ref(name);
+        if (name.find("@{") != std::string_view::npos) {
+          bool full = false;
+          if (const GitFound found = this->expand_(name, ref, full); found != GitFound::YES) {
+            return found;
+          }
+          ref = full ? this->refs_.shortened(ref) : ref;
+        }
+        std::string id;
+        if (!this->refs_.findLogged(std::move(ref), log, id)) {
+          return GitFound::UNTOLD;
+        }
+        if (const GitFound found = this->take_(id, oid); found != GitFound::YES || log.empty()) {
+          return found == GitFound::UNTOLD ? found : GitFound::NONE;
+        }
+      }
+      GitLogPlace at;
+      if (!countOf_(place, at)) {
+        if (const GitFound found = GitDateReader(place, this->repository_.env).read(at.time); found != GitFound::YES) {
+          return found;
+        }
+      }
+      GitLogSearch search(at, this->oidSize_, oid);
+      const GitLogRead read = this->refs_.eachLogged(log, [&](const GitLogEntry & entry) {
+        return search.take(entry);
+      });
+      if (read == GitLogRead::UNTOLD) {
+        return GitFound::UNTOLD;
+      }
+      return read == GitLogRead::READ && search.end() ? GitFound::YES : GitFound::ENDED;
+    }
+
+    /** A place of digits alone: an entry's number, or from 100000000 on seconds. git holds it in an int, and one that
+     *  falls below 0 there is a date. */
+    static bool countOf_(std::string_view text, GitLogPlace & place) noexcept {
+      uint32_t number = 0;
+      for (const char byte : text) {
+        if (byte < '0' || byte > '9') {
+          return false;
+        }
+        number = (number * 10) + static_cast<uint32_t>(byte - '0');
+        if (number > INT32_MAX) {
+          return false;
+        }
+      }
+      const bool seconds = number >= 100000000;
+      place = {.back = seconds ? -1 : static_cast<int32_t>(number), .time = seconds ? number : 0};
+      return true;
+    }
+
+    /** What `name` with a mark stands for, into `ref`: the ref that tracks the branch before the mark, its `full` name;
+     *  or by `@{-<n>}` a branch, which a mark may follow. */
+    GitFound expand_(std::string_view name, std::string & ref, bool & full) {
+      std::string before;
+      if (name.starts_with("@{-")) {
+        size_t length = 0;
+        const GitFound found = this->before_(name, before, length);
+        if (found != GitFound::YES || length == name.size()) {
+          ref = branchOf_(std::move(before));
+          return found;
+        }
+        if (before.starts_with("@{-")) {
+          return GitFound::UNTOLD;  // git reads it in itself without end
+        }
+        before += name.substr(length);
+        name = before;
+      }
+      std::string_view mark;
+      size_t at = name.find("@{");
+      for (; at != std::string_view::npos; at = name.find("@{", at + 1)) {
+        mark = markOf_(name.substr(at));
+        if (!mark.empty()) {
+          break;
+        }
+      }
+      const std::string_view branch = name.substr(0, at);
+      if (mark.empty() || at + mark.size() != name.size() || branch.find(':') != std::string_view::npos) {
+        return GitFound::NONE;
+      }
+      full = true;
       return this->tracked_(std::string(branch), mark == "@{push}", ref);
     }
 
-    /** The id of the ref that tracks `branch`'s upstream, or what it is pushed to, into `ref`. */
+    /** The full name of the ref that tracks `branch`'s upstream, or what it is pushed to, into `ref`. */
     GitFound tracked_(std::string branch, bool pushed, std::string & ref) {
       if (!this->readConfig_()) {
         return GitFound::UNTOLD;
@@ -334,10 +466,8 @@ namespace fast_fs_hash {
         }
         branch = head.target.substr(HEADS.size());
       }
-      std::string tracking;
-      const GitFound found = pushed ? this->remotes_->pushed(branch, this->refs_, tracking)
-                                    : this->remotes_->upstream(branch, this->refs_, tracking);
-      return found == GitFound::YES ? this->take_(this->refs_.findShortened(tracking), ref) : found;
+      return pushed ? this->remotes_->pushed(branch, this->refs_, ref)
+                    : this->remotes_->upstream(branch, this->refs_, ref);
     }
 
     /** The whole config into config_, once; false where git fails on it or only git can tell. */

@@ -30,7 +30,8 @@ export interface GitRepositoryInfo {
   readonly top: string | null;
   /** The work tree's own git directory: its `HEAD`, its index. */
   readonly gitDir: string;
-  /** The one a main work tree and its linked ones share; `gitDir` but in a linked one. */
+  /** The one a main work tree and its linked ones share; `gitDir` but in a linked one, or where `GIT_COMMON_DIR` leads
+   *  to another. */
   readonly commonDir: string;
   readonly bare: boolean;
   /** What its object ids are. */

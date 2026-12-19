@@ -89,7 +89,7 @@ namespace fast_fs_hash {
       const GitEnv & env = repository.env;
       this->settings = std::move(opened);
       if (
-        this->settings == nullptr || !this->settings->opens() ||
+        this->settings == nullptr || !this->settings->opens() || this->settings->refsFolder().empty() ||
         (env.objects && !git_absolute_(*env.objects))  // git reads a relative one from two folders
       ) {
         return false;
@@ -99,7 +99,7 @@ namespace fast_fs_hash {
       if (
         byContent &&
         (!env.replaced ||
-         (*env.replaced && git_has_replaced_(place.commonDir, this->settings->entries.reftable, this->oidSize)))
+         (*env.replaced && git_has_replaced_(this->settings->refsFolder(), this->settings->reftable, this->oidSize)))
       ) {
         return false;
       }

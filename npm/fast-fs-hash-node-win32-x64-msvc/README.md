@@ -699,11 +699,14 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 ```
 
 The `env` option (default `process.env`, read at the construction and at `clear()`) is the environment git would run
-with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REFERENCE_BACKEND`, `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
 `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` may be relative, to where git is as it reads them, and
 `PWD` spells `root` for a `gitdir:` include where it names that folder.
+
+A revision is whatever git takes for one but `:/text` and `^{/text}`: `HEAD~2`, `main@{upstream}`, `v1^{commit}`,
+`main:src/a.ts`, `:2:a`, and by the reflog `main@{1}`, `main@{yesterday}` or `@{-1}`, the branch checked out before.
 
 There is no answer where
 
@@ -711,7 +714,8 @@ There is no answer where
 - the repository belongs to another user and `safe.directory` does not name it, or it is found by its own folder where
   `safe.bareRepository` is `explicit` (git 3's default, not followed), as git judges both: by the system's, the user's and
   the environment's config, never the repository's own, and not where `GIT_DIR` names it;
-- `GIT_COMMON_DIR` names another repository's directory, `core.worktree` leads nowhere, or git refuses the entries of
+- `GIT_COMMON_DIR` is relative and `root` not the folder git goes to, `GIT_REFERENCE_BACKEND` names no format git knows,
+  `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
 - for `status`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
   work tree. A repository kept apart from its files (`core.worktree`, `GIT_WORK_TREE`) has one;
@@ -824,7 +828,7 @@ whose stat alone moved is left out. The changes are in the order `diff.orderFile
 where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder, relative with no work
 tree or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
 where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
-where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
+where `filter` mixes letters of both cases, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as

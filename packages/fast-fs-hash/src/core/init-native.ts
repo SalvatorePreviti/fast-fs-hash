@@ -76,6 +76,10 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   workTree: string | undefined;
   /** PWD, by which git names the folder it is in where the two are one. */
   pwd: string | undefined;
+  /** GIT_CONFIG, the file `git config` lists alone. */
+  configFile: string | undefined;
+  /** GIT_REFERENCE_BACKEND, the format of the refs and the folder they are in. */
+  refStorage: string | undefined;
   /** GIT_INDEX_FILE. */
   indexFile: string | undefined;
   /** GIT_OBJECT_DIRECTORY. */
@@ -84,6 +88,10 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   alternates: string | undefined;
   /** Whether git reads refs/replace; `null`: it reads other refs in their place. */
   replaced: boolean | null;
+  /** TZ. */
+  timeZone: string | undefined;
+  /** GIT_TEST_DATE_NOW. */
+  dateNow: string | undefined;
   /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's; empty when unset. */
   otherOwner: string;
   /** SUDO_UID: whose repositories root opens beside its own; empty when unset. */

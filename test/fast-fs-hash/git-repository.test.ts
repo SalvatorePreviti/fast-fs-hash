@@ -222,7 +222,7 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     put(`${PARENT}/more`, `[own]\n\tname = more\n[core]\n\texcludesFile = ${PARENT}/rules\n`);
   });
 
-  type Row = [name: string, root: string, env: Env, top: string, nulls?: readonly (keyof Answers)[] | "all"];
+  type Row = [name: string, root: string, env: Env, top: string, nulls?: readonly (keyof Answers)[]];
 
   it.each<Row>([
     ["none", A, {}, A],
@@ -236,7 +236,13 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     ["GIT_DIR empty", A, { GIT_DIR: "" }, A, ["config"]],
     ["GIT_DIR naming no repository", A, { GIT_DIR: `${A}/sub` }, A, ["config"]],
     ["GIT_COMMON_DIR, the repository's own", A, { GIT_COMMON_DIR: `${A}/.git` }, A],
-    ["GIT_COMMON_DIR, another repository's", A, { GIT_COMMON_DIR: `${B}/.git` }, A, "all"],
+    [
+      "GIT_COMMON_DIR, another repository's",
+      A,
+      // with the commit HEAD names, which git status reads
+      { GIT_COMMON_DIR: `${B}/.git`, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${A}/.git/objects` },
+      A,
+    ],
     ["GIT_WORK_TREE", A, { GIT_WORK_TREE: B }, B],
     ["GIT_WORK_TREE, relative", A, { GIT_WORK_TREE: "../b" }, B],
     ["GIT_WORK_TREE of a bare repository", BARE, { GIT_WORK_TREE: A }, A],
@@ -287,11 +293,10 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     const expected = await gitAnswers(root, env, file);
     const id = expected.head ?? git(A, "rev-parse", "HEAD");
 
-    expect(ownAnswers(root, env, file, id)).toEqual(
-      nulls === "all"
-        ? NO_ANSWER
-        : { ...expected, ...Object.fromEntries(nulls.map((method) => [method, NO_ANSWER[method]])) },
-    );
+    expect(ownAnswers(root, env, file, id)).toEqual({
+      ...expected,
+      ...Object.fromEntries(nulls.map((method) => [method, NO_ANSWER[method]])),
+    });
   });
 
   it("gives no index to list where GIT_INDEX_FILE is empty, and one the caller names", () => {
@@ -834,7 +839,7 @@ describe("GitRepository: what it keeps", () => {
     expect(named.infoSync()?.gitDir).toBe(`${main}/.git`);
     rmSync(common);
     symlinkSync(`${other}/.git`, common, "junction");
-    expect(named.infoSync()).toBeNull(); // as of any repository but the git directory's own
+    expect(named.infoSync()).toEqual(await gitInfo(main, { ...ENV, GIT_COMMON_DIR: `${other}/.git` }));
   });
 
   it("reads a file that stays once, and again after clear()", async () => {

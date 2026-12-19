@@ -83,8 +83,10 @@ namespace fast_fs_hash {
   }
 
   /** The HEAD of the work tree whose git directory is `gitDir`. */
-  inline void git_worktree_head_(GitRefStore & store, const std::string & gitDir, GitWorktree & tree) {
-    std::string before = store.enter(gitDir);
+  inline void git_worktree_head_(
+    const GitSettings & settings, GitRefStore & store, const std::string & gitDir, GitWorktree & tree
+  ) {
+    std::string before = store.enter(settings.ownRefs(gitDir));
     GitResolvedRef head = store.resolve("HEAD");
     store.enter(std::move(before));
     if (head.kind == GitRefValue::Kind::BROKEN) {
@@ -98,7 +100,9 @@ namespace fast_fs_hash {
   }
 
   /** The linked work tree recorded in `record`; none where git leaves it out. */
-  inline std::optional<GitWorktree> git_linked_worktree_(GitRefStore & store, const std::string & record) {
+  inline std::optional<GitWorktree> git_linked_worktree_(
+    const GitSettings & settings, GitRefStore & store, const std::string & record
+  ) {
     std::string text;
     if (!git_read_file_(record + "/gitdir", text, false, nullptr) || text.empty()) {
       return std::nullopt;
@@ -121,7 +125,7 @@ namespace fast_fs_hash {
       dotGit.resize(dotGit.size() - suffix.size());
     }
     tree.path = std::move(dotGit);
-    git_worktree_head_(store, record, tree);
+    git_worktree_head_(settings, store, record, tree);
     return tree;
   }
 
@@ -134,7 +138,7 @@ namespace fast_fs_hash {
       return std::nullopt;
     }
     const std::string & commonDir = settings->place->commonDir;
-    GitRefStore store(*settings);
+    GitRefStore store(*settings, settings->refs ? *settings->refs : commonDir);
     std::vector<GitWorktree> trees(1);
     GitWorktree & main = trees.front();
     main.path = git_realpath_(commonDir);
@@ -143,7 +147,7 @@ namespace fast_fs_hash {
     }
     main.bare = git_main_bare_(*settings);
     if (!main.bare) {
-      git_worktree_head_(store, commonDir, main);
+      git_worktree_head_(*settings, store, commonDir, main);
     }
     const std::string records = commonDir + "/worktrees";
     std::vector<std::string> names;
@@ -155,7 +159,7 @@ namespace fast_fs_hash {
       return std::nullopt;
     }
     for (const std::string & name : names) {
-      if (std::optional<GitWorktree> tree = git_linked_worktree_(store, records + "/" + name)) {
+      if (std::optional<GitWorktree> tree = git_linked_worktree_(*settings, store, records + "/" + name)) {
         trees.push_back(std::move(*tree));
       }
     }

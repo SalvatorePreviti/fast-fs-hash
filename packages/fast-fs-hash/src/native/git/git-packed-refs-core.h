@@ -144,9 +144,9 @@ namespace fast_fs_hash {
     bool refresh(const GitFileStamp & stamp) {
       if (stamp != this->stamp_) {
         this->stamp_ = stamp;
-        this->valid_ = this->load_();
+        this->loaded_ = this->load_();
       }
-      return this->valid_;
+      return this->valid_ = this->loaded_;
     }
 
     /** False when the file could not be read. */
@@ -161,6 +161,14 @@ namespace fast_fs_hash {
       const uint64_t at = this->search_(name, listed);
       const char * const text = listed ? this->view_.at(at, this->hexSize_) : nullptr;
       return text == nullptr ? std::string_view() : std::string_view(text, this->hexSize_);
+    }
+
+    /** Whether it lists a ref whose name starts with `prefix`; true too where git fails on the one found. */
+    bool mayHold(std::string_view prefix) {
+      bool listed = false;
+      const uint64_t at = this->search_(prefix, listed);
+      Record record;
+      return !this->valid_ || (at < this->end_ && (!this->record_(at, record) || record.name.starts_with(prefix)));
     }
 
     /** Each ref whose name starts with `prefix` as `each(name, oid)`, in their order, and the one after them, which git
@@ -379,6 +387,7 @@ namespace fast_fs_hash {
     uint64_t end_ = 0;
     size_t hexSize_;
     size_t names_ = 1;
+    bool loaded_ = true;
     bool valid_ = true;
   };
 

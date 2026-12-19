@@ -174,17 +174,16 @@ namespace fast_fs_hash {
       of(static_cast<GitConfigFiles>(info[1].As<Napi::Number>().Uint32Value())) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      this->settings = git_config_run(repository, this->of);
+      this->entries = git_config_run(repository, this->of);
     }
 
     Napi::Value result(Napi::Env env) const {
-      if (this->settings == nullptr) {
+      if (this->entries == nullptr) {
         return env.Null();
       }
-      const std::vector<GitConfigEntry> & entries = this->settings->entries.list;
-      auto out = Napi::Array::New(env, entries.size());
-      for (size_t i = 0; i < entries.size(); ++i) {
-        const auto & [key, value] = entries[i];
+      auto out = Napi::Array::New(env, this->entries->size());
+      for (size_t i = 0; i < this->entries->size(); ++i) {
+        const auto & [key, value] = (*this->entries)[i];
         auto pair = Napi::Array::New(env, 2);
         pair.Set(0U, Napi::String::New(env, key));
         pair.Set(1U, value ? Napi::String::New(env, *value) : env.Null());
@@ -193,7 +192,7 @@ namespace fast_fs_hash {
       return out;
     }
 
-    std::shared_ptr<const GitSettings> settings;
+    GitConfigList entries;
     GitConfigFiles of;
   };
 

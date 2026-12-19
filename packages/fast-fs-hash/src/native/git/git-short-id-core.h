@@ -40,9 +40,12 @@ namespace fast_fs_hash {
   inline bool git_short_id_run(GitRepository & repository, const GitShortIdOptions & options, std::string & out) {
     GitRepositoryObjects objects;
     uint8_t oid[GIT_OID_MAX];
-    const std::shared_ptr<const GitSettings> settings = git_config_run(repository, GitConfigFiles::ALL);
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, 0);
+    if (settings == nullptr || !repository.systemKnown()) {
+      return false;
+    }
     // A full id is as short whatever object git reads for it: refs/replace is not asked
-    const bool full = settings != nullptr && git_parse_oid_(options.revision, settings->oidSize(), oid);
+    const bool full = git_parse_oid_(options.revision, settings->oidSize(), oid);
     if (
       (!full && options.historyElsewhere) || !objects.open(repository, settings, !full) ||
       !settings->opens(GIT_REV_PARSE)
