@@ -255,7 +255,6 @@ namespace fast_fs_hash {
     options.untracked = static_cast<uint8_t>(info[1].ToNumber().Uint32Value());
     options.everything = !info[2].IsArray();
     options.folders = git_texts_(info[2]);
-    options.replaced = info[3].ToBoolean();
   }
 
   /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, refs/replace read, history
@@ -271,8 +270,7 @@ namespace fast_fs_hash {
     options.renames = info[8].ToBoolean();
     options.everything = !info[9].IsArray();
     options.folders = git_texts_(info[9]);
-    options.replaced = info[10].ToBoolean();
-    options.historyElsewhere = info[11].ToBoolean();
+    options.historyElsewhere = info[10].ToBoolean();
   }
 
   /** (handle, id, length) */

@@ -478,7 +478,11 @@ namespace fast_fs_hash {
     }
     const std::string path = repository.indexFile(*settings);
     GitIndexTable index;
-    if (path.empty() || !index.read(path, settings->place->gitDir, settings->oidSize())) {
+    // All copyOf finds: the attributes files, and the folders held as one entry.
+    const auto keep = [](std::string_view file, uint32_t mode) {
+      return mode == GIT_MODE_FOLDER || file.ends_with(".gitattributes");
+    };
+    if (path.empty() || !index.read(path, settings->place->gitDir, settings->oidSize(), keep)) {
       return;  // an index it cannot read
     }
     const std::string & top = settings->place->spelled;
@@ -488,7 +492,7 @@ namespace fast_fs_hash {
       *settings,
       top,
       [&](const std::string & file, std::string & text) {
-        return objects.copy(index, file, text);
+        return objects.copy(index.copyOf(file), file, text);
       },
       {name}
     );

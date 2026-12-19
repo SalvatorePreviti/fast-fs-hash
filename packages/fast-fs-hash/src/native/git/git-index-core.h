@@ -19,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -45,6 +46,11 @@ namespace fast_fs_hash {
 #else
   using GitIndexBytes = FileMap;
 #endif
+
+  /** GitIndexTable's `keep` taking every entry. */
+  struct GitIndexAll {
+    constexpr bool operator()(std::string_view /*name*/, uint32_t /*mode*/) const noexcept { return true; }
+  };
 
   /** git's index (gitformat-index(5), versions 2 to 4, split or sparse) as a tree is compared with it: its entries in
    *  order, and the id of each folder it knows to be unchanged since that tree was written. */
@@ -75,8 +81,10 @@ namespace fast_fs_hash {
 
     static constexpr uint32_t NONE = UINT32_MAX;
 
-    /** The index at `path`, a split one's shared part in `gitDir`; false when it cannot be read whole. */
-    bool read(const std::string & path, const std::string & gitDir, size_t oidSize) {
+    /** The index at `path`, a split one's shared part in `gitDir`, holding the entries `keep(name, mode)` takes: a call
+     *  asking of a few names holds those alone. False when it cannot be read whole. */
+    template <typename Keep = GitIndexAll>
+    bool read(const std::string & path, const std::string & gitDir, size_t oidSize, const Keep & keep = {}) {
       this->oidSize_ = oidSize;
       this->map_ = GitIndexBytes(path);
       if (this->map_.size() == 0) {
@@ -89,12 +97,22 @@ namespace fast_fs_hash {
         return true;
 #endif
       }
+      constexpr bool whole = std::is_same_v<Keep, GitIndexAll>;
       GitIndexLink link;
-      return this->parse_(this->map_, this->entries_, &link) &&
-        (link.shared.empty() ? !this->nameless_ : this->join_(gitDir + "/sharedindex." + link.shared, link));
+      // A split index's entries with no name replace shared ones by their order: each is kept until joined.
+      const bool parsed = this->parse_<whole>(this->map_, this->entries_, &link, [&](const Entry & entry) {
+        this->held_ += entry.size != 0 ? 1 : 0;
+        return entry.size == 0 || keep(entry.text(), entry.mode);
+      });
+      return parsed &&
+        (link.shared.empty() ? !this->nameless_
+                             : this->join_<whole>(gitDir + "/sharedindex." + link.shared, link, keep));
     }
 
     const std::vector<Entry> & entries() const noexcept { return this->entries_; }
+
+    /** How many entries the index holds, those `keep` left out too. */
+    size_t held() const noexcept { return this->held_; }
 
     /** All `entry` holds but its name. */
     GitIndexEntry fields(const Entry & entry) const noexcept {
@@ -113,31 +131,40 @@ namespace fast_fs_hash {
     /** Whether it holds a folder as one entry. */
     bool sparse() const noexcept { return this->sparse_; }
 
-    /** Puts in place of each folder held as one entry what its tree holds, marked skip-worktree as git marks it.
-     *  `wants` says by its name, `/` at the end, whether a folder is opened, one in an opened folder too: any other is
-     *  one entry. False, the entries as they were, when a tree does not read. */
-    template <typename Wants>
-    bool expand(GitObjectStore & objects, const Wants & wants) {
+    /** Puts in place of each folder held as one entry that `wants(name)`, `/` at its end, what `keep` takes of its
+     *  tree, marked skip-worktree as git does. `storeOf()`: the objects, or null, asked once one is wanted. False when
+     *  a tree does not read: that folder stays one entry. */
+    template <typename StoreOf, typename Wants, typename Keep = GitIndexAll>
+    bool expand(const StoreOf & storeOf, const Wants & wants, const Keep & keep = {}) {
       struct Open {
         GitObject tree;
         const uint8_t * at;
         const uint8_t * end;
+        const uint8_t * oid;
         size_t prefix;
+        size_t first;  // of its entries, in `expanded`
       };
       std::vector<Entry> expanded;
       expanded.reserve(this->entries_.size());
       std::vector<Open> open;
       std::string name;
       const auto enter = [&](const uint8_t * oid) {
+        GitObjectStore * const objects = storeOf();
         GitObject tree;
-        if (open.size() > GIT_TREE_DEPTH_MAX || !objects.read(oid, tree) || tree.type != GIT_OBJECT_TREE) {
+        if (
+          objects == nullptr || open.size() > GIT_TREE_DEPTH_MAX || !objects->read(oid, tree) ||
+          tree.type != GIT_OBJECT_TREE
+        ) {
           return false;
         }
         const uint8_t * const at = tree.bytes.get();
         const uint8_t * const end = at + tree.size;
-        open.push_back({.tree = std::move(tree), .at = at, .end = end, .prefix = name.size()});
+        open.push_back(
+          {.tree = std::move(tree), .at = at, .end = end, .oid = oid, .prefix = name.size(), .first = expanded.size()}
+        );
         return true;
       };
+      bool told = true;
       for (const Entry & entry : this->entries_) {
         if (entry.mode != GIT_MODE_FOLDER || !wants(entry.text())) [[likely]] {
           expanded.push_back(entry);
@@ -145,30 +172,41 @@ namespace fast_fs_hash {
         }
         name = entry.text();
         if (!enter(entry.oid)) {
-          return false;
+          expanded.push_back(entry);
+          told = false;
+          continue;
         }
         while (!open.empty()) {
           Open & folder = open.back();
+          name.resize(folder.prefix);
           if (folder.at == folder.end) {
             open.pop_back();
             continue;
           }
           GitTreeEntry file;
           if (!git_next_tree_entry_(folder.at, folder.end, this->oidSize_, file)) {
-            return false;
+            expanded.erase(expanded.begin() + static_cast<ptrdiff_t>(folder.first), expanded.end());
+            file.mode = GIT_MODE_FOLDER;
+            file.oid = folder.oid;
+            expanded.push_back(this->unchecked_(name, file));
+            open.pop_back();
+            told = false;
+            continue;
           }
-          name.resize(folder.prefix);
           name += file.name;
           name.append(file.mode == GIT_MODE_FOLDER ? 1 : 0, '/');
-          if (file.mode != GIT_MODE_FOLDER || !wants(std::string_view(name))) {
+          const bool opens = file.mode == GIT_MODE_FOLDER && wants(std::string_view(name));
+          if (opens && enter(file.oid)) {
+            continue;
+          }
+          told = told && !opens;
+          if (opens || keep(std::string_view(name), file.mode)) {
             expanded.push_back(this->unchecked_(name, file));
-          } else if (!enter(file.oid)) {
-            return false;
           }
         }
       }
       this->entries_ = std::move(expanded);
-      return true;
+      return told;
     }
 
     /** The whole index's folder, NONE when it has none. */
@@ -190,20 +228,20 @@ namespace fast_fs_hash {
       return found != end && this->folders_[*found].name == name ? *found : NONE;
     }
 
-    /** The entry git reads in place of the file `name`: its own, or one side of a conflict. Null: none; one of mode
-     *  GIT_MODE_FOLDER: a folder held as one entry, which may hold it. */
+    /** The entry git reads in place of the attributes file `name`: its own, or our side of a conflict. Null: none; one
+     *  of mode GIT_MODE_FOLDER: a folder held as one entry, which may hold it. */
     const Entry * copyOf(std::string_view name) const noexcept {
-      auto at = std::ranges::lower_bound(this->entries_, name, {}, &Entry::text);
-      if (at == this->entries_.end() || at->text() != name) {
-        const Entry * const last = at == this->entries_.begin() ? nullptr : &*(at - 1);
-        return last != nullptr && last->mode == GIT_MODE_FOLDER && name.starts_with(last->text()) ? last : nullptr;
+      const Entry * at = this->first_(name);
+      if (at != nullptr && at->stage == 1 && at != &this->entries_.back() && at[1].text() == name) {
+        ++at;
       }
-      for (; at != this->entries_.end() && at->text() == name; ++at) {
-        if (at->stage == 0 || at->stage == 2) {
-          return at->mode >> 12 == GIT_MODE_TYPE_GITLINK ? nullptr : &*at;
-        }
-      }
-      return nullptr;
+      return at != nullptr && (at->stage == 0 || at->stage == 2) ? at : nullptr;
+    }
+
+    /** The entry git reads in place of the rules file `name`, as copyOf but for a conflict, which has none. */
+    const Entry * fileOf(std::string_view name) const noexcept {
+      const Entry * const at = this->first_(name);
+      return at != nullptr && at->stage == 0 ? at : nullptr;
     }
 
     /** Whether the file `name` is in it, or may be in a folder a sparse index collapses. */
@@ -218,8 +256,20 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** `link`: null for a shared index, which has neither one nor folders of its own. */
-    bool parse_(const GitIndexBytes & map, std::vector<Entry> & entries, GitIndexLink * link) {
+    /** The first entry named `name`, or the folder held as one entry which may hold it; null: none. */
+    const Entry * first_(std::string_view name) const noexcept {
+      const auto at = std::ranges::lower_bound(this->entries_, name, {}, &Entry::text);
+      if (at != this->entries_.end() && at->text() == name) {
+        return &*at;
+      }
+      const Entry * const last = at == this->entries_.begin() ? nullptr : &*(at - 1);
+      return last != nullptr && last->mode == GIT_MODE_FOLDER && name.starts_with(last->text()) ? last : nullptr;
+    }
+
+    /** Appends to `entries` each entry of `map` that `take` returns true for. `link`: null for a shared index, which
+     *  has neither one nor folders of its own. */
+    template <bool Whole, typename Take>
+    bool parse_(const GitIndexBytes & map, std::vector<Entry> & entries, GitIndexLink * link, const Take & take) {
       const uint8_t * at = map.data();
       if (map.size() < 12 + this->oidSize_ || std::memcmp(at, "DIRC", 4) != 0) {
         return false;
@@ -232,7 +282,9 @@ namespace fast_fs_hash {
       if (version < 2 || version > 4 || count > static_cast<size_t>(end - at) / fixed) {
         return false;
       }
-      entries.reserve(count);
+      if constexpr (Whole) {
+        entries.reserve(count + this->entries_.size());  // a split index's own join the shared ones
+      }
       std::string_view above;  // version 4: the name before
       for (uint32_t i = 0; i < count; ++i) {
         if (static_cast<size_t>(end - at) < fixed + 2) [[unlikely]] {
@@ -277,8 +329,8 @@ namespace fast_fs_hash {
           at = start + taken;
         }
         if (name.empty()) [[unlikely]] {
-          if (link == nullptr) {
-            return false;
+          if (link == nullptr || this->held_ != 0) {
+            return false;  // those that replace come first
           }
           this->nameless_ = true;
         }
@@ -290,7 +342,12 @@ namespace fast_fs_hash {
         }
         entry.name = name.data();
         entry.size = static_cast<uint32_t>(name.size());
-        entries.push_back(entry);
+        if (take(entry)) {
+          entries.push_back(entry);
+        } else if (version == 4) {  // its bytes stay readable as `above` until the next name takes their place
+          this->room_ -= name.size();
+          this->roomLeft_ += name.size();
+        }
       }
       while (end - at >= 8) {
         const std::string_view id(reinterpret_cast<const char *>(at), 4);
@@ -306,7 +363,7 @@ namespace fast_fs_hash {
             return false;
           }
         } else if (id == "TREE" && link != nullptr) {
-          if (!this->parseFolders_(at, at + size)) {
+          if (Whole && !this->parseFolders_(at, at + size)) {  // only a whole index is compared with a tree
             this->folders_.clear();  // only the time it saves is lost
           }
         } else if (id != "sdir" && (id[0] < 'A' || id[0] > 'Z')) {
@@ -334,7 +391,7 @@ namespace fast_fs_hash {
     std::string_view join_(std::string_view left, std::string_view right) {
       const size_t size = left.size() + right.size();
       char * const name = this->take_(size);
-      std::copy(left.begin(), left.end(), name);
+      std::char_traits<char>::move(name, left.data(), left.size());  // `left` may be there already
       std::copy(right.begin(), right.end(), name + left.size());
       return {name, size};
     }
@@ -425,29 +482,35 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The entries of the shared index at `path` with what this one, read as its own, deletes, replaces and adds. */
-    bool join_(const std::string & path, const GitIndexLink & link) {
-      std::vector<Entry> shared;
-      this->sharedMap_ = GitIndexBytes(path);
-      if (!this->parse_(this->sharedMap_, shared, nullptr)) {
-        return false;
-      }
+    /** The entries of the shared index at `path` with what this one, read as its own, deletes, replaces and adds, those
+     *  `keep` takes. */
+    template <bool Whole, typename Keep>
+    bool join_(const std::string & path, const GitIndexLink & link, const Keep & keep) {
       std::vector<Entry> joined;
-      joined.reserve(shared.size() + this->entries_.size());
+      size_t index = 0;
       size_t replacing = 0;  // the entries with no name come first, one for each replaced
-      for (size_t i = 0; i < shared.size(); ++i) {
-        if (GitIndexLink::has(link.deleted, i)) {
-          continue;
+      bool told = true;
+      this->sharedMap_ = GitIndexBytes(path);
+      const bool parsed = this->parse_<Whole>(this->sharedMap_, joined, nullptr, [&](Entry & entry) {
+        const size_t at = index++;
+        if (GitIndexLink::has(link.deleted, at)) {
+          return false;
         }
-        Entry & entry = joined.emplace_back(shared[i]);
-        if (GitIndexLink::has(link.replaced, i)) {
+        if (GitIndexLink::has(link.replaced, at)) {
           if (replacing == this->entries_.size() || this->entries_[replacing].size != 0) {
+            told = false;
             return false;
           }
+          const std::string_view name = entry.text();
           entry = this->entries_[replacing++];
-          entry.name = shared[i].name;
-          entry.size = shared[i].size;
+          entry.name = name.data();
+          entry.size = static_cast<uint32_t>(name.size());
         }
+        ++this->held_;
+        return keep(entry.text(), entry.mode);
+      });
+      if (!parsed || !told) {
+        return false;
       }
       const size_t added = joined.size();
       for (size_t i = replacing; i < this->entries_.size(); ++i) {
@@ -470,6 +533,7 @@ namespace fast_fs_hash {
     GitIndexBytes map_;
     GitIndexBytes sharedMap_;
     bool sparse_ = false;
+    size_t held_ = 0;
     bool nameless_ = false;  // an entry of a split index replaces a shared one, whose name it has
     std::vector<Entry> entries_;
     std::vector<Folder> folders_;  // each before those below it

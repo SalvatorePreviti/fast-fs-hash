@@ -6,6 +6,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
+import { gitIs } from "./_git-version";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-attribute");
@@ -333,7 +334,8 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, names, "x")).toEqual(before);
   });
 
-  it("reads the .gitattributes of a folder a sparse index collapses", () => {
+  // Before, git told no attribute from a folder held as one entry.
+  it.runIf(gitIs(43))("reads the .gitattributes of a folder a sparse index collapses", () => {
     const dir = tree({
       "in/a": "",
       "out/b": "",
@@ -355,6 +357,7 @@ describe("GitRepository.attribute", () => {
 
     const names = ["in/a", "out/b", "out/sub/c", "out/sub/e", "out/info", "out/d/x"];
     expect(ask(dir, names, "x")).toEqual(["unspecified", "tree", "sub", "tree", "info", "tree"]);
+    expect(checkAttr(dir, names, ["x"])["x"]).toEqual(ask(dir, names, "x"));
   });
 
   it.each(["~no such user/attrs", "%(prefix)/attrs"])(

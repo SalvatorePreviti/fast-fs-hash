@@ -12,12 +12,13 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { deflateSync } from "node:zlib";
 
 import type { GitFileStatus } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
-import { setFirstIndexedSize } from "./_git-index";
+import { setFirstIndexedSize, setIndexedStage } from "./_git-index";
 import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-cases-index");
@@ -244,6 +245,40 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     rmSync(loose, { force: true });
     expect(all()).toEqual([null, "unknown", "clean"]);
     expect(await cases.expectTracked(dir, { folders: ["p"] })).toEqual(["p/a/1", "p/a/b/2", "p/f", "p/in/x", "p/z/3"]);
+    const paths = ["far/z", "p/a/1", "p/a/b/2"].map((name) => `${dir}/${name}`);
+    expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "clean", "clean"]);
+  });
+
+  it("answers under replaced objects while it opens no folder held as one entry", async () => {
+    const dir = sparse();
+    cases.git(dir, "replace", "HEAD", cases.git(dir, "commit-tree", "-m", "other", "HEAD^{tree}"));
+    cases.puts(dir, { "p/in/new": "", new: "" });
+    await cases.expectUntracked(dir);
+    expect(await cases.expectTracked(dir, { folders: ["p/in", "top"] })).toEqual(["p/in/x", "top"]);
+    await cases.expectStates(dir, { "p/in/x": "clean", "p/in/new": "untracked", top: "clean" });
+
+    cases.puts(dir, { "p/a/new": "" });
+    const repository = cases.repository(dir);
+    expect(repository.untrackedSync()).toBeNull();
+    expect(repository.trackedSync({ folders: ["p/a"] })).toBeNull();
+  });
+
+  it.each(["gone", "damaged"])("tells the files of a folder beside one whose tree is %s", (kind) => {
+    const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
+    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+    const tree = cases.git(dir, "rev-parse", "HEAD:far/b");
+    const loose = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
+    rmSync(loose);
+    if (kind === "damaged") {
+      const file = Buffer.concat([Buffer.from("100644 1\0"), Buffer.alloc(tree.length / 2, 1)]);
+      const bytes = Buffer.concat([file, Buffer.from("100644 2")]);
+      writeFileSync(loose, deflateSync(Buffer.concat([Buffer.from(`tree ${bytes.length}\0`), bytes])));
+    }
+    const repository = cases.repository(dir);
+    const paths = [...names, "far/b/1"].map((name) => `${dir}/${name}`);
+    expect(repository.statusSync(paths)).toEqual(["clean", "unknown", "clean", "clean", "unknown"]);
+    expect(repository.trackedSync()).toBeNull();
   });
 });
 
@@ -376,6 +411,20 @@ describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_na
     expect(repository.untrackedSync()).toBeNull();
     expect(repository.changesSync()).toBeNull();
     expect(repository.statusSync([`${dir}/a/n`, `${dir}/1.top`], { ignored: true })).toEqual(["unknown", "ignored"]);
+  });
+
+  it("takes no rules from a .gitignore marked skip-worktree in a conflict", async () => {
+    const dir = cases.repo({ "a/.gitignore": "*.gen\n", "a/x": "1\n" }, ...init);
+    cases.puts(dir, { "a/1.gen": "" });
+    cases.git(dir, "update-index", "--skip-worktree", "a/.gitignore");
+    unlinkSync(`${dir}/a/.gitignore`);
+    await cases.expectStates(dir, { "a/1.gen": "ignored" }, { ignored: true });
+    await cases.expectUntracked(dir);
+
+    setIndexedStage(`${dir}/.git/index`, "a/.gitignore", 2);
+    await cases.expectStates(dir, { "a/1.gen": "untracked", "a/.gitignore": "unmerged" }, { ignored: true });
+    await cases.expectUntracked(dir);
+    expect(cases.repository(dir).untrackedSync()?.toString()).toBe("a/1.gen\0");
   });
 
   it.each(["--no-sparse-index", "--sparse-index"])(

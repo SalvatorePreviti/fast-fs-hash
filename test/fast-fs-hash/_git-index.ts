@@ -8,6 +8,15 @@ export function setFirstIndexedSize(path: string, size: number): void {
   writeFileSync(path, index);
 }
 
+/** Puts the entry `name`, marked skip-worktree, in `stage` of a conflict, in the index of version 3 at `path` (git does
+ *  not check the checksum): git marks none of a conflict itself. */
+export function setIndexedStage(path: string, name: string, stage: number): void {
+  const index = readFileSync(path);
+  const flags = index.indexOf(`${name}\0`) - 4; // then two bytes of extended flags
+  index.writeUInt16BE((index.readUInt16BE(flags) & ~0x3000) | (stage << 12), flags);
+  writeFileSync(path, index);
+}
+
 /** Puts an extension of two bytes before the checksum (git does not check it) of the SHA-1 index at `path`: git skips
  *  an unknown one whose signature starts with a capital, and refuses the index for another. */
 export function addIndexExtension(path: string, signature: string): void {

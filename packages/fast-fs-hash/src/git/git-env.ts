@@ -36,12 +36,10 @@ export interface GitRepositoryEnv {
   readonly configElsewhere: boolean;
   /** `GIT_REFERENCE_BACKEND`: the refs are stored elsewhere. */
   readonly refsElsewhere: boolean;
-  /** Other objects or scores than those read here. */
+  /** Other attributes or scores than those read here. */
   readonly objectsElsewhere: boolean;
-  /** Other refs, objects or parents of a commit than those read here. */
+  /** Other refs or parents of a commit than those read here. */
   readonly historyElsewhere: boolean;
-  /** Git reads `refs/replace`. */
-  readonly replaced: boolean;
 }
 
 /** A count as git reads one. */
@@ -88,15 +86,8 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
     configElsewhere: env.GIT_CONFIG !== undefined,
     refsElsewhere: env.GIT_REFERENCE_BACKEND !== undefined,
-    objectsElsewhere:
-      env.GIT_REPLACE_REF_BASE !== undefined ||
-      env.GIT_ATTR_SOURCE !== undefined ||
-      env.GIT_BASENAME_FACTOR !== undefined,
+    objectsElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,
     historyElsewhere:
-      env.GIT_REFERENCE_BACKEND !== undefined ||
-      env.GIT_REPLACE_REF_BASE !== undefined ||
-      env.GIT_GRAFT_FILE !== undefined ||
-      env.GIT_SHALLOW_FILE !== undefined,
-    replaced,
+      env.GIT_REFERENCE_BACKEND !== undefined || env.GIT_GRAFT_FILE !== undefined || env.GIT_SHALLOW_FILE !== undefined,
   };
 }

@@ -45,7 +45,6 @@ namespace fast_fs_hash {
     uint8_t untracked = GIT_UNTRACKED_NORMAL;
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
-    bool replaced = true;  // git reads refs/replace
   };
 
   /** The environment git gives what it runs in the submodule checked out under `env`'s work tree: the repository of
@@ -57,6 +56,7 @@ namespace fast_fs_hash {
     env.indexFile.reset();
     env.objects.reset();
     env.alternates.clear();
+    env.replaced = true;
     return env;
   }
 
@@ -92,7 +92,6 @@ namespace fast_fs_hash {
                             .format = GIT_DIFF_NAME_STATUS,
                             .everything = options.everything,
                             .folders = options.folders,
-                            .replaced = options.replaced,
                           }
       ),
       others_{
@@ -186,7 +185,7 @@ namespace fast_fs_hash {
           this->settings_().top,
           this->stamp_,
           [this](const std::string & name, std::string & text) {
-            return this->copies_->copy(this->objects_.index, name, text);
+            return this->copies_->copy(this->objects_.index.copyOf(name), name, text);
           }
         );
       }
@@ -206,13 +205,13 @@ namespace fast_fs_hash {
       this->stamp_ = git_stamp_(this->repository_.indexFile(*settings), false);
       const GitIndexTable & index = this->objects_.index;
       if (
-        !this->objects_.open(this->repository_, settings, this->options_.replaced) ||
+        !this->objects_.open(this->repository_, settings) ||
         !this->objects_.readIndex(this->repository_, std::string()) ||
-        !this->copies_.emplace(this->repository_, settings)
-           .expand(this->objects_.index, GitFoldersOnDisk{settings->top})
+        !GitIndexObjects(this->objects_).expand(this->objects_.index, GitFoldersOnDisk{settings->top})
       ) {
         return false;
       }
+      this->copies_.emplace(this->repository_, settings);
       if (!(this->forDiff_ ? git_diff_resolve_(this->objects_, this->diff_) : git_head_(*settings, this->diff_.from))) {
         return false;
       }
@@ -520,7 +519,7 @@ namespace fast_fs_hash {
     const GitUntrackedOptions others_;
     GitRepositoryObjects objects_;
     GitFileStamp stamp_;  // the index's, before it is read
-    std::optional<GitIndexObjects> copies_;  // of any thread's, as objects_ is the merge's alone
+    std::optional<GitIndexObjects> copies_;  // for any thread, as objects_.store is the HEAD task's alone
     GitUntrackedWalk walk_;
     std::optional<GitFullFolders> full_;  // where the volume tells which folders the walk may pass over
     std::vector<uint32_t> asked_;  // of the index's entries

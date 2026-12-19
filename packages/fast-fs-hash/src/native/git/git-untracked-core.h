@@ -337,7 +337,7 @@ namespace fast_fs_hash {
         in.names += added ? 1 : 0;
         if (!collapsed && GitStatusNameEqual{true}(name.substr(base), ".gitignore")) [[unlikely]] {
           in.hasGitignore = true;
-          if ((entry.extended & 0x4000) != 0 && name.substr(base) == ".gitignore") {
+          if ((entry.extended & 0x4000) != 0 && entry.stage == 0 && name.substr(base) == ".gitignore") {
             in.marked = static_cast<uint32_t>(&entry - entries.data());
           }
         }
@@ -855,8 +855,8 @@ namespace fast_fs_hash {
       const GitIndexCopy copy = git_index_copy_(
         path,
         name,
-        [this](const std::string & file, std::string & into) {
-          return this->objects_->copy(*this->table_, file, into);
+        [&](const std::string & file, std::string & into) {
+          return this->objects_->copy(&entry, file, into);
         },
         text
       );

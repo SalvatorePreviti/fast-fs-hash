@@ -370,9 +370,10 @@ export class GitRepository {
    * top too, an attribute git computes (`builtin_…`), a `.gitattributes` read from the index that cannot be read
    * there, `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. As git, it reads from the
    * index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index holds as one
-   * entry the one of its tree. On Windows also where no line nearer than the system's attributes file decides, unless
-   * `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every path where a config file cannot be read
-   * or parsed, or has an include only git can follow.
+   * entry the one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On Windows also where
+   * no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not
+   * looked for there. For every path where a config file cannot be read or parsed, or has an include only git can
+   * follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
@@ -411,9 +412,11 @@ export class GitRepository {
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name; a folder a sparse index holds as one
    * entry, by the files of its tree, as git expands it. `null` also where the index cannot be read or holds what this
-   * library does not know; such a tree cannot be read here (an object missing, as in a partial clone, or replaced by
-   * `git replace` unless `GIT_NO_REPLACE_OBJECTS` is set); a config file cannot be read or parsed, or has an include
-   * only git can follow; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty part.
+   * library does not know; such a tree is to be read and an object is missing (a partial clone), the repository
+   * replaces any object (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it sets
+   * `GIT_NO_REPLACE_OBJECTS`, or it sets a relative `GIT_OBJECT_DIRECTORY`; a config file cannot be read or parsed, or
+   * has an include only git can follow; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty
+   * part.
    *
    * @example
    * ```ts
@@ -466,7 +469,8 @@ export class GitRepository {
    * - a submodule checked out has no commit yet or cannot be answered for itself, or config or `.gitmodules` may have
    *   git pass over what became of one (`diff.ignoreSubmodules`, `submodule.NAME.ignore`);
    * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `no`, `normal` and `all`;
-   * - `HEAD`, its commit or a tree does not read, or the repository replaces objects (`git replace`);
+   * - `HEAD`, its commit or a tree does not read; or, unless the environment sets `GIT_NO_REPLACE_OBJECTS`, the
+   *   repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes.
    *
    * @example
@@ -597,8 +601,9 @@ export class GitRepository {
    * - a revision is none {@link resolve} tells, or leads to no tree;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
-   * - the repository replaces objects (`git replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`, or that
-   *   sets `GIT_REPLACE_REF_BASE`, `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative `GIT_OBJECT_DIRECTORY`;
+   * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
+   *   sets `GIT_NO_REPLACE_OBJECTS`; or it sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative
+   *   `GIT_OBJECT_DIRECTORY`;
    * - the environment sets `GIT_REFERENCE_BACKEND`; or `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is
    *   asked or a side is no full id of the repository's hash;
    * - `filter` holds letters of both cases, which git's versions read apart;
@@ -672,8 +677,8 @@ export class GitRepository {
    * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
    * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,
    * `from` and a revision `to` full ids), also where commits are grafted; the repository replaces objects (`git
-   * replace`), unless the environment sets `GIT_NO_REPLACE_OBJECTS`; or that sets
-   * `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE` or `GIT_REFERENCE_BACKEND`.
+   * replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it sets `GIT_NO_REPLACE_OBJECTS`; or it sets
+   * `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE` or `GIT_REFERENCE_BACKEND`.
    *
    * @example
    * ```ts
@@ -838,8 +843,8 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const folders = foldersOf(options);
-    const { refsElsewhere, objectsElsewhere, replaced } = this.#env;
-    return refsElsewhere || objectsElsewhere ? null : [untracked, folders, replaced];
+    const { refsElsewhere, objectsElsewhere } = this.#env;
+    return refsElsewhere || objectsElsewhere ? null : [untracked, folders];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
@@ -856,7 +861,7 @@ export class GitRepository {
     }
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
-    const { refsElsewhere, historyElsewhere, objectsElsewhere, replaced } = this.#env;
+    const { refsElsewhere, historyElsewhere, objectsElsewhere } = this.#env;
     if (
       objectsElsewhere ||
       refsElsewhere || // refs where this does not read: refs/replace among them, and a submodule's HEAD
@@ -878,7 +883,6 @@ export class GitRepository {
       filter,
       renames,
       folders,
-      replaced,
       historyElsewhere,
     ];
   }
@@ -892,7 +896,7 @@ export class GitRepository {
 
   /** What each call about revisions starts with. */
   #historyArgs(): NativeGitHistoryArgs | null {
-    return this.#env.historyElsewhere ? null : [this.#native, this.#env.replaced];
+    return this.#env.historyElsewhere ? null : [this.#native];
   }
 
   #revisionsArgs(revisions: readonly string[]): NativeGitRevisions | null {

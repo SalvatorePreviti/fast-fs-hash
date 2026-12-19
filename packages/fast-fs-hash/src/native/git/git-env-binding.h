@@ -37,6 +37,7 @@ namespace fast_fs_hash {
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
     const std::string noSystem = str(value.Get("noSystem"));
+    const Napi::Value replaced = value.Get("replaced");  // absent: git reads refs/replace
     GitEnv env{
       .home = str(value.Get("home")),
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
@@ -51,8 +52,7 @@ namespace fast_fs_hash {
       .indexFile = place("indexFile"),
       .objects = place("objects"),
       .alternates = str(value.Get("alternates")),
-      .replaced =
-        value.Get("replaced").IsNull() ? std::nullopt : std::optional(value.Get("replaced").ToBoolean().Value()),
+      .replaced = replaced.IsNull() ? std::nullopt : std::optional(!replaced.IsBoolean() || replaced.ToBoolean()),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_bool_(noSystem, false),

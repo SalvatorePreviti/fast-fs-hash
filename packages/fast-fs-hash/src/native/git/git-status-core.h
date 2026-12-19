@@ -649,21 +649,24 @@ namespace fast_fs_hash {
 
     const std::string indexPath = repository.indexFile(*settings);
     const GitFileStamp indexStamp = git_stamp_(indexPath, false);
+    const auto opens = [&expanded](std::string_view folder) {
+      return expanded.contains(folder.substr(0, folder.size() - 1));
+    };
+    const auto asked = [&wanted](std::string_view name, uint32_t /*mode*/) {
+      return wanted.contains(name);
+    };
     GitIndexTable index;
-    if (indexPath.empty() || !index.read(indexPath, gitDir, oidSize)) {
+    if (indexPath.empty() || !index.read(indexPath, gitDir, oidSize, asked)) {
       return;  // an index it cannot read: unknown
     }
-    const bool indexAbsent = index.entries().empty();
+    const bool indexAbsent = index.held() == 0;
     // Where a tree does not read, the folder stays one entry and the paths below it unknown.
     GitIndexObjects objects(repository, settings);
-    objects.expand(index, [&expanded](std::string_view folder) {
-      return expanded.contains(folder.substr(0, folder.size() - 1));
-    });
+    objects.expand(index, opens, asked);
     std::vector<GitStatusEntry> entries;
+    entries.reserve(index.entries().size());
     for (const GitIndexTable::Entry & entry : index.entries()) {
-      if (wanted.contains(entry.text())) {
-        entries.push_back(GitStatusEntry{.name = std::string(entry.text()), .entry = index.fields(entry)});
-      }
+      entries.push_back(GitStatusEntry{.name = std::string(entry.text()), .entry = index.fields(entry)});
     }
     std::ranges::stable_sort(entries, [fold](const GitStatusEntry & left, const GitStatusEntry & right) {
       return git_status_less_(left.name, right.name, fold);
@@ -680,7 +683,7 @@ namespace fast_fs_hash {
     };
 
     GitEntryJudge judge(repository, *settings, top, indexStamp, [&](const std::string & name, std::string & text) {
-      const GitIndexCopy copy = objects.copy(index, name, text);
+      const GitIndexCopy copy = objects.copy(index.copyOf(name), name, text);
       // git looks for the name as it spells the path: one the index spells otherwise is git's to tell.
       return copy == GitIndexCopy::NONE &&
           std::ranges::any_of(
@@ -711,7 +714,8 @@ namespace fast_fs_hash {
           if (at == found.end()) {
             return found.empty() ? GitIndexCopy::NONE : GitIndexCopy::UNKNOWN;
           }
-          return judge.unchecked.skipped(name, at->entry) ? objects.copy(index, name, text) : GitIndexCopy::NONE;
+          return judge.unchecked.skipped(name, at->entry) ? objects.copy(index.fileOf(name), name, text)
+                                                          : GitIndexCopy::NONE;
         }
       );
     }
@@ -790,16 +794,21 @@ namespace fast_fs_hash {
       for (const size_t i : holders) {
         below.emplace(rels[i], false);
       }
-      for (const GitIndexTable::Entry & entry : index.entries()) {
-        const std::string_view name = entry.text();
+      const auto mark = [&](std::string_view name, uint32_t mode) {
         for (size_t slash = name.find('/'); slash != std::string_view::npos; slash = name.find('/', slash + 1)) {
           if (const auto it = below.find(name.substr(0, slash)); it != below.end()) {
             it->second = true;
           }
         }
-      }
+        return mode == GIT_MODE_FOLDER && wanted.contains(name);
+      };
+      GitIndexTable whole;
+      const bool read = whole.read(indexPath, gitDir, oidSize, mark);
+      objects.expand(whole, opens, mark);
       for (const size_t i : holders) {
-        if (below.find(rels[i])->second) {
+        if (!read) {
+          out[i] = GIT_STATUS_UNKNOWN;  // replaced since by one it cannot read
+        } else if (below.find(rels[i])->second) {
           out[i] = GIT_STATUS_TRACKED;
         }
       }

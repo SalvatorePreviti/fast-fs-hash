@@ -31,9 +31,9 @@ namespace fast_fs_hash {
   /** A repository open for questions about its history. */
   class GitHistoryRepository : NonCopyable {
    public:
-    /** False where git opens none, or reads other objects than the ids name (`replaced`: it reads refs/replace). */
-    bool open(GitRepository & repository, bool replaced) {
-      if (!this->opened_.open(repository, repository.open(GitConfigFiles::FORMAT), replaced)) {
+    /** False where git opens none, or reads other objects than the ids name. */
+    bool open(GitRepository & repository) {
+      if (!this->opened_.open(repository, repository.open(GitConfigFiles::FORMAT))) {
         return false;
       }
       const GitSettings & settings = *this->opened_.settings;
@@ -85,7 +85,7 @@ namespace fast_fs_hash {
     }
   }
 
-  static constexpr size_t GIT_HISTORY_ASKED = 2;  // the arguments from here on are each query's own
+  static constexpr size_t GIT_HISTORY_ASKED = 1;  // the arguments from here on are each query's own
 
   /** (…, revisions[]): a line each, its id, empty for none, `?` where only git can tell. */
   static GitHistoryQuery git_resolve_call_(const Napi::CallbackInfo & info) {
@@ -249,21 +249,20 @@ namespace fast_fs_hash {
     };
   }
 
-  /** (handle, refs/replace read, …): the bytes `take`'s query writes → Buffer | null */
+  /** (handle, …): the bytes `take`'s query writes → Buffer | null */
   template <GitHistoryQuery (*take)(const Napi::CallbackInfo &)>
   struct GitHistoryCall : GitCall {
-    explicit GitHistoryCall(const Napi::CallbackInfo & info) : replaced(info[1].ToBoolean()), query(take(info)) {}
+    explicit GitHistoryCall(const Napi::CallbackInfo & info) : query(take(info)) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
       GitHistoryRepository history;
-      this->told = history.open(repository, this->replaced) && this->query(history, this->bytes);
+      this->told = history.open(repository) && this->query(history, this->bytes);
     }
 
     Napi::Value result(Napi::Env env) const {
       return this->told ? Napi::Buffer<char>::Copy(env, this->bytes.data(), this->bytes.size()) : env.Null();
     }
 
-    bool replaced;
     GitHistoryQuery query;
     std::string bytes;
     bool told = false;

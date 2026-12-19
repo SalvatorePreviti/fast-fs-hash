@@ -69,7 +69,6 @@ namespace fast_fs_hash {
         .untracked = options.untracked ? GIT_UNTRACKED_ALL : GIT_UNTRACKED_NO,
         .everything = options.everything,
         .folders = options.folders,
-        .replaced = options.replaced,
       },
       work_(repository, asked_, pool, &options) {}
 
@@ -429,8 +428,8 @@ namespace fast_fs_hash {
     }
     GitRepositoryObjects objects;
     GitDiffOptions named = options;
-    return objects.open(repository, repository.open(GitConfigFiles::WORKTREE), options.replaced) &&
-      git_diff_resolve_(objects, named) && GitTreeDiff(repository, objects, named).run(out, pool);
+    return objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) && git_diff_resolve_(objects, named) &&
+      GitTreeDiff(repository, objects, named).run(out, pool);
   }
 
 }  // namespace fast_fs_hash

@@ -145,8 +145,6 @@ export type NativeGitChangesArgs = [
   untracked: number,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
-  /** Git reads `refs/replace`. */
-  replaced: boolean,
 ];
 
 /** One gitDiff call's, `folders` names from the top. */
@@ -165,8 +163,6 @@ export type NativeGitDiffArgs = [
   renames: boolean,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
-  /** Whether git reads `refs/replace`. */
-  replaced: boolean,
   /** Whether refs or history may be read elsewhere: then only full ids of the repository's hash answer. */
   historyElsewhere: boolean,
 ];
@@ -187,8 +183,8 @@ export interface NativeGitInfo {
   sha256: boolean;
 }
 
-/** What a call about revisions starts with: the repository, then whether git reads `refs/replace`. */
-export type NativeGitHistoryArgs = [repository: NativeGitRepository, replaced: boolean];
+/** What a call about revisions starts with. */
+export type NativeGitHistoryArgs = [repository: NativeGitRepository];
 
 type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];

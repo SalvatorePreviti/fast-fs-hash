@@ -84,16 +84,22 @@ namespace fast_fs_hash {
     GitIndexTable index;  // empty until readIndex
 
     /** Opens the objects of `repository` by `opened`, its settings or null; false where only git can read it, or where
-     *  it reads other objects than the ids name (`replaced`: it reads refs/replace). */
-    bool open(const GitRepository & repository, std::shared_ptr<const GitSettings> opened, bool replaced) {
+     *  it reads other objects than the ids name (`byContent`: their content is asked for, not their ids alone). */
+    bool open(const GitRepository & repository, std::shared_ptr<const GitSettings> opened, bool byContent = true) {
       const GitEnv & env = repository.env;
       this->settings = std::move(opened);
-      if (this->settings == nullptr || !this->settings->opens() || (env.objects && !git_absolute_(*env.objects))) {
-        return false;  // a relative one git reads from two folders
+      if (
+        this->settings == nullptr || !this->settings->opens() || !env.replaced ||
+        (env.objects && !git_absolute_(*env.objects))  // git reads a relative one from two folders
+      ) {
+        return false;
       }
       const GitPlace & place = *this->settings->place;
       this->oidSize = this->settings->oidSize();
-      if (replaced && git_has_replaced_(place.commonDir, this->settings->entries.reftable, this->oidSize)) {
+      if (
+        byContent && *env.replaced &&
+        git_has_replaced_(place.commonDir, this->settings->entries.reftable, this->oidSize)
+      ) {
         return false;
       }
       this->store = std::make_unique<GitObjectStore>(place.objects, env.alternates, this->oidSize);
@@ -128,32 +134,38 @@ namespace fast_fs_hash {
     }
   };
 
-  /** The objects an index leads to for what it does not hold itself, opened when the first is needed. For any thread,
-   * but that none asks while the index expands. */
+  /** The objects an index leads to for what it does not hold itself. Copies are for any thread, but none while the
+   * index expands. */
   class GitIndexObjects : NonCopyable {
    public:
+    /** Opens its own at the first one read. */
     GitIndexObjects(const GitRepository & repository, std::shared_ptr<const GitSettings> settings) :
-      repository_(repository), settings_(std::move(settings)) {}
+      repository_(&repository), settings_(std::move(settings)) {}
+
+    /** Reads those of `opened`, whose thread then asks alone. */
+    explicit GitIndexObjects(const GitRepositoryObjects & opened) : store_(opened.store.get()) {}
 
     /** GitIndexTable::expand; false too where only git can read the objects. */
-    template <typename Wants>
-    bool expand(GitIndexTable & index, const Wants & wants) {
-      if (!index.sparse()) [[likely]] {
-        return true;
-      }
-      GitObjectStore * const store = this->store_();
-      return store != nullptr && index.expand(*store, wants);
+    template <typename Wants, typename Keep = GitIndexAll>
+    bool expand(GitIndexTable & index, const Wants & wants, const Keep & keep = {}) {
+      return !index.sparse() ||
+        index.expand(
+          [this] {
+            return this->opened_();
+          },
+          wants,
+          keep
+        );
     }
 
-    /** GitInIndex, from `index`. */
-    GitIndexCopy copy(const GitIndexTable & index, const std::string & name, std::string & text) {
-      const GitIndexTable::Entry * const entry = index.copyOf(name);
-      if (entry == nullptr) [[likely]] {
+    /** GitInIndex, by the `entry` GitIndexTable gives for `name`. */
+    GitIndexCopy copy(const GitIndexTable::Entry * entry, const std::string & name, std::string & text) {
+      if (entry == nullptr || entry->mode >> 12 == GIT_MODE_TYPE_GITLINK) [[likely]] {
         return GitIndexCopy::NONE;
       }
       text.clear();
       const std::scoped_lock lock(this->mutex_);
-      GitObjectStore * const store = this->store_();
+      GitObjectStore * const store = this->opened_();
       if (store == nullptr) {
         return GitIndexCopy::UNKNOWN;
       }
@@ -210,21 +222,21 @@ namespace fast_fs_hash {
       }
     }
 
-    GitObjectStore * store_() {
-      if (!this->asked_) {
-        this->asked_ = true;
-        const std::optional<bool> & replaced = this->repository_.env.replaced;
-        this->opened_ = replaced && this->objects_.open(this->repository_, std::move(this->settings_), *replaced);
+    GitObjectStore * opened_() {
+      if (this->repository_ != nullptr) {
+        if (this->objects_.open(*this->repository_, std::move(this->settings_))) {
+          this->store_ = this->objects_.store.get();
+        }
+        this->repository_ = nullptr;
       }
-      return this->opened_ ? this->objects_.store.get() : nullptr;
+      return this->store_;
     }
 
-    const GitRepository & repository_;
+    const GitRepository * repository_ = nullptr;  // until opened
     std::shared_ptr<const GitSettings> settings_;
     std::mutex mutex_;  // the rest
     GitRepositoryObjects objects_;
-    bool asked_ = false;
-    bool opened_ = false;
+    GitObjectStore * store_ = nullptr;
   };
 
 }  // namespace fast_fs_hash

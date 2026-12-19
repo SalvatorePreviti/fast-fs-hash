@@ -64,7 +64,6 @@ namespace fast_fs_hash {
     bool everything = true;
     std::vector<std::string> folders;  // unless everything
     std::string indexFile;  // empty: the one git reads
-    bool replaced = true;  // git reads refs/replace
     bool historyElsewhere = false;  // grafts or a shallow file named elsewhere: only full ids of this hash answer
   };
 
@@ -292,9 +291,9 @@ namespace fast_fs_hash {
       }
     }
     const std::string & top = settings->place->top;
-    GitIndexObjects copies(repository, settings);
+    GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
-      return indexed ? copies.copy(objects.index, name, text) : GitIndexCopy::NONE;
+      return indexed ? copies.copy(objects.index.copyOf(name), name, text) : GitIndexCopy::NONE;
     };
     GitAttributeValues values(repository, *settings, top, inIndex, {"diff"});
     for (size_t i = 0; i < names.size(); ++i) {

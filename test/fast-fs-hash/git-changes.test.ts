@@ -492,6 +492,23 @@ describe("GitRepository.changes: submodules", () => {
     ]);
   });
 
+  it("leaves to git a submodule that replaces objects, GIT_NO_REPLACE_OBJECTS set or not", () => {
+    const top = init();
+    const inner = join(top, "sub");
+    const module = init();
+    put(module, { file: "1\n" });
+    commitAll(module);
+    cpSync(module, inner, { recursive: true });
+    commitAll(top);
+    const env = { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" };
+    expect(changed(top, {}, env)).toEqual([""]);
+
+    const id = (args: readonly string[]) => git(inner, args).toString().trim();
+    git(inner, ["replace", id(["rev-parse", "HEAD^{tree}"]), id(["mktree"])]);
+    expect(printed(top, {}, env)).toEqual([" M sub", ""]); // git unsets the variable for the git it starts there
+    expect(changed(top, {}, env)).toBeNull();
+  });
+
   it("leaves to git a submodule with no commit, and those config may have it pass over", () => {
     const modules = join(dir, ".gitmodules");
     const config = join(dir, ".git/config");
@@ -572,6 +589,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     const replace = (top: string) => git(top, ["update-ref", `refs/replace/${"1".repeat(40)}`, "HEAD"]);
     expect(copied(replace)).toBeNull();
     expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).toEqual([""]);
+    expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1", GIT_REPLACE_REF_BASE: "refs/other" })).toEqual([""]);
     expect(copied((top) => put(top, { ".git/HEAD": `${"1".repeat(40)}\n` }))).toBeNull();
     expect(copied((top) => put(top, { ".git/index": "DIRC" }))).toBeNull();
     expect(copied((top) => put(top, { ".gitattributes": "c filter=x\n", c: "2\n" }))).toBeNull();
