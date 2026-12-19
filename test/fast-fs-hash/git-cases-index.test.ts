@@ -865,10 +865,18 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
     ["a file and a submodule", { S: "1", s: LINK }, ["s/y"]],
     ["a submodule and a file", { S: LINK, s: "1" }, ["s/y"]],
     ["submodules", { S: LINK, s: LINK }, ["s/y"]],
+    ["a folder and a submodule", { "S/x": "1", s: LINK }, ["S/x", "S/y", "S/in/z"]],
+    ["a submodule and a folder", { S: LINK, "s/x": "1" }, ["S/x", "S/y"]],
   ])("answers as git: %s", async (_title, index, disk) => {
     const dir = twins(index, disk);
-    const folders = [...new Set(disk.map((name) => name.split("/")[0]!))];
-    for (const asked of [undefined, ...folders.map((folder) => [folder])]) {
+    const folders = new Set(
+      disk.flatMap((name) => name.split("/").map((_, i, parts) => parts.slice(0, i + 1).join("/"))),
+    );
+    for (const asked of [
+      undefined,
+      ...Array.from(folders, (folder) => [folder]),
+      ...(folders.size > 1 ? [[...folders]] : []),
+    ]) {
       await cases.expectUntracked(dir, asked);
       await cases.expectChanges(dir, asked);
     }

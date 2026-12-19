@@ -505,7 +505,7 @@ export class GitRepository {
    * - a folder the walk enters is, on Windows, a junction, or cannot be read but for a lack of permission: of one the
    *   user may not open nothing is listed, as git goes on past it with a warning;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
-   * - a name in `folders` is a symlink, is spelled otherwise than on disk or in the index, or lies in a folder git may
+   * - a name in `folders` is a symlink, is spelled otherwise than on disk, or lies in a folder git may
    *   list whole (a nested repository, an ignored one with `ignored` and `directory`). One below a submodule lists
    *   nothing, as git lists nothing of a submodule's files.
    * @throws TypeError when `folders` is no array of strings.

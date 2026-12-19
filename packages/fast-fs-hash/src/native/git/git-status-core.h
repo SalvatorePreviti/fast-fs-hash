@@ -907,7 +907,10 @@ namespace fast_fs_hash {
         uint8_t code = GIT_STATUS_UNTRACKED;
         for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1)) {
           const auto above = range(rel.substr(0, slash));
-          if (!above.empty() && ((fold ? above.back() : above.front()).entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK) {
+          if (
+            !above.empty() && ((fold ? above.back() : above.front()).entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK &&
+            !(fold && holding.contains(std::string_view(rel).substr(0, slash)))  // entries lie there in another case
+          ) {
             code = GIT_STATUS_UNKNOWN;  // a submodule's file: its own index's
             break;
           }
