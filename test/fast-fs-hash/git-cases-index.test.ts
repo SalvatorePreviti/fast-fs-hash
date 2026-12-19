@@ -926,6 +926,8 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
       for (const folders of mode === 0 ? [...asked, ["shut/in"], ["u/shut/z"]] : asked) {
         await cases.expectUntracked(dir, folders);
         await cases.expectChanges(dir, folders);
+        await cases.expectChanges(dir, folders, { renames: true });
+        await cases.expectDiff(dir, { folders, renames: true });
         await cases.expectTracked(dir, { folders });
         for (const format of ["raw", "name-status", "numstat", "hunks"] as const) {
           await cases.expectDiff(dir, { format, folders });
@@ -995,7 +997,7 @@ describe("GitRepository, a file changed while it is read", () => {
       expect(await asked).toEqual(["modified", "clean"]);
       truncateSync(file, SIZE);
       utimesSync(file, PAST, PAST);
-      const changes = repository.changes();
+      const changes = repository.changes({ renames: wait > 2 });
       // real wait: as above
       await new Promise((done) => setTimeout(done, wait));
       appendFileSync(file, "more\n");

@@ -36,16 +36,13 @@ namespace fast_fs_hash {
       if (!this->opened_.open(repository, repository.open(GitConfigFiles::FORMAT))) {
         return false;
       }
-      const GitSettings & settings = *this->opened_.settings;
-      this->refs_ = std::make_unique<GitRefStore>(settings);
-      this->commits_ = std::make_unique<GitCommitTable>(*this->opened_.store);
-      this->revisions_ = std::make_unique<GitRevisions>(*this->refs_, *this->opened_.store, *this->commits_);
-      return this->commits_->open(settings.place->commonDir, settings.config.commitGraph);
+      this->revisions_ = std::make_unique<GitRevisions>(repository, this->opened_);
+      return this->revisions_->open();
     }
 
     GitObjectStore & objects() const noexcept { return *this->opened_.store; }
-    GitRefStore & refs() const noexcept { return *this->refs_; }
-    GitCommitTable & commits() const noexcept { return *this->commits_; }
+    GitRefStore & refs() const noexcept { return this->revisions_->refs(); }
+    GitCommitTable & commits() const noexcept { return this->revisions_->commits(); }
     GitRevisions & revisions() const noexcept { return *this->revisions_; }
 
     /** The commit each of `names` means into `out`; false where git fails on one. A log passes over those that lead
@@ -66,8 +63,6 @@ namespace fast_fs_hash {
 
    private:
     GitRepositoryObjects opened_;
-    std::unique_ptr<GitRefStore> refs_;
-    std::unique_ptr<GitCommitTable> commits_;
     std::unique_ptr<GitRevisions> revisions_;
   };
 

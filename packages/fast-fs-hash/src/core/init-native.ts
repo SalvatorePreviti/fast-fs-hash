@@ -146,6 +146,7 @@ export type NativeGitChangesArgs = [
   untracked: number,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
+  renames: boolean,
 ];
 
 /** One gitDiff call's, `folders` names from the top. */
@@ -170,9 +171,11 @@ export type NativeGitDiffArgs = [
 
 /** One gitShortId call's. */
 export type NativeGitShortIdArgs = [
-  id: string,
+  revision: string,
   /** 0 = `core.abbrev`'s. */
   length: number,
+  /** As {@link NativeGitDiffArgs}'. */
+  historyElsewhere: boolean,
 ];
 
 /** What gitInfo gives: folders absolute and `/`-separated, `top` null without a work tree. */

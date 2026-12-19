@@ -450,8 +450,9 @@ export class GitRepository {
 
   /**
    * Whether git's ignore rules (`.gitignore`, `info/exclude`, `core.excludesFile`) leave out each of `paths` (relative:
-   * against the working directory), tracked or not, as `git check-ignore --no-index` tells; in a nested repository by
-   * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
+   * against the working directory), tracked or not, as `git check-ignore --no-index` tells: in a nested repository too
+   * by the rules of this one, the nested one's `.gitignore` files read as any folder's, but not its `info/exclude` or
+   * config. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
    * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
    * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
    * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree, below a symlink, where an
@@ -500,9 +501,9 @@ export class GitRepository {
    * from there in byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder)
    * ending in `/`. `null` as {@link tracked} (but for a folder a sparse index holds as one
    * entry, whose tree is read only where something is on disk at its name), and where
-   * - a `.gitignore` marked skip-worktree and not on disk, which git reads from the index, cannot be read there or,
-   *   under `core.ignoreCase`, the index holds two names that differ only in case;
-   * - a folder the walk enters cannot be read or, on Windows, is a junction;
+   * - a `.gitignore` marked skip-worktree and not on disk, which git reads from the index, cannot be read there;
+   * - a folder the walk enters is, on Windows, a junction, or cannot be read but for a lack of permission: of one the
+   *   user may not open nothing is listed, as git goes on past it with a warning;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
    * - a name in `folders` is a symlink, is spelled otherwise than on disk or in the index, or lies in a folder git may
    *   list whole (a nested repository, an ignored one with `ignored` and `directory`). One below a submodule lists
@@ -523,17 +524,24 @@ export class GitRepository {
   /**
    * What became of the work tree, byte for byte as `git status --porcelain -z --no-renames --untracked-files=normal`
    * prints it: for each path that changed two letters, `HEAD` against the index and the index against the work tree, a
-   * space, its name from the top and a NUL; then `?? ` before each untracked name. A submodule counts as git has it,
-   * its own untracked files too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in
-   * `.gitmodules` have git pass over. `null` as {@link untracked} (but for `indexFile`), and where
-   * - {@link status} says `"unknown"` of a tracked file as long as the index recorded. One of another length is ` M`
+   * space, its name from the top and a NUL; then `?? ` before each untracked name. With `renames`, as without
+   * `--no-renames`: a renamed entry (`R  new`) is followed by its old name and a NUL, and a file renamed on disk alone
+   * is one once `git add --intent-to-add` tells git of it. A submodule counts as git has it, its own untracked files
+   * too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass
+   * over. `null` as {@link untracked} (but for `indexFile`), and where
+   * - {@link status} says `"unknown"` of a tracked file as long as the index recorded, but for one in a folder the user
+   *   may not look in, which git status passes over. One of another length is ` M`
    *   whatever its content, one {@link status} calls `"clean"` because it converts to the index's too: git status reads
    *   no such file;
    * - a submodule cannot be answered for itself: its `.git` is no repository's, a symlink is in its place, it replaces
    *   objects;
    * - git refuses `diff.ignoreSubmodules` or, where a submodule is compared, `submodule.NAME.ignore` or
    *   `.gitmodules`;
-   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean;
+   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean; or git refuses
+   *   a `renames` or `renameLimit` of `status` or `diff`, whatever `renames` says;
+   * - with `renames`, where files deleted (for copies, or changed) are to be compared with added ones: an added or
+   *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, or, of a
+   *   file with CRLF line ends, a `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read; or, unless the environment sets `GIT_NO_REPLACE_OBJECTS`, the
    *   repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes.
@@ -563,8 +571,8 @@ export class GitRepository {
    * - a file cannot be parsed or read (but one of the user's own that it may not read), or holds a NUL; with `local`
    *   the repository has none;
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
-   *   tell where it is installed (never on Windows), a `gitdir:` that matches only one spelling of the folder, a
-   *   condition only some versions know;
+   *   tell where it is installed (never on Windows), or a `gitdir:` that matches only one spelling of the folder. A
+   *   condition git 2.56 does not know never holds;
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
    * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
    *   told on Windows;
@@ -654,13 +662,12 @@ export class GitRepository {
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
-   * patterns order the changes as git's, `diff.algorithm` and `diff.submodule`, whose values git refuses give `null` in
-   * every format, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
-   * `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for `"hunks"`
-   * `diff.indentHeuristic` and `diff.submodule`. Two trees cost
-   * what their change costs, as folders equal on both sides are not read; the index is read whole, and against the
-   * work tree each file it has is asked for its stat. Counting lines reads both sides of each change listed, on
-   * several threads.
+   * patterns order the changes as git's, `diff.algorithm`, `diff.submodule`, `diff.renames` and `diff.renameLimit`,
+   * whose values git refuses give `null` in every format, `diff.<driver>.binary` and, by the formats that count,
+   * `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for
+   * `"hunks"` `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs, as folders equal on
+   * both sides are not read; the index is read whole, and against the work tree each file it has is asked for its stat.
+   * Counting lines reads both sides of each change listed, on several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -668,11 +675,12 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
-   * - git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` the config files read here hold
-   *   (any entry bare, `diff.algorithm` naming none git has, `diff.orderFile` an `:(optional)` path whose stat fails
-   *   but for its absence), or on the last `diff.orderFile` naming no file git reads, where a change is found; also
-   *   where an entry of `diff.orderFile` is from the home or git's install folder, or relative with no work tree.
-   *   Git's failure on the other `diff.*` values it refuses is not checked;
+   * - git fails on an entry of `diff.orderFile`, `diff.algorithm`, `diff.submodule`, `diff.renames` or
+   *   `diff.renameLimit` the config files read here hold (any entry bare but of `diff.renames`, `diff.algorithm` naming
+   *   none git has, `diff.orderFile` an `:(optional)` path whose stat fails but for its absence), or on the last
+   *   `diff.orderFile` naming no file git reads, where a change is found; also where an entry of `diff.orderFile` is
+   *   from the home or git's install folder, or relative with no work tree. Git's failure on the other `diff.*` values
+   *   it refuses is not checked;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
@@ -695,13 +703,14 @@ export class GitRepository {
    *   for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule`
    *   git knows is `diff`.
    *
-   * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles` and what is configured of
-   * submodules, which this git diff does not read, and where
+   * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
+   * which this git diff does not read, and where
    * - `from` is left out or `mergeBase` asked, and `HEAD` has no commit yet;
    * - only git can tell what it converts a file to, as {@link GitFileStatus} `"unknown"` says, whose content is needed:
    *   one whose stat is not the index's or that `from` has otherwise than the index, or with `renames` any added one
    *   where another is deleted;
-   * - a file changes while it is read;
+   * - a file changes at each of three reads of it. A tracked one in a folder the user may not look in is deleted, as
+   *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
    *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`).
    *
@@ -726,29 +735,33 @@ export class GitRepository {
   }
 
   /**
-   * The full object id `id` as `git rev-parse --short` prints it, in lower case: its first digits, as many as
-   * `core.abbrev` asks (unset: as git takes for the number of objects there are, 7 at least), and more while another
-   * object of the repository starts with them. The object need not exist. `null` also where `id` is not a full object
-   * id, the config cannot be read as {@link config} reads it, an objects folder cannot be read, or git's versions count
-   * the objects apart. {@link resolve} reads such an id back.
+   * The id `revision` names as `git rev-parse --short` prints it, in lower case: its first digits, as many as
+   * `core.abbrev` asks (unset: as git 2.56 takes for the number of packed objects, 7 at least), and more while another
+   * object of the repository starts with them. The object of a full id need not exist. `null` where {@link resolve}
+   * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
+   * {@link config} reads it, or an objects folder cannot be read.
    */
-  public async shortId(id: string, options?: GitShortIdOptions): Promise<string | null> {
-    const short = await gitShortId(this.#native, ...this.#shortIdArgs(id, options));
+  public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
+    const short = await gitShortId(this.#native, ...this.#shortIdArgs(revision, options));
     return short && short.toString("latin1");
   }
 
   /** {@link shortId} on the JS thread. */
-  public shortIdSync(id: string, options?: GitShortIdOptions): string | null {
-    const short = gitShortIdSync(this.#native, ...this.#shortIdArgs(id, options));
+  public shortIdSync(revision: string, options?: GitShortIdOptions): string | null {
+    const short = gitShortIdSync(this.#native, ...this.#shortIdArgs(revision, options));
     return short && short.toString("latin1");
   }
 
   /**
    * The full id of the object each of `revisions` names, as `git rev-parse --verify` reads one: a ref, a full or short
-   * id, `HEAD~2`, `v1^{commit}`, `main:packages/a` ({@link shortId} goes the other way, from a full id to its first
-   * digits). A full id alone stands for itself, its object there or not. Of each, `null`: there is no such object;
-   * `undefined`: only git can tell, as for `@{1}`, `:/text`, `HEAD:./a`, a short id of several objects, or an object
-   * that does not read.
+   * id, `HEAD~2`, `v1^{commit}`, `main@{upstream}`, `main@{push}`, `v1-2-g1a2b3c4` (as `git describe` names a commit),
+   * `main:packages/a`, `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other
+   * way, to an id's first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git
+   * names no object by it, as a short id of several; `undefined`: only git can tell, as for `@{1}` or `@{-1}`, which
+   * read a reflog, `:/text`, or an object or an index that does not read. `@{upstream}`, `@{push}` and a short id of
+   * several objects are `undefined` also where the config cannot be read as {@link config} reads it, the first two
+   * where the remote is one of `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL
+   * of it has an `@`.
    *
    * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
    * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,
@@ -920,7 +933,7 @@ export class GitRepository {
     }
     const folders = foldersOf(options);
     const { refsElsewhere, diffElsewhere } = this.#env;
-    return refsElsewhere || diffElsewhere ? null : [untracked, folders];
+    return refsElsewhere || diffElsewhere ? null : [untracked, folders, options?.renames ?? false];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
@@ -962,9 +975,10 @@ export class GitRepository {
     ];
   }
 
-  #shortIdArgs(id: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
+  #shortIdArgs(revision: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
     const length = options?.length;
-    return [id, length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0))];
+    const digits = length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
+    return [revision, digits, this.#env.historyElsewhere];
   }
 
   /** What each call about revisions starts with. */

@@ -11,7 +11,7 @@ import {
 import { userInfo } from "node:os";
 import { relative } from "node:path";
 
-import type { GitConfigEntry } from "fast-fs-hash";
+import type { GitConfigEntry, GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
@@ -817,5 +817,136 @@ describe("GitRepository.config", () => {
     expect(cases.repository(dir, env).statusSync([`${dir}/new`], { ignored: true })).toEqual([
       fails ? "unknown" : "untracked",
     ]);
+  });
+
+  it("reads the number of a boolean or of core.abbrev as git does: in another base, with a sign or a unit", async () => {
+    const dir = cases.repo({ a: "1\n", ".gitignore": "B\n", ".gitattributes": "a diff=d\n" });
+    cases.puts(dir, { a: "1\n2\n", new: "", system: "" });
+    const config = `${dir}/.git/config`;
+    const own = readFileSync(config, "utf8");
+    const version1 = "[core]\nrepositoryFormatVersion = 1\n[extensions]\n";
+    const ignored = (says: boolean | null) => (says === null ? null : says ? "b" : "");
+    type Answer = (of: GitRepository) => string | null | undefined;
+    type Asked = [name: string, config: string, args: string[], ours: Answer, env?: GitCases["env"]];
+    const asked = (value: string): Asked[] => {
+      const numstat = ["diff", "--numstat", "-z", "--no-renames", "HEAD", "--", "a"];
+      const head = (of: GitRepository) => of.resolveSync(["HEAD"])?.[0];
+      const entries = { ...cases.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.bare", GIT_CONFIG_VALUE_0: value };
+      const system = { ...cases.env, GIT_CONFIG_SYSTEM: `${dir}/system`, GIT_CONFIG_NOSYSTEM: value };
+      const bare = ["rev-parse", "--is-bare-repository"];
+      const id = ["rev-parse", "HEAD"];
+      return [
+        [
+          "an ignore's case",
+          "[core]\nignoreCase = VALUE\n",
+          ["check-ignore", "--no-index", "b"],
+          (of) => ignored(of.isIgnoredSync([`${dir}/b`])![0]!),
+        ],
+        ...(gitIs(45) // an older one takes no number
+          ? [
+              [
+                "untracked files",
+                "[status]\nshowUntrackedFiles = VALUE\n",
+                ["status", "--porcelain", "-z", "--untracked-files=normal"],
+                (of) => of.changesSync()?.toString(),
+              ] satisfies Asked,
+            ]
+          : []),
+        [
+          "a driver's binary",
+          '[diff "d"]\nbinary = VALUE\n',
+          numstat,
+          (of) => of.diffSync({ format: "numstat", folders: ["a"] })?.toString(),
+        ],
+        [
+          "an abbreviation",
+          "[core]\nabbrev = VALUE\n",
+          ["rev-parse", "--short", "HEAD"],
+          (of) => of.shortIdSync("HEAD"),
+        ],
+        ["bare", "[core]\nbare = VALUE\n", bare, (of) => of.infoSync()?.bare.toString()],
+        ["bare by the environment", "", bare, (of) => of.infoSync()?.bare.toString() ?? null, entries],
+        ["an extension", `${version1}worktreeConfig = VALUE\n`, id, head],
+        ...(gitIs(48)
+          ? [["an extension of version 1", `${version1}relativeWorktrees = VALUE\n`, id, head] satisfies Asked]
+          : []),
+        [
+          "no system config",
+          "",
+          ["config", "--get", "core.bare"],
+          (of) => of.configSync()?.find((entry) => entry[0] === "core.bare")?.[1],
+          system,
+        ],
+      ];
+    };
+    const taken = [
+      "1k",
+      "2M",
+      "1g",
+      "0x1",
+      "0X0",
+      "010",
+      "00",
+      "-1",
+      "+1",
+      "-0",
+      "0k",
+      " 1",
+      "7",
+      "0x9",
+      "-2147483648",
+    ];
+    const refused = ["08", "2g", "1kb", "1 k", "k", "0x", "-", "1.0", "2147483648"];
+    const says: string[] = [];
+    const ours: string[] = [];
+    for (const value of [...taken, ...refused]) {
+      for (const [name, text, args, answer, env = cases.env] of asked(value)) {
+        writeFileSync(config, own + text.replace("VALUE", `"${value}"`));
+        const said = (await cases.ask(dir, args, env))?.toString().trimEnd().replace(/\0$/, "") ?? null;
+        says.push(`${name} ${value}: ${said}`);
+        ours.push(`${name} ${value}: ${answer(cases.repository(dir, env))?.replace(/\0$/, "") ?? null}`);
+      }
+    }
+    expect(ours).toEqual(says);
+    const named = asked("").map(([name]) => name);
+    const failing = (value: string) => named.filter((name) => says.includes(`${name} ${value}: null`));
+    expect(failing("1k")).toEqual([]);
+    expect(failing("08")).toEqual(named);
+  });
+
+  it("opens the repository by its last format version, below 0 whatever its extensions, none at all on -1", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const config = `${dir}/.git/config`;
+    const own = readFileSync(config, "utf8").replace(/^\trepositoryformatversion.*\n|^\tbare.*\n/gm, "");
+    const opened = async (...versions: string[]) => {
+      const lines = versions.map((value) => `repositoryFormatVersion = ${value}\n`).join("");
+      const says: string[] = [];
+      for (const rest of ["", "bare = true\n", "[extensions]\nnosuch = 1\n", "[extensions]\nobjectFormat = sha256\n"]) {
+        writeFileSync(config, `${own}[core]\n${lines}${rest}`);
+        const name = `${versions.join()} ${rest}`;
+        const git = await cases.ask(dir, ["rev-parse", "--is-bare-repository", "--show-object-format"]);
+        const said = git === null ? "fails" : git.toString().trim().replace("\n", " ");
+        const info = cases.repository(dir).infoSync();
+        expect(info ? `${info.bare} ${info.objectFormat}` : "fails", name).toBe(said);
+        const id = (await cases.ask(dir, ["rev-parse", "HEAD"]))?.toString().trim() ?? null;
+        expect(cases.repository(dir).resolveSync(["HEAD"])?.[0] ?? null, name).toBe(id);
+        says.push(said);
+      }
+      return says.join("|");
+    };
+
+    const none = "false sha1|false sha1|false sha1|false sha1";
+    const below = "false sha1|true sha1|false sha1|false sha256";
+    expect([await opened(), await opened("-1"), await opened("1", "-1")]).toEqual([none, none, none]);
+    expect([await opened("-2"), await opened("-1k")]).toEqual([below, below]);
+    for (const zero of [["0"], ["00"], ["0k"], ["2", "0"]]) {
+      expect(await opened(...zero), zero.join()).toBe("false sha1|true sha1|false sha1|fails");
+    }
+    for (const one of [["1"], ["0x1"], ["+1"], ["5", "1"]]) {
+      expect(await opened(...one), one.join()).toBe("false sha1|true sha1|fails|false sha256");
+    }
+    for (const refused of [["2"], ["1k"], ["0", "2"], ["08"], ["x", "0"], [""]]) {
+      expect(await opened(...refused), refused.join()).toBe("fails|fails|fails|fails");
+    }
   });
 });

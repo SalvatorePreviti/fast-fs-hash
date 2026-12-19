@@ -446,6 +446,9 @@ namespace fast_fs_hash {
     bool matches(std::string_view start, std::vector<uint8_t> & out) {
       const size_t size = this->oidSize_;
       uint8_t least[GIT_OID_MAX] = {};
+      // More digits than an id has: git 2.56 finds a packed one by the first, a loose one where the others are zeros
+      const bool loose = start.size() <= size * 2 || start.find_first_not_of('0', size * 2) == std::string_view::npos;
+      start = start.substr(0, size * 2);
       std::string full(start);
       full.resize(size * 2, '0');
       if (start.size() < 2 || !git_parse_oid_(full, size, least)) {
@@ -482,7 +485,7 @@ namespace fast_fs_hash {
           }
           const bool listed = git_list_names_(folder.path + "/" + shard, [&](std::string_view name) {
             uint8_t oid[GIT_OID_MAX];
-            if (git_parse_oid_(std::string(shard).append(name), size, oid) && starts(oid)) {
+            if (loose && git_parse_oid_(std::string(shard).append(name), size, oid) && starts(oid)) {
               take(oid);
             }
           });

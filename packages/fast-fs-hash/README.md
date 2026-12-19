@@ -591,7 +591,7 @@ later ones winning. None of these entries applies where git fails whatever it is
 quoting, or on a `core.bare` among them or a `GIT_CONFIG_NOSYSTEM` that is no boolean), nor where one is not UTF-8; a
 relative `include.path` among them, where git fails too, is skipped alone. Each `include.path` is read where it stands, a relative path from
 its file's folder, `~/` the home (an include 10 levels deep is the last followed, where git stops with an error), and
-so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
+so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `worktree:`, `worktree/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
 work tree, as git decides it (a `gitdir:` pattern matches the git directory's real path or the spelling the watcher
 was given; another condition never holds). An included file is checked as the other config files are, and so is
 `HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
@@ -664,7 +664,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `refList({ prefix }?)`     | `git for-each-ref`                                   | the refs at and below `prefix`                          |
 | `worktrees()`              | `git worktree list --porcelain`                      | the main work tree, then the linked ones                |
 | `diff(options?)`           | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
-| `shortId(id, { length }?)` | `git rev-parse --short`                              | the id's first digits                                   |
+| `shortId(rev, options?)`   | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
 | `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
 | `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
@@ -765,6 +765,10 @@ const dirty = changes && changes.length > 0; // null: ask git
 | ----------- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
 | `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                           |
 | `folders`   | everything | only these files and folders, literal names from the work tree's top, `.`, `..` and empty parts taken off as git does |
+| `renames`   | `false`    | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it         |
+
+An entry is two letters, a space, a name and a NUL. With `renames`, one whose letters have an `R` (renamed) or, under
+`status.renames` `copies`, a `C` (copied) is followed by its old name and a NUL: `R  new\0old\0`.
 
 Of a submodule's changes it leaves out what `diff.ignoreSubmodules`, `submodule.NAME.ignore` and `.gitmodules` have git
 status pass over.
@@ -789,20 +793,20 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                  |
 | `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                     |
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"`          |
-| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out                                      |
+| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them                              |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                       |
 | `folders`   | everything    | files and folders, literal names from the top, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
-where git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` (one bare, an algorithm git has
+where git fails on an entry of `diff.orderFile`, `diff.algorithm`, `diff.submodule`, `diff.renames` or `diff.renameLimit` (one bare but of `diff.renames`, an algorithm git has
 not, an `:(optional)` order file whose stat fails but for its absence; git's failure on its other `diff.*` values is
 not checked), where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or relative with no work
 tree, where a revision names no object there is (a partial clone),
 where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
-where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
+where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
-`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
+`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a

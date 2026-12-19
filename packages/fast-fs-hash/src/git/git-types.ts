@@ -55,7 +55,8 @@ export interface GitRepositoryInfo {
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
  *   has no entry for; a submodule git fails on or that replaces objects; neither on disk nor in the index; below a
  *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
- *   FIFO with no entry below it; the index, or what decides the file's attributes, cannot be read; or git fails on a
+ *   FIFO with no entry below it; in a folder the user may not look in; a file that changes at each of three reads; the
+ *   index, or what decides the file's attributes, cannot be read; or git fails on a
  *   touched file or converts it by what is not worked out here:
  *   - a `filter` whose command is not Git LFS's own (`git-lfs filter-process`, `git-lfs clean -- %f`), or is, with no
  *     `git-lfs` on `PATH`, with a `lfs.extension.*` configured, or for a file under 1,024 bytes that names Git LFS and
@@ -85,8 +86,7 @@ export interface GitStatusOptions {
    *
    * A `.gitignore` marked skip-worktree that is not on disk is read from the index, as git reads it. An untracked file
    * answers `"unknown"` where only git can tell its rules: such a `.gitignore` above it cannot be read there; its name
-   * is not ASCII under `core.precomposeUnicode`; it is in a nested repository whose folder the index has files of; or
-   * {@link GitRepository.isIgnored} answers `null` for it.
+   * is not ASCII under `core.precomposeUnicode`; or {@link GitRepository.isIgnored} answers `null` for it.
    */
   ignored?: boolean | undefined;
 }
@@ -137,6 +137,10 @@ export interface GitChangesOptions {
   /** Files and folders to compare, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..`
    *  and empty parts taken off as git does). None (`[]`) compares nothing. Default everything. */
   folders?: readonly string[] | undefined;
+  /** `true`: the renames `git status` finds without being asked, as `status.renames`, else `diff.renames`, and the
+   *  same two's `renameLimit` have it: none under `false`, copies too under `copies`. An entry renamed (`R`) or copied
+   *  (`C`) has one more name and NUL after its own: what it was. Default `false`, `--no-renames`. */
+  renames?: boolean | undefined;
 }
 
 /** Options for {@link GitRepository.config}. */
@@ -215,8 +219,8 @@ export interface GitDiffOptions {
   untracked?: boolean | undefined;
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;
-  /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`). With a `*`, every
-   *  change when one of them is there, else nothing. Default every change. */
+  /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
+   *  where both are given. With a `*`, every change when one of them is there, else nothing. Default every change. */
   filter?: string | undefined;
   /** `-M -l0`: a deleted and an added file at least half alike are one change, `R` and its score, the old name before
    *  the new one, however many files that compares. Default `false`. */
