@@ -381,6 +381,36 @@ describe("GitRepository where an include hangs on how git names the git director
     }
   });
 
+  it.skipIf(isWindows)(
+    "leaves to git what goes to a work tree elsewhere, where PWD's name of the folder is lost",
+    async () => {
+      const dir = cases.repo(FILES);
+      const top = `${dir}-top`;
+      const link = `${dir}-l`;
+      symlinkSync(dir, link);
+      cases.puts(dir, {
+        new: "",
+        other: "",
+        ".git/name": `[core]\n\texcludesFile = ${dir}/.git/skip\n`,
+        ".git/skip": "new\n",
+      });
+      cases.puts(top, { ...FILES, new: "", other: "" });
+      cases.git(dir, "config", `includeIf.gitdir:${link}/.path`, "name");
+      const here = { ...cases.env, PWD: link };
+      const elsewhere = { ...here, GIT_WORK_TREE: top };
+      for (const env of [here, elsewhere]) {
+        const entries = await cases.configEntries(link, false, env);
+        expect(cases.repository(link, env).configSync()).toEqual(entries);
+        expect(valuesOf(entries, "core.excludesfile")).toEqual([`${dir}/.git/skip`]);
+      }
+      const status = ["status", "--porcelain", "-z"];
+      const says = [await cases.ask(link, status, here), await cases.ask(link, status, elsewhere)];
+      expect(says.map(String)).toEqual(["?? other\0", "?? new\0?? other\0"]); // there git takes no include
+      const ours = [here, elsewhere].map((env) => cases.repository(link, env).changesSync());
+      expect(ours.map(String)).toEqual([String(says[0]), "null"]);
+    },
+  );
+
   it.skipIf(isWindows)("takes a condition from the config's own folder by the folder links lead to alone", async () => {
     const dir = cases.repo({ ...FILES, "below/in/f": "" });
     const beside = `${dir}-beside`;
