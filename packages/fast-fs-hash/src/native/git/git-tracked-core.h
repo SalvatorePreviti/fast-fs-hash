@@ -104,11 +104,10 @@ namespace fast_fs_hash {
 
   /** options' answer into `out`; false where only git can tell. */
   inline bool git_tracked_run(GitRepository & repository, const GitTrackedOptions & options, std::string & out) {
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_LS_FILES);
     GitTrackedFolders folders;
     if (
-      settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN ||
-      !folders.read(options.folders, settings->config.precomposeUnicode)
+      settings == nullptr || !settings->hasTree() || !folders.read(options.folders, settings->config.precomposeUnicode)
     ) {
       return false;
     }

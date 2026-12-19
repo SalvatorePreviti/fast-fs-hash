@@ -26,26 +26,13 @@ namespace fast_fs_hash {
     bool historyElsewhere = false;  // as GitDiffOptions': only a full id answers
   };
 
-  /** core.abbrev as a count of digits into `digits`, 0 for git's own scale; false where git refuses it. */
-  inline bool git_abbrev_digits_(const std::optional<std::string> & value, size_t most, size_t & digits) {
-    static constexpr int LEAST = 4;
-    if (!value) {
-      return false;
+  /** `value`, a core.abbrev git takes, as a count of digits; 0 for git's own scale. */
+  inline size_t git_abbrev_digits_(const std::string & value, size_t most) {
+    if (git_config_is_word_(value, "auto")) {
+      return 0;
     }
-    if (git_config_is_word_(*value, "auto")) {
-      digits = 0;
-      return true;
-    }
-    if (git_config_bool_word_(*value) == false) {
-      digits = most;
-      return true;
-    }
-    const std::optional<int> count = git_config_int_(*value);
-    if (!count || *count < LEAST) {
-      return false;
-    }
-    digits = std::min(static_cast<size_t>(*count), most);
-    return true;
+    const std::optional<int> count = git_config_bool_word_(value) ? std::nullopt : git_config_int_(value);
+    return count ? std::min(static_cast<size_t>(*count), most) : most;
   }
 
   /** The first digits of the id options' revision names that start no other object's of its repository into `out`;
@@ -56,7 +43,10 @@ namespace fast_fs_hash {
     const std::shared_ptr<const GitSettings> settings = git_config_run(repository, GitConfigFiles::ALL);
     // A full id is as short whatever object git reads for it: refs/replace is not asked
     const bool full = settings != nullptr && git_parse_oid_(options.revision, settings->oidSize(), oid);
-    if ((!full && options.historyElsewhere) || !objects.open(repository, settings, !full)) {
+    if (
+      (!full && options.historyElsewhere) || !objects.open(repository, settings, !full) ||
+      !settings->opens(GIT_REV_PARSE)
+    ) {
       return false;
     }
     if (!full) {
@@ -67,11 +57,8 @@ namespace fast_fs_hash {
     }
     const size_t most = objects.oidSize * 2;
     size_t digits = 0;
-    // Git fails at each it refuses, whatever is asked
-    if (!std::ranges::all_of(settings->entries.list, [&](const GitConfigEntry & entry) {
-          return entry.first != "core.abbrev" || git_abbrev_digits_(entry.second, most, digits);
-        })) {
-      return false;
+    for (const auto & [key, value] : settings->entries.list) {
+      digits = key == "core.abbrev" ? git_abbrev_digits_(*value, most) : digits;
     }
     if (options.length != 0) {
       digits = std::min<size_t>(options.length, most);

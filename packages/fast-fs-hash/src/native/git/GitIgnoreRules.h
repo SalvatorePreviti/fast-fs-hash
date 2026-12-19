@@ -58,14 +58,13 @@ namespace fast_fs_hash {
    * once read a file once. */
   class GitIgnoreRules : NonCopyable {
    public:
-    /** `top`: the work tree's, as the paths asked spell it; `told`: only git can tell the rules of `config` if not;
-     *  `inIndex`: each .gitignore git reads there when none opens, for rules of one call only. */
+    /** `top`: the work tree's, as the paths asked spell it; `config`: one git check-ignore takes; `inIndex`: each
+     * .gitignore git reads there when none opens, for rules of one call only. */
     GitIgnoreRules(
       const std::string & xdgGit,
       const std::string & top,
       const std::string & commonDir,
       const GitConfig & config,
-      bool told,
       bool revalidate,
       GitInIndex inIndex = {}
     ) :
@@ -73,7 +72,6 @@ namespace fast_fs_hash {
       top_(top),
       commonDir_(commonDir),
       config_(config),
-      told_(told),
       revalidate_(revalidate),
       inIndex_(std::move(inIndex)) {}
 
@@ -219,7 +217,6 @@ namespace fast_fs_hash {
       files->pruned = pruned;
       GitReads & reads = files->reads;
       if (top) {
-        files->told = this->told_;
         this->readTop_(*files);
       } else if (
         const GitEntryKind kind = reads.kind(folder); kind != GitEntryKind::FOLDER && kind != GitEntryKind::JUNCTION
@@ -271,6 +268,10 @@ namespace fast_fs_hash {
         files.failed = true;
         told = false;
       }
+      if (text.size() >= GIT_RULES_SIZE) [[unlikely]] {
+        told = told && noFollow;  // one that is no .gitignore ends git
+        return nullptr;
+      }
       return got == GitFileRead::READ ? git_parse_rules_(text) : nullptr;
     }
 
@@ -281,7 +282,6 @@ namespace fast_fs_hash {
     const std::string & commonDir_;
     const GitConfig & config_;
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
-    const bool told_;
     const bool revalidate_;
     const GitInIndex inIndex_;
     const IgnoreSet none_;  // no rules but git's

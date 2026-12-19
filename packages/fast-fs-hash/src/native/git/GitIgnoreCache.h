@@ -574,7 +574,8 @@ namespace fast_fs_hash {
       const std::string & file, bool noFollow, GitFileStamp & stamp, int folderFd = -1
     ) {
       std::string text;
-      return git_read_file_(file, text, noFollow, &stamp, folderFd) ? git_parse_rules_(text) : nullptr;
+      const bool read = git_read_file_(file, text, noFollow, &stamp, folderFd) && text.size() < GIT_RULES_SIZE;
+      return read ? git_parse_rules_(text) : nullptr;
     }
 
     /** A top's frames, lowest first: core.excludesFile, then info/exclude (pushed even when empty: it marks the

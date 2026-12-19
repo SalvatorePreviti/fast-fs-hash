@@ -82,6 +82,8 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       objects: env.GIT_OBJECT_DIRECTORY,
       alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
       replaced: replaced && env.GIT_REPLACE_REF_BASE !== undefined ? null : replaced,
+      otherOwner: env.GIT_TEST_ASSUME_DIFFERENT_OWNER ?? "",
+      sudoUser: env.SUDO_UID ?? "",
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
     configElsewhere: env.GIT_CONFIG !== undefined,

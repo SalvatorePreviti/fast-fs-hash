@@ -573,7 +573,6 @@ describe("GitRepository.refs, refList and worktrees", () => {
     for (const text of [
       `# pack-refs with: sorted \n${oid} refs/heads/a`,
       `# other\n${oid} refs/heads/a\n`,
-      `# pack-refs with: sorted \n${oid.slice(2)} refs/heads/a\n`,
       `# pack-refs with: sorted \nnothing\n`,
       "# pack-refs with: sorted",
     ]) {

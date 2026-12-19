@@ -671,7 +671,8 @@ namespace fast_fs_hash {
 
     /** The answer into `out`; false where only git can tell. */
     bool run(std::string & out) {
-      std::shared_ptr<const GitSettings> settings = this->repository_.openWhole(GitConfigFiles::ALL);
+      std::shared_ptr<const GitSettings> settings =
+        this->repository_.openWhole(GitConfigFiles::ALL, this->options_.excludeStandard ? GIT_LS_OTHERS : GIT_LS_FILES);
       if (settings == nullptr) {
         return false;
       }
@@ -693,7 +694,7 @@ namespace fast_fs_hash {
       this->unchecked_.emplace(this->settings_->top, this->settings_->config);
       if (
         (this->options_.ignored && !this->options_.excludeStandard) ||  // git refuses it
-        !this->settings_->hasTree() || this->settings_->rulesConfig != GitRulesConfig::TAKEN
+        !this->settings_->hasTree()
       ) {
         return false;
       }

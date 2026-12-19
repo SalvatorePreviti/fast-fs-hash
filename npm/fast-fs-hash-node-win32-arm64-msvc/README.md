@@ -700,22 +700,30 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 
 The `env` option (default `process.env`, read at the construction and at `clear()`) is the environment git would run
 with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
-`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM` are followed, and
-the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
+repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
 
 There is no answer where
 
 - `root` is no folder or in no repository, or the repository has a format or an extension this library does not read;
+- the repository belongs to another user and `safe.directory` does not name it, or it is found by its own folder where
+  `safe.bareRepository` is `explicit` (git 3's default, not followed), as git judges both: by the system's, the user's and
+  the environment's config, never the repository's own, and not where `GIT_DIR` names it;
 - `GIT_COMMON_DIR` names another repository's directory, `core.worktree` leads to no folder, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
 - for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` against the work tree: there is no
   work tree, or `core.worktree` puts it elsewhere than where its `.git` is; for `diff` to the index: there is no work tree;
-- for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an
-  include only git can follow.
+- a config file the method reads cannot be read or parsed, or has an include only git can follow;
+- git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
+  `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
+
+Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
+environment's entries alone, so what is wrong with the user's goes unseen there; `config({ local: true })` reads what those
+files include too. `shortId`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of
+read it all, as every other method.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
-and later, which read its `.gitattributes`. A repository git refuses for its owner (`safe.directory`) is read, and so is
-a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`).
+and later, which read its `.gitattributes`.
 
 #### Git status of named files
 
@@ -811,10 +819,8 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
-where git fails on an entry of `diff.orderFile`, `diff.algorithm`, `diff.submodule`, `diff.renames` or `diff.renameLimit` (one bare but of `diff.renames`, an algorithm git has
-not, an `:(optional)` order file whose stat fails but for its absence; git's failure on its other `diff.*` values is
-not checked), where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or relative with no work
-tree, where a revision names no object there is (a partial clone),
+where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder, relative with no work
+tree or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
 where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
 where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without

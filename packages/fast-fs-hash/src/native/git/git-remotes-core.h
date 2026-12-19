@@ -300,10 +300,11 @@ namespace fast_fs_hash {
         return std::ranges::find(names, name) != names.end();
       };
       if (isOneOf({"mirror", "skipdefaultupdate", "skipfetchall", "prune", "prunetags"})) {
+        const std::optional<bool> truth = git_config_truth_(value);
         if (name == "mirror") {
-          at->mirror = git_config_bool_(value.value_or(std::string()), !value);
+          at->mirror = truth.value_or(false);
         }
-        return git_config_is_bool_(value);
+        return truth.has_value();
       }
       if (!value) {
         return !isOneOf(
