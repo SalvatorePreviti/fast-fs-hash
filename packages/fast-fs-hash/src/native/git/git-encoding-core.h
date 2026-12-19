@@ -46,11 +46,15 @@ namespace fast_fs_hash {
       (left.size() == right.size() && watch_equal_n(left.data(), right.data(), left.size(), true));
   }
 
-  /** Makes texts of the encoding `from` ones of `to`, any number of them, by the system's iconv as git does. */
+  /** Makes texts of the encoding `from` ones of `to`, any number of them, as git does: by the system's iconv, but for
+   *  ISO-8859-1 to UTF-8, which needs none and is the one that is frequent. */
   class GitConverter : NonCopyable {
    public:
+    GitConverter(std::string_view to, std::string_view from) : simple_(git_is_utf8_name_(to) && isLatin1_(from)) {
 #ifndef _WIN32
-    GitConverter(std::string_view to, std::string_view from) {
+      if (this->simple_) {
+        return;
+      }
       // git's own names; the mark it then starts a text with is left out
       if (git_is_utf_(to, "16le-bom")) {
         to = "UTF-16LE";
@@ -64,23 +68,30 @@ namespace fast_fs_hash {
       if (this->converter_ == failed_()) {
         this->converter_ = ::iconv_open(official_(to).c_str(), official_(from).c_str());
       }
+#endif
     }
 
     ~GitConverter() {
+#ifndef _WIN32
       if (this->converter_ != failed_()) {
         ::iconv_close(this->converter_);
       }
+#endif
     }
 
-    /**
-     * The `size` bytes of `text`: `bytes` in the other encoding. One call of iconv takes them all, and starts over
-     * where the text outgrows its room: a call that ends elsewhere may lose the state it had reached (macOS).
-     */
+    /** The `size` bytes of `text`: `bytes` in the other encoding. */
     GitDecoded convert(std::string_view bytes, std::unique_ptr<char[]> & text, size_t & size) {
+      if (this->simple_) {
+        return widen_(bytes, text, size);
+      }
+#ifdef _WIN32
+      return GitDecoded::UNKNOWN;
+#else
       if (this->converter_ == failed_()) {
         return GitDecoded::NONE;
       }
-      // Most make two bytes of one at most; a Thai letter of one byte is three
+      // One call takes them all, and starts over where the text outgrows its room: a call that ends elsewhere may lose
+      // the state it had reached (macOS). Most make two bytes of one at most; a Thai letter of one byte is three
       for (size_t room = (bytes.size() * 2) + 32;; room *= 2) {
         text.reset();
         text.reset(new (std::nothrow) char[room]);
@@ -102,30 +113,17 @@ namespace fast_fs_hash {
           return GitDecoded::NONE;
         }
       }
+#endif
     }
 
    private:
-    static iconv_t failed_() noexcept {
-      // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast): iconv_open's failure
-      return (iconv_t)-1;
+    static bool isLatin1_(std::string_view encoding) noexcept {
+      return git_same_encoding_(encoding, "iso-8859-1") || git_same_encoding_(encoding, "iso8859-1") ||
+        git_same_encoding_(encoding, "latin1") || git_same_encoding_(encoding, "latin-1");
     }
 
-    /** The spelling git asks for where a system has not the one given. */
-    static std::string official_(std::string_view encoding) {
-      return std::string(
-        git_is_utf8_name_(encoding)                 ? "UTF-8"
-          : git_same_encoding_(encoding, "latin-1") ? "ISO-8859-1"
-                                                    : encoding
-      );
-    }
-
-    iconv_t converter_;
-#else
-    GitConverter(std::string_view to, std::string_view from) : known_(git_is_utf8_name_(to) && isLatin1_(from)) {}
-
-    /** As elsewhere, of ISO-8859-1 to UTF-8 alone. */
-    GitDecoded convert(std::string_view bytes, std::unique_ptr<char[]> & text, size_t & size) const {
-      text.reset(this->known_ ? new (std::nothrow) char[bytes.size() * 2] : nullptr);
+    static GitDecoded widen_(std::string_view bytes, std::unique_ptr<char[]> & text, size_t & size) {
+      text.reset(new (std::nothrow) char[bytes.size() * 2]);
       if (!text) {
         return GitDecoded::UNKNOWN;
       }
@@ -140,14 +138,24 @@ namespace fast_fs_hash {
       return GitDecoded::TEXT;
     }
 
-   private:
-    static bool isLatin1_(std::string_view encoding) noexcept {
-      return git_same_encoding_(encoding, "iso-8859-1") || git_same_encoding_(encoding, "iso8859-1") ||
-        git_same_encoding_(encoding, "latin1") || git_same_encoding_(encoding, "latin-1");
+#ifndef _WIN32
+    static iconv_t failed_() noexcept {
+      // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast): iconv_open's failure
+      return (iconv_t)-1;
     }
 
-    const bool known_;
+    /** The spelling git asks for where a system has not the one given. */
+    static std::string official_(std::string_view encoding) {
+      return std::string(
+        git_is_utf8_name_(encoding)                 ? "UTF-8"
+          : git_same_encoding_(encoding, "latin-1") ? "ISO-8859-1"
+                                                    : encoding
+      );
+    }
+
+    iconv_t converter_ = failed_();
 #endif
+    const bool simple_;
   };
 
 }  // namespace fast_fs_hash
