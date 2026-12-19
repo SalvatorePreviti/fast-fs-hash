@@ -561,6 +561,28 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(listed).toContain("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 M");
   });
 
+  it("asks a program in git's order, which tells what it takes as it is once that gave up", async () => {
+    const listed: (string | null)[] = [];
+    for (const touched of ["a", "b", "c"]) {
+      const upper = { "filter.x.clean": "tr a-z A-Z" };
+      const root = cases.init();
+      cases.puts(root, { ".git/info/attributes": "* filter=x\n", a: "abc\n", b: "abc\n", c: "abc\n" });
+      configure(root, upper);
+      cases.git(root, "add", "a", "b", "c");
+      cases.git(root, "commit", "-q", "-m", "c");
+      configure(root, { "filter.x.process": processOf("abort") });
+      utimesSync(`${root}/${touched}`, 1e9, 1e9);
+      // older than the files, whose stat then does not settle them
+      const older = () => utimesSync(`${root}/.git/index`, 11e8, 11e8);
+      older();
+      const changes = await cases.expectChanges(root, undefined, { env });
+      expect(changes, "git status").toEqual([" M b", " M c"]);
+      older();
+      listed.push(await cases.expectDiff(root, { format: "name-only" }, { env }));
+    }
+    expect(listed).toEqual(["a\0b\0c\0", "b\0", "b\0c\0"]);
+  });
+
   it("asks a program of a file of another size where git diff compares it, and not where it was staged as new", async () => {
     const root = filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]);
     const past = new Date(1e12);

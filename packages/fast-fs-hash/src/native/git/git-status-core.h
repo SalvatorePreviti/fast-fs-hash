@@ -531,6 +531,9 @@ namespace fast_fs_hash {
     bool asks = false;  // it may start a filter's program: one judge at a time, the files in the index's order
     /** A program must tell the file, and it may not ask. */
     bool deferred = false;
+    /** Of a file whose content was to tell: its stat is not the entry's, as git compares them when built as it comes
+     *  (without USE_NSEC: in whole seconds). Where it is, the file may have changed since, as new as the index. */
+    bool restatted = false;
     const std::string * named = nullptr;  // the index's name of the file, where the path may spell it otherwise
     static constexpr int READS_MAX = 3;  // of a file that moves at each
 
@@ -644,12 +647,11 @@ namespace fast_fs_hash {
         return GIT_STATUS_MODIFIED;
       }
       this->compares = by.filter != nullptr && !by.pointer;
-      // As git compares them when built as it comes (without USE_NSEC): in whole seconds.
-      const bool restatted = resized || untrusted || entry.field(2) != st.mtimeSec ||
+      this->restatted = resized || untrusted || entry.field(2) != st.mtimeSec ||
         (!config.checkStatMinimal &&
          ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
           entry.field(7) != st.uid || entry.field(8) != st.gid));
-      if (this->compares && st.size == 0 && !this->sizeTells_ && restatted) {
+      if (this->compares && st.size == 0 && !this->sizeTells_ && this->restatted) {
         this->touched = git_is_empty_blob_(entry.oid, oidSize);  // empty to git diff, whatever the filter makes of it
         return GIT_STATUS_MODIFIED;
       }
@@ -664,7 +666,7 @@ namespace fast_fs_hash {
         this->touched = st.size == 0 && !st.link && git_is_empty_blob_(entry.oid, oidSize);
         return GIT_STATUS_MODIFIED;
       }
-      this->touched = restatted;
+      this->touched = this->restatted;
       return GIT_STATUS_CLEAN;
     }
 

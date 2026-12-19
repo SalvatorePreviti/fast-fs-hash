@@ -744,9 +744,10 @@ to the top of the work tree through a link, as git takes them; through a link to
 
 A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it.
 `status()`, `changes()` and `diff()` start that program as git does, for a file whose size and time do not tell, once a
-call at most; one `process` serves all files of a call and ends with it. It is the only thing ever started: no smudge
-filter, diff driver, `textconv` or hook. A program that hangs hangs the call, as it does git; a `…Sync` method waits for
-it on the JS thread. On Windows none is started.
+call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
+files of a call and ends with it. It is the only thing ever started: no smudge filter, diff driver, `textconv` or hook.
+A program that hangs hangs the call, as it does git; a `…Sync` method waits for it on the JS thread. On Windows none is
+started.
 
 **A repository's own config can name any command.** As git, `GitRepository` reads no config of a repository another user
 owns, but one you unpacked or copied runs what its `.git/config` says. For a repository you do not trust, turn it off:

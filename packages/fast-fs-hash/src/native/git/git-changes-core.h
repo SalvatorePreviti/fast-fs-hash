@@ -453,7 +453,7 @@ namespace fast_fs_hash {
         const uint8_t code = judge.of(path, fields, this->full_ ? &found : nullptr);
         if (judge.deferred) [[unlikely]] {
           const std::scoped_lock lock(this->laterLock_);
-          this->later_.push_back(i);
+          this->later_.emplace_back(this->forDiff_ && judge.restatted, i);
           continue;
         }
         if (code == GIT_STATUS_UNKNOWN || (code == GIT_STATUS_NESTED && !this->nested_(path, i))) {
@@ -476,7 +476,7 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** later_, in the index's order, as a program may give up at one for all after it. */
+    /** later_, in the order git asks, as a program may give up at one for all after it. */
     bool filtered_() {
       if (this->later_.empty()) {
         return true;
@@ -484,8 +484,8 @@ namespace fast_fs_hash {
       std::ranges::sort(this->later_);
       GitEntryJudge & judge = this->judge_(0);
       judge.asks = true;
-      const bool told = std::ranges::all_of(this->later_, [&](uint32_t i) {
-        return this->files_(judge, i, i + 1);
+      const bool told = std::ranges::all_of(this->later_, [&](const auto & file) {
+        return this->files_(judge, file.second, file.second + 1);
       });
       judge.asks = false;
       return told;
@@ -628,7 +628,9 @@ namespace fast_fs_hash {
     std::optional<GitFilterPrograms> programs_;
     std::optional<GitEntryJudge> judges_[Crew::THREADS];
     std::mutex laterLock_;  // while the crew runs
-    std::vector<uint32_t> later_;  // of asked_, the files a filter's program is to tell
+    /** Of asked_, the files a filter's program is to tell: in the index's order, but that git diff asks of those of
+     *  another stat (true) once it went through the index. */
+    std::vector<std::pair<bool, uint32_t>> later_;
     std::atomic<bool> failed_{false};
     std::string staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it, or
     GitDiffRecords records_;

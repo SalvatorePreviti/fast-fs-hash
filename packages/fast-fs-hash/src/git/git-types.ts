@@ -32,9 +32,10 @@ export interface GitRepositoryOptions {
    *  or a `null` for the whole call. One of Git LFS is told without its program in both cases, unless only that can
    *  tell it. On Windows none is started, as by `false`.
    *
-   *  One is started only where git would: for a file whose stat the index does not settle, at most once a call. One
-   *  run of a `process` serves the call's files and ends with it. A program that hangs hangs the call, as it does git;
-   *  a `Sync` method waits for it on the JS thread. */
+   *  One is started only where git would, for a file whose stat the index does not settle: once a call, unless the file
+   *  changes meanwhile or what the programs gave the call passes 64 MiB. One run of a `process` serves the call's files
+   *  and ends with it. A program that hangs hangs the call, as it does git; a `Sync` method waits for it on the JS
+   *  thread. */
   filters?: boolean | undefined;
 }
 
