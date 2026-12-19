@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
-import { constants, deflateRawSync, deflateSync } from "node:zlib";
+import { constants, crc32, deflateRawSync, deflateSync } from "node:zlib";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -226,6 +226,85 @@ describe("an object in a file of its own", () => {
         .readSync([id])
         ?.map((object) => object?.data.toString() ?? null),
     ).toEqual([text]);
+  });
+});
+
+describe("a pack whose entry says more than it holds", () => {
+  const GIB = 2 ** 30;
+  const BASE = Buffer.from("0123456789");
+
+  /** An entry's start, and `data` deflated. */
+  function entry(type: number, size: number, start: Buffer, data: Buffer): Buffer {
+    const head = [(type << 4) | (size % 16)];
+    for (let left = Math.floor(size / 16); left > 0; left = Math.floor(left / 128)) {
+      head[head.length - 1]! |= 0x80;
+      head.push(left % 128);
+    }
+    return Buffer.concat([Buffer.from(head), start, deflateSync(data)]);
+  }
+
+  const number = (value: number) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32BE(value);
+    return bytes;
+  };
+  const sha1 = (data: Buffer) => createHash("sha1").update(data).digest();
+
+  /** Puts a pack of `entries` and its index of version 2 into `store`. */
+  function pack(store: string, entries: readonly (readonly [id: string, bytes: Buffer])[]): void {
+    let offset = 12;
+    const rows = entries.map(([id, bytes]) => {
+      const row = { id: Buffer.from(id, "hex"), crc: crc32(bytes), offset };
+      offset += bytes.length;
+      return row;
+    });
+    rows.sort((left, right) => left.id.compare(right.id));
+    const body = Buffer.concat([Buffer.from("PACK"), number(2), number(rows.length), ...entries.map((one) => one[1])]);
+    const fanout = Array.from({ length: 256 }, (_, byte) => number(rows.filter((row) => row.id[0]! <= byte).length));
+    const index = Buffer.concat([
+      Buffer.from([0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 2]),
+      ...fanout,
+      ...rows.map((row) => row.id),
+      ...rows.map((row) => number(row.crc)),
+      ...rows.map((row) => number(row.offset)),
+      sha1(body),
+    ]);
+    mkdirSync(`${store}/pack`, { recursive: true });
+    writeFileSync(`${store}/pack/pack-${"1".repeat(40)}.pack`, Buffer.concat([body, sha1(body)]));
+    writeFileSync(`${store}/pack/pack-${"1".repeat(40)}.idx`, Buffer.concat([index, sha1(index)]));
+  }
+
+  // The delta: its base's size, the size it makes, then a copy of the base's first 10 bytes
+  const COPY = [0x90, 10];
+
+  it.each([
+    ["nothing", [10, 10, ...COPY], (delta: Buffer) => delta.length, "0123456789"],
+    ["its own size", [10, 10, ...COPY], () => 8 * GIB, null],
+    ["the size it makes", [10, 0x80, 0x80, 0x40, ...COPY], (delta: Buffer) => delta.length, null],
+  ])("is refused where that is, of a delta, %s", async (_name, bytes, size, text) => {
+    const dir = cases.repo({ a: "a\n" });
+    const delta = Buffer.from(bytes);
+    const id = "2".repeat(40);
+    const baseId = blobId(BASE);
+    pack(objectsOf(dir), [
+      [baseId, entry(3, BASE.length, Buffer.alloc(0), BASE)],
+      [id, entry(7, size(delta), Buffer.from(baseId, "hex"), delta)],
+    ]);
+    expect(await Promise.all([baseId, id].map((one) => cases.ask(dir, ["cat-file", "blob", one])))).toEqual([
+      BASE,
+      text === null ? null : Buffer.from(text),
+    ]);
+    const read = cases.repository(dir).readSync([baseId, id]);
+    expect(read?.map((object) => object && object.data.toString())).toEqual([BASE.toString(), text ?? undefined]);
+  });
+
+  it("is refused where that is the size of a whole object", async () => {
+    const dir = cases.repo({ a: "a\n" });
+    const id = blobId(BASE);
+    pack(objectsOf(dir), [[id, entry(3, 8 * GIB, Buffer.alloc(0), BASE)]]);
+    // Not as a stream, which git prints what there is of
+    expect(await cases.ask(dir, ["-c", "core.bigFileThreshold=9g", "cat-file", "blob", id])).toBeNull();
+    expect(cases.repository(dir).readSync([id])).toEqual([undefined]);
   });
 });
 

@@ -1032,6 +1032,10 @@ namespace fast_fs_hash {
       if (!nextDeltaSize_(at, end, from) || !nextDeltaSize_(at, end, to) || from != object.size) [[unlikely]] {
         return false;
       }
+      // Each byte of it makes the whole base at most, and under 8 MiB: a size past that is no reason to take memory
+      if (to / std::clamp<uint64_t>(from, 1, size_t{8} << 20) > static_cast<uint64_t>(end - at)) [[unlikely]] {
+        return false;
+      }
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(static_cast<size_t>(to));
       if (!bytes) [[unlikely]] {
         return false;
