@@ -710,7 +710,8 @@ There is no answer where
 - for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an
   include only git can follow.
 
-Each method's own cases are in its JSDoc. A repository git refuses for its owner (`safe.directory`) is read, and so is
+Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
+and later, which read its `.gitattributes`. A repository git refuses for its owner (`safe.directory`) is read, and so is
 a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`).
 
 #### Git status of named files
@@ -733,8 +734,9 @@ work tree, as by a link, one is `"unknown"`.
 #### Git tracked and untracked files
 
 Both give names from the top of the work tree in byte order, each ended by a NUL. A folder a sparse index holds as one
-entry is read from its tree, by `untracked` only where something is on disk at its name; `null` where that tree
-cannot be read (a partial clone, `git replace`):
+entry is read from its tree, by `untracked` only where something is on disk at its name; `null` where such a tree is to
+be read and it is not there (a partial clone), the environment names a relative `GIT_OBJECT_DIRECTORY` or, unless
+`GIT_NO_REPLACE_OBJECTS` is set, the repository replaces any object (`git replace`) or `GIT_REPLACE_REF_BASE` is set:
 
 ```ts
 const names = (await repository.tracked({ folders: ["src"] }))?.toString().split("\0").slice(0, -1);
@@ -793,7 +795,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The answer is `null` where a revision names no object there is (a partial clone),
-where `git replace` replaced one unless `GIT_NO_REPLACE_OBJECTS` is set, where there is no merge base or more than one,
+where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
