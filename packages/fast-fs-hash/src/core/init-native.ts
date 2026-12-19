@@ -70,32 +70,38 @@ export interface NativeGitEnv {
 export interface NativeGitRepositoryEnv extends NativeGitEnv {
   /** GIT_DIR. */
   gitDir: string | undefined;
-  /** GIT_COMMON_DIR. */
-  commonDir: string | undefined;
   /** GIT_WORK_TREE. */
   workTree: string | undefined;
   /** PWD, by which git names the folder it is in where the two are one. */
   pwd: string | undefined;
-  /** GIT_CONFIG, the file `git config` lists alone. */
-  configFile: string | undefined;
-  /** GIT_REFERENCE_BACKEND, the format of the refs and the folder they are in. */
-  refStorage: string | undefined;
   /** GIT_INDEX_FILE. */
   indexFile: string | undefined;
-  /** GIT_OBJECT_DIRECTORY. */
-  objects: string | undefined;
-  /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
-  alternates: string | undefined;
   /** Whether git reads refs/replace; `null`: it reads other refs in their place. */
   replaced: boolean | null;
   /** TZ. */
   timeZone: string | undefined;
+  /** `undefined`: not one of them is set, as nearly always. */
+  rare: NativeGitRareEnv | undefined;
+}
+
+/** The variables few environments set, apart so that native code looks for one field and not for each. */
+export interface NativeGitRareEnv {
+  /** GIT_COMMON_DIR. */
+  commonDir: string | undefined;
+  /** GIT_CONFIG, the file `git config` lists alone. */
+  configFile: string | undefined;
+  /** GIT_REFERENCE_BACKEND, the format of the refs and the folder they are in. */
+  refStorage: string | undefined;
+  /** GIT_OBJECT_DIRECTORY. */
+  objects: string | undefined;
+  /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
+  alternates: string | undefined;
   /** GIT_TEST_DATE_NOW. */
   dateNow: string | undefined;
-  /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's; empty when unset. */
-  otherOwner: string;
-  /** SUDO_UID: whose repositories root opens beside its own; empty when unset. */
-  sudoUser: string;
+  /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's. */
+  otherOwner: string | undefined;
+  /** SUDO_UID: whose repositories root opens beside its own. */
+  sudoUser: string | undefined;
 }
 
 /** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */

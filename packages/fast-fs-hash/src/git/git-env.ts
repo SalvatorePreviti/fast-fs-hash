@@ -4,7 +4,7 @@
  * @module
  */
 
-import type { NativeGitEnv, NativeGitRepositoryEnv } from "../core/init-native";
+import type { NativeGitEnv, NativeGitRareEnv, NativeGitRepositoryEnv } from "../core/init-native";
 
 export type GitVariables = Readonly<Record<string, string | undefined>>;
 
@@ -66,25 +66,33 @@ export interface GitRepositoryEnv {
   readonly historyElsewhere: boolean;
 }
 
+function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
+  const commonDir = env.GIT_COMMON_DIR;
+  const configFile = env.GIT_CONFIG;
+  const refStorage = env.GIT_REFERENCE_BACKEND;
+  const objects = env.GIT_OBJECT_DIRECTORY;
+  const alternates = env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  const dateNow = env.GIT_TEST_DATE_NOW;
+  const otherOwner = env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
+  const sudoUser = env.SUDO_UID;
+  const set = commonDir ?? configFile ?? refStorage ?? objects ?? alternates ?? dateNow ?? otherOwner ?? sudoUser;
+  return set === undefined
+    ? undefined
+    : { commonDir, configFile, refStorage, objects, alternates, dateNow, otherOwner, sudoUser };
+}
+
 export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
   const replaced = env.GIT_NO_REPLACE_OBJECTS === undefined;
   return {
     native: {
       ...gitEnv(env),
       gitDir: env.GIT_DIR,
-      commonDir: env.GIT_COMMON_DIR,
       workTree: env.GIT_WORK_TREE,
       pwd: env.PWD,
-      configFile: env.GIT_CONFIG,
-      refStorage: env.GIT_REFERENCE_BACKEND,
       indexFile: env.GIT_INDEX_FILE,
-      objects: env.GIT_OBJECT_DIRECTORY,
-      alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
       replaced: replaced && env.GIT_REPLACE_REF_BASE !== undefined ? null : replaced,
       timeZone: env.TZ,
-      dateNow: env.GIT_TEST_DATE_NOW,
-      otherOwner: env.GIT_TEST_ASSUME_DIFFERENT_OWNER ?? "",
-      sudoUser: env.SUDO_UID ?? "",
+      rare: rareEnv(env),
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
     diffElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,

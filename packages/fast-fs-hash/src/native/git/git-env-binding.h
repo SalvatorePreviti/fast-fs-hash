@@ -20,8 +20,7 @@ namespace fast_fs_hash {
    *  places of the repository, where git fails on "". The system files are git's (git_system_files_ finds them).
    *  config: GIT_CONFIG_PARAMETERS, then the keys and values GIT_CONFIG_COUNT counts; null where git fails on these. */
   inline GitEnv git_env_from_js(const Napi::Object & value) {
-    const auto place = [&value](const char * name) -> std::optional<std::string> {
-      const Napi::Value item = value.Get(name);
+    const auto place = [](const Napi::Value & item) -> std::optional<std::string> {
       if (!item.IsString()) {
         return std::nullopt;
       }
@@ -49,26 +48,29 @@ namespace fast_fs_hash {
       .path = str(value.Get("path")),
       .developerDir = str(value.Get("developerDir")),
       .pwd = str(value.Get("pwd")),
-      .configFile = given(value.Get("configFile")),
-      .refStorage = given(value.Get("refStorage")),
-      .ceilings = place("ceilings").value_or(std::string()),
-      .gitDir = place("gitDir"),
-      .commonDir = place("commonDir"),
-      .workTree = place("workTree"),
-      .indexFile = place("indexFile"),
-      .objects = place("objects"),
-      .alternates = str(value.Get("alternates")),
+      .ceilings = place(value.Get("ceilings")).value_or(std::string()),
+      .gitDir = place(value.Get("gitDir")),
+      .workTree = place(value.Get("workTree")),
+      .indexFile = place(value.Get("indexFile")),
       .replaced = replaced.IsNull() ? std::nullopt : std::optional(!replaced.IsBoolean() || replaced.ToBoolean()),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_truth_(noSystem).value_or(false),
       .attrNoSystem = git_config_truth_(str(value.Get("attrNoSystem"))),
       .acrossFilesystem = git_config_truth_(str(value.Get("acrossFilesystem"))),
-      .otherOwner = str(value.Get("otherOwner")),
-      .sudoUser = str(value.Get("sudoUser")),
       .timeZone = given(value.Get("timeZone")),
-      .dateNow = given(value.Get("dateNow")),
     };
+    if (const Napi::Value set = value.Get("rare"); set.IsObject()) {
+      const auto rare = set.As<Napi::Object>();
+      env.commonDir = place(rare.Get("commonDir"));
+      env.configFile = given(rare.Get("configFile"));
+      env.refStorage = given(rare.Get("refStorage"));
+      env.objects = place(rare.Get("objects"));
+      env.alternates = str(rare.Get("alternates"));
+      env.dateNow = given(rare.Get("dateNow"));
+      env.otherOwner = str(rare.Get("otherOwner"));
+      env.sudoUser = str(rare.Get("sudoUser"));
+    }
 #ifdef _WIN32
     // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for
     // Windows matches a home spelled with either separator.
