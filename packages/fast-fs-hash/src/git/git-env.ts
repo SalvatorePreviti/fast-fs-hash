@@ -37,6 +37,14 @@ function configOf(env: GitVariables): string[] | null | undefined {
   return config;
 }
 
+/** {@link NativeGitRepositoryEnv.pathspecs}. */
+function pathspecsOf(env: GitVariables): string[] | undefined {
+  const { GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS, GIT_ICASE_PATHSPECS } = env;
+  return GIT_LITERAL_PATHSPECS || GIT_GLOB_PATHSPECS || GIT_NOGLOB_PATHSPECS || GIT_ICASE_PATHSPECS
+    ? [GIT_LITERAL_PATHSPECS ?? "", GIT_GLOB_PATHSPECS ?? "", GIT_NOGLOB_PATHSPECS ?? "", GIT_ICASE_PATHSPECS ?? ""]
+    : undefined;
+}
+
 /** What git finds its config and its ignore files by, and what bounds its search for the work tree. */
 export function gitEnv(env: GitVariables): NativeGitEnv {
   return {
@@ -82,6 +90,7 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       objects: env.GIT_OBJECT_DIRECTORY,
       alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,
       replaced: replaced && env.GIT_REPLACE_REF_BASE !== undefined ? null : replaced,
+      pathspecs: pathspecsOf(env),
       timeZone: env.TZ,
       dateNow: env.GIT_TEST_DATE_NOW,
       otherOwner: env.GIT_TEST_ASSUME_DIFFERENT_OWNER ?? "",

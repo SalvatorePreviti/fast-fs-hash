@@ -644,6 +644,7 @@ namespace fast_fs_hash {
         .untracked = options.untracked ? GIT_UNTRACKED_ALL : GIT_UNTRACKED_NO,
         .everything = options.everything,
         .folders = options.folders,
+        .pathspecs = options.pathspecs,
       };
       return git_while_moved_([&](bool & moved) {
         out.clear();
@@ -656,7 +657,9 @@ namespace fast_fs_hash {
     }
     GitRepositoryObjects objects;
     GitDiffOptions named = options;
+    GitPathspecs pathspecs;
     return objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) &&
+      git_pathspecs_(options.pathspecs, *objects.settings, repository.env.pathspecs, pathspecs, named.asked) &&
       git_diff_resolve_(repository, objects, named) && GitTreeDiff(repository, objects, named).run(out, pool, *config);
   }
 

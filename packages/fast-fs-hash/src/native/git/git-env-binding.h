@@ -40,6 +40,18 @@ namespace fast_fs_hash {
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
     const std::string noSystem = str(value.Get("noSystem"));
+    GitPathspecEnv pathspecs;
+    if (const Napi::Value set = value.Get("pathspecs"); set.IsArray()) {
+      const auto list = set.As<Napi::Array>();
+      bool * const flags[]{&pathspecs.literal, &pathspecs.glob, &pathspecs.noglob, &pathspecs.icase};
+      for (uint32_t i = 0; i < std::size(flags); ++i) {
+        const std::optional<bool> truth = git_config_truth_(str(list.Get(i)));
+        *flags[i] = truth.value_or(false);
+        pathspecs.refused = pathspecs.refused || !truth;
+      }
+      pathspecs.refused = pathspecs.refused || (pathspecs.glob && pathspecs.noglob) ||
+        (pathspecs.literal && (pathspecs.glob || pathspecs.icase));
+    }
     const Napi::Value replaced = value.Get("replaced");  // absent: git reads refs/replace
     GitEnv env{
       .home = str(value.Get("home")),
@@ -60,6 +72,7 @@ namespace fast_fs_hash {
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_truth_(noSystem).value_or(false),
       .attrNoSystem = git_config_truth_(str(value.Get("attrNoSystem"))),
+      .pathspecs = pathspecs,
       .acrossFilesystem = git_config_truth_(str(value.Get("acrossFilesystem"))),
       .otherOwner = str(value.Get("otherOwner")),
       .sudoUser = str(value.Get("sudoUser")),

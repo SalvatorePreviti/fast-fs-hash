@@ -243,64 +243,29 @@ function askedPath(path: string): string {
   return asksFolder ? `${toAbsPosix(path)}/` : toAbsPosix(path);
 }
 
-/** A name with a part git normalizes away: `.`, `..` or an empty one, but for a `/` at either end. */
-const ODD_NAME = /(?:^|\/)\.\.?(?:\/|$)|.\/\//;
-
-/** `name`, from the top, as git normalizes it, empty for the top itself; null where git fails or it is absolute. */
-function normalName(name: string): string | null {
-  if (name === "" || name.startsWith("/")) {
-    return null;
-  }
-  const parts: string[] = [];
-  let last = "";
-  for (last of name.split("/")) {
-    if (last === "..") {
-      if (parts.pop() === undefined) {
-        return null;
-      }
-    } else if (last !== "" && last !== ".") {
-      parts.push(last);
-    }
-  }
-  const folder = parts.length > 0 && (last === "" || last === "." || last === "..");
-  return parts.join("/") + (folder ? "/" : "");
-}
-
-/** What no name is read as, natively. */
-const REFUSED: readonly string[] = [""];
-
-/** `folders` as git normalizes them, the top as `.`; {@link REFUSED} where one is null. */
-function normalNames(folders: readonly string[]): readonly string[] {
-  if (!folders.some((name) => ODD_NAME.test(name))) {
-    return folders;
-  }
-  const names: string[] = [];
-  for (const folder of folders) {
-    const name = normalName(folder);
-    if (name === null) {
-      return REFUSED;
-    }
-    names.push(name || ".");
+/** `options.folders`, or `options.pathspecs`: a wrong type would silently stand for everything, or for nothing. */
+function namesOf<Key extends "folders" | "pathspecs">(
+  options: { readonly [K in Key]?: readonly string[] | undefined } | undefined,
+  key: Key,
+): readonly string[] | undefined {
+  refusePath(options, key);
+  const names = options?.[key];
+  if (names !== undefined && !(Array.isArray(names) && names.every((name) => typeof name === "string"))) {
+    throw new TypeError(`expected ${key} to be an array of ${key === "folders" ? "names" : key}`);
   }
   return names;
 }
 
-/** `options.folders`: a wrong type would silently stand for every folder, or for none. */
-function foldersOf(
-  options: { readonly folders?: readonly string[] | undefined } | undefined,
-): readonly string[] | undefined {
-  refusePath(options, "folders");
-  const folders = options?.folders;
-  if (folders !== undefined && !(Array.isArray(folders) && folders.every((name) => typeof name === "string"))) {
-    throw new TypeError("expected folders to be an array of names");
+/** The two of a method that takes both. */
+function askedOf(
+  options: Pick<GitDiffOptions, "folders" | "pathspecs"> | undefined,
+): readonly [folders: readonly string[] | undefined, pathspecs: readonly string[] | undefined] {
+  const folders = namesOf(options, "folders");
+  const pathspecs = namesOf(options, "pathspecs");
+  if (folders !== undefined && pathspecs !== undefined) {
+    throw new TypeError("expected folders or pathspecs, not both");
   }
-  return folders && normalNames(folders);
-}
-
-/** {@link foldersOf}, undefined where the top is among them: the names beside it change nothing. */
-function everyFolderOf(options: Parameters<typeof foldersOf>[0]): readonly string[] | undefined {
-  const folders = foldersOf(options);
-  return folders?.includes(".") ? undefined : folders;
+  return [folders, pathspecs];
 }
 
 function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFiles {
@@ -560,13 +525,21 @@ export class GitRepository {
    *   file with CRLF line ends, a `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read; or, unless the environment sets `GIT_NO_REPLACE_OBJECTS`, the
    *   repository replaces objects (`git replace`);
-   * - the environment has git read other refs, objects or attributes.
+   * - the environment has git read other refs, objects or attributes;
+   * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a
+   *   `prefix:` that goes past its first wildcard, which are not covered; or one left with an empty part
+   *   (`:(top)a//b`) has git status end where an untracked name is looked for.
+   *
+   * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
+   * read as git has them, never `folders`.
    *
    * @example
    * ```ts
    * const changes = (await repository.changes({ untracked: "all" }))?.toString().split("\0").slice(0, -1);
+   * const sources = await repository.changes({ pathspecs: ["src/*.ts", ":(exclude)*.test.ts"] });
    * ```
-   * @throws TypeError when `untracked` is none of git's, or `folders` is no array of strings.
+   * @throws TypeError when `untracked` is none of git's, `folders` or `pathspecs` is no array of strings, or both are
+   *  given.
    */
   public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
     const args = this.#changesArgs(options);
@@ -722,7 +695,8 @@ export class GitRepository {
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
    *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
-   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`).
+   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`);
+   * - a pathspec is one git refuses, or not covered: those {@link changes} names, read by the same environment.
    *
    * @example
    * ```ts
@@ -731,7 +705,7 @@ export class GitRepository {
    * const staged = await repository.diff({ to: { index: true } });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, or `folders` no array of strings.
+   *  `{ index: true }` nor null, `folders` or `pathspecs` no array of strings, or both are given.
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
     const args = this.#diffArgs(options);
@@ -918,7 +892,7 @@ export class GitRepository {
   }
 
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
-    const folders = everyFolderOf(options);
+    const folders = namesOf(options, "folders");
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
@@ -929,7 +903,7 @@ export class GitRepository {
   }
 
   #untrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs {
-    const folders = foldersOf(options);
+    const folders = namesOf(options, "folders");
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
@@ -945,13 +919,13 @@ export class GitRepository {
     if (untracked < 0) {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
-    const folders = foldersOf(options);
+    const [folders, pathspecs] = askedOf(options);
     const { refsElsewhere, diffElsewhere } = this.#env;
-    return refsElsewhere || diffElsewhere ? null : [untracked, folders, options?.renames ?? false];
+    return refsElsewhere || diffElsewhere ? null : [untracked, folders, options?.renames ?? false, pathspecs];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
-    const folders = everyFolderOf(options);
+    const [folders, pathspecs] = askedOf(options);
     const from = options?.from;
     const to = options?.to;
     const mergeBase = options?.mergeBase ?? false;
@@ -986,6 +960,7 @@ export class GitRepository {
       renames,
       folders,
       historyElsewhere,
+      pathspecs,
     ];
   }
 
@@ -1009,11 +984,8 @@ export class GitRepository {
   }
 
   #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree | null {
-    const folders = everyFolderOf(options);
+    const folders = namesOf(options, "folders");
     const recursive = options?.recursive ?? false;
-    if (folders === undefined && !recursive && (options?.folders?.length ?? 0) > 1) {
-      return null; // the top beside other names: git enters the folders on their way
-    }
     const args = this.#historyArgs();
     return args && [...args, revision, recursive, folders];
   }

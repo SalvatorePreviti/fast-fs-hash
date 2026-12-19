@@ -48,6 +48,16 @@
 
 namespace fast_fs_hash {
 
+  /** What the environment makes of every pathspec: GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and
+   *  GIT_ICASE_PATHSPECS. */
+  struct GitPathspecEnv {
+    bool literal = false;
+    bool glob = false;
+    bool noglob = false;
+    bool icase = false;
+    bool refused = false;  // git fails where it reads one
+  };
+
   /** The environment git finds its config by, as the caller's thread sees it. */
   struct GitEnv {
     std::string home;
@@ -69,6 +79,7 @@ namespace fast_fs_hash {
     bool hasConfigSystemFile = false;
     bool noSystem = false;  // GIT_CONFIG_NOSYSTEM
     std::optional<bool> attrNoSystem = false;  // GIT_ATTR_NOSYSTEM; nullopt: git fails where it reads attributes
+    GitPathspecEnv pathspecs;
     std::optional<bool> acrossFilesystem =
       false;  // GIT_DISCOVERY_ACROSS_FILESYSTEM; nullopt: where it looks for a .git
     std::string otherOwner;  // GIT_TEST_ASSUME_DIFFERENT_OWNER: every repository is another user's to git

@@ -776,6 +776,7 @@ const dirty = changes && changes.length > 0; // null: ask git
 | ----------- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
 | `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                           |
 | `folders`   | everything | only these files and folders, literal names from the work tree's top, `.`, `..` and empty parts taken off as git does |
+| `pathspecs` | everything | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                |
 | `renames`   | `false`    | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it         |
 
 An entry is two letters, a space, a name and a NUL. With `renames`, one whose letters have an `R` (renamed) or, under
@@ -807,6 +808,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later       |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                       |
 | `folders`   | everything    | files and folders, literal names from the top, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
+| `pathspecs` | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git diff`; not beside `folders`                               |
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
@@ -826,6 +828,35 @@ a file so converted, and for a submodule checked out at the old side's commit wh
 lists it for `"hunks"`);
 `"hunks"` also where `diff.indentHeuristic` is false, and for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
+
+#### Git pathspecs
+
+`changes()` and `diff()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+work tree: a file, a folder (all below it) or a pattern, with any magic but `attr:`, long or short. Folders no pathspec
+leads to are not read.
+
+```ts
+const sources = await repository.diff({
+  from: "main",
+  untracked: true,
+  pathspecs: [":(glob)src/**/*.ts", ":(exclude)*.test.ts"],
+});
+```
+
+| Pathspec                       | Asks for                                                               |
+| ------------------------------ | ---------------------------------------------------------------------- |
+| `src`, `src/`                  | the folder and all below it (without the `/`, a file too)              |
+| `*.ts`, `src/*.ts`             | the names it matches at any depth: here `*` crosses `/`                |
+| `:(glob)src/**/*.ts`           | `*` stays in a name, `**` crosses folders                              |
+| `:(literal)a*b`                | a name, its `*`, `?` and `[` as they are                               |
+| `:(icase)readme*`              | in any case of ASCII letters                                           |
+| `:(exclude)*.lock`, `:!*.lock` | all the others ask for but these; everything but these where none asks |
+| `:(top)src`, `:/src`           | the same, `..`, `.` and `//` not resolved                              |
+
+`folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
+where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), and for `attr:` and a
+`prefix:` past the first wildcard, which are not covered. `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`,
+`GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
 
 ### Dispose
 

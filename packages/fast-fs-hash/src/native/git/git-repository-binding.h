@@ -55,6 +55,28 @@ namespace fast_fs_hash {
     return out;
   }
 
+  /** The names `value` lists as git has them from the top, which they are without, `everything` then set as where
+   *  `value` is no list; where one is none from the top or absolute, an empty one alone, no name to any that reads it.
+   */
+  static std::vector<std::string> git_folders_(const Napi::Value & value, bool & everything) {
+    std::vector<std::string> folders = git_texts_(value);
+    everything = !value.IsArray();
+    for (std::string & folder : folders) {
+      if (folder.empty() || folder.front() == '/' || !git_normal_name_(folder)) {
+        everything = false;
+        return {std::string()};
+      }
+    }
+    everything = std::erase(folders, "") != 0 || everything;
+    return folders;
+  }
+
+  /** As git_folders_, none where everything is asked for: the others change nothing. */
+  static std::vector<std::string> git_only_folders_(const Napi::Value & value, bool & everything) {
+    std::vector<std::string> folders = git_folders_(value, everything);
+    return everything ? std::vector<std::string>() : folders;
+  }
+
   /** A code per character: a string crosses for a fraction of a typed array's cost. */
   static Napi::Value git_codes_to_js_(Napi::Env env, const std::vector<uint8_t> & codes) {
     return Napi::String::New(env, std::string(codes.begin(), codes.end()));
@@ -238,16 +260,9 @@ namespace fast_fs_hash {
   /** (handle, indexFile, folders, stage, unchecked) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitTrackedOptions & options) {
     options.indexFile = git_text_(info[1]);
-    options.everything = !info[2].IsArray();
-    options.folders = git_texts_(info[2]);
+    options.folders = git_only_folders_(info[2], options.everything);
     options.stage = info[3].ToBoolean();
     options.unchecked = info[4].ToBoolean();
-  }
-
-  /** The names asked of a walk: `.` among them is the top. */
-  static void git_walk_folders_(const Napi::Value & value, bool & everything, std::vector<std::string> & folders) {
-    folders = git_texts_(value);
-    everything = std::erase(folders, ".") != 0 || !value.IsArray();
   }
 
   /** (handle, indexFile, excludeStandard, ignored, directory, folders) */
@@ -256,17 +271,18 @@ namespace fast_fs_hash {
     options.excludeStandard = info[2].ToBoolean();
     options.ignored = info[3].ToBoolean();
     options.directory = info[4].ToBoolean();
-    git_walk_folders_(info[5], options.everything, options.folders);
+    options.folders = git_folders_(info[5], options.everything);
   }
 
-  /** (handle, untracked, folders, renames) */
+  /** (handle, untracked, folders, renames, pathspecs) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitChangesOptions & options) {
     options.untracked = static_cast<uint8_t>(info[1].ToNumber().Uint32Value());
-    git_walk_folders_(info[2], options.everything, options.folders);
+    options.folders = git_folders_(info[2], options.everything);
     options.renames = info[3].ToBoolean();
+    options.pathspecs = git_texts_(info[4]);
   }
 
-  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, history elsewhere) */
+  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, history elsewhere, pathspecs) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
     options.from = git_text_(info[1]);
     options.side = static_cast<GitDiffSide>(info[2].ToNumber().Uint32Value());
@@ -276,9 +292,9 @@ namespace fast_fs_hash {
     options.format = static_cast<uint8_t>(info[6].ToNumber().Uint32Value());
     options.filter = git_text_(info[7]);
     options.detect = info[8].ToBoolean() ? GitDetect::RENAMES : GitDetect::NONE;
-    options.everything = !info[9].IsArray();
-    options.folders = git_texts_(info[9]);
+    options.folders = git_only_folders_(info[9], options.everything);
     options.historyElsewhere = info[10].ToBoolean();
+    options.pathspecs = git_texts_(info[11]);
   }
 
   /** (handle, revision, length, historyElsewhere) */

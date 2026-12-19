@@ -82,6 +82,9 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   alternates: string | undefined;
   /** Whether git reads refs/replace; `null`: it reads other refs in their place. */
   replaced: boolean | null;
+  /** GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, empty for one not set;
+   *  `undefined`: none is. */
+  pathspecs: readonly string[] | undefined;
   /** TZ. */
   timeZone: string | undefined;
   /** GIT_TEST_DATE_NOW. */
@@ -155,9 +158,11 @@ export type NativeGitChangesArgs = [
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
   renames: boolean,
+  /** As git takes them; `undefined`, or none: every path. Not beside `folders`. */
+  pathspecs: readonly string[] | undefined,
 ];
 
-/** One gitDiff call's, `folders` names from the top. */
+/** One gitDiff call's. */
 export type NativeGitDiffArgs = [
   /** `undefined` = HEAD. */
   from: string | undefined,
@@ -175,6 +180,8 @@ export type NativeGitDiffArgs = [
   folders: readonly string[] | undefined,
   /** Whether refs or history may be read elsewhere: then only full ids of the repository's hash answer. */
   historyElsewhere: boolean,
+  /** As {@link NativeGitChangesArgs}'. */
+  pathspecs: readonly string[] | undefined,
 ];
 
 /** One gitShortId call's. */

@@ -46,6 +46,7 @@ namespace fast_fs_hash {
     uint8_t untracked = GIT_UNTRACKED_NORMAL;
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
+    std::vector<std::string> pathspecs;  // as GitDiffOptions'
     bool renames = false;  // those git status finds by the config, else none
   };
 
@@ -154,6 +155,7 @@ namespace fast_fs_hash {
                             .format = GIT_DIFF_NAME_STATUS,
                             .everything = options.everything,
                             .folders = options.folders,
+                            .status = true,
                           }
       ),
       others_{
@@ -161,6 +163,7 @@ namespace fast_fs_hash {
         .empty = false,
         .everything = options.everything,
         .folders = options.folders,
+        .added = tree != nullptr,
       },
       walk_(repository, others_, &pool) {}
 
@@ -338,6 +341,12 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
+      if (!git_pathspecs_(
+            this->options_.pathspecs, *settings, this->repository_.env.pathspecs, this->pathspecs_, this->diff_.asked
+          )) {
+        return false;
+      }
+      this->others_.pathspecs = this->diff_.asked;
       this->copies_.emplace(this->repository_, settings);
       if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
                            : git_head_(*settings, this->diff_.from))) {
@@ -364,6 +373,14 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
+      std::optional<GitPathspecEntries> pathspecs;
+      if (this->diff_.asked != nullptr) {
+        pathspecs.emplace(*this->diff_.asked);
+      }
+      const bool everything = this->options_.everything && !pathspecs;
+      const auto holds = [&](const GitIndexTable::Entry & entry, bool gitlink) {
+        return pathspecs ? pathspecs->hold(entry.text(), gitlink) : folders.hold(std::string(entry.text()), gitlink);
+      };
       this->asked_.reserve(entries.size());
       for (uint32_t i = 0; i < entries.size(); ++i) {
         const GitIndexTable::Entry & entry = entries[i];
@@ -374,7 +391,7 @@ namespace fast_fs_hash {
         if ((entry.extended & ~0x6000U) != 0) {
           return false;  // flags no git so far writes
         }
-        if (!this->options_.everything && !folders.hold(std::string(entry.text()), type == GIT_MODE_TYPE_GITLINK)) {
+        if (!everything && !holds(entry, type == GIT_MODE_TYPE_GITLINK)) {
           this->open_(i);
           continue;
         }
@@ -587,9 +604,10 @@ namespace fast_fs_hash {
     const GitChangesOptions & options_;
     ThreadPool & pool_;
     const bool forDiff_;
+    GitPathspecs pathspecs_;
     GitDiffOptions diff_;
     GitStatusConfig config_;  // git status'
-    const GitUntrackedOptions others_;
+    GitUntrackedOptions others_;
     GitRepositoryObjects objects_;
     GitFileStamp stamp_;  // the index's, before it is read
     std::optional<GitIndexObjects> copies_;  // for any thread, as objects_.store is the HEAD task's alone

@@ -16,6 +16,7 @@
 #include "git/git-history-core.h"
 #include "git/git-lines-core.h"
 #include "git/git-objects-core.h"
+#include "git/git-pathspec-core.h"
 #include "git/git-refs-core.h"
 #include "git/git-rename-core.h"
 #include "git/git-repository-core.h"
@@ -80,6 +81,9 @@ namespace fast_fs_hash {
     uint32_t renameLimit = 0;  // git's -l, 0 for none
     bool everything = true;
     std::vector<std::string> folders;  // unless everything
+    std::vector<std::string> pathspecs;  // none: all that the two above ask for, which then is everything
+    const GitPathspecs * asked = nullptr;  // these once read, unless they ask for everything
+    bool status = false;  // git status' question, whose pathspecs match a tree's entries as they match the index's
     std::string indexFile;  // empty: the one git reads
     bool historyElsewhere = false;  // grafts or a shallow file named elsewhere: only full ids of this hash answer
   };
@@ -862,7 +866,7 @@ namespace fast_fs_hash {
       const GitDiffOptions & options = this->options_;
       uint8_t from[GIT_OID_MAX];
       uint8_t to[GIT_OID_MAX];
-      Frame first{.whole = options.everything};
+      Frame first{.whole = options.everything && options.asked == nullptr};
       if (
         !this->readFolders_() ||
         (!options.fromNothing &&
@@ -919,12 +923,17 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Whether `item`, at path_'s first `prefix` bytes, is asked for or leads to what is; `whole` is set to which. */
-    bool asks_(size_t prefix, Item & item) {
+    /** Whether the side's item, at path_'s first `prefix` bytes, is asked for or leads to what is; its `whole` is set
+     * to which. */
+    bool asks_(size_t prefix, Side & side) {
+      Item & item = side.item;
       this->path_.resize(prefix);
       this->path_ += item.name;
-      const std::string_view path = this->path_;
       item.whole = false;
+      if (this->options_.asked != nullptr) {
+        return this->shares_(side);
+      }
+      const std::string_view path = this->path_;
       bool leads = false;
       for (const Asked & asked : this->asked_) {
         const std::string_view name = asked.name;
@@ -938,6 +947,23 @@ namespace fast_fs_hash {
         }
       }
       return leads;
+    }
+
+    /** asks_ by the pathspecs, of path_. git diff against the index asks of a tree's entry both ways: one left out by
+     *  matchesInTree alone has the index's listed as added. */
+    bool shares_(Side & side) {
+      Item & item = side.item;
+      if (!item.isFolder()) {
+        const GitPathspecs & asked = *this->options_.asked;
+        const bool gitlink = item.mode == GIT_MODE_GITLINK;
+        const bool asTree = side.kind == Side::Kind::TREE && !this->options_.status;
+        return (this->options_.side == GitDiffSide::REVISION || asked.matches(this->path_, gitlink)) &&
+          (!asTree || asked.matchesInTree(this->path_, gitlink));
+      }
+      this->path_ += '/';
+      const GitPathspecs::Share share = this->options_.asked->below(this->path_);
+      item.whole = share == GitPathspecs::Share::ALL;
+      return share != GitPathspecs::Share::NONE;
     }
 
     /** The side's next item, of those asked for; false when it cannot be read. */
@@ -960,7 +986,7 @@ namespace fast_fs_hash {
             return false;
           }
         }
-      } while (side.has && !frame.whole && !this->asks_(frame.prefix, side.item));
+      } while (side.has && !frame.whole && !this->asks_(frame.prefix, side));
       return true;
     }
 
