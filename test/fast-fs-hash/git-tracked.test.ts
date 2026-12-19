@@ -19,6 +19,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
+import { runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-tracked");
@@ -42,9 +43,7 @@ const ENV: NodeJS.ProcessEnv = {
   GIT_COMMITTER_EMAIL: "t@t",
 };
 
-function git(cwd: string, args: string[], input = "", env = ENV): Buffer {
-  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, env, input, stdio: "pipe" });
-}
+const git = (cwd: string, args: string[], input = "", env = ENV) => runGit(cwd, args, { env, input });
 
 /** What git lists for the same options in `cwd`, a byte a character. */
 function listed(cwd: string, options: GitTrackedOptions & GitRepositoryOptions = {}): string {

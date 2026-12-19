@@ -1,10 +1,7 @@
-import { spawnSync } from "node:child_process";
 import {
-  closeSync,
   cpSync,
   lutimesSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -17,6 +14,7 @@ import type { GitDiffFormat, GitDiffOptions, GitFileStatus } from "fast-fs-hash"
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { askGitSync } from "./_run-git";
 
 const cases = new GitCases("git-cases-replaced");
 const isWindows = process.platform === "win32";
@@ -81,16 +79,14 @@ const replace = (repo: Repo, of: string, by: string, base = "refs/replace/") =>
 /** The type and the text git has of each of `names`, asked at once: null for one it finds no object of, all where it
  *  ends at one. */
 function textsAtOnce(root: string, names: readonly string[], env: Env): (string | null)[] {
-  const list = `${cases.dir}/names`;
-  writeFileSync(list, names.map((name) => `${name}\n`).join(""));
-  const stdin = openSync(list, "r");
-  const asked = { cwd: root, env: { ...env, PWD: root, GIT_OPTIONAL_LOCKS: "0" } };
-  const git = spawnSync("git", ["cat-file", "--batch"], { ...asked, stdio: [stdin, "pipe", "ignore"] });
-  closeSync(stdin);
-  if (git.status !== 0) {
+  const { code, out } = askGitSync(root, ["cat-file", "--batch"], {
+    env: { ...env, PWD: root, GIT_OPTIONAL_LOCKS: "0" },
+    input: names.map((name) => `${name}\n`).join(""),
+  });
+  if (code !== 0) {
     return names.map(() => null);
   }
-  const said = git.stdout.toString("latin1");
+  const said = out.toString("latin1");
   const texts: (string | null)[] = [];
   for (let at = 0; at < said.length;) {
     const start = said.indexOf("\n", at) + 1;

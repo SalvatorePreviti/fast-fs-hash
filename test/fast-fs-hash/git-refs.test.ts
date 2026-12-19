@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -8,6 +8,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
+import { askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-refs");
@@ -30,13 +31,13 @@ function envOf(more: Env = {}): Env {
 const ENV = envOf();
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, env: ENV, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trimEnd();
+  return runGit(cwd, args, { env: ENV }).toString().trimEnd();
 }
 
 /** git's output, null when it fails. */
 function gitSays(cwd: string, env: Env, ...args: string[]): string | null {
-  const { status, stdout } = spawnSync("git", args, { cwd, env, encoding: "utf8", maxBuffer: 1 << 28 });
-  return status === 0 ? stdout : null;
+  const { code, out } = askGitSync(cwd, args, { env });
+  return code === 0 ? out.toString() : null;
 }
 
 const oidOf = (cwd: string, name: string, env = ENV): string | null =>
@@ -314,11 +315,8 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
     const many = repo(...init);
     const names = Array.from({ length: 4000 }, (_unused, at) => `refs/heads/${at % 7}/${at % 3 ? "x-" : "x/"}${at}`);
     if (init.includes("--ref-format=reftable")) {
-      execFileSync("git", ["update-ref", "--stdin"], {
-        cwd: many.dir,
-        env: ENV,
-        input: names.map((name) => `create ${name} ${many.oid}\n`).join(""),
-      });
+      const input = names.map((name) => `create ${name} ${many.oid}\n`).join("");
+      runGit(many.dir, ["update-ref", "--stdin"], { env: ENV, input });
     } else {
       // git makes a file and a lock per ref before it packs them: minutes on a busy disk
       const lines = [...names].sort().map((name) => `${many.oid} ${name}\n`);
@@ -808,11 +806,8 @@ describe("GitRepository.refs, refList and worktrees", () => {
       const hash = createHash("sha256").update(String(at)).digest("hex");
       return `refs/heads/${hash.repeat(2).slice(0, length)}`;
     });
-    execFileSync("git", ["update-ref", "--stdin"], {
-      cwd: dir,
-      env: ENV,
-      input: names.map((name) => `create ${name} ${oid}\n`).join(""),
-    });
+    const input = names.map((name) => `create ${name} ${oid}\n`).join("");
+    runGit(dir, ["update-ref", "--stdin"], { env: ENV, input });
     git(dir, "pack-refs", "--all");
     const tables = readFileSync(join(gitDir, "reftable/tables.list"), "utf8").trimEnd().split("\n");
     expect(tables).toHaveLength(1);

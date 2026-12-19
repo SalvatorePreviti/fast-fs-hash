@@ -252,7 +252,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       ]) {
         const stages = modes.map((mode, i) => `${mode} ${id} ${i + 1}\tboth\n`).join("");
         cases.git(dir, "rm", "-q", "--cached", "both");
-        execFileSync("git", ["update-index", "--index-info"], { cwd: dir, env: cases.env, input: stages });
+        cases.gitIn(dir, stages, "update-index", "--index-info");
         await every(dir);
       }
     }

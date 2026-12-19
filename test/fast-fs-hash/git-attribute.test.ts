@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
@@ -7,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
 import { gitIs } from "./_git-version";
+import { runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-attribute");
@@ -56,14 +56,9 @@ function tree(files: Record<string, string>, config = ""): string {
 
 /** git check-attr's answer for each name, by attribute: one process. */
 function checkAttr(dir: string, names: readonly string[], attributes: readonly string[]): Record<string, string[]> {
-  const fields = execFileSync("git", ["check-attr", "-z", "--stdin", ...attributes], {
-    cwd: dir,
-    env: envOf(dir),
-    input: names.map((name) => `${name}\0`).join(""),
-    encoding: "utf8",
-    maxBuffer: 1 << 28,
-    stdio: ["pipe", "pipe", "ignore"], // it warns of each line it refuses
-  }).split("\0");
+  const input = names.map((name) => `${name}\0`).join("");
+  const said = runGit(dir, ["check-attr", "-z", "--stdin", ...attributes], { env: envOf(dir), input });
+  const fields = said.toString().split("\0");
   const out: Record<string, string[]> = Object.fromEntries(attributes.map((attribute) => [attribute, []]));
   for (let i = 0; i + 2 < fields.length; i += 3) {
     out[fields[i + 1]!]!.push(fields[i + 2]!);
@@ -72,7 +67,7 @@ function checkAttr(dir: string, names: readonly string[], attributes: readonly s
 }
 
 function gitAdd(dir: string, ...names: string[]): void {
-  execFileSync("git", ["add", ...names], { cwd: dir, env: envOf(dir), stdio: "ignore" });
+  runGit(dir, ["add", ...names], { env: envOf(dir) });
 }
 
 function ask(dir: string, names: readonly string[], attribute: string, env: Env = envOf(dir)): (string | null)[] {
@@ -345,15 +340,10 @@ describe("GitRepository.attribute", () => {
       "out/sub/.gitattributes": "c x=sub\n",
       ".git/info/attributes": "info x=info\n",
     });
-    const git = (...args: string[]) =>
-      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
-        cwd: dir,
-        env: envOf(dir),
-        stdio: "ignore",
-      });
-    git("add", "in", "out");
-    git("commit", "-qm", "c");
-    git("sparse-checkout", "set", "--cone", "--sparse-index", "in");
+    const env = envOf(dir);
+    gitAdd(dir, "in", "out");
+    runGit(dir, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"], { env });
+    runGit(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "in"], { env });
 
     const names = ["in/a", "out/b", "out/sub/c", "out/sub/e", "out/info", "out/d/x"];
     expect(ask(dir, names, "x")).toEqual(["unspecified", "tree", "sub", "tree", "info", "tree"]);
@@ -418,7 +408,7 @@ describe("GitRepository.attribute", () => {
       GIT_CONFIG_VALUE_0: value,
     });
     const env = set("core.attributesFile", join(dir, "more"));
-    const told = execFileSync("git", ["check-attr", "x", "a.txt"], { cwd: dir, env, encoding: "utf8" });
+    const told = runGit(dir, ["check-attr", "x", "a.txt"], { env }).toString();
 
     expect(told).toBe("a.txt: x: set\n");
     expect(ask(dir, ["a.txt"], "x", env)).toEqual(["set"]);

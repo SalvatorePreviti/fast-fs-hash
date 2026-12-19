@@ -18,6 +18,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
+import { askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-changes");
@@ -50,12 +51,7 @@ Object.assign(ENV, {
   GIT_OPTIONAL_LOCKS: "0", // git status would write the index, and with it which files it trusts
 });
 
-/** Without the upkeep a command may leave running, which would move the objects under the test. */
-const QUIET = ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "advice.addEmbeddedRepo=false"];
-
-function git(cwd: string, args: readonly string[], input: string | Buffer = ""): Buffer {
-  return execFileSync("git", [...QUIET, ...args], { cwd, env: ENV, input, maxBuffer: 1 << 28 });
-}
+const git = (cwd: string, args: readonly string[], input?: string | Buffer) => runGit(cwd, args, { env: ENV, input });
 
 let seq = 0;
 
@@ -87,10 +83,14 @@ function commitAll(dir: string): void {
 const lines = (list: Buffer | null) => list && list.toString().split("\0");
 
 /** What git prints for the same options, an item per entry and an empty one. Not through `git -c`, which would hand the
- *  commands git status runs a config of their own. */
+ *  commands git status runs a config of their own, so not by runGit. */
 function printed(dir: string, { untracked = "normal", folders = [] }: GitChangesOptions = {}, env = ENV): string[] {
   const args = ["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", `--untracked-files=${untracked}`];
-  return lines(execFileSync("git", [...args, "--", ...folders], { cwd: dir, env, maxBuffer: 1 << 28 }))!;
+  const { code, out, said } = askGitSync(dir, [...args, "--", ...folders], { env });
+  if (code !== 0) {
+    throw new Error(said);
+  }
+  return lines(out)!;
 }
 
 const changed = (dir: string, options?: GitChangesOptions, env = ENV) =>

@@ -1,15 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  closeSync,
-  cpSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import type { GitDiffFormat, GitFileStatus } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -46,15 +36,8 @@ function unborn(path: string, ...format: string[]): void {
 
 /** `name` in conflict in the index, the mode and the id of each of its `stages`, 1 to 3, where it has one. */
 function conflict(dir: string, name: string, stages: readonly (readonly [mode: string, oid: string] | null)[]): void {
-  const info = `${cases.dir}/index-info`;
   const lines = stages.map((stage, i) => (stage ? `${stage[0]} ${stage[1]} ${i + 1}\t${name}\n` : ""));
-  writeFileSync(info, `0 ${"0".repeat(40)}\t${name}\n${lines.join("")}`);
-  const input = openSync(info, "r");
-  try {
-    execFileSync("git", ["update-index", "--index-info"], { cwd: dir, env: cases.env, stdio: [input, "pipe", "pipe"] });
-  } finally {
-    closeSync(input);
-  }
+  cases.gitIn(dir, `0 ${"0".repeat(40)}\t${name}\n${lines.join("")}`, "update-index", "--index-info");
 }
 
 async function expectDiffs(dir: string, formats: readonly GitDiffFormat[] = ["raw", "numstat", "hunks"]) {

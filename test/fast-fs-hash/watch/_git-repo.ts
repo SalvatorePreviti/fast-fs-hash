@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterAll } from "vite-plus/test";
+
+import { runGit } from "../_run-git";
 
 /** git with no user or system config, a fixed identity. */
 export const GIT_ENV = {
@@ -15,18 +16,7 @@ export const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "t@t",
 };
 
-/** Without the upkeep a commit leaves running in .git/objects, where a copy or a wipe of the work tree meets it. */
-export function git(cwd: string, ...args: (string | { input: string })[]): string {
-  const last = args.at(-1);
-  const input = typeof last === "object" ? last.input : undefined;
-  const argv = args.filter((arg) => typeof arg === "string");
-  return execFileSync("git", ["-c", "maintenance.auto=false", ...argv], {
-    cwd,
-    env: GIT_ENV,
-    encoding: "utf8",
-    input,
-  }).trim();
-}
+export const git = (cwd: string, ...args: string[]): string => runGit(cwd, args, { env: GIT_ENV }).toString().trim();
 
 /** Builds a work tree with one commit of a.txt on branch main in dir. */
 export function buildRepo(dir: string): void {

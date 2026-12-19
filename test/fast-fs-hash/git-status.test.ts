@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -17,7 +17,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
 import type { GitRepositoryOptions, GitStatusOptions } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
@@ -25,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension, setFirstIndexedSize } from "./_git-index";
 import { gitIs } from "./_git-version";
+import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-status");
@@ -55,9 +55,8 @@ const GIT_ENV = {
   GIT_COMMITTER_EMAIL: "t@t",
 };
 
-/** Without the upkeep a commit leaves running in .git/objects, where the wipe of TMP_DIR meets it. */
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+  return runGit(cwd, args, { env: GIT_ENV }).toString().trim();
 }
 
 const PAST = new Date(Date.now() - 60_000);
@@ -130,8 +129,6 @@ function kinds(tops: readonly string[] = [""]): { dir: string; names: string[] }
   return { dir, names };
 }
 
-const execGit = promisify(execFile);
-
 /**
  * What status() owes each of `names` under each of `envs`: modified where git diff lists it, but unknown for a file
  * touched whose filter is x.
@@ -141,8 +138,11 @@ async function gitSays(
   names: string[],
   envs: readonly Record<string, string | undefined>[],
 ): Promise<Record<string, string>[]> {
-  const run = async (env: Record<string, string | undefined>, ...args: string[]) =>
-    (await execGit("git", args, { cwd: dir, env, encoding: "utf8" })).stdout.split("\0");
+  const run = async (env: Record<string, string | undefined>, ...args: string[]) => {
+    const { code, out, said } = await askGit(dir, args, { env });
+    expect(code, said).toBe(0);
+    return out.toString().split("\0");
+  };
   const [fields, ...listed] = await Promise.all([
     run(envs[0]!, "check-attr", "-z", "filter", "--", ...names),
     ...envs.map((env) => run(env, "--no-optional-locks", "diff", "--name-only", "-z")),
@@ -160,7 +160,9 @@ async function gitSays(
 /** Each of `names` git lists as untracked or ignored, git ls-files, status --ignored and check-ignore telling alike. */
 function gitRules(dir: string, names: string[], env: NodeJS.ProcessEnv = GIT_ENV): Record<string, string> {
   const run = (...args: string[]) =>
-    spawnSync("git", args, { cwd: dir, env, encoding: "utf8", input: names.join("\0") }).stdout.split("\0");
+    askGitSync(dir, args, { env, input: names.join("\0") })
+      .out.toString()
+      .split("\0");
   const listed = run("ls-files", "-z", "--others", "--exclude-standard");
   const left = run("ls-files", "-z", "--others", "--ignored", "--exclude-standard");
   const checked = run("check-ignore", "-z", "--stdin");
@@ -1188,7 +1190,7 @@ describe("GitRepository.status", () => {
       writeFileSync(join(dir, "a.txt"), "two\n");
       const file = join(dir, "a.txt");
       const options = { root: dir, env };
-      const said = execFileSync("git", ["check-attr", "filter", "a.txt"], { cwd: dir, env, encoding: "utf8" });
+      const said = runGit(dir, ["check-attr", "filter", "a.txt"], { env }).toString();
       return {
         git: said.trim(),
         status: new GitRepository(options).statusSync([file]),
@@ -1535,9 +1537,7 @@ describe("GitRepository.status", () => {
     const byEnv = env(["color.ui", "never"], ["Core.excludesFile", join(TMP_DIR, "by-env")]);
 
     expect(gitRules(make(), names, byEnv)).toEqual({ "a.log": "ignored", "a.txt": "ignored" });
-    expect(refused.map(([dir, with_]) => spawnSync("git", ["status"], { cwd: dir, env: with_ }).status)).toEqual([
-      128, 128, 128,
-    ]);
+    expect(refused.map(([dir, with_]) => askGitSync(dir, ["status"], { env: with_ }).code)).toEqual([128, 128, 128]);
     expect({
       refused: refused.map(([dir, with_]) => ask(dir, { env: with_ })),
       optionalNoHome: ask(make(["core.excludesFile", ":(optional)~/rules"]), { env: noHome }),
@@ -1584,9 +1584,9 @@ describe("GitRepository.status", () => {
 
       const asked = (config: string) => {
         writeFileSync(global, config);
-        const says = spawnSync("git", ["status", "--porcelain", "--ignored"], { cwd: link, env, encoding: "utf8" });
+        const says = askGitSync(link, ["status", "--porcelain", "--ignored"], { env });
         return {
-          git: says.status === 0 ? says.stdout : says.status,
+          git: says.code === 0 ? says.out.toString() : says.code,
           off: statuses(link, names, { env }),
           on: statuses(link, names, { env, ignored: true }),
         };

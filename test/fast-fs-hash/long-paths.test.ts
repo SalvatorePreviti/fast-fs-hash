@@ -1,6 +1,5 @@
 // Paths past Windows' MAX_PATH (260 units) under a short root: each walker, finder and watcher backend reads them
 // as Node's fs does, whatever the system's long-path setting.
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 
@@ -17,6 +16,7 @@ import {
 } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 import { WATCH_BACKENDS } from "./watch/_backends";
 
@@ -125,8 +125,7 @@ describe("paths past 260 units", () => {
       GIT_COMMITTER_NAME: "t",
       GIT_COMMITTER_EMAIL: "t@t",
     };
-    const git = (...args: string[]) =>
-      execFileSync("git", ["-c", "maintenance.auto=false", ...args], { cwd: t.root, env });
+    const git = (...args: string[]) => runGit(t.root, args, { env });
     git("init", "-q");
     git("config", "core.longpaths", "true"); // git for Windows' own reach past MAX_PATH
     const minuteAgo = Date.now() / 1000 - 60;
