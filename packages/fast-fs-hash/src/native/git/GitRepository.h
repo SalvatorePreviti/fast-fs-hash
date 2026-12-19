@@ -72,6 +72,7 @@ namespace fast_fs_hash {
     bool reftable = false;  // the refs are in reftables
     std::optional<std::string> refs;  // a ref storage's folder with the work tree's refs, HEAD too; empty: git fails
     std::optional<std::string> listed;  // the folder that names, as git worktree takes it for every tree; empty too
+    bool nameless = false;  // the asked linked git directory is named without a path
     std::string tree;  // with refs: what git calls a linked work tree's git directory there
     std::string xdgGit;  // GitRepository's, as git opens it
     std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
@@ -99,9 +100,9 @@ namespace fast_fs_hash {
     }
 
     /** refHomes() of the work tree recorded at `record`, below `commonDir`, the real one (empty: the main one), for git
-     *  worktree. */
+     *  worktree, which does not know the one asked by a git directory that has no path (`nameless`). */
     GitRefHomes listedHomes(const std::string & commonDir, const std::string & record) const {
-      if (commonDir + record == this->place->gitDir) {
+      if (!this->nameless && commonDir + record == this->place->gitDir) {
         return this->refHomes();
       }
       const std::string & shared = this->listed ? *this->listed : commonDir;
@@ -175,10 +176,11 @@ namespace fast_fs_hash {
     }
 
     /** Whether git opens the repository and `command` takes its config, by `settings`, open()'s: where they leave a
-     *  value unsure, by the whole config. */
+     *  value unsure, or a ref storage that an include may ask for the branch has a folder, by the whole config. */
     bool takes(const GitSettings & settings, uint16_t command) {
       return settings.opens(command) &&
-        (!settings.entries.refusals.unsure(command) || this->openWhole(GitConfigFiles::ALL, command) != nullptr);
+        ((!settings.entries.refusals.unsure(command) && !settings.refs) ||
+         this->openWhole(GitConfigFiles::ALL, command) != nullptr);
     }
 
     /** git's system files: those of the git on PATH at the first call. */
@@ -436,6 +438,7 @@ namespace fast_fs_hash {
         const bool renamed = given.empty() || namedFrom_(place, given, stand) == nullptr;
         if (!renamed && given.find('/') == std::string::npos) {
           settings.refs = std::string();  // git crashes on a git directory that has no path
+          settings.nameless = true;
           return true;
         }
         settings.tree = renamed ? settings.reads.real(place.gitDir) : given;

@@ -843,9 +843,14 @@ describe("GitRepository where the environment names another repository's parts",
   });
 
   it.runIf(gitIs(56))(
-    "answers no ref of a ref storage where git crashes, its git directory a linked one named by no path",
+    "answers null for a ref storage asked from a linked git directory named by no path, as git crashes there",
     async () => {
       const own = pair().own;
+      const expectNone = (root: string, env: Env) => {
+        const repository = cases.repository(root, env);
+        const answers = [repository.refListSync(), repository.resolveSync(["HEAD"]), repository.worktreesSync()];
+        expect([...answers, repository.trackedSync(), repository.infoSync()]).toEqual([null, null, null, null, null]);
+      };
       const apart = `${own}-apart`;
       mkdirSync(apart);
       const root = `${own}/.git/worktrees/${basename(own)}-linked`;
@@ -860,9 +865,12 @@ describe("GitRepository where the environment names another repository's parts",
         [{ GIT_WORK_TREE: root }, false],
       ] as const) {
         const asked = { ...env, ...more };
-        const listed = await cases.expectRefs(root, ["HEAD", "main"], ["refs/"], asked);
-        expect(listed.length > 0, JSON.stringify(more)).toBe(answers);
-        await cases.expectTracked(root, {}, { env: asked });
+        if (answers) {
+          expect(await cases.expectRefs(root, ["HEAD", "main"], ["refs/"], asked)).not.toEqual([]);
+          await cases.expectTracked(root, {}, { env: asked });
+        } else {
+          expectNone(root, asked);
+        }
       }
       // gone to a work tree above, git has the directory's whole path
       const above = { ...env, GIT_WORK_TREE: own };
@@ -882,10 +890,42 @@ describe("GitRepository where the environment names another repository's parts",
         [{ GIT_DIR: `${own}/.git` }, true],
       ] as const) {
         const asked = { ...env, ...more };
-        const listed = await cases.expectRefs(own, ["HEAD", "main"], ["refs/"], asked);
-        expect(listed.length > 0, JSON.stringify(more)).toBe(answers);
-        expect((await cases.expectWorktrees(own, asked)).length > 0, JSON.stringify(more)).toBe(answers);
+        if (answers) {
+          expect(await cases.expectRefs(own, ["HEAD", "main"], ["refs/"], asked)).not.toEqual([]);
+          expect(await cases.expectWorktrees(own, asked)).not.toEqual([]);
+        } else {
+          expectNone(own, asked);
+        }
       }
+    },
+  );
+
+  it.runIf(gitIs(56))(
+    "lists the work trees of a ref storage from a linked git directory named by no path",
+    async () => {
+      const { own, other } = pair();
+      cases.git(own, "config", "--unset", "includeIf.onbranch:main.path"); // git looks for no ref of its own then
+      const root = `${own}/.git/worktrees/${basename(own)}-linked`;
+      const heads = new Set<string>();
+      for (const folder of ["", "none", `${own}/.git`, `${other}/.git`]) {
+        const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${folder}` };
+        const trees = await cases.expectWorktrees(root, env);
+        heads.add(trees.map((tree) => tree.branch).join());
+        expect(cases.repository(root, env).refListSync()).toBeNull();
+      }
+      expect(heads.size).toBeGreaterThan(2);
+    },
+  );
+
+  it.runIf(gitIs(56))(
+    "answers nothing where an include asks for the branch in a ref storage git cannot open",
+    async () => {
+      const own = pair().own;
+      const env = { ...cases.env, GIT_REFERENCE_BACKEND: "files://none/deep" };
+      const asked = ["rev-parse", "--show-toplevel"];
+      expect([await cases.ask(own, asked, env), cases.repository(own, env).infoSync()]).toEqual([null, null]);
+      cases.git(own, "config", "--unset", "includeIf.onbranch:main.path");
+      expect(String(await cases.ask(own, asked, env))).toBe(`${cases.repository(own, env).infoSync()?.top}\n`);
     },
   );
 
