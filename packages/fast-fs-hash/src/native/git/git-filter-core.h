@@ -322,10 +322,11 @@ namespace fast_fs_hash {
 
     using Text = std::shared_ptr<const GitFilterText>;
 
-    /** Whether ask() tells the file `name` of stat `st` with no program asked. */
+    /** Whether ask() tells the file `name` of stat `st` with no program asked, and whatever else is asked before: what
+     *  a process made of it holds only until that gives up at another file. */
     bool knows(const GitFilter & filter, const std::string & name, const GitWorkStat & st) {
       const std::scoped_lock lock(this->mutex_);
-      return this->gaveUp_(filter) || this->held_(filter, name, st) != nullptr;
+      return this->gaveUp_(filter) || (!filter.process && this->held_(filter, name, st) != nullptr);
     }
 
     /** What `filter`, which outlives this, makes of the file `path` of stat `st`, into `text` where it is one;

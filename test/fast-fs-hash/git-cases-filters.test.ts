@@ -581,6 +581,17 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       listed.push(await cases.expectDiff(root, { format: "name-only" }, { env }));
     }
     expect(listed).toEqual(["a\0b\0c\0", "b\0", "b\0c\0"]);
+
+    // One it called changed is compared again: as it is, once the program gave up at a file of another stat.
+    const root = filtered({ "filter.x.process": processOf("abort") }, [["b", "ABC\n", "abc\n"]]);
+    cases.puts(root, { z: "abc\n" });
+    cases.git(root, "-c", "filter.x.process=", "add", "z");
+    utimesSync(`${root}/.git/index`, 11e8, 11e8);
+    utimesSync(`${root}/b`, 1e9, 1e9);
+    const options = { format: "name-only", from: "HEAD" } as const;
+    cases.git(root, "-c", "filter.x.process=", "commit", "-q", "-m", "z", "--no-verify", "z");
+    utimesSync(`${root}/.git/index`, 11e8, 11e8);
+    expect(await cases.expectDiff(root, options, { env })).toBe("b\0");
   });
 
   it("asks a program of a file of another size where git diff compares it, and not where it was staged as new", async () => {
