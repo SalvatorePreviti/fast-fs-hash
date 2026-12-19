@@ -183,7 +183,7 @@ namespace fast_fs_hash {
       const std::vector<uint32_t> & asked = this->work_.asked();
       const std::vector<char> & letters = this->work_.letters();
       const bool copies = this->options_.detect == GitDetect::COPIES;
-      bool there = false;  // an unmerged path's
+      char there = ' ';  // an unmerged path's letter
       for (uint32_t i = 0; i < asked.size(); ++i) {
         const GitIndexTable::Entry & entry = entries[asked[i]];
         char letter = letters[i];
@@ -194,7 +194,7 @@ namespace fast_fs_hash {
             }
           }
           const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
-          letter = entry.stage != 2 ? ' ' : link ? letter : there ? 'M' : 'D';
+          letter = entry.stage != 2 ? ' ' : link ? letter : there;
         } else if (letter == 'A') {
           if (!this->addPairable_(entry, i, there)) {
             return false;
@@ -212,8 +212,9 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The file of `entry`, the `i`th asked for, where it is on disk, which `there` becomes. */
-    bool addPairable_(const GitIndexTable::Entry & entry, uint32_t i, bool & there) {
+    /** The file of `entry`, the `i`th asked for, where it is on disk; `there`: M where it is, D where it is gone, a
+     *  blank where the user may not look, which git passes over. */
+    bool addPairable_(const GitIndexTable::Entry & entry, uint32_t i, char & there) {
       const std::string path = this->settings_().top + "/" + std::string(entry.text());
       GitWorkStat st;
       const uint8_t code = git_status_lstat_(path, this->work_.judge(0).folders, st, nullptr);
@@ -224,8 +225,8 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      there = code == GIT_STATUS_CLEAN || !head.empty();
-      if (!there) {
+      there = code == GIT_STATUS_DENIED ? ' ' : code == GIT_STATUS_CLEAN || !head.empty() ? 'M' : 'D';
+      if (there != 'M') {
         return true;
       }
       if (code != GIT_STATUS_CLEAN) {
@@ -437,9 +438,11 @@ namespace fast_fs_hash {
       GitDiffRecord & record = this->changes_.list[file.record];
       const std::string path = this->pathOf_(record);
       GitWorkStat st;
-      judge.moved = git_status_lstat_(path, judge.folders, st, nullptr) != GIT_STATUS_CLEAN;
-      if (judge.moved) {
-        return false;  // gone, or another kind, since it was listed
+      const uint8_t code = git_status_lstat_(path, judge.folders, st, nullptr);
+      // Gone, or another kind, since it was listed; what cannot be told will not be at another look
+      judge.moved = code != GIT_STATUS_CLEAN && code != GIT_STATUS_DENIED && code != GIT_STATUS_UNKNOWN;
+      if (code != GIT_STATUS_CLEAN) {
+        return false;
       }
       record.toMode = git_work_mode_(st, file.mode, this->settings_().config);
       record.size = st.size;

@@ -673,7 +673,8 @@ namespace fast_fs_hash {
       }
       if (!told || st.size > READ_AT_ONCE) [[unlikely]] {  // more than one read may be of two contents
         GitWorkStat now;
-        this->moved = git_status_lstat_(path, this->folders, now, nullptr) != GIT_STATUS_CLEAN || !(now == st);
+        const uint8_t code = git_status_lstat_(path, this->folders, now, nullptr);
+        this->moved = code != GIT_STATUS_UNKNOWN && (code != GIT_STATUS_CLEAN || !(now == st));
       }
       return told && !this->moved;
     }

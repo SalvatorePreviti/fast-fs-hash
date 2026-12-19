@@ -402,6 +402,24 @@ describe("GitRepository.config", () => {
       symlinkSync(dir, `${dir}-by`);
       expect(await hits("-by")).toEqual(top);
     }
+    // A folder that is not there is the work tree all the same
+    const GIT_DIR = `${dir}/.git`;
+    for (const GIT_WORK_TREE of [`${dir}/none`, "none", "sub/f"]) {
+      expect(await hits("", { GIT_DIR, GIT_WORK_TREE })).toContain("worktree:**");
+    }
+    for (const GIT_WORK_TREE of [`${dir}/none/`, "none/in"]) {
+      expect(await expectConfig(dir, { ...env, GIT_DIR, GIT_WORK_TREE })).toBe(null);
+    }
+    // Of the environment, which has no folder a `./` could start from
+    const rootless = ["gitdir:./", "worktree:./", "worktree/i:./x"];
+    cases.puts(`${dir}-in`, Object.fromEntries(rootless.map((by, i) => [String(i), `[hit]\nby = "${by}"\n`])));
+    const counted = rootless.map((by, i) => ({
+      [`GIT_CONFIG_KEY_${i}`]: `includeIf.${by}.path`,
+      [`GIT_CONFIG_VALUE_${i}`]: `${dir}-in/${i}`,
+    }));
+    const environment = Object.assign({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_GLOBAL: "" }, ...counted);
+    expect(await hits("", environment)).toEqual(rootless);
+    expect(await hits("/.git", environment)).toEqual(["gitdir:./"]);
     // What the repository's own file includes is read when the work tree is told, core.worktree after it or not
     including(`${dir}/.git/config`, conditions);
     expect(await hits("", { GIT_CONFIG_GLOBAL: "" })).toContain(`worktree:${dir}`);

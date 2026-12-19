@@ -55,7 +55,7 @@ export interface GitRepositoryInfo {
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
  *   has no entry for; a submodule git fails on or that replaces objects; neither on disk nor in the index; below a
  *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
- *   FIFO with no entry below it; in a folder the user may not look in; a file that changes at each of three reads; the
+ *   FIFO with no entry below it; in a folder the user may not enter; a file that changes at each of three reads; the
  *   index, or what decides the file's attributes, cannot be read; or git fails on a
  *   touched file or converts it by what is not worked out here:
  *   - a `filter` whose command is not Git LFS's own (`git-lfs filter-process`, `git-lfs clean -- %f`), or is, with no
@@ -221,7 +221,8 @@ export interface GitDiffOptions {
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
-   *  where both are given. With a `*`, every change when one of them is there, else nothing. Default every change. */
+   *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
+   *  Default every change. */
   filter?: string | undefined;
   /** `-M -l0`: a deleted and an added file at least half alike are one change, `R` and its score, the old name before
    *  the new one, however many files that compares. Default `false`. */

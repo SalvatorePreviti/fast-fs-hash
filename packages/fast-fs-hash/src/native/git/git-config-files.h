@@ -606,13 +606,14 @@ namespace fast_fs_hash {
   }
 
   /** git-config(1)'s `worktree:` condition, which git knows since 2.56 (include_by_worktree): `path` matched against
-   * the work tree's realpath alone; never without one, nor where the path is ROOTLESS. */
+   * the work tree's realpath alone, never without one. */
   inline bool git_include_by_worktree_(const GitIncludePattern & path, GitReads & reads, const GitConfigScope & scope) {
-    if (path.state != GitIncludePattern::State::READY || scope.workTree == nullptr) {
+    const bool rootless = path.state == GitIncludePattern::State::ROOTLESS;  // as if it held, as for `gitdir:`
+    if ((!rootless && path.state != GitIncludePattern::State::READY) || scope.workTree == nullptr) {
       return false;
     }
     const std::string top = (*scope.workTree)(reads);
-    return !top.empty() && path.matches(top);
+    return !top.empty() && (rootless || path.matches(top));
   }
 
   /** What git opens the repository by a config file for: its format, the work tree's place, or nothing. */

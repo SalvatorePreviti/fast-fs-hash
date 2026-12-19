@@ -603,7 +603,7 @@ later ones winning. None of these entries applies where git fails whatever it is
 quoting, or on a `core.bare` among them or a `GIT_CONFIG_NOSYSTEM` that is no boolean), nor where one is not UTF-8; a
 relative `include.path` among them, where git fails too, is skipped alone. Each `include.path` is read where it stands, a relative path from
 its file's folder, `~/` the home (an include 10 levels deep is the last followed, where git stops with an error), and
-so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `worktree:`, `worktree/i:`, `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
+so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `worktree:`, `worktree/i:` (both as git 2.56 and later), `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
 work tree, as git decides it (a `gitdir:` pattern matches the git directory's real path or the spelling the watcher
 was given; another condition never holds). An included file is checked as the other config files are, and so is
 `HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
@@ -719,17 +719,17 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 
 #### Git status of named files
 
-| Answer        | Meaning                                                                                                                                                                                                  |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                                                                         |
-| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit; a submodule with any change                                                                                                |
-| `"added"`     | added with `git add -N`                                                                                                                                                                                  |
-| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                                                               |
-| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                                                                     |
-| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                                                                |
-| `"unmerged"`  | a conflict                                                                                                                                                                                               |
-| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                                                          |
-| `"unknown"`   | only git can tell: in another repository the index has no file of, a submodule git fails on, a touched file that a `filter`'s command converts, in a sparse index's folder it cannot read, and all above |
+| Answer        | Meaning                                                                                                                                                                                                                                                                             |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"clean"`     | content and mode are the index's, or git does not compare them (assume-unchanged, skip-worktree)                                                                                                                                                                                    |
+| `"modified"`  | other content, another type or, with `core.fileMode`, another executable bit; a submodule with any change                                                                                                                                                                           |
+| `"added"`     | added with `git add -N`                                                                                                                                                                                                                                                             |
+| `"deleted"`   | in the index, gone from disk (or a plain folder there now)                                                                                                                                                                                                                          |
+| `"untracked"` | not in the index; an ignored one too, unless `ignored: true` asks to tell them apart                                                                                                                                                                                                |
+| `"ignored"`   | only with `ignored: true`: left out by git's ignore rules                                                                                                                                                                                                                           |
+| `"unmerged"`  | a conflict                                                                                                                                                                                                                                                                          |
+| `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                                                                                                                                     |
+| `"unknown"`   | only git can tell: in another repository the index has no file of, a submodule git fails on, a touched file that a `filter`'s command converts, in a sparse index's folder it cannot read, in a folder you may not enter, a file that changes at each of three reads, and all above |
 
 A file is read only when its size and time cannot tell, and compared as git would store it: line ends (`text`, `eol`,
 `core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here. What only git can tell, the
@@ -805,7 +805,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                  |
 | `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                     |
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"`          |
-| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them                              |
+| `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later       |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                       |
 | `folders`   | everything    | files and folders, literal names from the top, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
 
