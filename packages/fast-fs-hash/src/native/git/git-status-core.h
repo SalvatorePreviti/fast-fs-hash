@@ -600,6 +600,7 @@ namespace fast_fs_hash {
       this->moved = false;
       this->deferred = false;
       this->compares = false;
+      this->restatted = false;
       if (const uint8_t read = git_status_lstat_(path, this->folders, st, found); read != GIT_STATUS_CLEAN) {
         return read;
       }
@@ -651,6 +652,9 @@ namespace fast_fs_hash {
         (!config.checkStatMinimal &&
          ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
           entry.field(7) != st.uid || entry.field(8) != st.gid));
+      if (this->compares && !this->restatted && this->indexSec_ > entry.field(2)) {
+        return GIT_STATUS_CLEAN;  // no program is started where git starts none, for a rewrite in the same second too
+      }
       if (this->compares && st.size == 0 && !this->sizeTells_ && this->restatted) {
         this->touched = git_is_empty_blob_(entry.oid, oidSize);  // empty to git diff, whatever the filter makes of it
         return GIT_STATUS_MODIFIED;

@@ -484,9 +484,19 @@ namespace fast_fs_hash {
       std::ranges::sort(this->later_);
       GitEntryJudge & judge = this->judge_(0);
       judge.asks = true;
-      const bool told = std::ranges::all_of(this->later_, [&](const auto & file) {
+      bool told = std::ranges::all_of(this->later_, [&](const auto & file) {
         return this->files_(judge, file.second, file.second + 1);
       });
+      if (!this->forDiff_ && this->programs_->gaveUp()) {
+        // git status, its index refreshed, compares those of the entry's stat once more.
+        for (const auto & [late, i] : this->later_) {
+          if (told && this->letters_[i] == 'M') {
+            this->letters_[i] = ' ';
+            told = this->files_(judge, i, i + 1);
+            this->letters_[i] = judge.restatted ? 'M' : this->letters_[i];
+          }
+        }
+      }
       judge.asks = false;
       return told;
     }

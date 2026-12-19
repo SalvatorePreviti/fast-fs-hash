@@ -588,6 +588,44 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     configure(root, { "filter.x.process": processOf("abort") });
     utimesSync(`${root}/.git/index`, 11e8, 11e8);
     expect(await cases.expectDiff(root, { format: "name-only" }, { env })).toBe("b\0");
+
+    // git status compares again only those of the index's stat, as it refreshed that first.
+    const twice = cases.repo({ a: "abc\n", b: "abc\n", t: "abc\n" });
+    cases.puts(twice, { ".git/info/attributes": "* filter=x\n" });
+    configure(twice, { "filter.x.process": processOf("abort") });
+    utimesSync(`${twice}/.git/index`, 11e8, 11e8);
+    const reading = { env: { ...env, GIT_OPTIONAL_LOCKS: "0" } };
+    expect(await cases.expectChanges(twice, undefined, reading)).toEqual([]);
+  });
+
+  it("starts none for a file rewritten in the second the index recorded, as git, which compares whole seconds", async () => {
+    const root = cases.repo({ f: "abc\n" });
+    const mtimeMs = statSync(`${root}/f`).mtimeMs;
+    const second = Math.floor(mtimeMs / 1000);
+    cases.puts(root, { ".git/info/attributes": "* filter=x\n", f: "xyz\n" });
+    configure(root, { "filter.x.clean": COUNTED, "core.checkStat": "minimal", "core.trustctime": "false" });
+    utimesSync(`${root}/f`, second, second + (mtimeMs / 1000 - second) / 2);
+    utimesSync(`${root}/.git/index`, second + 5, second + 5);
+    logged();
+    expect(cases.repository(root, env).statusSync([`${root}/f`])).toEqual(["clean"]);
+    expect(cases.repository(root, env).changesSync()?.toString()).toBe("");
+    expect(startsOf(logged()), "ours").toBe(0);
+    expect(await cases.states(root, ["f"], false, env)).toEqual(["clean"]);
+    expect(startsOf(logged()), "git's").toBe(0);
+  });
+
+  it.each([
+    ["clean", { "filter.x.clean": "exit 1", "filter.x.required": "true" }],
+    ["process", { "filter.x.process": processOf("badlen") }],
+  ])("has no counts of an empty file its %s fails at, which git asks for its id alone", async (_name, config) => {
+    const root = cases.repo({ b: "ABC\n" });
+    cases.puts(root, { ".git/info/attributes": "* filter=x\n", b: "" });
+    configure(root, config);
+    expect(await cases.expectDiff(root, { format: "raw" }, { env })).toContain("M\0b");
+    expect(await cases.expectDiff(root, { format: "numstat" }, { env })).toBeNull();
+    configure(root, { "filter.x.clean": "cat", "filter.x.process": "" });
+    cases.git(root, "config", "--unset", "filter.x.process");
+    expect(await cases.expectDiff(root, { format: "numstat" }, { env })).toBe("0\t1\tb\0");
   });
 
   it("asks a program of a file of another size where git diff compares it, and not where it was staged as new", async () => {
@@ -656,8 +694,9 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       [() => cases.puts(root, { ".gitattributes": "f filter=x\n" }), "clean"],
       [() => cases.puts(root, { f: "abd\n" }), "modified"],
     ];
-    for (const [change, state] of steps) {
+    for (const [i, [change, state]] of steps.entries()) {
       change();
+      unsettle(root, 1e9 + i);
       expect(repository.statusSync([`${root}/f`]), String(change)).toEqual([state]);
       expect(await cases.diff(root, { format: "name-only" }, { env }), String(change)).toBe(
         state === "clean" ? "" : "f\0",

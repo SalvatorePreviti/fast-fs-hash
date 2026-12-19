@@ -491,6 +491,10 @@ namespace fast_fs_hash {
         if (compared && std::memcmp(blob.oid, record.from, oidSize) == 0) {
           return true;
         }
+        GitEntryJudge::Blob asked;  // as it counts git asks for the id of an empty one too, and fails where that does
+        if (st.size == 0 && git_diff_counts_(this->options_.format) && !judge.blob(path, st, asked)) {
+          return false;
+        }
         std::memcpy(record.to, blob.oid, oidSize);
         record.unnamed = !named;
         record.size = blob.size;

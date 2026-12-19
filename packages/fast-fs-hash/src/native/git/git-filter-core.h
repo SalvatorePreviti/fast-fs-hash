@@ -116,6 +116,7 @@ namespace fast_fs_hash {
       return GitFiltered::UNKNOWN;
     }
     static Text again(const std::string & /*name*/, const std::string & /*path*/) { return nullptr; }
+    static bool gaveUp() { return false; }
   };
 #else
   /** The variables that name one repository (git rev-parse --local-env-vars), which git takes away as it goes into a
@@ -327,6 +328,14 @@ namespace fast_fs_hash {
     bool knows(const GitFilter & filter, const std::string & name, const GitWorkStat & st) {
       const std::scoped_lock lock(this->mutex_);
       return this->gaveUp_(filter) || (!filter.process && this->held_(filter, name, st) != nullptr);
+    }
+
+    /** Whether a process gave up: files it made a text of are read as they are from then on. */
+    bool gaveUp() {
+      const std::scoped_lock lock(this->mutex_);
+      return std::ranges::any_of(this->running_, [](const auto & each) {
+        return !each.second->cleans;
+      });
     }
 
     /** What `filter`, which outlives this, makes of the file `path` of stat `st`, into `text` where it is one;
