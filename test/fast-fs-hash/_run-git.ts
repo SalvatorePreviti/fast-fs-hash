@@ -1,7 +1,7 @@
 /** How the tests start git. */
 
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
@@ -27,6 +27,15 @@ export interface GitEnd {
 
 const LIMIT = 60_000;
 
+function isProgram(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** The git on this process's PATH: on macOS a spawn by name costs a process per folder before git's. */
 const GIT =
   process.platform === "win32"
@@ -34,7 +43,7 @@ const GIT =
     : (process.env["PATH"]
         ?.split(delimiter)
         .map((folder) => join(folder, "git"))
-        .find((path) => existsSync(path)) ?? "git");
+        .find(isProgram) ?? "git");
 
 /** What to start for `git` in `env`, the git of another PATH being looked for there. */
 const gitOf = (env: Env): string => (env["PATH"] === process.env["PATH"] ? GIT : "git");

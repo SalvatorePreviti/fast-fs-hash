@@ -49,6 +49,14 @@ async function expectDiffs(dir: string, formats: readonly GitDiffFormat[] = ["ra
 }
 
 describe("GitRepository: a submodule's own entry", () => {
+  it("with an untracked file in it is no change to the mode that looks for none, from a folder below the top too", async () => {
+    const dir = withSubmodules(["sub"]);
+    cases.puts(dir, { "below/f": "1\n", "sub/n": "1\n" });
+    for (const from of [dir, `${dir}/below`]) {
+      expect(await cases.expectChanges(from)).toEqual([" M sub", "?? below/f"]);
+    }
+  });
+
   it.each(FORMATS)("is told in each state, with a commit in it and without, in %s", async (_, format) => {
     const states: Record<string, GitFileStatus> = {
       "in/clean": "clean",

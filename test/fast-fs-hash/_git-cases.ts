@@ -313,9 +313,11 @@ export class GitCases {
       return said && namesOf(said);
     };
     const [all, normal] = await Promise.all([asks("all"), asks("normal")]);
-    // The changes of tracked files come first, the same in each mode but for a submodule: "no" looks for no file in it
+    // The changes of tracked files come first, the same in each mode but for a submodule: "no" looks for no file in it.
+    // Their names are from the work tree's top, so only there do they tell which is one
+    const isTop = existsSync(`${dir}/.git`) && env["GIT_DIR"] === undefined && env["GIT_WORK_TREE"] === undefined;
     const tracked = normal && trackedChanges(normal);
-    const isTold = tracked?.every((entry) => !existsSync(`${dir}/${entry.slice(3)}/.`));
+    const isTold = tracked?.every((entry) => isTop && !existsSync(`${dir}/${entry.slice(3)}/.`));
     const says = [all, normal, isTold ? tracked! : await asks("no")];
     const repository = this.repository(root, env);
     const rows = (lists: readonly (readonly string[] | null)[]) => lists.map((list, i) => [UNTRACKED_MODES[i], list]);
@@ -456,9 +458,11 @@ export class GitCases {
     paths: readonly string[],
     env: Env = this.env,
   ): Promise<Record<string, Placed>> {
-    const rules = this.#ruled(root, paths, env);
-    const states = Promise.all(paths.map((path) => this.#stateAlone(root, path, env)));
-    return this.#expectSaid(root, paths, env, await rules, await states);
+    const [rules, states] = await Promise.all([
+      this.#ruled(root, paths, env),
+      Promise.all(paths.map((path) => this.#stateAlone(root, path, env))),
+    ]);
+    return this.#expectSaid(root, paths, env, rules, states);
   }
 
   /** {@link expectPlaced} of `names` below the folder `top`, "" for itself, each spelled as git has it: one git tells
@@ -470,8 +474,7 @@ export class GitCases {
     env: Env = this.env,
   ): Promise<Record<string, Placed>> {
     const paths = names.map((name) => (name === "" ? top : `${top}/${name}`));
-    const rules = this.#ruled(root, paths, env);
-    const listed = await this.#listed(root, paths, env);
+    const [rules, listed] = await Promise.all([this.#ruled(root, paths, env), this.#listed(root, paths, env)]);
     const states =
       listed === null
         ? await Promise.all(paths.map((path) => this.#stateAlone(root, path, env))) // it fails at one path for all
@@ -483,7 +486,7 @@ export class GitCases {
               listed.changes.filter((change) => isOf(change.slice(3))),
             );
           });
-    return this.#expectSaid(root, paths, env, await rules, states);
+    return this.#expectSaid(root, paths, env, rules, states);
   }
 
   /** Expects of GitRepository what git said of each path, and gives that. */
@@ -550,6 +553,8 @@ export class GitCases {
       }
       if (code > 1) {
         says.push(null);
+      } else if (fields.length === 0) {
+        throw new Error(`git ${args.join(" ")} said nothing of ${paths[says.length]}`);
       }
     }
     return says;
@@ -652,7 +657,7 @@ export class GitCases {
     return revisions.map((revision) => ids.get(revision)!);
   }
 
-  /** The id git gives each of `revisions`, asked one by one in `root`, null where it fails: as GitRepository does. */
+  /** The id git gives each of `revisions` in `root`, null where it fails: as GitRepository does. */
   public async expectRevisions(
     root: string,
     revisions: readonly string[],

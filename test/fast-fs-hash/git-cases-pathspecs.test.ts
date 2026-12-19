@@ -347,6 +347,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     expect(repository.diffSync({ pathspecs })).toBeNull();
     expect(repository.diffSync({ from: "HEAD", to: "HEAD", pathspecs })).toBeNull();
     expect(repository.diffSync({ to: INDEX, pathspecs })).toBeNull();
+    expect(repository.diffSync({ untracked: true, pathspecs })).toBeNull();
     for (const untracked of ["all", "normal", "no"] as const) {
       expect(repository.changesSync({ pathspecs, untracked })).toBeNull();
     }
