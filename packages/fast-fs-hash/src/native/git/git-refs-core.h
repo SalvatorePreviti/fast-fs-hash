@@ -167,7 +167,7 @@ namespace fast_fs_hash {
       packed_(settings.place->commonDir + "/packed-refs"),
       composer_(settings.config.precomposeUnicode),
       hexSize_(settings.oidSize() * 2),
-      reftable_(settings.config.versioned && settings.entries.reftable),
+      reftable_(settings.config.version != -1 && settings.entries.reftable),
       foldsCase_(settings.config.ignoreCase != 0) {}
 
     /** Whether a file could not be read, or holds what git refuses or only a later one may know. */
@@ -209,8 +209,8 @@ namespace fast_fs_hash {
     /** What the ref `name` leads to. */
     GitResolvedRef resolve(std::string_view name) { return this->follow_(std::string(name), this->read(name)); }
 
-    /** The ref `name` means to git rev-parse, a full one only itself, as a line of list() without its end; empty: none.
-     *  One whose symbolic refs end nowhere stands only where no other answers, with no object id. */
+    /** The ref `name` means to git rev-parse, one below refs/ only itself, as a line of list() without its end; empty:
+     * none. One whose symbolic refs end nowhere stands only where no other answers, with no object id. */
     std::string find(std::string name) {
       if (name == "@") {
         name = "HEAD";

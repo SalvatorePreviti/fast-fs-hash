@@ -753,7 +753,7 @@ describe("GitRepository.config", () => {
     ]);
   });
 
-  it("reads a boolean's number as git does: in another base, with a sign or a unit", async () => {
+  it("reads the number of a boolean or of core.abbrev as git does: in another base, with a sign or a unit", async () => {
     const dir = cases.repo({ a: "1\n", ".gitignore": "B\n", ".gitattributes": "a diff=d\n" });
     cases.puts(dir, { a: "1\n2\n", new: "", system: "" });
     const config = `${dir}/.git/config`;
@@ -776,12 +776,16 @@ describe("GitRepository.config", () => {
           ["check-ignore", "--no-index", "b"],
           (of) => ignored(of.isIgnoredSync([`${dir}/b`])![0]!),
         ],
-        [
-          "untracked files",
-          "[status]\nshowUntrackedFiles = VALUE\n",
-          ["status", "--porcelain", "-z", "--untracked-files=normal"],
-          (of) => of.changesSync()?.toString(),
-        ],
+        ...(gitIs(45) // an older one takes no number
+          ? [
+              [
+                "untracked files",
+                "[status]\nshowUntrackedFiles = VALUE\n",
+                ["status", "--porcelain", "-z", "--untracked-files=normal"],
+                (of) => of.changesSync()?.toString(),
+              ] satisfies Asked,
+            ]
+          : []),
         [
           "a driver's binary",
           '[diff "d"]\nbinary = VALUE\n',
@@ -842,13 +846,41 @@ describe("GitRepository.config", () => {
     const failing = (value: string) => named.filter((name) => says.includes(`${name} ${value}: null`));
     expect(failing("1k")).toEqual([]);
     expect(failing("08")).toEqual(named);
-    const answering = [];
-    for (const value of ["1", "0x1", "+1", "00", "0k", "2", "1k", "08", ""]) {
-      writeFileSync(config, `${own}[core]\nrepositoryFormatVersion = ${value}\n`);
-      const said = (await cases.ask(dir, ["rev-parse", "HEAD"]))?.toString().trim() ?? null;
-      expect(cases.repository(dir).resolveSync(["HEAD"])?.[0] ?? null, value).toBe(said);
-      answering.push(...(said === null ? [] : [value]));
+  });
+
+  it("opens the repository by its last format version, below 0 whatever its extensions, none at all on -1", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const config = `${dir}/.git/config`;
+    const own = readFileSync(config, "utf8").replace(/^\trepositoryformatversion.*\n|^\tbare.*\n/gm, "");
+    const opened = async (...versions: string[]) => {
+      const lines = versions.map((value) => `repositoryFormatVersion = ${value}\n`).join("");
+      const says: string[] = [];
+      for (const rest of ["", "bare = true\n", "[extensions]\nnosuch = 1\n", "[extensions]\nobjectFormat = sha256\n"]) {
+        writeFileSync(config, `${own}[core]\n${lines}${rest}`);
+        const name = `${versions.join()} ${rest}`;
+        const git = await cases.ask(dir, ["rev-parse", "--is-bare-repository", "--show-object-format"]);
+        const said = git === null ? "fails" : git.toString().trim().replace("\n", " ");
+        const info = cases.repository(dir).infoSync();
+        expect(info ? `${info.bare} ${info.objectFormat}` : "fails", name).toBe(said);
+        const id = (await cases.ask(dir, ["rev-parse", "HEAD"]))?.toString().trim() ?? null;
+        expect(cases.repository(dir).resolveSync(["HEAD"])?.[0] ?? null, name).toBe(id);
+        says.push(said);
+      }
+      return says.join("|");
+    };
+
+    const none = "false sha1|false sha1|false sha1|false sha1";
+    const below = "false sha1|true sha1|false sha1|false sha256";
+    expect([await opened(), await opened("-1"), await opened("1", "-1")]).toEqual([none, none, none]);
+    expect([await opened("-2"), await opened("-1k")]).toEqual([below, below]);
+    for (const zero of [["0"], ["00"], ["0k"], ["2", "0"]]) {
+      expect(await opened(...zero), zero.join()).toBe("false sha1|true sha1|false sha1|fails");
     }
-    expect(answering).toEqual(["1", "0x1", "+1", "00", "0k"]);
+    for (const one of [["1"], ["0x1"], ["+1"], ["5", "1"]]) {
+      expect(await opened(...one), one.join()).toBe("false sha1|true sha1|fails|false sha256");
+    }
+    for (const refused of [["2"], ["1k"], ["0", "2"], ["08"], ["x", "0"], [""]]) {
+      expect(await opened(...refused), refused.join()).toBe("fails|fails|fails|fails");
+    }
   });
 });
