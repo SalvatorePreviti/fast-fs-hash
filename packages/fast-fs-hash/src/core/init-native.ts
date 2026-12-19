@@ -76,8 +76,6 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   pwd: string | undefined;
   /** GIT_INDEX_FILE. */
   indexFile: string | undefined;
-  /** Whether git reads refs/replace; `null`: it reads other refs in their place. */
-  replaced: boolean | null;
   /** TZ. */
   timeZone: string | undefined;
   /** `undefined`: not one of them is set, as nearly always. */
@@ -96,6 +94,15 @@ export interface NativeGitRareEnv {
   objects: string | undefined;
   /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
   alternates: string | undefined;
+  /** GIT_GRAFT_FILE. */
+  graftFile: string | undefined;
+  /** GIT_SHALLOW_FILE. */
+  shallowFile: string | undefined;
+  /** GIT_REPLACE_REF_BASE; `null`: git replaces no object. */
+  replaceBase: string | null | undefined;
+  /** GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, empty for one not set;
+   *  `undefined`: none is. */
+  pathspecs: readonly string[] | undefined;
   /** GIT_TEST_DATE_NOW. */
   dateNow: string | undefined;
   /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's. */
@@ -167,9 +174,11 @@ export type NativeGitChangesArgs = [
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
   renames: boolean,
+  /** As git takes them; `undefined`, or none: every path. Not beside `folders`. */
+  pathspecs: readonly string[] | undefined,
 ];
 
-/** One gitDiff call's, `folders` names from the top. */
+/** One gitDiff call's. */
 export type NativeGitDiffArgs = [
   /** `undefined` = HEAD. */
   from: string | undefined,
@@ -185,8 +194,8 @@ export type NativeGitDiffArgs = [
   renames: boolean,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
-  /** Whether refs or history may be read elsewhere: then only full ids of the repository's hash answer. */
-  historyElsewhere: boolean,
+  /** As {@link NativeGitChangesArgs}'. */
+  pathspecs: readonly string[] | undefined,
 ];
 
 /** One gitShortId call's. */
@@ -194,8 +203,6 @@ export type NativeGitShortIdArgs = [
   revision: string,
   /** 0 = `core.abbrev`'s. */
   length: number,
-  /** As {@link NativeGitDiffArgs}'. */
-  historyElsewhere: boolean,
 ];
 
 /** What gitInfo gives: folders absolute and `/`-separated, `top` null without a work tree. */

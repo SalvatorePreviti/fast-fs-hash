@@ -37,6 +37,14 @@ function configOf(env: GitVariables): string[] | null | undefined {
   return config;
 }
 
+/** {@link NativeGitRareEnv.pathspecs}. */
+function pathspecsOf(env: GitVariables): string[] | undefined {
+  const { GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS, GIT_ICASE_PATHSPECS } = env;
+  return GIT_LITERAL_PATHSPECS || GIT_GLOB_PATHSPECS || GIT_NOGLOB_PATHSPECS || GIT_ICASE_PATHSPECS
+    ? [GIT_LITERAL_PATHSPECS ?? "", GIT_GLOB_PATHSPECS ?? "", GIT_NOGLOB_PATHSPECS ?? "", GIT_ICASE_PATHSPECS ?? ""]
+    : undefined;
+}
+
 /** What git finds its config and its ignore files by, and what bounds its search for the work tree. */
 export function gitEnv(env: GitVariables): NativeGitEnv {
   return {
@@ -62,8 +70,6 @@ export interface GitRepositoryEnv {
   readonly attributesElsewhere: boolean;
   /** `GIT_ATTR_SOURCE`, or `GIT_BASENAME_FACTOR`, by which renames are scored: a diff may differ. */
   readonly diffElsewhere: boolean;
-  /** Other parents of a commit than those read here. */
-  readonly historyElsewhere: boolean;
 }
 
 function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
@@ -75,14 +81,32 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
   const dateNow = env.GIT_TEST_DATE_NOW;
   const otherOwner = env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
   const sudoUser = env.SUDO_UID;
-  const set = commonDir ?? configFile ?? refStorage ?? objects ?? alternates ?? dateNow ?? otherOwner ?? sudoUser;
+  const graftFile = env.GIT_GRAFT_FILE;
+  const shallowFile = env.GIT_SHALLOW_FILE;
+  const noReplace = env.GIT_NO_REPLACE_OBJECTS;
+  const replaceBase = noReplace === undefined ? env.GIT_REPLACE_REF_BASE : null;
+  const pathspecs = pathspecsOf(env);
+  const places = commonDir ?? configFile ?? refStorage ?? objects ?? alternates ?? graftFile ?? shallowFile;
+  const set = places ?? noReplace ?? replaceBase ?? pathspecs ?? dateNow ?? otherOwner ?? sudoUser;
   return set === undefined
     ? undefined
-    : { commonDir, configFile, refStorage, objects, alternates, dateNow, otherOwner, sudoUser };
+    : {
+        commonDir,
+        configFile,
+        refStorage,
+        objects,
+        alternates,
+        graftFile,
+        shallowFile,
+        replaceBase,
+        pathspecs,
+        dateNow,
+        otherOwner,
+        sudoUser,
+      };
 }
 
 export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
-  const replaced = env.GIT_NO_REPLACE_OBJECTS === undefined;
   return {
     native: {
       ...gitEnv(env),
@@ -90,12 +114,10 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       workTree: env.GIT_WORK_TREE,
       pwd: env.PWD,
       indexFile: env.GIT_INDEX_FILE,
-      replaced: replaced && env.GIT_REPLACE_REF_BASE !== undefined ? null : replaced,
       timeZone: env.TZ,
       rare: rareEnv(env),
     },
     attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
     diffElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,
-    historyElsewhere: env.GIT_GRAFT_FILE !== undefined || env.GIT_SHALLOW_FILE !== undefined,
   };
 }

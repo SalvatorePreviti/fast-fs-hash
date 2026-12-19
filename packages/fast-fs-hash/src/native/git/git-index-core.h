@@ -133,7 +133,8 @@ namespace fast_fs_hash {
 
     /** Puts in place of each folder held as one entry that `wants(name)`, `/` at its end, what `keep` takes of its
      *  tree, marked skip-worktree as git does. `storeOf()`: the objects, or null, asked once one is wanted. False when
-     *  a tree does not read: that folder stays one entry, `keep` asked of it whatever it answers. */
+     * a tree does not read: its folder stays one entry, whatever `keep` answers of it; past git's depth, every folder.
+     */
     template <typename StoreOf, typename Wants, typename Keep = GitIndexAll>
     bool expand(const StoreOf & storeOf, const Wants & wants, const Keep & keep = {}) {
       struct Open {
@@ -151,10 +152,7 @@ namespace fast_fs_hash {
       const auto enter = [&](const uint8_t * oid) {
         GitObjectStore * const objects = storeOf();
         GitObject tree;
-        if (
-          objects == nullptr || open.size() > GIT_TREE_DEPTH_MAX || !objects->read(oid, tree) ||
-          tree.type != GIT_OBJECT_TREE
-        ) {
+        if (objects == nullptr || !objects->read(oid, tree) || tree.type != GIT_OBJECT_TREE) {
           return false;
         }
         const uint8_t * const at = tree.bytes.get();
@@ -197,6 +195,9 @@ namespace fast_fs_hash {
           name += file.name;
           name.append(file.mode == GIT_MODE_FOLDER ? 1 : 0, '/');
           const bool opens = file.mode == GIT_MODE_FOLDER && wants(std::string_view(name));
+          if (opens && open.size() > GIT_TREE_DEPTH_MAX) [[unlikely]] {
+            return false;  // all at once: each folder on the way may hold itself more than once
+          }
           if (opens && enter(file.oid)) {
             continue;
           }

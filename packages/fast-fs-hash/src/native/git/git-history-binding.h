@@ -1,6 +1,6 @@
 /**
  * git-history-binding.h — revisions, objects, trees and history asked of a GitRepository. Each call takes the handle,
- * whether refs/replace is read, then its own arguments, and gives bytes, or null where git fails or only git can tell.
+ * then its own arguments, and gives bytes, or null where git fails or only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_HISTORY_BINDING_H
@@ -31,7 +31,7 @@ namespace fast_fs_hash {
   /** A repository open for questions about its history. */
   class GitHistoryRepository : NonCopyable {
    public:
-    /** False where git opens none for `command` (GIT_LOG and the like), or reads other objects than the ids name. */
+    /** False where git opens none for `command` (GIT_LOG and the like). */
     bool open(GitRepository & repository, uint16_t command) {
       if (
         !this->opened_.open(repository, repository.open(GitConfigFiles::FORMAT)) ||
@@ -40,7 +40,7 @@ namespace fast_fs_hash {
         return false;
       }
       this->revisions_ = std::make_unique<GitRevisions>(repository, this->opened_);
-      return this->revisions_->open();
+      return true;
     }
 
     GitObjectStore & objects() const noexcept { return *this->opened_.store; }
@@ -91,6 +91,7 @@ namespace fast_fs_hash {
       git.refs().expect(names.size());
       for (const std::string & name : names) {
         uint8_t oid[GIT_OID_MAX];
+        git.commits().forget();  // each is asked of git apart
         const GitFound found = git.revisions().resolve(name, oid);
         if (found == GitFound::YES) {
           git_append_hex_(out, oid, git.objects().oidSize());
@@ -109,6 +110,7 @@ namespace fast_fs_hash {
       for (const std::string & name : names) {
         uint8_t oid[GIT_OID_MAX];
         GitObject object;
+        git.commits().forget();  // each is asked of git apart
         GitFound found = git.revisions().resolve(name, oid);
         if (found == GitFound::YES && (out.size() > GIT_OBJECT_MAX || !git.objects().read(oid, object))) {
           found = git.commits().missing(oid);
@@ -127,13 +129,18 @@ namespace fast_fs_hash {
 
   /** (…, revision, recursive, folders[] or undefined): git ls-tree's records. */
   static GitHistoryQuery git_tree_call_(const Napi::CallbackInfo & info) {
-    return [name = git_text_(info[GIT_HISTORY_ASKED]),
-            recursive = info[GIT_HISTORY_ASKED + 1].ToBoolean().Value(),
-            everything = !info[GIT_HISTORY_ASKED + 2].IsArray(),
-            folders = git_texts_(info[GIT_HISTORY_ASKED + 2])](const GitHistoryRepository & git, std::string & out) {
+    const Napi::Value names = info[GIT_HISTORY_ASKED + 2];
+    const bool recursive = info[GIT_HISTORY_ASKED + 1].ToBoolean();
+    bool everything = false;
+    std::vector<std::string> folders = git_only_folders_(names, everything);
+    // The top beside other names: git enters the folders on their way
+    const bool told = recursive || !everything || !names.IsArray() || names.As<Napi::Array>().Length() == 1;
+    return [name = git_text_(info[GIT_HISTORY_ASKED]), recursive, everything, told, folders = std::move(folders)](
+             const GitHistoryRepository & git, std::string & out
+           ) {
       uint8_t oid[GIT_OID_MAX];
       GitObject tree;
-      return git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
+      return told && git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
         git.revisions().peel(oid, GIT_OBJECT_TREE, tree) == GitFound::YES &&
         GitTreeList(git.objects(), recursive, everything, folders).run(std::move(tree), out);
     };

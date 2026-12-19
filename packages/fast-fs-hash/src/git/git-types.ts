@@ -55,7 +55,7 @@ export interface GitRepositoryInfo {
  * - `"tracked"`: anything but a file (a folder, the top too, a symlink, a FIFO) or a path gone, entries below it
  *   (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
- *   has no entry for; a submodule git fails on or that replaces objects; neither on disk nor in the index; below a
+ *   has no entry for; a submodule git fails on; neither on disk nor in the index; below a
  *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
  *   FIFO with no entry below it; in a folder the user may not enter or, not in the index, may not list; a file that
  *   changes at each of three reads; the index, or what decides the file's attributes, cannot be read; or git fails on a
@@ -142,6 +142,11 @@ export interface GitChangesOptions {
   /** Files and folders to compare, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..`
    *  and empty parts taken off as git does). None (`[]`) compares nothing. Default everything. */
   folders?: readonly string[] | undefined;
+  /** Git's pathspecs, what comes after `--` in `git status`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
+   *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
+   *  everything. Not beside `folders`. Default everything. See {@link GitRepository.changes} for what has no answer,
+   *  and for a sparse index. */
+  pathspecs?: readonly string[] | undefined;
   /** `true`: the renames `git status` finds without being asked, as `status.renames`, else `diff.renames`, and the
    *  same two's `renameLimit` have it: none under `false`, copies too under `copies`. An entry renamed (`R`) or copied
    *  (`C`) has one more name and NUL after its own: what it was. Default `false`, `--no-renames`, where these
@@ -236,6 +241,11 @@ export interface GitDiffOptions {
    *  empty parts taken off as git does); one ending in `/` is a folder alone. None (`[]`) lists nothing. Default
    *  everything. */
   folders?: readonly string[] | undefined;
+  /** Git's pathspecs, what comes after `--` in `git diff`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
+   *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
+   *  everything. A rename is told only where both its names are asked for. Not beside `folders`. Default everything.
+   *  See {@link GitRepository.diff} for what has no answer, and {@link GitRepository.changes} for a sparse index. */
+  pathspecs?: readonly string[] | undefined;
 }
 
 /** Options for {@link GitRepository.shortId}. */

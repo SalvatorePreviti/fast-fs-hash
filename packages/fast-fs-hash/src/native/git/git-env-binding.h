@@ -15,6 +15,22 @@
 
 namespace fast_fs_hash {
 
+  /** GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, each "" when not set. */
+  inline GitPathspecEnv git_pathspec_env_(const Napi::Array & set) {
+    GitPathspecEnv pathspecs;
+    bool * const flags[]{&pathspecs.literal, &pathspecs.glob, &pathspecs.noglob, &pathspecs.icase};
+    for (uint32_t i = 0; i < std::size(flags); ++i) {
+      const Napi::Value text = set.Get(i);
+      const std::optional<bool> truth =
+        git_config_truth_(text.IsString() ? text.As<Napi::String>().Utf8Value() : std::string());
+      *flags[i] = truth.value_or(false);
+      pathspecs.refused = pathspecs.refused || !truth;
+    }
+    pathspecs.refused = pathspecs.refused || (pathspecs.glob && pathspecs.noglob) ||
+      (pathspecs.literal && (pathspecs.glob || pathspecs.icase));
+    return pathspecs;
+  }
+
   /** `value`'s home, xdgConfigHome, configGlobal and configSystem (absent: unset), noSystem, attrNoSystem, path,
    *  developerDir and ceilings; anything but a string is unset, as the JS spells an unset variable "", but for the
    *  places of the repository, where git fails on "". The system files are git's (git_system_files_ finds them).
@@ -39,7 +55,6 @@ namespace fast_fs_hash {
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
     const std::string noSystem = str(value.Get("noSystem"));
-    const Napi::Value replaced = value.Get("replaced");  // absent: git reads refs/replace
     GitEnv env{
       .home = str(value.Get("home")),
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
@@ -52,7 +67,6 @@ namespace fast_fs_hash {
       .gitDir = place(value.Get("gitDir")),
       .workTree = place(value.Get("workTree")),
       .indexFile = place(value.Get("indexFile")),
-      .replaced = replaced.IsNull() ? std::nullopt : std::optional(!replaced.IsBoolean() || replaced.ToBoolean()),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_truth_(noSystem).value_or(false),
@@ -70,6 +84,16 @@ namespace fast_fs_hash {
       env.dateNow = given(rare.Get("dateNow"));
       env.otherOwner = str(rare.Get("otherOwner"));
       env.sudoUser = str(rare.Get("sudoUser"));
+      env.graftFile = place(rare.Get("graftFile"));
+      env.shallowFile = place(rare.Get("shallowFile"));
+      if (const Napi::Value base = rare.Get("replaceBase"); base.IsNull()) {  // absent: git's own
+        env.replaceBase.reset();
+      } else if (base.IsString()) {
+        env.replaceBase = str(base);
+      }
+      if (const Napi::Value flags = rare.Get("pathspecs"); flags.IsArray()) {
+        env.pathspecs = git_pathspec_env_(flags.As<Napi::Array>());
+      }
     }
 #ifdef _WIN32
     // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for

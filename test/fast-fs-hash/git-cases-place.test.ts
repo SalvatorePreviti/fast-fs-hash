@@ -744,6 +744,21 @@ describe("GitRepository where the environment names another repository's parts",
     }
   });
 
+  it.runIf(gitIs(56))("reads an object for another by the refs of a ref storage", async () => {
+    const { own, other } = pair();
+    cases.git(own, "config", "--unset", "includeIf.onbranch:main.path");
+    cases.git(other, "replace", "HEAD:f", "HEAD:d/x");
+    const id = cases.git(other, "rev-parse", "HEAD:f").toString().trim();
+    const read: (string | undefined)[] = [];
+    for (const env of [cases.env, { ...cases.env, GIT_REFERENCE_BACKEND: `files://${other}/.git` }]) {
+      const said = await cases.ask(own, ["cat-file", "blob", id], env);
+      const object = cases.repository(own, env).readSync([id])?.[0];
+      expect(object?.data.toString(), env.GIT_REFERENCE_BACKEND).toBe(said?.toString());
+      read.push(said?.toString());
+    }
+    expect(read[0]).not.toBe(read[1]);
+  });
+
   it.runIf(gitIs(56))(
     "answers no ref of a ref storage where git crashes, its git directory a linked one named by no path",
     async () => {

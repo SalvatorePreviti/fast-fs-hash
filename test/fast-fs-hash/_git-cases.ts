@@ -68,7 +68,7 @@ const UNTRACKED_FORMS: readonly GitUntrackedOptions[] = [
 
 const UNTRACKED_MODES: readonly GitUntrackedMode[] = ["all", "normal", "no"];
 
-const pathspecs = (folders: readonly string[] | undefined): string[] =>
+const literals = (folders: readonly string[] | undefined): string[] =>
   folders === undefined ? [] : ["--", ...folders.map((name) => `:(top,literal)${name}`)];
 
 const namesOf = (listed: Buffer): string[] => listed.toString().split("\0").slice(0, -1);
@@ -269,7 +269,7 @@ export class GitCases {
     const forms = [options, { ...options, stage: true }];
     const says = await Promise.all(
       forms.map((form) =>
-        this.ask(dir, ["ls-files", "-z", ...(form.stage ? ["-s"] : []), ...pathspecs(options.folders)], env),
+        this.ask(dir, ["ls-files", "-z", ...(form.stage ? ["-s"] : []), ...literals(options.folders)], env),
       ),
     );
     const repository = this.repository(root, env);
@@ -303,20 +303,22 @@ export class GitCases {
   public async expectChanges(
     dir: string,
     folders?: readonly string[],
-    asked: Asked & { readonly renames?: boolean } = {},
+    asked: Asked & { readonly renames?: boolean; readonly pathspecs?: readonly string[] } = {},
   ): Promise<string[]> {
-    const { root = dir, env = this.env, renames = false } = asked;
-    const status = ["--literal-pathspecs", "status", "--porcelain", "-z", ...(renames ? [] : ["--no-renames"])];
+    const { root = dir, env = this.env, renames = false, pathspecs } = asked;
+    const literal = pathspecs === undefined ? ["--literal-pathspecs"] : [];
+    const status = [...literal, "status", "--porcelain", "-z", ...(renames ? [] : ["--no-renames"])];
+    const names = pathspecs ?? folders ?? [];
     const says = await Promise.all(
       UNTRACKED_MODES.map((untracked) =>
-        this.ask(dir, [...status, `--untracked-files=${untracked}`, "--", ...(folders ?? [])], env),
+        this.ask(dir, [...status, `--untracked-files=${untracked}`, "--", ...names], env),
       ),
     );
     const repository = this.repository(root, env);
     const rows = (lists: readonly (Buffer | null)[]) =>
       lists.map((list, i) => [UNTRACKED_MODES[i], list && namesOf(list)]);
-    const ours = UNTRACKED_MODES.map((untracked) => repository.changesSync({ untracked, folders, renames }));
-    expect(rows(ours), `changes in ${folders?.join() ?? "every folder"}`).toEqual(rows(says));
+    const ours = UNTRACKED_MODES.map((untracked) => repository.changesSync({ untracked, folders, pathspecs, renames }));
+    expect(rows(ours), `changes in ${pathspecs?.join(" ") ?? folders?.join() ?? "every folder"}`).toEqual(rows(says));
     return says[0] ? namesOf(says[0]) : [];
   }
 
@@ -336,18 +338,20 @@ export class GitCases {
   /** `env` with a copy of the index of `dir`, its `untracked` files in it by `git add --intent-to-add`. */
   async #copied(dir: string, env: Env, untracked: boolean): Promise<Env> {
     const copy = `${this.dir}/index-${this.#made++}`;
-    const index = `${this.git(dir, "rev-parse", "--absolute-git-dir")}/index`;
+    const own = { ...env, GIT_INDEX_FILE: copy };
+    const gitDir = await this.ask(dir, ["rev-parse", "--absolute-git-dir"]);
+    const index = `${gitDir!.toString().trimEnd()}/index`;
     if (existsSync(index)) {
       cpSync(index, copy, { preserveTimestamps: true }); // the files as new as the index are told by its time
     }
-    const own = { ...env, GIT_INDEX_FILE: copy };
     if (!untracked) {
       return own;
     }
     const names = (await this.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], own))!.toString();
     if (names !== "") {
       const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add"];
-      const added = await this.ask(dir, [...add, "--pathspec-from-file=-", "--pathspec-file-nul"], own, names);
+      const literal = Object.fromEntries(Object.entries(own).filter(([key]) => !key.endsWith("_PATHSPECS")));
+      const added = await this.ask(dir, [...add, "--pathspec-from-file=-", "--pathspec-file-nul"], literal, names);
       expect(added, "git add --intent-to-add").not.toBeNull();
     }
     return own;
@@ -555,11 +559,11 @@ function untrackedArgs(form: GitUntrackedOptions, folders: readonly string[] | u
   if (form.directory) {
     args.push("--directory");
   }
-  return args.concat(pathspecs(folders));
+  return args.concat(literals(folders));
 }
 
 export function diffArgs(options: GitDiffOptions): string[] {
-  const { from = "HEAD", mergeBase, to, format = "raw", filter, renames, folders } = options;
+  const { from = "HEAD", mergeBase, to, format = "raw", filter, renames, folders, pathspecs } = options;
   const flags =
     format === "raw-numstat"
       ? ["--raw", "--numstat"]
@@ -574,7 +578,7 @@ export function diffArgs(options: GitDiffOptions): string[] {
   if (typeof to === "object") {
     args.push("--cached");
   }
-  return args.concat(from, typeof to === "string" ? to : [], folders === undefined ? "--" : pathspecs(folders));
+  return args.concat(from, typeof to === "string" ? to : [], "--", pathspecs ?? literals(folders).slice(1));
 }
 
 /** git diff -U0's arguments for the options, its hunk headers the hunks format's. */

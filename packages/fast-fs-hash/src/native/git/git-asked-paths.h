@@ -23,7 +23,8 @@ namespace fast_fs_hash {
    *  whose target names the top uncomposed, or a folder below it, leads outside. */
   class GitAskedPaths : NonCopyable {
    public:
-    /** `top`: the work tree's, its links followed, composed; `spelled`: as take() is to spell it. */
+    /** `top`: the work tree's, its links followed, composed, a root without its `/`; `spelled`: as take() is to spell
+     *  it. */
     GitAskedPaths(const std::string & top, const std::string & spelled, bool fold, bool precompose) :
       top_(top), spelled_(spelled), fold_(fold), composer_(precompose) {}
 

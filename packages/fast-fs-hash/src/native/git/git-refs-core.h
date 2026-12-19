@@ -11,11 +11,11 @@
 #include "git/git-config-core.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
+#include "git/git-objects-core.h"
 #include "git/git-packed-refs-core.h"
 #include "git/git-ref-rules-core.h"
 #include "git/git-reflog-core.h"
 #include "git/git-reftable-core.h"
-#include "git/git-untracked-core.h"
 
 #include <algorithm>
 #include <array>
@@ -268,6 +268,53 @@ namespace fast_fs_hash {
         this->append_(at, this->follow_(held ? this->read(at) : this->readPacked_(at)), out);
       }
       at += '/';
+      const std::string_view all = std::string_view(at).substr(0, at.size() - (below ? 0 : 1));
+      const auto take = [&](std::string_view name, const GitResolvedRef & ref, bool valid) {
+        if (valid) {
+          this->append_(name, ref, out);
+        }
+      };
+      this->each_(at, all, loose, take, nullptr);
+    }
+
+    /** What the refs below `at` (GIT_REPLACE_REF_BASE; empty: every ref) have git read in other objects' place into
+     *  `out`; false where git fails on them, as on a base not ending in `/`. `none`: each_'s, for that `at`. */
+    bool replacements(std::string at, GitReplacements & out, GitFileStamp & none) {
+      at = at.empty() ? "refs/" : std::move(at);
+      if (!at.ends_with('/')) {
+        return false;
+      }
+      at.pop_back();
+      if (!git_ref_name_valid_(at) || !(at == "refs" || at.starts_with("refs/")) || !this->composer_.compose(at)) {
+        return true;
+      }
+      const size_t oidSize = this->hexSize_ / 2;
+      const bool loose = this->asSpelled_(at);
+      at += '/';
+      const auto take = [&](std::string_view name, const GitResolvedRef & ref, bool valid) {
+        uint8_t of[GIT_OID_MAX];
+        uint8_t by[GIT_OID_MAX];
+        const std::string_view last = name.substr(name.rfind('/') + 1, this->hexSize_);  // git reads no further
+        if (ref.kind != GitRefValue::Kind::ABSENT && git_parse_oid_(last, oidSize, of)) {
+          const bool named = valid && ref.kind == GitRefValue::Kind::OID;
+          out.add(of, named && git_parse_oid_(ref.oid, oidSize, by) ? by : nullptr, oidSize);
+        }
+      };
+      this->each_(at, at, loose, take, &none);
+      return !this->failed_;
+    }
+
+    /** How many names are to be asked, for the packed refs to be read accordingly. */
+    void expect(size_t names) noexcept { this->packed_.expect(names); }
+
+   private:
+    using Own = std::pair<std::string, GitRefValue>;
+
+    /** Calls `take` with each ref below the folder `at`, in the order of their names, and whether git lists its name.
+     *  `all`: what git searches packed-refs for, `at` or that without its slash. `loose`: asSpelled_(at). `none`: the
+     *  stamp of a packed-refs known to hold none of them, which is not read then; set to that of one so found. */
+    template <typename Take>
+    void each_(const std::string & at, std::string_view all, bool loose, const Take & take, GitFileStamp * none) {
       std::vector<Own> own;
       std::unique_ptr<GitRefStack> stack;
       if (this->reftable_) {
@@ -297,7 +344,7 @@ namespace fast_fs_hash {
       auto next = resolved.begin();
       const auto before = [&](std::string_view name) {  // whether name is one of them
         while (next != resolved.end() && next->first < name) {
-          this->append_(next->first, next->second, out);
+          take(next->first, next->second, git_ref_name_valid_(next->first));
           ++next;
         }
         return next != resolved.end() && next->first == name;
@@ -308,39 +355,43 @@ namespace fast_fs_hash {
                           [&](std::string_view name, GitRefValue & value) {
                             if (!(this->linked_() && git_ref_per_worktree_(name))) {
                               before(name);
-                              this->append_(name, this->follow_(std::move(value)), out);
+                              take(name, this->follow_(std::move(value)), git_ref_name_valid_(name));
                             }
                           }
                         ) ||
           this->failed_;
-      } else {
+      } else if (
         // After the loose ones, as in read(): a ref git packs meanwhile is in one of the two.
-        this->failed_ = !this->packed_.refresh() || this->failed_;
+        const GitFileStamp stamp = git_stamp_(this->homes_.shared + "/packed-refs", false);
+        none == nullptr || stamp != *none || stamp.ctime != none->ctime  // one written in place may keep the rest
+      ) {
+        bool some = false;
+        this->failed_ = !this->packed_.refresh(stamp) || this->failed_;
         GitResolvedRef packed{.kind = GitRefValue::Kind::OID};
-        const std::string_view all = below ? at : std::string_view(at).substr(0, at.size() - 1);
         const bool read = this->packed_.each(all, [&](std::string_view name, std::string_view oid) {
           const bool valid = git_ref_name_valid_(name);
           if (!valid && !git_ref_name_safe_(name)) {
             return false;
           }
-          if (name.starts_with(at) && !before(name) && valid) {
-            this->failed_ = !git_take_oid_(oid, this->hexSize_, packed.oid) || this->failed_;
-            this->appendValid_(name, packed, out);
+          if (name.starts_with(at)) {
+            some = true;
+            if (!before(name)) {
+              this->failed_ = !git_take_oid_(oid, this->hexSize_, packed.oid) || this->failed_;
+              take(name, packed, valid);
+            }
           }
           return true;
         });
         this->failed_ = !read || this->failed_;
+        if (none != nullptr && !some && !this->failed_) {
+          *none = stamp;
+        }
       }
       for (; next != resolved.end(); ++next) {
-        this->append_(next->first, next->second, out);
+        take(next->first, next->second, git_ref_name_valid_(next->first));
       }
     }
 
-    /** How many names are to be asked, for the packed refs to be read accordingly. */
-    void expect(size_t names) noexcept { this->packed_.expect(names); }
-
-   private:
-    using Own = std::pair<std::string, GitRefValue>;
     /** What git puts before and after a name to find its ref. */
     struct Rule {
       std::string_view before;
@@ -433,14 +484,8 @@ namespace fast_fs_hash {
       return line;
     }
 
-    /** A listed ref's line, none for one git warns about and leaves out. */
+    /** A listed ref's line. */
     void append_(std::string_view name, const GitResolvedRef & ref, std::string & out) const {
-      if (git_ref_name_valid_(name)) {
-        this->appendValid_(name, ref, out);
-      }
-    }
-
-    void appendValid_(std::string_view name, const GitResolvedRef & ref, std::string & out) const {
       if (ref.kind != GitRefValue::Kind::OID || ref.oid.find_first_not_of('0') == std::string::npos) {
         return;
       }

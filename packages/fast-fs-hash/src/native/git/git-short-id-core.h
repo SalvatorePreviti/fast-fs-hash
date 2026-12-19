@@ -23,7 +23,6 @@ namespace fast_fs_hash {
   struct GitShortIdOptions {
     std::string revision;
     uint32_t length = 0;  // the least digits asked for; 0: core.abbrev's
-    bool historyElsewhere = false;  // as GitDiffOptions': only a full id answers
   };
 
   /** `value`, a core.abbrev git takes, as a count of digits; 0 for git's own scale. */
@@ -44,19 +43,12 @@ namespace fast_fs_hash {
     if (settings == nullptr || !repository.systemKnown()) {
       return false;
     }
-    // A full id is as short whatever object git reads for it: refs/replace is not asked
     const bool full = git_parse_oid_(options.revision, settings->oidSize(), oid);
-    if (
-      (!full && options.historyElsewhere) || !objects.open(repository, settings, !full) ||
-      !settings->opens(GIT_REV_PARSE)
-    ) {
+    if (!objects.open(repository, settings) || !settings->opens(GIT_REV_PARSE)) {
       return false;
     }
-    if (!full) {
-      GitRevisions revisions(repository, objects);
-      if (!revisions.open() || revisions.resolve(options.revision, oid) != GitFound::YES) {
-        return false;
-      }
+    if (!full && GitRevisions(repository, objects).resolve(options.revision, oid) != GitFound::YES) {
+      return false;
     }
     const size_t most = objects.oidSize * 2;
     size_t digits = 0;

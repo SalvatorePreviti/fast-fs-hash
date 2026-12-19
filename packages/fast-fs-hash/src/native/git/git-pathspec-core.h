@@ -1,0 +1,491 @@
+/**
+ * git-pathspec-core.h — git's pathspecs, what comes after `--` in git diff and git status, as these read and match them
+ * from the work tree's top.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_PATHSPEC_CORE_H
+#define _FAST_FS_HASH_GIT_PATHSPEC_CORE_H
+
+#include "core/NonCopyable.h"
+#include "core/glob.h"
+#include "git/GitRepository.h"
+#include "git/git-asked-paths.h"
+#include "git/git-files.h"
+#include "wildmatch.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace fast_fs_hash {
+
+  /** The pathspecs of one call. Once read, any thread may ask. */
+  class GitPathspecs : NonCopyable {
+   public:
+    /** How much of what a folder holds is asked for. */
+    enum class Share : uint8_t { NONE, SOME, ALL };  // SOME: maybe none
+
+    /** False where git fails, and for what is not covered: `attr:`, and `prefix:` past a wildcard or with `icase`.
+     *  `specs`: one at least. */
+    bool read(const std::vector<std::string> & specs, const GitSettings & settings, const GitPathspecEnv & env) {
+      if (env.refused) {
+        return false;
+      }
+      GitNameComposer composer(settings.config.precomposeUnicode);
+      this->items_.reserve(specs.size() + 1);
+      bool takes = false;
+      for (std::string spec : specs) {
+        if (spec.empty() || spec.find('\0') != std::string::npos || !composer.compose(spec)) {
+          return false;
+        }
+        Item item;
+        if (!parse_(spec, settings, env, item)) {
+          return false;
+        }
+        takes = takes || !item.excludes;
+        this->items_.push_back(std::move(item));
+      }
+      if (!takes) {
+        this->items_.emplace_back();  // all but those left out
+      }
+      this->findWithin_();
+      return true;
+    }
+
+    /** Whether they are the one that asks for everything, or more than one of it. */
+    bool everything() const noexcept {
+      return std::ranges::all_of(this->items_, [](const Item & item) {
+        return item.text.empty() && !item.excludes;
+      });
+    }
+
+    /** Whether an entry of an index is asked for; `gitlink`: a submodule's. */
+    bool matches(const std::string & name, bool gitlink) const {
+      return this->any_([&](const Item & item) {
+        return item.holds(name) || (gitlink && item.names(name)) || item.globs(name);
+      });
+    }
+
+    /** Whether an entry is as git compares two trees: in a folder whose name is the very text of a pathspec up to
+     * there, wildcards too (`app/[id]/` of `app/[id]/ *.ts`), only what comes after it is matched. */
+    bool matchesInTree(const std::string & name, bool gitlink) const {
+      const size_t folder = name.rfind('/') + 1;
+      return this->any_([&](const Item & item) {
+        if (item.holds(name) || (gitlink && item.names(name))) {
+          return true;
+        }
+        if (folder <= item.plain || !item.continues(name, folder)) {
+          return item.globs(name);
+        }
+        Item rest;
+        // Of one whose only wildcard is one `*` git passes over the next byte for it, the `*` in the folder's name or
+        // not
+        const bool skips = item.wild == Wild::END && item.text[item.plain + 1] != '*';
+        rest.text = (skips ? "*" : "") + item.text.substr(folder + (skips ? 1 : 0));
+        rest.fold = item.fold;
+        rest.glob = item.glob;
+        setWild_(rest);
+        return rest.globs(name.substr(folder));
+      });
+    }
+
+    /** How many of the entries below `folder`, `/` at its end or empty for the top, are asked for. */
+    Share below(const std::string & folder) const {
+      Share taken = Share::NONE;
+      bool excludes = false;
+      for (const Item & item : this->items_) {
+        const Share share = item.below(folder);
+        if (!item.excludes) {
+          taken = std::max(taken, share);
+        } else if (share == Share::ALL) {
+          return Share::NONE;
+        } else {
+          excludes = excludes || share == Share::SOME;
+        }
+      }
+      return excludes ? std::min(taken, Share::SOME) : taken;
+    }
+
+    /** What git status makes of the untracked `folder`, `/` at its end: ALL, one entry where a file in it is asked for;
+     *  SOME, entered for what may be. It matches the name with that `/`, and the best of its matches holds. */
+    Share untracked(const std::string & folder) const {
+      enum Rank : uint8_t { NO, BELOW_ONE, LEADS, GLOB, SAME };
+      Rank best = NO;
+      for (const Item & item : this->items_) {
+        const Rank rank = item.holds(folder)     ? (item.text.size() == folder.size() ? SAME : BELOW_ONE)
+          : item.globs(folder)                   ? GLOB
+          : !item.excludes && item.leads(folder) ? LEADS
+                                                 : NO;
+        if (item.excludes && rank != NO) {
+          return Share::NONE;
+        }
+        best = std::max(best, rank);
+      }
+      if (best == LEADS) {
+        return std::min(this->below(folder), Share::SOME);  // git opens it, for nothing where that is NONE
+      }
+      return best == NO ? Share::NONE : Share::ALL;
+    }
+
+    /** The folder all that is asked for lies in, `/` at its end, empty for the top: git status opens it by this name,
+     *  whatever the disk has it spelled as. */
+    const std::string & within() const noexcept { return this->within_; }
+
+   private:
+    /** Whether `takes` holds of one of the items, and of none that excludes. */
+    template <typename Takes>
+    bool any_(const Takes & takes) const {
+      bool taken = false;
+      for (const Item & item : this->items_) {
+        if ((item.excludes || !taken) && takes(item)) {
+          if (item.excludes) {
+            return false;
+          }
+          taken = true;
+        }
+      }
+      return taken;
+    }
+
+    enum class Wild : uint8_t {
+      NONE,
+      NEVER,  // brackets no name matches
+      ALL,  // any name
+      END,  // one that ends in `rest`
+      NAME,  // `pattern` against the last name
+      PATH,  // `pattern` against all
+      TEXT,  // wildmatch of `rest`, where a `*` crosses `/`
+    };
+
+    /** One pathspec. */
+    struct Item {
+      std::string text;
+      size_t plain = 0;  // its bytes before the first wildcard, equal in what it matches: the others are `wild`
+      Wild wild = Wild::NONE;
+      bool excludes = false;
+      bool fold = false;
+      bool glob = false;  // a `*` crosses no `/`
+      bool open = true;  // what it matches may lie at any depth below `steps`
+      std::vector<std::string> steps;  // the names of folders the wildcards lead through
+      IgnorePattern pattern;
+      std::string rest;
+
+      /** Whether the first `size` bytes of `name` and the text are the same. */
+      bool starts(const std::string & name, size_t size) const noexcept {
+        return watch_equal_n(this->text.data(), name.data(), size, this->fold);
+      }
+
+      /** Whether the text, taken as it is, is `name` or a folder above it. */
+      bool holds(const std::string & name) const noexcept {
+        const size_t size = this->text.size();
+        return size == 0 ||
+          (size <= name.size() && this->starts(name, size) &&
+           (size == name.size() || this->text.back() == '/' || name[size] == '/'));
+      }
+
+      /** Whether the text is `name` and a `/`. */
+      bool names(const std::string & name) const noexcept {
+        return this->text.size() == name.size() + 1 && this->text.back() == '/' && this->starts(name, name.size());
+      }
+
+      /** Whether the wildcards match `name`. */
+      bool globs(const std::string & name) const noexcept {
+        if (this->wild <= Wild::NEVER || name.size() < this->plain || !this->starts(name, this->plain)) {
+          return false;
+        }
+        const char * left = name.c_str() + this->plain;
+        const size_t size = name.size() - this->plain;
+        switch (this->wild) {
+          case Wild::NONE:
+          case Wild::NEVER: return false;
+          case Wild::ALL: return true;
+          case Wild::END:
+            return size >= this->rest.size() &&
+              watch_equal_n(left + size - this->rest.size(), this->rest.data(), this->rest.size(), this->fold);
+          case Wild::NAME: {
+            const size_t slash = std::string_view(left, size).rfind('/');
+            const size_t last = slash == std::string_view::npos ? 0 : slash + 1;
+            return this->pattern.matches(left + last, size - last, this->fold);
+          }
+          case Wild::PATH: return this->pattern.matches(left, size, this->fold);
+          case Wild::TEXT: break;
+        }
+        return ::wildmatch(this->rest.c_str(), left, this->fold ? WM_CASEFOLD : 0) == WM_MATCH;
+      }
+
+      /** Whether the text goes on from the folder in the first `size` bytes of `name`. */
+      bool continues(const std::string & name, size_t size) const noexcept {
+        return size <= this->text.size() && this->starts(name, size);
+      }
+
+      /** Whether git takes `folder`, not held, for one that may lead to a match: any the wildcards start in. */
+      bool leads(const std::string & folder) const noexcept {
+        return this->continues(folder, folder.size()) ||
+          (this->wild != Wild::NONE && folder.size() > this->plain && this->starts(folder, this->plain));
+      }
+
+      Share below(const std::string & folder) const {
+        if (this->holds(folder) || (this->wild == Wild::ALL && this->globs(folder))) {
+          return Share::ALL;
+        }
+        return this->continues(folder, folder.size()) ||
+            (this->wild > Wild::NEVER && this->leads(folder) && this->steps_(folder))
+          ? Share::SOME
+          : Share::NONE;
+      }
+
+      /** Whether the wildcards lead to what `folder` holds, longer than the plain bytes it starts with. */
+      bool steps_(const std::string & folder) const {
+        size_t at = this->plain;
+        for (const std::string & step : this->steps) {
+          const size_t end = folder.find('/', at);
+          if (end == std::string::npos) {
+            return true;
+          }
+          // wildmatch's flags are int macros
+          // NOLINTNEXTLINE(bugprone-signed-bitwise)
+          const int flags = WM_PATHNAME | (this->fold ? WM_CASEFOLD : 0);
+          if (step != "*" && ::wildmatch(step.c_str(), folder.substr(at, end - at).c_str(), flags) != WM_MATCH) {
+            return false;
+          }
+          at = end + 1;
+        }
+        return this->open || at == folder.size();
+      }
+    };
+
+    /** The words before a name. */
+    struct Magic {
+      bool top = false;
+      bool literal = false;
+      bool glob = false;
+      bool fold = false;
+      bool excludes = false;
+      int prefix = -1;  // below 0: none
+    };
+
+    /** `:(word,word)` taken off `spec`. */
+    static bool words_(std::string_view & spec, Magic & magic) {
+      for (size_t at = 2;;) {
+        const size_t end = spec.find_first_of(",)", at);
+        if (end == std::string_view::npos) {
+          return false;
+        }
+        const std::string_view word = spec.substr(at, end - at);
+        if (word.starts_with("prefix:")) {
+          const std::string number(word.substr(7));
+          char * past = nullptr;
+          magic.prefix = static_cast<int>(std::strtol(number.c_str(), &past, 10));
+          if (*past != '\0') {
+            return false;
+          }
+        } else if (word == "top") {
+          magic.top = true;
+        } else if (word == "literal") {
+          magic.literal = true;
+        } else if (word == "glob") {
+          magic.glob = true;
+        } else if (word == "icase") {
+          magic.fold = true;
+        } else if (word == "exclude") {
+          magic.excludes = true;
+        } else if (!word.empty() && word != "attr") {
+          return false;
+        }
+        at = end + 1;
+        if (spec[end] == ')') {
+          spec.remove_prefix(at);
+          return true;
+        }
+      }
+    }
+
+    /** `:` and its marks taken off `spec`. */
+    static bool marks_(std::string_view & spec, Magic & magic) {
+      size_t at = 1;
+      for (; at < spec.size() && spec[at] != ':'; ++at) {
+        if (spec[at] == '/') {
+          magic.top = true;
+        } else if (spec[at] == '!' || spec[at] == '^') {
+          magic.excludes = true;
+        } else if (std::string_view("\"#%&',-;<=>@_`~").find(spec[at]) != std::string_view::npos) {
+          return false;  // kept by git for others
+        } else {
+          break;
+        }
+      }
+      spec.remove_prefix(at + (at < spec.size() && spec[at] == ':' ? 1 : 0));
+      return true;
+    }
+
+    static bool parse_(std::string_view spec, const GitSettings & settings, const GitPathspecEnv & env, Item & item) {
+      Magic magic;
+      if (spec[0] == ':' && !env.literal && !(spec.starts_with(":(") ? words_(spec, magic) : marks_(spec, magic))) {
+        return false;
+      }
+      const bool glob = magic.glob || (env.glob && !magic.literal);
+      const bool literal = magic.literal || env.literal || (env.noglob && !magic.glob);
+      item.text = spec;
+      if ((literal && glob) || (!magic.top && magic.prefix < 0 && !place_(item.text, settings))) {
+        return false;
+      }
+      item.excludes = magic.excludes;
+      item.fold = magic.fold || env.icase;
+      item.glob = glob;
+      item.plain = item.text.size();
+      if (!literal) {
+        setWild_(item);
+      }
+      return magic.prefix <= 0 || (!item.fold && static_cast<size_t>(magic.prefix) <= item.plain);
+    }
+
+    /** `name` as git has it from the top: what normalizes it, or takes an absolute one by the top it leads to. */
+    static bool place_(std::string & name, const GitSettings & settings) {
+#ifdef _WIN32
+      std::ranges::replace(name, '\\', '/');  // git for Windows leaves no escape in one it normalizes
+#endif
+      if (!git_absolute_(name)) {
+        return git_normal_name_(name);
+      }
+      size_t root = name.find('/') + 1;  // `/` or `X:/`
+#ifdef _WIN32
+      if (name.starts_with("//")) {
+        const size_t share = name.find('/', name.find('/', 2) + 1);  // `//server/share/`, whole where it ends before
+        root = share < 3 || share == std::string::npos ? name.size() : share + 1;
+      }
+#endif
+      std::string rest = name.substr(root);
+      std::string top = settings.place->top;
+      if (!git_normal_name_(rest) || settings.top.empty() || settings.top != top) {
+        return false;
+      }
+      const bool folder = rest.ends_with('/');
+      rest.resize(rest.size() - (folder ? 1 : 0));
+      name.replace(root, std::string::npos, rest);
+      top.resize(top.size() - (top.ends_with('/') ? 1 : 0));  // a root's
+      GitNameComposer(settings.config.precomposeUnicode).compose(top);
+      if (!GitAskedPaths(top, top, settings.config.ignoreCase == 1, settings.config.precomposeUnicode).take(name)) {
+        return false;
+      }
+      name.erase(0, top.size() + 1);
+      name += folder && !name.empty() ? "/" : "";
+      return true;
+    }
+
+    /** The wildcards of `item`, its text and glob set. */
+    static void setWild_(Item & item) {
+      item.plain = std::min(item.text.find_first_of("*?[\\"), item.text.size());
+      const std::string_view wild = std::string_view(item.text).substr(item.plain);
+      if (wild.empty()) {
+        return;
+      }
+      item.wild = Wild::NEVER;
+      const size_t stars = std::min(wild.find_first_not_of('*'), wild.size());
+      if (stars == wild.size() ? !item.glob || stars > 1 : item.glob && (wild == "**/*" || wild == "**/**")) {
+        item.wild = Wild::ALL;
+        return;
+      }
+      if (!item.glob) {
+        if (stars != 0 && wild.find_first_of("*?[\\", stars) == std::string_view::npos) {
+          item.wild = Wild::END;
+          item.rest = wild.substr(stars);
+        } else if (IgnorePattern::normalize(wild, item.rest, false)) {
+          item.wild = Wild::TEXT;
+        }
+        return;
+      }
+      if (!item.pattern.parse(wild)) {
+        return;
+      }
+      item.wild = !item.pattern.anchored && wild.find('/') != std::string_view::npos ? Wild::NAME : Wild::PATH;
+      if (wild.find_first_of("[\\") != std::string_view::npos) {
+        return;  // a `/` may be in brackets
+      }
+      for (size_t at = 0;;) {
+        const size_t end = wild.find('/', at);
+        const std::string_view step = wild.substr(at, end - at);
+        item.open = step.find("**") != std::string_view::npos;
+        if (item.open || end == std::string_view::npos) {
+          return;
+        }
+        item.steps.emplace_back(step);
+        at = end + 1;
+      }
+    }
+
+    void findWithin_() {
+      const Item * first = nullptr;
+      size_t size = 0;
+      for (const Item & item : this->items_) {
+        if (item.excludes) {
+          continue;
+        }
+        const size_t plain = item.fold ? 0 : item.plain;
+        if (first == nullptr) {
+          first = &item;
+          size = plain;
+          continue;
+        }
+        size = std::min(size, plain);
+        const auto begin = first->text.begin();
+        size = static_cast<size_t>(
+          std::mismatch(begin, begin + static_cast<ptrdiff_t>(size), item.text.begin()).first - begin
+        );
+      }
+      this->within_.assign(first->text, 0, size);
+      this->within_.resize(this->within_.rfind('/') + 1);
+    }
+
+    std::vector<Item> items_;
+    std::string within_;
+  };
+
+  /** `specs` read into `out`, `asked` set to it unless they ask for everything; false as GitPathspecs::read. */
+  inline bool git_pathspecs_(
+    const std::vector<std::string> & specs,
+    const GitSettings & settings,
+    const GitPathspecEnv & env,
+    GitPathspecs & out,
+    const GitPathspecs *& asked
+  ) {
+    if (specs.empty()) {
+      return true;
+    }
+    if (!out.read(specs, settings, env)) {
+      return false;
+    }
+    asked = out.everything() ? nullptr : &out;
+    return true;
+  }
+
+  /** Pathspecs asked about the entries of an index, in their order: each folder once. */
+  class GitPathspecEntries : NonCopyable {
+   public:
+    explicit GitPathspecEntries(const GitPathspecs & specs) : specs_(specs), share_(specs.below(std::string())) {}
+
+    /** GitPathspecs::matches. */
+    bool hold(std::string_view name, bool gitlink) {
+      const std::string_view folder = name.substr(0, name.rfind('/') + 1);
+      if (folder != this->folder_) {
+        this->folder_ = folder;
+        this->share_ = this->specs_.below(this->folder_);
+      }
+      return this->share_ == GitPathspecs::Share::SOME ? this->specs_.matches(this->name_.assign(name), gitlink)
+                                                       : this->share_ == GitPathspecs::Share::ALL;
+    }
+
+   private:
+    const GitPathspecs & specs_;
+    GitPathspecs::Share share_;  // of the last entry's folder
+    std::string folder_;
+    std::string name_;
+  };
+
+}  // namespace fast_fs_hash
+
+#endif

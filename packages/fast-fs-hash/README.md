@@ -690,7 +690,10 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 The `env` option (default `process.env`, read at the construction and at `clear()`) is the environment git would run
 with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REFERENCE_BACKEND`, `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
-repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
+repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
+(what `git -c` hands the commands it runs) add to the files'. Objects replaced by `git replace`, grafts and shallow
+clones are followed as git follows them, with `core.useReplaceRefs`, `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`,
+`GIT_GRAFT_FILE` and `GIT_SHALLOW_FILE`.
 `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` may be relative, to where git is as it reads them, and
 `PWD` spells `root` for a `gitdir:` include where it names that folder.
 
@@ -715,7 +718,7 @@ There is no answer where
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
 environment's entries alone, so what is wrong with the user's goes unseen there; `config({ local: true })` reads what those
 files include too. `shortId`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of
-read it all, as every other method.
+read it all, as every other method, and so do the methods on revisions where an object is replaced.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.
@@ -747,8 +750,7 @@ to the top of the work tree through a link, as git takes them; through a link to
 
 Both give names from the top of the work tree in byte order, each ended by a NUL. A folder a sparse index holds as one
 entry is read from its tree, by `untracked` only where something is on disk at its name; `null` where such a tree is to
-be read and it is not there (a partial clone), the environment names a relative `GIT_OBJECT_DIRECTORY` or, unless
-`GIT_NO_REPLACE_OBJECTS` is set, the repository replaces any object (`git replace`) or `GIT_REPLACE_REF_BASE` is set:
+be read and it is not there (a partial clone) or the environment names a relative `GIT_OBJECT_DIRECTORY`:
 
 ```ts
 const names = (await repository.tracked({ folders: ["src"] }))?.toString().split("\0").slice(0, -1);
@@ -780,6 +782,7 @@ const dirty = changes && changes.length > 0; // null: ask git
 | ----------- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
 | `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                           |
 | `folders`   | everything | only these files and folders, literal names from the work tree's top, `.`, `..` and empty parts taken off as git does |
+| `pathspecs` | everything | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                |
 | `renames`   | `false`    | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it         |
 
 An entry is two letters, a space, a name and a NUL. With `renames`, one whose letters have an `R` (renamed) or, under
@@ -811,14 +814,16 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later       |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                       |
 | `folders`   | everything    | files and folders, literal names from the top, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
+| `pathspecs` | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git diff`; not beside `folders`                               |
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
 where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
-where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
-where against the work tree or the
-index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
-`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules), or where the content of a
+where there is no merge base or more than one, where against the index or the
+work tree under `core.sparseCheckout` lines are counted, or deleted files compared with added ones for `renames`, and
+the blob the index has of a changed file is replaced, where against the work tree or the index `from` is left out or
+`mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
+`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules, and for a pathspec with an empty part), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
@@ -829,6 +834,39 @@ a file so converted, and for a submodule checked out at the old side's commit wh
 lists it for `"hunks"`);
 `"hunks"` also where `diff.indentHeuristic` is false, and for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
+
+#### Git pathspecs
+
+`changes()` and `diff()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+work tree: a file, a folder (all below it) or a pattern, with any magic but `attr:`, long or short. Folders no pathspec
+leads to are not read.
+
+```ts
+const sources = await repository.diff({
+  from: "main",
+  untracked: true,
+  pathspecs: [":(glob)src/**/*.ts", ":(exclude)*.test.ts"],
+});
+```
+
+| Pathspec                       | Asks for                                                               |
+| ------------------------------ | ---------------------------------------------------------------------- |
+| `src`, `src/`                  | the folder and all below it (without the `/`, a file too)              |
+| `*.ts`, `src/*.ts`             | the names it matches at any depth: here `*` crosses `/`                |
+| `:(glob)src/**/*.ts`           | `*` stays in a name, `**` crosses folders                              |
+| `:(literal)a*b`                | a name, its `*`, `?` and `[` as they are                               |
+| `:(icase)readme*`              | in any case of ASCII letters                                           |
+| `:(exclude)*.lock`, `:!*.lock` | all the others ask for but these; everything but these where none asks |
+| `:(top)src`, `:/src`           | the same, `..`, `.` and `//` not resolved                              |
+
+`folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
+where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:`, and for a `prefix:`
+past the first wildcard or with `icase`, which are not covered. `changes()` is also `null` where it looks for untracked
+files by one with an empty part (`:(top)a//b`) and the folder before that part is there. `GIT_LITERAL_PATHSPECS`,
+`GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
+
+In a folder a sparse index holds as one entry, `pathspecs` and `folders` find what they name, as git does with
+`git -c index.sparse=false`; without it git matches only the entry: the folder's own name lists all in it, a name in it nothing.
 
 ### Dispose
 

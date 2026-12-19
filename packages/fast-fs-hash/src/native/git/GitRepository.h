@@ -118,6 +118,11 @@ namespace fast_fs_hash {
       return this->hasTree() && watch_root_covers(this->top, this->place->root) ? this->top : this->place->root;
     }
 
+    /** `file`, a path the environment gives, as git opens it once started; empty for none. */
+    std::string fromStart(const std::string & file) const {
+      return file.empty() ? file : git_path_from_(this->startedIn(), file);
+    }
+
     /** For the paths of one call, to be spelled as `spelled`; with hasTree(). */
     GitAskedPaths askedPaths() const {
       return {this->composed, this->spelled, this->config.ignoreCase == 1, this->config.precomposeUnicode};
@@ -200,7 +205,18 @@ namespace fast_fs_hash {
         return settings.place->gitDir + "/index";
       }
       const std::string & file = named.empty() ? *this->env.indexFile : named;
-      return file.empty() ? file : git_path_from_(enters ? settings.top : settings.startedIn(), file);
+      return enters && !file.empty() ? git_path_from_(settings.top, file) : settings.fromStart(file);
+    }
+
+    /** The stamp of the packed-refs last found to replace no object: one to open for each question costs more than the
+     *  rest of most. */
+    GitFileStamp unreplacing() {
+      const std::scoped_lock lock(this->unreplacingMutex_);
+      return this->unreplacing_;
+    }
+    void unreplacing(const GitFileStamp & stamp) {
+      const std::scoped_lock lock(this->unreplacingMutex_);
+      this->unreplacing_ = stamp;
     }
 
    private:
@@ -651,6 +667,8 @@ namespace fast_fs_hash {
     std::mutex mutex_;  // what the two below point at, and their reads
     Slot<GitPlace> place_;
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
+    std::mutex unreplacingMutex_;
+    GitFileStamp unreplacing_;
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */

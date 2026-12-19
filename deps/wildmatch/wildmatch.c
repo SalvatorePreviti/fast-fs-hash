@@ -50,9 +50,20 @@ extern "C" {
 
 #define check_flag(flags, opts) ((flags) & (opts))
 
+/* match()'s answers beside WM_MATCH and WM_NOMATCH: the last star reached tried
+ * every place left to it, so a star before it need not start again further on. */
+#define NO_LATER_NAME 2 /* A star within one name: so for those within one. */
+#define NO_LATER_PATH 3 /* A ** between slashes: so for every star. */
+
+static int match(const char *, const char *, int);
 static int rangematch(const char *, char, int, const char **);
 
 int wildmatch(const char *pattern, const char *string, int flags)
+{
+    return match(pattern, string, flags) == WM_MATCH ? WM_MATCH : WM_NOMATCH;
+}
+
+static int match(const char *pattern, const char *string, int flags)
 {
     const char *stringstart;
     const char *patternstart;
@@ -61,6 +72,7 @@ int wildmatch(const char *pattern, const char *string, int flags)
     char c, test;
     char match_slash = 0;
     int wild = 0;
+    int rest;
 
     /* WM_WILDSTAR implies WM_PATHNAME. */
     if (check_flag(flags, WM_WILDSTAR)) {
@@ -104,9 +116,11 @@ int wildmatch(const char *pattern, const char *string, int flags)
                         c = *++pattern;
                     }
                 }
-                if (c == '/' &&
-                        wildmatch(pattern+1, string, flags) == WM_MATCH) {
-                    return WM_MATCH;
+                if (c == '/') {
+                    rest = match(pattern+1, string, flags);
+                    if (rest == WM_MATCH || rest == NO_LATER_PATH) {
+                        return rest;
+                    }
                 } else if (c == 0) {
                     /* ** at the end matches everything */
                     return WM_MATCH;
@@ -130,26 +144,25 @@ int wildmatch(const char *pattern, const char *string, int flags)
                 }
                 if (check_flag(flags, WM_PATHNAME)) {
                     return (check_flag(flags, WM_LEADING_DIR) ||
-                        strchr(string, '/') == NULL ?  WM_MATCH : WM_NOMATCH);
+                        strchr(string, '/') == NULL ?  WM_MATCH : NO_LATER_NAME);
                 } else {
                     return WM_MATCH;
                 }
             } else if (c == '/') {
                 if (wild) {
                     slash = strchr(string, '/');
-                    if (!slash) {
-                        return WM_NOMATCH;
-                    }
                     while (slash) {
-                        if (wildmatch(pattern+1, slash+1, flags) == 0) {
-                            return WM_MATCH;
+                        rest = match(pattern+1, slash+1, flags);
+                        if (rest == WM_MATCH || rest == NO_LATER_PATH) {
+                            return rest;
                         }
                         slash = strchr(slash+1, '/');
                     }
+                    return match_slash ? NO_LATER_PATH : WM_NOMATCH;
                 } else {
                     if (check_flag(flags, WM_PATHNAME)) {
                         if ((string = strchr(string, '/')) == NULL) {
-                            return WM_NOMATCH;
+                            return NO_LATER_NAME;
                         }
                     }
                 }
@@ -158,13 +171,14 @@ int wildmatch(const char *pattern, const char *string, int flags)
             }
             /* General case, use recursion. */
             while ((test = *string) != EOS) {
-                if (!wildmatch(pattern, string, flags & ~WM_PERIOD))
-                    return WM_MATCH;
+                rest = match(pattern, string, flags & ~WM_PERIOD);
+                if (rest != WM_NOMATCH)
+                    return rest;
                 if (test == '/' && check_flag(flags, WM_PATHNAME))
                     break;
                 ++string;
             }
-            return WM_NOMATCH;
+            return NO_LATER_NAME;
         case '[':
             if (*string == EOS)
                 return WM_NOMATCH;
