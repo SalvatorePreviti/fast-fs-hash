@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -143,6 +145,20 @@ describe("GitRepository.isIgnored", () => {
     const lone = cases.init();
     cases.puts(lone, { "ownd/.gitignore": "*/\n" });
     expect(await cases.expectIgnored(lone, ["ownd", "ownd/", "gone/"])).toEqual(["ownd/"]);
+  });
+
+  it.skipIf(isWindows)("tells nothing of a folder whose .gitignore fails to be read, nor of what it holds", () => {
+    const dir = cases.init();
+    cases.puts(dir, { "a/.gitignore": "f\n", "a/f": "", top: "" });
+    const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
+    const args = [process.execPath, helper, JSON.stringify({ mode: "ignored-no-descriptor", dir })];
+    const r = spawnSync("sh", ["-c", 'ulimit -n 64 && exec "$0" "$1" "$2"', ...args], {
+      encoding: "utf8",
+      env: cases.env,
+      timeout: 20_000,
+    });
+
+    expect(JSON.parse(r.stdout)).toEqual([[null], [null], [true]]);
   });
 
   it("finds no rule in a file of UTF-16, with a mark or in big-endian order", async () => {
