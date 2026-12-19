@@ -210,6 +210,26 @@ namespace fast_fs_hash {
 #endif
   }
 
+  /** git_stamp_ of what `path` leads to, a folder too; its owner is a link's own, the one git asks for. */
+  inline GitFileStamp git_entry_stamp_(const std::string & path) {
+#ifndef _WIN32
+    struct stat st;
+    if (::lstat(path.c_str(), &st) != 0) {
+      return GitFileStamp();
+    }
+    if (!S_ISDIR(st.st_mode)) {
+      GitFileStamp stamp = S_ISLNK(st.st_mode) ? git_stamp_(path, false, true) : git_stamp_of_(st);
+      stamp.ctime = stamp.folder() ? static_cast<uint64_t>(st.st_uid) : stamp.ctime;
+      return stamp;
+    }
+    return git_folder_stamp_(
+      static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino), static_cast<uint64_t>(st.st_uid)
+    );
+#else
+    return git_stamp_(path, false, true);
+#endif
+  }
+
   /** Now, as GitFileStamp::mtime counts. */
   inline uint64_t git_now_() noexcept {
 #ifdef _WIN32
@@ -744,7 +764,13 @@ namespace fast_fs_hash {
     }
 
     /** git_real_folder_'s, with which folder that is. */
-    std::string folder(const std::string & path) { return this->answer_(Question::FOLDER, path).text; }
+    std::string folder(const std::string & path, GitFileStamp * stamp = nullptr) {
+      const auto & answer = this->answer_(Question::FOLDER, path);
+      if (stamp != nullptr) {
+        *stamp = answer.stamp;
+      }
+      return answer.text;
+    }
 
     /** git_realpath_'s. */
     std::string real(const std::string & path) { return this->answer_(Question::REAL, path).text; }
@@ -833,7 +859,7 @@ namespace fast_fs_hash {
       switch (question) {
         case Question::FILE: stamp = git_stamp_(path, false); break;
         case Question::OWN_FILE: stamp = git_stamp_(path, true); break;
-        case Question::ENTRY: stamp = git_stamp_(path, false, true); break;
+        case Question::ENTRY: stamp = git_entry_stamp_(path); break;
         case Question::STAT: stamp = git_stat_stamp_(path); break;
         case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
         case Question::REAL: text = git_realpath_(path); break;

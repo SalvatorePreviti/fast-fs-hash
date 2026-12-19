@@ -302,7 +302,8 @@ namespace fast_fs_hash {
       }
       auto found = std::make_shared<GitPlace>();
       GitPlace & place = *found;
-      place.root = place.reads.folder(this->asked);
+      GitFileStamp root;
+      place.root = place.reads.folder(this->asked, &root);
       if (place.root.empty()) {
         return nullptr;
       }
@@ -315,7 +316,7 @@ namespace fast_fs_hash {
         }
         static_cast<GitDirs &>(place) = std::move(*dirs);
         place.top = place.root;
-      } else if (!this->discover_(place)) {
+      } else if (!this->discover_(place, root)) {
         return nullptr;
       }
       if (this->env.commonDir && !this->sameCommon_(place)) {
@@ -368,7 +369,7 @@ namespace fast_fs_hash {
     /** The innermost repository at or above the root, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). The
      *  volumes it compares are not asked of `place.reads`: a stat a folder at each call, for a mount made in between.
      */
-    bool discover_(GitPlace & place) {
+    bool discover_(GitPlace & place, const GitFileStamp & rootStamp) {
       if (!this->env.acrossFilesystem) {
         return false;
       }
@@ -396,7 +397,8 @@ namespace fast_fs_hash {
           static_cast<GitDirs &>(place) = std::move(*dirs);
           place.treeless = treeless;
           place.top = treeless ? std::string() : folder.empty() ? "/" : folder;
-          return this->safe_(place, folder.empty() ? "/" : folder, dotGit, !treeless && !entry.folder());
+          const GitFileStamp known = length == root.size() ? rootStamp : GitFileStamp();
+          return this->safe_(place, folder.empty() ? "/" : folder, known, dotGit, entry);
         }
         const size_t slash = length == 0 ? std::string::npos : root.rfind('/', length - 1);
         if (slash == std::string::npos || (ceiling != 0 && slash <= ceiling)) {
@@ -414,18 +416,25 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Whether git goes into the repository it found at `folder`, by that itself where `place` is treeless, else by the
-     *  `dotGit` there, a file if `named`: it is the user's, or the config lets it (setup.c ensure_valid_ownership). Of
-     * a kept one a new owner is seen where a folder `place.reads` asks of has it, the top only where that is the root.
+    /** Whether git goes into the repository found at `folder`, itself the git directory or with `dotGit`: it is the
+     *  user's, or the config lets it (setup.c ensure_valid_ownership). `known`, `entry`: their stamps, the first where
+     *  taken. A kept one sees a new owner of a folder `place.reads` asks of, so of the top only where it is the root.
      */
-    bool safe_(GitPlace & place, const std::string & folder, const std::string & dotGit, bool named) {
+    bool safe_(
+      GitPlace & place,
+      const std::string & folder,
+      const GitFileStamp & known,
+      const std::string & dotGit,
+      const GitFileStamp & entry
+    ) {
       const std::optional<bool> other = git_config_truth_(this->env.otherOwner);
       if (!other) {
         return false;
       }
-      const bool own = !*other && git_is_own_(folder, this->env) &&
-        (place.treeless || git_is_own_(dotGit, this->env)) &&
-        (!named || git_is_own_(git_realpath_(place.gitDir), this->env));
+      const bool own = !*other && git_is_own_(folder, this->env, known) &&
+        (place.treeless ||
+         (git_is_own_(dotGit, this->env, entry) &&
+          (entry.folder() || git_is_own_(git_realpath_(place.gitDir), this->env))));
       if (own && !place.treeless) [[likely]] {
         return true;
       }

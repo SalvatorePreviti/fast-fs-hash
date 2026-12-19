@@ -702,7 +702,10 @@ There is no answer where
 - for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` against the work tree: there is no
   work tree, or `core.worktree` puts it elsewhere than where its `.git` is; for `diff` to the index: there is no work tree;
 - for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an
-  include only git can follow.
+  include only git can follow;
+- git refuses a value of the config the command asked reads, such as `core.fileMode=maybe` or `core.abbrev=2` (`config`
+  lists them, as git does). `info`, the refs, `worktrees` and the methods on revisions but `shortId` judge the
+  repository's own files and the environment's entries alone, so a bad value of the user's config goes unseen there.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.

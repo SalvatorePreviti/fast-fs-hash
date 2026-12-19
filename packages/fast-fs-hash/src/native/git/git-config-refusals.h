@@ -247,6 +247,7 @@ namespace fast_fs_hash {
     std::string_view prefix;
     std::string_view key;
     const GitConfigRefusal * row = nullptr;
+    size_t left = 0;  // of the section's, from here on
   };
 
   inline constexpr size_t GIT_REFUSED_COUNT = [] {
@@ -269,6 +270,10 @@ namespace fast_fs_hash {
     std::ranges::sort(keys, [](const GitRefusedKey & a, const GitRefusedKey & b) {
       return a.prefix == b.prefix ? a.key < b.key : a.prefix < b.prefix;
     });
+    for (size_t i = keys.size(); i-- > 0;) {
+      const bool last = i + 1 == keys.size() || keys[i + 1].prefix != keys[i].prefix;
+      keys[i].left = last ? 1 : keys[i + 1].left + 1;
+    }
     return keys;
   }();
 
@@ -277,8 +282,9 @@ namespace fast_fs_hash {
     if (prefix.starts_with("diff.") && prefix.size() > 5 && prefix != "diff.color.") {
       prefix = GIT_DRIVER_PREFIX;
     }
-    const auto found = std::ranges::equal_range(GIT_REFUSED_KEYS, prefix, {}, &GitRefusedKey::prefix);
-    return {found.begin(), found.end()};
+    const auto * const found = std::ranges::lower_bound(GIT_REFUSED_KEYS, prefix, {}, &GitRefusedKey::prefix);
+    const bool known = found != GIT_REFUSED_KEYS.end() && found->prefix == prefix;
+    return known ? std::span(found, found->left) : std::span<const GitRefusedKey>();
   }
 
   /** Whether one of `words` is `value`. */
@@ -414,14 +420,18 @@ namespace fast_fs_hash {
   /** What the entries read so far have git refuse. */
   class GitConfigRefusals {
    public:
-    /** Takes an entry of `section`'s (git_refused_section_). */
-    void take(
-      std::span<const GitRefusedKey> section,
-      std::string_view key,
-      const std::optional<std::string> & value,
-      const GitEnv & env
-    ) {
-      for (const GitRefusedKey & known : std::ranges::equal_range(section, key, {}, &GitRefusedKey::key)) {
+    /** Takes an entry of `section`'s (git_refused_section_), whose value is `given()`. */
+    template <typename Given>
+    void take(std::span<const GitRefusedKey> section, std::string_view key, const Given & given, const GitEnv & env) {
+      const auto found = std::ranges::lower_bound(section, key, {}, &GitRefusedKey::key);
+      if (found == section.end() || found->key != key) {
+        return;
+      }
+      const std::optional<std::string> value = given();
+      for (const GitRefusedKey & known : std::ranges::subrange(found, section.end())) {
+        if (known.key != key) {
+          break;
+        }
         const uint16_t readers = known.row->readers;
         const bool refused = git_config_refuses_(*known.row, value, env);
         if ((readers & GIT_READS_LAST) != 0) {

@@ -346,7 +346,12 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `refStorage` with a path);
  * - `GIT_COMMON_DIR` names another repository's, where git itself reads half of each;
  * - `core.worktree` leads to no folder, or the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what
- *   `git -c` hands the commands it runs) add to the config are ones git refuses. Every method follows the others.
+ *   `git -c` hands the commands it runs) add to the config are ones git refuses. Every method follows the others;
+ * - git refuses a value of the config, where the method's command reads it: `core.fileMode=maybe`, `core.abbrev=2`, a
+ *   `color.*` that is no color, a `diff.context` below 0 for `diff`. {@link config} lists them, as git does. `info`,
+ *   the refs, `worktrees` and the methods on revisions but `shortId` judge the repository's own files and the
+ *   environment's entries alone, not the user's, the system's nor an included file's. Not judged: `filter.*` and
+ *   `core.bigFileThreshold`, which git reads as it converts a file.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
  * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
@@ -566,7 +571,6 @@ export class GitRepository {
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
    * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
    *   told on Windows;
-   * - `core.bare` is no boolean;
    * - the environment sets `GIT_CONFIG`, or names a home or a config file by a relative path;
    * - a key or a value is not valid UTF-8, which a string cannot hold.
    *
@@ -669,8 +673,7 @@ export class GitRepository {
    * - git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` the config files read here hold
    *   (any entry bare, `diff.algorithm` naming none git has, `diff.orderFile` an `:(optional)` path whose stat fails
    *   but for its absence), or on the last `diff.orderFile` naming no file git reads, where a change is found; also
-   *   where an entry of `diff.orderFile` is from the home or git's install folder, or relative with no work tree.
-   *   Git's failure on the other `diff.*` values it refuses is not checked;
+   *   where an entry of `diff.orderFile` is from the home or git's install folder, or relative with no work tree;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
@@ -857,10 +860,10 @@ export class GitRepository {
   }
 
   /**
-   * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config is not read. With
-   * `not`, exact as {@link aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names
-   * nothing, a commit on the way is missing or damaged, or `message` is to be searched in one encoded otherwise than in
-   * UTF-8 or ISO-8859-1.
+   * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config changes nothing but
+   * by a value git refuses (the names `log.date` and `format.pretty` take are not judged). With `not`, exact as
+   * {@link aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names nothing, a commit on
+   * the way is missing or damaged, or `message` is to be searched in one encoded otherwise than in UTF-8 or ISO-8859-1.
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
     const args = this.#logArgs(options);

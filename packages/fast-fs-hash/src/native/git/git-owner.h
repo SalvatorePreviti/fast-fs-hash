@@ -65,8 +65,11 @@ namespace fast_fs_hash {
   };
 #endif
 
-  /** Whether `path` itself, no link followed, is the user's: git's is_path_owned_by_current_user. */
-  inline bool git_is_own_(const std::string & path, const GitEnv & env) {
+  /** Whether `path` itself, no link followed, is the user's: git's is_path_owned_by_current_user. `known`: its stamp
+   *  where one was taken, which tells a folder's owner but on Windows. */
+  inline bool git_is_own_(
+    const std::string & path, const GitEnv & env, [[maybe_unused]] const GitFileStamp & known = GitFileStamp()
+  ) {
 #ifdef _WIN32
     std::wstring wide;
     std::wstring home;
@@ -88,17 +91,18 @@ namespace fast_fs_hash {
     return own;
 #else
     struct stat st{};
-    if (::lstat(path.c_str(), &st) != 0) {
+    if (!known.folder() && ::lstat(path.c_str(), &st) != 0) {
       return false;
     }
+    const uid_t owner = known.folder() ? static_cast<uid_t>(known.ctime) : st.st_uid;
     uid_t user = ::geteuid();
-    if (user == 0 && st.st_uid != 0 && !env.sudoUser.empty()) {  // root by sudo: the one who called it
+    if (user == 0 && owner != 0 && !env.sudoUser.empty()) {  // root by sudo: the one who called it
       char * end = nullptr;
       errno = 0;
       const unsigned long caller = std::strtoul(env.sudoUser.c_str(), &end, 10);
       user = *end == '\0' && errno == 0 ? static_cast<uid_t>(caller) : user;
     }
-    return st.st_uid == user;
+    return owner == user;
 #endif
   }
 

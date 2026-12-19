@@ -797,7 +797,7 @@ namespace fast_fs_hash {
         return git_config_truth_(given()).value_or(false);
       };
       if (!this->refused_.empty()) {
-        this->scope_.entries->refusals.take(this->refused_, key, given(), this->scope_.env);
+        this->scope_.entries->refusals.take(this->refused_, key, given, this->scope_.env);
       }
       if (this->listed_) {
         const GitConfigEntry & entry = this->scope_.entries->list.emplace_back(this->prefix_ + key, given());
