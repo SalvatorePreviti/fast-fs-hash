@@ -153,17 +153,6 @@ namespace fast_fs_hash {
       return true;
     }
 
-#ifndef _WIN32
-    /** The folder opened, or -1, this then the answer. */
-    int open_() {
-      const int fd = ::open(this->abs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
-      if (fd < 0) {
-        this->failed_(git_failed_kind_(errno));
-      }
-      return fd;
-    }
-#endif
-
     /** The folder does not open. Of one that may not be, git warns and lists nothing, but a repository it can tell
      *  there by its .git. */
     void failed_(GitEntryKind kind) noexcept {
@@ -174,8 +163,9 @@ namespace fast_fs_hash {
     void read_() {
       GitNameComposer composer(this->precompose);
 #ifndef _WIN32
-      const int fd = this->open_();
+      const int fd = ::open(this->abs.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
       if (fd < 0) {
+        this->failed_(git_failed_kind_(errno));
         return;
       }
       DIR * dir = ::fdopendir(fd);
@@ -263,6 +253,16 @@ namespace fast_fs_hash {
 
     /** The folder they all lie in, with its `/`, empty for the top: git opens none above it. */
     const std::string & within() const noexcept { return this->within_; }
+
+    /** Whether a symlink below `top` is on the way to within(): git lists nothing then. */
+    bool linked(const std::string & top) const {
+      for (size_t end = this->within_.find('/'); end != std::string::npos; end = this->within_.find('/', end + 1)) {
+        if (git_is_link_(top + "/" + this->within_.substr(0, end))) {
+          return true;
+        }
+      }
+      return false;
+    }
 
     /** Whether all that `folder` holds is asked for by its own name. */
     bool holds(std::string_view folder) const {
@@ -1112,7 +1112,8 @@ namespace fast_fs_hash {
         const std::string_view name(names + item.name, item.size);
         if (item.listed) {
           if (prefix.size() + name.size() + 2 < least) {
-            return false;
+            out.clear();
+            return this->asked_.linked(this->settings_->top);
           }
           out += prefix;
           out += name;

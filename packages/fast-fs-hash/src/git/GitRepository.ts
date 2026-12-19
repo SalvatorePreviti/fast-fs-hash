@@ -697,8 +697,7 @@ export class GitRepository {
    *   `GIT_OBJECT_DIRECTORY`;
    * - the environment sets `GIT_REFERENCE_BACKEND`; or `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is
    *   asked or a side is no full id of the repository's hash;
-   * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
-   *   apart from their accents, as git joins them;
+   * - a name in `folders` is empty, absolute, or leads out of the top by `..`;
    * - for the index: there is no work tree, or the index cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or whose
    *   driver's `diff.<driver>.binary` is neither a boolean nor `auto`; between two revisions, as git, no

@@ -899,12 +899,16 @@ it("GitRepository asked for the top beside names in it goes into the folders on 
 
 it("GitRepository lists names asked for in other letters than the disk's, and by a symlink, as git does", async () => {
   const dir = cases.repo({ top: "1\n", "Dir/t": "1\n" });
-  cases.puts(dir, { "Dir/In/f": "", "Dir/g": "" });
+  cases.puts(dir, { "Dir/In/f": "", "Dir/g": "", ".gitignore": "ig/\n", "ig/out/z": "" });
   const folds = existsSync(`${dir}/dIR`);
   const links = isWindows ? [] : [["link"], ["link/"], ["link/In"], ["link/In/f"], ["Dir/ln"], ["Dir/ln/f"], ["LINK"]];
   if (links.length > 0) {
     symlinkSync("Dir", `${dir}/link`);
     symlinkSync("In", `${dir}/Dir/ln`);
+    symlinkSync("out", `${dir}/ig/ln`);
+    cases.git(dir, "init", "-q", "ig/nest");
+    symlinkSync("../out", `${dir}/ig/nest/ln`);
+    links.push(["ig/ln"], ["ig/ln/"], ["ig/ln/z"], ["ig/ln/z", "ig/ln/y"], ["ig/nest/ln/z"], ["ig/ln/z", "ig/out/z"]);
   }
   const names = [["dir"], ["dir/"], ["dir/in"], ["dir/in/"], ["dir/In"], ["dir/In", "Dir/g"], ["dir/In/f", "dir/g"]];
   for (const fold of ["true", "false"]) {
@@ -913,6 +917,25 @@ it("GitRepository lists names asked for in other letters than the disk's, and by
       await cases.expectUntracked(dir, folders);
     }
     expect((await cases.expectUntracked(dir, ["dir/In/f"]))[0]).toEqual(folds ? ["dir/In/f"] : []);
+  }
+});
+
+it("GitRepository takes names asked for with their accents apart as git does", async () => {
+  const apart = "e\u{301}";
+  const whole = "\u{e9}";
+  const dir = cases.repo({ [`${whole}/t`]: "1\n", [`${whole}/d`]: "1\n", top: "1\n" });
+  cases.puts(dir, { [`${whole}/t`]: "2\n", [`${whole}/new`]: "" });
+  cases.git(dir, "rm", "-q", "--cached", `${whole}/d`);
+  for (const precompose of ["true", "false"]) {
+    cases.git(dir, "config", "core.precomposeUnicode", precompose);
+    for (const folders of [[apart], [`${apart}/`], [`${apart}/t`], [whole], ["top", `${apart}/d`]]) {
+      await cases.expectChanges(dir, folders);
+      await cases.expectUntracked(dir, folders);
+      await cases.expectTracked(dir, { folders });
+      await cases.expectDiff(dir, { folders });
+      await cases.expectDiff(dir, { folders, to: INDEX });
+    }
+    expect((await cases.expectUntracked(dir, [whole]))[0]).toEqual([`${whole}/d`, `${whole}/new`]);
   }
 });
 

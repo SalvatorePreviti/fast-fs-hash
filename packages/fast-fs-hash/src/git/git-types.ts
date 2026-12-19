@@ -121,9 +121,9 @@ export interface GitUntrackedOptions {
   /** `--directory`: an untracked folder is one entry, its name ending in `/`. Default `false`. */
   directory?: boolean | undefined;
   /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..` and empty
-   *  parts taken off as git does): no folder elsewhere is read. A name that is an untracked file is listed too,
-   *  unless it ends in `/`. With `ignored`, an ignored folder whose name starts as one of these does is listed too,
-   *  as git lists it. None (`[]`) lists nothing. Default everything. */
+   *  parts taken off as git does). A name that is an untracked file is listed too, unless it ends in `/`.
+   *  As git does, with `ignored` an ignored folder whose name is the start of one of these or starts with one is listed
+   *  too, if `directory` is set or it is a nested repository. None (`[]`) lists nothing. Default everything. */
   folders?: readonly string[] | undefined;
 }
 

@@ -407,7 +407,18 @@ describe("GitRepository.config", () => {
     for (const GIT_WORK_TREE of [`${dir}/none`, "none", "sub/f"]) {
       expect(await hits("", { GIT_DIR, GIT_WORK_TREE })).toContain("worktree:**");
     }
-    for (const GIT_WORK_TREE of [`${dir}/none/`, "none/in"]) {
+    expect(await hits("", { GIT_DIR, GIT_WORK_TREE: "sub/f/" })).toContain("worktree:**");
+    const refused = [`${dir}/none/`, "none/in", "sub/f/in", "none/.."];
+    if (!isWindows) {
+      symlinkSync("gone", `${dir}/lost`);
+      symlinkSync("gone/in", `${dir}/deep`);
+      symlinkSync("round", `${dir}/round`);
+      const GIT_CONFIG_GLOBAL = `${global}-links`;
+      including(GIT_CONFIG_GLOBAL, ["worktree:**/gone", "worktree:**/lost"]);
+      expect(await hits("", { GIT_DIR, GIT_WORK_TREE: "lost", GIT_CONFIG_GLOBAL })).toEqual(["worktree:**/gone"]);
+      refused.push("lost/", "deep", "round");
+    }
+    for (const GIT_WORK_TREE of refused) {
       expect(await expectConfig(dir, { ...env, GIT_DIR, GIT_WORK_TREE })).toBe(null);
     }
     // Of the environment, which has no folder a `./` could start from

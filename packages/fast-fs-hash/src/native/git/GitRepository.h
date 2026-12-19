@@ -260,14 +260,8 @@ namespace fast_fs_hash {
     /** The work tree git takes before it reads the whole config: GIT_WORK_TREE's, there or not, else by the
      *  repository's format, its links followed; empty: none. */
     std::string formatTop_(const GitPlace & place, GitReads & reads) const {
-      if (place.named && place.top.empty()) {
-        const std::string path = inRoot_(place, *this->env.workTree);
-        const std::string file = reads.real(path);
-        const size_t slash = path.rfind('/');
-        return file.empty() ? from_(reads.real(path.substr(0, slash + 1)), path.substr(slash + 1)) : file;
-      }
       if (place.named) {
-        return place.top;
+        return place.top.empty() ? reads.followed(inRoot_(place, *this->env.workTree)) : place.top;
       }
       static const GitSystemFiles none;
       GitConfig format;
@@ -340,9 +334,8 @@ namespace fast_fs_hash {
         const std::string path = inRoot_(place, *this->env.workTree);
         place.top = place.reads.folder(path);
         place.named = true;
-        const size_t slash = path.rfind('/');
-        if (place.top.empty() && place.reads.folder(path.substr(0, slash + 1)).empty()) {
-          return nullptr;  // git resolves one that is missing, but not below a missing folder
+        if (place.top.empty() && place.reads.followed(path).empty()) {
+          return nullptr;
         }
       }
       if (!this->revalidate) {

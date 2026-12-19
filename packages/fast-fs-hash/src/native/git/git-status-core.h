@@ -232,11 +232,8 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, Folder> folders_;
   };
 
-  /** An untracked candidate's answer: untracked for a file or symlink git ls-files --others would list, else unknown
-   *  (absent, a folder, a FIFO, in a `.git`, in a folder it cannot list, behind a symlinked one, or in one it does not
-   *  enter, a nested repository: `enters(folder)`). `holder`: no regular file, so index entries may lie below it
-   * (GIT_STATUS_TRACKED).
-   */
+  /** Untracked for a file or symlink git ls-files --others lists at `path`, else unknown. `enters(folder)`: false of a
+   *  nested repository. `holder`: no regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
   template <typename Enters>
   inline uint8_t git_status_untracked_(
     const std::string & top,

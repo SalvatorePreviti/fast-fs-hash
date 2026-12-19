@@ -546,10 +546,20 @@ namespace fast_fs_hash {
 
   /** Goes on from `out`, a folder whose links are followed (empty: `/`), by the names of `rest`, following links as git
    *  does, each other name kept as written (realpath gives the one on disk where the file system folds); false when it
-   *  does not resolve. `links`: those followed so far. */
-  inline bool git_follow_(std::string & out, std::string rest, [[maybe_unused]] int & links) {
+   *  does not resolve. `links`: those followed so far. `missing`: the last name may be of nothing. */
+  inline bool git_follow_(std::string & out, std::string rest, [[maybe_unused]] int & links, bool missing = false) {
 #ifdef _WIN32
-    out = git_realpath_(out.empty() ? rest : out + "/" + rest);
+    const std::string path = out.empty() ? rest : out + "/" + rest;
+    out = git_realpath_(path);
+    const size_t slash = path.rfind('/');
+    std::wstring wide;
+    if (
+      out.empty() && missing && slash + 1 < path.size() && git_wide_(path, wide) &&
+      ::GetFileAttributesW(wide.c_str()) == INVALID_FILE_ATTRIBUTES  // a link that leads nowhere is refused
+    ) {
+      out = git_realpath_(path.substr(0, slash + 1));
+      out += out.empty() ? "" : path.substr(slash);
+    }
     return !out.empty();
 #else
     char target[PATH_MAX];
@@ -569,7 +579,7 @@ namespace fast_fs_hash {
       const ssize_t len = ::readlink(out.c_str(), target, sizeof(target));
       if (len < 0) {
         if (errno != EINVAL) {
-          return false;
+          return missing && errno == ENOENT && end == rest.size();
         }
         continue;  // no link
       }
@@ -577,7 +587,7 @@ namespace fast_fs_hash {
         return false;
       }
       out.resize(target[0] == '/' ? 0 : parent);
-      rest = std::string(target, static_cast<size_t>(len)) + (start < rest.size() ? "/" + rest.substr(start) : "");
+      rest = std::string(target, static_cast<size_t>(len)) + (end < rest.size() ? "/" + rest.substr(start) : "");
       start = 0;
     }
     return true;
@@ -585,10 +595,10 @@ namespace fast_fs_hash {
   }
 
   /** The absolute `path` by git_follow_; empty when it does not resolve. */
-  inline std::string git_follow_links_(const std::string & path) {
+  inline std::string git_follow_links_(const std::string & path, bool missing = false) {
     std::string out;
     int links = 0;
-    return git_follow_(out, path, links) ? out : std::string();
+    return git_follow_(out, path, links, missing) ? out : std::string();
   }
 
   /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */
@@ -771,6 +781,9 @@ namespace fast_fs_hash {
     /** git_realpath_'s. */
     std::string real(const std::string & path) { return this->answer_(Question::REAL, path).text; }
 
+    /** git_follow_links_' of one whose last name may be of nothing. */
+    std::string followed(const std::string & path) { return this->answer_(Question::FOLLOWED, path).text; }
+
     /** git_entry_kind_'s. */
     GitEntryKind kind(const std::string & path) {
       return static_cast<GitEntryKind>(this->answer_(Question::KIND, path).stamp.ino);
@@ -815,7 +828,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, STAT, FOLDER, REAL, KIND, LINK, SEARCHABLE };
+    enum class Question : uint8_t { FILE, OWN_FILE, ENTRY, STAT, FOLDER, REAL, FOLLOWED, KIND, LINK, SEARCHABLE };
 
     struct Asked {
       Question question;
@@ -857,6 +870,7 @@ namespace fast_fs_hash {
         case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
         case Question::REAL: text = git_realpath_(path); break;
         case Question::KIND: stamp.ino = static_cast<uint64_t>(git_entry_kind_(path)); break;
+        case Question::FOLLOWED: text = git_follow_links_(path, true); break;
         case Question::LINK: text = git_link_(path); break;
         case Question::SEARCHABLE: stamp.present = git_searchable_(path); break;
       }
