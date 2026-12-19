@@ -31,6 +31,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #ifndef _WIN32
@@ -74,6 +75,9 @@ namespace fast_fs_hash {
     /** The answer into `out`, `config` git diff's; false where only git can tell. */
     bool run(std::string & out, const GitDiffConfig & config) {
       if (!this->work_.gather()) {
+        return false;
+      }
+      if (!this->findRetaken_()) {
         return false;
       }
       this->list_();
@@ -166,10 +170,18 @@ namespace fast_fs_hash {
     struct File {
       uint32_t record;
       uint32_t mode;  // its index entry's, 0 for none
-      bool compared;  // the tree's content may be its own: then it is no change
+      bool compared;  // the old side's content may be its own: then it is no change
+      bool lost;  // git fails to read that side
+      bool recordedEmpty;  // by the index
     };
 
     const GitSettings & settings_() { return *this->work_.objects().settings; }
+
+    /** Whether git reads another object for `oid`, or fails to. */
+    bool replaced_(const uint8_t * oid) {
+      GitObjectStore & store = *this->work_.objects().store;
+      return !store.plain() && store.real(oid) != oid;
+    }
 
     GitRenames::DiskReader reader_() {
       return [this](const GitDiffRecord & record, GitObject & blob) {
@@ -266,9 +278,15 @@ namespace fast_fs_hash {
     void addFile_(
       std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry, uint32_t mode
     ) {
-      this->add_(name, staged, entry);
+      const uint8_t * const from = this->add_(name, staged, entry).from;
+      const bool replaced = this->replaced_(from);
+      GitObject object;
       this->files_.push_back(
-        {.record = static_cast<uint32_t>(this->changes_.list.size() - 1), .mode = mode, .compared = staged != nullptr}
+        {.record = static_cast<uint32_t>(this->changes_.list.size() - 1),
+         .mode = mode,
+         .compared = staged != nullptr || replaced,
+         .lost = replaced && !this->work_.objects().store->readSize(from, object),
+         .recordedEmpty = entry != nullptr && this->work_.objects().index.fields(*entry).field(9) == 0}
       );
     }
 
@@ -336,13 +354,16 @@ namespace fast_fs_hash {
           record.status = git_diff_status_(record.fromMode, record.toMode);
           std::memcpy(record.to, entry.oid, this->work_.objects().oidSize);
         }
-      } else if (letter == GitChanges::TOUCHED) {
+      } else if (
+        letter == GitChanges::TOUCHED && !this->replaced_(entry.oid) &&
+        (staged == nullptr || !this->replaced_(staged->from))
+      ) {
         if (staged != nullptr) {
           this->addUnnamed_(name, staged, old, entry.mode, entry.oid);
         }
       } else if (letter != ' ') {
         this->addFile_(name, staged, old, entry.mode);
-        this->files_.back().compared = staged != nullptr || letter == GitChanges::COMPARED;
+        this->files_.back().compared = this->files_.back().compared || letter == GitChanges::COMPARED;
       } else if (staged != nullptr) {
         this->addStaged_(*staged);
       }
@@ -354,6 +375,45 @@ namespace fast_fs_hash {
       record.status = staged.status;
       std::memcpy(record.to, staged.to, GIT_OID_MAX);
       this->deletes_ = this->deletes_ || staged.toMode == 0;
+    }
+
+    /** Into retaken_, the names the index lost whose place on disk an untracked file, or a repository for a file, took
+     *  that is not asked for: with `untracked` git has the two as one change, asked for by what is there now. Such is
+     *  what a `/` at the end of a name asked tells apart. False where only git can tell. */
+    bool findRetaken_() {
+      const GitDiffRecords & staged = this->work_.staged();
+      const GitPathspecs * const pathspecs = this->work_.diff().asked;  // null too where they ask for everything
+      if (!this->options_.untracked || (this->options_.everything && pathspecs == nullptr)) {
+        return true;
+      }
+      GitTrackedFolders folders;
+      if (
+        pathspecs == nullptr &&
+        !folders.read(this->options_.folders, this->work_.objects().settings->config.precomposeUnicode)
+      ) {
+        return false;
+      }
+      GitUntrackedOptions lost{.everything = false};
+      for (const GitDiffRecord & record : staged.list) {
+        std::string name(staged.nameOf(record));
+        const bool other = record.fromMode != GIT_MODE_GITLINK;
+        if (
+          record.toMode == 0 && record.fromMode != 0 &&
+          !(pathspecs != nullptr ? pathspecs->matches(name, other) : folders.hold(name, other))
+        ) {
+          lost.folders.push_back(std::move(name));
+        }
+      }
+      std::string found;
+      if (!lost.folders.empty() && !git_untracked_run(this->repository_, lost, &this->pool_, found)) {
+        return false;
+      }
+      for (std::string_view left = found; !left.empty();) {
+        const std::string_view name = left.substr(0, left.find('\0'));
+        this->retaken_.emplace(name.substr(0, name.size() - (name.ends_with('/') ? 1 : 0)));
+        left.remove_prefix(name.size() + 1);
+      }
+      return true;
     }
 
     /** The changes in order, of which files_ are still to be read. */
@@ -396,7 +456,9 @@ namespace fast_fs_hash {
           }
           const GitDiffRecord * const old = takesStaged ? &*nextStaged++ : nullptr;
           if (!anyUntracked || second != next) {
-            this->addStaged_(*old);
+            if (!this->retaken_.contains(std::string(next))) {
+              this->addStaged_(*old);
+            }
           } else if ((nextUntracked++)->ends_with('/')) {
             this->addMoved_(next, old, nullptr);
           } else {
@@ -473,6 +535,9 @@ namespace fast_fs_hash {
       record.disk = true;
       const bool compared = file.compared && record.fromMode == record.toMode;
       const bool named = record.fromMode == 0 && this->pairs_();
+      if (compared && file.lost) {
+        return false;
+      }
       if (st.other) [[unlikely]] {
         if (record.fromMode == record.toMode && git_is_empty_blob_(record.from, this->work_.objects().oidSize)) {
           return true;  // of no size, it is empty to git, which fails at what else it would read there
@@ -488,12 +553,19 @@ namespace fast_fs_hash {
         } else if (!judge.blob(path, st, blob)) {
           return false;
         }
-        if (compared && std::memcmp(blob.oid, record.from, oidSize) == 0) {
-          return true;
-        }
-        GitEntryJudge::Blob asked;  // as it counts git asks for the id of an empty one too, and fails where that does
-        if (st.size == 0 && git_diff_counts_(this->options_.format) && !judge.blob(path, st, asked)) {
+        // git compares the contents, the old one as it reads it
+        const bool same =
+          compared && std::memcmp(blob.oid, this->work_.objects().store->real(record.from), oidSize) == 0;
+        // An empty one's id git still asks for as it counts, or as it refreshes the index where it is no change
+        GitEntryJudge::Blob asked;
+        if (
+          st.size == 0 && (same ? file.recordedEmpty : git_diff_counts_(this->options_.format)) &&
+          !judge.blob(path, st, asked)
+        ) {
           return false;
+        }
+        if (same) {
+          return true;
         }
         std::memcpy(record.to, blob.oid, oidSize);
         record.unnamed = !named;
@@ -617,6 +689,7 @@ namespace fast_fs_hash {
     ThreadPool & pool_;
     GitChanges & work_;
     GitDiffRecords changes_;
+    std::unordered_set<std::string> retaken_;  // findRetaken_'s
     std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
     std::vector<File> files_;
     Crew * crew_ = nullptr;
@@ -686,6 +759,7 @@ namespace fast_fs_hash {
         .untracked = options.untracked ? GIT_UNTRACKED_ALL : GIT_UNTRACKED_NO,
         .everything = options.everything,
         .folders = options.folders,
+        .pathspecs = options.pathspecs,
       };
       return git_while_moved_([&](bool & moved) {
         out.clear();
@@ -698,7 +772,9 @@ namespace fast_fs_hash {
     }
     GitRepositoryObjects objects;
     GitDiffOptions named = options;
+    GitPathspecs pathspecs;
     return objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) &&
+      git_pathspecs_(options.pathspecs, *objects.settings, repository.env.pathspecs, pathspecs, named.asked) &&
       git_diff_resolve_(repository, objects, named) && GitTreeDiff(repository, objects, named).run(out, pool, *config);
   }
 

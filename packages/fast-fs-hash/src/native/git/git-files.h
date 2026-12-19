@@ -473,6 +473,31 @@ namespace fast_fs_hash {
     return !path.empty() && GIT_SEPARATORS.find(path[0]) != std::string_view::npos;
   }
 
+  /** Takes the `.`, `..` and empty parts off a `name` from the top, as git does, `/` after a folder it can tell is one
+   *  by its end: empty for the top itself; false where it leads out of that. */
+  inline bool git_normal_name_(std::string & name) {
+    size_t size = 0;  // of what is kept, each part with its `/` where one follows
+    for (size_t at = 0; at < name.size();) {
+      const size_t end = std::min(name.find('/', at), name.size());
+      const std::string_view part = std::string_view(name).substr(at, end - at);
+      if (part == "..") {
+        if (size == 0) {
+          return false;
+        }
+        size = size < 2 ? 0 : name.rfind('/', size - 2) + 1;
+      } else if (!part.empty() && part != ".") {
+        const size_t kept = std::min(end + 1, name.size()) - at;
+        if (size != at) {
+          std::copy_n(name.begin() + static_cast<ptrdiff_t>(at), kept, name.begin() + static_cast<ptrdiff_t>(size));
+        }
+        size += kept;
+      }
+      at = end + 1;
+    }
+    name.resize(size);
+    return true;
+  }
+
 #ifdef __APPLE__
   /** The realpath of the folder `path` leads to in one call, where realpath makes one a name, its stamp into `stamp`
    * when given; empty for anything else (a file's may name another of its hard links). */

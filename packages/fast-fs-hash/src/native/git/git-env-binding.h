@@ -67,7 +67,18 @@ namespace fast_fs_hash {
     const Napi::Value global = value.Get("configGlobal");
     const Napi::Value system = value.Get("configSystem");
     const std::string noSystem = str(value.Get("noSystem"));
-    const Napi::Value replaced = value.Get("replaced");  // absent: git reads refs/replace
+    GitPathspecEnv pathspecs;
+    if (const Napi::Value set = value.Get("pathspecs"); set.IsArray()) {
+      const auto list = set.As<Napi::Array>();
+      bool * const flags[]{&pathspecs.literal, &pathspecs.glob, &pathspecs.noglob, &pathspecs.icase};
+      for (uint32_t i = 0; i < std::size(flags); ++i) {
+        const std::optional<bool> truth = git_config_truth_(str(list.Get(i)));
+        *flags[i] = truth.value_or(false);
+        pathspecs.refused = pathspecs.refused || !truth;
+      }
+      pathspecs.refused = pathspecs.refused || (pathspecs.glob && pathspecs.noglob) ||
+        (pathspecs.literal && (pathspecs.glob || pathspecs.icase));
+    }
     GitEnv env{
       .home = str(value.Get("home")),
       .xdgConfigHome = str(value.Get("xdgConfigHome")),
@@ -82,17 +93,24 @@ namespace fast_fs_hash {
       .indexFile = place("indexFile"),
       .objects = place("objects"),
       .alternates = str(value.Get("alternates")),
-      .replaced = replaced.IsNull() ? std::nullopt : std::optional(!replaced.IsBoolean() || replaced.ToBoolean()),
+      .graftFile = place("graftFile"),
+      .shallowFile = place("shallowFile"),
       .configSystemFile = str(system),
       .hasConfigSystemFile = system.IsString(),
       .noSystem = git_config_truth_(noSystem).value_or(false),
       .attrNoSystem = git_config_truth_(str(value.Get("attrNoSystem"))),
+      .pathspecs = pathspecs,
       .acrossFilesystem = git_config_truth_(str(value.Get("acrossFilesystem"))),
       .otherOwner = str(value.Get("otherOwner")),
       .sudoUser = str(value.Get("sudoUser")),
       .timeZone = given(value.Get("timeZone")),
       .dateNow = given(value.Get("dateNow")),
     };
+    if (const Napi::Value base = value.Get("replaceBase"); base.IsNull()) {  // absent: git's own
+      env.replaceBase.reset();
+    } else if (base.IsString()) {
+      env.replaceBase = str(base);
+    }
 #ifdef _WIN32
     // A leading tilde splices the home into gitdir: patterns, where wildmatch reads a backslash as an escape; git for
     // Windows matches a home spelled with either separator.

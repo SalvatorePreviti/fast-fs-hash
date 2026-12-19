@@ -626,6 +626,45 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     configure(root, { "filter.x.clean": "cat", "filter.x.process": "" });
     cases.git(root, "config", "--unset", "filter.x.process");
     expect(await cases.expectDiff(root, { format: "numstat" }, { env })).toBe("0\t1\tb\0");
+    // of an entry as empty git asks whatever is listed
+    const empty = cases.repo({ b: "" });
+    cases.puts(empty, { ".git/info/attributes": "* filter=x\n" });
+    configure(empty, config);
+    utimesSync(`${empty}/b`, 1e9, 1e9);
+    expect(await cases.expectDiff(empty, { format: "raw" }, { env })).toBeNull();
+    expect(cases.repository(empty, env).statusSync([`${empty}/b`])).toEqual(["unknown"]);
+    expect(await cases.states(empty, ["b"], false, env)).toBeNull();
+    // but for one the index recorded of another size
+    const other = cases.repo({ b: "" });
+    cases.puts(other, { ".git/info/attributes": "* filter=x\n", b: "ABC\n" });
+    cases.git(other, "-c", "filter.x.clean=true", "add", "b");
+    configure(other, config);
+    cases.puts(other, { b: "" });
+    utimesSync(`${other}/.git/index`, 1e9, 1e9);
+    await cases.expectStates(other, { b: "clean" }, { env });
+  });
+
+  it("compares what a filter makes of a file with the blob another replaces, and starts none for what is staged", async () => {
+    const root = cases.repo({ f: "ABC\n" });
+    const id = cases.git(root, "rev-parse", "HEAD:f").trim();
+    cases.puts(root, { ".git/info/attributes": "* filter=x\n", other: "xyz\n" });
+    cases.git(root, "replace", id, cases.git(root, "hash-object", "-w", "--no-filters", "other").trim());
+    configure(root, { "filter.x.clean": `${COUNTED}; tr a-z A-Z` });
+    for (const [text, state] of [
+      ["abc\n", "modified"],
+      ["xyz\n", "modified"],
+    ] as const) {
+      cases.puts(root, { f: text });
+      utimesSync(`${root}/f`, 1e9, 1e9);
+      await cases.expectStates(root, { f: state }, { env });
+      expect(await cases.expectDiff(root, { format: "raw" }, { env })).toContain("M\0f");
+      logged();
+      await cases.expectDiff(root, { to: { index: true }, format: "numstat" }, { env });
+      expect(startsOf(logged()), "what is staged").toBe(0);
+    }
+    configure(root, { "filter.x.clean": "echo xyz" });
+    await cases.expectStates(root, { f: "clean" }, { env });
+    expect(await cases.expectDiff(root, { format: "raw" }, { env })).toBe("");
   });
 
   it("asks a program of a file of another size where git diff compares it, and not where it was staged as new", async () => {

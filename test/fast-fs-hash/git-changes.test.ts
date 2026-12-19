@@ -530,7 +530,7 @@ describe("GitRepository.changes: submodules", () => {
     ]);
   });
 
-  it("leaves to git a submodule that replaces objects, GIT_NO_REPLACE_OBJECTS set or not", () => {
+  it("answers for a submodule that replaces objects, GIT_NO_REPLACE_OBJECTS set or not", () => {
     const top = init();
     const inner = join(top, "sub");
     const module = init();
@@ -544,9 +544,9 @@ describe("GitRepository.changes: submodules", () => {
     const id = (args: readonly string[]) => git(inner, args).toString().trim();
     git(inner, ["replace", id(["rev-parse", "HEAD^{tree}"]), id(["mktree"])]);
     expect(printed(top, {}, env)).toEqual([" M sub", ""]); // git unsets the variable for the git it starts there
-    expect(changed(top, {}, env)).toBeNull();
+    expect(changed(top, {}, env)).toEqual([" M sub", ""]);
     expect(printed(top)).toEqual([" M sub", ""]);
-    expect(changed(top)).toBeNull();
+    expect(changed(top)).toEqual([" M sub", ""]);
   });
 
   it("answers for a submodule with no commit, and those config has git pass over", () => {
@@ -625,7 +625,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(changed(dir, { untracked }, all)).toEqual(printed(dir, { untracked }, all));
   });
 
-  it("has no answer for a file touched that a required filter fails to convert, objects replaced, a HEAD or an index that does not read", () => {
+  it("has no answer for a file touched that a required filter fails to convert, a HEAD or an index that does not read", () => {
     const copied = (change: (top: string) => void, env = ENV) => {
       const top = join(TMP_DIR, `r${seq++}`);
       cpSync(dir, top, { recursive: true });
@@ -634,7 +634,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     };
     expect(copied(() => {})).toEqual([""]);
     const replace = (top: string) => git(top, ["update-ref", `refs/replace/${"1".repeat(40)}`, "HEAD"]);
-    expect(copied(replace)).toBeNull();
+    expect(copied(replace)).toEqual([""]);
     expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).toEqual([""]);
     expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1", GIT_REPLACE_REF_BASE: "refs/other" })).toEqual([""]);
     expect(copied((top) => put(top, { ".git/HEAD": `${"1".repeat(40)}\n` }))).toBeNull();

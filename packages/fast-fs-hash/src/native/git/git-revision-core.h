@@ -46,14 +46,11 @@ namespace fast_fs_hash {
       opened_(opened),
       objects_(*opened.store),
       refs_(*opened.settings),
-      commits_(*opened.store),
+      commits_(
+        *opened.store,
+        {.grafts = opened.grafts, .shallow = opened.shallow, .graph = opened.settings->config.commitGraph}
+      ),
       oidSize_(opened.oidSize) {}
-
-    /** Asked first; false where only git can read the history. */
-    bool open() {
-      const GitSettings & settings = *this->opened_.settings;
-      return this->commits_.open(settings.place->commonDir, settings.config.commitGraph);
-    }
 
     GitRefStore & refs() noexcept { return this->refs_; }
     GitCommitTable & commits() noexcept { return this->commits_; }
@@ -91,11 +88,23 @@ namespace fast_fs_hash {
       return this->commits_.peel(oid, log ? GitGraphWord::NAMED : wordFor_(named || what == For::RANGE), commit);
     }
 
-    /** The object of type `type` that `oid` is or leads to, into `oid` and `object`; 0: the first that is no tag. */
-    GitFound peel(uint8_t * oid, uint8_t type, GitObject & object) {
+    /** The object of type `type` that `oid` is or leads to, into `oid` and `object`; 0: the first that is no tag. Git
+     *  parses each commit on the way, but `inPath`. */
+    GitFound peel(uint8_t * oid, uint8_t type, GitObject & object, bool inPath = false) {
+      uint8_t told = 0;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         if (!this->objects_.read(oid, object)) {
           return this->commits_.missing(oid, depth != 0);
+        }
+        const bool isCommit = object.type == GIT_OBJECT_COMMIT;
+        if (!inPath && ((told != 0 && told != object.type) || (!isCommit && this->commits_.isParent(oid)))) {
+          return GitFound::MISTAKEN;
+        }
+        if (!inPath && object.mistaken) {
+          return GitFound::MISTAKEN;
+        }
+        if (isCommit && !inPath && !this->commits_.open()) {
+          return GitFound::UNTOLD;
         }
         if (type == 0 ? object.type != GIT_OBJECT_TAG : object.type == type) {
           return GitFound::YES;
@@ -103,11 +112,7 @@ namespace fast_fs_hash {
         if (object.type == GIT_OBJECT_BLOB || object.type == GIT_OBJECT_TREE) {
           return GitFound::OTHER;
         }
-        const std::string_view key = object.type == GIT_OBJECT_COMMIT ? "tree " : "object ";
-        if (
-          !object.text().starts_with(key) ||
-          !git_parse_oid_(object.text().substr(key.size(), this->oidSize_ * 2), this->oidSize_, oid)
-        ) {
+        if (!git_led_to_(object, this->oidSize_, oid, told)) {
           return GitFound::UNTOLD;
         }
       }
@@ -693,7 +698,9 @@ namespace fast_fs_hash {
       std::string_view path = full;
       GitObject tree;
       for (;;) {
-        if (const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree); found != GitFound::YES || path.empty()) {
+        if (
+          const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree, true); found != GitFound::YES || path.empty()
+        ) {
           return found;
         }
         const std::string_view name = path.substr(0, path.find('/'));

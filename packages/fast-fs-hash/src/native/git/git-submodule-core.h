@@ -30,7 +30,9 @@ namespace fast_fs_hash {
     env.indexFile.reset();
     env.objects.reset();
     env.alternates.clear();
-    env.replaced = true;
+    env.replaceBase = GitEnv().replaceBase;
+    env.graftFile.reset();
+    env.shallowFile.reset();
     env.submodule = true;
     return env;
   }

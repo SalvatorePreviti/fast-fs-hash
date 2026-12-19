@@ -16,6 +16,7 @@
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-index-core.h"
+#include "git/git-pathspec-core.h"
 #include "git/git-repository-core.h"
 #include "git/git-status-core.h"
 
@@ -53,6 +54,8 @@ namespace fast_fs_hash {
     bool empty = true;  // with directory: an untracked folder that holds no untracked file is listed too
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top; with everything, those asked for beside it
+    const GitPathspecs * pathspecs = nullptr;  // in place of the two above
+    bool added = false;  // these match as git diff matches what git add --intent-to-add made of the files
   };
 
   /** Whether git reads `name`, a file's or with a `/` at its end a folder's, as that one from the top and no other. */
@@ -223,6 +226,24 @@ namespace fast_fs_hash {
     }
   };
 
+  /** In place of a listing of `out.abs`, the folder `folder` (`/` at its end; empty: the top) on the way to `within`:
+   *  the next one on that way. git asks this one of the disk as it is spelled here, `folder` never opened. */
+  inline void git_list_way_(const std::string & within, size_t folder, GitUntrackedListing & out) {
+    const std::string last = within.substr(folder, within.find('/', folder) - folder);
+    if (last.empty() || last == "." || last == "..") {  // of a pathspec git leaves as it is
+      // git status fails of a name it finds past an empty part, but opens nothing of a path from `/` longer than that
+      const bool fails = last.empty() && (folder != 0 || within.find_first_not_of('/') == std::string::npos);
+      out.outcome = fails ? GitUntrackedListing::Outcome::UNREADABLE : out.outcome;
+      return;
+    }
+    const GitEntryKind kind = git_entry_kind_(out.abs + (out.abs.ends_with('/') ? "" : "/") + last);
+    if (kind == GitEntryKind::UNREADABLE) {
+      out.outcome = GitUntrackedListing::Outcome::UNREADABLE;
+    } else if ((kind == GitEntryKind::FOLDER || kind == GitEntryKind::JUNCTION) && last != ".git") {
+      out.add(last, kind);
+    }
+  }
+
   /** The names asked of a walk, and how git gets to them (dir.c: common_prefix_len, then read_directory down): every
    *  one counts, on disk or not. */
   class GitAskedNames : NonCopyable {
@@ -291,15 +312,7 @@ namespace fast_fs_hash {
       const size_t base = name.size();
       const std::string in = out.abs + (out.abs.ends_with('/') ? "" : "/");
       if (base < this->within_.size()) {
-        // git asks this one of the disk as it is spelled here, the folder never opened
-        name.assign(this->within_, 0, this->within_.find('/', base));
-        const std::string_view last = std::string_view(name).substr(base);
-        const GitEntryKind kind = git_entry_kind_(in + std::string(last));
-        if (kind == GitEntryKind::UNREADABLE) {
-          out.outcome = GitUntrackedListing::Outcome::UNREADABLE;
-        } else if ((kind == GitEntryKind::FOLDER || kind == GitEntryKind::JUNCTION) && last != ".git") {
-          out.add(last, kind);
-        }
+        git_list_way_(this->within_, base, out);
         return;
       }
       const auto listed = [&] {
@@ -618,9 +631,15 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Every folder asked: what leads to those to open is known from here on. */
+    /** Every folder asked: what leads to those to open is known from here on. One holding a folder not taken is to be
+     *  opened, as that name of it was not looked for. */
     void settle() {
       const std::vector<GitUntrackedIndex::Folder> & folders = this->index_.folders();
+      for (uint32_t at = 1; at < folders.size(); ++at) {
+        if (!this->taken_[at]) {
+          this->open(folders[at].above);
+        }
+      }
       std::vector<bool> led(folders.size());
       for (const uint32_t folder : this->asked_) {
         for (uint32_t at = folder; this->more_[folder].load(std::memory_order_relaxed) && at != 0 && !led[at];
@@ -733,7 +752,7 @@ namespace fast_fs_hash {
       start.held = 0;
       start.nests = false;
       start.abs = top;
-      start.above = !this->options_.everything;
+      start.above = this->options_.pathspecs != nullptr ? !this->way_().empty() : !this->options_.everything;
       if (!this->walk_()) {
         return false;
       }
@@ -884,6 +903,29 @@ namespace fast_fs_hash {
       this->names_ += name;
     }
 
+    /** The folder the pathspecs have git open by its name, `/` at its end: empty for the top. */
+    const std::string & way_() const noexcept {
+      static const std::string TOP;
+      return this->options_.added ? TOP : this->options_.pathspecs->within();
+    }
+
+    /** How much of `name`, not a file the index has, the pathspecs ask for. */
+    GitPathspecs::Share share_(const char * name, bool isFolder, bool tracked) {
+      using Share = GitPathspecs::Share;
+      const GitPathspecs & pathspecs = *this->options_.pathspecs;
+      std::string & asked = this->name_;
+      asked = name;
+      if (!isFolder) {
+        return pathspecs.matches(asked, false) ? Share::ALL : Share::NONE;
+      }
+      if (this->options_.added && !tracked && pathspecs.matches(asked, true)) {
+        return Share::ALL;  // if a repository of its own, its entry
+      }
+      asked += '/';
+      return !tracked && !this->options_.added ? pathspecs.untracked(asked)
+                                               : std::min(pathspecs.below(asked), Share::SOME);
+    }
+
     /** An entry of folder `parent`, judged by `at` as git's treat_path does; `path` absolute, its item's name from
      *  `base` on. False where only git can tell. */
     bool entry_(uint32_t parent, const Judge & at, const std::string & path, size_t base, GitEntryKind kind) {
@@ -894,12 +936,18 @@ namespace fast_fs_hash {
       if (!isFolder && (held.flags & GitUntrackedIndex::ENTRY) != 0) {
         return true;
       }
+      const bool tracked = (held.flags & GitUntrackedIndex::FOLDER) != 0;
+      const GitPathspecs * const pathspecs = this->options_.pathspecs;
+      const GitPathspecs::Share share =
+        pathspecs == nullptr ? GitPathspecs::Share::ALL : this->share_(name, isFolder, tracked);
+      if (share == GitPathspecs::Share::NONE) {
+        return true;
+      }
       const bool excluded = at.excluded || this->ruledOut_(path, at, isFolder);
       const bool ignored = this->options_.ignored;
       if (excluded && !ignored) {
         return true;
       }
-      const bool tracked = (held.flags & GitUntrackedIndex::FOLDER) != 0;
       if (isFolder && (held.flags & GitUntrackedIndex::GITLINK) != 0) {
         return true;
       }
@@ -908,8 +956,11 @@ namespace fast_fs_hash {
         this->found_(probe);
         return true;
       }
-      const bool above = isFolder && this->folders_[parent].above && !this->asked_.holds(name);
-      const bool leads = isFolder && !excluded && (above || this->asked_.nests()) && this->asked_.leads(name);
+      const bool above = isFolder && this->folders_[parent].above &&
+        (pathspecs == nullptr ? !this->asked_.holds(name) : std::strlen(name) + 1 < this->way_().size());
+      const bool leads = isFolder && !excluded &&
+        (pathspecs == nullptr ? (above || this->asked_.nests()) && this->asked_.leads(name)
+                              : share == GitPathspecs::Share::SOME);
       if (above && !excluded && !tracked && !leads) {
         return true;  // starts as a name asked does
       }
@@ -968,10 +1019,14 @@ namespace fast_fs_hash {
               own.entries.clear();
             }
           } else if (!settled) {
-            if (above) {
-              this->asked_.list(
-                next == 0 ? std::string_view() : std::string_view(own.abs).substr(this->relative_()), own
-              );
+            const std::string_view name =
+              next == 0 ? std::string_view() : std::string_view(own.abs).substr(this->relative_());
+            if (above && this->options_.pathspecs != nullptr) {
+              own.clear();
+              own.hasGit = own.hasGitignore = true;  // each is asked by its name
+              git_list_way_(this->way_(), name.size() + (name.empty() ? 0 : 1), own);
+            } else if (above) {
+              this->asked_.list(name, own);
             } else {
               own.list();
             }
@@ -1155,6 +1210,7 @@ namespace fast_fs_hash {
     std::vector<Folder> folders_;  // each after the one holding it
     std::vector<Item> items_;  // each folder's side by side
     std::string names_;
+    std::string name_;  // share_'s
   };
 
   /** options' answer into `out`; false where only git can tell. */
