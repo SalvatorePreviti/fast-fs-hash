@@ -722,7 +722,8 @@ namespace fast_fs_hash {
       return false;
     }
 #ifndef _WIN32
-    if (!mayMatch(*start.root) && (scope.env.pwd.empty() || !mayMatch(scope.env.pwd))) [[likely]] {
+    if (!path.matches(scope.gitDir) && !mayMatch(*start.root) && (scope.env.pwd.empty() || !mayMatch(scope.env.pwd)))
+      [[likely]] {
       return false;
     }
 #endif

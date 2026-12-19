@@ -342,6 +342,13 @@ describe("GitRepository where an include hangs on how git names the git director
       expect(cases.repository(root, env).configSync(), asked).toEqual(entries);
       expect([valuesOf(entries, "by.name"), valuesOf(entries, "by.real")], asked).toEqual([named ? ["1"] : [], ["1"]]);
     }
+    renameSync(`${dir}/.git`, `${dir}-git`);
+    symlinkSync(`${dir}-git`, `${dir}/.git`);
+    for (const root of [dir, `${dir}/d`]) {
+      const entries = await cases.configEntries(root);
+      expect(cases.repository(root).configSync(), root).toEqual(entries);
+      expect(valuesOf(entries, "by.real"), root).toEqual(["1"]); // by the link, as git found it
+    }
   });
 
   it.skipIf(isWindows)("takes the branch HEAD comes to through links and symbolic refs", async () => {
@@ -467,6 +474,8 @@ describe("GitRepository where the environment names another repository's parts",
     await cases.expectTracked(top, {}, { env });
     await cases.expectChanges(root, undefined, { env });
     await cases.expectWorktrees(root, env);
+    const compared = await cases.ask(root, ["diff-files", "--name-only"], env);
+    expect(repository.statusSync([`${top}/f`])).toEqual([compared ? "clean" : "unknown"]);
     expect(repository.configSync()).toEqual(await cases.configEntries(root, false, env));
     const names = ["HEAD", "main", "side", "only-0", "only-1", "main-worktree/HEAD", "refs/worktree/w"];
     const listed = await cases.expectRefs(root, names, ["refs/worktree/", "refs/"], env);
