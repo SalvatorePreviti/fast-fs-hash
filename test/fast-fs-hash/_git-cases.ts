@@ -139,7 +139,7 @@ export class GitCases {
   /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. */
   public ask(cwd: string, args: readonly string[], env: Env = this.env, input = ""): Promise<Buffer | null> {
     return new Promise((done, failed) => {
-      const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
+      const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
       const options = { cwd, env: own, encoding: "buffer", maxBuffer: 1 << 28 } as const;
       const child = execFile("git", args, options, (error, out, said) => {
         if (error === null || error.code === 1) {

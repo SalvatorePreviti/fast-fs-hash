@@ -49,38 +49,6 @@ namespace fast_fs_hash {
     return name.find('\0') == std::string_view::npos;
   }
 
-  /** Whether git takes `name` for a ref's name, one of a single part too (git-check-ref-format(1)). */
-  inline bool git_ref_name_valid_(std::string_view name) noexcept {
-    static constexpr std::array<bool, 256> refused = [] {
-      std::array<bool, 256> table{};
-      for (size_t byte = 0; byte <= ' '; ++byte) {
-        table[byte] = true;
-      }
-      for (const char byte : {'\x7f', '~', '^', ':', '?', '*', '[', '\\'}) {
-        table[static_cast<uint8_t>(byte)] = true;
-      }
-      return table;
-    }();
-    char last = '/';
-    for (size_t i = 0; i < name.size(); ++i) {
-      const char byte = name[i];
-      if (
-        refused[static_cast<uint8_t>(byte)] || (byte == '.' && (last == '.' || last == '/')) ||
-        (byte == '{' && last == '@') || (byte == '/' && (last == '/' || name.substr(0, i).ends_with(".lock")))
-      ) {
-        return false;
-      }
-      last = byte;
-    }
-    return last != '/' && last != '.' && name != "@" && !name.ends_with(".lock");
-  }
-
-  /** Whether each work tree holds the ref `name`, below refs/, of its own (gitglossary(7), per-worktree ref). */
-  inline bool git_ref_per_worktree_(std::string_view name) noexcept {
-    return name.starts_with("refs/worktree/") || name.starts_with("refs/bisect/") ||
-      name.starts_with("refs/rewritten/");
-  }
-
   /** Whether `name` names a ref of the work tree asked: HEAD, another of capitals beside it, or a per-worktree one. */
   inline bool git_ref_own_(std::string_view name) noexcept {
     return git_ref_per_worktree_(name) || std::ranges::all_of(name, [](char byte) {
@@ -388,7 +356,6 @@ namespace fast_fs_hash {
       "", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"
     };
     static constexpr std::string_view REMOTE_HEAD = "/HEAD";
-    static constexpr int MAX_SYMBOLIC = 5;  // refs git reads along a chain of symbolic ones
 
     bool linked_() const noexcept { return this->gitDir_ != this->commonDir_; }
 
@@ -439,7 +406,7 @@ namespace fast_fs_hash {
         if (value.kind != GitRefValue::Kind::SYMBOLIC) {
           break;
         }
-        if (read == MAX_SYMBOLIC || !git_ref_name_valid_(value.text)) {
+        if (read == GIT_REF_LINKS_MAX || !git_ref_name_valid_(value.text)) {
           ref.kind = GitRefValue::Kind::BROKEN;
           return ref;
         }
@@ -477,7 +444,7 @@ namespace fast_fs_hash {
         char to[PATH_MAX];
         const ssize_t size = ::readlink(path.c_str(), to, sizeof(to));
         const std::string_view target(to, size < 0 ? 0 : static_cast<size_t>(size));
-        if (target.starts_with("refs/") && git_ref_name_valid_(target)) {
+        if (git_ref_link_(target)) {
           return {.kind = GitRefValue::Kind::SYMBOLIC, .text = std::string(target)};
         }
         fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);

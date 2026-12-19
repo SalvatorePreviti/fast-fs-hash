@@ -78,6 +78,7 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       gitDir: env.GIT_DIR,
       commonDir: env.GIT_COMMON_DIR,
       workTree: env.GIT_WORK_TREE,
+      pwd: env.PWD,
       indexFile: env.GIT_INDEX_FILE,
       objects: env.GIT_OBJECT_DIRECTORY,
       alternates: env.GIT_ALTERNATE_OBJECT_DIRECTORIES,

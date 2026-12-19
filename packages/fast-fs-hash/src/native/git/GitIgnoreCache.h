@@ -44,9 +44,12 @@ namespace fast_fs_hash {
    * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
   class GitIgnoreCache : NonCopyable {
    public:
-    explicit GitIgnoreCache(GitEnv env) :
+    explicit GitIgnoreCache(GitEnv env) : GitIgnoreCache(env, git_xdg_dir_(env)) {}
+
+    /** `xdgGit`: git_xdg_dir_, absolute. */
+    GitIgnoreCache(GitEnv env, std::string xdgGit) :
       env_(std::move(env)),
-      xdgGit_(git_xdg_dir_(this->env_)),
+      xdgGit_(std::move(xdgGit)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
     /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a

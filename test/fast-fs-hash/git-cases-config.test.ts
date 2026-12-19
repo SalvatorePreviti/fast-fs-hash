@@ -324,13 +324,13 @@ describe("GitRepository.config", () => {
       }
     }
 
-    // Asked by the link, only git tells a pattern that matches its name alone
+    // Asked by the link, git knows its name by PWD alone
     const root = `${top}/h/tree-link`;
-    const env = { ...cases.env, HOME: `${top}/h` };
-    expect(cases.repository(root, env).configSync()).toBe(null);
-    const byName = new Set(["~/tree-link/", "~/*/.git"].flatMap((name) => [`gitdir:${name}`, `gitdir/i:${name}`]));
-    cases.puts(top, { "h/.gitconfig": conditions.filter((_, i) => !byName.has(rows[i]!)).join("") });
-    expect(valuesOf(await expectConfig(root, env), "hit.by")).toContain("gitdir:Pro.ject/w/.git");
+    for (const PWD of [root, dir, cases.dir]) {
+      const hits = valuesOf(await expectConfig(root, { ...cases.env, HOME: `${top}/h`, PWD }), "hit.by");
+      expect(hits).toContain("gitdir:Pro.ject/w/.git");
+      expect(hits.includes("gitdir:~/tree-link/"), PWD).toBe(PWD === root && !isWindows);
+    }
   });
 
   it("answers null for a condition this library does not know, whichever git knows it", () => {
@@ -695,10 +695,10 @@ describe("GitRepository.config", () => {
     expect(await hits("/.git", null)).toEqual([]);
     expect(await hits("", "./.git/.")).toEqual(["gitdir:.git/"]);
 
-    // Asked by a link, git has the folder's name from PWD, which the process that asks need not share
-    symlinkSync(`${dir}/b.git`, `${dir}/link`, "junction");
-    expect(cases.repository(`${dir}/link`, { ...own, GIT_DIR: "." }).configSync()).toBe(null);
     if (!isWindows) {
+      symlinkSync(`${dir}/b.git`, `${dir}/link`);
+      expect(await hits("/link", ".", { PWD: `${dir}/link` })).toEqual([]);
+      expect(await hits("/link", ".", { PWD: cases.dir })).toEqual(["gitdir:b.git/"]);
       cases.puts(dir, { global: `[includeIf "gitdir:${dir}/b.git/"]\npath = in/0\n` });
       const env = { ...own, GIT_DIR: `${dir.slice(1)}/b.git/.` };
       expect(valuesOf(await expectConfig("/", env), "hit.by")).toEqual(["gitdir:b.git/"]);

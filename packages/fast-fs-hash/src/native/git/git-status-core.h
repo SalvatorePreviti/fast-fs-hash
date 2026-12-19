@@ -834,7 +834,7 @@ namespace fast_fs_hash {
       indexed.emplace(
         repository.env,
         repository.system(),
-        repository.xdgGit,
+        settings->xdgGit,
         settings->spelled,
         settings->place->commonDir,
         config,

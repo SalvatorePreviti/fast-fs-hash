@@ -360,7 +360,9 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
- * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository.
+ * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository;
+ * but outside it they give no answer where git, once it goes there, reads another config: the environment names the
+ * user's files by a relative path, or a `gitdir:` include matches by one spelling of the folder.
  *
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
@@ -575,12 +577,12 @@ export class GitRepository {
    * - a file cannot be parsed or read (but one of the user's own that it may not read), or holds a NUL; with `local`
    *   the repository has none;
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
-   *   tell where it is installed (never on Windows), a `gitdir:` that matches only one spelling of the folder, a
-   *   condition only some versions know;
+   *   tell where it is installed (never on Windows), a condition only some versions know, or on Windows a `gitdir:`
+   *   that matches only one spelling of the folder;
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
    * - no `git` on `PATH` tells where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` unset: never
    *   told on Windows;
-   * - the environment sets `GIT_CONFIG`, or names a home or a config file by a relative path;
+   * - the environment sets `GIT_CONFIG`;
    * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
    *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,
    *   `core.hooksPath` too. Any other it refuses is listed, as git does;

@@ -65,7 +65,7 @@ function gitSays(dir: string, env: Env = envOf(dir), local = false): Entries {
   const args = local ? ["--local", "--includes"] : [];
   const { status, stdout } = spawnSync("git", ["config", ...args, "--list", "-z"], {
     cwd: dir,
-    env: { ...env, PWD: dir },
+    env,
     encoding: "utf8",
   });
   if (status !== 0) {
@@ -625,8 +625,6 @@ describe("GitRepository.config", () => {
       { GIT_CONFIG_COUNT: "x" },
       { GIT_CONFIG_PARAMETERS: "a.b=1" },
       { GIT_CONFIG: join(dir, "x") },
-      { GIT_CONFIG_GLOBAL: "relative" },
-      { HOME: "relative" },
     ]) {
       expect(ask(dir, envOf(dir, more)), JSON.stringify(more)).toBeNull();
     }
@@ -743,7 +741,7 @@ describe("GitRepository.config", () => {
     }
   });
 
-  it("takes an onbranch condition of the branch HEAD resolves to, null where that is another ref's to say", () => {
+  it("takes an onbranch condition of the branch HEAD resolves to, none by a ref git cannot read", () => {
     const config = '[includeIf "onbranch:main"]\npath = main\n[includeIf "onbranch:alias"]\npath = alias\n';
     const files = { ".git/main": "[on]\nmain = 1\n", ".git/alias": "[on]\nalias = 1\n" };
     const oid = `${"0123456789".repeat(4)}\n`;
@@ -758,13 +756,13 @@ describe("GitRepository.config", () => {
       "ref: refs/heads/alias\n",
     );
     expect(gitSays(aliased)).toContainEqual(["on.main", "1"]);
-    expect(ask(aliased)).toBeNull();
+    expect(ask(aliased)).toEqual(gitSays(aliased));
     const broken = tree(config, { ...files, ".git/refs/heads/main": "garbage\n" });
     expect(gitSays(broken)).not.toContainEqual(["on.main", "1"]);
-    expect(ask(broken)).toBeNull();
+    expect(ask(broken)).toEqual(gitSays(broken));
   });
 
-  it.skipIf(isWindows)("answers null for an onbranch condition where HEAD is a symlink", () => {
+  it.skipIf(isWindows)("takes an onbranch condition of the branch a HEAD that is a symlink names", () => {
     const dir = tree('[includeIf "onbranch:main"]\npath = main\n', {
       ".git/main": "[on]\nmain = 1\n",
       ".git/refs/heads/main": `${"0123456789".repeat(4)}\n`,
@@ -773,39 +771,41 @@ describe("GitRepository.config", () => {
     symlinkSync("refs/heads/main", join(dir, ".git/HEAD"));
 
     expect(gitSays(dir)).toContainEqual(["on.main", "1"]);
-    expect(ask(dir)).toBeNull();
+    expect(ask(dir)).toEqual(gitSays(dir));
   });
 
-  it.skipIf(isWindows)(
-    "matches a gitdir condition on the real path, null where only the spelling asked by matches",
-    () => {
-      const dir = realpathSync(tree("", { "src/file": "" }));
-      const link = join(TMP_DIR, `top${dirSeq++}`);
-      symlinkSync(dir, link);
-      writeFileSync(join(dir, ".git/config"), `[includeIf "gitdir:${link}/"]\npath = hit\n`);
-      writeFileSync(join(dir, ".git/hit"), "[hit]\nn = 1\n");
-      const env = envOf(dir);
+  it.skipIf(isWindows)("matches a gitdir condition on the real path, and on the one PWD spells", () => {
+    const dir = realpathSync(tree("", { "src/file": "" }));
+    const link = join(TMP_DIR, `top${dirSeq++}`);
+    symlinkSync(dir, link);
+    writeFileSync(join(dir, ".git/config"), `[includeIf "gitdir:${link}/"]\npath = hit\n`);
+    writeFileSync(join(dir, ".git/hit"), "[hit]\nn = 1\n");
+    const env = envOf(dir);
 
-      expect(ask(join(link, "src"), env)).toHaveLength(1);
-      expect(ask(join(link, "src"), env)).toEqual(gitSays(join(link, "src"), env));
-      expect(ask(dir, env)).toEqual(gitSays(dir, env));
-      expect(gitSays(link, env)).toHaveLength(2); // by PWD, which a process started there need not have
-      expect(ask(link, env)).toBeNull();
-      expect(ask(link, env, true)).toBeNull();
+    expect(ask(join(link, "src"), env)).toHaveLength(1);
+    expect(ask(join(link, "src"), env)).toEqual(gitSays(join(link, "src"), env));
+    expect(ask(dir, env)).toEqual(gitSays(dir, env));
+    expect(gitSays(link, env)).toHaveLength(1);
+    expect(ask(link, env)).toEqual(gitSays(link, env));
+    const named = { ...env, PWD: link };
+    expect(gitSays(link, named)).toHaveLength(2);
+    for (const root of [link, dir, join(link, "src")]) {
+      expect(ask(root, named), root).toEqual(gitSays(root, named));
+      expect(ask(root, named, true), root).toEqual(gitSays(root, named, true));
+    }
 
-      const moved = realpathSync(tree(""));
-      const there = `${moved}.git`;
-      renameSync(join(moved, ".git"), there);
-      symlinkSync(there, join(moved, ".git"));
-      writeFileSync(join(there, "config"), `[includeIf "gitdir:${moved}/"]\npath = hit\n`);
-      writeFileSync(join(there, "hit"), "[hit]\nn = 1\n");
-      expect(gitSays(moved)).toHaveLength(2);
-      expect(ask(moved)).toBeNull();
-      mkdirSync(join(moved, "src"));
-      expect(gitSays(join(moved, "src"), envOf(moved))).toHaveLength(2);
-      expect(ask(join(moved, "src"), envOf(moved))).toBeNull();
-    },
-  );
+    const moved = realpathSync(tree(""));
+    const there = `${moved}.git`;
+    renameSync(join(moved, ".git"), there);
+    symlinkSync(there, join(moved, ".git"));
+    writeFileSync(join(there, "config"), `[includeIf "gitdir:${moved}/"]\npath = hit\n`);
+    writeFileSync(join(there, "hit"), "[hit]\nn = 1\n");
+    expect(gitSays(moved)).toHaveLength(2);
+    expect(ask(moved)).toEqual(gitSays(moved));
+    mkdirSync(join(moved, "src"));
+    expect(gitSays(join(moved, "src"), envOf(moved))).toHaveLength(2);
+    expect(ask(join(moved, "src"), envOf(moved))).toEqual(gitSays(join(moved, "src"), envOf(moved)));
+  });
 
   it("answers null for a key or a value that is not UTF-8, which a string cannot hold", () => {
     const written = (text: string): string => {

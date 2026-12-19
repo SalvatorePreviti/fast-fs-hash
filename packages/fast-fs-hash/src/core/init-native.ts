@@ -74,6 +74,8 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   commonDir: string | undefined;
   /** GIT_WORK_TREE. */
   workTree: string | undefined;
+  /** PWD, by which git names the folder it is in where the two are one. */
+  pwd: string | undefined;
   /** GIT_INDEX_FILE. */
   indexFile: string | undefined;
   /** GIT_OBJECT_DIRECTORY. */

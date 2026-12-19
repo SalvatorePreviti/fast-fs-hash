@@ -690,6 +690,8 @@ The `env` option (default `process.env`, read at the construction and at `clear(
 with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the files'.
+`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` may be relative, to where git is as it reads them, and
+`PWD` spells `root` for a `gitdir:` include where it names that folder.
 
 There is no answer where
 
@@ -697,10 +699,10 @@ There is no answer where
 - the repository belongs to another user and `safe.directory` does not name it, or it is found by its own folder where
   `safe.bareRepository` is `explicit` (git 3's default, not followed), as git judges both: by the system's, the user's and
   the environment's config, never the repository's own, and not where `GIT_DIR` names it;
-- `GIT_COMMON_DIR` names another repository's directory, `core.worktree` leads to no folder, or git refuses the entries of
+- `GIT_COMMON_DIR` names another repository's directory, `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` against the work tree: there is no
-  work tree, or `core.worktree` puts it elsewhere than where its `.git` is; for `diff` to the index: there is no work tree;
+- for `status`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
+  work tree. A repository kept apart from its files (`core.worktree`, `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).

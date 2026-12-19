@@ -515,7 +515,7 @@ namespace fast_fs_hash {
       this->full_ = full;
       std::vector<GitFrame> & frames = this->frames_.emplace_back();
       if (this->options_.excludeStandard) {
-        this->ignore_ = std::make_unique<GitIgnoreCache>(this->repository_.env);
+        this->ignore_ = std::make_unique<GitIgnoreCache>(this->repository_.env, this->settings_->xdgGit);
         if (!this->ignore_->takeTop(top, this->settings_->place->commonDir, this->settings_->config)) {
           return false;
         }

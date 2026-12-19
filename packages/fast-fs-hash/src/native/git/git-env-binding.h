@@ -45,6 +45,7 @@ namespace fast_fs_hash {
       .hasConfigGlobal = global.IsString(),
       .path = str(value.Get("path")),
       .developerDir = str(value.Get("developerDir")),
+      .pwd = str(value.Get("pwd")),
       .ceilings = place("ceilings").value_or(std::string()),
       .gitDir = place("gitDir"),
       .commonDir = place("commonDir"),
