@@ -231,8 +231,9 @@ namespace fast_fs_hash {
   inline void git_list_way_(const std::string & within, size_t folder, GitUntrackedListing & out) {
     const std::string last = within.substr(folder, within.find('/', folder) - folder);
     if (last.empty() || last == "." || last == "..") {  // of a pathspec git leaves as it is
-      // A name with an empty part below the top makes git status fail; the others it passes over
-      out.outcome = folder != 0 && last.empty() ? GitUntrackedListing::Outcome::UNREADABLE : out.outcome;
+      // git status fails of a name it finds past an empty part, but opens nothing of a path from `/` longer than that
+      const bool fails = last.empty() && (folder != 0 || within.find_first_not_of('/') == std::string::npos);
+      out.outcome = fails ? GitUntrackedListing::Outcome::UNREADABLE : out.outcome;
       return;
     }
     const GitEntryKind kind = git_entry_kind_(out.abs + (out.abs.ends_with('/') ? "" : "/") + last);

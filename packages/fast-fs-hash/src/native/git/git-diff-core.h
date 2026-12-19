@@ -949,16 +949,14 @@ namespace fast_fs_hash {
       return leads;
     }
 
-    /** asks_ by the pathspecs, of path_. git diff against the index asks of a tree's entry both ways: one left out by
-     *  matchesInTree alone has the index's listed as added. */
+    /** asks_ by the pathspecs, of path_. Of the index every file is taken, and asked for once it differs: git asks of
+     * the two sides' one name by the index's kind. A tree's entry its own compare leaves out has the index's be added.
+     */
     bool shares_(Side & side) {
       Item & item = side.item;
       if (!item.isFolder()) {
-        const GitPathspecs & asked = *this->options_.asked;
-        const bool gitlink = item.mode == GIT_MODE_GITLINK;
-        const bool asTree = side.kind == Side::Kind::TREE && !this->options_.status;
-        return (this->options_.side == GitDiffSide::REVISION || asked.matches(this->path_, gitlink)) &&
-          (!asTree || asked.matchesInTree(this->path_, gitlink));
+        return side.kind != Side::Kind::TREE || this->options_.status ||
+          this->options_.asked->matchesInTree(this->path_, item.mode == GIT_MODE_GITLINK);
       }
       this->path_ += '/';
       const GitPathspecs::Share share = this->options_.asked->below(this->path_);
@@ -1115,6 +1113,12 @@ namespace fast_fs_hash {
         this->path_.resize(frame.prefix);
         this->path_ += named.name;
         if (!named.isFolder()) {
+          if (
+            this->options_.asked != nullptr && this->options_.side == GitDiffSide::INDEX &&
+            !this->options_.asked->matches(this->path_, (order < 0 ? from : to).mode == GIT_MODE_GITLINK)
+          ) {
+            continue;
+          }
           if (!this->take_(from, to)) {
             return false;
           }

@@ -80,6 +80,8 @@ export interface GitRepositoryEnv {
 
 export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
   const replaced = env.GIT_NO_REPLACE_OBJECTS === undefined;
+  const attributesElsewhere = env.GIT_ATTR_SOURCE !== undefined;
+  const refsElsewhere = env.GIT_REFERENCE_BACKEND !== undefined;
   return {
     native: {
       ...gitEnv(env),
@@ -96,11 +98,10 @@ export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
       otherOwner: env.GIT_TEST_ASSUME_DIFFERENT_OWNER ?? "",
       sudoUser: env.SUDO_UID ?? "",
     },
-    attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
+    attributesElsewhere,
     configElsewhere: env.GIT_CONFIG !== undefined,
-    refsElsewhere: env.GIT_REFERENCE_BACKEND !== undefined,
-    diffElsewhere: env.GIT_ATTR_SOURCE !== undefined || env.GIT_BASENAME_FACTOR !== undefined,
-    historyElsewhere:
-      env.GIT_REFERENCE_BACKEND !== undefined || env.GIT_GRAFT_FILE !== undefined || env.GIT_SHALLOW_FILE !== undefined,
+    refsElsewhere,
+    diffElsewhere: attributesElsewhere || env.GIT_BASENAME_FACTOR !== undefined,
+    historyElsewhere: refsElsewhere || env.GIT_GRAFT_FILE !== undefined || env.GIT_SHALLOW_FILE !== undefined,
   };
 }

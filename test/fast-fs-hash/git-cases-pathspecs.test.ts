@@ -183,6 +183,36 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     }
   });
 
+  it("take a submodule the index no longer has, or has as a file, as the index has it", async () => {
+    const dir = changed(["x"]).dir;
+    for (const name of ["gone", "file", "moved"]) {
+      cases.puts(dir, { [`${name}/f`]: "1" });
+      cases.git(`${dir}/${name}`, "init", "-q");
+      cases.commit(`${dir}/${name}`);
+    }
+    cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "-A");
+    cases.commit(dir);
+    rmSync(`${dir}/gone`, { recursive: true });
+    rmSync(`${dir}/file`, { recursive: true });
+    cases.puts(dir, { file: "2", "moved/f": "2" });
+    cases.commit(`${dir}/moved`);
+    cases.git(dir, "add", "-A");
+    for (const name of ["gone", "file", "moved"]) {
+      for (const asked of [name, `${name}/`, `${name}/*`, `*${name.slice(1)}/`, `:(icase)${name.toUpperCase()}/`]) {
+        await expectAll({ dir, from: "HEAD" }, [asked]);
+        await expectAll({ dir, from: "HEAD~" }, [asked]);
+        await expectAll({ dir, from: "HEAD" }, [
+          ".",
+          asked.replace(/^(?::\()?/, (open) => (open ? ":(exclude," : ":!")),
+        ]);
+      }
+    }
+    const options = { to: INDEX, format: "name-status", pathspecs: [":!file/"] } as const;
+    // git diff leaves out the tree's side too, git status only a pair by the index's
+    expect(await cases.expectDiff(dir, options)).toBe("A\0file\0D\0gone\0M\0moved\0");
+    expect(await cases.expectChanges(dir, undefined, { pathspecs: [":!file/"] })).toContain("T  file");
+  });
+
   it("are refused where git fails, and for what is not covered", async () => {
     const made = tree();
     const bad = [
@@ -220,12 +250,16 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       [":(top)a//b"],
       [":(top)new//a.ts"],
       [":(top)gone//b"],
+      [":(top)/"],
       [":(top)/a/f"],
       [":/a/./nd/q.ts"],
     ]) {
       await expectAll(made, pathspecs);
     }
-    expect(cases.repository(made.dir).changesSync({ pathspecs: [":(top)a//b"] })).toBeNull();
+    const repository = cases.repository(made.dir);
+    expect(repository.changesSync({ pathspecs: [":(top)a//b"] })).toBeNull();
+    expect(repository.changesSync({ pathspecs: [":(top)a//b"], untracked: "no" })?.toString()).toBe("");
+    expect(repository.diffSync({ pathspecs: [":(top)a//b"] })?.toString()).toBe("");
   });
 
   it("are read as GIT_*_PATHSPECS have git read them", async () => {
