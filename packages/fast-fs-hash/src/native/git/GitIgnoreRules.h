@@ -58,8 +58,8 @@ namespace fast_fs_hash {
    * once read a file once. */
   class GitIgnoreRules : NonCopyable {
    public:
-    /** `top`: the work tree's, as the paths asked spell it; `told`: only git can tell the rules of `config` if not;
-     *  `inIndex`: each .gitignore git reads there when none opens, for rules of one call only. */
+    /** `top`: the work tree's, as the paths asked spell it; `config`: one git check-ignore takes; `inIndex`: each
+     * .gitignore git reads there when none opens, for rules of one call only. */
     GitIgnoreRules(
       const GitEnv & env,
       const GitSystemFiles & system,
@@ -67,7 +67,6 @@ namespace fast_fs_hash {
       const std::string & top,
       const std::string & commonDir,
       const GitConfig & config,
-      bool told,
       bool revalidate,
       GitInIndex inIndex = {}
     ) :
@@ -77,7 +76,6 @@ namespace fast_fs_hash {
       top_(top),
       commonDir_(commonDir),
       config_(config),
-      told_(told),
       revalidate_(revalidate),
       inIndex_(std::move(inIndex)) {}
 
@@ -223,7 +221,6 @@ namespace fast_fs_hash {
       files->pruned = pruned;
       GitReads & reads = files->reads;
       if (top) {
-        files->told = this->told_;
         this->readTop_(*files, folder, this->commonDir_, this->config_);
       } else if (
         const GitEntryKind kind = reads.kind(folder); kind != GitEntryKind::FOLDER && kind != GitEntryKind::JUNCTION
@@ -240,7 +237,7 @@ namespace fast_fs_hash {
           GitConfigEntries entries;
           git_read_configs_(this->env_, this->system_, this->xdgGit_, config, reads, gitDir, commonDir, &entries);
           files->failed = entries.failed;
-          files->told = !entries.failed && entries.opens(config.versioned) && config.rules == GitRulesConfig::TAKEN;
+          files->told = !entries.failed && entries.opens(config.versioned) && !entries.refusals.any(GIT_CHECK_IGNORE);
           this->readTop_(*files, folder, commonDir, config);
         }  // a .git that leads nowhere: a plain folder
       }
@@ -301,7 +298,6 @@ namespace fast_fs_hash {
     const std::string & commonDir_;
     const GitConfig & config_;
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
-    const bool told_;
     const bool revalidate_;
     const GitInIndex inIndex_;
     const IgnoreSet none_;  // no rules but git's

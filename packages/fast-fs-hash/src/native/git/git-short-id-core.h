@@ -60,7 +60,10 @@ namespace fast_fs_hash {
     uint8_t oid[GIT_OID_MAX];
     const std::shared_ptr<const GitSettings> settings = git_config_run(repository, GitConfigFiles::ALL);
     // An id is as short whatever object git reads for it: refs/replace is not asked
-    if (!objects.open(repository, settings, false) || !objects.id(options.id, oid)) {
+    if (
+      !objects.open(repository, settings, false) || !objects.settings->opens(GIT_REV_PARSE) ||
+      !objects.id(options.id, oid)
+    ) {
       return false;
     }
     const size_t most = objects.oidSize * 2;

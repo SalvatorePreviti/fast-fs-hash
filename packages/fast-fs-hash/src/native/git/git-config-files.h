@@ -10,6 +10,7 @@
 #include "core/glob.h"
 #include "core/includes.h"
 #include "git/git-config-env.h"
+#include "git/git-config-refusals.h"
 #include "git/git-files.h"
 #include "git/git-reftable-core.h"
 
@@ -246,12 +247,6 @@ namespace fast_fs_hash {
   /** git's include depth limit (git stops with an error past it; the watcher follows no deeper include). */
   inline constexpr int GIT_CONFIG_MAX_INCLUDE_DEPTH = 10;
 
-  /** What git makes of the core.ignoreCase, core.excludesFile and core.attributesFile of a config. */
-  enum class GitRulesConfig : uint8_t {
-    TAKEN,
-    REFUSED,  // git fails, even where a later entry sets the key again
-  };
-
   /** The git config values a watcher or a status query reads; a file read later overrides what an earlier one set.
    */
   struct GitConfig {
@@ -275,8 +270,10 @@ namespace fast_fs_hash {
     bool commitGraph = true;  // core.commitGraph
     bool sparseCheckout = false;  // core.sparseCheckout
     bool sparseExpectsFiles = false;  // sparse.expectFilesOutsideOfPatterns
-    GitRulesConfig rules = GitRulesConfig::TAKEN;
   };
+
+  /** What a path of the config starts with where git takes a missing file for none. */
+  inline constexpr std::string_view GIT_OPTIONAL_PATH = ":(optional)";
 
   /** What came of git_expand_path_: UNTOLD: only git knows where it is installed; REFUSED: git fails. */
   enum class GitExpanded : uint8_t { DONE, UNTOLD, REFUSED };
@@ -333,9 +330,8 @@ namespace fast_fs_hash {
     if (value == nullptr) {
       return unset;
     }
-    constexpr std::string_view marker = ":(optional)";
-    const bool optional = value->starts_with(marker);
-    const std::string named = value->substr(optional ? marker.size() : 0);
+    const bool optional = value->starts_with(GIT_OPTIONAL_PATH);
+    const std::string named = value->substr(optional ? GIT_OPTIONAL_PATH.size() : 0);
     if (named.starts_with('~') || named.starts_with("%(prefix)/")) {
       return std::nullopt;  // not expanded
     }
@@ -391,6 +387,14 @@ namespace fast_fs_hash {
     return text.size() < 10 && text[0] != '0' && text.find_first_not_of("0123456789") == std::string_view::npos;
   }
 
+  inline bool git_config_refuses_bool_(const std::string & value) { return !git_config_is_bool_(value); }
+
+  /** Whether git fails to expand `value`, a path or an `:(optional)` one. */
+  inline bool git_config_refuses_path_(const std::string & value, const GitEnv & env) {
+    std::string path = value.substr(value.starts_with(GIT_OPTIONAL_PATH) ? GIT_OPTIONAL_PATH.size() : 0);
+    return git_expand_path_(path, env) == GitExpanded::REFUSED;
+  }
+
   /** What a read of the config gives: the entries of some files, or no entry. */
   enum class GitConfigFiles : uint8_t {
     ALL,
@@ -411,6 +415,7 @@ namespace fast_fs_hash {
     bool unknown = false;  // an extension not read here
     bool reftable = false;  // extensions.refStorage is reftable
     std::optional<bool> bare;  // core.bare in the files git opens the repository by
+    GitConfigRefusals refusals;  // of every entry read, `list` holding it or not
 
     /** Whether git opens a repository of this format (`versioned`: it names one), as the latest git known here does:
      *  false for an extension not read here. */
@@ -736,7 +741,13 @@ namespace fast_fs_hash {
         this->section_ = Section::INCLUDE;
       }
       this->listed_ = this->scope_.entries != nullptr;
+      if (this->listed_) {
+        this->refused_ = git_refused_section_(this->prefix_);
+      }
       if (this->listed_ && this->scope_.entries->formatOnly() && this->section_ != Section::CORE) {
+        if (this->section_ == Section::INCLUDE || this->section_ == Section::INCLUDE_IF) {
+          this->scope_.entries->refusals.forgetLast();
+        }
         // An extension's section may have a subsection, as any: none git knows does.
         this->listed_ = this->prefix_.starts_with("extensions.");
         this->section_ = this->section_ == Section::EXTENSIONS ? this->section_ : Section::OTHER;
@@ -746,6 +757,9 @@ namespace fast_fs_hash {
     /** Takes an entry of the section, `key` in lower case, `bare`: with no value. An included file is read where its
      *  include stands. False where the read must end. */
     bool take(const std::string & key, std::string value, bool bare) {
+      if (!this->refused_.empty()) {
+        this->scope_.entries->refusals.take(this->refused_, key, value, bare, this->scope_.env);
+      }
       if (this->listed_) {
         const GitConfigEntry & entry =
           this->scope_.entries->list.emplace_back(this->prefix_ + key, bare ? std::nullopt : std::optional(value));
@@ -761,9 +775,6 @@ namespace fast_fs_hash {
         this->takeCoreFile_(value, bare, this->config_.hasExcludesFile, this->config_.excludesFile);
       } else if (this->section_ == Section::CORE && key == "ignorecase") {
         this->config_.ignoreCase = git_config_bool_(value, bare) ? 1 : 0;
-        if (!bare && !git_config_is_bool_(value)) {
-          this->config_.rules = GitRulesConfig::REFUSED;
-        }
       } else if (this->section_ == Section::CORE && key == "filemode") {
         this->config_.fileMode = git_config_bool_(value, bare);
       } else if (this->section_ == Section::CORE && key == "trustctime") {
@@ -851,13 +862,9 @@ namespace fast_fs_hash {
       if (this->scope_.entries != nullptr && this->scope_.entries->formatOnly()) {
         return;
       }
-      constexpr std::string_view marker = ":(optional)";
-      const size_t start = value.starts_with(marker) ? marker.size() : 0;
+      const size_t start = value.starts_with(GIT_OPTIONAL_PATH) ? GIT_OPTIONAL_PATH.size() : 0;
       std::string named = value.substr(start);
-      const GitExpanded expanded = bare ? GitExpanded::REFUSED : git_expand_path_(named, this->scope_.env);
-      if (expanded == GitExpanded::REFUSED) {
-        this->config_.rules = GitRulesConfig::REFUSED;  // whatever is asked
-      }
+      git_expand_path_(named, this->scope_.env);
       if (!bare) {
         has = true;
         file = value.substr(0, start) + named;
@@ -876,6 +883,7 @@ namespace fast_fs_hash {
     std::string condition_;  // Section::INCLUDE_IF's subsection
     std::string prefix_;  // the section's part of an entry's key
     bool listed_;  // the section's entries go to the scope's
+    std::span<const GitRefusedKey> refused_;  // the section's keys git refuses a value of
   };
 
   /** Gives `reader` each section and each entry of `text`, in git-config(1)'s syntax, in their order: section() and
@@ -1161,14 +1169,16 @@ namespace fast_fs_hash {
           }
         }
       }
-      if (env.config.includes) {  // not listed, but git fails where one does
+      if (!env.config.refused && !env.config.entries.empty()) {  // not listed, but git fails where one does
         GitConfig unused;
         GitConfigEntries unlisted;
         GitConfigScope apart{
           .env = env, .gitDir = gitDir, .commonDir = commonDir, .spelled = scope.spelled, .named = scope.named
         };
         apart.entries = &unlisted;
+        unlisted.refusals = std::move(entries.refusals);
         git_read_env_(env, unused, reads, apart);
+        entries.refusals = std::move(unlisted.refusals);
         if (apart.wantsUrls) {  // as git_read_configs_: every remote URL first, each hasconfig: condition taken as true
           std::vector<std::string> urls;
           apart.collectUrls = &urls;
@@ -1250,6 +1260,7 @@ namespace fast_fs_hash {
       git_read_configs_once_(env, system, xdgGit, unused, collected, collect, gitDir, commonDir);
       if (entries != nullptr) {
         entries->list.clear();
+        entries->refusals = {};
         entries->failed = entries->failed || unlisted.failed;
       }
       reads.cut(mark);

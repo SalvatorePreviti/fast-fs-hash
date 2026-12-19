@@ -53,26 +53,18 @@ namespace fast_fs_hash {
     bool untracked = true;  // whether it lists the untracked files, when not asked
     GitSubmoduleIgnore ignore = GitSubmoduleIgnore::NONE;  // of any submodule
 
-    /** False where git fails on a value, which it does on an earlier one too. */
-    bool read(const GitSettings & settings) {
+    GitStatusConfig() = default;
+
+    /** `settings`: ones opened for GIT_STATUS. */
+    explicit GitStatusConfig(const GitSettings & settings) {
       for (const auto & [key, value] : settings.entries.list) {
         if (key == "status.showuntrackedfiles") {
-          if (git_config_is_bool_(value)) {  // since git 2.45: an older one takes "no" alone
-            this->untracked = git_config_bool_(value.value_or(std::string()), !value);
-          } else if (*value == "normal" || *value == "all") {
-            this->untracked = true;
-          } else {
-            return false;
-          }
+          // A boolean since git 2.45: an older one takes "no" alone. Else `normal` or `all`
+          this->untracked = !git_config_is_bool_(value) || git_config_bool_(value.value_or(std::string()), !value);
         } else if (key == "diff.ignoresubmodules") {
-          const std::optional<GitSubmoduleIgnore> taken = value ? git_submodule_ignore_(*value) : std::nullopt;
-          if (!taken) {
-            return false;
-          }
-          this->ignore = *taken;
+          this->ignore = git_submodule_ignore_(value.value_or(std::string())).value_or(GitSubmoduleIgnore::NONE);
         }
       }
-      return true;
     }
   };
 
@@ -229,12 +221,13 @@ namespace fast_fs_hash {
 
     /** All that comes before the work tree: the settings, the index, HEAD's commit. */
     bool read_() {
-      const std::shared_ptr<const GitSettings> settings = this->repository_.openWhole(GitConfigFiles::ALL);
-      if (
-        settings == nullptr || !settings->hasTree() || settings->rulesConfig != GitRulesConfig::TAKEN ||
-        (!this->forDiff_ && !this->config_.read(*settings))  // git diff reads no status.*
-      ) {
+      const std::shared_ptr<const GitSettings> settings =
+        this->repository_.openWhole(GitConfigFiles::ALL, this->forDiff_ ? 0 : GIT_STATUS);
+      if (settings == nullptr || !settings->hasTree()) {
         return false;
+      }
+      if (!this->forDiff_) {  // git diff reads no status.*
+        this->config_ = GitStatusConfig(*settings);
       }
       this->stamp_ = git_stamp_(this->repository_.indexFile(*settings), false);
       const GitIndexTable & index = this->objects_.index;
@@ -564,12 +557,11 @@ namespace fast_fs_hash {
     GitRepository repository(real, git_submodule_env_(env), true);
     GitChangesOptions options{.untracked = GIT_UNTRACKED_NO};
     if (ignore == GitSubmoduleIgnore::NONE) {
-      const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-      GitStatusConfig config;
-      if (settings == nullptr || !config.read(*settings)) {
+      const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_STATUS);
+      if (settings == nullptr) {
         return false;
       }
-      options.untracked = config.untracked ? GIT_UNTRACKED_NORMAL : GIT_UNTRACKED_NO;
+      options.untracked = GitStatusConfig(*settings).untracked ? GIT_UNTRACKED_NORMAL : GIT_UNTRACKED_NO;
     }
     const auto changes = std::make_unique<GitChanges>(repository, options, pool);
     if (!changes->run(inside)) {

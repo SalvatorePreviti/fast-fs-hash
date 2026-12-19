@@ -78,7 +78,6 @@ namespace fast_fs_hash {
     env.config.takeParameters(str(list.Get(0U)));
     for (const auto & [key, text] : env.config.entries) {
       if (key == "core.bare") {
-        env.config.refused = env.config.refused || !git_config_is_bool_(text);
         env.config.bare = git_config_bool_(text.value_or(std::string()), !text);
       }
     }

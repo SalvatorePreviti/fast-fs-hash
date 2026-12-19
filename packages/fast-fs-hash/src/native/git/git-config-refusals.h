@@ -1,0 +1,415 @@
+/**
+ * git-config-refusals.h — the config values git refuses, by what reads them: a command that does fails whole, whatever
+ * it is asked. From the sources of git 2.56; a key or a value it does not refuse is in no row.
+ */
+
+#ifndef _FAST_FS_HASH_GIT_CONFIG_REFUSALS_H
+#define _FAST_FS_HASH_GIT_CONFIG_REFUSALS_H
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace fast_fs_hash {
+
+  struct GitEnv;
+
+  // git-config-files.h's
+  inline bool git_config_is_word_(std::string_view value, std::string_view word);
+  inline bool git_config_refuses_bool_(const std::string & value);
+  inline bool git_config_refuses_path_(const std::string & value, const GitEnv & env);
+
+  // What of git reads a row's key, as bits: a command is the sum of those it runs.
+  inline constexpr uint16_t GIT_READS_DEFAULT = 1 << 0;  // git_default_config: every command but git config
+  inline constexpr uint16_t GIT_READS_SETTINGS = 1 << 1;  // repo-settings.c, and what opens the objects
+  inline constexpr uint16_t GIT_READS_REVISION = 1 << 2;  // a name given as a revision
+  inline constexpr uint16_t GIT_READS_PATHS = 1 << 3;  // the path of a file of the git directory
+  inline constexpr uint16_t GIT_READS_DRIVERS = 1 << 4;  // userdiff.c
+  inline constexpr uint16_t GIT_READS_DIFF = 1 << 5;  // git_diff_ui_config
+  inline constexpr uint16_t GIT_READS_RENAMES = 1 << 6;  // those of it git status reads by itself
+  inline constexpr uint16_t GIT_READS_STATUS = 1 << 7;  // git_status_config
+  inline constexpr uint16_t GIT_READS_INDEX = 1 << 8;
+  inline constexpr uint16_t GIT_READS_WORK_TREE = 1 << 9;  // the files on disk compared with the index
+  inline constexpr uint16_t GIT_READS_LOG = 1 << 10;  // git_log_config
+  inline constexpr uint16_t GIT_READS_WORKTREES = 1 << 11;  // git_worktree_config
+  /** Those whose last value alone is read: git refuses no other. */
+  inline constexpr uint16_t GIT_READS_LAST =
+    GIT_READS_SETTINGS | GIT_READS_REVISION | GIT_READS_PATHS | GIT_READS_INDEX | GIT_READS_WORK_TREE;
+
+  // The commands.
+  inline constexpr uint16_t GIT_FOR_EACH_REF = GIT_READS_DEFAULT | GIT_READS_SETTINGS;
+  inline constexpr uint16_t GIT_WORKTREE_LIST = GIT_FOR_EACH_REF | GIT_READS_WORKTREES;
+  inline constexpr uint16_t GIT_REV_PARSE = GIT_FOR_EACH_REF | GIT_READS_REVISION;
+  inline constexpr uint16_t GIT_CAT_FILE = GIT_REV_PARSE | GIT_READS_DRIVERS;
+  inline constexpr uint16_t GIT_REV_LIST = GIT_REV_PARSE | GIT_READS_PATHS;  // git merge-base and git ls-tree too
+  inline constexpr uint16_t GIT_CHECK_IGNORE = GIT_READS_DEFAULT | GIT_READS_PATHS;
+  inline constexpr uint16_t GIT_LS_FILES = GIT_FOR_EACH_REF | GIT_READS_INDEX;
+  inline constexpr uint16_t GIT_LS_OTHERS = GIT_LS_FILES | GIT_READS_PATHS;  // git check-attr too
+  inline constexpr uint16_t GIT_STATUS =
+    GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_STATUS | GIT_READS_INDEX | GIT_READS_WORK_TREE;
+  inline constexpr uint16_t GIT_DIFF_REVISIONS = GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_RENAMES;
+  inline constexpr uint16_t GIT_DIFF_INDEX = GIT_DIFF_REVISIONS | GIT_READS_INDEX;  // git diff --cached
+  inline constexpr uint16_t GIT_DIFF_WORK_TREE = GIT_DIFF_INDEX | GIT_READS_WORK_TREE;
+  inline constexpr uint16_t GIT_LOG = GIT_DIFF_REVISIONS | GIT_READS_LOG;
+
+  /** What git takes for a key's value; a bare key is refused but where it is a boolean. */
+  enum class GitValueKind : uint8_t {
+    BOOL,  // or one of the words
+    BOOL_ANY,  // or one of the words, in any letters
+    BOOL_PATH,  // or a path git expands
+    WORD,  // one of the words
+    WORD_ANY,  // in any letters
+    TEXT,
+    LINE,  // some text with no line end
+    PATH,
+    COLOR,
+    COLUMN,
+    MOVED_SPACE,  // diff.colorMovedWS
+    ERROR_SPACE,  // diff.wsErrorHighlight
+  };
+
+  /** Keys of one section (`prefix`: its name, its subsection, each with its dot) read and refused alike. */
+  struct GitConfigRefusal {
+    std::string_view prefix;
+    std::string_view keys;  // each after a blank but the first
+    uint16_t readers;
+    GitValueKind kind;
+    std::string_view words = {};  // as `keys`
+  };
+
+  inline constexpr std::string_view GIT_DRIVER_PREFIX = "diff.*.";  // of any subsection
+  inline constexpr std::string_view GIT_DIFF_SLOTS =
+    "plain context meta frag old new commit whitespace func oldmoved oldmovedalternative oldmoveddimmed "
+    "oldmovedalternativedimmed newmoved newmovedalternative newmoveddimmed newmovedalternativedimmed contextdimmed "
+    "olddimmed newdimmed contextbold oldbold newbold";
+  inline constexpr std::string_view GIT_STATUS_SLOTS =
+    "added header updated changed untracked nobranch unmerged localbranch remotebranch branch";
+  inline constexpr std::string_view GIT_RENAME_WORDS = "copies copy";
+  inline constexpr std::string_view GIT_COLOR_WORDS = "never always auto";
+
+  inline constexpr GitConfigRefusal GIT_CONFIG_REFUSALS[] = {
+    {"core.",
+     "filemode trustctime quotepath symlinks ignorecase bare ignorestat fsyncobjectfiles lockfilepid sparsecheckout "
+     "sparsecheckoutcone precomposeunicode protecthfs protectntfs",
+     GIT_READS_DEFAULT,
+     GitValueKind::BOOL},
+    {"core.", "autocrlf", GIT_READS_DEFAULT, GitValueKind::BOOL_ANY, "input"},
+    {"core.", "safecrlf", GIT_READS_DEFAULT, GitValueKind::BOOL_ANY, "warn"},
+    {"core.", "checkstat", GIT_READS_DEFAULT, GitValueKind::WORD_ANY, "default minimal"},
+    {"core.", "disambiguate", GIT_READS_DEFAULT, GitValueKind::WORD_ANY, "none commit committish tree treeish blob"},
+    {"core.", "createobject", GIT_READS_DEFAULT, GitValueKind::WORD, "rename link"},
+    {"core.",
+     "askpass checkroundtripencoding editor fsync fsyncmethod whitespace",
+     GIT_READS_DEFAULT,
+     GitValueKind::TEXT},
+    {"core.", "commentchar commentstring", GIT_READS_DEFAULT, GitValueKind::LINE},
+    {"core.", "attributesfile excludesfile", GIT_READS_DEFAULT, GitValueKind::PATH},
+    {"core.", "commitgraph multipackindex usereplacerefs", GIT_READS_SETTINGS, GitValueKind::BOOL},
+    {"core.", "untrackedcache", GIT_READS_SETTINGS, GitValueKind::TEXT},
+    {"core.", "warnambiguousrefs", GIT_READS_REVISION, GitValueKind::BOOL},
+    {"core.", "hookspath", GIT_READS_PATHS, GitValueKind::PATH},
+    {"core.", "fsmonitor", GIT_READS_INDEX, GitValueKind::BOOL_PATH},
+    {"core.", "preloadindex", GIT_READS_WORK_TREE, GitValueKind::BOOL},
+    {"advice.",
+     "addembeddedrepo addemptypathspec addignoredfile ambiguousfetchrefspec amworkdir "
+     "checkoutambiguousremotebranchname commitbeforemerge defaultbranchname detachedhead diverging "
+     "fetchremoteheadwarn fetchshowforcedupdates forcedeletebranch graftfiledeprecated ignoredhook implicitidentity "
+     "mergeconflict nestedtag objectnamewarning pushalreadyexists pushfetchfirst pushneedsforce pushnonffcurrent "
+     "pushnonffmatching pushnonfastforward pushrefneedsupdate pushrepolookslikeref pushunqualifiedrefname "
+     "pushupdaterejected rebasetodoerror refsyntax resetnorefresh resolveconflict rmhints sequencerinuse "
+     "setupstreamfailure skippedcherrypicks sparseindexexpanded statusaheadbehindwarning statushints statusuoption "
+     "submodulealternateerrorstrategydie submodulemergeconflict submodulesnotupdated suggestdetachinghead "
+     "updatesparsepath waitingforeditor worktreeaddorphan",
+     GIT_READS_DEFAULT,
+     GitValueKind::BOOL},
+    {"attr.", "tree", GIT_READS_DEFAULT, GitValueKind::TEXT},
+    {"author.", "name email", GIT_READS_DEFAULT, GitValueKind::TEXT},
+    {"branch.", "autosetupmerge", GIT_READS_DEFAULT, GitValueKind::BOOL, "always inherit simple"},
+    {"branch.", "autosetuprebase", GIT_READS_DEFAULT, GitValueKind::WORD, "never local remote always"},
+    {"color.", "advice", GIT_READS_DEFAULT, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
+    {"color.", "pager", GIT_READS_DEFAULT, GitValueKind::BOOL},
+    {"color.", "diff ui", GIT_READS_DIFF, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
+    {"color.", "status", GIT_READS_STATUS, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
+    {"color.", "grep", GIT_READS_LOG, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
+    {"color.advice.", "hint reset", GIT_READS_DEFAULT, GitValueKind::COLOR},
+    {"color.decorate.", "branch remotebranch tag stash head grafted", GIT_READS_LOG, GitValueKind::COLOR},
+    {"color.diff.", GIT_DIFF_SLOTS, GIT_READS_DIFF, GitValueKind::COLOR},
+    {"color.grep.",
+     "match context filename function linenumber column matchcontext matchselected selected separator",
+     GIT_READS_LOG,
+     GitValueKind::COLOR},
+    {"color.status.", GIT_STATUS_SLOTS, GIT_READS_STATUS, GitValueKind::COLOR},
+    {"column.", "ui status", GIT_READS_STATUS, GitValueKind::COLUMN},
+    {"commitgraph.", "readchangedpaths", GIT_READS_SETTINGS, GitValueKind::BOOL},
+    {"committer.", "name email", GIT_READS_DEFAULT, GitValueKind::TEXT},
+    {"diff.",
+     "autorefreshindex indentheuristic mnemonicprefix noprefix relative suppressblankempty suppress-blank-empty "
+     "trustexitcode",
+     GIT_READS_DIFF,
+     GitValueKind::BOOL},
+    {"diff.", "color", GIT_READS_DIFF, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
+    {"diff.", "colormoved", GIT_READS_DIFF, GitValueKind::BOOL, "plain blocks zebra default dimmed-zebra dimmed_zebra"},
+    {"diff.", "colormovedws", GIT_READS_DIFF, GitValueKind::MOVED_SPACE},
+    {"diff.", "algorithm", GIT_READS_DIFF, GitValueKind::WORD_ANY, "myers default minimal patience histogram"},
+    {"diff.", "ignoresubmodules", GIT_READS_DIFF, GitValueKind::WORD, "none untracked dirty all"},
+    {"diff.", "wserrorhighlight", GIT_READS_DIFF, GitValueKind::ERROR_SPACE},
+    {"diff.", "orderfile", GIT_READS_DIFF, GitValueKind::PATH},
+    {"diff.", "dirstat dstprefix srcprefix external submodule wordregex", GIT_READS_DIFF, GitValueKind::TEXT},
+    {"diff.", "renames", GIT_READS_RENAMES, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
+    {"diff.color.", GIT_DIFF_SLOTS, GIT_READS_DIFF, GitValueKind::COLOR},
+    {GIT_DRIVER_PREFIX, "binary", GIT_READS_DRIVERS, GitValueKind::BOOL_ANY, "auto"},
+    {GIT_DRIVER_PREFIX, "cachetextconv trustexitcode", GIT_READS_DRIVERS, GitValueKind::BOOL},
+    {GIT_DRIVER_PREFIX,
+     "command funcname xfuncname textconv wordregex algorithm",
+     GIT_READS_DRIVERS,
+     GitValueKind::TEXT},
+    {"feature.", "manyfiles experimental", GIT_READS_SETTINGS, GitValueKind::BOOL},
+    {"fetch.", "writecommitgraph", GIT_READS_SETTINGS, GitValueKind::BOOL},
+    {"fetch.", "negotiationalgorithm", GIT_READS_SETTINGS, GitValueKind::WORD_ANY, "default skipping noop consecutive"},
+    {"format.", "encodeemailheaders", GIT_READS_LOG, GitValueKind::BOOL},
+    {"format.", "subjectprefix", GIT_READS_LOG, GitValueKind::TEXT},
+    {"gc.", "writecommitgraph", GIT_READS_SETTINGS, GitValueKind::BOOL},
+    {"grep.", "column extendedregexp fullname linenumber", GIT_READS_LOG, GitValueKind::BOOL},
+    {"i18n.", "commitencoding logoutputencoding", GIT_READS_DEFAULT, GitValueKind::TEXT},
+    {"index.", "sparse skiphash", GIT_READS_SETTINGS, GitValueKind::BOOL},
+    {"index.", "threads", GIT_READS_INDEX, GitValueKind::BOOL},
+    {"log.", "abbrevcommit follow mailmap showroot showsignature", GIT_READS_LOG, GitValueKind::BOOL},
+    {"mailmap.", "blob", GIT_READS_LOG, GitValueKind::TEXT},
+    {"mailmap.", "file", GIT_READS_LOG, GitValueKind::PATH},
+    {"pack.",
+     "usesparse usepathwalk readreverseindex usebitmapboundarytraversal",
+     GIT_READS_SETTINGS,
+     GitValueKind::BOOL},
+    {"pager.", "color", GIT_READS_DEFAULT, GitValueKind::BOOL},
+    {"push.", "default", GIT_READS_DEFAULT, GitValueKind::WORD, "nothing matching simple upstream tracking current"},
+    {"sparse.", "expectfilesoutsideofpatterns", GIT_READS_DEFAULT, GitValueKind::BOOL},
+    {"status.",
+     "aheadbehind branch displaycommentprefix relativepaths short showstash submodulesummary",
+     GIT_READS_STATUS,
+     GitValueKind::BOOL},
+    {"status.", "color", GIT_READS_STATUS, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
+    {"status.", "renames", GIT_READS_STATUS, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
+    {"status.", "showuntrackedfiles", GIT_READS_STATUS, GitValueKind::BOOL, "normal all"},
+    {"status.color.", GIT_STATUS_SLOTS, GIT_READS_STATUS, GitValueKind::COLOR},
+    {"user.", "name email", GIT_READS_DEFAULT, GitValueKind::TEXT},
+    {"user.", "useconfigonly", GIT_READS_DEFAULT, GitValueKind::BOOL},
+    {"worktree.", "guessremote userelativepaths", GIT_READS_WORKTREES, GitValueKind::BOOL},
+  };
+
+  /** Cuts the first word off `words`, up to one of `ends`. */
+  constexpr std::string_view git_cut_word_(std::string_view & words, std::string_view ends = " ") noexcept {
+    const size_t end = std::min(words.find_first_of(ends), words.size());
+    const std::string_view word = words.substr(0, end);
+    words.remove_prefix(std::min(end + 1, words.size()));
+    return word;
+  }
+
+  /** One key of a row. */
+  struct GitRefusedKey {
+    std::string_view prefix;
+    std::string_view key;
+    const GitConfigRefusal * row = nullptr;
+  };
+
+  inline constexpr size_t GIT_REFUSED_COUNT = [] {
+    size_t count = 0;
+    for (const GitConfigRefusal & row : GIT_CONFIG_REFUSALS) {
+      count += static_cast<size_t>(std::ranges::count(row.keys, ' ')) + 1;
+    }
+    return count;
+  }();
+
+  /** Every key, those of a section together, each in byte order. */
+  inline constexpr auto GIT_REFUSED_KEYS = [] {
+    std::array<GitRefusedKey, GIT_REFUSED_COUNT> keys{};
+    size_t count = 0;
+    for (const GitConfigRefusal & row : GIT_CONFIG_REFUSALS) {
+      for (std::string_view rest = row.keys; !rest.empty();) {
+        keys[count++] = {.prefix = row.prefix, .key = git_cut_word_(rest), .row = &row};
+      }
+    }
+    std::ranges::sort(keys, [](const GitRefusedKey & a, const GitRefusedKey & b) {
+      return a.prefix == b.prefix ? a.key < b.key : a.prefix < b.prefix;
+    });
+    return keys;
+  }();
+
+  /** The keys of the section `prefix` names. */
+  inline std::span<const GitRefusedKey> git_refused_section_(std::string_view prefix) noexcept {
+    if (prefix.starts_with("diff.") && prefix.size() > 5 && prefix != "diff.color.") {
+      prefix = GIT_DRIVER_PREFIX;
+    }
+    const auto found = std::ranges::equal_range(GIT_REFUSED_KEYS, prefix, {}, &GitRefusedKey::prefix);
+    return {found.begin(), found.end()};
+  }
+
+  /** Whether one of `words` is `value`. */
+  inline bool git_is_one_of_(std::string_view words, std::string_view value, bool anyLetters) noexcept {
+    while (!words.empty()) {
+      const std::string_view word = git_cut_word_(words);
+      if (value == word || (anyLetters && git_config_is_word_(value, word))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Whether git reads `word` as a colour (color.c parse_color). */
+  inline bool git_is_color_word_(std::string_view word) {
+    if (word.starts_with('#') && (word.size() == 7 || word.size() == 4)) {
+      return word.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string_view::npos;
+    }
+    const bool bright = git_config_is_word_(word.substr(0, 6), "bright");
+    if (
+      git_is_one_of_("normal default", word, true) ||
+      git_is_one_of_("black red green yellow blue magenta cyan white", word.substr(bright ? 6 : 0), true)
+    ) {
+      return true;
+    }
+    // One of 256 by its number, in base 10 alone: no number as a config has them
+    const std::string number(word);
+    char * end = nullptr;
+    const long value = std::strtol(number.c_str(), &end, 10);
+    return end != number.c_str() && *end == '\0' && value >= -1 && value < 256;
+  }
+
+  /** Whether `value` is a colour git can parse: at most two, and any attributes. */
+  inline bool git_is_color_(std::string_view value) {
+    int colors = 0;
+    while (!value.empty()) {
+      std::string_view word = git_cut_word_(value, " \t\n\r");
+      if (word.empty() || git_config_is_word_(word, "reset") || (git_is_color_word_(word) && ++colors <= 2)) {
+        continue;
+      }
+      if (word.starts_with("no")) {
+        word.remove_prefix(word.starts_with("no-") ? 3 : 2);
+      }
+      if (!git_is_one_of_("bold dim italic ul blink reverse strike", word, false)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Whether `value` is the options of a column.* entry. */
+  inline bool git_is_column_(std::string_view value) {
+    while (!value.empty()) {
+      const std::string_view word = git_cut_word_(value, " ,");
+      if (!word.empty() && !git_is_one_of_("always never auto plain column row dense nodense", word, false)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Whether `value` is a diff.colorMovedWS: allow-indentation-change rules the others out. */
+  inline bool git_is_moved_space_(std::string_view value) {
+    static constexpr std::string_view BLANKS = " \t\n\r";
+    bool spaces = false;
+    bool indentation = false;
+    for (bool more = !value.empty(); more;) {
+      more = value.find(',') != std::string_view::npos;  // an empty word after the last one is none git knows
+      std::string_view word = git_cut_word_(value, ",");
+      word.remove_prefix(std::min(word.find_first_not_of(BLANKS), word.size()));
+      word = word.substr(0, word.find_last_not_of(BLANKS) + 1);
+      if (word == "no") {
+        spaces = indentation = false;
+      } else if (word == "allow-indentation-change") {
+        indentation = true;
+      } else if (git_is_one_of_("ignore-space-change ignore-space-at-eol ignore-all-space", word, false)) {
+        spaces = true;
+      } else {
+        return false;
+      }
+    }
+    return !spaces || !indentation;
+  }
+
+  /** Whether `value` is a diff.wsErrorHighlight. */
+  inline bool git_is_error_space_(std::string_view value) {
+    while (!value.empty()) {
+      if (!git_is_one_of_("none default all new old context", git_cut_word_(value, ","), false)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Whether git fails on `value` for a key of `row`. */
+  inline bool git_config_refuses_(
+    const GitConfigRefusal & row, const std::string & value, bool bare, const GitEnv & env
+  ) {
+    switch (row.kind) {
+      case GitValueKind::BOOL:
+      case GitValueKind::BOOL_ANY:
+        return !bare && git_config_refuses_bool_(value) &&
+          !git_is_one_of_(row.words, value, row.kind == GitValueKind::BOOL_ANY);
+      case GitValueKind::BOOL_PATH:
+        return !bare && git_config_refuses_bool_(value) && git_config_refuses_path_(value, env);
+      case GitValueKind::WORD: return bare || !git_is_one_of_(row.words, value, false);
+      case GitValueKind::WORD_ANY: return bare || !git_is_one_of_(row.words, value, true);
+      case GitValueKind::TEXT: return bare;
+      case GitValueKind::LINE: return value.empty() || value.find('\n') != std::string::npos;
+      case GitValueKind::PATH: return bare || git_config_refuses_path_(value, env);
+      case GitValueKind::COLOR: return bare || !git_is_color_(value);
+      case GitValueKind::COLUMN: return bare || !git_is_column_(value);
+      case GitValueKind::MOVED_SPACE: return bare || !git_is_moved_space_(value);
+      case GitValueKind::ERROR_SPACE: return bare || !git_is_error_space_(value);
+    }
+    return false;
+  }
+
+  /** What the entries read so far have git refuse. */
+  class GitConfigRefusals {
+   public:
+    /** Takes an entry of `section`'s (git_refused_section_). */
+    void take(
+      std::span<const GitRefusedKey> section,
+      std::string_view key,
+      const std::string & value,
+      bool bare,
+      const GitEnv & env
+    ) {
+      for (const GitRefusedKey & known : std::ranges::equal_range(section, key, {}, &GitRefusedKey::key)) {
+        const uint16_t readers = known.row->readers;
+        const bool refused = git_config_refuses_(*known.row, value, bare, env);
+        if ((readers & GIT_READS_LAST) != 0) {
+          std::erase(this->last_, &known);
+          if (refused) {
+            this->last_.push_back(&known);
+          }
+        } else if (refused) {
+          // git status reads diff.renames until that or its own has told it
+          this->every_ |= readers == GIT_READS_RENAMES && !this->renamesTold_ ? readers | GIT_READS_STATUS : readers;
+        }
+        this->renamesTold_ = this->renamesTold_ || key == "renames";
+      }
+    }
+
+    /** From here on a file not read may set any key again. */
+    void forgetLast() noexcept { this->last_.clear(); }
+
+    /** Whether git fails where `readers` read the config. */
+    bool any(uint16_t readers) const noexcept {
+      return (this->every_ & readers) != 0 || std::ranges::any_of(this->last_, [readers](const GitRefusedKey * bad) {
+               return (bad->row->readers & readers) != 0;
+             });
+    }
+
+   private:
+    uint16_t every_ = 0;  // the readers an entry ended
+    bool renamesTold_ = false;
+    std::vector<const GitRefusedKey *> last_;  // those of GIT_READS_LAST whose last value is refused
+  };
+
+}  // namespace fast_fs_hash
+
+#include "git/git-config-files.h"
+
+#endif

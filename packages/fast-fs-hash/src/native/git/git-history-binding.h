@@ -31,9 +31,12 @@ namespace fast_fs_hash {
   /** A repository open for questions about its history. */
   class GitHistoryRepository : NonCopyable {
    public:
-    /** False where git opens none, or reads other objects than the ids name. */
-    bool open(GitRepository & repository) {
-      if (!this->opened_.open(repository, repository.open(GitConfigFiles::FORMAT))) {
+    /** False where git opens none for `command` (GIT_LOG and the like), or reads other objects than the ids name. */
+    bool open(GitRepository & repository, uint16_t command) {
+      if (
+        !this->opened_.open(repository, repository.open(GitConfigFiles::FORMAT)) ||
+        !this->opened_.settings->opens(command)
+      ) {
         return false;
       }
       const GitSettings & settings = *this->opened_.settings;
@@ -47,6 +50,13 @@ namespace fast_fs_hash {
     GitRefStore & refs() const noexcept { return *this->refs_; }
     GitCommitTable & commits() const noexcept { return *this->commits_; }
     GitRevisions & revisions() const noexcept { return *this->revisions_; }
+
+    /** GitRevisions::resolve. A name that leads through a commit has git read core.hooksPath. */
+    GitFound resolve(const std::string & name, uint8_t * oid) const {
+      const bool walks = name.find_first_of("~^") != std::string::npos || name.starts_with(":/");
+      return walks && !this->opened_.settings->opens(GIT_READS_PATHS) ? GitFound::UNTOLD
+                                                                      : this->revisions_->resolve(name, oid);
+    }
 
     /** The commit each of `names` means into `out`; false where git fails on one. A log passes over those that lead
      *  to another object, and in NOT a tag of an object that is gone. */
@@ -93,7 +103,7 @@ namespace fast_fs_hash {
       git.refs().expect(names.size());
       for (const std::string & name : names) {
         uint8_t oid[GIT_OID_MAX];
-        const GitFound found = git.revisions().resolve(name, oid);
+        const GitFound found = git.resolve(name, oid);
         if (found == GitFound::YES) {
           git_append_hex_(out, oid, git.objects().oidSize());
         }
@@ -111,7 +121,7 @@ namespace fast_fs_hash {
       for (const std::string & name : names) {
         uint8_t oid[GIT_OID_MAX];
         GitObject object;
-        GitFound found = git.revisions().resolve(name, oid);
+        GitFound found = git.resolve(name, oid);
         if (found == GitFound::YES && (out.size() > GIT_OBJECT_MAX || !git.objects().read(oid, object))) {
           found = git.commits().missing(oid);
         }
@@ -250,13 +260,13 @@ namespace fast_fs_hash {
   }
 
   /** (handle, …): the bytes `take`'s query writes → Buffer | null */
-  template <GitHistoryQuery (*take)(const Napi::CallbackInfo &)>
+  template <GitHistoryQuery (*take)(const Napi::CallbackInfo &), uint16_t command = GIT_REV_LIST>
   struct GitHistoryCall : GitCall {
     explicit GitHistoryCall(const Napi::CallbackInfo & info) : query(take(info)) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
       GitHistoryRepository history;
-      this->told = history.open(repository) && this->query(history, this->bytes);
+      this->told = history.open(repository, command) && this->query(history, this->bytes);
     }
 
     Napi::Value result(Napi::Env env) const {
@@ -270,13 +280,13 @@ namespace fast_fs_hash {
 
   static void git_history_exports(Napi::Object & exports) {
     using For = GitRevisions::For;
-    git_export_<GitHistoryCall<git_resolve_call_>>(exports, "gitResolve");
-    git_export_<GitHistoryCall<git_read_call_>>(exports, "gitRead");
+    git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
+    git_export_<GitHistoryCall<git_read_call_, GIT_CAT_FILE>>(exports, "gitRead");
     git_export_<GitHistoryCall<git_tree_call_>>(exports, "gitTree");
     git_export_<GitHistoryCall<git_pair_call_<git_merge_bases_ask_>>>(exports, "gitMergeBases");
     git_export_<GitHistoryCall<git_pair_call_<git_is_ancestor_ask_>>>(exports, "gitIsAncestor");
     git_export_<GitHistoryCall<git_pair_call_<git_ahead_behind_ask_, For::RANGE>>>(exports, "gitAheadBehind");
-    git_export_<GitHistoryCall<git_log_call_>>(exports, "gitLog");
+    git_export_<GitHistoryCall<git_log_call_, GIT_LOG>>(exports, "gitLog");
     git_export_<GitHistoryCall<git_merged_into_call_>>(exports, "gitMergedInto");
   }
 

@@ -130,7 +130,7 @@ namespace fast_fs_hash {
    * tell. */
   inline std::optional<std::string> git_worktrees_run(GitRepository & repository) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens()) {
+    if (settings == nullptr || !settings->opens(GIT_WORKTREE_LIST)) {
       return std::nullopt;
     }
     const std::string & commonDir = settings->place->commonDir;

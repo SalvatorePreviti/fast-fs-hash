@@ -61,13 +61,14 @@ namespace fast_fs_hash {
     std::string composed;  // place->top as git compares it to a path asked; this and the next of every entry's read
     std::string spelled;  // place->top as the folder asked spells it, or itself
     bool misplaced = false;  // core.worktree leads to no folder: git fails
-    GitRulesConfig rulesConfig = GitRulesConfig::REFUSED;  // of every entry's read
     std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
     GitReads reads;
 
-    /** Whether git opens the repository, as far as this read tells. */
-    bool opens() const noexcept {
-      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.versioned);
+    /** Whether git opens the repository, and `command` (GIT_STATUS and the like) takes its config, as far as this read
+     *  tells. */
+    bool opens(uint16_t command = 0) const noexcept {
+      return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.versioned) &&
+        !this->entries.refusals.any(command);
     }
 
     /** Whether the work tree is the folder the repository was found by: one put elsewhere is not looked into. `/` never
@@ -121,12 +122,12 @@ namespace fast_fs_hash {
 
     /** open() for an answer git gives by the whole config or not at all: null too where git fails on it or only git can
      *  tell. */
-    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files) {
+    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files, uint16_t command = 0) {
       if (!this->filesKnown_()) {
         return nullptr;
       }
       std::shared_ptr<const GitSettings> settings = this->open(files);
-      return settings != nullptr && settings->opens() ? settings : nullptr;
+      return settings != nullptr && settings->opens(command) ? settings : nullptr;
     }
 
     /** git's system files: those of the git on PATH at the first call. */
@@ -241,16 +242,8 @@ namespace fast_fs_hash {
         settings->composed = place.top;
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
         settings->spelled = this->spell_(*settings);
-        settings->rulesConfig = config.rules;
         settings->rules = std::make_shared<GitIgnoreRules>(
-          this->env,
-          this->system(),
-          this->xdgGit,
-          settings->spelled,
-          place.commonDir,
-          config,
-          settings->rulesConfig == GitRulesConfig::TAKEN,
-          this->revalidate
+          this->env, this->system(), this->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
         );
       }
       return settings;
@@ -473,7 +466,7 @@ namespace fast_fs_hash {
   /** `repository`'s into `out`; false where git fails or only git can tell. */
   inline bool git_info_run(GitRepository & repository, GitInfo & out) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens()) {
+    if (settings == nullptr || !settings->opens(GIT_FOR_EACH_REF)) {
       return false;
     }
     const GitPlace & place = *settings->place;

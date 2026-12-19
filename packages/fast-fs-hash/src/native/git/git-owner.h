@@ -134,7 +134,6 @@ namespace fast_fs_hash {
      *  fails on the config or only git expands a path of it. */
     bool names(const std::string & folder, const std::string & cwd) {
       static constexpr std::string_view KEY = "safe.directory";
-      static constexpr std::string_view MARKER = ":(optional)";
       bool safe = false;
       for (const auto & [key, value] : this->entries_.list) {
         if (key != KEY) {
@@ -148,8 +147,8 @@ namespace fast_fs_hash {
           safe = true;
           continue;
         }
-        const bool optional = value->starts_with(MARKER);
-        std::string named = value->substr(optional ? MARKER.size() : 0);
+        const bool optional = value->starts_with(GIT_OPTIONAL_PATH);
+        std::string named = value->substr(optional ? GIT_OPTIONAL_PATH.size() : 0);
         if (git_expand_path_(named, this->env_) != GitExpanded::DONE) {
           return false;
         }

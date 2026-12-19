@@ -1,5 +1,6 @@
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
+import type { GitRepository } from "fast-fs-hash";
 import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
@@ -212,7 +213,10 @@ describe("safe.bareRepository", () => {
     cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}.git`);
     cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}/.git/modules/m`);
     const linked = cases.git(`${dir}-l`, "rev-parse", "--absolute-git-dir");
-    const by = (value: string): Env => ({ ...cases.env, GIT_CONFIG_PARAMETERS: `'safe.barerepository${value}'` });
+    const by = (value: string): Env => ({
+      ...cases.env,
+      GIT_CONFIG_PARAMETERS: `'safe.barerepository${value}'`,
+    });
     for (const bare of [`${dir}-b`, `${dir}-b/objects`, `${dir}.git`]) {
       await expectOpened(bare, by("=explicit"), false, bare);
       await expectOpened(bare, by("=all"), true, bare);
@@ -229,7 +233,10 @@ describe("safe.bareRepository", () => {
     }
     await expectOpened(
       `${dir}-b`,
-      { ...cases.env, GIT_CONFIG_PARAMETERS: "'safe.bareRepository=explicit' 'safe.bareRepository=all'" },
+      {
+        ...cases.env,
+        GIT_CONFIG_PARAMETERS: "'safe.bareRepository=explicit' 'safe.bareRepository=all'",
+      },
       true,
       "the last one",
     );
@@ -247,5 +254,268 @@ describe("safe.bareRepository", () => {
     expect(repository.infoSync()).toBeNull();
     writeFileSync(global, "");
     expect(repository.infoSync()).not.toBeNull();
+  });
+});
+
+describe("a config value git refuses", () => {
+  type Asked = readonly [
+    git: readonly string[],
+    ours: (repository: GitRepository, dir: string) => unknown,
+    input?: string,
+  ];
+
+  /** Each question, as git and as GitRepository are asked it. */
+  const QUESTIONS: Readonly<Record<string, Asked>> = {
+    info: [["rev-parse", "--show-toplevel"], (git) => git.infoSync()],
+    worktrees: [["worktree", "list"], (git) => git.worktreesSync()],
+    refList: [["for-each-ref"], (git) => git.refListSync()],
+    refs: [["rev-parse", "HEAD"], (git) => git.refsSync(["HEAD"])],
+    resolve: [["rev-parse", "--verify", "HEAD~1"], (git) => git.resolveSync(["HEAD~1"])],
+    shortId: [["rev-parse", "--short", "HEAD"], (git) => git.shortIdSync(git.resolveSync(["HEAD"])?.[0] ?? "")],
+    read: [["cat-file", "--batch"], (git) => git.readSync(["HEAD"]), "HEAD\n"],
+    tree: [["ls-tree", "HEAD"], (git) => git.treeSync("HEAD")],
+    mergeBases: [["merge-base", "--all", "HEAD", "HEAD~1"], (git) => git.mergeBasesSync("HEAD", "HEAD~1")],
+    aheadBehind: [["rev-list", "--count", "HEAD...HEAD~1"], (git) => git.aheadBehindSync("HEAD", "HEAD~1")],
+    mergedInto: [["for-each-ref", "--merged", "HEAD"], (git) => git.mergedIntoSync("HEAD")],
+    log: [["log", "--format=%H"], (git) => git.logSync()],
+    local: [["config", "--local", "--list"], (git) => git.configSync({ local: true })],
+    config: [["config", "--list"], (git) => git.configSync()],
+    ignored: [["check-ignore", "--no-index", "x.o"], (git, dir) => git.isIgnoredSync([`${dir}/x.o`])[0]],
+    tracked: [["ls-files"], (git) => git.trackedSync()],
+    untracked: [["ls-files", "-o", "--exclude-standard"], (git) => git.untrackedSync()],
+    attribute: [["check-attr", "k", "a"], (git, dir) => git.attributeSync([`${dir}/a`], "k")[0]],
+    status: [["status", "--porcelain"], (git, dir) => git.statusSync([`${dir}/a`])[0]],
+    changes: [["status", "--porcelain"], (git) => git.changesSync()],
+    diffTrees: [["diff", "--raw", "HEAD~1", "HEAD"], (git) => git.diffSync({ from: "HEAD~1", to: "HEAD" })],
+    diffIndex: [["diff", "--raw", "--cached", "HEAD"], (git) => git.diffSync({ from: "HEAD", to: { index: true } })],
+    diff: [["diff", "--raw", "HEAD"], (git) => git.diffSync()],
+  };
+  const ALL = Object.keys(QUESTIONS);
+  const but = (...names: string[]) => ALL.filter((name) => !names.includes(name));
+  const INDEX = ["tracked", "untracked", "attribute", "status", "changes", "diffIndex", "diff"];
+  const DIFFS = ["log", "status", "changes", "diffTrees", "diffIndex", "diff"];
+  const WALKS = ["tree", "mergeBases", "aheadBehind", "mergedInto"];
+  const OPENS = but("local", "config");
+  const SETTINGS = but("local", "config", "ignored");
+  const REVISIONS = ["refs", "resolve", "shortId", ...WALKS, ...DIFFS];
+  const PATHS = [...WALKS, ...DIFFS, "local", "ignored", "untracked", "attribute"];
+
+  /** The names of the questions git fails on, and those GitRepository gives no answer to, of `asked`. */
+  async function refused(dir: string, asked: readonly string[] = ALL, env: Env = cases.env): Promise<string[][]> {
+    const repository = cases.repository(dir, env);
+    const said = await Promise.all(asked.map((name) => cases.ask(dir, QUESTIONS[name][0], env, QUESTIONS[name][2])));
+    const none = (answer: unknown) =>
+      answer === null || answer === "unknown" || (Array.isArray(answer) && (answer[0] ?? null) === null);
+    return [
+      asked.filter((_, i) => said[i] === null),
+      asked.filter((name) => none(QUESTIONS[name][1](repository, dir))),
+    ];
+  }
+
+  /** A repository with two commits, and how to write its config: its own lines, then `text`. */
+  function configured(): [dir: string, write: (text: string) => void] {
+    const dir = cases.repo({ a: "a\n", ".gitattributes": "* k\n", ".gitignore": "*.o\n" });
+    cases.commit(dir);
+    cases.puts(dir, { a: "b\n" });
+    cases.commit(dir);
+    const own = readFileSync(`${dir}/.git/config`, "utf8");
+    return [dir, (text) => writeFileSync(`${dir}/.git/config`, own + text)];
+  }
+
+  /** `key` set to `value`, undefined being a bare one, as a config file has it. */
+  function entry(key: string, value: string | undefined): string {
+    const [, section, sub, name] = /^([^.]+)(?:\.(.+))?\.([^.]+)$/.exec(key)!;
+    const said = value === undefined ? "" : ` = "${value.replaceAll("\n", "\\n")}"`;
+    return `[${section}${sub === undefined ? "" : ` "${sub}"`}]\n${name}${said}\n`;
+  }
+
+  type Row = readonly [
+    key: string,
+    by: readonly string[],
+    bad: readonly (string | undefined)[],
+    good: readonly (string | undefined)[],
+  ];
+
+  it.each<[kind: string, rows: readonly Row[]]>([
+    [
+      "a boolean",
+      [
+        ["core.fileMode", OPENS, ["maybe", "1 ", "99999999999"], [undefined, "", "YES", "010", "-1", "1k"]],
+        ["core.ignoreCase", OPENS, ["maybe"], ["off"]],
+        ["advice.statusHints", OPENS, ["maybe"], []],
+        ["advice.unheardOf", [], [], ["maybe"]],
+        ["core.autocrlf", OPENS, ["inputs"], ["INPUT"]],
+        ["core.safecrlf", OPENS, ["warns"], ["Warn"]],
+        ["branch.autoSetupMerge", OPENS, ["Always"], ["always", "simple"]],
+        ["color.advice", OPENS, ["maybe"], ["NEVER"]],
+        ["index.sparse", SETTINGS, ["maybe"], ["no"]],
+        ["core.commitGraph", SETTINGS, ["maybe"], ["no"]],
+        ["index.threads", INDEX, ["maybe"], ["2", "true"]],
+        ["core.preloadIndex", ["status", "changes", "diff"], ["maybe"], ["no"]],
+        ["core.warnAmbiguousRefs", REVISIONS, ["maybe"], ["no"]],
+        ["diff.x.binary", [...DIFFS, "read"], ["maybe"], ["AUTO"]],
+        ["diff.noPrefix", DIFFS, ["maybe"], ["no"]],
+        ["diff.renames", DIFFS, ["maybe"], ["Copies"]],
+        ["diff.colorMoved", DIFFS, ["Zebra"], ["zebra", undefined]],
+        ["color.ui", DIFFS, ["maybe"], ["Always"]],
+        ["status.showUntrackedFiles", ["status", "changes"], ["Normal"], ["normal", "0"]],
+        ["log.follow", ["log"], ["maybe"], ["no"]],
+      ],
+    ],
+    [
+      "a number",
+      [
+        ["core.abbrev", OPENS, ["3", "maybe"], ["4", "AUTO", "no"]],
+        ["core.compression", OPENS, ["10", "-2", ""], ["9", "-1"]],
+        ["pack.packSizeLimit", OPENS, ["-1", "1t"], ["1g", "0x10"]],
+        ["index.version", SETTINGS, ["", "1.5"], ["4"]],
+        ["core.packedGitLimit", SETTINGS, ["-1"], ["1m"]],
+        ["diff.context", DIFFS, ["-1", "2147483648"], ["1g"]],
+        ["diff.renameLimit", DIFFS, ["x"], ["-5"]],
+      ],
+    ],
+    [
+      "a word",
+      [
+        ["core.checkStat", OPENS, ["min", undefined], ["MINIMAL"]],
+        ["core.disambiguate", OPENS, ["tag"], ["Tree"]],
+        ["push.default", OPENS, ["Simple", ""], ["simple"]],
+        ["fetch.negotiationAlgorithm", SETTINGS, ["skip"], ["Skipping"]],
+        ["diff.algorithm", DIFFS, ["fast", undefined], ["Patience"]],
+        ["diff.ignoreSubmodules", DIFFS, ["None"], ["dirty"]],
+        ["diff.wsErrorHighlight", DIFFS, ["all new"], ["all,new,", ""]],
+        [
+          "diff.colorMovedWs",
+          DIFFS,
+          ["x", undefined, "ignore-all-space,allow-indentation-change"],
+          ["no, ignore-all-space"],
+        ],
+        ["column.ui", ["status", "changes"], ["dens", undefined], ["nodense, auto"]],
+      ],
+    ],
+    [
+      "a colour",
+      [
+        ["color.advice.hint", OPENS, ["rd", undefined], ["red"]],
+        [
+          "color.diff.old",
+          DIFFS,
+          ["red blue green", "#12", "256", "-2", "Bold"],
+          ["brightRED -1 no-ul nobold", "#abc #A1b2C3", "reset", ""],
+        ],
+        ["diff.color.new", DIFFS, ["rd"], []],
+        ["color.diff.unheardOf", [], [], ["rd"]],
+        ["color.status.added", ["status", "changes"], ["rd"], ["normal"]],
+        ["color.grep.match", ["log"], ["rd"], ["white"]],
+      ],
+    ],
+    [
+      "a path or a text",
+      [
+        ["core.excludesFile", OPENS, [undefined, "~nouser-x/y"], ["none", ":(optional)none"]],
+        ["core.hooksPath", ["resolve", ...PATHS], [undefined, "~nouser-x/y"], ["none"]],
+        ["core.fsmonitor", INDEX, ["~nouser-x/y"], [undefined, "no"]],
+        ["user.name", OPENS, [undefined], [""]],
+        ["core.commentChar", OPENS, ["", "a\nb", undefined], ["ab"]],
+        ["diff.external", DIFFS, [undefined], []],
+        ["diff.x.textconv", [...DIFFS, "read"], [undefined], []],
+      ],
+    ],
+  ])("of %s ends what reads it, and nothing else", async (_, rows) => {
+    const [dir, write] = configured();
+    write(rows.flatMap(([key, , , good]) => good.map((value) => entry(key, value))).join(""));
+    expect(await refused(dir), cases.failure).toEqual([[], []]);
+    for (const [key, by, bad] of rows) {
+      const names = ALL.filter((name) => by.includes(name));
+      for (const [i, value] of bad.entries()) {
+        write(entry(key, value));
+        const asked = i === 0 ? ALL : names.slice(-3);
+        const ends = asked.filter((name) => names.includes(name));
+        expect(await refused(dir, asked), `${key} = ${value}`).toEqual([ends, ends]);
+      }
+    }
+  });
+
+  it("counts at each entry or at the last one alone, as git reads the key", async () => {
+    const [dir, write] = configured();
+    const rows: readonly (readonly [text: string, by: readonly string[]])[] = [
+      ["[core]\nfileMode = maybe\nfileMode = true\n", OPENS],
+      ["[core]\nfileMode = maybe\nfileMode\n", OPENS],
+      ["[index]\nsparse = maybe\nsparse = true\n", []],
+      ["[index]\nsparse = true\nSparse = maybe\n", SETTINGS],
+      ["[index]\nsparse = maybe\n[core]\nfileMode = true\n", SETTINGS],
+      ['[index "x"]\nsparse = maybe\n', []],
+      ["[diff.x]\nbinary = maybe\n", [...DIFFS, "read"]],
+      ['[diff "x.y"]\nbinary = maybe\nbinary = true\n', [...DIFFS, "read"]],
+      [
+        "[diff]\nrenames = true\nrenames = maybe\n",
+        but(...ALL.filter((name) => !DIFFS.includes(name)), "status", "changes"),
+      ],
+      ["[status]\nrenames = true\n[diff]\nrenames = maybe\n", ["log", "diffTrees", "diffIndex", "diff"]],
+      ["[diff]\nrenames = maybe\nrenames = true\n", DIFFS],
+      ["[diff]\nrenameLimit = -1\nrenameLimit = maybe\n", DIFFS],
+      ["[diff]\nrenameLimit = 5\nrenameLimit = maybe\n", ["log", "diffTrees", "diffIndex", "diff"]],
+    ];
+    for (const [text, by] of rows) {
+      write(text);
+      const names = ALL.filter((name) => by.includes(name));
+      expect(await refused(dir), text).toEqual([names, names]);
+    }
+  });
+
+  it("counts wherever git finds it", async () => {
+    const [dir, write] = configured();
+    const bad = "[core]\nfileMode = maybe\n";
+    const last = "[index]\nsparse = maybe\n";
+    cases.puts(dir, { ".git/bad": bad, ".git/good": "[index]\nsparse = true\n" });
+    // What GitRepository reads the repository's own files for alone sees no file they include, nor the user's
+    const whole = [
+      "shortId",
+      "ignored",
+      "tracked",
+      "untracked",
+      "attribute",
+      ...DIFFS.filter((name) => name !== "log"),
+    ];
+
+    write("[include]\npath = bad\n");
+    expect(await refused(dir, whole), "included").toEqual([whole, whole]);
+    write(`${last}[include]\npath = good\n`);
+    expect(await refused(dir), "a good one included after").toEqual([[], []]);
+    write("");
+    writeFileSync(global, bad);
+    expect(await refused(dir, whole), "the user's").toEqual([whole, whole]);
+    rmSync(global);
+
+    const command = (key: string, value: string): Env => ({
+      ...cases.env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: key,
+      GIT_CONFIG_VALUE_0: value,
+    });
+    expect(await refused(dir, ALL, command("core.fileMode", "maybe")), "the environment's").toEqual([OPENS, OPENS]);
+    expect(await refused(dir, ALL, { ...cases.env, GIT_CONFIG_PARAMETERS: "'core.checkstat'" }), "-c").toEqual([
+      OPENS,
+      OPENS,
+    ]);
+    write(last);
+    expect(await refused(dir, ALL, command("index.sparse", "true")), "a good one of it").toEqual([[], []]);
+
+    write("[extensions]\nworktreeConfig = true\n");
+    cases.git(dir, "worktree", "add", "-q", `${dir}-linked`);
+    writeFileSync(`${dir}/.git/worktrees/${dir.slice(dir.lastIndexOf("/") + 1)}-linked/config.worktree`, bad);
+    expect(await refused(`${dir}-linked`), "a linked work tree's").toEqual([OPENS, OPENS]);
+    expect(await refused(dir), "another work tree's").toEqual([[], []]);
+  });
+
+  it("is seen by a kept GitRepository once it is written, and once it is gone", () => {
+    const [dir, write] = configured();
+    const repository = cases.repository(dir);
+    const answers = () => [repository.infoSync() !== null, repository.trackedSync() !== null];
+    expect(answers()).toEqual([true, true]);
+    write("[core]\nfileMode = maybe\n");
+    expect(answers()).toEqual([false, false]);
+    write("");
+    expect(answers()).toEqual([true, true]);
   });
 });

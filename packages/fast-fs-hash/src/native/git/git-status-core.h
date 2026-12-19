@@ -699,8 +699,8 @@ namespace fast_fs_hash {
     if (paths.empty()) {
       return;
     }
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-    if (settings == nullptr || !settings->hasTree() || settings->rulesConfig == GitRulesConfig::REFUSED) {
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_STATUS);
+    if (settings == nullptr || !settings->hasTree()) {
       return;
     }
     const std::string & top = settings->spelled;
@@ -837,7 +837,6 @@ namespace fast_fs_hash {
         settings->spelled,
         settings->place->commonDir,
         config,
-        settings->rulesConfig == GitRulesConfig::TAKEN,
         false,
         [&](const std::string & name, std::string & text) {
           const auto found = range(name);

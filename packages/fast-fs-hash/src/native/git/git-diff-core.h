@@ -635,10 +635,15 @@ namespace fast_fs_hash {
     }
   }
 
-  /** The config git diff reads; nullopt where git fails at an entry (a value it refuses, an `:(optional)` path whose
-   *  stat fails) or only git can tell (`~`, `%(prefix)/`, a relative path with no work tree). */
-  inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository) {
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+  /** The config git diff of `side` reads; nullopt where git fails at an entry (a value it refuses, an `:(optional)`
+   *  path whose stat fails) or only git can tell (`~`, `%(prefix)/`, a relative path with no work tree). */
+  inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository, GitDiffSide side) {
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(
+      GitConfigFiles::ALL,
+      side == GitDiffSide::REVISION  ? GIT_DIFF_REVISIONS
+        : side == GitDiffSide::INDEX ? GIT_DIFF_INDEX
+                                     : GIT_DIFF_WORK_TREE
+    );
     if (settings == nullptr) {
       return std::nullopt;
     }
@@ -654,9 +659,6 @@ namespace fast_fs_hash {
           return value && git_config_is_word_(*value, word);
         };
         myers = is("myers") || is("default");
-        if (!myers && !is("minimal") && !is("patience") && !is("histogram")) {
-          return std::nullopt;  // git fails on a bare one or another name, wherever it stands
-        }
       } else if (key == "diff.indentheuristic") {
         config.indentHeuristic = git_config_bool_(value.value_or(std::string()), !value);
       } else if (key == "diff.orderfile") {
@@ -664,13 +666,10 @@ namespace fast_fs_hash {
         std::optional<std::string> path =
           value ? git_core_file_(&*value, std::string(), settings->top, reads) : std::nullopt;
         if (!path) {
-          return std::nullopt;  // git fails on it, wherever it stands, or only git expands it
+          return std::nullopt;  // its stat fails, or only git expands it
         }
         orderPath = value->empty() || !path->empty() ? std::move(path) : std::nullopt;  // else unset
-      } else if (key == "diff.submodule") {
-        if (!value) {
-          return std::nullopt;  // git fails on a bare one
-        }
+      } else if (key == "diff.submodule" && value) {
         if (*value == "short") {
           config.submodule = GitDiffSubmodule::SHORT;
         } else if (*value == "log") {

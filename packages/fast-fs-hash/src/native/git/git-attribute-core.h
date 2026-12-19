@@ -162,7 +162,7 @@ namespace fast_fs_hash {
       config_(settings.config),
       inIndex_(std::move(inIndex)),
       asked_(names.size()),
-      onlyGit_(settings.config.attrTree || settings.rulesConfig == GitRulesConfig::REFUSED) {
+      onlyGit_(settings.config.attrTree) {
       for (const std::string & file : repository.system().attributes) {
         this->addOuter_(file);
       }
@@ -568,8 +568,8 @@ namespace fast_fs_hash {
     if (paths.empty() || name.starts_with(GIT_ATTRIBUTE_RESERVED)) {
       return;
     }
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
-    if (settings == nullptr || !settings->hasTree() || settings->rulesConfig == GitRulesConfig::REFUSED) {
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_LS_OTHERS);
+    if (settings == nullptr || !settings->hasTree()) {
       return;
     }
     const std::string path = repository.indexFile(*settings);
