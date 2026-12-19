@@ -507,6 +507,7 @@ namespace fast_fs_hash {
       record.toMode = git_work_mode_(st, file.mode, this->settings_().config);
       record.size = st.size;
       record.disk = true;
+      record.large = st.size > GitLineDiff::MAX_SIZE;
       const bool compared = file.compared && record.fromMode == record.toMode;
       const bool named = record.fromMode == 0 && this->pairs_();
       if (compared && file.lost) {
@@ -532,7 +533,7 @@ namespace fast_fs_hash {
         std::memcpy(record.to, blob.oid, oidSize);
         record.unnamed = !named;
         record.size = blob.size;
-        if (blob.how != GitCleaning() && !this->keepCleaning_(blob.how, st.size, record)) {
+        if (blob.how != GitCleaning() && !this->keepCleaning_(blob.how, record)) {
           return false;
         }
       }
@@ -540,8 +541,8 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** How `record`'s file of `bytes` bytes is converted, for readBlob_; false where only git can tell. */
-    bool keepCleaning_(const GitCleaning & how, uint64_t bytes, GitDiffRecord & record) {
+    /** How `record`'s file is converted, for readBlob_; false where only git can tell. */
+    bool keepCleaning_(const GitCleaning & how, GitDiffRecord & record) {
       const std::scoped_lock lock(this->cleaningsLock_);
       size_t at = 0;
       while (at < this->cleanings_.size() && this->cleanings_[at] != how) {
@@ -551,8 +552,7 @@ namespace fast_fs_hash {
         this->cleanings_.push_back(how);
       }
       record.cleaned = static_cast<uint16_t>(at + 1);
-      // git takes a file this long for binary, whatever it becomes
-      return at < UINT16_MAX && (bytes <= GitLineDiff::MAX_SIZE || !git_diff_counts_(this->options_.format));
+      return at < UINT16_MAX;
     }
 
     void settle_() {

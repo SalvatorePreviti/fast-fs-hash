@@ -710,7 +710,8 @@ export class GitRepository {
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
    *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
-   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`);
+   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`), or a side over
+   *   512 MiB is text by its `diff` attribute;
    * - a pathspec is one git refuses, or not covered: those {@link changes} names, but for one with an empty
    *   part, read by the same environment and as there in a sparse index.
    *

@@ -315,6 +315,18 @@ describe("an object past 512 MiB", () => {
     cases.git(dir, "update-index", "--add", "--cacheinfo", `100644,${id},large`);
     expect(await cases.expectDiff(dir, { from: "HEAD", to: INDEX, format: "numstat" })).toContain("-\t-\tlarge\0");
   });
+
+  it.each(["", "large text=auto\n"])(
+    "is binary by its size in the work tree too, with the attributes %j",
+    async (set) => {
+      const dir = cases.repo({ large: "1\n", ".gitattributes": set });
+      truncateSync(`${dir}/large`, 513 * MIB);
+      for (const format of ["numstat", "hunks"] as const) {
+        const said = await cases.expectDiff(dir, { from: "HEAD", format });
+        expect(said).toContain(format === "numstat" ? "-\t-\tlarge\0" : "large");
+      }
+    },
+  );
 });
 
 describe("core.abbrev", () => {

@@ -59,6 +59,7 @@ namespace fast_fs_hash {
     char status = 0;
     bool moved = false;  // a deleted file's: it is the source of a rename
     bool disk = false;  // its new side is the work tree's file, which no object may hold
+    bool large = false;  // with `disk`: git takes the file for binary by its size where no attribute says what it is
     bool unnamed = false;  // `to` is known here but git shows zeros, not having worked it out
     bool binary = false;  // once counted: git counts no lines of it
     bool alike = false;  // once counted: modified to the same content, which git --numstat does not list

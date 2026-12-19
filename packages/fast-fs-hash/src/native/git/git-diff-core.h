@@ -558,9 +558,16 @@ namespace fast_fs_hash {
       std::string toLine;
       std::string_view from;
       std::string_view to;
+      // git loads a diff driver only for a regular file: a link or a submodule is binary by its content alone
+      const auto content = [](Content attribute, uint32_t mode) {
+        return (mode & 0170000U) == 0100000U ? attribute : Content::AUTO;
+      };
+      // git reads no more of such a file than its size
+      const bool toLarge = record.disk && record.large && content(toContent, record.toMode) == Content::AUTO;
       if (
         fromContent == Content::UNKNOWN || toContent == Content::UNKNOWN ||
-        !this->read_(record, false, item.from, fromLine, from) || !this->read_(record, true, item.to, toLine, to)
+        !this->read_(record, false, item.from, fromLine, from) ||
+        (!toLarge && !this->read_(record, true, item.to, toLine, to))
       ) {
         return false;
       }
@@ -568,12 +575,8 @@ namespace fast_fs_hash {
       if (inside && record.disk) {
         return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
       }
-      // git loads a diff driver only for a regular file: a link or a submodule is binary by its content alone
-      const auto content = [](Content attribute, uint32_t mode) {
-        return (mode & 0170000U) == 0100000U ? attribute : Content::AUTO;
-      };
       const bool fromBinary = binary_(content(fromContent, record.fromMode), from);
-      const bool toBinary = binary_(content(toContent, record.toMode), to);
+      const bool toBinary = toLarge || binary_(content(toContent, record.toMode), to);
       record.binary = fromBinary || toBinary;
       // the sides git -p heads no hunk of: binary, or a submodule whose commits it lists
       const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;
