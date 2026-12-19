@@ -130,6 +130,13 @@ namespace fast_fs_hash {
       return settings != nullptr && settings->opens(command) ? settings : nullptr;
     }
 
+    /** Whether git opens the repository and `command` takes its config, by `settings`, open()'s: where they leave a
+     *  value unsure, by the whole config. */
+    bool takes(const GitSettings & settings, uint16_t command) {
+      return settings.opens(command) &&
+        (!settings.entries.refusals.unsure(command) || this->openWhole(GitConfigFiles::ALL, command) != nullptr);
+    }
+
     /** git's system files: those of the git on PATH at the first call. */
     const GitSystemFiles & system() {
       std::call_once(this->systemOnce_, [this] {
@@ -478,7 +485,7 @@ namespace fast_fs_hash {
   /** `repository`'s into `out`; false where git fails or only git can tell. */
   inline bool git_info_run(GitRepository & repository, GitInfo & out) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens(GIT_FOR_EACH_REF)) {
+    if (settings == nullptr || !repository.takes(*settings, GIT_FOR_EACH_REF)) {
       return false;
     }
     const GitPlace & place = *settings->place;

@@ -263,6 +263,7 @@ describe("a config value git refuses", () => {
     git: readonly string[],
     ours: (repository: GitRepository, dir: string) => unknown,
     input?: string,
+    also?: readonly string[], // another command of git the answer is of
   ];
 
   /** Each question, as git and as GitRepository are asked it. */
@@ -276,6 +277,7 @@ describe("a config value git refuses", () => {
     read: [["cat-file", "--batch"], (git) => git.readSync(["HEAD"]), "HEAD\n"],
     tree: [["ls-tree", "HEAD"], (git) => git.treeSync("HEAD")],
     mergeBases: [["merge-base", "--all", "HEAD", "HEAD~1"], (git) => git.mergeBasesSync("HEAD", "HEAD~1")],
+    isAncestor: [["merge-base", "--is-ancestor", "HEAD~1", "HEAD"], (git) => git.isAncestorSync("HEAD~1", "HEAD")],
     aheadBehind: [["rev-list", "--count", "HEAD...HEAD~1"], (git) => git.aheadBehindSync("HEAD", "HEAD~1")],
     mergedInto: [["for-each-ref", "--merged", "HEAD"], (git) => git.mergedIntoSync("HEAD")],
     log: [["log", "--format=%H"], (git) => git.logSync()],
@@ -283,9 +285,15 @@ describe("a config value git refuses", () => {
     config: [["config", "--list"], (git) => git.configSync()],
     ignored: [["check-ignore", "--no-index", "x.o"], (git, dir) => git.isIgnoredSync([`${dir}/x.o`])[0]],
     tracked: [["ls-files"], (git) => git.trackedSync()],
+    others: [["ls-files", "-o"], (git) => git.untrackedSync({ excludeStandard: false })],
     untracked: [["ls-files", "-o", "--exclude-standard"], (git) => git.untrackedSync()],
     attribute: [["check-attr", "k", "a"], (git, dir) => git.attributeSync([`${dir}/a`], "k")[0]],
-    status: [["status", "--porcelain"], (git, dir) => git.statusSync([`${dir}/a`])[0]],
+    status: [
+      ["diff", "--name-status"],
+      (git, dir) => git.statusSync([`${dir}/a`])[0],
+      "",
+      ["ls-files", "-o", "--exclude-standard"],
+    ],
     changes: [["status", "--porcelain"], (git) => git.changesSync()],
     diffTrees: [["diff", "--raw", "HEAD~1", "HEAD"], (git) => git.diffSync({ from: "HEAD~1", to: "HEAD" })],
     diffIndex: [["diff", "--raw", "--cached", "HEAD"], (git) => git.diffSync({ from: "HEAD", to: { index: true } })],
@@ -293,18 +301,31 @@ describe("a config value git refuses", () => {
   };
   const ALL = Object.keys(QUESTIONS);
   const but = (...names: string[]) => ALL.filter((name) => !names.includes(name));
-  const INDEX = ["tracked", "untracked", "attribute", "status", "changes", "diffIndex", "diff"];
+  const INDEX = ["tracked", "others", "untracked", "attribute", "status", "changes", "diffIndex", "diff"];
   const DIFFS = ["log", "status", "changes", "diffTrees", "diffIndex", "diff"];
-  const WALKS = ["tree", "mergeBases", "aheadBehind", "mergedInto"];
+  const COMPARES = DIFFS.filter((name) => name !== "log");
+  const WALKS = ["tree", "mergeBases", "isAncestor", "aheadBehind", "mergedInto"];
   const OPENS = but("local", "config");
   const SETTINGS = but("local", "config", "ignored");
-  const REVISIONS = ["refs", "resolve", "shortId", "read", ...WALKS, ...DIFFS];
-  const PATHS = [...WALKS, ...DIFFS, "local", "ignored", "untracked", "attribute"];
+  const REVISIONS = ["refs", "resolve", "shortId", "read", ...WALKS, ...DIFFS.filter((name) => name !== "status")];
+  const HOOKS = but(
+    ...ALL.filter(
+      (name) =>
+        ![...WALKS, ...DIFFS].includes(name) &&
+        !["resolve", "local", "ignored", "untracked", "attribute"].includes(name),
+    ),
+  );
 
   /** The names of the questions git fails on, and those GitRepository gives no answer to, of `asked`. */
   async function refused(dir: string, asked: readonly string[] = ALL, env: Env = cases.env): Promise<string[][]> {
     const repository = cases.repository(dir, env);
-    const said = await Promise.all(asked.map((name) => cases.ask(dir, QUESTIONS[name][0], env, QUESTIONS[name][2])));
+    const said = await Promise.all(
+      asked.map(async (name) => {
+        const [git, , input, also] = QUESTIONS[name];
+        const answer = await cases.ask(dir, git, env, input);
+        return also && answer !== null ? cases.ask(dir, also, env) : answer;
+      }),
+    );
     const none = (answer: unknown) =>
       answer === null || answer === "unknown" || (Array.isArray(answer) && (answer[0] ?? null) === null);
     return [
@@ -359,7 +380,11 @@ describe("a config value git refuses", () => {
         ["diff.renames", DIFFS, ["maybe"], ["Copies"]],
         ["diff.colorMoved", DIFFS, ["Zebra"], ["zebra", undefined]],
         ["color.ui", DIFFS, ["maybe"], ["Always"]],
-        ["status.showUntrackedFiles", ["status", "changes"], ["Normal"], ["normal", "0"]],
+        ["status.showUntrackedFiles", ["changes"], ["Normal"], ["normal", "0"]],
+        ["status.short", ["changes"], ["maybe"], ["no"]],
+        ["remote.x.promisor", COMPARES, ["maybe"], [undefined, "no"]],
+        ["remote.promisor", COMPARES, ["maybe"], ["no"]],
+        ["diff.color.binary", [...DIFFS, "read"], ["maybe"], ["auto"]],
         ["log.follow", ["log"], ["maybe"], ["no"]],
       ],
     ],
@@ -388,10 +413,16 @@ describe("a config value git refuses", () => {
         [
           "diff.colorMovedWs",
           DIFFS,
-          ["x", undefined, "ignore-all-space,allow-indentation-change"],
-          ["no, ignore-all-space"],
+          ["x", undefined, "ignore-all-space,allow-indentation-change", "", "no,x"],
+          ["no, ignore-all-space", ",no", "x,no,ignore-all-space"],
         ],
-        ["column.ui", ["status", "changes"], ["dens", undefined], ["nodense, auto"]],
+        [
+          "core.whitespace",
+          OPENS,
+          [undefined, "tab-in-indent,indent-with-non-tab", "tab,indent", "-indent,tab,ind"],
+          ["tab-in-indent,-indent", "junk", "tabwidth=99", "tab , indent", "-,tab,indent", "-tab,indent", ""],
+        ],
+        ["column.ui", ["changes"], ["dens", undefined], ["nodense, auto"]],
       ],
     ],
     [
@@ -406,26 +437,33 @@ describe("a config value git refuses", () => {
         ],
         ["diff.color.new", DIFFS, ["rd"], []],
         ["color.diff.unheardOf", [], [], ["rd"]],
-        ["color.status.added", ["status", "changes"], ["rd"], ["normal"]],
+        ["color.status.added", ["changes"], ["rd"], ["normal"]],
         ["color.grep.match", ["log"], ["rd"], ["white"]],
+        ["color.grep.unheardOf", ["log"], ["white"], []],
       ],
     ],
     [
       "a path or a text",
       [
         ["core.excludesFile", OPENS, [undefined, "~nouser-x/y"], ["none", ":(optional)none"]],
-        ["core.hooksPath", ["resolve", ...PATHS], [undefined, "~nouser-x/y"], ["none"]],
+        ["core.hooksPath", HOOKS, [undefined, "~nouser-x/y"], ["none"]],
         ["core.fsmonitor", INDEX, ["~nouser-x/y"], [undefined, "no"]],
         ["user.name", OPENS, [undefined], [""]],
         ["core.commentChar", OPENS, ["", "a\nb", undefined], ["ab"]],
         ["diff.external", DIFFS, [undefined], []],
         ["diff.x.textconv", [...DIFFS, "read"], [undefined], []],
+        ["diff.color.xfuncname", [...DIFFS, "read"], [undefined], []],
+        ["remote.x.partialCloneFilter", COMPARES, [undefined], [""]],
       ],
     ],
   ])("of %s ends what reads it, and nothing else", async (_, rows) => {
     const [dir, write] = configured();
-    write(rows.flatMap(([key, , , good]) => good.map((value) => entry(key, value))).join(""));
-    expect(await refused(dir), cases.failure).toEqual([[], []]);
+    // One good value of each key at a time: of some the last alone counts
+    for (let i = 0; rows.some(([, , , good]) => i < good.length); ++i) {
+      const text = rows.map(([key, , , good]) => (i < good.length ? entry(key, good[i]) : "")).join("");
+      write(text);
+      expect(await refused(dir), text).toEqual([[], []]);
+    }
     for (const [key, by, bad] of rows) {
       const names = ALL.filter((name) => by.includes(name));
       for (const [i, value] of bad.entries()) {
@@ -448,14 +486,12 @@ describe("a config value git refuses", () => {
       ['[index "x"]\nsparse = maybe\n', []],
       ["[diff.x]\nbinary = maybe\n", [...DIFFS, "read"]],
       ['[diff "x.y"]\nbinary = maybe\nbinary = true\n', [...DIFFS, "read"]],
-      [
-        "[diff]\nrenames = true\nrenames = maybe\n",
-        but(...ALL.filter((name) => !DIFFS.includes(name)), "status", "changes"),
-      ],
-      ["[status]\nrenames = true\n[diff]\nrenames = maybe\n", ["log", "diffTrees", "diffIndex", "diff"]],
+      ["[diff]\nrenames = true\nrenames = maybe\n", DIFFS.filter((name) => name !== "changes")],
+      ["[status]\nrenames = true\n[diff]\nrenames = maybe\n", DIFFS.filter((name) => name !== "changes")],
       ["[diff]\nrenames = maybe\nrenames = true\n", DIFFS],
       ["[diff]\nrenameLimit = -1\nrenameLimit = maybe\n", DIFFS],
-      ["[diff]\nrenameLimit = 5\nrenameLimit = maybe\n", ["log", "diffTrees", "diffIndex", "diff"]],
+      ["[diff]\nrenameLimit = 5\nrenameLimit = maybe\n", DIFFS.filter((name) => name !== "changes")],
+      ['[remote "x"]\npromisor = maybe\npromisor = true\n', COMPARES],
     ];
     for (const [text, by] of rows) {
       write(text);
@@ -470,19 +506,18 @@ describe("a config value git refuses", () => {
     const last = "[index]\nsparse = maybe\n";
     cases.puts(dir, { ".git/bad": bad, ".git/good": "[index]\nsparse = true\n" });
     // What GitRepository reads the repository's own files for alone sees no file they include, nor the user's
-    const whole = [
-      "shortId",
-      "ignored",
-      "tracked",
-      "untracked",
-      "attribute",
-      ...DIFFS.filter((name) => name !== "log"),
-    ];
+    const whole = ["shortId", "ignored", "tracked", "others", "untracked", "attribute", ...COMPARES];
 
     write("[include]\npath = bad\n");
     expect(await refused(dir, whole), "included").toEqual([whole, whole]);
     write(`${last}[include]\npath = good\n`);
     expect(await refused(dir), "a good one included after").toEqual([[], []]);
+    for (const include of ["[include]\npath = none\n", '[includeIf "gitdir:/nowhere/"]\npath = good\n']) {
+      write(`${last}${include}`);
+      expect(await refused(dir), include).toEqual([SETTINGS, SETTINGS]);
+      write(`[core]\nhooksPath\n${include}`);
+      expect(await refused(dir), include).toEqual([HOOKS, HOOKS]);
+    }
     write("");
     writeFileSync(global, bad);
     expect(await refused(dir, whole), "the user's").toEqual([whole, whole]);
@@ -507,6 +542,32 @@ describe("a config value git refuses", () => {
     writeFileSync(`${dir}/.git/worktrees/${dir.slice(dir.lastIndexOf("/") + 1)}-linked/config.worktree`, bad);
     expect(await refused(`${dir}-linked`), "a linked work tree's").toEqual([OPENS, OPENS]);
     expect(await refused(dir), "another work tree's").toEqual([[], []]);
+  });
+
+  it("of the user's ends a branch's upstream, and no name read without it", async () => {
+    const [dir] = configured();
+    cases.git(dir, "branch", "up");
+    cases.git(dir, "branch", "-q", "--set-upstream-to=up");
+    const id = cases.git(dir, "rev-parse", "HEAD").trim();
+    expect(cases.repository(dir).resolveSync(["@{u}", "HEAD"])).toEqual([id, id]);
+    writeFileSync(global, "[core]\nfileMode = maybe\n");
+    expect(await cases.ask(dir, ["rev-parse", "--verify", "@{u}"])).toBeNull();
+    expect(cases.repository(dir).resolveSync(["@{u}", "HEAD"])).toEqual([undefined, id]);
+  });
+
+  it("of a nested repository ends the paths in it where it changes its rules alone", async () => {
+    const [dir] = configured();
+    cases.git(dir, "init", "-q", "nested");
+    cases.puts(dir, { "nested/.gitignore": "*.o\n" });
+    const own = readFileSync(`${dir}/nested/.git/config`, "utf8");
+    const ignored = () => cases.repository(dir).isIgnoredSync([`${dir}/nested/x.o`]);
+    for (const key of ["core.fileMode", "advice.rmHints", "core.abbrev"]) {
+      writeFileSync(`${dir}/nested/.git/config`, own + entry(key, "maybe"));
+      expect(await cases.ask(dir, ["check-ignore", "--no-index", "nested/x.o"]), key).not.toBeNull();
+      expect(ignored(), key).toEqual([true]);
+    }
+    writeFileSync(`${dir}/nested/.git/config`, own + entry("core.ignoreCase", "maybe"));
+    expect(ignored()).toEqual([null]);
   });
 
   it("counts in a boolean of the environment too, where git asks for it", async () => {

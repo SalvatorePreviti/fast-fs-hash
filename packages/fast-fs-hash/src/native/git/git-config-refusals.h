@@ -43,6 +43,8 @@ namespace fast_fs_hash {
   inline constexpr uint16_t GIT_READS_WORK_TREE = 1 << 9;  // the files on disk compared with the index
   inline constexpr uint16_t GIT_READS_LOG = 1 << 10;  // git_log_config
   inline constexpr uint16_t GIT_READS_WORKTREES = 1 << 11;  // git_worktree_config
+  inline constexpr uint16_t GIT_READS_PROMISORS = 1 << 12;  // promisor-remote.c, before any list of changes
+  inline constexpr uint16_t GIT_READS_RULES = 1 << 13;  // what an ignore rule is matched by, and the files of them
   /** Those whose last value alone is read: git refuses no other. */
   inline constexpr uint16_t GIT_READS_LAST =
     GIT_READS_SETTINGS | GIT_READS_REVISION | GIT_READS_PATHS | GIT_READS_INDEX | GIT_READS_WORK_TREE;
@@ -56,12 +58,15 @@ namespace fast_fs_hash {
   inline constexpr uint16_t GIT_CHECK_IGNORE = GIT_READS_DEFAULT | GIT_READS_PATHS;
   inline constexpr uint16_t GIT_LS_FILES = GIT_FOR_EACH_REF | GIT_READS_INDEX;
   inline constexpr uint16_t GIT_LS_OTHERS = GIT_LS_FILES | GIT_READS_PATHS;  // git check-attr too
-  inline constexpr uint16_t GIT_STATUS =
-    GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_STATUS | GIT_READS_INDEX | GIT_READS_WORK_TREE;
-  inline constexpr uint16_t GIT_DIFF_REVISIONS = GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_RENAMES;
+  inline constexpr uint16_t GIT_LOG =
+    GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_RENAMES | GIT_READS_LOG;
+  inline constexpr uint16_t GIT_STATUS = GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_PROMISORS |
+    GIT_READS_STATUS | GIT_READS_INDEX | GIT_READS_WORK_TREE;
+  inline constexpr uint16_t GIT_DIFF_REVISIONS =
+    GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_RENAMES | GIT_READS_PROMISORS;
   inline constexpr uint16_t GIT_DIFF_INDEX = GIT_DIFF_REVISIONS | GIT_READS_INDEX;  // git diff --cached
   inline constexpr uint16_t GIT_DIFF_WORK_TREE = GIT_DIFF_INDEX | GIT_READS_WORK_TREE;
-  inline constexpr uint16_t GIT_LOG = GIT_DIFF_REVISIONS | GIT_READS_LOG;
+  inline constexpr uint16_t GIT_DIFF_FILES = GIT_DIFF_WORK_TREE ^ GIT_READS_REVISION;  // git diff of no revision
 
   /** What git takes for a key's value; a bare key is refused but where it is a boolean. */
   enum class GitValueKind : uint8_t {
@@ -81,6 +86,7 @@ namespace fast_fs_hash {
     PATH,
     COLOR,
     COLUMN,
+    SPACE,  // core.whitespace
     MOVED_SPACE,  // diff.colorMovedWS
     ERROR_SPACE,  // diff.wsErrorHighlight
   };
@@ -95,6 +101,10 @@ namespace fast_fs_hash {
   };
 
   inline constexpr std::string_view GIT_DRIVER_PREFIX = "diff.*.";  // of any subsection
+  inline constexpr std::string_view GIT_DIFF_COLORS = "diff.color.";  // the colours, and the driver of that name
+  inline constexpr std::string_view GIT_DRIVER_FLAGS = "cachetextconv trustexitcode";
+  inline constexpr std::string_view GIT_DRIVER_TEXTS = "command funcname xfuncname textconv wordregex algorithm";
+  inline constexpr std::string_view GIT_GREP_COLORS = "color.grep.";
   inline constexpr std::string_view GIT_DIFF_SLOTS =
     "plain context meta frag old new commit whitespace func oldmoved oldmovedalternative oldmoveddimmed "
     "oldmovedalternativedimmed newmoved newmovedalternative newmoveddimmed newmovedalternativedimmed contextdimmed "
@@ -106,21 +116,20 @@ namespace fast_fs_hash {
 
   inline constexpr GitConfigRefusal GIT_CONFIG_REFUSALS[] = {
     {"core.",
-     "filemode trustctime quotepath symlinks ignorecase bare ignorestat fsyncobjectfiles lockfilepid sparsecheckout "
+     "filemode trustctime quotepath symlinks bare ignorestat fsyncobjectfiles lockfilepid sparsecheckout "
      "sparsecheckoutcone precomposeunicode protecthfs protectntfs",
      GIT_READS_DEFAULT,
      GitValueKind::BOOL},
+    {"core.", "ignorecase", GIT_READS_DEFAULT | GIT_READS_RULES, GitValueKind::BOOL},
     {"core.", "autocrlf", GIT_READS_DEFAULT, GitValueKind::BOOL_ANY, "input"},
     {"core.", "safecrlf", GIT_READS_DEFAULT, GitValueKind::BOOL_ANY, "warn"},
     {"core.", "checkstat", GIT_READS_DEFAULT, GitValueKind::WORD_ANY, "default minimal"},
     {"core.", "disambiguate", GIT_READS_DEFAULT, GitValueKind::WORD_ANY, "none commit committish tree treeish blob"},
     {"core.", "createobject", GIT_READS_DEFAULT, GitValueKind::WORD, "rename link"},
-    {"core.",
-     "askpass checkroundtripencoding editor fsync fsyncmethod whitespace",
-     GIT_READS_DEFAULT,
-     GitValueKind::TEXT},
+    {"core.", "askpass checkroundtripencoding editor fsync fsyncmethod", GIT_READS_DEFAULT, GitValueKind::TEXT},
+    {"core.", "whitespace", GIT_READS_DEFAULT, GitValueKind::SPACE},
     {"core.", "commentchar commentstring", GIT_READS_DEFAULT, GitValueKind::LINE},
-    {"core.", "attributesfile excludesfile", GIT_READS_DEFAULT, GitValueKind::PATH},
+    {"core.", "attributesfile excludesfile", GIT_READS_DEFAULT | GIT_READS_RULES, GitValueKind::PATH},
     {"core.", "abbrev", GIT_READS_DEFAULT, GitValueKind::ABBREV},
     {"core.", "compression loosecompression", GIT_READS_DEFAULT, GitValueKind::LEVEL},
     {"core.", "commitgraph multipackindex usereplacerefs", GIT_READS_SETTINGS, GitValueKind::BOOL},
@@ -155,7 +164,7 @@ namespace fast_fs_hash {
     {"color.advice.", "hint reset", GIT_READS_DEFAULT, GitValueKind::COLOR},
     {"color.decorate.", "branch remotebranch tag stash head grafted", GIT_READS_LOG, GitValueKind::COLOR},
     {"color.diff.", GIT_DIFF_SLOTS, GIT_READS_DIFF, GitValueKind::COLOR},
-    {"color.grep.",
+    {GIT_GREP_COLORS,
      "match context filename function linenumber column matchcontext matchselected selected separator",
      GIT_READS_LOG,
      GitValueKind::COLOR},
@@ -181,13 +190,13 @@ namespace fast_fs_hash {
     {"diff.", "dirstat dstprefix srcprefix external submodule wordregex", GIT_READS_DIFF, GitValueKind::TEXT},
     {"diff.", "renames", GIT_READS_RENAMES, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
     {"diff.", "renamelimit", GIT_READS_RENAMES, GitValueKind::INT},
-    {"diff.color.", GIT_DIFF_SLOTS, GIT_READS_DIFF, GitValueKind::COLOR},
+    {GIT_DIFF_COLORS, GIT_DIFF_SLOTS, GIT_READS_DIFF, GitValueKind::COLOR},
+    {GIT_DIFF_COLORS, "binary", GIT_READS_DRIVERS, GitValueKind::BOOL_ANY, "auto"},
+    {GIT_DIFF_COLORS, GIT_DRIVER_FLAGS, GIT_READS_DRIVERS, GitValueKind::BOOL},
+    {GIT_DIFF_COLORS, GIT_DRIVER_TEXTS, GIT_READS_DRIVERS, GitValueKind::TEXT},
     {GIT_DRIVER_PREFIX, "binary", GIT_READS_DRIVERS, GitValueKind::BOOL_ANY, "auto"},
-    {GIT_DRIVER_PREFIX, "cachetextconv trustexitcode", GIT_READS_DRIVERS, GitValueKind::BOOL},
-    {GIT_DRIVER_PREFIX,
-     "command funcname xfuncname textconv wordregex algorithm",
-     GIT_READS_DRIVERS,
-     GitValueKind::TEXT},
+    {GIT_DRIVER_PREFIX, GIT_DRIVER_FLAGS, GIT_READS_DRIVERS, GitValueKind::BOOL},
+    {GIT_DRIVER_PREFIX, GIT_DRIVER_TEXTS, GIT_READS_DRIVERS, GitValueKind::TEXT},
     {"feature.", "manyfiles experimental", GIT_READS_SETTINGS, GitValueKind::BOOL},
     {"fetch.", "writecommitgraph", GIT_READS_SETTINGS, GitValueKind::BOOL},
     {"fetch.", "negotiationalgorithm", GIT_READS_SETTINGS, GitValueKind::WORD_ANY, "default skipping noop consecutive"},
@@ -219,6 +228,8 @@ namespace fast_fs_hash {
     {"pack.", "compression", GIT_READS_DEFAULT, GitValueKind::LEVEL},
     {"pack.", "packsizelimit", GIT_READS_DEFAULT, GitValueKind::ULONG},
     {"push.", "default", GIT_READS_DEFAULT, GitValueKind::WORD, "nothing matching simple upstream tracking current"},
+    {"remote.", "promisor", GIT_READS_PROMISORS, GitValueKind::BOOL},  // of any remote, as the next
+    {"remote.", "partialclonefilter", GIT_READS_PROMISORS, GitValueKind::TEXT},
     {"sparse.", "expectfilesoutsideofpatterns", GIT_READS_DEFAULT, GitValueKind::BOOL},
     {"status.",
      "aheadbehind branch displaycommentprefix relativepaths short showstash submodulesummary",
@@ -279,8 +290,10 @@ namespace fast_fs_hash {
 
   /** The keys of the section `prefix` names. */
   inline std::span<const GitRefusedKey> git_refused_section_(std::string_view prefix) noexcept {
-    if (prefix.starts_with("diff.") && prefix.size() > 5 && prefix != "diff.color.") {
+    if (prefix.starts_with("diff.") && prefix.size() > 5 && prefix != GIT_DIFF_COLORS) {
       prefix = GIT_DRIVER_PREFIX;
+    } else if (prefix.starts_with("remote.")) {
+      prefix = "remote.";
     }
     const auto * const found = std::ranges::lower_bound(GIT_REFUSED_KEYS, prefix, {}, &GitRefusedKey::prefix);
     const bool known = found != GIT_REFUSED_KEYS.end() && found->prefix == prefix;
@@ -346,27 +359,58 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** Whether `value` is a diff.colorMovedWS: allow-indentation-change rules the others out. */
+  /** Whether `value` is a core.whitespace: each rule by any start of its name, two of them ruling each other out. */
+  inline bool git_is_space_(std::string_view value) {
+    static constexpr std::string_view RULES[] = {
+      "trailing-space",
+      "space-before-tab",
+      "indent-with-non-tab",
+      "cr-at-eol",
+      "blank-at-eol",
+      "blank-at-eof",
+      "tab-in-indent",
+      "incomplete-line"
+    };
+    bool on[std::size(RULES)] = {};
+    for (;;) {
+      value.remove_prefix(std::min(value.find_first_not_of(", \t\n\r"), value.size()));
+      std::string_view word = git_cut_word_(value, ",");
+      const bool without = word.starts_with('-');
+      word.remove_prefix(without ? 1 : 0);
+      if (word.empty()) {  // git reads no further
+        return !on[2] || !on[6];
+      }
+      const auto * const rule = std::ranges::find_if(RULES, [word](std::string_view name) {
+        return name.starts_with(word);
+      });
+      if (rule != std::end(RULES)) {
+        on[rule - RULES] = !without;
+      }
+    }
+  }
+
+  /** Whether `value` is a diff.colorMovedWS: allow-indentation-change rules the others out, and `no` all before it. */
   inline bool git_is_moved_space_(std::string_view value) {
     static constexpr std::string_view BLANKS = " \t\n\r";
     bool spaces = false;
     bool indentation = false;
-    for (bool more = !value.empty(); more;) {
+    bool unknown = false;
+    for (bool more = true; more;) {
       more = value.find(',') != std::string_view::npos;  // an empty word after the last one is none git knows
       std::string_view word = git_cut_word_(value, ",");
       word.remove_prefix(std::min(word.find_first_not_of(BLANKS), word.size()));
       word = word.substr(0, word.find_last_not_of(BLANKS) + 1);
       if (word == "no") {
-        spaces = indentation = false;
+        spaces = indentation = unknown = false;
       } else if (word == "allow-indentation-change") {
         indentation = true;
       } else if (git_is_one_of_("ignore-space-change ignore-space-at-eol ignore-all-space", word, false)) {
         spaces = true;
       } else {
-        return false;
+        unknown = true;
       }
     }
-    return !spaces || !indentation;
+    return !unknown && (!spaces || !indentation);
   }
 
   /** Whether `value` is a diff.wsErrorHighlight. */
@@ -411,6 +455,7 @@ namespace fast_fs_hash {
       case GitValueKind::PATH: return git_config_refuses_path_(*value, env);
       case GitValueKind::COLOR: return !git_is_color_(*value);
       case GitValueKind::COLUMN: return !git_is_column_(*value);
+      case GitValueKind::SPACE: return !git_is_space_(*value);
       case GitValueKind::MOVED_SPACE: return !git_is_moved_space_(*value);
       case GitValueKind::ERROR_SPACE: return !git_is_error_space_(*value);
       default: return false;
@@ -425,6 +470,9 @@ namespace fast_fs_hash {
     void take(std::span<const GitRefusedKey> section, std::string_view key, const Given & given, const GitEnv & env) {
       const auto found = std::ranges::lower_bound(section, key, {}, &GitRefusedKey::key);
       if (found == section.end() || found->key != key) {
+        if (!section.empty() && section.front().prefix == GIT_GREP_COLORS) {
+          this->every_ |= GIT_READS_LOG;  // git takes no other slot
+        }
         return;
       }
       const std::optional<std::string> value = given();
@@ -453,7 +501,15 @@ namespace fast_fs_hash {
     }
 
     /** From here on a file not read may set any key again. */
-    void forgetLast() noexcept { this->last_.clear(); }
+    void forgetLast() noexcept {
+      for (const GitRefusedKey * bad : this->last_) {
+        this->unsure_ |= bad->row->readers;
+      }
+      this->last_.clear();
+    }
+
+    /** Whether the whole config alone tells if git fails where `readers` read it. */
+    bool unsure(uint16_t readers) const noexcept { return (this->unsure_ & readers) != 0; }
 
     /** Whether git fails where `readers` read the config. */
     bool any(uint16_t readers) const noexcept {
@@ -464,6 +520,7 @@ namespace fast_fs_hash {
 
    private:
     uint16_t every_ = 0;  // the readers an entry ended
+    uint16_t unsure_ = 0;  // those of the keys forgetLast found refused
     bool renamesTold_ = false;
     bool limitTold_ = false;  // -1 tells nothing
     std::vector<const GitRefusedKey *> last_;  // those of GIT_READS_LAST whose last value is refused

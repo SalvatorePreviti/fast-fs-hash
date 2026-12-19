@@ -699,7 +699,8 @@ namespace fast_fs_hash {
     if (paths.empty()) {
       return;
     }
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_STATUS);
+    const std::shared_ptr<const GitSettings> settings =
+      repository.openWhole(GitConfigFiles::ALL, GIT_DIFF_FILES | GIT_LS_OTHERS);
     if (settings == nullptr || !settings->hasTree()) {
       return;
     }

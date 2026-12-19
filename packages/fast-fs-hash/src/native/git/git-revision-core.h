@@ -59,7 +59,7 @@ namespace fast_fs_hash {
      *  a full id. */
     GitFound resolve(std::string_view revision, uint8_t * oid, Means means = Means::ANY) {
       const bool walks = revision.find_first_of("~^") != std::string_view::npos || revision.starts_with(":/");
-      if (walks && !this->opened_.settings->opens(GIT_READS_PATHS)) {
+      if (walks && !this->repository_.takes(*this->opened_.settings, GIT_READS_PATHS)) {
         return GitFound::UNTOLD;  // git looks for .git/shallow before it reads a commit
       }
       bool named = false;

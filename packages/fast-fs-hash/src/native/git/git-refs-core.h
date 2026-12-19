@@ -601,7 +601,7 @@ namespace fast_fs_hash {
   /** GitRefStore::find of each of `names`, a line each; none where only git can tell. */
   inline std::optional<std::string> git_refs_run(GitRepository & repository, const std::vector<std::string> & names) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens(GIT_REV_PARSE)) {
+    if (settings == nullptr || !repository.takes(*settings, GIT_REV_PARSE)) {
       return std::nullopt;
     }
     GitRefStore store(*settings);
@@ -617,7 +617,7 @@ namespace fast_fs_hash {
   /** GitRefStore::list, as git_refs_run. */
   inline std::optional<std::string> git_ref_list_run(GitRepository & repository, const std::string & prefix) {
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    if (settings == nullptr || !settings->opens(GIT_FOR_EACH_REF)) {
+    if (settings == nullptr || !repository.takes(*settings, GIT_FOR_EACH_REF)) {
       return std::nullopt;
     }
     GitRefStore store(*settings);

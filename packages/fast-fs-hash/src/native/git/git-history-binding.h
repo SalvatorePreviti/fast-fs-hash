@@ -35,7 +35,7 @@ namespace fast_fs_hash {
     bool open(GitRepository & repository, uint16_t command) {
       if (
         !this->opened_.open(repository, repository.open(GitConfigFiles::FORMAT)) ||
-        !this->opened_.settings->opens(command)
+        !repository.takes(*this->opened_.settings, command)
       ) {
         return false;
       }
