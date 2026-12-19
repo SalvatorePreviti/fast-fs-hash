@@ -189,6 +189,16 @@ for (const backend of WATCH_BACKENDS) {
           },
         },
         {
+          name: "a folder between it and another root moved, a link left at its path",
+          root: "O/A/P",
+          outer: "O",
+          setup: (base: string) => mkdirSync(join(base, "O", "A", "P"), { recursive: true }),
+          move: (base: string) => {
+            renameSync(join(base, "O", "A"), join(base, "O", "B"));
+            symlinkSync(join(base, "O", "B"), join(base, "O", "A"));
+          },
+        },
+        {
           name: "a folder above it renamed by case alone",
           caseOnly: true,
           root: "A/P",
@@ -224,10 +234,18 @@ for (const backend of WATCH_BACKENDS) {
         c.setup(base);
         const root = join(base, c.root);
         writeFileSync(join(root, "a.txt"), "1");
+        const outer = c.outer === undefined ? [] : [join(base, c.outer)];
+        outer.forEach((dir) => writeFileSync(join(dir, "x.txt"), "1"));
         const batches = await startCollect(
-          opts(c.mode === "files" ? { files: [join(root, "a.txt")] } : { paths: [root] }),
+          opts(
+            c.mode === "files"
+              ? { files: [join(root, "a.txt"), ...outer.map((dir) => join(dir, "x.txt"))] }
+              : { paths: [root, ...outer] },
+          ),
         );
         const w = watchers[watchers.length - 1];
+        /** What the root's path names: an outer tree tells of the link and of the moved folder too. */
+        const seen = () => seenIn(root, batches.splice(0)).filter((e) => !e.includes(" .."));
 
         c.move(base);
         if (c.checked !== "at once") {
@@ -235,17 +253,17 @@ for (const backend of WATCH_BACKENDS) {
         }
         await w.flush();
         await w.flush();
-        const moved = seenIn(root, batches.splice(0));
+        const moved = seen();
         writeFileSync(join(root, "a.txt"), "22");
         writeFileSync(join(root, "new.txt"), "1");
         await w.flush();
-        const written = netIn(root, batches.splice(0));
+        const written = seen().sort();
         await w.flush(); // a write one flush late shows here; one never reported shows nowhere
 
         // The move leaves the root's path dangling for a moment: a scan on its own thread landing there sees a.txt
         // gone, then back (one batch merges the pair into an update). The move's own events never report it.
         expect(SCANS_BESIDE_JS ? [[], ["delete a.txt", "create a.txt"], ["update a.txt"]] : [[]]).toContainEqual(moved);
-        expect({ written, late: seenIn(root, batches) }).toEqual({
+        expect({ written, late: seen() }).toEqual({
           written: c.mode === "files" ? ["update a.txt"] : ["create new.txt", "update a.txt"],
           late: [],
         });
@@ -1447,19 +1465,29 @@ for (const backend of WATCH_BACKENDS) {
     });
 
     it.each([
-      { mode: "paths", above: "p", root: "p/r", back: ["create new.txt", "delete b.txt", "update a.txt"] },
-      { mode: "paths", above: "p", root: "p/m/r", back: ["create new.txt", "delete b.txt", "update a.txt"] },
-      { mode: "files", above: "p", root: "p/r", back: ["delete b.txt", "update a.txt"] },
-      { mode: "files", above: "p/m", root: "p/m/r", back: ["delete b.txt", "update a.txt"] },
+      { mode: "paths", above: "p", root: "p/r" },
+      { mode: "paths", above: "p", root: "p/m/r" },
+      { mode: "paths", above: "p/m", root: "p/m/r", outer: "p" },
+      { mode: "paths", above: "p/m", root: "p/m/r", outer: "p", ignore: ["m"] },
+      { mode: "files", above: "p", root: "p/r" },
+      { mode: "files", above: "p/m", root: "p/m/r" },
+      { mode: "files", above: "p/m", root: "p/m/r", outer: "p" },
     ])(
-      "reports what changed under a $mode watcher's $root while $above was renamed away, once it is back",
-      async ({ mode, above, root: at, back }) => {
+      "reports what changed under a $mode watcher's $root while $above was renamed away, once it is back (outer root: $outer, ignore: $ignore)",
+      async ({ mode, above, root: at, outer, ignore }) => {
         const base = freshDir();
         const root = join(base, at);
         const listed = ["a.txt", "b.txt"].map((f) => join(root, f));
         mkdirSync(root, { recursive: true });
-        listed.forEach((f) => writeFileSync(f, "1"));
-        const batches = await startCollect(opts(mode === "files" ? { files: listed } : { paths: root }));
+        const outerFile = outer === undefined ? [] : [join(base, outer, "x.txt")];
+        [...listed, ...outerFile].forEach((f) => writeFileSync(f, "1"));
+        const batches = await startCollect(
+          opts(
+            mode === "files"
+              ? { files: [...listed, ...outerFile] }
+              : { paths: [root, ...outerFile.map((f) => dirname(f))], ignore },
+          ),
+        );
         const w = watchers[watchers.length - 1];
         const away = join(base, "away");
         const rootAway = join(away, at.slice(above.length));
@@ -1474,7 +1502,10 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(listed[0], "333");
         await w.flush();
 
-        expect({ movedBack, written: netIn(root, batches) }).toEqual({ movedBack: back, written: ["update a.txt"] });
+        expect({ movedBack, written: netIn(root, batches) }).toEqual({
+          movedBack: [...(mode === "files" ? [] : ["create new.txt"]), "delete b.txt", "update a.txt"],
+          written: ["update a.txt"],
+        });
       },
     );
 
@@ -1532,6 +1563,55 @@ for (const backend of WATCH_BACKENDS) {
         expect({ movedBack, written: netIn(root, batches) }).toEqual({ movedBack: back, written: [] });
       },
     );
+
+    // What a listed link reaches, changed while a folder above the target was away: no event tells, a walk does.
+    it.runIf(label === "default" && process.platform === "darwin")(
+      "walks the root for a folder above it renamed, not while one stays nor for an entry made in it",
+      async () => {
+        const base = freshDir();
+        const link = join(base, "p", "r", "link");
+        const target = join(base, "out", "d", "t.txt");
+        [link, target].forEach((at) => mkdirSync(dirname(at), { recursive: true }));
+        writeFileSync(target, "1");
+        symlinkSync(target, link);
+        await startCollect(opts({ files: [link] })); // takes the events of the writes above
+        const batches = await startCollect(opts({ files: [link] }));
+        const w = watchers[watchers.length - 1];
+
+        renameSync(join(base, "out"), join(base, "away"));
+        writeFileSync(join(base, "away", "d", "t.txt"), "22");
+        renameSync(join(base, "away"), join(base, "out"));
+        writeFileSync(join(base, "p", "x.txt"), "1");
+        await w.flush();
+        const stayed = netIn(base, batches.splice(0));
+        renameSync(join(base, "p"), join(base, "away"));
+        renameSync(join(base, "away"), join(base, "p"));
+        await w.flush();
+
+        expect({ stayed, renamed: netIn(base, batches) }).toEqual({ stayed: [], renamed: ["update p/r/link"] });
+      },
+    );
+
+    it.skipIf(WINDOWS)("judges by the file a symlink .gitignore, itself ignored, became while watched", async () => {
+      const base = freshDir();
+      const root = join(base, "r");
+      mkdirSync(join(root, ".git"), { recursive: true });
+      mkdirSync(join(root, "sub"));
+      writeFileSync(join(root, ".gitignore"), ".gitignore\n");
+      symlinkSync(join(root, "none"), join(root, "sub", ".gitignore"));
+      writeFileSync(join(root, "sub", "out.txt"), "1");
+      const env = { HOME: join(base, "home"), XDG_CONFIG_HOME: join(base, "xdg") };
+      // Takes the events of the writes above: one of them would have the watcher below read sub's rules again.
+      await startCollect(opts({ paths: root }));
+      const batches = await startCollect(opts({ paths: root, gitignore: true, env }));
+      const w = watchers[watchers.length - 1];
+
+      writeFileSync(join(base, "rules"), "out.txt\n");
+      renameSync(join(base, "rules"), join(root, "sub", ".gitignore"));
+      await w.flush();
+
+      expect(netIn(root, batches)).toEqual(["delete sub/out.txt"]);
+    });
 
     it("watches a member again once its removed folder is recreated (files mode)", async () => {
       const base = freshDir();

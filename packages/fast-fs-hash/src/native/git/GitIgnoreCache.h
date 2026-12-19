@@ -176,8 +176,8 @@ namespace fast_fs_hash {
       if (!state.gitignoreRead) {
         state.gitignoreStamp = GitFileStamp();  // as the listing showed it
         state.gitignore = hasGitignore ? readRules_(folder + "/.gitignore", true, state.gitignoreStamp) : nullptr;
-        // One listed and not found may be away with a folder above: read again when next needed.
-        state.gitignoreRead = !hasGitignore || state.gitignoreStamp.present;
+        // One whose folder is gone may be away with a folder above: read again when next needed.
+        state.gitignoreRead = !hasGitignore || state.gitignoreStamp.present || git_exists_(folder);
       }
       const bool top = state.isTop == 1;
       if (top) {

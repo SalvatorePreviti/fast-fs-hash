@@ -186,7 +186,7 @@ namespace fast_fs_hash {
                                                                                                     // too
           self->handleOne_(eventPath, flags[i], !current, out, reconcileDirs, scratch);
           if (current && ((flags[i] & kFSEventStreamEventFlagItemRenamed) != 0U)) [[unlikely]] {
-            self->noteRootRenamed_(eventPath);
+            self->noteRootRenamed_(eventPath, reconcileDirs);
           }
         }
       }
@@ -384,22 +384,25 @@ namespace fast_fs_hash {
       this->buildStream_();
     }
 
-    /** A rename at a root's real path (its folder or file moved, or its name's case changed): the root is checked at
-     * the next root check (the link that keeps its path reaching it may come after this event). A folder above a root
-     *  renamed sends no event here (aboveRenamed_). */
-    void noteRootRenamed_(const char * real) {
+    /** A rename at a root's real path (its folder or file moved, or its name's case changed), or above one: the root is
+     *  checked at the next root check (the link that keeps its path reaching it may come after this event). One below
+     * is rescanned too, as the folder renamed may be ignored or in no tree. Above every root: aboveRenamed_. */
+    void noteRootRenamed_(const char * real, std::vector<std::string> & reconcileDirs) {
       if (!this->roots_) {
         return;
       }
       const size_t len = ::strlen(real);
       for (size_t i = 0; i < this->rootReal_.size() && i < this->roots_->size(); ++i) {
         const std::string & rootReal = this->rootReal_[i];
-        if (rootReal.size() == len && std::memcmp(rootReal.data(), real, len) == 0) [[unlikely]] {
+        const bool below = rootReal.size() > len && rootReal[len] == '/';
+        if ((below || rootReal.size() == len) && std::memcmp(rootReal.data(), real, len) == 0) [[unlikely]] {
           const std::string & root = (*this->roots_)[i];
           if (std::ranges::find(this->renamedRoots_, root) == this->renamedRoots_.end()) {
             this->renamedRoots_.push_back(root);
           }
-          if (this->members_ && !std::ranges::binary_search(*this->treeRoots_, root)) {
+          if (below) {
+            reconcileDirs.push_back(root);
+          } else if (this->members_ && !std::ranges::binary_search(*this->treeRoots_, root)) {
             this->walkedRoots_.at[i] = identityAt_(rootReal);  // a listed file's folder: read next, by no walk
           }
         }
@@ -424,7 +427,7 @@ namespace fast_fs_hash {
       ) {
         std::vector<std::string> moved;
         std::vector<std::string> pending;  // renamed roots not reached by their path yet: checked again next time
-        std::string listed;
+        std::string real;
         struct stat st;
         for (size_t i = 0; i < this->roots_->size(); ++i) {
           const std::string & root = (*this->roots_)[i];
@@ -436,9 +439,9 @@ namespace fast_fs_hash {
              // the device as stored: dev_t is signed on macOS, kept sign-extended in a uint64_t
              // NOLINTNEXTLINE(modernize-use-integer-sign-comparison)
              static_cast<uint64_t>(st.st_dev) != id.first || static_cast<uint64_t>(st.st_ino) != id.second ||
-             (renamed && !spelledOnDisk_(this->rootReal_[i], listed)))  // its name's case changed: its real path did
+             // moved with a link left above it, or a name's case changed
+             (renamed && !(watch_realpath(root.c_str(), real) && real == this->rootReal_[i])))
           ) [[unlikely]] {
-            std::string real;
             if (::stat(root.c_str(), &st) != 0) {
               if (renamed) {
                 pending.push_back(root);
@@ -482,8 +485,8 @@ namespace fast_fs_hash {
       return {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
     }
 
-    /** A folder above the roots: renamed, only its ctime moves, while a change of its entries sets its mtime too, to
-     * the same time. */
+    /** A folder above the roots: renamed, only its ctime moves, while APFS sets its mtime too, to the same time, when
+     *  its entries change. Its mode, owner, flags, attributes or times set read as a rename too: one more walk. */
     struct FolderAbove {
       uint64_t ino = 0;  // 0: not there
       struct timespec changed = {};
