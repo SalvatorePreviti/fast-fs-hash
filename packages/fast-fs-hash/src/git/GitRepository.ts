@@ -519,15 +519,21 @@ export class GitRepository {
   /**
    * What became of the work tree, byte for byte as `git status --porcelain -z --no-renames --untracked-files=normal`
    * prints it: for each path that changed two letters, `HEAD` against the index and the index against the work tree, a
-   * space, its name from the top and a NUL; then `?? ` before each untracked name. A submodule counts as git has it,
-   * its own untracked files too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in
-   * `.gitmodules` have git pass over. `null` as {@link untracked} (but for `indexFile`), and where
+   * space, its name from the top and a NUL; then `?? ` before each untracked name. With `renames`, as without
+   * `--no-renames`: a renamed entry (`R  new`) is followed by its old name and a NUL, and a file renamed on disk alone
+   * is one once `git add --intent-to-add` tells git of it. A submodule counts as git has it, its own untracked files
+   * too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass
+   * over. `null` as {@link untracked} (but for `indexFile`), and where
    * - {@link status} says `"unknown"` of a tracked file;
    * - a submodule cannot be answered for itself: its `.git` is no repository's, a symlink is in its place, it replaces
    *   objects;
    * - git refuses `diff.ignoreSubmodules` or, where a submodule is compared, `submodule.NAME.ignore` or
    *   `.gitmodules`;
-   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean;
+   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean; or git refuses
+   *   a `renames` or `renameLimit` of `status` or `diff`, whatever `renames` says;
+   * - with `renames`, where files deleted are to be compared with added ones: an added or unmerged one that cannot be
+   *   read or that a filter, an encoding or a CRLF line end converts, an object missing, or, of a file with CRLF line
+   *   ends, a `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read; or, unless the environment sets `GIT_NO_REPLACE_OBJECTS`, the
    *   repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes.
@@ -674,6 +680,7 @@ export class GitRepository {
    *   `GIT_OBJECT_DIRECTORY`;
    * - the environment sets `GIT_REFERENCE_BACKEND`; or `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is
    *   asked or a side is no full id of the repository's hash;
+   * - git refuses `diff.renames` or `diff.renameLimit`, which tell nothing else here;
    * - `filter` holds letters of both cases, which git's versions read apart;
    * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
    *   apart from their accents, as git joins them;
@@ -689,8 +696,8 @@ export class GitRepository {
    *   for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule`
    *   git knows is `diff`.
    *
-   * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles` and what is configured of
-   * submodules, which this git diff does not read, and where
+   * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
+   * which this git diff does not read, and where
    * - `from` is left out or `mergeBase` asked, and `HEAD` has no commit yet;
    * - a filter, an encoding or a CRLF line end converts a file whose content is needed: one whose stat is not the
    *   index's or that `from` has otherwise than the index, or with `renames` any added one where another is deleted;
@@ -914,7 +921,7 @@ export class GitRepository {
     }
     const folders = foldersOf(options);
     const { refsElsewhere, diffElsewhere } = this.#env;
-    return refsElsewhere || diffElsewhere ? null : [untracked, folders];
+    return refsElsewhere || diffElsewhere ? null : [untracked, folders, options?.renames ?? false];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {

@@ -281,10 +281,15 @@ export class GitCases {
     return says.map((said) => (said === null ? [] : namesOf(said)));
   }
 
-  /** Expects what git status prints with each mode of untracked files, and gives the entries of "all". */
-  public async expectChanges(dir: string, folders?: readonly string[], asked: Asked = {}): Promise<string[]> {
-    const { root = dir, env = this.env } = asked;
-    const status = ["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames"];
+  /** Expects what git status prints with each mode of untracked files, and gives the entries of "all": with no renames,
+   *  or those it finds by itself. */
+  public async expectChanges(
+    dir: string,
+    folders?: readonly string[],
+    asked: Asked & { readonly renames?: boolean } = {},
+  ): Promise<string[]> {
+    const { root = dir, env = this.env, renames = false } = asked;
+    const status = ["--literal-pathspecs", "status", "--porcelain", "-z", ...(renames ? [] : ["--no-renames"])];
     const says = await Promise.all(
       UNTRACKED_MODES.map((untracked) =>
         this.ask(dir, [...status, `--untracked-files=${untracked}`, "--", ...(folders ?? [])], env),
@@ -293,7 +298,7 @@ export class GitCases {
     const repository = this.repository(root, env);
     const rows = (lists: readonly (Buffer | null)[]) =>
       lists.map((list, i) => [UNTRACKED_MODES[i], list && namesOf(list)]);
-    const ours = UNTRACKED_MODES.map((untracked) => repository.changesSync({ untracked, folders }));
+    const ours = UNTRACKED_MODES.map((untracked) => repository.changesSync({ untracked, folders, renames }));
     expect(rows(ours), `changes in ${folders?.join() ?? "every folder"}`).toEqual(rows(says));
     return says[0] ? namesOf(says[0]) : [];
   }
