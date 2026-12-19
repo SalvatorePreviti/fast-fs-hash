@@ -522,7 +522,9 @@ export class GitRepository {
    * space, its name from the top and a NUL; then `?? ` before each untracked name. A submodule counts as git has it,
    * its own untracked files too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in
    * `.gitmodules` have git pass over. `null` as {@link untracked} (but for `indexFile`), and where
-   * - {@link status} says `"unknown"` of a tracked file;
+   * - {@link status} says `"unknown"` of a tracked file as long as the index recorded. One of another length is ` M`
+   *   whatever its content, one {@link status} calls `"clean"` because it converts to the index's too: git status reads
+   *   no such file;
    * - a submodule cannot be answered for itself: its `.git` is no repository's, a symlink is in its place, it replaces
    *   objects;
    * - git refuses `diff.ignoreSubmodules` or, where a submodule is compared, `submodule.NAME.ignore` or
@@ -692,12 +694,12 @@ export class GitRepository {
    * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles` and what is configured of
    * submodules, which this git diff does not read, and where
    * - `from` is left out or `mergeBase` asked, and `HEAD` has no commit yet;
-   * - a filter, an encoding or a CRLF line end converts a file whose content is needed: one whose stat is not the
-   *   index's or that `from` has otherwise than the index, or with `renames` any added one where another is deleted;
+   * - only git can tell what it converts a file to, as {@link GitFileStatus} `"unknown"` says, whose content is needed:
+   *   one whose stat is not the index's or that `from` has otherwise than the index, or with `renames` any added one
+   *   where another is deleted;
    * - a file changes while it is read;
-   * - counting lines: a filter, an encoding or a CRLF line end converts a file listed, a FIFO is listed, or a submodule
-   *   is checked out at the old side's commit, the index having anything else (git counts nothing of it, and lists it
-   *   for `"hunks"`).
+   * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
+   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`).
    *
    * @example
    * ```ts
