@@ -11,6 +11,7 @@
 #include "io/FfshFile.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -21,6 +22,43 @@
 #include <vector>
 
 namespace fast_fs_hash {
+
+  /** Whether git takes `name` for a ref's name, one of a single part too (git-check-ref-format(1)). */
+  inline bool git_ref_name_valid_(std::string_view name) noexcept {
+    static constexpr std::array<bool, 256> refused = [] {
+      std::array<bool, 256> table{};
+      for (size_t byte = 0; byte <= ' '; ++byte) {
+        table[byte] = true;
+      }
+      for (const char byte : {'\x7f', '~', '^', ':', '?', '*', '[', '\\'}) {
+        table[static_cast<uint8_t>(byte)] = true;
+      }
+      return table;
+    }();
+    char last = '/';
+    for (size_t i = 0; i < name.size(); ++i) {
+      const char byte = name[i];
+      if (
+        refused[static_cast<uint8_t>(byte)] || (byte == '.' && (last == '.' || last == '/')) ||
+        (byte == '{' && last == '@') || (byte == '/' && (last == '/' || name.substr(0, i).ends_with(".lock")))
+      ) {
+        return false;
+      }
+      last = byte;
+    }
+    return last != '/' && last != '.' && name != "@" && !name.ends_with(".lock");
+  }
+
+  /** Whether each work tree holds the ref `name`, below refs/, of its own (gitglossary(7), per-worktree ref). */
+  inline bool git_ref_per_worktree_(std::string_view name) noexcept {
+    return name.starts_with("refs/worktree/") || name.starts_with("refs/bisect/") ||
+      name.starts_with("refs/rewritten/");
+  }
+
+  /** Whether a symlink to `target` is a symbolic ref, as git once wrote them; else it is read through. */
+  inline bool git_ref_link_(std::string_view target) noexcept {
+    return target.starts_with("refs/") && git_ref_name_valid_(target);
+  }
 
   /** A file's bytes by offset: the window last asked is held, so a small file is read once. Read, not mapped: a file
    * cut short under a mapping ends the process. */

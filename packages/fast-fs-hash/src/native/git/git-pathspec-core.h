@@ -360,8 +360,8 @@ namespace fast_fs_hash {
       }
 #endif
       std::string rest = name.substr(root);
-      std::string top = settings.place->top;
-      if (!git_normal_name_(rest) || settings.top.empty() || settings.top != top) {
+      std::string top = settings.top;
+      if (!git_normal_name_(rest) || top.empty()) {
         return false;
       }
       const bool folder = rest.ends_with('/');

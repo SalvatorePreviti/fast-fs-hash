@@ -220,7 +220,7 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     put(`${PARENT}/more`, `[own]\n\tname = more\n[core]\n\texcludesFile = ${PARENT}/rules\n`);
   });
 
-  type Row = [name: string, root: string, env: Env, top: string, nulls?: readonly (keyof Answers)[] | "all"];
+  type Row = [name: string, root: string, env: Env, top: string, nulls?: readonly (keyof Answers)[]];
 
   it.each<Row>([
     ["none", A, {}, A],
@@ -230,11 +230,17 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     // the index holds a .gitattributes that is not on disk there
     ["GIT_DIR, asked below the top", `${A}/sub`, { GIT_DIR: `${A}/.git` }, `${A}/sub`],
     ["GIT_DIR naming a .git file", A, { GIT_DIR: `${LINKED}/.git` }, A],
-    ["GIT_DIR naming a bare repository", A, { GIT_DIR: BARE }, A, ["tracked", "diff"]],
+    ["GIT_DIR naming a bare repository", A, { GIT_DIR: BARE }, A],
     ["GIT_DIR empty", A, { GIT_DIR: "" }, A, ["config"]],
     ["GIT_DIR naming no repository", A, { GIT_DIR: `${A}/sub` }, A, ["config"]],
     ["GIT_COMMON_DIR, the repository's own", A, { GIT_COMMON_DIR: `${A}/.git` }, A],
-    ["GIT_COMMON_DIR, another repository's", A, { GIT_COMMON_DIR: `${B}/.git` }, A, "all"],
+    [
+      "GIT_COMMON_DIR, another repository's",
+      A,
+      // with the commit HEAD names, which git status reads
+      { GIT_COMMON_DIR: `${B}/.git`, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${A}/.git/objects` },
+      A,
+    ],
     ["GIT_WORK_TREE", A, { GIT_WORK_TREE: B }, B],
     ["GIT_WORK_TREE, relative", A, { GIT_WORK_TREE: "../b" }, B],
     ["GIT_WORK_TREE of a bare repository", BARE, { GIT_WORK_TREE: A }, A],
@@ -285,11 +291,10 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     const expected = await gitAnswers(root, env, file);
     const id = expected.head ?? git(A, "rev-parse", "HEAD");
 
-    expect(ownAnswers(root, env, file, id)).toEqual(
-      nulls === "all"
-        ? NO_ANSWER
-        : { ...expected, ...Object.fromEntries(nulls.map((method) => [method, NO_ANSWER[method]])) },
-    );
+    expect(ownAnswers(root, env, file, id)).toEqual({
+      ...expected,
+      ...Object.fromEntries(nulls.map((method) => [method, NO_ANSWER[method]])),
+    });
   });
 
   it("gives no index to list where GIT_INDEX_FILE is empty, and one the caller names", () => {
@@ -305,10 +310,13 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     ).toContain("staged-b\0");
   });
 
-  it("keeps the refs and the config where GIT_WORK_TREE names no folder", () => {
-    const repository = new GitRepository({ root: A, env: { ...ENV, GIT_WORK_TREE: `${A}/none` } });
+  it("keeps the index, the refs and the config where GIT_WORK_TREE names no folder", async () => {
+    const env = { ...ENV, GIT_WORK_TREE: `${A}/none` };
+    const repository = new GitRepository({ root: A, env });
 
-    expect([repository.trackedSync(), repository.statusSync([`${A}/f.txt`])]).toEqual([null, ["unknown"]]);
+    expect(repository.trackedSync()?.toString()).toBe((await said(A, env, "ls-files", "-z")).out);
+    expect(repository.infoSync()).toEqual(await gitInfo(A, env));
+    expect([repository.untrackedSync(), repository.statusSync([`${A}/f.txt`])]).toEqual([null, ["unknown"]]);
     expect(new GitRepository({ root: A, env: { ...ENV, GIT_WORK_TREE: "/none/none" } }).configSync()).toBeNull();
     expect(repository.refsSync(["HEAD"])?.[0]?.target).toBe("refs/heads/a");
     expect(repository.configSync({ local: true })).toContainEqual(["own.name", "a"]);
@@ -439,26 +447,6 @@ describe("GitRepository: the folders it goes by", () => {
       put(commonDirFile, line);
       const [own, theirs] = await ask(linked);
       expect(own, JSON.stringify(line)).toEqual(theirs);
-    }
-  });
-
-  it("answers nothing on a work tree that core.worktree or core.bare puts elsewhere than its .git", () => {
-    for (const [key, value] of [
-      ["core.worktree", "../../home"],
-      ["core.bare", "true"],
-    ] as const) {
-      const dir = repo();
-      git(dir, "config", key, value);
-      const repository = new GitRepository({ root: dir, env: ENV });
-      const file = `${dir}/f.txt`;
-
-      expect([
-        repository.trackedSync(),
-        repository.untrackedSync(),
-        repository.statusSync([file]),
-        repository.attributeSync([file], "mark"),
-        repository.isIgnoredSync([file]),
-      ]).toEqual([null, null, ["unknown"], [null], [null]]);
     }
   });
 
@@ -844,7 +832,7 @@ describe("GitRepository: what it keeps", () => {
     expect(named.infoSync()?.gitDir).toBe(`${main}/.git`);
     rmSync(common);
     symlinkSync(`${other}/.git`, common, "junction");
-    expect(named.infoSync()).toBeNull(); // as of any repository but the git directory's own
+    expect(named.infoSync()).toEqual(await gitInfo(main, { ...ENV, GIT_COMMON_DIR: `${other}/.git` }));
   });
 
   it("reads a file that stays once, and again after clear()", async () => {

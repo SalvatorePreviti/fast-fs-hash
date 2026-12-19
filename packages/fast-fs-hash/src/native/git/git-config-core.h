@@ -9,10 +9,15 @@
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace fast_fs_hash {
 
@@ -40,20 +45,62 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** A repository's config entries in the order git reads them, those of the files `of` names, in its settings; null
-   *  where git fails or only git can tell. */
-  inline std::shared_ptr<const GitSettings> git_config_run(GitRepository & repository, GitConfigFiles of) {
-    std::shared_ptr<const GitSettings> settings =
-      repository.openWhole(of, of == GitConfigFiles::ALL ? 0 : GIT_READS_PATHS);
-    if (settings == nullptr || (of == GitConfigFiles::ALL && !repository.systemKnown())) {
+  /** Takes each entry of a config file as it stands, for git_config_lines_. */
+  struct GitConfigLister {
+    std::vector<GitConfigEntry> list;
+    std::string prefix;
+
+    void section(const std::string & name, bool sub, const std::string & subsection) {
+      this->prefix = name + (sub ? "." + subsection : "") + ".";
+    }
+
+    bool take(const std::string & key, std::string value, bool bare) {
+      this->list.emplace_back(this->prefix + key, bare ? std::nullopt : std::optional(std::move(value)));
+      return true;
+    }
+  };
+
+  using GitConfigList = std::shared_ptr<const std::vector<GitConfigEntry>>;
+
+  /** The entries of the config file that holds `text`, following no include; null where git cannot parse it. */
+  inline GitConfigList git_config_list_(const std::string & text) {
+    GitConfigLister lister;
+    bool failed = text.find('\0') != std::string::npos;
+    git_config_lines_(text, lister, [&failed] {
+      failed = true;
+      return true;
+    });
+    return failed ? nullptr : std::make_shared<const std::vector<GitConfigEntry>>(std::move(lister.list));
+  }
+
+  /** The entries of GIT_CONFIG's file `named`, the one git config lists then, following no include; null where git
+   *  cannot read or parse it. */
+  inline GitConfigList git_config_named_(const std::string & root, const std::string & named) {
+    if (named.empty() || named == "-") {
+      return nullptr;  // git's own input, for `-`
+    }
+    const std::string path = git_path_from_(root, named);
+    std::string text;
+    const GitFileRead got = git_read_(path, text);
+    return got == GitFileRead::READ || git_null_device_(got, path) ? git_config_list_(text) : nullptr;
+  }
+
+  /** A repository's config entries in the order git reads them, those of the files `of` names; null where git fails or
+   *  only git can tell. */
+  inline GitConfigList git_config_run(GitRepository & repository, GitConfigFiles of) {
+    const bool all = of == GitConfigFiles::ALL;
+    const std::optional<std::string> & named = repository.env.configFile;
+    const std::shared_ptr<const GitSettings> settings =
+      named && !all ? nullptr : repository.openWhole(of, all ? 0 : GIT_READS_PATHS);
+    if (settings == nullptr || (all && !named && !repository.systemKnown())) {
       return nullptr;
     }
-    for (const auto & [key, value] : settings->entries.list) {
-      if (!git_is_utf8_(key) || (value && !git_is_utf8_(*value))) {
-        return nullptr;
-      }
-    }
-    return settings;
+    GitConfigList list =
+      named ? git_config_named_(settings->place->root, *named) : GitConfigList(settings, &settings->entries.list);
+    const bool whole = list != nullptr && std::ranges::all_of(*list, [](const GitConfigEntry & entry) {
+                         return git_is_utf8_(entry.first) && (!entry.second || git_is_utf8_(*entry.second));
+                       });
+    return whole ? list : nullptr;
   }
 
 }  // namespace fast_fs_hash

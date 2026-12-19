@@ -665,11 +665,7 @@ namespace fast_fs_hash {
       if (!this->fromTop_(asked, path)) {
         return GitFound::NONE;
       }
-      const std::optional<std::string> & file = this->repository_.env.indexFile;
-      if (
-        (this->opened_.settings->top.empty() && file && !git_absolute_(*file)) ||
-        !this->opened_.readIndex(this->repository_, std::string(), true)
-      ) {
+      if (!this->opened_.readIndex(this->repository_, std::string(), false)) {
         return GitFound::UNTOLD;
       }
       GitIndexTable & index = this->opened_.index;

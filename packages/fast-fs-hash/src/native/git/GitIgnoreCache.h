@@ -45,9 +45,12 @@ namespace fast_fs_hash {
    * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
   class GitIgnoreCache : NonCopyable {
    public:
-    explicit GitIgnoreCache(GitEnv env) :
+    explicit GitIgnoreCache(GitEnv env) : GitIgnoreCache(env, git_xdg_dir_(env)) {}
+
+    /** `xdgGit`: git_xdg_dir_, absolute. */
+    GitIgnoreCache(GitEnv env, std::string xdgGit) :
       env_(std::move(env)),
-      xdgGit_(git_xdg_dir_(this->env_)),
+      xdgGit_(std::move(xdgGit)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
     /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a
@@ -217,15 +220,17 @@ namespace fast_fs_hash {
 
     /** Takes work tree `top`'s config as its caller read it, before any query under it, so that it is read once; false
      *  where only git resolves its core.excludesFile (no rule is then read from it), or git fails: that file or
-     *  info/exclude is a folder. */
-    bool takeTop(const std::string & top, const std::string & commonDir, const GitConfig & config) {
+     *  info/exclude is a folder. `from`: the folder git reads a relative core.excludesFile from. */
+    bool takeTop(
+      const std::string & top, const std::string & commonDir, const GitConfig & config, const std::string & from
+    ) {
       const std::scoped_lock lk(this->mu_);
       Folder & state = this->folders_[top];
       this->setTop_(state, top, true, true);
       state.topRead = true;
       readExclude_(commonDir, state);
       GitReads reads;
-      const bool told = this->takeConfig_(top, config, state.config, reads);
+      const bool told = this->takeConfig_(from, config, state.config, reads);
       reads.addFiles(state.topFiles);
       this->readExcludesFile_(state);
       const auto isFolder = [](const std::shared_ptr<const IgnoreRules> & rules, const std::string & path) {
@@ -601,23 +606,21 @@ namespace fast_fs_hash {
       if (!this->system_) [[unlikely]] {
         this->system_ = git_system_files_(this->env_);  // at the first top read: not the JS thread making the watcher
       }
-      const std::function<std::string(GitReads &)> workTree = [&top](GitReads & asked) {
+      const GitConfigStart start{.workTree = [&top](GitReads & asked) {
         return asked.real(top);
-      };
-      git_read_configs_(
-        this->env_, *this->system_, this->xdgGit_, config, reads, gitDir, commonDir, nullptr, {}, {}, &workTree
-      );
+      }};
+      git_read_configs_(this->env_, *this->system_, this->xdgGit_, config, reads, gitDir, commonDir, nullptr, &start);
       TopConfig topConfig;
       this->takeConfig_(top, config, topConfig, reads);
       return topConfig;
     }
 
-    /** `config`, read for `top`, as the rules need it; false where only git resolves core.excludesFile. */
-    bool takeConfig_(const std::string & top, const GitConfig & config, TopConfig & out, GitReads & reads) const {
+    /** `config` as the rules need it, a relative path from `from`; false where only git resolves core.excludesFile. */
+    bool takeConfig_(const std::string & from, const GitConfig & config, TopConfig & out, GitReads & reads) const {
       out.ignoreCase = config.ignoreCase == 1;
       out.worktreeConfig = config.worktreeConfig;
       const std::string * excludes = config.hasExcludesFile ? &config.excludesFile : nullptr;
-      const std::optional<std::string> file = git_core_file_(excludes, this->defaultExcludes_, top, reads);
+      const std::optional<std::string> file = git_core_file_(excludes, this->defaultExcludes_, from, reads);
       out.excludesPath = file.value_or(std::string());
       return file.has_value();
     }

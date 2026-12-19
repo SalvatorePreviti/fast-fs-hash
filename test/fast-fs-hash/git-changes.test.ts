@@ -605,7 +605,7 @@ describe("GitRepository.changes: what only git can tell", () => {
 
   it.each([
     [{ GIT_CONFIG_COUNT: "x" }],
-    [{ GIT_REFERENCE_BACKEND: "files" }],
+    [{ GIT_REFERENCE_BACKEND: "no-such" }],
     [{ GIT_REPLACE_REF_BASE: "refs/other" }],
     [{ GIT_ATTR_SOURCE: "HEAD" }],
   ])("has no answer in the environment %j", (env) => {

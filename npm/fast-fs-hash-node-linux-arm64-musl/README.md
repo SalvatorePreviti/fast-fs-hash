@@ -594,8 +594,9 @@ from its common git directory); then `core.excludesFile` (unset: `$XDG_CONFIG_HO
 default) that tree's git files and `ignoreRules` match ignoring case. Git's config is read as git reads it, from the
 system config of the first `git` on `PATH`: Apple's `/usr/bin/git` first reads its developer folder's
 `usr/share/git-core/gitconfig`, then each git its prefix's `etc/gitconfig` (`/etc` for `/usr`, Homebrew's prefix for its
-Cellar), or the file `GIT_CONFIG_SYSTEM` names in its place; none on Windows nor under `GIT_CONFIG_NOSYSTEM` (a git
-built with another sysconfdir, as Nix builds it, needs `GIT_CONFIG_SYSTEM`). Then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
+Cellar), or the file `GIT_CONFIG_SYSTEM` names in its place; none on Windows nor under `GIT_CONFIG_NOSYSTEM`. A script there
+that does nothing but `exec` another git is followed, a relative folder is passed over, with no `git` there the file is `/etc/gitconfig`, and with no
+`PATH` git is looked for where `exec` looks (a git built with another sysconfdir, as Nix builds it on macOS, needs `GIT_CONFIG_SYSTEM`). Then `GIT_CONFIG_GLOBAL`, else `$XDG_CONFIG_HOME/git/config` (or
 `~/.config/git/config`) then `~/.gitconfig`, then the repository's `config` (and `config.worktree` under its
 `extensions.worktreeConfig` where it sets a `core.repositoryformatversion`, as git takes no extension without one), then
 the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs),
@@ -699,12 +700,14 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 ```
 
 The `env` option (default `process.env`, read at the construction and at `clear()`) is the environment git would run
-with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+with. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REFERENCE_BACKEND`, `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
 (what `git -c` hands the commands it runs) add to the files'. Objects replaced by `git replace`, grafts and shallow
 clones are followed as git follows them, with `core.useReplaceRefs`, `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`,
 `GIT_GRAFT_FILE` and `GIT_SHALLOW_FILE`.
+`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` may be relative, to where git is as it reads them, and
+`PWD` spells `root` for a `gitdir:` include where it names that folder.
 
 A revision is whatever git takes for one but `:/text` and `^{/text}`: `HEAD~2`, `main@{upstream}`, `v1^{commit}`,
 `main:src/a.ts`, `:2:a`, and by the reflog `main@{1}`, `main@{yesterday}` or `@{-1}`, the branch checked out before.
@@ -715,10 +718,12 @@ There is no answer where
 - the repository belongs to another user and `safe.directory` does not name it, or it is found by its own folder where
   `safe.bareRepository` is `explicit` (git 3's default, not followed), as git judges both: by the system's, the user's and
   the environment's config, never the repository's own, and not where `GIT_DIR` names it;
-- `GIT_COMMON_DIR` names another repository's directory, `core.worktree` leads to no folder, or git refuses the entries of
+- `GIT_COMMON_DIR` is relative and git goes from `root` to another folder as it starts (the top of the work tree that
+  holds `root`, or the folder of the `.git` it found), `GIT_REFERENCE_BACKEND` names no format git knows,
+  `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` against the work tree: there is no
-  work tree, or `core.worktree` puts it elsewhere than where its `.git` is; for `diff` to the index: there is no work tree;
+- for `status`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
+  work tree. A repository kept apart from its files (`core.worktree`, `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
@@ -826,9 +831,8 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
-where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder, relative with no work
-tree or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
-where there is no merge base or more than one, where `GIT_REFERENCE_BACKEND` is set, where against the index or the
+where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
+where there is no merge base or more than one, where against the index or the
 work tree under `core.sparseCheckout` lines are counted, or deleted files compared with added ones for `renames`, and
 the blob the index has of a changed file is replaced, where against the work tree or the index `from` is left out or
 `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
@@ -837,7 +841,7 @@ file would decide that `status()` calls `"unknown"`, as only git can tell what i
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
 renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where
-no `git` on `PATH` tells where the system's config is (never told on Windows; `GIT_CONFIG_SYSTEM` and
+the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), for
 a file so converted, and for a submodule checked out at the old side's commit where the index has anything else (git counts nothing of it, and
 lists it for `"hunks"`);

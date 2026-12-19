@@ -464,9 +464,11 @@ describe("GitRepository.diff: where objects are", () => {
     const bare = join(TMP_DIR, `b${dirSeq++}.git`);
     git(dir, ["clone", "-q", "--bare", dir, bare]);
     same(bare, { from, to });
-    expect(new GitRepository({ root: bare, env: ENV }).diffSync({ from, to: INDEX })).toBeNull();
-    git(bare, ["config", "diff.orderFile", "ord"]); // from the folder git runs in, which only git knows
-    expect(new GitRepository({ root: bare, env: ENV }).diffSync({ from, to })).toBeNull();
+    expect(same(bare, { from, to: INDEX })).not.toBe("");
+    const unordered = same(bare, { from, to });
+    git(bare, ["config", "diff.orderFile", "ord"]); // from the folder git is started in
+    writeFileSync(join(bare, "ord"), "tool\nsub*\n");
+    expect(same(bare, { from, to })).not.toBe(unordered);
     git(bare, ["config", "--unset", "diff.orderFile"]);
 
     mkdirSync(join(dir, "some/folder"), { recursive: true });
@@ -1222,19 +1224,20 @@ describe("GitRepository.shortId", () => {
     expect(repository.shortIdSync("HEAD")).toBe(short(dir, "HEAD"));
   });
 
-  it("gives that of a name, but where refs are read elsewhere", () => {
+  it("gives that of a name, by the refs the environment names too", () => {
     const dir = init();
     const id = commit(dir, history(6, 3))[0]!;
     git(dir, ["tag", "-a", "v1", "-m", "v1", id]);
-    const given = (revision: string, env = ENV) => new GitRepository({ root: dir, env }).shortIdSync(revision);
     const revisions = ["HEAD", "v1", "v1^{}", "main~1", "HEAD:", "gone", ""];
-    const expected = revisions.map((revision) => {
-      const said = askGitSync(dir, ["rev-parse", "--short", "--verify", "-q", revision], { env: ENV });
-      return said.out.toString().trim() || null;
-    });
-    expect(revisions.map((revision) => given(revision))).toEqual(expected);
-    const elsewhere = { ...ENV, GIT_REFERENCE_BACKEND: "files" };
-    expect([given("HEAD", elsewhere), given(id, elsewhere)]).toEqual([null, short(dir, id)]);
+    const bare = init("--bare");
+    for (const env of [ENV, ...(gitIs(56) ? [{ ...ENV, GIT_REFERENCE_BACKEND: `files://${bare}` }] : [])]) {
+      const expected = revisions.map((revision) => {
+        const said = askGitSync(dir, ["rev-parse", "--short", "--verify", "-q", revision], { env });
+        return said.out.toString().trim() || null;
+      });
+      const repository = new GitRepository({ root: dir, env });
+      expect(revisions.map((revision) => repository.shortIdSync(revision))).toEqual(expected);
+    }
   });
 
   it.each([

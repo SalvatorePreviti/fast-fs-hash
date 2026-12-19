@@ -136,7 +136,7 @@ export class GitCases {
   /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. One that a signal ends
    *  fails the test, so that no state is one git crashes at. */
   public async ask(cwd: string, args: readonly string[], env: Env = this.env, input?: string): Promise<Buffer | null> {
-    const own = { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" };
+    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
     const { code, out, said } = await askGit(cwd, args, { env: own, input });
     if (code === 0 || code === 1) {
       return out;
@@ -504,7 +504,7 @@ export class GitCases {
     paths: readonly string[],
     env: Env,
   ): Promise<(string[] | null)[]> {
-    const own = { ...env, PWD: root, GIT_OPTIONAL_LOCKS: "0" };
+    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
     const says: (string[] | null)[] = [];
     while (says.length < paths.length) {
       const input = zeroEnded(paths.slice(says.length));
@@ -584,7 +584,7 @@ export class GitCases {
   /** The id git rev-parse gives each of `revisions`, null where it fails: one git answers for all up to the first it
    *  fails at, the next for those after it, and a revision {@link ALONE} is asked by itself. */
   async #resolved(root: string, revisions: readonly string[], env: Env): Promise<(string | null)[]> {
-    const own = { ...env, PWD: root, GIT_OPTIONAL_LOCKS: "0" };
+    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
     const ids = new Map<string, string | null>();
     const together = new Set(revisions.filter((revision) => !ALONE.test(revision)));
     const alone = async (revision: string) => {

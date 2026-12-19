@@ -699,7 +699,11 @@ namespace fast_fs_hash {
     std::string head;
     std::string inside;
     const bool told = dirty && git_submodule_changes_(env, pool, path, ask.ignore, head, inside);
-    if (!told && ((dirty && ask.always) || !git_nested_head_(env, path, head))) {
+    if (!told && dirty && ask.always) {
+      return false;
+    }
+    // The git status git starts there takes GIT_REFERENCE_BACKEND, its own look at what is checked out does not
+    if ((!told || env.refStorage) && !git_nested_head_(env, path, head)) {
       return false;
     }
     if (!head.empty() && head != commit) {

@@ -110,11 +110,17 @@ namespace fast_fs_hash {
   class GitSafeConfig : NonCopyable {
    public:
     /** `reads`: takes what it rests on. */
-    GitSafeConfig(const GitEnv & env, const GitSystemFiles & system, const std::string & xdgGit, GitReads & reads) :
+    GitSafeConfig(
+      const GitEnv & env,
+      const GitSystemFiles & system,
+      const std::string & xdgGit,
+      const GitConfigStart & start,
+      GitReads & reads
+    ) :
       env_(env), reads_(reads) {
       GitConfig unused;
       this->entries_.of = GitConfigFiles::PROTECTED;
-      git_read_configs_(env, system, xdgGit, unused, reads, std::string(), std::string(), &this->entries_);
+      git_read_configs_(env, system, xdgGit, unused, reads, std::string(), std::string(), &this->entries_, &start);
     }
 
     /** safe.bareRepository: whether git takes a repository it finds by its own folder, `folder`; false too where git
