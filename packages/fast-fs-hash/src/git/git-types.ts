@@ -50,7 +50,8 @@ export interface GitRepositoryInfo {
  * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
  * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
  * - `"unmerged"`: a conflict.
- * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
+ * - `"tracked"`: anything but a file (a folder, the top too, a symlink, a FIFO) or a path gone, entries below it
+ *   (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
  *   has no entry for; a submodule git fails on or that replaces objects; neither on disk nor in the index; below a
  *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
@@ -88,9 +89,9 @@ export interface GitTrackedOptions {
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
    *  directory). One that does not exist holds nothing, as git reads it. */
   indexFile?: string | undefined;
-  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated), as the index spells them.
-   *  A name that is a tracked file is listed too, unless it ends in `/`. None (`[]`) lists nothing. Default
-   *  everything. */
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..` and empty
+   *  parts taken off as git does), as the index spells them. A name that is a tracked file is listed too, unless it
+   *  ends in `/`. None (`[]`) lists nothing. Default everything. */
   folders?: readonly string[] | undefined;
   /** `-s`: each name after its entry's mode, object id and stage (`"100644 <id> 0\t<name>"`). Default `false`. */
   stage?: boolean | undefined;
@@ -112,9 +113,9 @@ export interface GitUntrackedOptions {
   ignored?: boolean | undefined;
   /** `--directory`: an untracked folder is one entry, its name ending in `/`. Default `false`. */
   directory?: boolean | undefined;
-  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated): no folder elsewhere is
-   *  read. A name that is an untracked file is listed too, unless it ends in `/`. None (`[]`) lists nothing. Default
-   *  everything. */
+  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..` and empty
+   *  parts taken off as git does): no folder elsewhere is read. A name that is an untracked file is listed too,
+   *  unless it ends in `/`. None (`[]`) lists nothing. Default everything. */
   folders?: readonly string[] | undefined;
 }
 
@@ -126,8 +127,8 @@ export type GitUntrackedMode = "all" | "normal" | "no";
 export interface GitChangesOptions {
   /** Default `"normal"`, git's own; `status.showUntrackedFiles` is not read. */
   untracked?: GitUntrackedMode | undefined;
-  /** Files and folders to compare, literal names from the work tree's top (`"packages/a"`, `/`-separated). None
-   *  (`[]`) compares nothing. Default everything. */
+  /** Files and folders to compare, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..`
+   *  and empty parts taken off as git does). None (`[]`) compares nothing. Default everything. */
   folders?: readonly string[] | undefined;
 }
 
@@ -213,8 +214,9 @@ export interface GitDiffOptions {
   /** `-M -l0`: a deleted and an added file at least half alike are one change, `R` and its score, the old name before
    *  the new one, however many files that compares. Default `false`. */
   renames?: boolean | undefined;
-  /** Files and folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated); one ending in
-   *  `/` is a folder alone. None (`[]`) lists nothing. Default everything. */
+  /** Files and folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..` and
+   *  empty parts taken off as git does); one ending in `/` is a folder alone. None (`[]`) lists nothing. Default
+   *  everything. */
   folders?: readonly string[] | undefined;
 }
 
@@ -236,8 +238,9 @@ export interface GitObject {
 export interface GitTreeOptions {
   /** The files and submodules of every folder below, in place of the folders. Default `false`. */
   recursive?: boolean | undefined;
-  /** Only what has one of these names from the top: a folder's own entry (or, `recursive`, what is in it), with a `/`
-   *  at its end the entries in it. None (`[]`) lists nothing. Default everything. */
+  /** Only what has one of these names from the top (`.`, `..` and empty parts taken off as git does): a folder's own
+   *  entry (or, `recursive`, what is in it), with a `/` at its end the entries in it. None (`[]`) lists nothing.
+   *  Default everything. */
   folders?: readonly string[] | undefined;
 }
 

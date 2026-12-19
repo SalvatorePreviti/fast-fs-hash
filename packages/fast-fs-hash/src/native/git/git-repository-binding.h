@@ -104,7 +104,7 @@ namespace fast_fs_hash {
         [&](const std::string & path, const GitIndexEntry & entry, auto & folders, size_t oidSize) {
           return git_status_elsewhere_(repository, pool, path, entry, folders, oidSize);
         };
-      git_status_run(repository, this->paths, this->ignored, elsewhere, this->codes);
+      git_status_run(repository, std::move(this->paths), this->ignored, elsewhere, this->codes);
     }
 
     Napi::Value result(Napi::Env env) const { return git_codes_to_js_(env, this->codes); }

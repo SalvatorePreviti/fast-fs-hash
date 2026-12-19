@@ -651,11 +651,12 @@ namespace fast_fs_hash {
   using GitStatusElsewhere = std::function<
     uint8_t(const std::string & path, const GitIndexEntry & entry, GitStatusFolders & folders, size_t oidSize)>;
 
-  /** Each of `paths` (absolute, `/`-separated) into `out`, in order: its status against the index of `repository`'s
-   *  work tree; `ignored`: an untracked file the ignore rules leave out is GIT_STATUS_IGNORED. */
+  /** Each of `paths` (absolute, `/`-separated; one ending in `/` is a folder, so no file's) into `out`, in order: its
+   *  status against the index of `repository`'s work tree; `ignored`: an untracked file the ignore rules leave out is
+   *  GIT_STATUS_IGNORED. */
   inline void git_status_run(
     GitRepository & repository,
-    const std::vector<std::string> & paths,
+    std::vector<std::string> paths,
     bool ignored,
     const GitStatusElsewhere & elsewhere,
     std::vector<uint8_t> & out
@@ -668,15 +669,17 @@ namespace fast_fs_hash {
     if (settings == nullptr || !settings->hasTree() || settings->rulesConfig == GitRulesConfig::REFUSED) {
       return;
     }
-    const std::string & top = settings->place->spelled;
+    const std::string & top = settings->spelled;
     const std::string & gitDir = settings->place->gitDir;
     const GitConfig & config = settings->config;
     const size_t oidSize = settings->oidSize();
     const bool fold = config.ignoreCase == 1;
 
-    // Each path's name under top (empty: outside), and the names its answer reads in the index: itself, each folder
-    // above (a submodule's) and their .gitattributes. A folder a sparse index holds as one entry is told by `expanded`.
+    // Each path's name under top (empty: outside, or the top), and what its answer reads in the index: itself, each
+    // folder above (a submodule's, or one a sparse index holds as one entry) and their .gitattributes.
     std::vector<std::string> rels(paths.size());
+    std::vector<bool> folders(paths.size());  // those asked as one
+    GitAskedPaths taken = settings->askedPaths();
     const GitStatusPathHash hash{GitStatusNameHash{fold}};
     std::unordered_set<std::string, GitStatusPathHash, GitStatusPathEqual> wanted(
       paths.size() * 4, hash, GitStatusPathEqual{GitStatusNameEqual{fold}}
@@ -690,8 +693,9 @@ namespace fast_fs_hash {
       wanted.emplace(".gitignore");
     }
     for (size_t i = 0; i < paths.size(); ++i) {
-      const std::string & path = paths[i];
-      if (!settings->holds(path)) {
+      std::string & path = paths[i];
+      folders[i] = git_cut_slash_(path);
+      if (!taken.take(path) || path.size() == top.size()) {
         continue;
       }
       std::string & rel = rels[i];
@@ -795,7 +799,7 @@ namespace fast_fs_hash {
         repository.env,
         repository.system(),
         repository.xdgGit,
-        settings->place->spelled,
+        settings->spelled,
         settings->place->commonDir,
         config,
         settings->rulesConfig == GitRulesConfig::TAKEN,
@@ -818,9 +822,16 @@ namespace fast_fs_hash {
       const std::string & path = paths[i];
       const std::string & rel = rels[i];
       if (rel.empty()) {
-        continue;  // outside the work tree: unknown
+        out[i] = path == top && !indexAbsent ? GIT_STATUS_TRACKED : GIT_STATUS_UNKNOWN;  // else outside the work tree
+        continue;
       }
       const auto found = range(rel);
+      if (folders[i] && std::ranges::none_of(found, [](const GitStatusEntry & named) {
+            return (named.entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK;
+          })) {
+        out[i] = holding.contains(rel) ? GIT_STATUS_TRACKED : GIT_STATUS_UNKNOWN;  // `x/` names no file
+        continue;
+      }
       if (found.empty()) {
         uint8_t code = GIT_STATUS_UNTRACKED;
         for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1)) {

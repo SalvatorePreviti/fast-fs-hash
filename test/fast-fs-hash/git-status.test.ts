@@ -882,14 +882,25 @@ describe("GitRepository.status", () => {
     expect(statuses(links, ["l", "m"])).toEqual({ l: "clean", m: "modified" });
   });
 
-  it("answers unknown for another normalization of a name under core.precomposeUnicode, for git to decide", () => {
+  it("composes a name under core.precomposeUnicode, as git for macOS does; unknown where the index holds another normalization of it", () => {
     const nfc = `${String.fromCharCode(0xe9)}.txt`;
     const nfd = nfc.normalize("NFD");
     const unicode = repo({ [nfc]: "one\n", "f/g.txt": "one\n" });
     git(unicode, "config", "core.precomposeUnicode", "true");
+    const composed = process.platform === "darwin" ? "clean" : "unknown";
 
-    expect(statuses(unicode, [nfc, nfd, "f"])).toEqual({ [nfc]: "clean", [nfd]: "unknown", f: "tracked" });
-    expect(statuses(unicode, [nfd])).toEqual({ [nfd]: "unknown" }); // no entry is one it asks for, but there are some
+    expect(statuses(unicode, [nfc, nfd, "f"])).toEqual({ [nfc]: "clean", [nfd]: composed, f: "tracked" });
+    expect(statuses(unicode, [nfd])).toEqual({ [nfd]: composed });
+
+    const decomposed = repo({ "f/g.txt": "one\n" });
+    git(decomposed, "config", "core.precomposeUnicode", "false");
+    writeFileSync(join(decomposed, nfd), "one\n");
+    git(decomposed, "add", "-A");
+    git(decomposed, "config", "core.precomposeUnicode", "true");
+    expect(statuses(decomposed, [nfc])).toEqual({ [nfc]: "unknown" });
+    if (process.platform === "darwin") {
+      expect(statuses(decomposed, [nfd])).toEqual({ [nfd]: "unknown" });
+    }
   });
 
   it.skipIf(isWindows)(

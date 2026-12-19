@@ -235,23 +235,64 @@ const listOf = (value: string | readonly string[] | undefined): readonly string[
 /** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
 const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
 
-/** A path asked about, a folder's by its end with a `/` there. */
+/** A path asked about, a folder's by its end with a `/` there; which folder on its way is the work tree's top is told
+ *  natively (GitAskedPaths). */
 function askedPath(path: string): string {
   const last = path.at(-1);
   const asksFolder = (last === "/" || last === "." || last === "\\") && FOLDER_END.test(path);
   return asksFolder ? `${toAbsPosix(path)}/` : toAbsPosix(path);
 }
 
-/** `options.folders`: a wrong type would silently stand for every folder. */
+/** A name with a part git normalizes away: `.`, `..` or an empty one, but for a `/` at either end. */
+const ODD_NAME = /(?:^|\/)\.\.?(?:\/|$)|.\/\//;
+
+/** `name`, from the top, as git normalizes it, empty for the top itself; null where git fails or it is absolute. */
+function normalName(name: string): string | null {
+  if (name === "" || name.startsWith("/")) {
+    return null;
+  }
+  const parts: string[] = [];
+  let last = "";
+  for (last of name.split("/")) {
+    if (last === "..") {
+      if (parts.pop() === undefined) {
+        return null;
+      }
+    } else if (last !== "" && last !== ".") {
+      parts.push(last);
+    }
+  }
+  const folder = parts.length > 0 && (last === "" || last === "." || last === "..");
+  return parts.join("/") + (folder ? "/" : "");
+}
+
+/** `folders` as git normalizes them, undefined where one is the top, so for everything; those given where one is null:
+ *  natively none is listed. */
+function normalNames(folders: readonly string[]): readonly string[] | undefined {
+  if (!folders.some((name) => ODD_NAME.test(name))) {
+    return folders;
+  }
+  const names: string[] = [];
+  for (const folder of folders) {
+    const name = normalName(folder);
+    if (name === null) {
+      return folders;
+    }
+    names.push(name);
+  }
+  return names.includes("") ? undefined : names;
+}
+
+/** `options.folders`: a wrong type would silently stand for every folder, or for none. */
 function foldersOf(
   options: { readonly folders?: readonly string[] | undefined } | undefined,
 ): readonly string[] | undefined {
   refusePath(options, "folders");
   const folders = options?.folders;
-  if (folders !== undefined && !Array.isArray(folders)) {
+  if (folders !== undefined && !(Array.isArray(folders) && folders.every((name) => typeof name === "string"))) {
     throw new TypeError("expected folders to be an array of names");
   }
-  return folders;
+  return folders && normalNames(folders);
 }
 
 function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFiles {
@@ -307,6 +348,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
  * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
  *
+ * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
+ * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
+ * a link to a folder below the top it is outside, as it is to git.
+ *
  * A repository git refuses for its owner (`safe.directory`) or for being bare (`safe.bareRepository`) is read.
  *
  * @example
@@ -354,12 +399,12 @@ export class GitRepository {
   /**
    * The state of each of `paths` (relative: against the working directory) against the index, in their order. Its
    * attributes are read only where git does not trust the file's stat, its content only where the size does not tell.
-   * A path is spelled as `root` is: below another spelling of the work tree's top, as by a link, it is `"unknown"`.
-   * Every path is, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
+   * One given with a `/` at its end, or ending in `/.` or `/..`, is a folder: never a file's state. Every path is
+   * `"unknown"`, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
    * follow.
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
-    const names = paths.map(toAbsPosix);
+    const names = paths.map(askedPath);
     return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
       : statusesOf(await gitStatus(this.#native, names, options?.ignored ?? false));
@@ -367,7 +412,7 @@ export class GitRepository {
 
   /** {@link status} on the JS thread. */
   public statusSync(paths: readonly string[], options?: GitStatusOptions): GitFileStatus[] {
-    const names = paths.map(toAbsPosix);
+    const names = paths.map(askedPath);
     return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
       : statusesOf(gitStatusSync(this.#native, names, options?.ignored ?? false));
@@ -376,14 +421,14 @@ export class GitRepository {
   /**
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
    * exist, and is a folder's with a `/` at its end, or ending in `/.` or `/..`), as `git check-attr` prints it:
-   * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside
-   * the work tree, its top too, an attribute git computes (`builtin_…`), a `.gitattributes` read from the index that
-   * cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. As git, it
-   * reads from the index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index
-   * holds as one entry the one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On
-   * Windows also where no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set:
-   * that file is not looked for there. For every path where a config file cannot be read or parsed, or has an include
-   * only git can follow.
+   * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded; the work tree's top as an empty path, which a
+   * `*` matches. `null` where only git can tell: a path outside the work tree, an attribute git computes (`builtin_…`),
+   * a `.gitattributes` read from the index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`, or a
+   * `core.attributesFile` git cannot expand. As git, it reads from the index a `.gitattributes` that does not open: in
+   * a conflict our side's, in a folder a sparse index holds as one entry the one of its tree, as git 2.43 and later,
+   * where {@link tracked} can read such a tree. On Windows also where no line nearer than the system's attributes file
+   * decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every path where a config file
+   * cannot be read or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
@@ -405,9 +450,9 @@ export class GitRepository {
    * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
    * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
    * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
-   * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree,
-   * below a file or a symlink, where an ignore file fails to be read, and for every
-   * path where a config file cannot be read or parsed, or has an include only git can follow.
+   * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree, below a symlink, where an
+   * ignore file fails to be read, and for every path where a config file cannot be read or parsed, or has an include
+   * only git can follow.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(askedPath);
@@ -427,14 +472,13 @@ export class GitRepository {
    * library does not know; such a tree is to be read and an object is missing (a partial clone), the repository
    * replaces any object (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it sets
    * `GIT_NO_REPLACE_OBJECTS`, or it sets a relative `GIT_OBJECT_DIRECTORY`; a config file cannot be read or parsed, or
-   * has an include only git can follow; or a name in `folders` is empty, absolute, or holds `.`, `..` or an empty
-   * part.
+   * has an include only git can follow; or a name in `folders` is empty, absolute, or leads out of the top by `..`.
    *
    * @example
    * ```ts
    * const names = (await repository.tracked())?.toString().split("\0").slice(0, -1);
    * ```
-   * @throws TypeError when `folders` is no array.
+   * @throws TypeError when `folders` is no array of strings.
    */
   public async tracked(options?: GitTrackedOptions): Promise<Buffer | null> {
     const args = this.#trackedArgs(options);
@@ -459,7 +503,7 @@ export class GitRepository {
    * - a name in `folders` is a symlink, is spelled otherwise than on disk or in the index, or lies in a folder git may
    *   list whole (a nested repository, an ignored one with `ignored` and `directory`). One below a submodule lists
    *   nothing, as git lists nothing of a submodule's files.
-   * @throws TypeError when `folders` is no array.
+   * @throws TypeError when `folders` is no array of strings.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
     const args = this.#untrackedArgs(options);
@@ -492,7 +536,7 @@ export class GitRepository {
    * ```ts
    * const changes = (await repository.changes({ untracked: "all" }))?.toString().split("\0").slice(0, -1);
    * ```
-   * @throws TypeError when `untracked` is none of git's, or `folders` is no array.
+   * @throws TypeError when `untracked` is none of git's, or `folders` is no array of strings.
    */
   public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
     const args = this.#changesArgs(options);
@@ -631,8 +675,8 @@ export class GitRepository {
    * - the environment sets `GIT_REFERENCE_BACKEND`; or `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is
    *   asked or a side is no full id of the repository's hash;
    * - `filter` holds letters of both cases, which git's versions read apart;
-   * - a name in `folders` is empty, absolute, or holds `.`, `..` or `//`; on macOS, also one whose letters are apart
-   *   from their accents, as git joins them;
+   * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
+   *   apart from their accents, as git joins them;
    * - for the index: there is no work tree, or the index cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell, or whose
    *   driver's `diff.<driver>.binary` is neither a boolean nor `auto`; between two revisions, as git, no
@@ -662,7 +706,7 @@ export class GitRepository {
    * const staged = await repository.diff({ to: { index: true } });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, or `folders` no array.
+   *  `{ index: true }` nor null, or `folders` no array of strings.
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
     const args = this.#diffArgs(options);
@@ -743,8 +787,8 @@ export class GitRepository {
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
-   * in `folders` is empty, absolute, or holds `.`, `..` or `//`.
-   * @throws TypeError when `folders` is no array.
+   * in `folders` is empty, absolute, leads out of the top by `..` or, not `recursive`, is the top beside others.
+   * @throws TypeError when `folders` is no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
     const args = this.#treeArgs(revision, options);
@@ -933,8 +977,12 @@ export class GitRepository {
 
   #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree | null {
     const folders = foldersOf(options);
+    const recursive = options?.recursive ?? false;
+    if (folders === undefined && !recursive && (options?.folders?.length ?? 0) > 1) {
+      return null; // the top beside other names: git enters the folders on their way
+    }
     const args = this.#historyArgs();
-    return args && [...args, revision, options?.recursive ?? false, folders];
+    return args && [...args, revision, recursive, folders];
   }
 
   #logArgs(options: GitLogOptions | undefined): NativeGitLog | null {

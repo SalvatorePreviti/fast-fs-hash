@@ -98,6 +98,12 @@ describe("GitRepository: a submodule's own entry", () => {
     cases.git(`${dir}/in/unborn-staged`, "add", "f");
 
     await cases.expectStates(dir, states);
+    // Named as a folder, `x/`, a submodule is the same entry
+    const slashed = Object.keys(states).map((name) => `${name}/`);
+    const named = ["diff", "--ignore-submodules=none", "--name-status", "--"];
+    expect(cases.git(dir, ...named, ...slashed)).toBe(cases.git(dir, ...named));
+    const paths = slashed.map((name) => `${dir}/${name}`);
+    expect(cases.repository(dir).statusSync(paths)).toEqual(Object.values(states));
     expect(await cases.expectChanges(dir)).toEqual([
       " M in/dirty",
       " T in/file",

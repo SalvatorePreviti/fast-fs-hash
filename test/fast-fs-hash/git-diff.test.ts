@@ -278,7 +278,7 @@ describe("GitRepository.diff: two trees", () => {
     const dir = init();
     const { from, to } = two(dir, kinds());
     expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, folders: [] })).toEqual(Buffer.alloc(0));
-    for (const name of ["", "/", "/a", "./a", "a/../a", "a//b"]) {
+    for (const name of ["", "/", "/a", "/a/./b", "..", "a/../../a"]) {
       expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, folders: [name] }), name).toBeNull();
     }
   });

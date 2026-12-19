@@ -47,6 +47,16 @@ const DIFF_STATES: Readonly<Record<string, GitFileStatus>> = {
   U: "unmerged",
 };
 
+/** Of a path: whether git's rules ignore it, its attribute `k`, its state. */
+type Placed = readonly [ignored: boolean | null, k: string | null, state: GitFileStatus];
+
+const CHANGE_STATES: Readonly<Record<string, GitFileStatus>> = {
+  " M": "modified",
+  " D": "deleted",
+  "??": "untracked",
+  "!!": "ignored",
+};
+
 const UNTRACKED_FORMS: readonly GitUntrackedOptions[] = [
   {},
   { directory: true },
@@ -353,6 +363,42 @@ export class GitCases {
     return Object.fromEntries(paths.map((path, i) => [path, says[i]!]));
   }
 
+  /**
+   * Expects of each absolute path what git, asked for it alone in `root`, says of it, and gives that: whether it is
+   * ignored, its attribute `k`, its state; null and "unknown" where git fails.
+   */
+  public async expectPlaced(
+    root: string,
+    paths: readonly string[],
+    env: Env = this.env,
+  ): Promise<Record<string, Placed>> {
+    const says: Placed[] = [];
+    for (const path of paths) {
+      says.push(await this.#placed(root, path, env)); // in turn: four processes each
+    }
+    const repository = this.repository(root, env);
+    const ignored = repository.isIgnoredSync(paths);
+    const attributes = repository.attributeSync(paths, "k");
+    const states = repository.statusSync(paths, { ignored: true });
+    expect(
+      paths.map((path, i) => [path, ignored[i], attributes[i], states[i]]),
+      root,
+    ).toEqual(paths.map((path, i) => [path, ...says[i]!]));
+    return Object.fromEntries(paths.map((path, i) => [path, says[i]!]));
+  }
+
+  async #placed(root: string, path: string, env: Env): Promise<Placed> {
+    const status = ["status", "--porcelain", "-z", "-uall", "--ignored", "--no-renames"];
+    const [left, attribute, entries, changes] = await Promise.all([
+      this.ask(root, ["check-ignore", "--no-index", "--", path], env),
+      this.ask(root, ["check-attr", "-z", "k", "--", path], env),
+      this.ask(root, ["--literal-pathspecs", "ls-files", "--full-name", "-z", "--", path], env),
+      this.ask(root, ["--literal-pathspecs", ...status, "--", path], env),
+    ]);
+    const state = entries === null || changes === null ? "unknown" : stateOf(path, namesOf(entries), namesOf(changes));
+    return [left && left.length > 0, attribute && namesOf(attribute)[2]!, state];
+  }
+
   /** Expects of each path, absolute or relative to `root`, whether git check-ignore --no-index says it is, and gives
    *  those. */
   public async expectIgnored(root: string, paths: readonly string[], env: Env = this.env): Promise<string[]> {
@@ -429,6 +475,25 @@ export class GitCases {
     expect(this.repository(root, env).worktreesSync(), root).toEqual(trees);
     return trees ?? [];
   }
+}
+
+/** The state of `path` by the entries git lists for it and their changes: its own, or "tracked" for a folder's. */
+function stateOf(path: string, entries: readonly string[], changes: readonly string[]): GitFileStatus {
+  const lastOf = (name: string) =>
+    name
+      .slice(name.lastIndexOf("/") + 1)
+      .normalize()
+      .toLowerCase();
+  const last = lastOf(path);
+  const isOwn = (name: string) => lastOf(name) === last;
+  if (entries.length > 0 && !entries.some(isOwn)) {
+    return "tracked";
+  }
+  const change = changes.find((line) => isOwn(line.slice(3)));
+  if (change !== undefined) {
+    return CHANGE_STATES[change.slice(0, 2)]!;
+  }
+  return entries.length > 0 ? "clean" : "unknown";
 }
 
 function parents(name: string): string[] {

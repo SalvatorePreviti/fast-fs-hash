@@ -1,0 +1,361 @@
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { GitCases } from "./_git-cases";
+
+const cases = new GitCases("git-cases-paths");
+const isWindows = process.platform === "win32";
+
+afterAll(() => cases.clean());
+
+/** Asked below each way to the top; none is in a nested repository, whose own rules isIgnored() follows. */
+const BELOW = [
+  "",
+  "/",
+  "/.",
+  "/a",
+  "/a/",
+  "/a/f",
+  "/a/f/",
+  "/a/f/.",
+  "/a/../a/b/x.b",
+  "/a/b/..",
+  "//a//f",
+  "/a/x.log",
+  "/a/x.log/",
+  "/new",
+  "/new/",
+  "/changed",
+  "/deleted",
+  "/gone",
+  "/gone/x.log",
+  "/all/x",
+  "/changed/x",
+  "/changed/in",
+  "/changed/a/b.log",
+  "/.git/config",
+];
+
+/** A repository `dir` with links beside it: `dir-by` to its top, `dir-in` to its folder `a`. */
+function linkedRepo(): string {
+  const dir = cases.repo({
+    ".gitattributes": "* k=all\n/a/* k=a\na/b/ k=folder\n*.b k=b\n",
+    ".gitignore": "*.log\nall/*\nchanged/in\n",
+    "a/.gitattributes": "f k=own\n",
+    "a/f": "f",
+    "a/b/x.b": "b",
+    changed: "c",
+    deleted: "d",
+  });
+  cases.puts(dir, { changed: "more", new: "", "a/x.log": "", "all/x": "" });
+  rmSync(`${dir}/deleted`);
+  symlinkSync(dir, `${dir}-by`, "junction");
+  symlinkSync(`${dir}/a`, `${dir}-in`, "junction");
+  return dir;
+}
+
+describe("names given to GitRepository's lists as folders", () => {
+  it("lose their `.`, `..` and empty parts as git takes them off, the top itself being everything", async () => {
+    const dir = linkedRepo();
+    const lists = [["./a"], ["a//b/"], ["a/../a/b", "new"], ["a/b/.."], ["a/b/x.b/."], ["."], ["./"], ["a/.."]];
+    const refused = [[".."], ["a/../.."], ["../a"], [""], ["./a", ".."], [".", "../a"]];
+    const from = cases.git(dir, "mktree", "--missing");
+    const repository = cases.repository(dir);
+    const given: number[] = [];
+    const beside = ["a/b", "."];
+    expect([
+      repository.trackedSync({ folders: beside }),
+      repository.treeSync("HEAD", { recursive: true, folders: beside }),
+      repository.treeSync("HEAD", { folders: beside }), // git's to tell
+    ]).toEqual([repository.trackedSync(), repository.treeSync("HEAD", { recursive: true }), null]);
+    for (const folders of [...lists, ...refused]) {
+      const says = await Promise.all(
+        [
+          ["ls-files", "-z"],
+          ["ls-files", "-z", "--others", "--exclude-standard"],
+          ["status", "--porcelain", "-z", "--no-renames"],
+          ["diff", "--name-only", "-z", "--no-renames", from],
+          ["ls-tree", "--full-tree", "-z", "HEAD"],
+          ["ls-tree", "--full-tree", "-z", "-r", "HEAD"],
+        ].map((args) => cases.ask(dir, ["--literal-pathspecs", ...args, "--", ...folders])),
+      );
+      const ours = [
+        repository.trackedSync({ folders }),
+        repository.untrackedSync({ folders }),
+        repository.changesSync({ folders }),
+        repository.diffSync({ from, format: "name-only", folders }),
+        repository.treeSync("HEAD", { folders }),
+        repository.treeSync("HEAD", { recursive: true, folders }),
+      ];
+      const texts = (answers: readonly (Buffer | null)[]) => answers.map((answer) => answer?.toString() ?? null);
+      expect(texts(ours), folders.join()).toEqual(texts(says));
+      given.push(says.filter((said) => said !== null).length);
+    }
+    expect(given).toEqual([...lists.map(() => 6), ...refused.map(() => 0)]);
+  });
+});
+
+describe("a path given to GitRepository's isIgnored, attribute and status", () => {
+  it("leads to the work tree's top by its own name or through a link, whichever way root does", async () => {
+    const dir = linkedRepo();
+    const ways = [dir, `${dir}-by`];
+    const paths = ways.flatMap((way) => BELOW.map((name) => `${way}${name}`));
+    for (const root of [...ways, `${dir}/a`, `${dir}-by/a`, `${dir}-in`]) {
+      const says = await cases.expectPlaced(root, paths);
+      expect([says[`${dir}/a/f`], says[`${dir}-by/a/f`], says[`${dir}-by`]]).toEqual([
+        [false, "own", "clean"],
+        [false, "own", "clean"],
+        [false, "all", "tracked"],
+      ]);
+    }
+  });
+
+  it("is outside through a link to a folder below the top, beside it, above it or where nothing is", async () => {
+    const dir = linkedRepo();
+    const name = dir.slice(cases.dir.length + 1);
+    symlinkSync(cases.dir, `${dir}-above`, "junction");
+    const outside = [
+      `${dir}-in`,
+      `${dir}-in/f`,
+      `${dir}-in/../${name}-in/b/x.b`,
+      `${dir}-gone`,
+      `${dir}-gone/a/f`,
+      `${dir}2/a`,
+      cases.dir,
+      `${cases.dir}/home/x`,
+      `${dir}-above`,
+    ];
+    const says = await cases.expectPlaced(dir, [...outside, `${dir}-above/${name}/a/f`]);
+    expect(outside.map((path) => says[path])).toEqual(outside.map(() => [null, null, "unknown"]));
+    expect(says[`${dir}-above/${name}/a/f`]).toEqual([false, "own", "clean"]);
+  });
+
+  it("answers for paths of many ways asked at once, in any order, as for each alone", async () => {
+    const dir = linkedRepo();
+    const states = {
+      "-gone/x": "unknown",
+      "-by/a/f": "clean",
+      "-in/f": "unknown",
+      "/a/f": "clean",
+      "-by/changed": "modified",
+      "-in/b/x.b": "unknown",
+      "-gone/y": "unknown",
+      "-by": "tracked",
+      "": "tracked",
+      "-in": "unknown",
+    };
+    const paths = Object.keys(states).map((name) => `${dir}${name}`);
+    const repository = cases.repository(dir);
+    const alone = paths.map((path) => [
+      repository.statusSync([path])[0],
+      repository.attributeSync([path], "k")[0],
+      repository.isIgnoredSync([path])[0],
+    ]);
+    expect(alone.map(([state]) => state)).toEqual(Object.values(states));
+    for (const order of [paths, Array.from(paths).reverse()]) {
+      const [found, marks, ignored] = await Promise.all([
+        repository.status(order),
+        repository.attribute(order, "k"),
+        repository.isIgnored(order),
+      ]);
+      const at = paths.map((path) => order.indexOf(path));
+      expect(at.map((i) => [found[i], marks[i], ignored[i]])).toEqual(alone);
+    }
+  });
+
+  it.skipIf(isWindows)(
+    "has the first folder on its way that leads to the top for it, not a link back below",
+    async () => {
+      const dir = linkedRepo();
+      symlinkSync("..", `${dir}/a/up`);
+      symlinkSync("gone", `${dir}/a/dangling`);
+      const names = ["/a/up", "/a/up/", "/a/up/changed", "/a/up/a/f", "/a/dangling", "/a/dangling/x"];
+      const paths = [dir, `${dir}-by`].flatMap((way) => names.map((name) => `${way}${name}`));
+      for (const root of [dir, `${dir}/a/up`, `${dir}-by/a/up`, `${dir}-by/a/up/a`]) {
+        const says = await cases.expectPlaced(root, paths);
+        expect([says[`${dir}-by/a/up`], says[`${dir}-by/a/up/changed`]]).toEqual([
+          [false, "a", "untracked"],
+          [null, "all", "unknown"],
+        ]);
+      }
+    },
+  );
+
+  it("leads to the top of a GIT_WORK_TREE by its own name and through a link, asked from in it and elsewhere", async () => {
+    const dir = linkedRepo();
+    const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: `${dir}-by` };
+    const paths = [dir, `${dir}-by`].flatMap((way) => ["", "/a/f", "/a/x.log", "/changed"].map((name) => way + name));
+    for (const root of [dir, cases.dir]) {
+      const says = await cases.expectPlaced(root, paths, env);
+      expect(says[`${dir}/a/f`]).toEqual([false, "own", "clean"]);
+    }
+  });
+
+  it.each(["true", "false"])(
+    "leads to the top in other letters where the volume folds them and core.ignoreCase is true, whatever root's: %s",
+    async (ignoreCase) => {
+      const dir = linkedRepo();
+      cases.git(dir, "config", "core.ignoreCase", ignoreCase);
+      const upper = `${cases.dir}/${dir.slice(cases.dir.length + 1).toUpperCase()}`;
+      const paths = ["", "/a/f", "/a/x.log", "-BY/changed", "-IN/f"].map((name) => upper + name);
+      if (!isWindows) {
+        symlinkSync("..", `${dir}/a/up`);
+        paths.push(`${upper}/a/up`, `${upper}/a/up/changed`);
+      }
+      const folds = existsSync(upper);
+      const below = isWindows ? ["", "/a"] : ["", "/a", "/a/up"];
+      for (const root of folds ? [dir, ...below.map((name) => upper + name)] : [dir]) {
+        const says = await cases.expectPlaced(root, paths);
+        if (folds && !isWindows) {
+          const own = [says[upper], says[`${upper}/a/f`], says[`${upper}-BY/changed`]];
+          const outside = [null, null, "unknown"];
+          expect(own, root).toEqual(
+            ignoreCase === "true"
+              ? [
+                  [false, "all", "tracked"],
+                  [false, "own", "clean"],
+                  [false, "all", "modified"],
+                ]
+              : [outside, outside, [false, "all", "modified"]],
+          );
+        }
+      }
+    },
+  );
+
+  it.runIf(process.platform === "darwin").each([
+    ["NFC", "true"],
+    ["NFC", "false"],
+    ["NFD", "true"],
+    ["NFD", "false"],
+  ])(
+    "leads to a top named in %s as git composes a path, core.precomposeUnicode being %s",
+    async (form, precomposes) => {
+      const base = `${cases.dir}/${form}-${precomposes}-`;
+      const top = base + "né".normalize(form);
+      renameSync(cases.repo({ ".gitattributes": "é/f k=own\n", "é/f": "" }), top);
+      cases.git(top, "config", "core.precomposeUnicode", precomposes);
+      symlinkSync(top, `${base}by`);
+      const ways = ["né", "né".normalize("NFD"), "by"].map((way) => base + way);
+      const paths = ways.flatMap((way) => ["é", "é".normalize("NFD")].map((name) => `${way}/${name}/f`));
+      const isFound = precomposes === "true" ? [true, true, form === "NFC"] : [form === "NFC", form === "NFD", true];
+      for (const root of ways) {
+        const says = await cases.expectPlaced(root, paths);
+        // By the link the top has the name its target is written with, which git composes not
+        expect(
+          [0, 2, 4].map((i) => says[paths[i]!]),
+          root,
+        ).toEqual(isFound.map((found) => (found ? [false, "own", "clean"] : [null, null, "unknown"])));
+      }
+    },
+  );
+
+  it.runIf(process.platform === "darwin")("is outside by a firmlink, which git does not see", async () => {
+    const path = `/System/Volumes/Data${linkedRepo()}/a/f`;
+    expect(existsSync(path)).toBe(true);
+    expect(await cases.expectPlaced(path.slice("/System/Volumes/Data".length, -"/a/f".length), [path])).toEqual({
+      [path]: [null, null, "unknown"],
+    });
+  });
+
+  it("is the top itself: an empty path to the attributes, a folder of what the index holds to the status", async () => {
+    const dir = cases.init();
+    const patterns = '* /* ** /** **/* **/ */ / . ? [!a] a* *a */* /**/ !* [*] \\* ""'.split(" ");
+    cases.puts(dir, { ".gitattributes": patterns.map((pattern, i) => `${pattern} k${i}\n`).join("") });
+    const set: string[] = [];
+    for (const [i, pattern] of patterns.entries()) {
+      const states = await cases.expectAttributes(dir, ["."], `k${i}`);
+      set.push(...(states["."] === "set" ? [pattern] : []));
+    }
+    expect(set).toEqual(["*", "**", '""']);
+
+    cases.puts(dir, { ".gitattributes": "* k=file\n[attr]m k=macro\n", ".git/info/attributes": "* m\n" });
+    expect(await cases.expectPlaced(dir, [dir])).toEqual({ [dir]: [false, "macro", "unknown"] });
+    cases.git(dir, "add", ".gitattributes");
+    cases.puts(dir, { ".git/info/attributes": "a k=1\n", ".gitignore": "*\n" });
+    expect(await cases.expectPlaced(dir, [dir])).toEqual({ [dir]: [true, "file", "tracked"] });
+  });
+
+  it("is below a file: ignored as below a folder of that name, whatever the file becomes", async () => {
+    const dir = cases.repo({
+      ".gitignore": "whole/\npart/x\n*.log\n!part/keep.log\n/deep/a/b\nown\n",
+      whole: "",
+      part: "",
+      deep: "",
+      "sub/.gitignore": "part/y\n",
+      "sub/part": "",
+    });
+    const names = [
+      "whole",
+      "whole/x",
+      "part/x",
+      "part/x/",
+      "part/y",
+      "part/y/",
+      "part/y.log",
+      "part/keep.log",
+      "part/own",
+      "deep/a/b",
+      "deep/a/b/c",
+      "deep/a/c",
+      "sub/part/x",
+      "sub/part/y",
+      "sub/part/y/z",
+    ];
+    const repository = cases.repository(dir);
+    const kept = async () => {
+      const ignored = await cases.expectIgnored(dir, names);
+      const ours = repository.isIgnoredSync(names.map((name) => `${dir}/${name}`));
+      expect(ours).toEqual(names.map((name) => ignored.includes(name)));
+      return ignored;
+    };
+    const below = ["whole/x", "part/x", "part/x/", "part/y.log", "part/own", "deep/a/b", "deep/a/b/c"];
+    const asFile = [...below, "sub/part/y", "sub/part/y/z"];
+    expect(await kept()).toEqual(asFile);
+
+    rmSync(`${dir}/part`);
+    cases.puts(dir, { "part/.gitignore": "y\n!own\n" });
+    expect(await kept()).toEqual(expect.arrayContaining(["part/y", "part/y/"]));
+    expect(await kept()).not.toContain("part/own");
+
+    rmSync(`${dir}/part`, { recursive: true });
+    writeFileSync(`${dir}/part`, "");
+    expect(await kept()).toEqual(asFile);
+    if (!isWindows) {
+      rmSync(`${dir}/part`);
+      cases.git(dir, "-c", "alias.fifo=!mkfifo part", "fifo");
+      expect(await kept()).toEqual(asFile);
+      rmSync(`${dir}/part`);
+      symlinkSync("sub", `${dir}/part`);
+      const beyond = [`${dir}/part/x`, `${dir}/part/y/z`];
+      const says = Object.values(await cases.expectPlaced(dir, beyond));
+      expect(says).toEqual(beyond.map(() => [null, "unspecified", "unknown"]));
+      expect(repository.isIgnoredSync(beyond)).toEqual([null, null]);
+    }
+  });
+
+  it("names no file with a `/` at its end: it has the state of a folder, or none", async () => {
+    const dir = cases.repo({ f: "f", "d/f": "f", "was/f": "f" });
+    mkdirSync(`${dir}/empty`);
+    rmSync(`${dir}/was`, { recursive: true });
+    cases.puts(dir, { new: "", f: "more", was: "a file now" });
+    const states = {
+      f: "modified",
+      "f/": "unknown",
+      "f/.": "unknown",
+      d: "tracked",
+      "d/": "tracked",
+      "was/": "tracked",
+      new: "untracked",
+      "new/": "unknown",
+      "empty/": "unknown",
+    };
+    const paths = Object.entries(states).map(([name, state]) => [`${dir}/${name}`, [false, "unspecified", state]]);
+    const says = await cases.expectPlaced(
+      dir,
+      Object.keys(states).map((name) => `${dir}/${name}`),
+    );
+    expect(says).toEqual(Object.fromEntries(paths));
+  });
+});

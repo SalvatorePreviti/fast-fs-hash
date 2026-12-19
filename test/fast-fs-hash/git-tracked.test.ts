@@ -318,9 +318,6 @@ describe("GitRepository.tracked", () => {
     ["a work tree elsewhere", configure("[core]\n\tworktree = ../a\n")],
     ["a home named by a relative path", () => {}, { env: { ...ENV, HOME: "home" } }],
     ["an absolute folder", () => {}, { folders: ["/n"] }],
-    ["a folder through ..", () => {}, { folders: ["n/../a"] }],
-    ["a folder through .", () => {}, { folders: ["./n"] }],
-    ["a folder with an empty part", () => {}, { folders: ["n//in"] }],
   ];
   const cases: [string, boolean, Case[1], Case[2]?][] = [
     ...refused.map(([name, change, set]): (typeof cases)[0] => [`git fails: ${name}`, true, change, set]),
