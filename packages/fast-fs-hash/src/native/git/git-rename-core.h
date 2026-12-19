@@ -1,11 +1,13 @@
 /**
- * git-rename-core.h — which deleted files a diff's added ones were renamed from, scored as git diff -M -l0 scores them.
+ * git-rename-core.h — which files a diff's added ones were renamed or copied from, scored as git diff -M or -C scores
+ * them.
  */
 
 #ifndef _FAST_FS_HASH_GIT_RENAME_CORE_H
 #define _FAST_FS_HASH_GIT_RENAME_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-config-files.h"
 #include "git/git-objects-core.h"
 
 #include <algorithm>
@@ -15,6 +17,7 @@
 #include <cstring>
 #include <functional>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -27,6 +30,18 @@ namespace fast_fs_hash {
   inline constexpr uint32_t GIT_SCORE_RENAME = GIT_SCORE_MAX / 2;  // -M's 50%
   inline constexpr uint32_t GIT_SCORE_SAME_NAME = 45000;  // for two files alone in having their base name
 
+  /** What git looks for among the changed files: -C's copies are of those deleted or changed. */
+  enum class GitDetect : uint8_t { NONE, RENAMES, COPIES };
+
+  /** The value of diff.renames or status.renames; none where git fails on it. */
+  inline std::optional<GitDetect> git_config_detect_(const std::optional<std::string> & value) {
+    if (value && (git_config_is_word_(*value, "copies") || git_config_is_word_(*value, "copy"))) {
+      return GitDetect::COPIES;
+    }
+    const std::optional<bool> on = git_config_truth_(value);
+    return on ? std::optional(*on ? GitDetect::RENAMES : GitDetect::NONE) : std::nullopt;
+  }
+
   /** A changed path. */
   struct GitDiffRecord {
     static constexpr uint32_t NONE = UINT32_MAX;
@@ -38,7 +53,7 @@ namespace fast_fs_hash {
     uint8_t from[GIT_OID_MAX]{};
     uint8_t to[GIT_OID_MAX]{};
     uint64_t size = 0;  // with `disk`: of the blob its file makes, once its id is known, else the file's
-    uint32_t source = NONE;  // an added file's: the record it was renamed from
+    uint32_t source = NONE;  // an added file's: the record it was renamed or copied from
     uint32_t score = 0;
     uint32_t added = 0;  // the lines the new side adds, once counted
     uint32_t removed = 0;
@@ -76,41 +91,62 @@ namespace fast_fs_hash {
     /** The content of a record's new side, the work tree's file. */
     using DiskReader = std::function<bool(const GitDiffRecord &, GitObject &)>;
 
-    /** `disk`: called for the records marked so. */
-    GitRenames(GitObjectStore & store, GitDiffRecords & changes, Contents contents, DiskReader disk) :
+    /** `limit`: git's -l, 0 for none; `disk`: called for the records marked so. */
+    GitRenames(
+      GitObjectStore & store,
+      GitDiffRecords & changes,
+      GitDetect detect,
+      uint32_t limit,
+      Contents contents,
+      DiskReader disk
+    ) :
       store_(store),
       changes_(changes),
       records_(changes.list),
+      copies_(detect == GitDetect::COPIES),
+      limit_(limit),
       contents_(std::move(contents)),
       disk_(std::move(disk)) {}
 
-    /** Marks each rename in the records; false where only git can tell. */
+    /** Marks each rename and copy in the records; false where only git can tell. */
     bool run() {
       for (uint32_t i = 0; i < this->records_.size(); ++i) {
         const GitDiffRecord & record = this->records_[i];
-        if (record.status == 'D' || record.status == 'A') {
-          const bool added = record.status == 'A';
-          const uint32_t mode = added ? record.toMode : record.fromMode;
-          (added ? this->added_ : this->deleted_)
-            .push_back(
-              File{
-                .record = i,
-                .regular = (mode & 0170000U) == 0100000U,
-                .sized = added && record.disk,
-                .mode = mode,
-                .oid = added ? record.to : record.from,
-                .base = baseName_(this->changes_.nameOf(record)),
-                .size = record.size
-              }
-            );
+        const bool added = record.fromMode == 0;
+        if (added ? record.toMode == 0 : record.status != 'D' && !this->copies_) {
+          continue;
         }
+        const uint32_t mode = added ? record.toMode : record.fromMode;
+        (added ? this->added_ : this->sources_)
+          .push_back(
+            File{
+              .record = i,
+              .regular = (mode & 0170000U) == 0100000U,
+              .sized = added && record.disk,
+              .uses = record.status == 'D' || added ? 0U : 1U,
+              .mode = mode,
+              .oid = added ? record.to : record.from,
+              .base = baseName_(this->changes_.nameOf(record)),
+              .size = record.size
+            }
+          );
       }
-      if (this->deleted_.empty() || this->added_.empty()) {
+      if (this->sources_.empty() || this->added_.empty()) {
         return true;
       }
       this->matchSame_();
       this->dropMatched_();
-      return this->matchBaseNames_() && (this->dropMatched_(), this->matchSimilar_());
+      if (!this->copies_) {
+        if (!this->matchBaseNames_()) {
+          return false;
+        }
+        this->dropMatched_();
+      }
+      if (!this->matchSimilar_()) {
+        return false;
+      }
+      this->tellCopies_();
+      return true;
     }
 
    private:
@@ -123,9 +159,9 @@ namespace fast_fs_hash {
     struct File {
       uint32_t record;
       bool regular;
-      bool matched = false;
       bool sized = false;
       bool read = false;
+      uint32_t uses = 0;  // as a rename or a copy, and one for a source that is still there
       uint32_t mode;
       const uint8_t * oid;
       std::string_view base;
@@ -154,52 +190,74 @@ namespace fast_fs_hash {
     }
 
     void match_(File & from, File & to, uint32_t score) noexcept {
-      from.matched = true;
-      to.matched = true;
+      ++from.uses;
+      ++to.uses;
       GitDiffRecord & record = this->records_[to.record];
       GitDiffRecord & source = this->records_[from.record];
-      record.status = 'R';
+      record.status = record.status == 'U' ? 'U' : 'R';
       record.source = from.record;
       record.score = score;
       record.fromMode = source.fromMode;
       std::memcpy(record.from, source.from, GIT_OID_MAX);
-      source.moved = true;
+      source.moved = source.status == 'D';
     }
 
+    /** Leaves the files still to pair: a source of copies always is. */
     void dropMatched_() {
       const auto matched = [](const File & file) noexcept {
-        return file.matched;
+        return file.uses != 0;
       };
-      std::erase_if(this->deleted_, matched);
+      if (!this->copies_) {
+        std::erase_if(this->sources_, matched);
+      }
       std::erase_if(this->added_, matched);
     }
 
-    /** Files of one content: each added one takes the first deleted one of its base name, of the next hundred, else
-     *  the first. */
+    /** Of the files renamed from one source, all but the last are copies, and that too where the source is still there
+     *  or an unmerged path took it. */
+    void tellCopies_() {
+      if (!this->copies_) {
+        return;
+      }
+      std::vector<uint32_t> uses(this->records_.size());
+      for (const File & from : this->sources_) {
+        uses[from.record] = from.uses;
+      }
+      for (GitDiffRecord & record : this->records_) {
+        if (record.status == 'R' && --uses[record.source] != 0) {
+          record.status = 'C';
+        }
+      }
+    }
+
+    /** Files of one content: each added one takes, of the next hundred, the first source both not used yet and of its
+     *  base name, else the first that is either, else (a copy) the first. */
     void matchSame_() {
       const size_t size = this->store_.oidSize();
       const auto less = [&](const uint8_t * left, const uint8_t * right) noexcept {
         return std::memcmp(left, right, size) < 0;
       };
-      std::vector<uint32_t> byOid(this->deleted_.size());
+      std::vector<uint32_t> byOid(this->sources_.size());
       std::iota(byOid.begin(), byOid.end(), 0U);
       const auto oidOf = [&](uint32_t i) noexcept {
-        return this->deleted_[i].oid;
+        return this->sources_[i].oid;
       };
       std::ranges::stable_sort(byOid, less, oidOf);
       for (File & to : this->added_) {
         File * best = nullptr;
+        int bestScore = -1;
         int left = 100;
         for (const uint32_t i : std::ranges::equal_range(byOid, to.oid, less, oidOf)) {
-          File & from = this->deleted_[i];
-          if (from.matched || (from.mode != to.mode && !(from.regular && to.regular))) {
+          File & from = this->sources_[i];
+          if ((from.uses != 0 && !this->copies_) || (from.mode != to.mode && !(from.regular && to.regular))) {
             continue;
           }
-          const bool sameName = from.base == to.base;
-          if (best == nullptr || sameName) {
+          const int score = (from.uses == 0 ? 1 : 0) + (from.base == to.base ? 1 : 0);
+          if (score > bestScore) {
             best = &from;
+            bestScore = score;
           }
-          if (sameName || --left == 0) {
+          if (score == 2 || --left == 0) {
             break;
           }
         }
@@ -212,15 +270,15 @@ namespace fast_fs_hash {
     /** Files alone on their side in having their base name. */
     bool matchBaseNames_() {
       std::unordered_map<std::string_view, File *> added(this->added_.size());
-      std::unordered_map<std::string_view, size_t> deleted(this->deleted_.size());
+      std::unordered_map<std::string_view, size_t> deleted(this->sources_.size());
       for (File & to : this->added_) {
         const auto [it, first] = added.try_emplace(to.base, &to);
         it->second = first ? &to : nullptr;
       }
-      for (const File & from : this->deleted_) {
+      for (const File & from : this->sources_) {
         ++deleted[from.base];
       }
-      for (File & from : this->deleted_) {
+      for (File & from : this->sources_) {
         const auto found = added.find(from.base);
         if (found == added.end() || found->second == nullptr || deleted.find(from.base)->second != 1) {
           continue;
@@ -236,15 +294,19 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Every file left against every other, the most similar pairs first. */
+    /** Every file left against every other, the most similar pairs first; none where they are more than the limit. */
     bool matchSimilar_() {
       static constexpr size_t KEPT = 4;  // candidates an added file keeps
+      const uint64_t pairs = uint64_t{this->added_.size()} * this->sources_.size();
+      if (pairs == 0 || (this->limit_ != 0 && pairs > uint64_t{this->limit_} * this->limit_)) {
+        return true;
+      }
       std::vector<Score> scores(this->added_.size() * KEPT);
       for (uint32_t to = 0; to < this->added_.size(); ++to) {
         Score * const kept = scores.data() + (to * KEPT);
-        for (uint32_t from = 0; from < this->deleted_.size(); ++from) {
-          Score score{.from = from, .to = to, .sameName = this->deleted_[from].base == this->added_[to].base};
-          if (!this->score_(this->deleted_[from], this->added_[to], GIT_SCORE_RENAME, score.score)) {
+        for (uint32_t from = 0; from < this->sources_.size(); ++from) {
+          Score score{.from = from, .to = to, .sameName = this->sources_[from].base == this->added_[to].base};
+          if (!this->score_(this->sources_[from], this->added_[to], GIT_SCORE_RENAME, score.score)) {
             return false;
           }
           Score * worst = kept;
@@ -257,14 +319,16 @@ namespace fast_fs_hash {
         }
       }
       std::ranges::stable_sort(scores, std::less<>());
-      for (const Score & score : scores) {
-        if (score.to == GitDiffRecord::NONE || score.score < GIT_SCORE_RENAME) {
-          break;
-        }
-        File & from = this->deleted_[score.from];
-        File & to = this->added_[score.to];
-        if (!from.matched && !to.matched) {
-          this->match_(from, to, score.score);
+      for (const bool used : {false, true}) {  // the sources not used yet before any other
+        for (const Score & score : scores) {
+          if (score.to == GitDiffRecord::NONE || score.score < GIT_SCORE_RENAME || (used && !this->copies_)) {
+            break;
+          }
+          File & from = this->sources_[score.from];
+          File & to = this->added_[score.to];
+          if ((used || from.uses == 0) && to.uses == 0) {
+            this->match_(from, to, score.score);
+          }
         }
       }
       return true;
@@ -401,10 +465,12 @@ namespace fast_fs_hash {
     GitObjectStore & store_;
     const GitDiffRecords & changes_;
     std::vector<GitDiffRecord> & records_;
+    const bool copies_;
+    const uint32_t limit_;
     Contents contents_;
     DiskReader disk_;
     std::vector<Content> contentOf_;  // each record's, once one must tell
-    std::vector<File> deleted_;
+    std::vector<File> sources_;
     std::vector<File> added_;
     std::vector<uint32_t> bytesOf_;
     std::vector<uint32_t> hashes_;

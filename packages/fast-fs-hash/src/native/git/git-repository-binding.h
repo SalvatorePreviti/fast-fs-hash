@@ -254,11 +254,12 @@ namespace fast_fs_hash {
     options.folders = git_texts_(info[5]);
   }
 
-  /** (handle, untracked, folders) */
+  /** (handle, untracked, folders, renames) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitChangesOptions & options) {
     options.untracked = static_cast<uint8_t>(info[1].ToNumber().Uint32Value());
     options.everything = !info[2].IsArray();
     options.folders = git_texts_(info[2]);
+    options.renames = info[3].ToBoolean();
   }
 
   /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, history elsewhere) */
@@ -270,7 +271,7 @@ namespace fast_fs_hash {
     options.untracked = info[5].ToBoolean();
     options.format = static_cast<uint8_t>(info[6].ToNumber().Uint32Value());
     options.filter = git_text_(info[7]);
-    options.renames = info[8].ToBoolean();
+    options.detect = info[8].ToBoolean() ? GitDetect::RENAMES : GitDetect::NONE;
     options.everything = !info[9].IsArray();
     options.folders = git_texts_(info[9]);
     options.historyElsewhere = info[10].ToBoolean();

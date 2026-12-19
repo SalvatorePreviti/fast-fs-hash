@@ -1,7 +1,7 @@
 /**
- * git-work-diff-core.h — what changed between a tree and the work tree, as git diff lists it, without a git process:
- * what the index changes of the tree and what the disk changes of the index, put together by name, and only the files
- * of that list read. No answer, never a guess, where only git can tell.
+ * git-work-diff-core.h — what changed between a tree and the work tree, as git diff lists it: what the index changes of
+ * the tree and what the disk changes of the index, put together by name, and only the files of that list read. And git
+ * status' renames in the work tree. No answer, never a guess, where only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_WORK_DIFF_CORE_H
@@ -58,6 +58,7 @@ namespace fast_fs_hash {
     return st.exec ? 0100755 : 0100644;
   }
 
+  /** Either git diff's whole answer (run), or the renames git status finds in the work tree (pair). */
   class GitWorkDiff : NonCopyable {
    public:
     /** Some of files_. */
@@ -66,16 +67,9 @@ namespace fast_fs_hash {
       uint32_t high = 0;
     };
 
-    GitWorkDiff(GitRepository & repository, const GitDiffOptions & options, ThreadPool & pool) :
-      repository_(repository),
-      options_(options),
-      pool_(pool),
-      asked_{
-        .untracked = options.untracked ? GIT_UNTRACKED_ALL : GIT_UNTRACKED_NO,
-        .everything = options.everything,
-        .folders = options.folders,
-      },
-      work_(repository, asked_, pool, &options) {}
+    /** `work`: made for `options`, not yet gathered, or one of git status that gathered, of options work.diff(). */
+    GitWorkDiff(GitRepository & repository, const GitDiffOptions & options, ThreadPool & pool, GitChanges & work) :
+      repository_(repository), options_(options), pool_(pool), work_(work) {}
 
     /** The answer into `out`, `config` git diff's; false where only git can tell. */
     bool run(std::string & out, const GitDiffConfig & config) {
@@ -87,12 +81,53 @@ namespace fast_fs_hash {
         return false;
       }
       this->settle_();
-      const auto disk = [this](const GitDiffRecord & record, GitObject & blob) {
-        return this->readBlob_(record, blob);
-      };
       return git_diff_write_(
-        this->repository_, this->work_.objects(), this->options_, config, this->changes_, disk, &this->pool_, out
+        this->repository_,
+        this->work_.objects(),
+        this->options_,
+        config,
+        this->changes_,
+        this->reader_(),
+        &this->pool_,
+        out
       );
+    }
+
+    /** Tells work_, of git status, which files the disk has in another's place; false where only git can tell. */
+    bool pair() {
+      if (this->options_.detect == GitDetect::NONE) {
+        return true;
+      }
+      if (!this->listPairable_()) {
+        return false;
+      }
+      if (!this->pairs_()) {
+        return true;
+      }
+      if (!this->readFiles_()) {
+        return false;
+      }
+      const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
+      for (size_t i = 0; i < this->changes_.list.size(); ++i) {
+        GitDiffRecord & record = this->changes_.list[i];
+        if (record.status == 'A' && entries[this->work_.asked()[this->places_[i]]].stage != 0) {
+          record.status = 'U';  // it takes a deleted file as an added one does, and is told as unmerged
+        }
+      }
+      if (!git_diff_renames_(
+            this->repository_, this->work_.objects(), this->options_, this->changes_, this->reader_()
+          )) {
+        return false;
+      }
+      for (size_t i = 0; i < this->changes_.list.size(); ++i) {
+        const GitDiffRecord & record = this->changes_.list[i];
+        if (record.moved) {
+          this->work_.pass(this->places_[i]);
+        } else if (record.status == 'R' || record.status == 'C') {
+          this->work_.pair(this->places_[i], this->places_[record.source], record.status);
+        }
+      }
+      return true;
     }
 
     /** The crew's. */
@@ -126,6 +161,79 @@ namespace fast_fs_hash {
     };
 
     const GitSettings & settings_() { return *this->work_.objects().settings; }
+
+    GitRenames::DiskReader reader_() {
+      return [this](const GitDiffRecord & record, GitObject & blob) {
+        return this->readBlob_(record, blob);
+      };
+    }
+
+    /** The changes of git status' second letter that pair, as git diff has them: files added, unmerged paths on disk
+     *  too, and deleted ones (for copies the changed ones), an unmerged path as our side of it. */
+    bool listPairable_() {
+      const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
+      const std::vector<uint32_t> & asked = this->work_.asked();
+      const std::vector<char> & letters = this->work_.letters();
+      const bool copies = this->options_.detect == GitDetect::COPIES;
+      bool there = false;  // an unmerged path's
+      for (uint32_t i = 0; i < asked.size(); ++i) {
+        const GitIndexTable::Entry & entry = entries[asked[i]];
+        char letter = letters[i];
+        if (entry.stage != 0) {
+          if (i == 0 || entries[asked[i - 1]].text() != entry.text()) {
+            if (!this->addPairable_(entry, i, there)) {
+              return false;
+            }
+          }
+          const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
+          letter = entry.stage != 2 ? ' ' : link ? letter : there ? 'M' : 'D';
+        } else if (letter == 'A') {
+          if (!this->addPairable_(entry, i, there)) {
+            return false;
+          }
+          continue;
+        }
+        if (letter == 'D' || (copies && letter != ' ')) {
+          GitDiffRecord & record = this->add_(entry.text(), nullptr, &entry);
+          record.status = letter;
+          record.toMode = letter == 'D' ? 0 : entry.mode;
+          this->deletes_ = true;
+          this->places_.push_back(i);
+        }
+      }
+      return true;
+    }
+
+    /** The file of `entry`, the `i`th asked for, where it is on disk, which `there` becomes. */
+    bool addPairable_(const GitIndexTable::Entry & entry, uint32_t i, bool & there) {
+      const std::string path = this->settings_().top + "/" + std::string(entry.text());
+      GitWorkStat st;
+      const uint8_t code = git_status_lstat_(path, this->work_.judge(0).folders, st, nullptr);
+      std::string head;
+      if (
+        code == GIT_STATUS_UNKNOWN ||
+        (code == GIT_STATUS_NESTED && !git_nested_head_(this->repository_.env, path, head))
+      ) {
+        return false;
+      }
+      there = code == GIT_STATUS_CLEAN || !head.empty();
+      if (!there) {
+        return true;
+      }
+      if (code != GIT_STATUS_CLEAN) {
+        this->addMoved_(entry.text(), nullptr, nullptr);  // of no id a submodule has
+      } else if (st.other) {
+        GitDiffRecord & record = this->add_(entry.text(), nullptr, nullptr);  // of size 0, so empty to git
+        record.toMode = git_work_mode_(st, entry.mode, this->settings_().config);
+        record.status = 'A';
+        record.disk = true;
+        this->nameBlob_({}, record.to);
+      } else {
+        this->addFile_(entry.text(), nullptr, nullptr, entry.mode);
+      }
+      this->places_.push_back(i);
+      return true;
+    }
 
     std::string pathOf_(const GitDiffRecord & record) {
       return this->settings_().top + "/" + std::string(this->changes_.nameOf(record));
@@ -176,17 +284,20 @@ namespace fast_fs_hash {
       this->unnamed_.push_back(static_cast<uint32_t>(this->changes_.list.size() - 1));
     }
 
+    /** The id of the blob of `text` into `oid`. */
+    void nameBlob_(const std::string & text, uint8_t * oid) {
+      const std::string header = "blob " + std::to_string(text.size());
+      Sha sha(this->work_.objects().oidSize == GIT_OID_MAX);
+      sha.update(header.data(), header.size() + 1);
+      sha.update(text.data(), text.size());
+      sha.final(oid);
+    }
+
     /** A submodule at another commit than the index's: git hashes the text it would print of it, of no commit; its
      *  lines are those of the commit checked out. */
     void addMoved_(std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry) {
-      const size_t oidSize = this->work_.objects().oidSize;
-      const std::string text = "Subproject commit " + std::string(oidSize * 2, '0') + "\n";
-      const std::string header = "blob " + std::to_string(text.size());
-      Sha sha(oidSize == GIT_OID_MAX);
-      sha.update(header.data(), header.size() + 1);
-      sha.update(text.data(), text.size());
       uint8_t oid[GIT_OID_MAX];
-      sha.final(oid);
+      this->nameBlob_("Subproject commit " + std::string(this->work_.objects().oidSize * 2, '0') + "\n", oid);
       this->addUnnamed_(name, staged, entry, GIT_MODE_GITLINK, oid);
       this->changes_.list.back().disk = true;
     }
@@ -310,7 +421,7 @@ namespace fast_fs_hash {
     }
 
     /** Whether git, to find renames, hashes every file added. */
-    bool pairs_() const noexcept { return this->options_.renames && this->adds_ && this->deletes_; }
+    bool pairs_() const noexcept { return this->options_.detect != GitDetect::NONE && this->adds_ && this->deletes_; }
 
     /** The new side of `file`'s record, its id where git or the counts need it; its status is left 0 where it is the
      *  old one. */
@@ -446,18 +557,36 @@ namespace fast_fs_hash {
     GitRepository & repository_;
     const GitDiffOptions & options_;
     ThreadPool & pool_;
-    const GitChangesOptions asked_;
-    GitChanges work_;
+    GitChanges & work_;
     GitDiffRecords changes_;
+    std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
     std::vector<File> files_;
     Crew * crew_ = nullptr;
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
     std::mutex cleaningsLock_;  // while the crew runs
     std::vector<GitCleaning> cleanings_;  // the ways files were converted, each once: few
     bool adds_ = false;
-    bool deletes_ = false;
+    bool deletes_ = false;  // or has what copies are made of
     std::atomic<bool> failed_{false};
   };
+
+  /** git status' answer into `out`; false where only git can tell. */
+  inline bool git_changes_run(
+    GitRepository & repository, const GitChangesOptions & options, ThreadPool * pool, std::string & out
+  ) {
+    if (pool == nullptr) {
+      return false;
+    }
+    GitChanges work(repository, options, *pool);
+    if (!options.renames) {
+      return work.run(out);
+    }
+    if (!work.gather() || !GitWorkDiff(repository, work.diff(), *pool, work).pair()) {
+      return false;
+    }
+    work.write(out);
+    return true;
+  }
 
   /** options' answer into `out`; false where only git can tell. */
   inline bool git_diff_run(
@@ -468,7 +597,16 @@ namespace fast_fs_hash {
       return false;
     }
     if (options.side == GitDiffSide::WORK_TREE) {
-      return pool != nullptr && GitWorkDiff(repository, options, *pool).run(out, *config);
+      if (pool == nullptr) {
+        return false;
+      }
+      const GitChangesOptions asked{
+        .untracked = options.untracked ? GIT_UNTRACKED_ALL : GIT_UNTRACKED_NO,
+        .everything = options.everything,
+        .folders = options.folders,
+      };
+      GitChanges work(repository, asked, *pool, &options);
+      return GitWorkDiff(repository, options, *pool, work).run(out, *config);
     }
     GitRepositoryObjects objects;
     GitDiffOptions named = options;

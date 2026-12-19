@@ -526,17 +526,20 @@ export class GitRepository {
   /**
    * What became of the work tree, byte for byte as `git status --porcelain -z --no-renames --untracked-files=normal`
    * prints it: for each path that changed two letters, `HEAD` against the index and the index against the work tree, a
-   * space, its name from the top and a NUL; then `?? ` before each untracked name. A submodule counts as git has it,
-   * its own untracked files too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in
-   * `.gitmodules` have git pass over. `null` as {@link untracked} (but for `indexFile`), and where
+   * space, its name from the top and a NUL; then `?? ` before each untracked name. With `renames`, as without
+   * `--no-renames`: a renamed entry (`R  new`) is followed by its old name and a NUL, and a file renamed on disk alone
+   * is one once `git add --intent-to-add` tells git of it. A submodule counts as git has it, its own untracked files
+   * too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass
+   * over. `null` as {@link untracked} (but for `indexFile`), and where
    * - {@link status} says `"unknown"` of a tracked file as long as the index recorded. One of another length is ` M`
    *   whatever its content, one {@link status} calls `"clean"` because it converts to the index's too: git status reads
    *   no such file;
    * - a submodule cannot be answered for itself: its `.git` is no repository's, a symlink is in its place, it replaces
    *   objects;
-   * - git refuses `diff.ignoreSubmodules` or, where a submodule is compared, `submodule.NAME.ignore` or
-   *   `.gitmodules`;
-   * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean;
+   * - a submodule is compared and git refuses `submodule.NAME.ignore` or `.gitmodules`;
+   * - with `renames`, where files deleted (for copies, or changed) are to be compared with added ones: an added or
+   *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, or, of a
+   *   file with CRLF line ends, a `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read; or, unless the environment sets `GIT_NO_REPLACE_OBJECTS`, the
    *   repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes.
@@ -656,13 +659,11 @@ export class GitRepository {
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
-   * patterns order the changes as git's, `diff.algorithm` and `diff.submodule`, whose values git refuses give `null` in
-   * every format, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
+   * patterns order the changes as git's, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
    * `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for `"hunks"`
-   * `diff.indentHeuristic` and `diff.submodule`. Two trees cost
-   * what their change costs, as folders equal on both sides are not read; the index is read whole, and against the
-   * work tree each file it has is asked for its stat. Counting lines reads both sides of each change listed, on
-   * several threads.
+   * `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs, as folders equal on both sides
+   * are not read; the index is read whole, and against the work tree each file it has is asked for its stat. Counting
+   * lines reads both sides of each change listed, on several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -670,10 +671,8 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
-   * - git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` the config files read here hold
-   *   (any entry bare, `diff.algorithm` naming none git has, `diff.orderFile` an `:(optional)` path whose stat fails
-   *   but for its absence), or on the last `diff.orderFile` naming no file git reads, where a change is found; also
-   *   where an entry of `diff.orderFile` is from the home or git's install folder, or relative with no work tree;
+   * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or git's
+   *   install folder, or relative with no work tree; or the last names no file git reads, where a change is found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
@@ -696,8 +695,8 @@ export class GitRepository {
    *   for `"hunks"`, `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule`
    *   git knows is `diff`.
    *
-   * Against the work tree, `null` as {@link changes} too but for `status.showUntrackedFiles` and what is configured of
-   * submodules, which this git diff does not read, and where
+   * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
+   * which this git diff does not read, and where
    * - `from` is left out or `mergeBase` asked, and `HEAD` has no commit yet;
    * - only git can tell what it converts a file to, as {@link GitFileStatus} `"unknown"` says, whose content is needed:
    *   one whose stat is not the index's or that `from` has otherwise than the index, or with `renames` any added one
@@ -925,7 +924,7 @@ export class GitRepository {
     }
     const folders = foldersOf(options);
     const { refsElsewhere, diffElsewhere } = this.#env;
-    return refsElsewhere || diffElsewhere ? null : [untracked, folders];
+    return refsElsewhere || diffElsewhere ? null : [untracked, folders, options?.renames ?? false];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {

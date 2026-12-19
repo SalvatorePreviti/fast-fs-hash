@@ -150,6 +150,7 @@ export type NativeGitChangesArgs = [
   untracked: number,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
+  renames: boolean,
 ];
 
 /** One gitDiff call's, `folders` names from the top. */

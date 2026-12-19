@@ -33,7 +33,6 @@
 #ifdef _WIN32
 #  include <windows.h>
 #else
-#  include <cerrno>
 #  include <climits>
 #  include <fcntl.h>
 #  include <pwd.h>

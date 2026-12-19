@@ -782,6 +782,10 @@ const dirty = changes && changes.length > 0; // null: ask git
 | ----------- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
 | `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                           |
 | `folders`   | everything | only these files and folders, literal names from the work tree's top, `.`, `..` and empty parts taken off as git does |
+| `renames`   | `false`    | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it         |
+
+An entry is two letters, a space, a name and a NUL. With `renames`, one whose letters have an `R` (renamed) or, under
+`status.renames` `copies`, a `C` (copied) is followed by its old name and a NUL: `R  new\0old\0`.
 
 Of a submodule's changes it leaves out what `diff.ignoreSubmodules`, `submodule.NAME.ignore` and `.gitmodules` have git
 status pass over.
@@ -812,14 +816,12 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
-where git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` (one bare, an algorithm git has
-not, an `:(optional)` order file whose stat fails but for its absence; git's failure on its other `diff.*` values is
-not checked), where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or relative with no work
-tree, where a revision names no object there is (a partial clone),
+where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder, relative with no work
+tree or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
 where, unless `GIT_NO_REPLACE_OBJECTS` is set, `git replace` replaced any object or `GIT_REPLACE_REF_BASE` is set, where there is no merge base or more than one,
 where `filter` mixes letters of both cases, where `GIT_REFERENCE_BACKEND` is set, where against the work tree or the
 index `from` is left out or `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
-`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is, or where the content of a
+`mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a

@@ -1,7 +1,7 @@
 /**
- * git-changes-core.h — what git status --porcelain -z --no-renames prints, without a git process: HEAD's tree against
- * the index and the index against the work tree, at once over pool threads, and the untracked files, after those where
- * they tell which folders hold none. No answer, never a guess, where only git can tell. Keeps nothing between calls.
+ * git-changes-core.h — what git status --porcelain -z prints but for renames in the work tree (git-work-diff-core.h):
+ * HEAD's tree against the index and that against the disk, at once over pool threads, and the untracked files, after
+ * those where they tell which folders hold none. No answer, never a guess, where only git can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_CHANGES_CORE_H
@@ -46,12 +46,15 @@ namespace fast_fs_hash {
     uint8_t untracked = GIT_UNTRACKED_NORMAL;
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
+    bool renames = false;  // those git status finds by the config, else none
   };
 
   /** What git status takes from the config. */
   struct GitStatusConfig {
     bool untracked = true;  // whether it lists the untracked files, when not asked
     GitSubmoduleIgnore ignore = GitSubmoduleIgnore::NONE;  // of any submodule
+    std::optional<GitDetect> renames;  // none: as git by itself, renames
+    int32_t renameLimit = -1;  // below 0: git's own
 
     GitStatusConfig() = default;
 
@@ -63,6 +66,10 @@ namespace fast_fs_hash {
           this->untracked = git_config_truth_(value).value_or(true);
         } else if (key == "diff.ignoresubmodules") {
           this->ignore = git_submodule_ignore_(value.value_or(std::string())).value_or(GitSubmoduleIgnore::NONE);
+        } else if (key == "status.renames" || (key == "diff.renames" && !this->renames)) {  // else not looked at
+          this->renames = git_config_detect_(value);
+        } else if (key == "status.renamelimit" || (key == "diff.renamelimit" && this->renameLimit == -1)) {
+          this->renameLimit = value ? git_config_int_(*value).value_or(-1) : -1;
         }
       }
     }
@@ -84,6 +91,34 @@ namespace fast_fs_hash {
     const GitSubmoduleAsk & ask,
     char & letter
   );
+
+  /** Reads git diff --name-status -z, its first change at once. */
+  struct GitStagedReader {
+    explicit GitStagedReader(std::string_view text) : left_(text) { this->next(); }
+
+    void next() {
+      this->letter = this->left_.empty() ? '\0' : this->left_.front();
+      if (this->letter != 0) {
+        const bool renamed = this->letter == 'R' || this->letter == 'C';
+        this->field_();  // the letter, then a rename's score
+        this->source = renamed ? this->field_() : std::string_view();
+        this->name = this->field_();
+      }
+    }
+
+    char letter = 0;  // 0 past the last
+    std::string_view name;
+    std::string_view source;  // of a rename or a copy
+
+   private:
+    std::string_view field_() {
+      const std::string_view field = this->left_.substr(0, this->left_.find('\0'));
+      this->left_.remove_prefix(field.size() + 1);
+      return field;
+    }
+
+    std::string_view left_;
+  };
 
   /** One call's answer. Or what one of git diff against the work tree is made from (GitWorkDiff): then a tree stands in
    *  HEAD's place, what the index changes of it is kept as records, and the letters are those below too. */
@@ -128,12 +163,12 @@ namespace fast_fs_hash {
       },
       walk_(repository, others_, &pool) {}
 
-    /** The answer into `out`; false where only git can tell. */
+    /** The answer into `out`, with no renames between the index and the work tree; false where only git can tell. */
     bool run(std::string & out) {
       if (!this->gather()) {
         return false;
       }
-      this->write_(out);
+      this->write(out);
       return true;
     }
 
@@ -166,6 +201,64 @@ namespace fast_fs_hash {
     const std::vector<char> & letters() const noexcept { return this->letters_; }
     const GitDiffRecords & staged() const noexcept { return this->records_; }
     std::string_view untracked() const noexcept { return this->untracked_; }
+    /** How its two trees are compared: HEAD's with the index. */
+    const GitDiffOptions & diff() const noexcept { return this->diff_; }
+
+    /** The `to`th of asked() is told as renamed or copied (`letter`) from the `from`th, after those before it. */
+    void pair(uint32_t to, uint32_t from, char letter) {
+      this->letters_[to] = letter;
+      this->sources_.push_back(from);
+    }
+    /** The `i`th of asked() is told as no change of the work tree: it is the source of one. */
+    void pass(uint32_t i) { this->letters_[i] = ' '; }
+
+    /** git status' lines, once gathered: both lists in the order of their names, then the untracked files. */
+    void write(std::string & out) const {
+      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
+      GitStagedReader staged(this->staged_);
+      auto from = this->sources_.begin();
+      for (size_t i = 0; i < this->asked_.size();) {
+        const GitIndexTable::Entry & entry = entries[this->asked_[i]];
+        const std::string_view name = entry.text();
+        for (; staged.letter != 0 && staged.name < name; staged.next()) {
+          append_(out, staged.letter, ' ', staged.name, staged.source);
+        }
+        const bool both = staged.letter != 0 && staged.name == name;
+        char first = both ? staged.letter : ' ';
+        char second = this->letters_[i++];
+        if (entry.stage != 0) {
+          uint32_t stages = 1U << (entry.stage - 1U);
+          for (; i < this->asked_.size() && entries[this->asked_[i]].text() == name; ++i) {
+            stages |= 1U << (entries[this->asked_[i]].stage - 1U);
+          }
+          first = UNMERGED[stages][0];
+          second = UNMERGED[stages][1];
+        }
+        if (first != ' ' || second != ' ') {
+          const bool renamed = second == 'R' || second == 'C';
+          append_(
+            out,
+            first,
+            second,
+            name,
+            renamed  ? entries[this->asked_[*from++]].text()
+              : both ? staged.source
+                     : ""
+          );
+        }
+        if (both) {
+          staged.next();
+        }
+      }
+      for (; staged.letter != 0; staged.next()) {
+        append_(out, staged.letter, ' ', staged.name, staged.source);
+      }
+      for (std::string_view left = this->untracked_; !left.empty();) {
+        const std::string_view name = left.substr(0, left.find('\0'));
+        append_(out, '?', '?', name, {});
+        left.remove_prefix(name.size() + 1);
+      }
+    }
     /** For one thread of a crew, and one crew at a time. */
     GitEntryJudge & judge(int thread) { return this->judge_(thread); }
 
@@ -228,6 +321,12 @@ namespace fast_fs_hash {
       }
       if (!this->forDiff_) {  // git diff reads no status.*
         this->config_ = GitStatusConfig(*settings);
+      }
+      if (this->options_.renames) {
+        static constexpr uint32_t LIMIT = 1000;  // git's own
+        this->diff_.detect = this->config_.renames.value_or(GitDetect::RENAMES);
+        this->diff_.renameLimit =
+          this->config_.renameLimit < 0 ? LIMIT : static_cast<uint32_t>(this->config_.renameLimit);
       }
       this->stamp_ = git_stamp_(this->repository_.indexFile(*settings), false);
       const GitIndexTable & index = this->objects_.index;
@@ -463,58 +562,16 @@ namespace fast_fs_hash {
       return copy == GitIndexCopy::NONE || (copy == GitIndexCopy::READ && modules.read(text, true));
     }
 
-    static void append_(std::string & out, char staged, char work, std::string_view name) {
+    /** `source`: a renamed one's, else empty. */
+    static void append_(std::string & out, char staged, char work, std::string_view name, std::string_view source) {
       out += staged;
       out += work;
       out += ' ';
       out += name;
       out += '\0';
-    }
-
-    /** Both lists in the order of their names, then the untracked files. */
-    void write_(std::string & out) const {
-      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
-      std::string_view staged = this->staged_;  // a letter, a NUL, a name, a NUL
-      std::string_view next;  // the first's name
-      const auto look = [&] {
-        next = staged.empty() ? std::string_view() : staged.substr(2, staged.find('\0', 2) - 2);
-      };
-      const auto pass = [&] {
-        staged.remove_prefix(next.size() + 3);
-        look();
-      };
-      look();
-      for (size_t i = 0; i < this->asked_.size();) {
-        const GitIndexTable::Entry & entry = entries[this->asked_[i]];
-        const std::string_view name = entry.text();
-        for (; !staged.empty() && next < name; pass()) {
-          append_(out, staged.front(), ' ', next);
-        }
-        const bool both = !staged.empty() && next == name;
-        char first = both ? staged.front() : ' ';
-        char second = this->letters_[i++];
-        if (entry.stage != 0) {
-          uint32_t stages = 1U << (entry.stage - 1U);
-          for (; i < this->asked_.size() && entries[this->asked_[i]].text() == name; ++i) {
-            stages |= 1U << (entries[this->asked_[i]].stage - 1U);
-          }
-          first = UNMERGED[stages][0];
-          second = UNMERGED[stages][1];
-        }
-        if (first != ' ' || second != ' ') {
-          append_(out, first, second, name);
-        }
-        if (both) {
-          pass();
-        }
-      }
-      for (; !staged.empty(); pass()) {
-        append_(out, staged.front(), ' ', next);
-      }
-      for (std::string_view left = this->untracked_; !left.empty();) {
-        const std::string_view name = left.substr(0, left.find('\0'));
-        append_(out, '?', '?', name);
-        left.remove_prefix(name.size() + 1);
+      if (!source.empty()) {
+        out += source;
+        out += '\0';
       }
     }
 
@@ -533,6 +590,7 @@ namespace fast_fs_hash {
     std::vector<uint32_t> asked_;  // of the index's entries
     std::vector<char> letters_;  // each of asked_'s, against the work tree
     std::vector<uint32_t> links_;  // the submodules, in asked_
+    std::vector<uint32_t> sources_;  // in asked_, of each letter R and C in turn
     Crew * crew_ = nullptr;
     std::optional<GitEntryJudge> judges_[Crew::THREADS];
     std::atomic<bool> failed_{false};
@@ -660,13 +718,6 @@ namespace fast_fs_hash {
       : letter == 'D'                                ? GIT_STATUS_DELETED
       : intended && (letter == 'A' || letter == 'T') ? GIT_STATUS_ADDED
                                                      : GIT_STATUS_MODIFIED;
-  }
-
-  /** options' answer into `out`; false where only git can tell. */
-  inline bool git_changes_run(
-    GitRepository & repository, const GitChangesOptions & options, ThreadPool * pool, std::string & out
-  ) {
-    return pool != nullptr && GitChanges(repository, options, *pool).run(out);
   }
 
 }  // namespace fast_fs_hash

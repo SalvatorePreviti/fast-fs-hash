@@ -76,7 +76,8 @@ namespace fast_fs_hash {
     bool untracked = false;  // in the WORK_TREE: the files git neither tracks nor ignores are added ones
     uint8_t format = GIT_DIFF_RAW;
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
-    bool renames = false;
+    GitDetect detect = GitDetect::NONE;
+    uint32_t renameLimit = 0;  // git's -l, 0 for none
     bool everything = true;
     std::vector<std::string> folders;  // unless everything
     std::string indexFile;  // empty: the one git reads
@@ -193,8 +194,8 @@ namespace fast_fs_hash {
              });
     }
 
-    /** `source`: what a renamed one was renamed from; `format`: the options', or one of raw-numstat's two; `hunks`:
-     *  the record's, of the hunks format. */
+    /** `source`: what a renamed or copied one was renamed from; `format`: the options', or one of raw-numstat's two;
+     * `hunks`: the record's, of the hunks format. */
     void write(
       const GitDiffRecord & record,
       std::string_view name,
@@ -217,7 +218,7 @@ namespace fast_fs_hash {
           out += std::to_string(record.removed);
           out += '\t';
         }
-        if (record.status == 'R') {
+        if (record.source != GitDiffRecord::NONE) {
           out += '\0';
           out += source;
           out += '\0';
@@ -239,7 +240,7 @@ namespace fast_fs_hash {
       }
       if (format == GIT_DIFF_RAW || format == GIT_DIFF_NAME_STATUS || format == GIT_DIFF_HUNKS) {
         out += record.status;
-        if (record.status == 'R') {
+        if (record.source != GitDiffRecord::NONE) {
           const uint32_t percent = record.score * 100 / GIT_SCORE_MAX;
           out += static_cast<char>('0' + (percent / 100));
           out += static_cast<char>('0' + (percent / 10 % 10));
@@ -703,6 +704,22 @@ namespace fast_fs_hash {
     return order.size();
   }
 
+  /** Marks the renames among `changes`, all there are, where the options ask; false where only git can tell. `disk`:
+   *  GitRenames'. */
+  inline bool git_diff_renames_(
+    GitRepository & repository,
+    GitRepositoryObjects & objects,
+    const GitDiffOptions & options,
+    GitDiffRecords & changes,
+    const GitRenames::DiskReader & disk
+  ) {
+    const auto contents = [&](const std::vector<std::string> & names) {
+      return git_diff_contents_(repository, objects, options, names);
+    };
+    return options.detect == GitDetect::NONE ||
+      GitRenames(*objects.store, changes, options.detect, options.renameLimit, contents, disk).run();
+  }
+
   /** Writes `changes`, all there are, into `out`, those that are renames as such where the options ask, the lines
    *  counted where the format has them (on `pool`, null: on this thread); false where only git can tell. `disk`:
    *  GitRenames'. */
@@ -716,13 +733,8 @@ namespace fast_fs_hash {
     ThreadPool * pool,
     std::string & out
   ) {
-    if (options.renames) {
-      const auto contents = [&](const std::vector<std::string> & names) {
-        return git_diff_contents_(repository, objects, options, names);
-      };
-      if (!GitRenames(*objects.store, changes, contents, disk).run()) {
-        return false;
-      }
+    if (!git_diff_renames_(repository, objects, options, changes, disk)) {
+      return false;
     }
     if (config.orderUnread && std::ranges::any_of(changes.list, [](const GitDiffRecord & r) {
           return !r.moved;
@@ -786,7 +798,8 @@ namespace fast_fs_hash {
     /** The answer into `out`, its lines counted on `pool` (null: on this thread); false where only git can tell. */
     bool run(std::string & out, ThreadPool * pool, const GitDiffConfig & config) {
       if (
-        this->options_.renames || git_diff_counts_(this->options_.format) || !config.order.empty() || config.orderUnread
+        this->options_.detect != GitDetect::NONE || git_diff_counts_(this->options_.format) || !config.order.empty() ||
+        config.orderUnread
       ) {
         GitDiffRecords changes;
         return this->collect(changes) &&
