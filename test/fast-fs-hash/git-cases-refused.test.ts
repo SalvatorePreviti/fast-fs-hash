@@ -134,7 +134,12 @@ describe("a repository of another owner", () => {
       await expectOpened(dir, { ...cases.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: value }, opens, value);
     }
     await expectOpened(dir, { ...cases.env, GIT_DIR: ".git", GIT_TEST_ASSUME_DIFFERENT_OWNER: "maybe" }, true);
-    await expectOpened(dir, { ...cases.env, SUDO_UID: "1" }, true, "SUDO_UID, which counts for root alone");
+  });
+
+  it("is told by SUDO_UID to root alone", async () => {
+    const dir = cases.repo({ a: "a" });
+    configured("");
+    await expectOpened(dir, { ...cases.env, SUDO_UID: "1" }, true);
   });
 
   it("is named by the top of its work tree, by its folder where it has none", async () => {

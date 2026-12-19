@@ -701,13 +701,14 @@ There is no answer where
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
 - for `status`, `attribute`, `isIgnored`, `tracked`, `untracked`, `changes` and `diff` against the work tree: there is no
   work tree, or `core.worktree` puts it elsewhere than where its `.git` is; for `diff` to the index: there is no work tree;
-- for all but `info`, the refs, `worktrees` and the methods on revisions: a config file cannot be read or parsed, or has an
-  include only git can follow;
+- a config file the method reads cannot be read or parsed, or has an include only git can follow;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
-  `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`, `@{upstream}`, `@{push}` and a short id
-  of several objects, judge the repository's own files and the environment's entries alone, so a bad value of the user's
-  config goes unseen there; `config({ local: true })` judges included files too.
+
+Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
+environment's entries alone, so what is wrong with the user's goes unseen there; `config({ local: true })` reads what those
+files include too. `shortId`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of
+read it all, as every other method.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.

@@ -164,7 +164,9 @@ describe.each(FORMATS)("GitRepository's refs, %s", (_name, init) => {
     const names = from.flatMap((start) => kinds.map((kind) => start + kind));
     const lists = [];
     for (const tree of trees) {
-      lists.push((await cases.expectRefs(tree, names, ["refs/heads", "refs/"])).map((ref) => ref.name));
+      lists.push(
+        (await cases.expectRefs(tree, names, [...kinds.slice(1), "refs/heads", "refs/"])).map((ref) => ref.name),
+      );
       await cases.expectWorktrees(tree);
     }
     expect(lists).toEqual([

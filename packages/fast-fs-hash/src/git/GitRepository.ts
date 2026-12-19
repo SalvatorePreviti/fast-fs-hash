@@ -350,10 +350,11 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
  *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
- *   `@{upstream}`, `@{push}` and a short id of several objects, judge the repository's own files and the environment's
- *   entries alone, not the user's, the system's nor an included file's; `config({ local: true })` judges included ones.
- *   Not judged: `filter.*` and `core.bigFileThreshold`, which git reads as it converts a file; how deep a tree
- *   `core.maxTreeDepth` allows; and, for `status` and `changes`, a `diff.orderFile` git cannot read.
+ *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
+ *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
+ *   with `local` judges included ones, and not the user's. Not judged: `filter.*` and `core.bigFileThreshold`, which
+ *   git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a
+ *   `diff.orderFile` git cannot read.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
  * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
