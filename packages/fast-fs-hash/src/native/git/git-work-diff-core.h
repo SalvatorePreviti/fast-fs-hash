@@ -338,7 +338,10 @@ namespace fast_fs_hash {
           record.status = git_diff_status_(record.fromMode, record.toMode);
           std::memcpy(record.to, entry.oid, this->work_.objects().oidSize);
         }
-      } else if (letter == GitChanges::TOUCHED && !this->replaced_(staged != nullptr ? staged->from : entry.oid)) {
+      } else if (
+        letter == GitChanges::TOUCHED && !this->replaced_(entry.oid) &&
+        (staged == nullptr || !this->replaced_(staged->from))
+      ) {
         if (staged != nullptr) {
           this->addUnnamed_(name, staged, old, entry.mode, entry.oid);
         }

@@ -744,8 +744,8 @@ namespace fast_fs_hash {
       }
       if (held == GitFound::YES) {
         out.push_back(commit);
-        if (out.size() == options.limit && commits.objects().plain()) {
-          break;  // else git's failure at a parent counts
+        if (out.size() == options.limit) {
+          break;
         }
       }
       bool first = true;

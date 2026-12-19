@@ -352,9 +352,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
  * a link to a folder below the top it is outside, as it is to git.
  *
- * Replaced objects (`git replace`), grafts and shallow clones are followed as git follows them, also by the variables
- * `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE` and `GIT_SHALLOW_FILE`; where git fails on one (a
- * replacement that is gone, or a base not ending in `/`), `null` as for an object missing or damaged.
+ * Replaced objects (`git replace`), grafts and shallow clones are followed as git follows them, also by the config
+ * `core.useReplaceRefs` and the variables `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE` and
+ * `GIT_SHALLOW_FILE`; where git fails on one (a replacement that is gone, or a base not ending in `/`), `null` as for
+ * an object missing or damaged.
  *
  * A repository git refuses for its owner (`safe.directory`) or for being bare (`safe.bareRepository`) is read.
  *
@@ -536,8 +537,8 @@ export class GitRepository {
    * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean; or git refuses
    *   a `renames` or `renameLimit` of `status` or `diff`, whatever `renames` says;
    * - with `renames`, where files deleted (for copies, or changed) are to be compared with added ones: an added or
-   *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, or, of a
-   *   file with CRLF line ends, a `diff` attribute as for {@link diff};
+   *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, a blob
+   *   replaced under `core.sparseCheckout`, or, of a file with CRLF line ends, a `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read;
    * - the environment has git read other refs, objects or attributes.
    *
@@ -680,7 +681,8 @@ export class GitRepository {
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the environment sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR`, `GIT_REFERENCE_BACKEND` or a relative
    *   `GIT_OBJECT_DIRECTORY`;
-   * - under `core.sparseCheckout`, lines are counted or `renames` asked where the blob of a changed file is replaced;
+   * - against the index or the work tree under `core.sparseCheckout`, lines are counted or `renames` asked where the
+   *   blob of a changed file is replaced;
    * - `filter` holds letters of both cases, which git's versions read apart;
    * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
    *   apart from their accents, as git joins them;

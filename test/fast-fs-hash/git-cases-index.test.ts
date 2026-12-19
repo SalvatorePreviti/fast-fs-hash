@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   linkSync,
@@ -12,6 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
 import type { GitFileStatus } from "fast-fs-hash";
@@ -26,6 +28,7 @@ const isWindows = process.platform === "win32";
 
 afterAll(() => cases.clean());
 
+const PACKAGE = join(import.meta.dirname, "../../packages/fast-fs-hash/dist/index.cjs");
 const PAST = new Date(1e12);
 
 /** Everything the index alone tells: its names, its entries git compares with nothing, its changes since HEAD. */
@@ -251,6 +254,19 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     expect(await cases.expectTracked(dir, { folders: ["p"] })).toEqual(["p/a/1", "p/a/b/2", "p/f", "p/in/x", "p/z/3"]);
     const paths = ["far/z", "p/a/1", "p/a/b/2"].map((name) => `${dir}/${name}`);
     expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "clean", "clean"]);
+  });
+
+  it("ends at a folder whose tree is replaced by one that holds it twice", async () => {
+    const dir = sparse();
+    const far = cases.git(dir, "rev-parse", "HEAD:far");
+    const twice = cases.gitIn(dir, `040000 tree ${far}\tx\n040000 tree ${far}\ty\n`, "mktree");
+    cases.git(dir, "update-ref", `refs/replace/${far}`, twice);
+    // In a process of its own first: a walk that does not end takes all memory too
+    const code = `const { GitRepository } = require(${JSON.stringify(PACKAGE)});
+      console.log(new GitRepository({ root: process.argv[1] }).trackedSync());`;
+    const child = { env: cases.env, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" } as const;
+    expect(spawnSync(process.execPath, ["-e", code, dir], child).stdout).toBe("null\n");
+    expect(await cases.repository(dir).tracked()).toBeNull();
   });
 
   it("answers under replaced objects, opening a folder held as one entry or not", async () => {

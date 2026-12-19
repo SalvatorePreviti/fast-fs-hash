@@ -45,7 +45,7 @@ namespace fast_fs_hash {
     std::string shallow;  // the shallow one's
 
     /** Opens the objects of `repository` by `opened`, its settings or null; false where only git can read it. */
-    bool open(const GitRepository & repository, std::shared_ptr<const GitSettings> opened) {
+    bool open(GitRepository & repository, std::shared_ptr<const GitSettings> opened) {
       const GitEnv & env = repository.env;
       this->settings = std::move(opened);
       if (
@@ -61,9 +61,22 @@ namespace fast_fs_hash {
       this->shallow =
         env.shallowFile ? git_from_where_it_runs_(*this->settings, *env.shallowFile) : place.commonDir + "/shallow";
       GitObjectStore::ReadReplacements replacements;
-      if (env.replaceBase && this->settings->config.replaceRefs) {
-        replacements = [settings = this->settings, base = *env.replaceBase](GitReplacements & out) {
-          return GitRefStore(*settings).replacements(base, out);
+      if (env.replaceBase) {
+        replacements = [&repository, settings = this->settings, base = *env.replaceBase](GitReplacements & out) {
+          const bool read = GitRefStore(*settings).replacements(base, out);
+          if (read && out.empty()) {
+            return true;
+          }
+          // Any file of the config may turn them off, and only here is it worth reading whole
+          const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL);
+          if (whole == nullptr || !whole->config.replaceRefs) {
+            return false;
+          }
+          if (!*whole->config.replaceRefs) {
+            out = {};
+            return true;
+          }
+          return read;
         };
       }
       this->store =
@@ -105,7 +118,7 @@ namespace fast_fs_hash {
   class GitIndexObjects : NonCopyable {
    public:
     /** Opens its own at the first one read. */
-    GitIndexObjects(const GitRepository & repository, std::shared_ptr<const GitSettings> settings) :
+    GitIndexObjects(GitRepository & repository, std::shared_ptr<const GitSettings> settings) :
       repository_(&repository), settings_(std::move(settings)) {}
 
     /** Reads those of `opened`, whose thread then asks alone. */
@@ -198,7 +211,7 @@ namespace fast_fs_hash {
       return this->store_;
     }
 
-    const GitRepository * repository_ = nullptr;  // until opened
+    GitRepository * repository_ = nullptr;  // until opened
     std::shared_ptr<const GitSettings> settings_;
     std::mutex mutex_;  // the rest
     GitRepositoryObjects objects_;

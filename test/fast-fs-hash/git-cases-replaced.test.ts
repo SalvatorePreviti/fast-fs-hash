@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 
 import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -183,6 +183,68 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     await expectAnswers(repo);
   });
 
+  it("gives the content of a file staged and then touched, its new blob replaced", async () => {
+    const repo = made(init);
+    const dir = repo.dir;
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
+    cases.puts(dir, { old: lines });
+    cases.git(dir, "add", "old");
+    cases.git(dir, "commit", "-q", "-m", "old");
+    cases.git(dir, "mv", "old", "new");
+    cases.puts(dir, { a: "1\n2\n3\n", new: `${lines}more\n` });
+    cases.git(dir, "add", "a", "new");
+    for (const name of ["a", "new"]) {
+      replace(repo, cases.git(dir, "rev-parse", `:${name}`), cases.blob(dir, "by\n"));
+      utimesSync(`${dir}/${name}`, 1, 1);
+    }
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toContain("3\t1\ta\0");
+    await cases.expectDiff(dir, { format: "hunks" });
+    expect(await cases.expectDiff(dir, { format: "name-status", renames: true })).toMatch(/R09\d\0old\0new\0/);
+    await expectAnswers(repo);
+  });
+
+  it("counts the file on disk for a replaced blob where git reads it: not one left unchecked, null in a sparse checkout", async () => {
+    const repo = made(init);
+    const dir = repo.dir;
+    replace(repo, cases.git(dir, "rev-parse", "HEAD:a"), cases.blob(dir, "1\n2\n3\n"));
+    const staged: GitDiffOptions = { from: "HEAD~1", to: INDEX, format: "numstat" };
+    expect(await cases.expectDiff(dir, staged)).toBe("1\t1\ta\0");
+    for (const mark of ["assume-unchanged", "skip-worktree"]) {
+      cases.git(dir, "update-index", `--${mark}`, "a");
+      expect(await cases.expectDiff(dir, staged), mark).toBe("3\t1\ta\0");
+      cases.git(dir, "update-index", `--no-${mark}`, "a");
+    }
+    cases.git(dir, "config", "core.sparseCheckout", "true");
+    expect(cases.repository(dir).diffSync(staged)).toBeNull(); // by the patterns too, git reads the file
+    expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", format: "numstat" })).toBe("3\t1\ta\0");
+  });
+
+  it("gives as many commits as the limit asks for before one replaced by, or grafted to, a gone one", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const gone = alone(repo);
+    const limits = () =>
+      Promise.all(
+        [1, 2, 3].map(async (limit) => [
+          cases.repository(dir).logSync({ limit })?.length ?? null,
+          (await cases.ask(dir, ["log", "--format=%H", `-${limit}`]))?.toString().split("\n").filter(Boolean).length ??
+            null,
+        ]),
+      );
+    const cut = [
+      [1, 1],
+      [2, null], // as where nothing is replaced: the commits asked for, where git fails at the parent of the last
+      [null, null],
+    ];
+    replace(repo, ids[1]!, gone);
+    rmSync(`${dir}/.git/objects/${gone.slice(0, 2)}/${gone.slice(2)}`);
+    expect(await limits()).toEqual(cut);
+    cases.git(dir, "update-ref", "-d", `refs/replace/${ids[1]}`);
+    expect(await limits()).toEqual([1, 2, 3].map((limit) => [limit, limit]));
+    cases.puts(dir, { ".git/info/grafts": `${ids[2]} ${gone}\n` });
+    expect(await limits()).toEqual(cut);
+  });
+
   it("follows four replacements of replacements, and fails as git does at five, a loop or an object not there", async () => {
     const repo = made(init);
     const { dir, ids } = repo;
@@ -278,6 +340,44 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     cases.git(dir, "config", "core.useReplaceRefs", "true");
     const cut = cases.repository(dir, { ...cases.env, GIT_REPLACE_REF_BASE: "refs/other" });
     expect([cut.logSync(), cut.changesSync(), cut.resolveSync(["HEAD"])]).toEqual([null, null, [ids[3]]]);
+  });
+
+  it("asks the whole config whether to replace, its last value of all, and fails at one git refuses", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    replace(repo, ids[1]!, alone(repo));
+    replace(repo, cases.git(dir, "rev-parse", "HEAD:b"), cases.blob(dir, "by\nby\n"));
+    const file = `${dir}-config`;
+    writeFileSync(file, "[core]\n\tuseReplaceRefs = false\n");
+    const set = (value: string): Env => ({
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.useReplaceRefs",
+      GIT_CONFIG_VALUE_0: value,
+    });
+    const logs = async (env: Env) => (await expectAnswers(repo, [], { ...cases.env, ...env })).log;
+    expect(await logs({ GIT_CONFIG_GLOBAL: file })).toBe(4);
+    expect(await logs({ GIT_CONFIG_PARAMETERS: "'core.useReplaceRefs'='false'" })).toBe(4);
+    expect(await logs(set("false"))).toBe(4);
+    expect(await logs({ GIT_CONFIG_GLOBAL: file, ...set("true") })).toBe(3);
+    cases.git(dir, "config", "include.path", file);
+    expect(await logs({})).toBe(4);
+    expect(await logs(set("true"))).toBe(3);
+    cases.git(dir, "config", "--unset", "include.path");
+    cases.git(dir, "config", "extensions.worktreeConfig", "true");
+    cases.git(dir, "config", "--worktree", "core.useReplaceRefs", "false");
+    expect(await logs({})).toBe(4);
+
+    const env = { ...cases.env, ...set("bogus") };
+    const refused = [["log"], ["cat-file", "-p", "HEAD"], ["diff", "HEAD~1", "HEAD"], ["status"]];
+    expect(await Promise.all(refused.map((args) => cases.ask(dir, args, env)))).toEqual([null, null, null, null]);
+    const repository = cases.repository(dir, env);
+    const diff = repository.diffSync({ from: "HEAD~1", to: "HEAD" });
+    expect([repository.logSync(), repository.treeSync("HEAD"), diff, repository.changesSync()]).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
   });
 
   it("fails where a replacement is no object, and reads an object missing that another replaces", async () => {
