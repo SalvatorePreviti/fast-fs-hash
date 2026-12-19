@@ -676,7 +676,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `refList({ prefix }?)`     | `git for-each-ref`                                   | the refs at and below `prefix`                          |
 | `worktrees()`              | `git worktree list --porcelain`                      | the main work tree, then the linked ones                |
 | `diff(options?)`           | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
-| `shortId(id, { length }?)` | `git rev-parse --short`                              | the id's first digits                                   |
+| `shortId(rev, options?)`   | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
 | `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
 | `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |

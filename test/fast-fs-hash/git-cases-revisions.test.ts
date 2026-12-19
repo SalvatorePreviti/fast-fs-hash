@@ -1,0 +1,467 @@
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { FORMATS, GitCases } from "./_git-cases";
+import { gitIs } from "./_git-version";
+
+const cases = new GitCases("git-cases-revisions");
+
+afterAll(() => cases.clean());
+
+type Env = GitCases["env"];
+
+/** The id git gives each of `revisions`, asked one by one in `root`, null where it fails: as GitRepository does. */
+async function expectRevisions(
+  root: string,
+  revisions: readonly string[],
+  env: Env = cases.env,
+): Promise<(string | null)[]> {
+  const ids = await Promise.all(
+    revisions.map(async (revision) => {
+      const said = await cases.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
+      return said?.toString().match(/^[0-9a-f]{40,64}$/m)?.[0] ?? null;
+    }),
+  );
+  const ours = cases.repository(root, env).resolveSync(revisions)!;
+  const shown = (of: readonly (string | null | undefined)[]) => revisions.map((name, i) => `${name} = ${of[i]}`);
+  expect(shown(ours), root).toEqual(shown(ids));
+  return ids;
+}
+
+const FILES = { a: "1\n", "a~1": "2\n", "d/e/f": "3\n", "d/g": "4\n" };
+
+/** A repository whose commits, one for each of `refs`, share no parent but the first. */
+function branches(init: readonly string[], refs: readonly string[]): { dir: string; ids: Record<string, string> } {
+  const dir = cases.repo(FILES, ...init);
+  const ids: Record<string, string> = { main: cases.git(dir, "rev-parse", "HEAD") };
+  for (const ref of refs) {
+    ids[ref] = cases.git(dir, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", ref);
+    cases.git(dir, "update-ref", `refs/${ref}`, ids[ref]);
+  }
+  return { dir, ids };
+}
+
+describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
+  it("read the index by path and stage, a conflict's and a file to be added among them", async () => {
+    const dir = cases.repo(FILES, ...init);
+    const base = cases.git(dir, "rev-parse", "HEAD");
+    cases.puts(dir, { a: "ours\n" });
+    const ours = cases.commit(dir);
+    cases.git(dir, "checkout", "-q", base);
+    cases.puts(dir, { a: "theirs\n" });
+    cases.git(dir, "rm", "-q", "--cached", "d/g");
+    const theirs = cases.commit(dir);
+    cases.git(dir, "read-tree", "--empty");
+    cases.git(dir, "read-tree", "-i", "-m", base, ours, theirs);
+    cases.puts(dir, { new: "n" });
+    cases.git(dir, "add", "-N", "new");
+    const names = [
+      "a",
+      "0:a",
+      "1:a",
+      "2:a",
+      "3:a",
+      "4:a",
+      "d/e/f",
+      "2:d/e/f",
+      "d",
+      "d/",
+      "d//e/f",
+      "new",
+      "a~1",
+      "gone",
+    ];
+    const rows = [":", ":/", ":0:", ":a^{}", ":a~0", ":./a", ":1:./a", ":../a", ":./d//e/./f", ":./d/../a", ":a@{1}"];
+    const revisions = [...names.map((name) => `:${name}`), ...rows];
+    const ids = await expectRevisions(dir, revisions);
+    expect([ids[2], ids[3], ids[4]]).toEqual(["1\n", "ours\n", "theirs\n"].map((text) => cases.blob(dir, text)));
+    const below = await expectRevisions(`${dir}/d`, [":./e/f", ":e/f", ":../a~1", ":0:./e/f", ":../../a", ":2:../a"]);
+    expect(below.map((id) => id !== null)).toEqual([true, false, true, true, false, true]);
+    expect((await expectRevisions(`${dir}/.git`, [":a~1", ":./a~1"]))[0]).not.toBeNull();
+  });
+
+  it("read another index, a sparse one, none, and that of a repository with no work tree", async () => {
+    const dir = cases.repo(FILES, ...init);
+    const asked = [":a", ":d/e/f", ":d/", ":d/e", ":./d/g"];
+    cases.puts(dir, { a: "other" });
+    cases.git(dir, "add", "a");
+    cases.git(dir, "read-tree", "--index-output=.git/second", "HEAD");
+    const own = await expectRevisions(dir, asked);
+    const env = { ...cases.env, GIT_INDEX_FILE: ".git/second" };
+    const second = await expectRevisions(dir, asked, env);
+    expect(second[1]).not.toBeNull();
+    expect(await expectRevisions(`${dir}/d`, [":a", ":./g"], env)).toEqual([second[0], second[4]]);
+    cases.commit(dir);
+    const staged = await expectRevisions(dir, asked);
+    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "none");
+    expect(cases.git(dir, "ls-files", "--sparse")).toContain("d/");
+    expect(await expectRevisions(dir, asked)).toEqual(staged);
+    cases.git(dir, "config", "core.bare", "true");
+    expect((await expectRevisions(dir, asked))[0]).toBe(staged[0]);
+    rmSync(`${dir}/.git/index`);
+    expect((await expectRevisions(dir, asked))[0]).toBeNull();
+    expect(own[0]).not.toBeNull();
+  });
+
+  it("read a path that starts at ./ or ../ from the folder git runs in", async () => {
+    const dir = cases.repo(FILES, ...init);
+    const paths = ["./", "./a", "./a/", "./d", "./d/", "./e/f", "./d//e/./f", "../", "../a", "../a~1", "../d/e/f"];
+    const revisions = [...paths, ".", "../../a", "./../d/g", "a", "e/f"].map((path) => `HEAD:${path}`);
+    const found = async (root: string, env?: Env) =>
+      (await expectRevisions(root, [...revisions, "HEAD^{tree}:./a", "nosuch:./a"], env)).filter((id) => id).length;
+    expect(await found(dir)).toBeGreaterThan(6);
+    expect(await found(`${dir}/d`)).toBeGreaterThan(6);
+    expect(await found(`${dir}/d/e`)).toBeGreaterThan(2);
+    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-linked`);
+    expect(await found(`${dir}-linked/d`)).toBeGreaterThan(6);
+    const git = { ...cases.env, GIT_DIR: `${dir}/.git` };
+    expect(await found(`${dir}/d`, git)).toBeGreaterThan(6); // the folder asked is the work tree
+    expect(await found(`${dir}/d`, { ...git, GIT_WORK_TREE: dir })).toBeGreaterThan(6);
+    expect(await found(cases.dir, { ...git, GIT_WORK_TREE: dir })).toBe(1);
+    expect(await found(`${dir}/.git`)).toBe(1);
+    cases.git(dir, "config", "core.bare", "true");
+    expect(await found(dir)).toBe(1);
+  });
+
+  it.runIf(process.platform === "darwin")("read it from a folder of a decomposed name as git composes it", async () => {
+    const dir = cases.repo({ "\u{e9}/f": "1" }, ...init);
+    rmSync(`${dir}/\u{e9}`, { recursive: true });
+    mkdirSync(`${dir}/e\u{301}`);
+    for (const value of ["true", "false"]) {
+      cases.git(dir, "config", "core.precomposeUnicode", value);
+      const [id] = await expectRevisions(realpathSync.native(`${dir}/e\u{301}`), ["HEAD:./f", ":./f"]);
+      expect(id !== null, value).toBe(value === "true");
+    }
+  });
+
+  it.runIf(gitIs(56))(
+    "read from the right: a name git describe gives, what follows a ^{type}, more digits",
+    async () => {
+      const dir = cases.repo(FILES, ...init);
+      cases.git(dir, "tag", "-a", "-m", "t", "v1");
+      const id = cases.git(dir, "rev-parse", "HEAD");
+      const some = id.slice(0, 9);
+      const blob = cases.git(dir, "rev-parse", "HEAD:a");
+      const names = [
+        "v1-2",
+        "nosuch-0",
+        "x-ab",
+        "v/1-0",
+        "v1",
+        "x-y",
+        "-1",
+        "a..b-1",
+        "a.lock-1",
+        "@-1",
+        "HEAD:a-1",
+        "x@{u}-1",
+      ];
+      const types = [
+        "{}:a{b}",
+        "{tree}:a{b}",
+        "{commit}zz}",
+        "{}@{1}",
+        "{blob}:a}",
+        "{nosuch}",
+        "{",
+        "{}",
+        "{/}",
+        "{tree}:a",
+        "{object}",
+      ];
+      const more = ["0", "0000", "f", "0f^0", "g", "0".repeat(64 - id.length), "0".repeat(65 - id.length)];
+      const revisions = [
+        ...names.map((name) => `${name}-g${some}`),
+        ...["^{tree}", "~0", "^1", ":a", "g"].map((rest) => `v1-2-g${some}${rest}`),
+        `v1-2-g${blob.slice(0, 9)}`,
+        `v1-2-g${cases.git(dir, "rev-parse", "v1").slice(0, 9)}`,
+        `v1-2-g${id}`,
+        `v1-2-G${some}`,
+        "v1-2-gabc",
+        ...types.map((type) => `v1^${type}`),
+        "HEAD:a~1",
+        "HEAD^{}:a{b}~0",
+        "HEAD:nosuch~1",
+        "HEAD~2147483648",
+        "HEAD^99999999999999999999",
+        "HEAD:a@{1}",
+        ...more.map((rest) => id + rest),
+        `${blob}ab`,
+      ];
+      const loose = await expectRevisions(dir, revisions);
+      expect(loose.slice(0, 4)).toEqual([id, id, id, id]);
+      expect(loose.filter((found) => found !== null).length).toBeGreaterThan(15);
+      cases.git(dir, "repack", "-adfq");
+      await expectRevisions(dir, revisions);
+      const long = ["^{}", "~0"].map((step) => `HEAD${step.repeat(50_000)}`);
+      expect(cases.repository(dir).resolveSync(long)).toEqual([id, id]);
+    },
+  );
+
+  it("are none for a short id of several objects, but the one core.disambiguate asks for", async () => {
+    const dir = cases.repo(FILES, ...init);
+    for (let i = 0; i < 2500; ++i) {
+      writeFileSync(`${dir}/b${i}`, `${i}\n`);
+    }
+    cases.git(dir, "add", "-A");
+    const commits = Array.from({ length: 500 }, (_, i) =>
+      ["commit refs/heads/more", `committer a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
+    );
+    writeFileSync(`${dir}/.git/stream`, commits.join(""));
+    cases.git(dir, "-c", "alias.import=!git fast-import --quiet <.git/stream", "import");
+    const groups = new Map<string, string[]>();
+    const listed = cases.git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)");
+    for (const line of listed.split("\n")) {
+      const digits = line.slice(0, 4);
+      groups.set(digits, [...(groups.get(digits) ?? []), line.split(" ")[1]!]);
+    }
+    const shared = [...groups].filter(([, types]) => types.length > 1);
+    const mixed = shared.filter(([, types]) => types.includes("commit") && types.includes("blob"));
+    expect(mixed.length).toBeGreaterThan(5);
+    const asked = [...mixed.slice(0, 4), ...shared.slice(0, 4)].map(([digits]) => digits);
+    const none = asked.map(() => null);
+    expect(await expectRevisions(dir, asked)).toEqual(none);
+    const described = await expectRevisions(
+      dir,
+      asked.map((digits) => `x-1-g${digits}`),
+    );
+    for (const value of ["commit", "Committish", "tree", "treeish", "blob", "none"]) {
+      cases.git(dir, "config", "core.disambiguate", value);
+      const ids = await expectRevisions(dir, asked);
+      expect(ids, value).toEqual(value.startsWith("ommit", 1) ? described : expect.anything());
+    }
+    cases.git(dir, "config", "core.disambiguate", "nosuch");
+    expect(await expectRevisions(dir, asked)).toEqual(none);
+  });
+
+  const marked = ["@{u}", "main@{UPSTREAM}", "HEAD@{u}", "@@{u}", "topic@{u}", "none@{u}", "a/b@{upstream}"];
+  const pushed = ["@{push}", "topic@{Push}", "none@{push}", "@@{push}"];
+  const followed = ["@{u}~1", "@{u}:d/g", "@{u}^{tree}", "main@{u}x", "heads/main@{u}", "main@{u}@{u}", "x:@{u}"];
+  const marks = ["@{u}", "topic@{u}", "@{push}", "topic@{push}"];
+  const refs = [
+    "heads/topic",
+    "heads/a/b",
+    "remotes/origin/main",
+    "remotes/origin/topic",
+    "remotes/fork/main",
+    "remotes/fork/topic",
+    "remotes/lone/HEAD",
+    "tags/topic",
+    "other/topic",
+  ];
+  const remote = (name: string, more = `fetch = +refs/heads/*:refs/remotes/${name}/*`, url = `../${name}`) =>
+    `[remote "${name}"]\n${url && `url = ${url}\n`}${more}\n`;
+  const branch = (name: string, of: string, merge = `refs/heads/${name}`, more = "") =>
+    `[branch "${name}"]\n${of && `remote = ${of}\n`}${merge && `merge = ${merge}\n`}${more}\n`;
+  const origin = remote("origin");
+  const fork = remote("fork");
+  const both = origin + fork + branch("main", "origin") + branch("topic", "origin", "refs/heads/main");
+
+  /** Asks every form in a repository whose config each of `rows` ends in its turn; how many answered, by row. */
+  async function configured(rows: Readonly<Record<string, string>>): Promise<Readonly<Record<string, number>>> {
+    const dir = branches(init, refs).dir;
+    const own = readFileSync(`${dir}/.git/config`, "utf8");
+    const counts = new Map<string, number>();
+    for (const [name, text] of Object.entries(rows)) {
+      writeFileSync(`${dir}/.git/config`, own + text);
+      counts.set(name, (await expectRevisions(dir, marks)).filter((id) => id !== null).length);
+    }
+    return Object.fromEntries(counts);
+  }
+
+  it("take a mark of the branch before it, and read on from what it names", async () => {
+    const dir = branches(init, refs).dir;
+    writeFileSync(`${dir}/.git/config`, readFileSync(`${dir}/.git/config`, "utf8") + both);
+    const all = (await expectRevisions(dir, [...marked, ...pushed, ...followed])).map((id) => (id === null ? 0 : 1));
+    expect(all.join("")).toBe("1111100" + "1001" + "1110000");
+  });
+
+  it("take a branch's upstream from its remote's fetch refspecs", async () => {
+    const all = "fetch = refs/heads/*:refs/remotes/origin/*";
+    const tracked = branch("main", "origin");
+    const counts = await configured({
+      nothing: "",
+      "no remote configured": tracked,
+      "no merge": origin + branch("main", "origin", ""),
+      "no remote named": origin + branch("main", ""),
+      "both tracked": both,
+      "another name": origin + branch("main", "origin", "refs/heads/topic"),
+      "a short merge": origin + branch("main", "origin", "topic"),
+      "the first merge": origin + branch("main", "origin", "refs/heads/topic", "merge = refs/heads/main"),
+      "a gone one": origin + branch("main", "origin", "refs/heads/gone"),
+      "a local one": branch("main", ".", "refs/heads/topic") + branch("topic", ".", "topic"),
+      "a local one gone": branch("main", ".", "refs/heads/lone") + branch("topic", ".", "refs/heads/none"),
+      "HEAD of ours": branch("main", ".", "HEAD") + branch("topic", ".", "@"),
+      "a URL": origin + branch("main", "../origin"),
+      "a remote with no URL": remote("origin", undefined, "") + tracked,
+      "an emptied URL": remote("origin", `url =\n${all}`) + tracked,
+      "one ref fetched": remote("origin", "fetch = refs/heads/main:refs/remotes/fork/topic") + tracked,
+      "fetched, not stored": remote("origin", "fetch = refs/heads/main") + tracked,
+      "stored nowhere": remote("origin", "fetch = refs/heads/main:") + tracked,
+      "two refspecs": remote("origin", `fetch = refs/heads/m*n:refs/remotes/fork/m*n\n${all}`) + tracked,
+      "left out by name":
+        remote("origin", "fetch = refs/heads/main:refs/remotes/origin/main\nfetch = ^refs/heads/main") + tracked,
+      "left out of a pattern": remote("origin", `${all}\nfetch = ^refs/heads/main`) + tracked,
+      "left out of itself":
+        remote("origin", "fetch = refs/heads/*:refs/heads/*\nfetch = ^refs/heads/m*") +
+        tracked +
+        branch("topic", "origin"),
+      "HEAD fetched": remote("origin", "fetch = @:refs/remotes/origin/main") + branch("main", "origin", "HEAD"),
+      "set twice": both + branch("main", "fork", "refs/heads/topic"),
+      "no ref's name": branch("main", ".", "refs/../HEAD"),
+      "a remote's HEAD": remote("lone", "fetch = refs/heads/main:refs/remotes/lone") + branch("main", "lone"),
+    });
+    expect(counts["nothing"]).toBe(0);
+    expect(counts["both tracked"]).toBe(3);
+    expect(counts["a local one gone"]).toBe(1);
+    expect(counts["left out by name"]).toBeLessThan(counts["left out of a pattern"]!);
+  });
+
+  it("take where a branch is pushed from its remote, its refspecs and push.default", async () => {
+    const rows: [string, string][] = [];
+    for (const value of ["", "nothing", "matching", "simple", "upstream", "tracking", "current"]) {
+      const push = value && `[push]\ndefault = ${value}\n`;
+      const named = branch("main", "", "", "pushRemote = fork");
+      const local = branch("main", ".", "refs/remotes/origin/main", "pushRemote = origin");
+      const at = (name: string, text: string) => rows.push([`${value}${name}`, text + push]);
+      at("", both);
+      at(", pushDefault", `${both}[remote]\npushDefault = fork\n`);
+      at(", pushRemote", `${both}[remote]\npushDefault = none\n${named}`);
+      at(", no upstream", origin);
+      at(", the only remote", fork);
+      at(", two, none of them origin", fork + remote("lone"));
+      at(", a local upstream", origin + branch("main", ".", "refs/heads/topic"));
+      at(", its remote's local", origin + local);
+    }
+    const current = `${both}[push]\ndefault = current\n`;
+    const to = (...push: string[]) => current + remote("origin", push.map((one) => `push = ${one}`).join("\n"), "");
+    const counts = await configured({
+      ...Object.fromEntries(rows),
+      "pushed elsewhere": to("refs/heads/main:refs/heads/topic"),
+      "pushed by pattern": to("+refs/heads/*:refs/heads/*"),
+      "pushed below": to("refs/heads/*:refs/heads/x/*", "refs/heads/main:refs/heads/main"),
+      "pushed by name alone": to("refs/heads/main"),
+      "pushed as matching": to(":"),
+      "pushed but left out": to("refs/heads/*:refs/heads/*", "^refs/heads/main"),
+      "HEAD pushed": to("HEAD:refs/heads/main"),
+      mirror: `${both}[push]\ndefault = nothing\n${remote("origin", "mirror = true", "")}`,
+      "another branch set": both + branch("other", "fork"),
+    });
+    expect(counts[""]).toBeGreaterThan(0);
+    expect(counts["current, pushDefault"]).toBeGreaterThan(counts["simple, pushDefault"]!);
+    expect(counts["current, the only remote"]).toBeGreaterThan(0);
+  });
+
+  it.runIf(gitIs(56))("take for a URL pushed to the one remote that pushes there", async () => {
+    const current = `${both}[push]\ndefault = current\n`;
+    const at = (url: string) => current + branch("main", "", "", `pushRemote = ${url}`);
+    const counts = await configured({
+      "its URL": at("../fork"),
+      "no one's URL": at("../nobody"),
+      "two of it": at("../fork") + remote("lone", undefined, "../fork"),
+      "its push URL": at("../p") + remote("fork", "pushUrl = ../p", ""),
+      "not its push URL": at("../fork") + remote("fork", "pushUrl = ../p", ""),
+      rewritten: `${at("x:fork")}[url "../"]\ninsteadOf = x:\ninsteadOf = y:\n`,
+      "rewritten to push": `${at("x:fork")}[url "../"]\npushInsteadOf = x:\n`,
+      "the longest": `${at("x:fork")}[url "../no"]\ninsteadOf = x:\n[url "../fo"]\ninsteadOf = x:fo\n`,
+      "a remote pushed elsewhere": `${at("z:fork")}[url "z:"]\npushInsteadOf = ../\n`,
+    });
+    expect(counts["its URL"]).toBeGreaterThan(counts["no one's URL"]!);
+    expect(counts["its push URL"]).toBe(counts["its URL"]);
+    expect(counts["rewritten"]).toBe(counts["its URL"]);
+  });
+
+  it("are none by a config git refuses", async () => {
+    const inRemote = [
+      ...["url", "pushUrl", "push", "fetch", "vcs", "proxy", "mirror = 2x", "prune = no!", "fetch = a:b:c?"],
+      ...["fetch = refs/*:refs/x", "fetch = refs/*", "fetch = ^a:b", "fetch = ^", "push = a:", "push = refs/*:b"],
+      "push = x..y",
+    ];
+    const rows = [
+      ...["remote", "pushRemote", "merge"].map((key) => `[branch "topic"]\n${key}\n`),
+      ...inRemote.map((line) => `[remote "other"]\n${line}\n`),
+      '[branch ""]\nx = y\n',
+      "[remote]\npushDefault\n",
+      '[url "x"]\ninsteadOf\n',
+      '[url "x"]\npushInsteadOf\n',
+      "[push]\ndefault = none\n",
+      "[push]\ndefault\n",
+      "[transfer]\ncredentialsInUrl = maybe\n",
+    ];
+    const taken = [
+      "[remote]\nx = y\n",
+      '[remote "/x"]\nfetch = a:b:c?\n',
+      '[branch "x"]\ny\n',
+      "[push]\ndefault = simple\n",
+      "[transfer]\ncredentialsInUrl = warn\n",
+      '[remote "other"]\nmirror\n',
+    ];
+    const counts = await configured(Object.fromEntries([...rows, ...taken].map((row) => [row, both + row])));
+    expect(counts).toEqual(Object.fromEntries([...rows.map((row) => [row, 0]), ...taken.map((row) => [row, 3])]));
+  });
+
+  it("take the branch HEAD is on: before its first commit, detached, in a linked work tree", async () => {
+    const { dir, ids } = branches(init, refs);
+    const config = `${dir}/.git/config`;
+    writeFileSync(config, readFileSync(config, "utf8") + both + branch("new", "origin", "refs/heads/topic"));
+    const asked = ["@{u}", "HEAD@{u}", "@{push}", "main@{u}", "new@{u}"];
+    cases.git(dir, "symbolic-ref", "HEAD", "refs/heads/new");
+    expect((await expectRevisions(dir, asked))[0]).toBe(ids["remotes/origin/topic"]);
+    cases.git(dir, "symbolic-ref", "HEAD", "refs/heads/main");
+    cases.git(dir, "worktree", "add", "-q", `${dir}-linked`, "a/b");
+    cases.git(`${dir}-linked`, "symbolic-ref", "HEAD", "refs/heads/topic");
+    expect((await expectRevisions(`${dir}-linked`, asked))[0]).toBe(ids["remotes/origin/main"]);
+    cases.git(dir, "checkout", "-q", "-f", "--detach", "main");
+    const detached = await expectRevisions(dir, asked);
+    expect(detached.map((id) => id !== null)).toEqual([false, false, false, true, true]);
+    cases.git(dir, "update-ref", "-d", "refs/remotes/origin/main");
+    expect((await expectRevisions(dir, asked))[3]).toBeNull();
+    const bare = `${dir}-bare`;
+    cases.git(cases.dir, "clone", "-q", "--bare", dir, bare);
+    cases.git(bare, "config", "branch.topic.remote", ".");
+    cases.git(bare, "config", "branch.topic.merge", "refs/heads/main");
+    const ofBare = await expectRevisions(bare, ["topic@{u}", "main@{u}"]);
+    expect(ofBare.map((id) => id !== null)).toEqual([true, false]);
+  });
+
+  it("are taken by every method that takes one", async () => {
+    const { dir, ids } = branches(init, refs);
+    const config = `${dir}/.git/config`;
+    writeFileSync(config, `${readFileSync(config, "utf8")}${both}[push]\ndefault = current\n`);
+    cases.puts(dir, { "d/h": "5\n" });
+    cases.commit(dir);
+    const root = `${dir}/d`;
+    const ours = cases.repository(root);
+    const text = async (...args: string[]) => (await cases.ask(root, args))?.toString() ?? null;
+    const lines = (said: string | null) => said?.split("\n").slice(0, -1) ?? null;
+    const commits = ["@{u}", "topic@{push}", `x-1-g${ids["tags/topic"]!.slice(0, 12)}`, "@{u}^{}"];
+    for (const revision of [...commits, "HEAD:../d", "HEAD:./", ":./g", ":a", "topic@{u}", "none@{u}"]) {
+      const [object] = ours.readSync([revision])!;
+      const type = (await text("cat-file", "-t", revision))?.trim() ?? null;
+      expect(object?.type ?? null, revision).toBe(type);
+      expect(object?.data ?? null, revision).toEqual(type && (await cases.ask(root, ["cat-file", type, revision])));
+      const tree = await cases.ask(root, ["ls-tree", "--full-tree", "-z", revision]);
+      expect(ours.treeSync(revision), revision).toEqual(tree);
+      const short = await text("rev-parse", "--short", revision);
+      expect(ours.shortIdSync(revision), revision).toBe(short?.trim() ?? null);
+    }
+    for (const revision of commits) {
+      expect(ours.logSync({ from: revision }), revision).toEqual(lines(await text("log", "--format=%H", revision)));
+      const left = lines(await text("log", "--format=%H", "HEAD", `^${revision}`));
+      expect(ours.logSync({ not: revision }), revision).toEqual(left);
+      expect(left).toHaveLength(1);
+      expect(ours.mergeBasesSync(revision, "HEAD"), revision).toEqual([ids["main"]]);
+      const counts = (await text("rev-list", "--left-right", "--count", `${revision}...HEAD`))!.trim().split("\t");
+      expect(ours.aheadBehindSync(revision, "HEAD"), revision).toEqual({ ahead: +counts[0]!, behind: +counts[1]! });
+      expect(ours.isAncestorSync("main~1", revision), revision).toBe(true);
+      const merged = lines(await text("for-each-ref", "--format=%(refname)", `--merged=${revision}`));
+      const names = ours.mergedIntoSync(revision, { prefix: "refs/" })?.map(({ name }) => name);
+      expect(names, revision).toEqual(merged);
+      const changed = await cases.expectDiff(dir, { from: revision, to: "HEAD" });
+      expect(changed?.length, revision).toBeGreaterThan(0);
+    }
+    await cases.expectDiff(dir, { from: "HEAD:./d", to: ":./a" });
+    expect((await cases.expectDiff(dir, { from: "HEAD", to: "HEAD:./" }))?.length).toBe(0);
+  });
+});

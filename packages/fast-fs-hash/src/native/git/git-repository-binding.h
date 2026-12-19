@@ -272,10 +272,11 @@ namespace fast_fs_hash {
     options.historyElsewhere = info[10].ToBoolean();
   }
 
-  /** (handle, id, length) */
+  /** (handle, revision, length, historyElsewhere) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitShortIdOptions & options) {
-    options.id = git_text_(info[1]);
+    options.revision = git_text_(info[1]);
     options.length = info[2].ToNumber().Uint32Value();
+    options.historyElsewhere = info[3].ToBoolean();
   }
 
   /** A call whose answer is the bytes `Run` writes → Buffer | null */
@@ -309,7 +310,7 @@ namespace fast_fs_hash {
     using GitBytesCall::GitBytesCall;
 
     static const char * refusal(const Napi::CallbackInfo & info) {
-      return info[1].IsString() ? nullptr : "git: an id must be a string";
+      return info[1].IsString() ? nullptr : "git: a revision must be a string";
     }
   };
   struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false> {

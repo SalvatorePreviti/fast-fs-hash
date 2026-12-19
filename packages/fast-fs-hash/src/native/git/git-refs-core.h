@@ -222,16 +222,13 @@ namespace fast_fs_hash {
       if (name.size() == this->hexSize_ && git_take_oid_(name, this->hexSize_, oid)) {
         return {};  // an object id
       }
-      static constexpr std::array<std::string_view, 6> rules{
-        "", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"
-      };
-      const size_t tried = name == "HEAD" || name.starts_with("refs/") ? 1 : rules.size();
+      const size_t tried = name == "HEAD" || name.starts_with("refs/") ? 1 : RULES.size();
       std::string dangling;
       for (size_t rule = 0; rule < tried; ++rule) {
-        std::string full(rules[rule]);
+        std::string full(RULES[rule]);
         full += name;
-        if (rule == rules.size() - 1) {
-          full += "/HEAD";
+        if (rule == RULES.size() - 1) {
+          full += REMOTE_HEAD;
         }
         const GitResolvedRef found = this->resolve(full);
         if (found.kind == GitRefValue::Kind::OID) {
@@ -242,6 +239,33 @@ namespace fast_fs_hash {
         }
       }
       return dangling;
+    }
+
+    /** The ref git finds by the name it shortens the full one `name` to, as find(): itself where it is there, else
+     * maybe another of that short name. */
+    std::string findShortened(const std::string & name) {
+      if (!git_ref_name_valid_(name)) {
+        return {};
+      }
+      if (const GitResolvedRef own = this->resolve(name); own.kind == GitRefValue::Kind::OID) {
+        return line_(own.oid, name, own.target);
+      }
+      for (size_t rule = RULES.size() - 1; rule != 0; --rule) {
+        std::string_view rest = name;
+        const bool head = rule == RULES.size() - 1;
+        if (!rest.starts_with(RULES[rule]) || (head && !rest.ends_with(REMOTE_HEAD))) {
+          continue;
+        }
+        rest.remove_prefix(RULES[rule].size());
+        rest.remove_suffix(head ? REMOTE_HEAD.size() : 0);
+        const auto taken = [&](std::string_view start) {
+          return this->resolve(std::string(start).append(rest)).kind == GitRefValue::Kind::OID;
+        };
+        if (!rest.empty() && std::none_of(RULES.begin(), RULES.begin() + rule, taken)) {
+          return this->find(std::string(rest));
+        }
+      }
+      return this->find(name);
     }
 
     /** Each ref git for-each-ref lists for `prefix`, a literal one, in the order of their names: an `<oid> <ref>` line,
@@ -328,6 +352,11 @@ namespace fast_fs_hash {
 
    private:
     using Own = std::pair<std::string, GitRefValue>;
+    /** What git puts before a name to find its ref, in order; the last with REMOTE_HEAD after it. */
+    static constexpr std::array<std::string_view, 6> RULES{
+      "", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"
+    };
+    static constexpr std::string_view REMOTE_HEAD = "/HEAD";
     static constexpr int MAX_SYMBOLIC = 5;  // refs git reads along a chain of symbolic ones
 
     bool linked_() const noexcept { return this->gitDir_ != this->commonDir_; }

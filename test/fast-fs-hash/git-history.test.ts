@@ -129,31 +129,21 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
     expect(git.open(dir).resolveSync([first, first.slice(0, 7)])).toEqual([first, head]);
   });
 
-  it("leaves the forms that read a log, the index, messages or the working directory to git", () => {
-    const { dir, first } = names(formats);
+  it("leaves the forms that read a log or messages to git", () => {
+    const dir = names(formats).dir;
     const revisions = [
       "HEAD@{0}",
       "@{1}",
-      "main@{u}",
-      "@{upstream}",
       "@{-1}",
       "main@{1 day ago}",
       "main@{2020-01-01 10:00:00}:a",
-      "v1^{}:r@{1}",
-      "HEAD^{tree}:x{y}",
-      "HEAD^{}x}",
+      "HEAD@{0}~1",
+      // git takes these braces for the log's where the type is none the commit leads to
+      "@{0}^{blob}",
+      "HEAD@{0^{blob}",
       ":/one",
-      ":top",
-      ":0:top",
       "HEAD^{/one}",
       "HEAD^{/a:b}",
-      "HEAD:./a",
-      "HEAD:../a",
-      `${first}0`,
-      `${first}f^0`,
-      `v1-2-g${first.slice(0, 8)}`,
-      `x-g${first.slice(0, 8)}`,
-      `v1-2-g${first.slice(0, 8)}^0`,
     ];
     expect(git.open(dir).resolveSync(revisions)).toEqual(revisions.map(() => undefined));
   });
@@ -188,14 +178,7 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
     const told = git.run(dir, ["cat-file", "--batch-check=%(objectname)"], revisions.join("\n")).toString().trim();
     const expected = told.split("\n").map((line) => (line.includes(" ") ? null : line));
     expect(expected.filter((id) => id !== null).length).toBeGreaterThan(10);
-    for (const [i, id] of git.open(dir).resolveSync(revisions)!.entries()) {
-      const revision = revisions[i]!;
-      expect(id ?? null, revision).toBe(expected[i]);
-      // git fails at several that fit, which is not the same as none: f1 is in no such tree
-      if (!revision.includes(":f1") && expected[i] === null) {
-        expect(id, revision).toBeUndefined();
-      }
-    }
+    expect(git.open(dir).resolveSync(revisions)).toEqual(expected);
     const commit = shared.find((digits) => expected[revisions.indexOf(`${digits}^0`)])!;
     expect(git.open(dir).logSync({ from: commit })).toEqual(git.lines(dir, "log", "--format=%H", commit));
     const counts = git.line(dir, "rev-list", "--left-right", "--count", `${commit}...b499`).split("\t").map(Number);

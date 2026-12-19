@@ -716,29 +716,33 @@ export class GitRepository {
   }
 
   /**
-   * The full object id `id` as `git rev-parse --short` prints it, in lower case: its first digits, as many as
+   * The id `revision` names as `git rev-parse --short` prints it, in lower case: its first digits, as many as
    * `core.abbrev` asks (unset: as git takes for the number of objects there are, 7 at least), and more while another
-   * object of the repository starts with them. The object need not exist. `null` also where `id` is not a full object
-   * id, the config cannot be read as {@link config} reads it, an objects folder cannot be read, or git's versions count
-   * the objects apart. {@link resolve} reads such an id back.
+   * object of the repository starts with them. The object of a full id need not exist. `null` where {@link resolve}
+   * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
+   * {@link config} reads it, an objects folder cannot be read, or git's versions count the objects apart.
    */
-  public async shortId(id: string, options?: GitShortIdOptions): Promise<string | null> {
-    const short = await gitShortId(this.#native, ...this.#shortIdArgs(id, options));
+  public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
+    const short = await gitShortId(this.#native, ...this.#shortIdArgs(revision, options));
     return short && short.toString("latin1");
   }
 
   /** {@link shortId} on the JS thread. */
-  public shortIdSync(id: string, options?: GitShortIdOptions): string | null {
-    const short = gitShortIdSync(this.#native, ...this.#shortIdArgs(id, options));
+  public shortIdSync(revision: string, options?: GitShortIdOptions): string | null {
+    const short = gitShortIdSync(this.#native, ...this.#shortIdArgs(revision, options));
     return short && short.toString("latin1");
   }
 
   /**
    * The full id of the object each of `revisions` names, as `git rev-parse --verify` reads one: a ref, a full or short
-   * id, `HEAD~2`, `v1^{commit}`, `main:packages/a` ({@link shortId} goes the other way, from a full id to its first
-   * digits). A full id alone stands for itself, its object there or not. Of each, `null`: there is no such object;
-   * `undefined`: only git can tell, as for `@{1}`, `:/text`, `HEAD:./a`, a short id of several objects, or an object
-   * that does not read.
+   * id, `HEAD~2`, `v1^{commit}`, `main@{upstream}`, `main@{push}`, `v1-2-g1a2b3c4` (as `git describe` names a commit),
+   * `main:packages/a`, `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other
+   * way, to an id's first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git
+   * names no object by it, as a short id of several; `undefined`: only git can tell, as for `@{1}` or `@{-1}`, which
+   * read a reflog, `:/text`, or an object or an index that does not read. `@{upstream}`, `@{push}` and a short id of
+   * several objects are `undefined` also where the config cannot be read as {@link config} reads it, the first two
+   * where the remote is one of `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL
+   * of it has an `@`.
    *
    * `null` for the whole, here and in each method that takes a revision ({@link diff} answers without `mergeBase` where
    * commits are grafted, `from` and a revision `to` left out or full ids, and where a graft or shallow file is named,
@@ -953,9 +957,10 @@ export class GitRepository {
     ];
   }
 
-  #shortIdArgs(id: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
+  #shortIdArgs(revision: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
     const length = options?.length;
-    return [id, length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0))];
+    const digits = length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
+    return [revision, digits, this.#env.historyElsewhere];
   }
 
   /** What each call about revisions starts with. */

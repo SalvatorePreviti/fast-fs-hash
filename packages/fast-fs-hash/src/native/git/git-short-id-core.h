@@ -1,5 +1,5 @@
 /**
- * git-short-id-core.h — an object id as git rev-parse --short prints it, without a git process.
+ * git-short-id-core.h — the id a revision names as git rev-parse --short prints it, without a git process.
  */
 
 #ifndef _FAST_FS_HASH_GIT_SHORT_ID_CORE_H
@@ -8,6 +8,7 @@
 #include "git/git-config-core.h"
 #include "git/git-objects-core.h"
 #include "git/git-repository-core.h"
+#include "git/git-revision-core.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -20,8 +21,9 @@
 namespace fast_fs_hash {
 
   struct GitShortIdOptions {
-    std::string id;
+    std::string revision;
     uint32_t length = 0;  // the least digits asked for; 0: core.abbrev's
+    bool historyElsewhere = false;  // as GitDiffOptions': only a full id answers
   };
 
   /** core.abbrev as a count of digits into `digits`, 0 for git's own scale; false where git refuses it. */
@@ -53,15 +55,22 @@ namespace fast_fs_hash {
     return taken;
   }
 
-  /** The first digits of options' id that name no other object of its repository into `out`; false where only git can
-   *  tell. */
+  /** The first digits of the id options' revision names that start no other object's of its repository into `out`;
+   *  false where it names none or only git can tell. */
   inline bool git_short_id_run(GitRepository & repository, const GitShortIdOptions & options, std::string & out) {
     GitRepositoryObjects objects;
     uint8_t oid[GIT_OID_MAX];
     const std::shared_ptr<const GitSettings> settings = git_config_run(repository, GitConfigFiles::ALL);
-    // An id is as short whatever object git reads for it: refs/replace is not asked
-    if (!objects.open(repository, settings, false) || !objects.id(options.id, oid)) {
+    // A full id is as short whatever object git reads for it: refs/replace is not asked
+    const bool full = settings != nullptr && git_parse_oid_(options.revision, settings->oidSize(), oid);
+    if ((!full && options.historyElsewhere) || !objects.open(repository, settings, !full)) {
       return false;
+    }
+    if (!full) {
+      GitRevisions revisions(repository, objects);
+      if (!revisions.open() || revisions.resolve(options.revision, oid) != GitFound::YES) {
+        return false;
+      }
     }
     const size_t most = objects.oidSize * 2;
     size_t digits = 0;

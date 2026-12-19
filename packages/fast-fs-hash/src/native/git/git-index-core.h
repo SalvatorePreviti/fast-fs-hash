@@ -239,6 +239,16 @@ namespace fast_fs_hash {
       return at != nullptr && (at->stage == 0 || at->stage == 2) ? at : nullptr;
     }
 
+    /** The entry of the file `name` at `stage`; null for none, or where it is in a folder held as one entry. */
+    const Entry * at(std::string_view name, uint8_t stage) const noexcept {
+      auto entry = std::ranges::lower_bound(this->entries_, name, {}, &Entry::text);
+      while (entry != this->entries_.end() && entry->text() == name && entry->stage != stage) {
+        ++entry;
+      }
+      return entry != this->entries_.end() && entry->text() == name && entry->mode != GIT_MODE_FOLDER ? &*entry
+                                                                                                      : nullptr;
+    }
+
     /** The entry git reads in place of the rules file `name`, as copyOf but for a conflict, which has none. */
     const Entry * fileOf(std::string_view name) const noexcept {
       const Entry * const at = this->first_(name);
