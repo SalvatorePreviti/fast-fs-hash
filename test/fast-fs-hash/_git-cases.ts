@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type {
@@ -179,6 +179,39 @@ export class GitCases {
   /** Stores `text` as a blob, and gives its id. */
   public blob(dir: string, text: string | Buffer): string {
     return this.gitIn(dir, text, "hash-object", "-w", "--no-filters", "--stdin");
+  }
+
+  /** Puts `rows` on disk and in the index, with no stat git could trust, and commits the index. */
+  public stage(
+    dir: string,
+    rows: readonly (readonly [name: string, indexed: string | Buffer, onDisk: string | Buffer])[],
+  ): void {
+    const texts = [...new Set(rows.map((row) => row[1]))];
+    const held = `${this.dir}/blobs`;
+    this.puts(held, Object.fromEntries(texts.map((text, i) => [String(i), text])));
+    const ids = this.git(dir, "hash-object", "-w", "--no-filters", ...texts.map((_, i) => `${held}/${i}`)).split("\n");
+    rmSync(held, { recursive: true });
+    const idOf = new Map(texts.map((text, i) => [text, ids[i]]));
+    const info = rows.map(([name, indexed]) => `100644 ${idOf.get(indexed)}\t${name}\0`);
+    this.gitIn(dir, info.join(""), "update-index", "-z", "--index-info");
+    this.git(dir, "commit", "-q", "-m", "c"); // which records the stat of a file on disk that is its entry's
+    this.puts(dir, Object.fromEntries(rows.map(([name, , onDisk]) => [name, onDisk])));
+  }
+
+  /** Expects git's status of `names`, and its hunks for what changes; gives how many are of each status. */
+  public async expectSame(dir: string, names: readonly string[], env: Env = this.env) {
+    const index = readFileSync(`${dir}/.git/index`);
+    const ours = this.repository(dir, env).statusSync(names.map((name) => `${dir}/${name}`));
+    const says = await this.states(dir, names, false, env);
+    if (says === null) {
+      throw new Error(this.failure);
+    }
+    writeFileSync(`${dir}/.git/index`, index); // git diff writes the stats it found, and nothing is compared after
+    const wrong = names.flatMap((name, i) => (ours[i] === says[i] ? [] : [[name, says[i], ours[i]]]));
+    expect(wrong, "[name, git's, ours]").toEqual([]);
+    await this.expectDiff(dir, { format: "hunks" }, { env });
+    const count = (state: string) => says.filter((each) => each === state).length;
+    return { clean: count("clean"), modified: count("modified") };
   }
 
   public repository(root: string, env: Env = this.env): GitRepository {
@@ -387,7 +420,7 @@ export class GitCases {
     flags: readonly string[],
     { root = dir, env = this.env }: Asked,
   ): Promise<string | null> {
-    // From a copy of the index: git diff rewrites it where only a file's stat moved, GIT_OPTIONAL_LOCKS=0 or not
+    // From a copy of the index, locked: else git diff, its answer given, refreshes it, which may fail at a filter
     const own = options.to === undefined ? await this.#copied(dir, env, options.untracked === true) : env;
     return (await this.ask(root, diffArgs(options, flags), own))?.toString("latin1") ?? null;
   }
@@ -408,16 +441,16 @@ export class GitCases {
     if (existsSync(index)) {
       cpSync(index, copy, { preserveTimestamps: true }); // the files as new as the index are told by its time
     }
-    if (!untracked) {
-      return own;
-    }
-    const names = (await this.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], own))!.toString();
+    const names = untracked
+      ? (await this.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], own))!.toString()
+      : "";
     if (names !== "") {
       const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add"];
       const literal = Object.fromEntries(Object.entries(own).filter(([key]) => !key.endsWith("_PATHSPECS")));
       const added = await this.ask(dir, [...add, "--pathspec-from-file=-", "--pathspec-file-nul"], literal, names);
       expect(added, "git add --intent-to-add").not.toBeNull();
     }
+    writeFileSync(`${copy}.lock`, "");
     return own;
   }
 

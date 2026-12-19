@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -62,7 +63,7 @@ namespace fast_fs_hash {
   /** Either git diff's whole answer (run), or the renames git status finds in the work tree (pair). */
   class GitWorkDiff : NonCopyable {
    public:
-    /** Some of files_. */
+    /** Some of turns_. */
     struct Task {
       uint32_t low = 0;
       uint32_t high = 0;
@@ -81,20 +82,24 @@ namespace fast_fs_hash {
         return false;
       }
       this->list_();
-      if (!this->readFiles_()) {
+      if (!this->readFiles_(Step::COMPARE, this->filesOf_(false)) || !this->name_()) {
         return false;
       }
       this->settle_();
-      return git_diff_write_(
+      const bool told = git_diff_write_(
         this->repository_,
         this->work_.objects(),
         this->options_,
         config,
         this->changes_,
         this->reader_(),
+        [this](std::span<const uint32_t> written) {
+          return this->count_(written);
+        },
         &this->pool_,
         out
       );
+      return told && !this->rereads_();
     }
 
     /** Whether run() failed at a file that was another than when it was first asked: a new run may tell. */
@@ -111,7 +116,7 @@ namespace fast_fs_hash {
       if (!this->pairs_()) {
         return true;
       }
-      if (!this->readFiles_()) {
+      if (!this->readFiles_(Step::COMPARE, this->filesOf_(false)) || !this->name_()) {
         return false;
       }
       const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
@@ -121,9 +126,13 @@ namespace fast_fs_hash {
           record.status = 'U';  // it takes a deleted file as an added one does, and is told as unmerged
         }
       }
-      if (!git_diff_renames_(
-            this->repository_, this->work_.objects(), this->options_, this->changes_, this->reader_()
-          )) {
+      const bool unread = this->work_.judge(0).refuses();
+      if (
+        !git_diff_renames_(
+          this->repository_, this->work_.objects(), this->options_, unread, this->changes_, this->reader_()
+        ) ||
+        this->rereads_()
+      ) {
         return false;
       }
       for (size_t i = 0; i < this->changes_.list.size(); ++i) {
@@ -149,12 +158,13 @@ namespace fast_fs_hash {
       }
       GitEntryJudge & judge = this->work_.judge(thread);
       for (uint32_t i = task.low; i < task.high && !this->failed_.load(std::memory_order_relaxed); ++i) {
-        bool read = this->readFile_(judge, this->files_[i]);
-        for (int reads = 1; !read && judge.moved && reads < GitEntryJudge::READS_MAX; ++reads) [[unlikely]] {
-          read = this->readFile_(judge, this->files_[i]);
+        if (this->readSettled_(judge, this->files_[this->turns_[i]])) {
+          continue;
         }
-        if (!read) {
-          this->moved_.store(this->moved() || judge.moved, std::memory_order_relaxed);
+        if (judge.deferred) {
+          const std::scoped_lock lock(this->readLock_);
+          this->later_.push_back(i);
+        } else {
           this->failed_.store(true, std::memory_order_relaxed);
         }
       }
@@ -165,12 +175,21 @@ namespace fast_fs_hash {
 
     using Crew = WalkCrew<GitWorkDiff, Task, 5>;
 
+    /** What git reads the files for, one after the other, each in an order of its own: a filter's program is asked in
+     *  that order, as it may give up at one for all after it. */
+    enum class Step : uint8_t {
+      COMPARE,  // each file's mode; of one mode with the old side, what it holds
+      NAME,  // the added files' ids, to find renames
+      COUNT,  // the lines of those written
+    };
+
     /** A change whose new side is a file on disk. */
     struct File {
       uint32_t record;
       uint32_t mode;  // its index entry's, 0 for none
       bool compared;  // the old side's content may be its own: then it is no change
       bool lost;  // git fails to read that side
+      bool counted = false;  // its content is read: its count asks nothing more of it
     };
 
     const GitSettings & settings_() { return *this->work_.objects().settings; }
@@ -360,6 +379,7 @@ namespace fast_fs_hash {
         }
       } else if (letter != ' ') {
         this->addFile_(name, staged, old, entry.mode);
+        this->files_.back().compared = this->files_.back().compared || letter == GitChanges::COMPARED;
       } else if (staged != nullptr) {
         this->addStaged_(*staged);
       }
@@ -479,70 +499,151 @@ namespace fast_fs_hash {
       others(nullptr);
     }
 
-    /** files_ from the disk, over the crew. */
-    bool readFiles_() {
-      if (this->files_.empty()) {
+    /** Whether a file was held against others for a rename by a text whose program gave up since. git may read such a
+     *  one as it is, between two of those others too, by which it finds other renames and counts other lines: not
+     *  followed. */
+    bool rereads_() const {
+      return std::ranges::any_of(this->changes_.list, [this](const GitDiffRecord & record) {
+        return record.likened && this->outlived_(record);
+      });
+    }
+
+    /** GitFilterPrograms::outlived, of `record`'s file. */
+    bool outlived_(const GitDiffRecord & record) const {
+      return record.cleaned != 0 && this->cleanings_[record.cleaned - 1].filtered &&
+        this->work_.programs().outlived(std::string(this->changes_.nameOf(record)));
+    }
+
+    /** Of files_, all, or (`added`) those with no old side. */
+    std::vector<uint32_t> filesOf_(bool added) const {
+      std::vector<uint32_t> files;
+      for (uint32_t i = 0; i < this->files_.size(); ++i) {
+        if (!added || this->changes_.list[this->files_[i].record].fromMode == 0) {
+          files.push_back(i);
+        }
+      }
+      return files;
+    }
+
+    /** The ids of the added files, where git hashes them to find renames. */
+    bool name_() { return !this->pairs_() || this->readFiles_(Step::NAME, this->filesOf_(true)); }
+
+    /** Whether the lines of `written`, changes in the order git writes them, can be counted, the files there read. */
+    bool count_(std::span<const uint32_t> written) {
+      std::vector<uint32_t> files;
+      for (const uint32_t record : written) {
+        const auto at = std::ranges::lower_bound(this->files_, record, {}, &File::record);
+        if (at != this->files_.end() && at->record == record && !at->counted) {
+          files.push_back(static_cast<uint32_t>(at - this->files_.begin()));
+        }
+      }
+      return this->readFiles_(Step::COUNT, std::move(files));
+    }
+
+    /** `files`, of files_, read for `step` over the crew, but those a program must tell, by one thread in the order
+     *  given. */
+    bool readFiles_(Step step, std::vector<uint32_t> files) {
+      if (files.empty()) {
         return true;
       }
+      this->step_ = step;
+      this->turns_ = std::move(files);
+      this->later_.clear();
       this->crew_ = new Crew(this->pool_, *this);  // gone with its last thread
-      this->crew_->run({Task{.low = 0, .high = static_cast<uint32_t>(this->files_.size())}});
-      return !this->failed_.load(std::memory_order_relaxed);
+      this->crew_->run({Task{.low = 0, .high = static_cast<uint32_t>(this->turns_.size())}});
+      if (this->failed_.load(std::memory_order_relaxed)) {
+        return false;
+      }
+      std::ranges::sort(this->later_);
+      GitEntryJudge & judge = this->work_.judge(0);
+      judge.asks = true;
+      const bool told = std::ranges::all_of(this->later_, [&](uint32_t i) {
+        return this->readSettled_(judge, this->files_[this->turns_[i]]);
+      });
+      judge.asks = false;
+      return told;
+    }
+
+    /** readFile_, again while the file moves; false with `judge.deferred` where a program is to tell it. */
+    bool readSettled_(GitEntryJudge & judge, File & file) {
+      for (int reads = 1;; ++reads) {
+        if (this->readFile_(judge, file)) {
+          return true;
+        }
+        if (!judge.moved || reads == GitEntryJudge::READS_MAX) {
+          this->moved_.store(this->moved() || judge.moved, std::memory_order_relaxed);
+          return false;
+        }
+      }
     }
 
     /** Whether git, to find renames, hashes every file added. */
     bool pairs_() const noexcept { return this->options_.detect != GitDetect::NONE && this->adds_ && this->deletes_; }
 
-    /** The new side of `file`'s record, its id where git or the counts need it; its status is left 0 where it is the
-     *  old one. */
-    bool readFile_(GitEntryJudge & judge, const File & file) {
+    /** What step_ asks of `file`: the new side of its record, whose status is left 0 where it is the old one. */
+    bool readFile_(GitEntryJudge & judge, File & file) {
       GitDiffRecord & record = this->changes_.list[file.record];
       const std::string path = this->pathOf_(record);
       GitWorkStat st;
       const uint8_t code = git_status_lstat_(path, judge.folders, st, nullptr);
+      const uint32_t mode = git_work_mode_(st, file.mode, this->settings_().config);
       // Gone, or another kind, since it was listed; what cannot be told will not be at another look
-      judge.moved = code != GIT_STATUS_CLEAN && code != GIT_STATUS_DENIED && code != GIT_STATUS_UNKNOWN;
-      if (code != GIT_STATUS_CLEAN) {
+      judge.moved = code != GIT_STATUS_CLEAN ? code != GIT_STATUS_DENIED && code != GIT_STATUS_UNKNOWN
+                                             : this->step_ != Step::COMPARE && mode != record.toMode;
+      judge.deferred = false;
+      if (code != GIT_STATUS_CLEAN || judge.moved) {
         return false;
       }
-      record.toMode = git_work_mode_(st, file.mode, this->settings_().config);
-      record.size = st.size;
-      record.disk = true;
-      const bool compared = file.compared && record.fromMode == record.toMode;
-      const bool named = record.fromMode == 0 && this->pairs_();
-      if (compared && file.lost) {
-        return false;
-      }
-      if (st.other) [[unlikely]] {
-        if (record.fromMode == record.toMode && git_is_empty_blob_(record.from, this->work_.objects().oidSize)) {
+      const size_t oidSize = this->work_.objects().oidSize;
+      if (this->step_ == Step::COMPARE) {
+        record.toMode = mode;
+        record.size = st.size;
+        record.disk = true;
+        record.unnamed = true;
+        const bool one = record.fromMode == mode;
+        if (st.other && one && git_is_empty_blob_(record.from, oidSize)) [[unlikely]] {
           return true;  // of no size, it is empty to git, which fails at what else it would read there
         }
-        record.status = git_diff_status_(record.fromMode, record.toMode);
-        return !named && !git_diff_counts_(this->options_.format);
-      }
-      if (compared || named || git_diff_counts_(this->options_.format)) {
-        GitEntryJudge::Blob blob;
-        const size_t oidSize = this->work_.objects().oidSize;
-        if (!judge.blob(path, st, blob)) {
-          return false;
-        }
-        // git compares the contents, the old one as it reads it
-        if (compared && std::memcmp(blob.oid, this->work_.objects().store->real(record.from), oidSize) == 0) {
+        if (st.other || !one || !file.compared) {
+          record.status = git_diff_status_(record.fromMode, mode);
           return true;
         }
-        std::memcpy(record.to, blob.oid, oidSize);
-        record.unnamed = !named;
-        record.size = blob.size;
-        if (blob.how != GitCleaning() && !this->keepCleaning_(blob.how, st.size, record)) {
+        if (file.lost) {
           return false;
         }
+      } else if (st.other) [[unlikely]] {
+        return false;
       }
-      record.status = git_diff_status_(record.fromMode, record.toMode);
-      return true;
+      GitEntryJudge::Blob blob;
+      if (st.size == 0) {
+        this->nameBlob_({}, blob.oid);  // whatever a filter makes of it
+        GitEntryJudge::Blob asked;  // its count asks that all the same, and fails where it does
+        if (this->step_ == Step::COUNT ? !judge.blob(path, st, asked) : judge.refuses()) {
+          return false;
+        }
+      } else if (!judge.blob(path, st, blob)) {
+        return false;
+      }
+      // git compares the contents, the old one as it reads it
+      if (
+        this->step_ == Step::COMPARE &&
+        std::memcmp(blob.oid, this->work_.objects().store->real(record.from), oidSize) == 0
+      ) {
+        return true;
+      }
+      std::memcpy(record.to, blob.oid, oidSize);
+      record.unnamed = record.unnamed && this->step_ != Step::NAME;
+      record.size = blob.size;
+      if (this->step_ == Step::COMPARE) {
+        record.status = git_diff_status_(record.fromMode, mode);
+      }
+      file.counted = st.size != 0;
+      return blob.how == GitCleaning() || this->keepCleaning_(blob.how, st.size, record);
     }
 
     /** How `record`'s file of `bytes` bytes is converted, for readBlob_; false where only git can tell. */
     bool keepCleaning_(const GitCleaning & how, uint64_t bytes, GitDiffRecord & record) {
-      const std::scoped_lock lock(this->cleaningsLock_);
+      const std::scoped_lock lock(this->readLock_);
       size_t at = 0;
       while (at < this->cleanings_.size() && this->cleanings_[at] != how) {
         ++at;
@@ -560,9 +661,21 @@ namespace fast_fs_hash {
         GitDiffRecord & record = this->changes_.list[i];
         record.unnamed = record.fromMode != 0 || !this->pairs_();
       }
-      std::erase_if(this->changes_.list, [](const GitDiffRecord & record) noexcept {
+      const auto none = [](const GitDiffRecord & record) noexcept {
         return record.status == 0;
+      };
+      std::erase_if(this->files_, [&](const File & file) {
+        return none(this->changes_.list[file.record]);
       });
+      uint32_t gone = 0;  // of the records before the next file's
+      uint32_t at = 0;
+      for (File & file : this->files_) {
+        for (; at < file.record; ++at) {
+          gone += none(this->changes_.list[at]) ? 1 : 0;
+        }
+        file.record -= gone;
+      }
+      std::erase_if(this->changes_.list, none);
     }
 
     /** The file of `record`, a link's target, still of the id it was given; of a submodule, the text git compares, of
@@ -582,9 +695,10 @@ namespace fast_fs_hash {
       }
       if (
         record.cleaned == 0 ? !readBytes_(path, bytes.get(), size)
-                            : !GitCleaner(path, this->cleanings_[record.cleaned - 1]).read(bytes.get(), size)
+                            : !this->readCleaned_(record, path, bytes.get(), size)
       ) {
-        this->moved_.store(true, std::memory_order_relaxed);  // it was read once, for its id
+        // It was read once, for its id; a text not kept is gone with its program, however often it is read
+        this->moved_.store(this->moved() || !this->outlived_(record), std::memory_order_relaxed);
         return false;
       }
       const size_t oidSize = this->work_.objects().oidSize;
@@ -600,6 +714,17 @@ namespace fast_fs_hash {
         this->moved_.store(true, std::memory_order_relaxed);
       }
       return same;
+    }
+
+    /** The `size` bytes git makes of the file `path` of `record` into `bytes`. */
+    bool readCleaned_(const GitDiffRecord & record, const std::string & path, uint8_t * bytes, size_t size) {
+      const GitCleaning & how = this->cleanings_[record.cleaned - 1];
+      if (!how.filtered) {
+        return GitCleaner(path, how).read(bytes, size);
+      }
+      const GitFilterPrograms::Text text =
+        this->work_.programs().again(std::string(this->changes_.nameOf(record)), path);
+      return text != nullptr && GitCleaner(text->view(), how).read(bytes, size);
     }
 
     /** The `size` bytes of the file `path`, a link's target for a link, into `bytes`, which has one more: a longer
@@ -645,7 +770,10 @@ namespace fast_fs_hash {
     std::vector<File> files_;
     Crew * crew_ = nullptr;
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
-    std::mutex cleaningsLock_;  // while the crew runs
+    std::mutex readLock_;  // of later_ and cleanings_, while the crew runs
+    Step step_ = Step::COMPARE;
+    std::vector<uint32_t> turns_;  // of files_, those read for step_, in git's order
+    std::vector<uint32_t> later_;  // of turns_, those a filter's program is to tell
     std::vector<GitCleaning> cleanings_;  // the ways files were converted, each once: few
     bool adds_ = false;
     bool deletes_ = false;  // or has what copies are made of

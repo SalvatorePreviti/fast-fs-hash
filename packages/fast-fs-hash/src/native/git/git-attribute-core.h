@@ -11,6 +11,7 @@
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
+#include "git/git-filter-core.h"
 #include "git/git-index-core.h"
 #include "git/git-repository-core.h"
 
@@ -416,17 +417,45 @@ namespace fast_fs_hash {
   struct GitConversion {
     bool told = true;  // false: only git can tell, or it fails
     bool pointer = false;  // Git LFS's filter: a pointer stands for the content
+    /** What filters it, valid while the GitConversions lives; null: nothing. Beside `pointer`, for a file only Git LFS
+     *  tells. One of no command fails it: git asks for a filter, or fails at a `filter.*` value. */
+    const GitFilter * filter = nullptr;
+    bool driven = false;  // its filter has a config: git takes it for converted, a command or not
     std::string_view encoding;  // the one it is decoded from, valid while the GitConversions lives; empty: none
     GitLineEnds lines = GitLineEnds::KEPT;
     bool ident = false;  // `$Id: …$` becomes `$Id$`
 
     /** Whether at most its line ends change. */
-    bool linesOnly() const noexcept { return this->told && !this->pointer && this->encoding.empty() && !this->ident; }
+    bool linesOnly() const noexcept {
+      return this->told && !this->pointer && this->filter == nullptr && this->encoding.empty() && !this->ident;
+    }
   };
+
+  /** Whether git refuses the config's `key` with `value`, one of `filter.*`: it reads them all before it looks at how
+   *  its first file is converted, and fails there. */
+  inline bool git_filter_refused_(std::string_view key, const std::optional<std::string> & value) {
+    const size_t last = key.rfind('.');
+    if (!key.starts_with("filter.") || last < sizeof("filter.") - 1) {
+      return false;
+    }
+    const std::string_view name = key.substr(last + 1);
+    return name == "required" ? !git_config_truth_(value)
+                              : !value && (name == "clean" || name == "smudge" || name == "process");
+  }
 
   /** What git's add does to a path's bytes, by its attributes and config (convert.c's convert_attrs). */
   class GitConversions {
    public:
+    /** Whether git fails before it converts any file (git_filter_refused_). */
+    bool refuses() {
+      if (!this->refused_) {
+        this->refused_ = std::ranges::any_of(this->entries_.list, [](const auto & entry) {
+          return git_filter_refused_(entry.first, entry.second);
+        });
+      }
+      return *this->refused_;
+    }
+
     /** `top`, `inIndex`: GitAttributeValues'. */
     GitConversions(
       GitRepository & repository, const GitSettings & settings, const std::string & top, GitInIndex inIndex
@@ -451,10 +480,14 @@ namespace fast_fs_hash {
     /** What becomes of `path`, below the top. */
     GitConversion of(const std::string & path) {
       GitConversion how;
+      if (this->refuses()) [[unlikely]] {
+        how.filter = &REFUSED;
+        return how;
+      }
       const auto state = [this](size_t i) {
         return this->values_.state(i);
       };
-      if (!this->values_.resolve(path) || (isValue_(state(0)) && !this->filter_(state(0), how.pointer))) {
+      if (!this->values_.resolve(path) || (isValue_(state(0)) && !this->filter_(state(0), how))) {
         how.told = false;
         return how;
       }
@@ -477,26 +510,38 @@ namespace fast_fs_hash {
    private:
     /** The config of one filter, as convert.c's read_convert_config keeps it. */
     struct Driver {
+      bool named = false;  // by any key
       std::optional<std::string> clean;
       std::optional<std::string> process;
       bool required = false;
-      bool refused = false;  // git fails on a value
     };
 
-    /** Whether what the filter `name` does to a file is told: nothing, or Git LFS's `pointer`. */
-    bool filter_(std::string_view name, bool & pointer) {
+    static inline const GitFilter REFUSED{.command = {}, .process = false, .required = true};
+
+    /** What the filter `name` does to a file. */
+    struct Filter {
+      bool told = false;
+      bool pointer = false;
+      bool driven = false;
+      std::optional<GitFilter> program;
+    };
+
+    /** Whether what the filter `name` does to a file is told, into `how`. */
+    bool filter_(std::string_view name, GitConversion & how) {
       const auto [at, added] = this->filters_.try_emplace(std::string(name));
       if (added) {
         at->second = this->readFilter_(name);
       }
-      pointer = at->second.second;
-      return at->second.first;
+      const Filter & filter = at->second;
+      how.pointer = filter.pointer;
+      how.driven = filter.driven;
+      how.filter = filter.program ? &*filter.program : nullptr;
+      return filter.told;
     }
 
-    /** filter_'s answer, then its `pointer`. */
-    std::pair<bool, bool> readFilter_(std::string_view name) {
+    Filter readFilter_(std::string_view name) {
       if (!this->repository_.systemKnown()) {
-        return {false, false};
+        return {};
       }
       const std::string section = "filter." + std::string(name) + ".";
       Driver driver;
@@ -507,27 +552,32 @@ namespace fast_fs_hash {
           continue;
         }
         const std::string_view last = std::string_view(key).substr(section.size());
+        driver.named = true;
         if (last == "required") {
-          const std::optional<bool> truth = git_config_truth_(value);
-          driver.required = truth.value_or(false);
-          driver.refused = driver.refused || !truth;
+          driver.required = git_config_truth_(value).value_or(false);
         } else if (last == "clean" || last == "process") {
           (last == "clean" ? driver.clean : driver.process) = value;
-          driver.refused = driver.refused || !value;
-        } else if (last == "smudge") {
-          driver.refused = driver.refused || !value;  // git reads it too
         }
       }
       // git takes the process where one is set, an empty one too
       const std::string command = driver.process.value_or(driver.clean.value_or(std::string()));
-      if (driver.refused || command.empty()) {
-        return {!driver.refused && !driver.required, false};
+      Filter filter{.driven = driver.named};
+      if (command.empty()) {
+        filter.told = true;
+        if (driver.required) {
+          filter.program = REFUSED;
+        }
+        return filter;
       }
-      const bool pointer = !extended &&
+      filter.pointer = !extended &&
         (driver.process ? command == "git-lfs filter-process" || command == "git-lfs filter-process --skip"
                         : command == "git-lfs clean -- %f" || command == "git-lfs clean %f") &&
         this->installed_();
-      return {pointer, pointer};
+      if (const auto & programs = this->repository_.env.programs; programs != nullptr && programs->get() != nullptr) {
+        filter.program = {.command = command, .process = driver.process.has_value(), .required = driver.required};
+      }
+      filter.told = filter.pointer || filter.program;
+      return filter;
     }
 
     /** Whether git finds git-lfs: without it, it fails or takes the file as it is. */
@@ -572,7 +622,8 @@ namespace fast_fs_hash {
     GitRepository & repository_;
     const GitConfigEntries & entries_;
     GitLineEnds unsaid_;  // what core.autocrlf makes of a path no attribute says it of
-    std::unordered_map<std::string, std::pair<bool, bool>> filters_;  // readFilter_'s, by name
+    std::unordered_map<std::string, Filter> filters_;  // by name
+    std::optional<bool> refused_;  // refuses()'s
   };
 
   /** The state of the attribute `name` for each of `paths` (absolute, `/`-separated; one ending in `/` is a folder)

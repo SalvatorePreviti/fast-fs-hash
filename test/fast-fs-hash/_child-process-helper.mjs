@@ -26,6 +26,7 @@
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
  *   ignored-no-descriptor: prints isIgnored of a/f and a/ with no descriptor left, then of a/f with them back.
+ *   git-filter-pipe: prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE.
  *   ignored-here: prints isIgnored of each name against the working directory.
  *   watch-ref: starts a watcher and reports ready, then lets the event loop decide.
  *              Whether this process exits on its own is the assertion — keepalive
@@ -382,6 +383,16 @@ if (args.mode === "poll-threads") {
   const flush = threads() - before;
   void w.close();
   writeSync(1, `${JSON.stringify({ tick, flush })}\n`);
+}
+
+if (args.mode === "git-filter-pipe") {
+  // Node ignores the signal, until a listener is taken off: then it ends the process
+  const ignore = () => {};
+  process.on("SIGPIPE", ignore);
+  process.off("SIGPIPE", ignore);
+  const repository = new GitRepository({ root: args.dir });
+  const file = [`${args.dir}/${args.name}`];
+  console.log(JSON.stringify([repository.statusSync(file), await repository.status(file)]));
 }
 
 if (args.mode === "clone-trees") {
