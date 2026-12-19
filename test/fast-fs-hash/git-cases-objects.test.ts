@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
-import { constants, deflateRawSync } from "node:zlib";
+import { constants, deflateRawSync, deflateSync } from "node:zlib";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -57,6 +57,17 @@ function commits(...init: string[]): string {
 }
 
 const objectsOf = (dir: string) => `${dir}/.git/objects`;
+
+const blobId = (data: Buffer) => createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
+
+/** Writes the blob `data` into the objects folder `store` as a file of its own that starts with `header`; gives its
+ *  id. */
+function loose(store: string, data: Buffer, header = `blob ${data.length}\0`): string {
+  const id = blobId(data);
+  mkdirSync(`${store}/${id.slice(0, 2)}`, { recursive: true });
+  writeFileSync(`${store}/${id.slice(0, 2)}/${id.slice(2)}`, deflateSync(Buffer.concat([Buffer.from(header), data])));
+  return id;
+}
 
 describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
   const indexes = (dir: string) =>
@@ -143,6 +154,78 @@ describe("objects borrowed from another repository", () => {
     }
     cases.puts(dir, { ".git/objects/info/alternates": name(one, two, "\n", "../../../") });
     expect(await expectObjects(dir, ids)).toContainEqual(expect.any(String));
+  });
+});
+
+describe("stores that borrow from each other", () => {
+  const separator = process.platform === "win32" ? ";" : ":";
+
+  /** `count` stores of an object each, each borrowing from the next and the last from `last`. */
+  function chain(count: number, last?: number) {
+    const dir = commits();
+    const stores = Array.from({ length: count }, (_, i) => `${dir}/store${i + 1}`);
+    const ids = stores.map((store, i) => {
+      const next = i + 1 === count ? last : i + 2;
+      mkdirSync(`${store}/info`, { recursive: true });
+      if (next !== undefined) {
+        writeFileSync(`${store}/info/alternates`, `../store${next}\n`);
+      }
+      return loose(store, Buffer.from(`${i + 1}\n`));
+    });
+    return { dir, stores, ids };
+  }
+
+  // By number, the stores each place names; git goes six deep, the environment's first
+  it.each<readonly [name: string, file: number[], environment: number[], last: number | undefined, found: number]>([
+    ["a chain the file starts", [1], [], undefined, 6],
+    ["a chain the environment starts", [], [1], undefined, 6],
+    ["a cycle", [1], [], 4, 6],
+    ["a chain the environment enters further on than the file", [1], [5], undefined, 9],
+    ["a chain the file enters further on than the environment", [5], [1], undefined, 6],
+  ])("are read as deep as git reads them: %s", async (_name, inFile, inEnvironment, last, found) => {
+    const { dir, stores, ids } = chain(9, last);
+    const named = (numbers: number[]) => numbers.map((number) => stores[number - 1]!);
+    cases.puts(dir, { ".git/objects/info/alternates": named(inFile).join("\n") });
+    const env = { ...cases.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: named(inEnvironment).join(separator) };
+    const texts = ids.map((_, i) => (i < found ? `${i + 1}\n` : null));
+    expect(await expectObjects(dir, ids, env)).toEqual(texts);
+  });
+
+  it("are those before the file's first NUL", async () => {
+    const { dir, stores, ids } = chain(2);
+    writeFileSync(`${stores[0]!}/info/alternates`, "");
+    cases.puts(dir, { ".git/objects/info/alternates": `${stores[0]!}\0\n${stores[1]!}\n` });
+    expect(await expectObjects(dir, ids)).toEqual(["1\n", null]);
+  });
+});
+
+describe("an object in a file of its own", () => {
+  it("is read whatever its size", async () => {
+    const dir = cases.repo({ a: "a\n" });
+    const sizes = [0, 1, 1000, 1015, 1016, 1017, 4000, 16_300, 16_400, 65_520, 65_530, 65_540, 70_000, 300_000, 3_000_000];
+    const datas = sizes.flatMap((size) => [randomBytes(size), Buffer.alloc(size, "line\n")]);
+    const ids = datas.map((data) => loose(objectsOf(dir), data));
+    expect(cases.gitIn(dir, `${ids.join("\n")}\n`, "cat-file", "--batch-check")).toBe(
+      ids.map((id, i) => `${id} blob ${datas[i]!.length}`).join("\n"),
+    );
+    const read = cases.repository(dir).readSync(ids);
+    expect(read?.map((object) => object && blobId(object.data))).toEqual(ids);
+  });
+
+  it.each([
+    ["without a zero before its size", "blob 10\0", "0123456789"],
+    ["with one", "blob 010\0", null],
+    ["with a size and no digit", "blob \0", null],
+  ])("is read %s", async (_name, header, text) => {
+    const dir = cases.repo({ a: "a\n" });
+    const id = loose(objectsOf(dir), Buffer.from("0123456789"), header);
+    expect((await cases.ask(dir, ["cat-file", "blob", id]))?.toString() ?? null).toBe(text);
+    expect(
+      cases
+        .repository(dir)
+        .readSync([id])
+        ?.map((object) => object?.data.toString() ?? null),
+    ).toEqual([text]);
   });
 });
 

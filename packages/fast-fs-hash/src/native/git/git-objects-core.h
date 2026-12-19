@@ -36,7 +36,7 @@ namespace fast_fs_hash {
   inline constexpr size_t GIT_TREE_DEPTH_MAX =
     2048;  // core.maxTreeDepth's default: git fails on a path in more folders
   inline constexpr size_t GIT_CHAIN_MAX = 10000;  // a delta or tag chain past this is a cycle: pack.depth ends at 4095
-  inline constexpr size_t GIT_ALTERNATES_DEPTH = 5;  // git follows no deeper alternate
+  inline constexpr size_t GIT_ALTERNATES_DEPTH = 6;  // the stores in a row git follows from the first one named
 
   inline uint32_t git_load32_(const uint8_t * bytes) noexcept {
     return (static_cast<uint32_t>(bytes[0]) << 24) | (static_cast<uint32_t>(bytes[1]) << 16) |
@@ -485,13 +485,15 @@ namespace fast_fs_hash {
       ReadReplacements replacements
     ) :
       oidSize_(oidSize), readReplacements_(std::move(replacements)), inflater_(::libdeflate_alloc_decompressor()) {
-      this->addFolder_(objects, 0);
+      this->folders_.emplace_back().path = objects;
 #ifdef _WIN32
       static constexpr char SEPARATOR = ';';
 #else
       static constexpr char SEPARATOR = ':';
 #endif
+      // As git: the environment's first, which decides how deep a store named twice is
       this->addAlternates_(alternates, SEPARATOR, start, 1);
+      this->addAlternatesOf_(objects, 1);
     }
 
     ~GitObjectStore() { ::libdeflate_free_decompressor(this->inflater_); }
@@ -755,9 +757,14 @@ namespace fast_fs_hash {
         return;
       }
       this->folders_.emplace_back().path = path;
+      this->addAlternatesOf_(path, depth + 1);
+    }
+
+    void addAlternatesOf_(const std::string & folder, size_t depth) {
       std::string lines;
-      if (git_read_file_(path + "/info/alternates", lines)) {
-        this->addAlternates_(lines, '\n', path, depth + 1);
+      if (git_read_file_(folder + "/info/alternates", lines)) {
+        lines.resize(std::min(lines.find('\0'), lines.size()));  // git reads them as a C string
+        this->addAlternates_(lines, '\n', folder, depth);
       }
     }
 
@@ -1120,7 +1127,8 @@ namespace fast_fs_hash {
         for (; at < head.size() && head[at] >= '0' && head[at] <= '9' && at - digits < 18; ++at) {
           held = (held * 10) + static_cast<uint64_t>(head[at] - '0');
         }
-        if (at == digits || at == head.size() || head[at] != '\0') [[unlikely]] {
+        if (at == digits || at == head.size() || head[at] != '\0' || (head[digits] == '0' && at != digits + 1))
+          [[unlikely]] {
           return false;
         }
         ++at;
