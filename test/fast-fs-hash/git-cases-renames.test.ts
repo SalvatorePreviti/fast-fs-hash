@@ -111,6 +111,17 @@ describe("GitRepository.changes with renames", () => {
     expect(await renamed(dir)).toBe("RM a2|a|RD b2|b|M  c| R c2|c|?? a");
   });
 
+  it("tells the old name of the work tree's rename where the index has changed the new one too", async () => {
+    const dir = cases.repo({ a: text("a"), b: text("b"), c: text("c") });
+    cases.git(dir, "rm", "-q", "--cached", "b");
+    rmSync(`${dir}/b`);
+    moveOnDisk(dir, "a", "b");
+    expect(await renamed(dir)).toBe("DR b|a");
+    cases.git(dir, "mv", "c", "c2");
+    moveOnDisk(dir, "c2", "c");
+    expect(await renamed(dir)).toBe("DR b|a| R c|c2|R  c2|c");
+  });
+
   it("has an unmerged path take the file deleted that it is alike, and its own side deleted be renamed", async () => {
     const dir = await merging("1\n", { gone: text("g") });
     expect(await renamed(dir)).toBe("UU u");
@@ -147,6 +158,24 @@ describe("GitRepository.changes with renames", () => {
     expect(await renamed(dir)).toBe("C  a1|a|R  a2|a|M  b|C  b1|b| M c| C c1|c| C c2|c");
     configure(dir);
     expect(await renamed(dir)).toBe("R  a1|a|A  a2|M  b|A  b1| M c| A c1| A c2");
+  });
+
+  it("copies from the first of one content that is unused or of the same base name, deleted or not", async () => {
+    const dir = cases.repo({ "x/a": text("a"), "y/b": text("a") });
+    configure(dir, "status.renames = copies");
+    cases.puts(dir, { "x/a": "other\n", "z/a": text("a") });
+    rmSync(`${dir}/y/b`);
+    cases.git(dir, "add", "-A");
+    expect(await renamed(dir)).toBe("M  x/a|D  y/b|C  z/a|x/a");
+  });
+
+  it("answers with an added file it cannot read where none is deleted", async () => {
+    const dir = cases.repo({ a: text("a") });
+    cases.puts(dir, { n: "n\n" });
+    cases.git(dir, "add", "-N", "n");
+    rmSync(`${dir}/n`);
+    cases.puts(dir, { "n/.git": "gitdir: gone\n" });
+    expect(await renamed(dir)).toBe(" D n");
   });
 
   it("copies nothing from a file unmerged in the index but what HEAD and our side have of it", async () => {

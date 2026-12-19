@@ -168,18 +168,22 @@ namespace fast_fs_hash {
       };
     }
 
-    /** Whether git status has, in the work tree, both a file to pair and a file it may be of. */
+    /** Whether a file git status tells by this `letter` may be one to rename (or copy) from. */
+    bool gives_(char letter) const noexcept {
+      return letter == 'D' || (this->options_.detect == GitDetect::COPIES && letter != ' ' && letter != 'A');
+    }
+
+    /** Whether git status has, in the work tree, both a file to pair and a file it may be of: else none is read. */
     bool pairable_() const {
       const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
       const std::vector<uint32_t> & asked = this->work_.asked();
       const std::vector<char> & letters = this->work_.letters();
-      const bool copies = this->options_.detect == GitDetect::COPIES;
       bool adds = false;
       bool sources = false;
       for (size_t i = 0; i < asked.size() && !(adds && sources); ++i) {
         const bool unmerged = entries[asked[i]].stage != 0;  // on disk or gone
         adds = adds || unmerged || letters[i] == 'A';
-        sources = sources || unmerged || letters[i] == 'D' || (copies && letters[i] != ' ' && letters[i] != 'A');
+        sources = sources || unmerged || this->gives_(letters[i]);
       }
       return adds && sources && this->options_.detect != GitDetect::NONE;
     }
@@ -190,7 +194,6 @@ namespace fast_fs_hash {
       const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
       const std::vector<uint32_t> & asked = this->work_.asked();
       const std::vector<char> & letters = this->work_.letters();
-      const bool copies = this->options_.detect == GitDetect::COPIES;
       bool there = false;  // an unmerged path's
       for (uint32_t i = 0; i < asked.size(); ++i) {
         const GitIndexTable::Entry & entry = entries[asked[i]];
@@ -209,7 +212,7 @@ namespace fast_fs_hash {
           }
           continue;
         }
-        if (letter == 'D' || (copies && letter != ' ')) {
+        if (this->gives_(letter)) {
           GitDiffRecord & record = this->add_(entry.text(), nullptr, &entry);
           record.status = letter;
           record.toMode = letter == 'D' ? 0 : entry.mode;

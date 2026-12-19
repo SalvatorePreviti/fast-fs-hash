@@ -232,8 +232,8 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Files of one content: each added one takes, of the next hundred, the first source not used yet and of its base
-     *  name, else the first not used, else (a copy) the first of its base name, else the first. */
+    /** Files of one content: each added one takes, of the next hundred, the first source both not used yet and of its
+     *  base name, else the first that is either, else (a copy) the first. */
     void matchSame_() {
       const size_t size = this->store_.oidSize();
       const auto less = [&](const uint8_t * left, const uint8_t * right) noexcept {

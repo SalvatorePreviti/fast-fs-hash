@@ -533,9 +533,9 @@ export class GitRepository {
    *   `.gitmodules`;
    * - `status.showUntrackedFiles`, whatever `untracked` says, is none of `normal`, `all` and a boolean; or git refuses
    *   a `renames` or `renameLimit` of `status` or `diff`, whatever `renames` says;
-   * - with `renames`, where files deleted are to be compared with added ones: an added or unmerged one that cannot be
-   *   read or of which only git can tell what it converts to, an object missing, or, of a file with CRLF line ends, a
-   *   `diff` attribute as for {@link diff};
+   * - with `renames`, where files deleted (for copies, or changed) are to be compared with added ones: an added or
+   *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, or, of a
+   *   file with CRLF line ends, a `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read; or, unless the environment sets `GIT_NO_REPLACE_OBJECTS`, the
    *   repository replaces objects (`git replace`);
    * - the environment has git read other refs, objects or attributes.
@@ -656,13 +656,12 @@ export class GitRepository {
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
-   * patterns order the changes as git's, `diff.algorithm` and `diff.submodule`, whose values git refuses give `null` in
-   * every format, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
-   * `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for `"hunks"`
-   * `diff.indentHeuristic` and `diff.submodule`. Two trees cost
-   * what their change costs, as folders equal on both sides are not read; the index is read whole, and against the
-   * work tree each file it has is asked for its stat. Counting lines reads both sides of each change listed, on
-   * several threads.
+   * patterns order the changes as git's, `diff.algorithm`, `diff.submodule`, `diff.renames` and `diff.renameLimit`,
+   * whose values git refuses give `null` in every format, `diff.<driver>.binary` and, by the formats that count,
+   * `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for
+   * `"hunks"` `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs, as folders equal on
+   * both sides are not read; the index is read whole, and against the work tree each file it has is asked for its stat.
+   * Counting lines reads both sides of each change listed, on several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -670,11 +669,12 @@ export class GitRepository {
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
-   * - git fails on an entry of `diff.orderFile`, `diff.algorithm` or `diff.submodule` the config files read here hold
-   *   (any entry bare, `diff.algorithm` naming none git has, `diff.orderFile` an `:(optional)` path whose stat fails
-   *   but for its absence), or on the last `diff.orderFile` naming no file git reads, where a change is found; also
-   *   where an entry of `diff.orderFile` is from the home or git's install folder, or relative with no work tree.
-   *   Git's failure on the other `diff.*` values it refuses is not checked;
+   * - git fails on an entry of `diff.orderFile`, `diff.algorithm`, `diff.submodule`, `diff.renames` or
+   *   `diff.renameLimit` the config files read here hold (any entry bare but of `diff.renames`, `diff.algorithm` naming
+   *   none git has, `diff.orderFile` an `:(optional)` path whose stat fails but for its absence), or on the last
+   *   `diff.orderFile` naming no file git reads, where a change is found; also where an entry of `diff.orderFile` is
+   *   from the home or git's install folder, or relative with no work tree. Git's failure on the other `diff.*` values
+   *   it refuses is not checked;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or one to be read, or the list itself, is over 512 MB;
    * - the repository replaces objects (`git replace`) or the environment sets `GIT_REPLACE_REF_BASE`, both unless it
@@ -682,7 +682,6 @@ export class GitRepository {
    *   `GIT_OBJECT_DIRECTORY`;
    * - the environment sets `GIT_REFERENCE_BACKEND`; or `GIT_GRAFT_FILE` or `GIT_SHALLOW_FILE`, and `mergeBase` is
    *   asked or a side is no full id of the repository's hash;
-   * - git refuses `diff.renames` or `diff.renameLimit`, which tell nothing else here;
    * - `filter` holds letters of both cases, which git's versions read apart;
    * - a name in `folders` is empty, absolute, or leads out of the top by `..`; on macOS, also one whose letters are
    *   apart from their accents, as git joins them;
