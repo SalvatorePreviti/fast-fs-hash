@@ -106,6 +106,7 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     const id = cases.git(dir, "rev-parse", "HEAD");
     const linked = `${dir}-linked`;
     cases.git(dir, "worktree", "add", "-q", linked);
+    cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${id},module`);
     const record = `.git/worktrees/${basename(linked)}`;
     const from = (file: string, head: string, ask: (repository: GitRepository) => unknown, root = dir) => {
       const path = `${dir}/${file}`;
@@ -130,6 +131,7 @@ describe("GitRepository over files of sizes rare or damaged", () => {
       alternates: from(".git/objects/info/alternates", "/none\n", (git) => git.resolveSync(["1234567"])),
       grafts: from(".git/info/grafts", `${id}\n`, (git) => git.logSync()),
       shallow: from(".git/shallow", `${id}\n`, (git) => git.logSync()),
+      modules: from(".gitmodules", "[submodule]\n", (git) => git.changesSync()),
     }).toEqual({
       config: null,
       configInfo: null,
@@ -140,7 +142,9 @@ describe("GitRepository over files of sizes rare or damaged", () => {
       alternates: [undefined],
       grafts: null,
       shallow: null,
+      modules: null,
     });
+    expect(open(dir).changesSync()).not.toBeNull();
     expect(open(dir).logSync()).toEqual([id]);
     expect(open(dir).worktreesSync()).toHaveLength(2);
   });
