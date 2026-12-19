@@ -586,6 +586,7 @@ namespace fast_fs_hash {
 
   /** Where git is as it reads a repository's config. */
   struct GitConfigStart {
+    bool linked = false;  // GitDirs::linked: core.bare and core.worktree of the shared config are the main work tree's
     std::string folder;  // a relative path of GitEnv's starts there; empty: none is one
     std::string gitDir;  // the git directory as git is given it, maybe relative; empty: by its realpath alone
     const std::string * root = nullptr;  // the folder git is started in, its links followed; null: a watcher's read
@@ -1364,7 +1365,8 @@ namespace fast_fs_hash {
   ) {
     const auto own = [&] {
       git_config_read_(commonDir + "/config", config, reads, scope, GitConfigRole::REPOSITORY);
-      if (gitDir != commonDir && !config.worktreeConfig) {  // the main work tree's alone, unless it has its own file
+      const bool linked = gitDir != commonDir || (scope.start != nullptr && scope.start->linked);
+      if (linked && !config.worktreeConfig) {  // the main work tree's alone, unless it has its own file
         config.bare = false;
         config.worktree.reset();
       }

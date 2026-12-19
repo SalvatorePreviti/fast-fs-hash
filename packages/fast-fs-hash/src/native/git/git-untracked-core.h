@@ -676,7 +676,7 @@ namespace fast_fs_hash {
       if (settings == nullptr) {
         return false;
       }
-      const std::string path = this->repository_.indexFile(*settings, this->options_.indexFile);
+      const std::string path = this->repository_.indexFile(*settings, this->options_.indexFile, false);
       this->prunes_ = true;
       GitIndexTable index;  // its names are read until the walk ends
       GitIndexObjects objects(this->repository_, settings);

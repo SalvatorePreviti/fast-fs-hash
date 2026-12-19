@@ -70,7 +70,7 @@ namespace fast_fs_hash {
   inline bool git_main_bare_(const GitSettings & settings) {
     const GitPlace & place = *settings.place;
     const bool bare = settings.entries.bare.value_or(place.treeless);
-    if (bare || !place.linked()) {
+    if (bare || !place.linked) {
       return bare;
     }
     const GitEnv none;

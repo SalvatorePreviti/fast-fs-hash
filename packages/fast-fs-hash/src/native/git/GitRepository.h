@@ -34,7 +34,7 @@ namespace fast_fs_hash {
     std::string objects;  // the object store
     std::string head;  // what gitDir's HEAD holds; empty: each call reads it itself, as of a symlink
 
-    bool linked() const noexcept { return this->gitDir != this->commonDir; }
+    bool linked = false;  // commonDir is named, by a file or GIT_COMMON_DIR, gitDir itself even
 
     bool operator==(const GitDirs & other) const = default;
   };
@@ -240,7 +240,7 @@ namespace fast_fs_hash {
       settings->place = at;
       settings->entries.of = files;
       static const GitSystemFiles none;
-      GitConfigStart start{.gitDir = this->givenGitDir_(place), .root = &place.root};
+      GitConfigStart start{.linked = place.linked, .gitDir = this->givenGitDir_(place), .root = &place.root};
       start.names = [this, &place, &start](GitReads & reads) {
         return this->nameGitDir_(place, start.gitDir, reads);
       };
@@ -315,9 +315,10 @@ namespace fast_fs_hash {
       if (!place.named) {
         static const GitEnv env;
         static const GitSystemFiles none;
+        const GitConfigStart start{.linked = place.linked};
         GitConfig format;
         GitConfigEntries entries{.of = GitConfigFiles::FORMAT};
-        git_read_configs_(env, none, std::string(), format, reads, place.gitDir, place.commonDir, &entries);
+        git_read_configs_(env, none, std::string(), format, reads, place.gitDir, place.commonDir, &entries, &start);
         out.set = format.worktree.has_value();
         if (format.bare) {
           out.top.clear();
@@ -343,7 +344,10 @@ namespace fast_fs_hash {
       }
       settings.reftable = storage.reftable;
       if (!storage.folder.empty()) {
-        settings.refs = settings.reads.followed(git_path_from_(place.refs, storage.folder));
+        // git crashes on a linked work tree's, its git directory named "."
+        settings.refs = place.refs != place.gitDir && this->givenGitDir_(place) == "."
+          ? std::string()
+          : settings.reads.followed(git_path_from_(place.refs, storage.folder));
       }
       return !settings.entries.asksBranch || (!this->env.refStorage && !settings.refs && place.refs == place.commonDir);
     }
@@ -432,17 +436,17 @@ namespace fast_fs_hash {
       } else if (!this->discover_(place, root)) {
         return nullptr;
       }
-      if (
-        this->env.commonDir && !git_absolute_(*this->env.commonDir) &&
-        place.root != (place.treeless ? place.gitDir : place.top)
-      ) {
-        return nullptr;  // git reads it from the folder it starts in, then from the one it goes to
-      }
       if (this->env.workTree) {
         place.top = topAt_(inRoot_(place, *this->env.workTree), place.reads, place.gone);
         place.named = true;
         if (place.top.empty()) {
           return nullptr;
+        }
+      }
+      if (this->env.commonDir && !git_absolute_(*this->env.commonDir)) {
+        const std::string & to = place.treeless && !place.named ? place.gitDir : place.top;
+        if (place.root != to && (!place.named || watch_root_covers(to, place.root))) {
+          return nullptr;  // git reads it from the folder it starts in, then from the one it goes to
         }
       }
       if (!this->revalidate) {
@@ -467,6 +471,7 @@ namespace fast_fs_hash {
       }
       dirs.refs = git_common_dir_(dirs.gitDir, reads);
       dirs.commonDir = this->env.commonDir ? inRoot_(place, *this->env.commonDir) : dirs.refs;
+      dirs.linked = this->env.commonDir || dirs.refs != dirs.gitDir;
       if (this->env.commonDir && reads.real(dirs.commonDir) == reads.real(dirs.refs)) {
         dirs.commonDir = dirs.refs;
       }
@@ -590,7 +595,7 @@ namespace fast_fs_hash {
     const GitPlace & place = *settings->place;
     out.top = settings->top;
     out.gitDir = git_realpath_(place.gitDir);
-    out.commonDir = place.linked() ? git_realpath_(place.commonDir) : out.gitDir;
+    out.commonDir = place.linked ? git_realpath_(place.commonDir) : out.gitDir;
     out.bare = out.top.empty() && !place.named && settings->entries.bare.value_or(place.treeless);
     out.sha256 = settings->config.sha256;
     return true;
