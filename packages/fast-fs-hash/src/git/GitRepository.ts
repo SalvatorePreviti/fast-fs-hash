@@ -235,7 +235,8 @@ const listOf = (value: string | readonly string[] | undefined): readonly string[
 /** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
 const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
 
-/** A path asked about, a folder's by its end with a `/` there. */
+/** A path asked about, a folder's by its end with a `/` there; which folder on its way is the work tree's top is told
+ *  natively (GitAskedPaths). */
 function askedPath(path: string): string {
   const last = path.at(-1);
   const asksFolder = (last === "/" || last === "." || last === "\\") && FOLDER_END.test(path);
@@ -307,6 +308,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `tracked`, `untracked`) also where there is none:
  * a bare repository, `root` in the git directory, or `core.worktree` putting it elsewhere than where its `.git` is.
  *
+ * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
+ * a link, or in other letters under `core.ignoreCase`. Through a link to a folder below the top it is outside, as it
+ * is to git.
+ *
  * A repository git refuses for its owner (`safe.directory`) or for being bare (`safe.bareRepository`) is read.
  *
  * @example
@@ -354,12 +359,12 @@ export class GitRepository {
   /**
    * The state of each of `paths` (relative: against the working directory) against the index, in their order. Its
    * attributes are read only where git does not trust the file's stat, its content only where the size does not tell.
-   * A path is spelled as `root` is: below another spelling of the work tree's top, as by a link, it is `"unknown"`.
-   * Every path is, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
+   * One given with a `/` at its end, or ending in `/.` or `/..`, is a folder: never a file's state. Every path is
+   * `"unknown"`, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
    * follow.
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
-    const names = paths.map(toAbsPosix);
+    const names = paths.map(askedPath);
     return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
       : statusesOf(await gitStatus(this.#native, names, options?.ignored ?? false));
@@ -367,7 +372,7 @@ export class GitRepository {
 
   /** {@link status} on the JS thread. */
   public statusSync(paths: readonly string[], options?: GitStatusOptions): GitFileStatus[] {
-    const names = paths.map(toAbsPosix);
+    const names = paths.map(askedPath);
     return this.#env.attributesElsewhere
       ? names.map(() => "unknown")
       : statusesOf(gitStatusSync(this.#native, names, options?.ignored ?? false));
@@ -376,14 +381,14 @@ export class GitRepository {
   /**
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
    * exist, and is a folder's with a `/` at its end, or ending in `/.` or `/..`), as `git check-attr` prints it:
-   * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded. `null` where only git can tell: a path outside
-   * the work tree, its top too, an attribute git computes (`builtin_…`), a `.gitattributes` read from the index that
-   * cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`, or a `core.attributesFile` git cannot expand. As git, it
-   * reads from the index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index
-   * holds as one entry the one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On
-   * Windows also where no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set:
-   * that file is not looked for there. For every path where a config file cannot be read or parsed, or has an include
-   * only git can follow.
+   * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded; the work tree's top as an empty path, which a
+   * `*` matches. `null` where only git can tell: a path outside the work tree, an attribute git computes (`builtin_…`),
+   * a `.gitattributes` read from the index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`, or a
+   * `core.attributesFile` git cannot expand. As git, it reads from the index a `.gitattributes` that does not open: in
+   * a conflict our side's, in a folder a sparse index holds as one entry the one of its tree, as git 2.43 and later,
+   * where {@link tracked} can read such a tree. On Windows also where no line nearer than the system's attributes file
+   * decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every path where a config file
+   * cannot be read or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
@@ -405,9 +410,9 @@ export class GitRepository {
    * that one's rules. A path below an ignored folder is ignored too; one not on disk is taken for a file. One given
    * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
    * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
-   * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree,
-   * below a file, a symlink or a `.git` that is no repository's, where an ignore file fails to be read, and for every
-   * path where a config file cannot be read or parsed, or has an include only git can follow.
+   * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree, below a symlink or a
+   * `.git` that is no repository's, where an ignore file fails to be read, and for every path where a config file
+   * cannot be read or parsed, or has an include only git can follow.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(askedPath);

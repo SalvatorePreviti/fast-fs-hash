@@ -731,8 +731,8 @@ a bare one found from a folder in it, which git 3 refuses (`safe.bareRepository`
 | `"tracked"`   | a folder, or a path gone, with entries below it                                                                                                                |
 | `"unknown"`   | only git can tell: in or at another repository, a file git may convert first (a `filter`, line ends), in a sparse index's folder it cannot read, and all above |
 
-A file is read only when its size and time cannot tell. Paths are spelled as `root` is: below another spelling of the
-work tree, as by a link, one is `"unknown"`.
+A file is read only when its size and time cannot tell. Paths given to `status`, `attribute` and `isIgnored` may lead
+to the top of the work tree through a link, as git takes them; through a link to a folder below it they are outside.
 
 #### Git tracked and untracked files
 

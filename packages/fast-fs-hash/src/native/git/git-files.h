@@ -490,14 +490,14 @@ namespace fast_fs_hash {
   inline constexpr int GIT_MAX_LINKS = 33;
 #endif
 
-  /** The absolute `path` with its links followed as git follows them, each name kept as written (realpath gives the one
-   *  on disk where the file system folds); empty when it does not resolve. */
-  inline std::string git_follow_links_(const std::string & path) {
+  /** Goes on from `out`, a folder whose links are followed (empty: `/`), by the names of `rest`, following links as git
+   *  does, each other name kept as written (realpath gives the one on disk where the file system folds); false when it
+   *  does not resolve. */
+  inline bool git_follow_(std::string & out, std::string rest) {
 #ifdef _WIN32
-    return git_realpath_(path);
+    out = git_realpath_(out.empty() ? rest : out + "/" + rest);
+    return !out.empty();
 #else
-    std::string out;
-    std::string rest = path;
     char target[PATH_MAX];
     int links = 0;
     for (size_t start = 0; start < rest.size();) {
@@ -516,19 +516,25 @@ namespace fast_fs_hash {
       const ssize_t len = ::readlink(out.c_str(), target, sizeof(target));
       if (len < 0) {
         if (errno != EINVAL) {
-          return std::string();
+          return false;
         }
         continue;  // no link
       }
       if (++links > GIT_MAX_LINKS) {
-        return std::string();
+        return false;
       }
       out.resize(target[0] == '/' ? 0 : parent);
       rest = std::string(target, static_cast<size_t>(len)) + (start < rest.size() ? "/" + rest.substr(start) : "");
       start = 0;
     }
-    return out;
+    return true;
 #endif
+  }
+
+  /** The absolute `path` by git_follow_; empty when it does not resolve. */
+  inline std::string git_follow_links_(const std::string & path) {
+    std::string out;
+    return git_follow_(out, path) ? out : std::string();
   }
 
   /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */
@@ -589,7 +595,7 @@ namespace fast_fs_hash {
   inline GitEntryKind git_entry_kind_(int dirFd, const char * path) noexcept {
     struct stat st{};
     if (::fstatat(dirFd, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      return errno == ENOENT ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
+      return errno == ENOENT || errno == ENOTDIR ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
     }
     return S_ISDIR(st.st_mode)                     ? GitEntryKind::FOLDER
       : S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) ? GitEntryKind::FILE
@@ -676,6 +682,9 @@ namespace fast_fs_hash {
 
     /** What the symlink `path` holds; empty: it is none. */
     std::string link(const std::string & path) { return this->answer_(Question::LINK, path).text; }
+
+    /** git_is_link_'s, `path` being no folder. */
+    bool isLink(const std::string & path) { return !this->answer_(Question::OWN_FILE, path).stamp.present; }
 
     /** Whether git can search the folder `path`. */
     bool searchable(const std::string & path) { return this->answer_(Question::SEARCHABLE, path).stamp.present; }

@@ -47,7 +47,8 @@ export interface GitRepositoryInfo {
  * - `"untracked"`: not in the index; ignored or not, unless {@link GitStatusOptions.ignored} tells them apart.
  * - `"ignored"`: not in the index and left out by git's ignore rules, only with {@link GitStatusOptions.ignored}.
  * - `"unmerged"`: a conflict.
- * - `"tracked"`: anything but a file (a folder, a symlink, a FIFO) or a path gone, entries below it (`git ls-files`).
+ * - `"tracked"`: anything but a file (a folder, the top too, a symlink, a FIFO) or a path gone, entries below it
+ *   (`git ls-files`).
  * - `"unknown"`: only git can tell. Outside the work tree, in or at another repository; neither on disk nor in the
  *   index; below a folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a
  *   folder or a FIFO with no entry below it; a file git may convert first (a `filter`, `ident`, an encoding, line

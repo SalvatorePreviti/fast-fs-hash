@@ -381,10 +381,10 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, ["a", "b/c"], "x")).toEqual(["macro", "macro"]);
   });
 
-  it("answers null outside the work tree, at its top, for a computed attribute, and with an index it cannot read or an extension there git must not skip", () => {
+  it("answers null outside the work tree, though not at its top, for a computed attribute, and with an index it cannot read or an extension there git must not skip", () => {
     const dir = tree({ ".gitattributes": "* x builtin_objectmode=1\n* y\n" });
     const beside = "q".repeat(basename(dir).length); // as long as the top's name
-    expect(ask(dir, ["a", "../a", `../${beside}/a`, "."], "y")).toEqual(["set", null, null, null]);
+    expect(ask(dir, ["a", "../a", `../${beside}/a`, "."], "y")).toEqual(["set", null, null, "set"]);
     expect(ask(dir, ["a"], "builtin_objectmode")).toEqual([null]);
     expect(new GitRepository({ root: dirname(dir), env: envOf(dir) }).attributeSync([join(dir, "a")], "y")).toEqual([
       null,

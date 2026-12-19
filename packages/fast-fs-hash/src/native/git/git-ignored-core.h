@@ -32,15 +32,19 @@ namespace fast_fs_hash {
     }
     const std::string & top = settings->place->spelled;
     const uint64_t call = settings->rules->begin();
+    GitAskedPaths asked = settings->askedPaths();
     GitNameComposer composer(settings->config.precomposeUnicode);
     for (size_t i = 0; i < paths.size(); ++i) {
       std::string & path = paths[i];
       const bool folder = git_cut_slash_(path);
-      if (path == top) {
+      if (!asked.take(path)) {
+        continue;
+      }
+      if (path.size() == top.size()) {
         out[i] = settings->rules->ofTop(call);
         continue;
       }
-      if (!settings->holds(path) || (folder && git_is_link_(path))) {
+      if (folder && git_is_link_(path)) {
         continue;  // beyond a symlink, git takes nothing
       }
       std::string name = path.substr(top.size());

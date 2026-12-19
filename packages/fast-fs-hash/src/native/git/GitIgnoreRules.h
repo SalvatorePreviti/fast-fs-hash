@@ -228,7 +228,8 @@ namespace fast_fs_hash {
       } else if (
         const GitEntryKind kind = reads.kind(folder); kind != GitEntryKind::FOLDER && kind != GitEntryKind::JUNCTION
       ) {
-        files->told = kind == GitEntryKind::GONE;  // a file or a symlink: git takes nothing beyond it
+        // Below a file git takes the names for a missing folder's; beyond a symlink nothing.
+        files->told = kind != GitEntryKind::UNREADABLE && (kind != GitEntryKind::FILE || !reads.isLink(folder));
         return files;
       } else if (reads.entry(folder + "/.git").present) {
         std::string gitDir;

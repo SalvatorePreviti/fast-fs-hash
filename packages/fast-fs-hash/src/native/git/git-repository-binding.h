@@ -100,7 +100,7 @@ namespace fast_fs_hash {
       paths(git_texts_(info[1])), ignored(info[2].ToBoolean()) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      git_status_run(repository, this->paths, this->ignored, this->codes);
+      git_status_run(repository, std::move(this->paths), this->ignored, this->codes);
     }
 
     Napi::Value result(Napi::Env env) const { return git_codes_to_js_(env, this->codes); }

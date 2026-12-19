@@ -136,6 +136,7 @@ namespace fast_fs_hash {
   struct GitAttributeRule {
     IgnorePattern pattern;
     std::vector<GitAttributeSet> sets;
+    bool stars = false;  // the pattern holds nothing else: the one kind matching an empty path
   };
 
   /** An attributes file read: its text (empty when it has none), and its lines that may set an attribute asked. */
@@ -238,7 +239,8 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Finds the states of `path`, below the top, for a folder's when `folder`; false when only git can tell them. */
+    /** Finds the states of `path`, below the top or the top with a `/`, for a folder's when `folder`; false when only
+     * git can tell them. */
     bool resolve(const std::string & path, bool folder = false) {
       this->folderAsked_ = folder;
       if (this->onlyGit_) {
@@ -321,6 +323,7 @@ namespace fast_fs_hash {
         GitAttributeRule rule{.sets = this->sets_(this->line_)};
         std::string & pattern = this->line_.name;
         rule.pattern.dirOnly = git_cut_slash_(pattern);
+        rule.stars = pattern.find_first_not_of('*') == std::string::npos;
         if (!rule.sets.empty() && !pattern.starts_with('!') && rule.pattern.parse(pattern)) {
           file.rules.push_back(std::move(rule));
         }
@@ -337,7 +340,7 @@ namespace fast_fs_hash {
         if (rule.pattern.dirOnly && !this->folderAsked_) {
           continue;
         }
-        if (rule.pattern.matches(path.c_str() + from, path.size() - from, fold)) {
+        if (path.size() == name ? rule.stars : rule.pattern.matches(path.c_str() + from, path.size() - from, fold)) {
           this->apply_(rule.sets);
           if (this->undecided_ == 0) {
             return true;
@@ -496,9 +499,17 @@ namespace fast_fs_hash {
       },
       {name}
     );
+    GitAskedPaths asked = settings->askedPaths();
     for (size_t i = 0; i < paths.size(); ++i) {
-      const bool folder = git_cut_slash_(paths[i]);
-      if (!settings->holds(paths[i]) || !values.resolve(paths[i], folder)) {
+      bool folder = git_cut_slash_(paths[i]);
+      if (!asked.take(paths[i])) {
+        continue;
+      }
+      if (paths[i].size() == top.size()) {
+        paths[i] += '/';  // git judges the top as an empty path, no folder's
+        folder = false;
+      }
+      if (!values.resolve(paths[i], folder)) {
         continue;
       }
       if (const std::string_view state = values.state(0); state.data() != nullptr) {
