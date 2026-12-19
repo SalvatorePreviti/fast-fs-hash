@@ -519,9 +519,9 @@ namespace fast_fs_hash {
    public:
     GitStatusFolders folders;
     GitUncheckedEntries unchecked;
-    /** Of a file of() has last called clean: its content is the entry's and its stat is not, as git compares them when
-     *  built as it comes (without USE_NSEC: in whole seconds). Or called modified: git status alone lists it, as git
-     *  diff finds nothing in the FIFO or the empty file there (whatever a filter makes of that), nor in the entry. */
+    /** Of a file of() has last called clean: its content is the entry's and its stat is not. Or called modified: git
+     * status alone lists it, as git diff finds nothing in the FIFO or the empty file there (whatever a filter makes of
+     * that), nor in the entry. */
     bool touched = false;
     /** The file was another once read than its stat said: an answer of that read would be of two states. */
     bool moved = false;
@@ -644,7 +644,12 @@ namespace fast_fs_hash {
         return GIT_STATUS_MODIFIED;
       }
       this->compares = by.filter != nullptr && !by.pointer;
-      if (this->compares && st.size == 0 && !this->sizeTells_ && (changed || resized || untrusted)) {
+      // As git compares them when built as it comes (without USE_NSEC): in whole seconds.
+      const bool restatted = resized || untrusted || entry.field(2) != st.mtimeSec ||
+        (!config.checkStatMinimal &&
+         ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
+          entry.field(7) != st.uid || entry.field(8) != st.gid));
+      if (this->compares && st.size == 0 && !this->sizeTells_ && restatted) {
         this->touched = git_is_empty_blob_(entry.oid, oidSize);  // empty to git diff, whatever the filter makes of it
         return GIT_STATUS_MODIFIED;
       }
@@ -659,10 +664,7 @@ namespace fast_fs_hash {
         this->touched = st.size == 0 && !st.link && git_is_empty_blob_(entry.oid, oidSize);
         return GIT_STATUS_MODIFIED;
       }
-      this->touched = resized || untrusted || entry.field(2) != st.mtimeSec ||
-        (!config.checkStatMinimal &&
-         ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
-          entry.field(7) != st.uid || entry.field(8) != st.gid));
+      this->touched = restatted;
       return GIT_STATUS_CLEAN;
     }
 

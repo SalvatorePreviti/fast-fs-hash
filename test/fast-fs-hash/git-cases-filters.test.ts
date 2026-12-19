@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
@@ -546,6 +546,19 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     for (const format of ["raw", "numstat", "hunks"] as const) {
       expect(await cases.expectDiff(root, { format }, { env }), format).not.toContain("empty");
     }
+  });
+
+  it("names an empty file staged empty by its id where git diff HEAD does, its stat the same but for nanoseconds", async () => {
+    const root = filtered({ "filter.x.clean": "exit 1" }, [["f", "A\n", "A\n"]]);
+    utimesSync(`${root}/f`, 1e9, 1e9);
+    cases.puts(root, { f: "" });
+    cases.git(root, "-c", "filter.x.clean=", "-c", "core.trustctime=false", "add", "f");
+    cases.git(root, "config", "core.checkStat", "minimal");
+    const mtimeMs = statSync(`${root}/f`).mtimeMs;
+    const second = Math.floor(mtimeMs / 1000);
+    utimesSync(`${root}/f`, second, second + (mtimeMs / 1000 - second) / 2);
+    const listed = await cases.expectDiff(root, { from: "HEAD" }, { env });
+    expect(listed).toContain("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 M");
   });
 
   it("asks a program of a file of another size where git diff compares it, and not where it was staged as new", async () => {
