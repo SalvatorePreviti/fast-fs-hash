@@ -39,9 +39,12 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
+      this->repository_ = &repository;
       this->revisions_ = std::make_unique<GitRevisions>(repository, this->opened_);
       return true;
     }
+
+    GitRepository & repository() const noexcept { return *this->repository_; }
 
     GitObjectStore & objects() const noexcept { return *this->opened_.store; }
     GitRefStore & refs() const noexcept { return this->revisions_->refs(); }
@@ -65,6 +68,7 @@ namespace fast_fs_hash {
     }
 
    private:
+    GitRepository * repository_ = nullptr;  // open()'s
     GitRepositoryObjects opened_;
     std::unique_ptr<GitRevisions> revisions_;
   };
@@ -129,18 +133,18 @@ namespace fast_fs_hash {
 
   /** (…, revision, recursive, folders[] or undefined): git ls-tree's records. */
   static GitHistoryQuery git_tree_call_(const Napi::CallbackInfo & info) {
-    const Napi::Value names = info[GIT_HISTORY_ASKED + 2];
     const bool recursive = info[GIT_HISTORY_ASKED + 1].ToBoolean();
-    bool everything = false;
-    // Beside the top, the other names have git enter the folders on their way
-    std::vector<std::string> folders =
-      recursive ? git_only_folders_(names, everything) : git_folders_(names, everything);
-    return [name = git_text_(info[GIT_HISTORY_ASKED]), recursive, everything, folders = std::move(folders)](
+    // Beside the top, not recursive, the other names have git enter the folders on their way
+    return [name = git_text_(info[GIT_HISTORY_ASKED]), recursive,
+            names = git_folder_names_(info[GIT_HISTORY_ASKED + 2], !recursive)](
              const GitHistoryRepository & git, std::string & out
            ) {
+      std::vector<std::string> folders;
+      bool everything = false;
       uint8_t oid[GIT_OID_MAX];
       GitObject tree;
-      return git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
+      return names.place(git.repository(), folders, everything) &&
+        git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
         git.revisions().peel(oid, GIT_OBJECT_TREE, tree) == GitFound::YES &&
         GitTreeList(git.objects(), recursive, everything, folders).run(std::move(tree), out);
     };

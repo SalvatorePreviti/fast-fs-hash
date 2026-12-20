@@ -857,7 +857,7 @@ export class GitRepository {
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
-   * in `folders` is empty, absolute, or leads out of the top by `..`.
+   * in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come beside it.
    * @throws TypeError when `folders` is no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {

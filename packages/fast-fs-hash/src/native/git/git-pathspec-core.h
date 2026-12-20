@@ -57,26 +57,41 @@ namespace fast_fs_hash {
     return true;
   }
 
-  /** The absolute names of `folders` as names from the top they lead into, as git takes them, `everything` set where
-   *  one is the top; false where one leads elsewhere, or no work tree is there. */
-  inline bool git_place_folders_(GitRepository & repository, std::vector<std::string> & folders, bool & everything) {
-    if (std::ranges::none_of(folders, [](const std::string & folder) {
-          return git_absolute_(folder);
-        })) {
+  /** The names a call is given in `folders`, as git takes them from the top: `.`, `..` and empty parts taken off, an
+   *  absolute one placed by the top it leads into. Each is placed and checked before any is dropped, so one git refuses
+   *  fails the call whatever comes beside it. */
+  struct GitFolderNames {
+    std::vector<std::string> given;
+    bool listed = false;  // else everything is asked for
+    bool keep = false;  // the names beside everything stay: they have git enter the folders on their way
+
+    /** The names from the top into `folders`, `everything` set where one is the top or none are listed, the others
+     *  then dropped unless `keep`; false where git refuses one: empty, out of the top by `..`, or absolute and
+     *  leading elsewhere, or to no work tree. */
+    bool place(GitRepository & repository, std::vector<std::string> & folders, bool & everything) const {
+      folders = this->given;
+      std::shared_ptr<const GitSettings> settings;
+      for (std::string & folder : folders) {
+        if (!git_absolute_(folder)) {
+          if (folder.empty() || !git_normal_name_(folder)) {
+            return false;
+          }
+          continue;
+        }
+        if (settings == nullptr && (settings = repository.open(GitConfigFiles::WORKTREE)) == nullptr) {
+          return false;
+        }
+        if (!git_place_name_(folder, *settings)) {
+          return false;
+        }
+      }
+      everything = std::erase(folders, "") != 0 || !this->listed;
+      if (everything && !this->keep) {
+        folders.clear();
+      }
       return true;
     }
-    const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::WORKTREE);
-    if (settings == nullptr) {
-      return false;
-    }
-    for (std::string & folder : folders) {
-      if (git_absolute_(folder) && !git_place_name_(folder, *settings)) {
-        return false;
-      }
-    }
-    everything = std::erase(folders, "") != 0 || everything;
-    return true;
-  }
+  };
 
   /** The pathspecs of one call. Once read, any thread may ask. */
   class GitPathspecs : NonCopyable {

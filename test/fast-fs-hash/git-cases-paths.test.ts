@@ -69,8 +69,21 @@ describe("names given to GitRepository's lists as folders", () => {
       ["./"],
       ["a/.."],
       ["a/b", "."],
+      [`${dir}/a`],
+      [`${dir}/`, "new"],
+      [`${dir}/a/b`, "."],
     ];
-    const refused = [[".."], ["a/../.."], ["../a"], [""], ["./a", ".."], [".", "../a"]];
+    // one git refuses fails the whole list, the top beside it too
+    const refused = [
+      [".."],
+      ["a/../.."],
+      ["../a"],
+      [""],
+      ["./a", ".."],
+      [".", "../a"],
+      [".", "/elsewhere"],
+      [".", `${dir}x/a`],
+    ];
     const from = cases.git(dir, "mktree", "--missing");
     const repository = cases.repository(dir);
     const given: number[] = [];
@@ -113,7 +126,7 @@ describe("names given to GitRepository's lists as folders", () => {
     expect(repository.trackedSync({ folders: [`${dir}/a`] })).toEqual(repository.trackedSync({ folders: ["a"] }));
     const lists = [[`${dir}/a`], [dir], [`${dir}/`, "new"], [`${dir}/a/b/`], [`${dir}-by/a`]];
     // git follows a link to the top alone, not one to a folder in it
-    const refused = [[`${dir}-in/b`], [`${dir}x/a`], ["/"], [`${dir}/..`]];
+    const refused = [[`${dir}-in/b`], [`${dir}x/a`], ["/"], [`${dir}/..`], [".", "/elsewhere"], [".", `${dir}x/a`]];
     const given: number[] = [];
     for (const folders of [...lists, ...refused]) {
       const says = await Promise.all(
