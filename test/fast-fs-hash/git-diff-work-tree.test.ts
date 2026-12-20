@@ -665,16 +665,15 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const short = id.slice(0, id.length === 64 ? 40 : 20);
     expect(await cases.expectDiff(dir, { from: short, to: INDEX })).toBe("");
     expect(ask({ GIT_GRAFT_FILE: "x" }, { from: short, to: INDEX })).toBe("");
+  });
 
-    // Over an empty file it is as empty, where git compares them; else its stat lists it
-    cases.puts(dir, { e: "" });
-    cases.git(dir, "add", "e");
-    cases.git(dir, "commit", "-q", "-m", "e");
+  it.skipIf(isWindows)("takes a FIFO over an empty file for one, unless diff.autoRefreshIndex is false", async () => {
+    const dir = made({ ...texts("a"), e: "" }, init);
     rmSync(join(dir, "e"));
     fifo(join(dir, "e"));
-    expect(await cases.expectDiff(dir, {})).toBe("");
+    expect(await cases.expectDiff(dir, {})).toBe(""); // of no size, empty to git, which compares them
     cases.git(dir, "config", "diff.autoRefreshIndex", "false");
-    expect(await cases.expectDiff(dir, {})).toMatch(/^:100644 100644 \w+ 0+ M\0e\0$/);
+    expect(await cases.expectDiff(dir, {})).toMatch(/^:100644 100644 \w+ 0+ M\0e\0$/); // its stat alone tells
   });
 
   it("answers the same for many files, several calls at once, and writes nothing", async () => {
