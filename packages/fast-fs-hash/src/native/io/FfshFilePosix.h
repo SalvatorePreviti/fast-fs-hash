@@ -61,6 +61,12 @@ namespace fast_fs_hash {
    public:
     int fd = -1;
 
+    /** The most one positional read asks of the kernel, to bound its commitment. */
+    static constexpr size_t PREAD_CHUNK = size_t{512} << 10;
+    /** The most one read asks: macOS read(2) fails past INT_MAX. Far above PREAD_CHUNK, so a whole file read at once
+     *  still takes one call per GiB. */
+    static constexpr size_t READ_CHUNK = size_t{1} << 30;
+
    private:
     /** True once open_locked() acquired an flock(LOCK_EX) on `fd`. On macOS this
      *  drives an explicit LOCK_UN before close (release-on-close can lag a
@@ -334,12 +340,12 @@ namespace fast_fs_hash {
     }
 
     /**
-     * Read up to len bytes into buf. Returns bytes read (> 0), 0 on EOF, or -1 on error.
-     * Retries automatically on EINTR.
+     * Read up to len bytes into buf, at most READ_CHUNK at once (macOS read(2) fails past INT_MAX). Returns bytes read
+     * (> 0), 0 on EOF, or -1 on error. Retries automatically on EINTR.
      */
     FSH_FORCE_INLINE int64_t read(void * buf, size_t len) noexcept {
       for (;;) {
-        const ssize_t n = ::read(this->fd, buf, len);
+        const ssize_t n = ::read(this->fd, buf, len < READ_CHUNK ? len : READ_CHUNK);
         if (n >= 0) [[likely]] {
           return static_cast<int64_t>(n);
         }
@@ -373,7 +379,6 @@ namespace fast_fs_hash {
      * to bound the kernel commitment per syscall; EINTR-safe.
      */
     FSH_FORCE_INLINE int64_t pread_at_most(void * buf, size_t len, size_t offset) noexcept {
-      static constexpr size_t PREAD_CHUNK = 512U << 10;  // 512 KiB
       size_t total = 0;
       auto * bytes = static_cast<unsigned char *>(buf);
       while (total < len) {
