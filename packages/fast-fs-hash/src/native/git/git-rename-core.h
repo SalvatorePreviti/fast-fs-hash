@@ -81,6 +81,8 @@ namespace fast_fs_hash {
   struct GitDiffRecords {
     std::string names;
     std::vector<GitDiffRecord> list;
+    // The stamp of each file a side is read from in place of its blob (own), when its stat stood against the index
+    std::unordered_map<std::string, GitFileStamp> stood;
 
     std::string_view nameOf(const GitDiffRecord & record) const noexcept {
       return std::string_view(this->names).substr(record.name, record.nameSize);
@@ -105,7 +107,7 @@ namespace fast_fs_hash {
     using DiskReader = std::function<bool(const GitDiffRecord &, bool anew, GitObject &)>;
     /** The bytes of the work tree's file at a path, or (`sizeOnly`) its size, for a side git reads from there in
      *  place of its blob (own). */
-    using OwnReader = std::function<bool(std::string_view, bool sizeOnly, GitObject &)>;
+    using OwnReader = std::function<bool(std::string_view, const uint8_t * oid, bool sizeOnly, GitObject &)>;
 
     /** `limit`: git's -l, 0 for none; `sameName`: GitEnv::sameName; `unread`: git fails at the first content; `disk`:
      *  called for the records marked so. */
@@ -428,8 +430,9 @@ namespace fast_fs_hash {
 
     bool readSize_(File & file) {
       if (!file.sized) [[unlikely]] {
-        file.sized = file.own ? this->own_(this->changes_.nameOf(this->records_[file.record]), true, file.blob)
-                              : this->store_.readSize(file.oid, file.blob);
+        file.sized = file.own
+          ? this->own_(this->changes_.nameOf(this->records_[file.record]), file.oid, true, file.blob)
+          : this->store_.readSize(file.oid, file.blob);
         file.size = file.blob.size;
       }
       return file.sized;
@@ -446,7 +449,7 @@ namespace fast_fs_hash {
       if (
         !blob.bytes &&
         !(disk         ? this->disk_(record, file.dropped, blob)
-            : file.own ? this->own_(this->changes_.nameOf(record), false, blob)
+            : file.own ? this->own_(this->changes_.nameOf(record), file.oid, false, blob)
                        : this->store_.read(file.oid, blob))
       ) {
         return false;

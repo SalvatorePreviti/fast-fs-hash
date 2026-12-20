@@ -199,26 +199,39 @@ namespace fast_fs_hash {
     }
   }
 
+  /** What git_diff_read_own_ came to. */
+  enum class GitOwnRead : uint8_t {
+    READ,
+    MOVED,  // the file's stamp is not the one git_diff_own_ saw stand: git reads the blob (reuse_worktree_file)
+    FAILED,
+  };
+
   /** The work tree's file `name` below `top` into `out`, its bytes as they are, where git reads it in place of a
-   *  blob, or (`sizeOnly`) its size alone; false where it does not read. */
-  inline bool git_diff_read_own_(const std::string & top, std::string_view name, bool sizeOnly, GitObject & out) {
+   *  blob, or (`sizeOnly`) its size alone, while its stamp is the one `changes` holds of it. */
+  inline GitOwnRead git_diff_read_own_(
+    const std::string & top, const GitDiffRecords & changes, std::string_view name, bool sizeOnly, GitObject & out
+  ) {
     const std::string path = top + "/" + std::string(name);
     const GitFileStamp stamp = git_stamp_(path, false);
+    const auto stood = changes.stood.find(std::string(name));
+    if (stood == changes.stood.end() || stamp != stood->second) {
+      return GitOwnRead::MOVED;
+    }
     if (sizeOnly) {  // read when counted
       out.size = stamp.size;
-      return stamp.present;
+      return GitOwnRead::READ;
     }
-    if (!stamp.present || stamp.size >= SIZE_MAX) {
-      return false;
+    if (stamp.size >= SIZE_MAX) {
+      return GitOwnRead::FAILED;
     }
     const auto size = static_cast<size_t>(stamp.size);
     const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);  // one byte more: a longer file is told
     FfshFile file = FfshFile::open_regular(path.c_str());
     if (!bytes || !file || file.read_at_most(bytes.get(), size + 1) != static_cast<int64_t>(size)) {
-      return false;
+      return GitOwnRead::FAILED;
     }
     out = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
-    return true;
+    return GitOwnRead::READ;
   }
 
   /** Changes as git diff prints them, one after the other. */
@@ -559,7 +572,12 @@ namespace fast_fs_hash {
       if (to ? record.toOwn : record.fromOwn) {
         const uint32_t source = record.source;
         const GitDiffRecord & named = to || source == GitDiffRecord::NONE ? record : this->changes_.list[source];
-        return git_diff_read_own_(this->objects_.settings->top, this->changes_.nameOf(named), sizeOnly, object);
+        const GitOwnRead got = git_diff_read_own_(
+          this->objects_.settings->top, this->changes_, this->changes_.nameOf(named), sizeOnly, object
+        );
+        if (got != GitOwnRead::MOVED) {
+          return got == GitOwnRead::READ;
+        }
       }
       GitObjectStore & store = *this->objects_.store;
       const uint8_t * const oid = to ? record.to : record.from;
@@ -871,6 +889,9 @@ namespace fast_fs_hash {
           judge->stands(std::string(name), objects.index.fields(*entry), options.refreshed);
         if (stands) {
           own = *stands;
+          if (own) {
+            changes.stood.try_emplace(std::string(name), git_stamp_(whole->top + "/" + std::string(name), false));
+          }
           return true;
         }
         // Only git tells whether it reads the file: alike where the file's bytes are what the blob reads, no
@@ -909,9 +930,15 @@ namespace fast_fs_hash {
       return git_diff_contents_(repository, objects, options, names);
     };
     const std::string & top = objects.settings->top;
-    const auto own = [&top](std::string_view name, bool sizeOnly, GitObject & blob) {
-      return git_diff_read_own_(top, name, sizeOnly, blob);
-    };
+    GitObjectStore & store = *objects.store;
+    const auto own =
+      [&top, &changes, &store](std::string_view name, const uint8_t * oid, bool sizeOnly, GitObject & blob) {
+        const GitOwnRead got = git_diff_read_own_(top, changes, name, sizeOnly, blob);
+        if (got != GitOwnRead::MOVED) {
+          return got == GitOwnRead::READ;
+        }
+        return sizeOnly ? store.readSize(oid, blob) : store.read(oid, blob);
+      };
     return !GitRenames::pairs(changes, options.detect) ||
       (git_diff_own_(repository, objects, options, changes) &&
        GitRenames(
