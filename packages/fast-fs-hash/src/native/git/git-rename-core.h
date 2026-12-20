@@ -70,6 +70,7 @@ namespace fast_fs_hash {
     // goes by the bytes of, any other past core.bigFileThreshold it takes for binary unread
     bool fromKnown = false;
     bool toKnown = false;
+    bool toDirty = false;  // its new side is a submodule with changes of its own: git's text of it ends in -dirty
     bool likened = false;  // its new side was held against others for a rename, after which git reads it anew
     uint16_t cleaned = 0;  // with `disk`: how git converts the file, in GitWorkDiff's cleanings_; 0: it does not
   };

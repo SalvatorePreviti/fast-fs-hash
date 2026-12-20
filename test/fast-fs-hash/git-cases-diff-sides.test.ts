@@ -1,4 +1,4 @@
-import { readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { GitDiffOptions } from "fast-fs-hash";
@@ -100,5 +100,46 @@ describe("GitRepository.diff against the work tree: what git lists", () => {
       expect(numstat, flag).toBe("0\t0\tempty\x000\t0\tfull\x000\t1\tgone\0");
       await every(dir, { renames: true });
     }
+  });
+});
+
+describe("GitRepository.diff against the work tree: a submodule's text", () => {
+  /** A repository holding the submodule s at the second of two commits of its own; gives it and the commits. */
+  function holding(): { dir: string; first: string; second: string } {
+    const inner = cases.repo({ x: "1\n" });
+    const first = cases.git(inner, "rev-parse", "HEAD");
+    cases.puts(inner, { x: "2\n" });
+    cases.git(inner, "commit", "-qam", "2");
+    const second = cases.git(inner, "rev-parse", "HEAD");
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "s");
+    cases.git(dir, "commit", "-qm", "s");
+    return { dir, first, second };
+  }
+
+  it("counts no line of one checked out at HEAD's commit while the index has another, and shows its changes inside", async () => {
+    const { dir, first } = holding();
+    cases.git(dir, "update-index", "--cacheinfo", `160000,${first},s`);
+    const raw = (await every(dir))[0];
+    expect(raw).toMatch(/^:160000 160000 \w+ 0{40} M\0s\0$/);
+    expect(await every(dir)).toEqual([raw, "M\0s\0", "", raw, "M\0s\0"]);
+    cases.puts(dir, { "s/x": "dirty\n" });
+    // each form asked of git alone: beside -p, git --numstat counts the patch's -dirty line
+    const alone = await Promise.all(FORMS.map((form) => cases.expectDiff(dir, form)));
+    expect(alone).toEqual([raw, "M\0s\0", "", raw, "M\0s\0@@ -1 +1 @@\n"]);
+  });
+
+  it("ends the text of one with changes of its own in -dirty, against which git counts a file of that text", async () => {
+    const inner = cases.repo({ x: "1\n" });
+    const commit = cases.git(inner, "rev-parse", "HEAD");
+    const dir = cases.repo({ a: "1\n", s: `Subproject commit ${commit}-dirty\n` });
+    cases.git(dir, "rm", "-q", "--cached", "s");
+    rmSync(join(dir, "s"));
+    cases.git(dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", inner, "s");
+    cases.puts(dir, { "s/x": "dirty\n" });
+    expect((await every(dir))[2]).toMatch(/\x000\t0\ts\0$/);
+    expect((await every(dir, { to: INDEX }))[2]).toMatch(/\x001\t1\ts\0$/);
+    cases.puts(dir, { "s/x": "1\n" });
+    expect((await every(dir))[2]).toMatch(/\x001\t1\ts\0$/);
   });
 });

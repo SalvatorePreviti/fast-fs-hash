@@ -86,6 +86,12 @@ namespace fast_fs_hash {
 
   class GitSubmoduleLook;
 
+  /** What is checked out in a submodule: its HEAD's commit in hex, and whether it has changes of its own. */
+  struct GitLinkSeen {
+    std::string head;
+    bool dirty = false;
+  };
+
   /** Reads git diff --name-status -z, its first change at once. */
   struct GitStagedReader {
     explicit GitStagedReader(std::string_view text) : left_(text) { this->next(); }
@@ -184,6 +190,16 @@ namespace fast_fs_hash {
     const std::vector<char> & letters() const noexcept { return this->letters_; }
     const GitDiffRecords & staged() const noexcept { return this->records_; }
     std::string_view untracked() const noexcept { return this->untracked_; }
+    /** For git diff, of the `i`th of asked(), a submodule: what is checked out there, where a look into it saw; else
+     *  null. */
+    const GitLinkSeen * seen(uint32_t i) const noexcept {
+      const auto at = std::ranges::lower_bound(this->links_, i);
+      const auto link = static_cast<size_t>(at - this->links_.begin());
+      return at != this->links_.end() && *at == i && link < this->seen_.size() && !this->seen_[link].head.empty()
+        ? &this->seen_[link]
+        : nullptr;
+    }
+
     /** How its two trees are compared: HEAD's with the index. */
     const GitDiffOptions & diff() const noexcept { return this->diff_; }
 
@@ -555,17 +571,8 @@ namespace fast_fs_hash {
     /** Goes on with the submodules, up to one to look into, left in `look`: linkTold_ is to take what that tells. */
     bool submodules_(std::unique_ptr<GitSubmoduleLook> & look);
 
-    /** The letter of the submodule submodules_() is at. */
-    void linkTold_(char letter) {
-      const uint32_t i = this->links_[this->link_++];
-      if (letter == DENIED) {
-        letter = this->denied_();
-      } else if (!this->forDiff_) {
-        const bool intended = this->objects_.index.entries()[this->asked_[i]].intended();
-        letter = letter == INSIDE ? 'M' : letter == 'T' && intended ? 'A' : letter;
-      }
-      this->letters_[i] = letter;
-    }
+    /** The letter of the submodule submodules_() is at, `look`'s, which may have seen what is checked out there. */
+    void linkTold_(GitSubmoduleLook & look);
 
     /** .gitmodules where git reads it (submodule-config.c config_from_gitmodules): what is there, else the index's,
      * else HEAD's; in conflict, none. False where git fails on it or only git can tell. */
@@ -626,6 +633,7 @@ namespace fast_fs_hash {
     std::vector<uint32_t> asked_;  // of the index's entries
     std::vector<char> letters_;  // each of asked_'s, against the work tree
     std::vector<uint32_t> links_;  // the submodules, in asked_
+    std::vector<GitLinkSeen> seen_;  // of links_, for git diff: what a look into each saw checked out
     size_t link_ = 0;  // of links_, the one compared
     std::optional<GitModules> modules_;  // once one is compared
     std::vector<uint32_t> sources_;  // in asked_, of each letter R and C in turn
@@ -725,6 +733,9 @@ namespace fast_fs_hash {
       if ((!told || this->env_.refStorage) && !git_nested_head_(this->env_, this->path_, head)) {
         return false;
       }
+      if (told) {  // else whether it has changes of its own is not known
+        this->seen = {.head = head, .dirty = !inside.empty()};
+      }
       if (!head.empty() && head != this->commit_) {
         this->letter = 'M';
         return true;
@@ -735,6 +746,8 @@ namespace fast_fs_hash {
 
     /** Once told: a space, D, A, M, GitChanges::INSIDE or DENIED, or T for anything but a folder there. */
     char letter = ' ';
+    /** What close() saw checked out, its head empty where it saw nothing. */
+    GitLinkSeen seen;
 
    private:
     /** Whether changes inside it count. */
@@ -779,9 +792,25 @@ namespace fast_fs_hash {
       at = looks.empty() ? this : &looks.back()->changes();
       told = look->close(told);
       if (told) {
-        at->linkTold_(look->letter);
+        at->linkTold_(*look);
       }
     }
+  }
+
+  inline void GitChanges::linkTold_(GitSubmoduleLook & look) {
+    const size_t link = this->link_++;
+    const uint32_t i = this->links_[link];
+    char letter = look.letter;
+    if (letter == DENIED) {
+      letter = this->denied_();
+    } else if (!this->forDiff_) {
+      const bool intended = this->objects_.index.entries()[this->asked_[i]].intended();
+      letter = letter == INSIDE ? 'M' : letter == 'T' && intended ? 'A' : letter;
+    } else if (!look.seen.head.empty()) {
+      this->seen_.resize(this->links_.size());
+      this->seen_[link] = std::move(look.seen);
+    }
+    this->letters_[i] = letter;
   }
 
   inline bool GitChanges::submodules_(std::unique_ptr<GitSubmoduleLook> & look) {
@@ -820,7 +849,7 @@ namespace fast_fs_hash {
         return true;
       }
       if (told == GitSubmoduleLook::Told::LETTER) {
-        this->linkTold_(look->letter);
+        this->linkTold_(*look);
       }
       look.reset();
       if (told == GitSubmoduleLook::Told::NOTHING) {

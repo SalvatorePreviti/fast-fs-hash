@@ -620,8 +620,14 @@ namespace fast_fs_hash {
         return false;
       }
       const bool inside = gitlink_(record, true) && gitlink_(record, false) && from == to;  // a submodule's changes
-      if (inside && record.disk) {
-        return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
+      if (inside && record.disk && this->hunks_ == nullptr) {
+        record.alike = true;  // checked out at the old commit: git --numstat leaves it out, dirty or not
+        return true;
+      }
+      if (record.toDirty && toJudgedToo && gitlink_(record, true)) {  // git's text of it ends in -dirty
+        std::string dirty(to.substr(0, to.size() - 1));
+        toLine = std::move(dirty.append("-dirty\n"));
+        to = toLine;
       }
       const bool toBinary = toJudgedToo && binary(toJudged, toContent, to);
       record.binary = fromBinary || toBinary;
@@ -648,8 +654,7 @@ namespace fast_fs_hash {
           return false;
         }
         if (this->hunks_ != nullptr && !fromHeadless && !toHeadless) {
-          // git -p ends the new side's line in -dirty
-          (*this->hunks_)[item.record] = inside ? std::vector<GitHunk>{{1, 1, 1, 1}} : lines.hunks;
+          (*this->hunks_)[item.record] = lines.hunks;
         }
       }
       record.alike = !record.binary && !same && record.status == 'M' && record.fromMode == record.toMode &&

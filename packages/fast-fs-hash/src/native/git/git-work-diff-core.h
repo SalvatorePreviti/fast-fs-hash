@@ -32,6 +32,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -341,16 +342,26 @@ namespace fast_fs_hash {
     }
 
     /** A submodule at another commit than the index's: git hashes the text it would print of it, of no commit; its
-     *  lines are those of the commit checked out. */
-    void addMoved_(std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry) {
+     *  lines are those of the commit checked out, `seen` where a look into it saw that. */
+    void addMoved_(
+      std::string_view name,
+      const GitDiffRecord * staged,
+      const GitIndexTable::Entry * entry,
+      const GitLinkSeen * seen = nullptr
+    ) {
       uint8_t oid[GIT_OID_MAX];
       this->nameBlob_("Subproject commit " + std::string(this->work_.objects().oidSize * 2, '0') + "\n", oid);
       this->addUnnamed_(name, staged, entry, GIT_MODE_GITLINK, oid);
-      this->changes_.list.back().disk = true;
+      GitDiffRecord & record = this->changes_.list.back();
+      record.disk = true;
+      if (seen != nullptr) {
+        record.toDirty = seen->dirty;
+        this->heads_.emplace(name, seen->head);
+      }
     }
 
     /** What the index has and the disk changes, or the index changes itself (`staged`). */
-    void addTracked_(const GitIndexTable::Entry & entry, char letter, const GitDiffRecord * staged) {
+    void addTracked_(const GitIndexTable::Entry & entry, uint32_t at, char letter, const GitDiffRecord * staged) {
       const std::string_view name = entry.text();
       const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
       // One git add --intent-to-add made, or unmerged, stands for the file on disk alone
@@ -367,15 +378,17 @@ namespace fast_fs_hash {
       } else if (letter == GitChanges::NESTED) {
         this->addMoved_(name, staged, old);
       } else if (link && letter != 'T') {
+        const GitLinkSeen * const seen = this->work_.seen(at);
         const auto same = [&] {  // unmerged, the tree's commit there
           return staged->fromMode == entry.mode &&
             std::memcmp(staged->from, entry.oid, this->work_.objects().oidSize) == 0;
         };
         if (letter == 'M' || entry.intended()) {
-          this->addMoved_(name, staged, old);
+          this->addMoved_(name, staged, old, seen);
         } else if (letter == GitChanges::INSIDE || (staged == nullptr ? entry.stage != 0 : !same())) {
           GitDiffRecord & record = this->add_(name, staged, old);
           record.toMode = entry.mode;
+          record.toDirty = letter == GitChanges::INSIDE;
           record.status = git_diff_status_(record.fromMode, record.toMode);
           std::memcpy(record.to, entry.oid, this->work_.objects().oidSize);
         }
@@ -503,7 +516,7 @@ namespace fast_fs_hash {
         others(&name);
         const bool both = isStaged(name);
         if (both || letter != ' ' || (entry.intended() && entry.stage == 0)) {
-          this->addTracked_(entry, letter, both ? &*nextStaged : nullptr);
+          this->addTracked_(entry, static_cast<uint32_t>(i), letter, both ? &*nextStaged : nullptr);
         }
         nextStaged += both ? 1 : 0;
         for (++i; entry.stage != 0 && i < asked.size() && entries[asked[i]].text() == name;) {
@@ -747,7 +760,7 @@ namespace fast_fs_hash {
     bool readBlob_(const GitDiffRecord & record, GitObject & blob) {
       const std::string path = this->pathOf_(record);
       if ((record.toMode >> 12) == GIT_MODE_TYPE_GITLINK) {
-        return this->readSubmodule_(path, blob);
+        return this->readSubmodule_(record, path, blob);
       }
       const auto size = static_cast<size_t>(record.size);
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);  // one byte more: a longer content is told
@@ -804,11 +817,12 @@ namespace fast_fs_hash {
       return file && file.read_at_most(bytes, size + 1) == static_cast<int64_t>(size);
     }
 
-    /** "Subproject commit <id>\n" of the repository at `path`, by its HEAD, as git hashes it for a line count; false
-     *  where it has no commit, which git fails on. */
-    bool readSubmodule_(const std::string & path, GitObject & blob) {
-      std::string head;
-      if (!git_nested_head_(this->repository_.env, path, head) || head.empty()) {
+    /** "Subproject commit <id>\n" of `record`'s repository at `path`, by its HEAD, as git hashes it for a line count;
+     *  false where it has no commit, which git fails on. */
+    bool readSubmodule_(const GitDiffRecord & record, const std::string & path, GitObject & blob) {
+      const auto seen = this->heads_.find(std::string(this->changes_.nameOf(record)));
+      std::string head = seen != this->heads_.end() ? seen->second : std::string();
+      if (head.empty() && (!git_nested_head_(this->repository_.env, path, head) || head.empty())) {
         return false;
       }
       const std::string text = "Subproject commit " + head + "\n";
@@ -829,6 +843,8 @@ namespace fast_fs_hash {
     const GitDiffConfig * config_ = nullptr;  // run()'s, where lines are counted
     bool refreshes_ = true;  // run()'s GitDiffConfig::refreshes
     std::unordered_set<std::string> retaken_;  // findRetaken_'s
+    std::unordered_map<std::string, std::string>
+      heads_;  // a moved submodule's name: what a look into it saw checked out
     std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
     std::vector<File> files_;
     Crew * crew_ = nullptr;
