@@ -256,3 +256,40 @@ describe("GitRepository.diff: where git reads a side's content", () => {
     await every(dir, { from: "HEAD~1", to: INDEX, renames: true });
   });
 });
+
+describe("GitRepository.diff: what each git diff reads", () => {
+  it("answers where only another git diff refuses a value, or reads the index", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.puts(dir, { a: "2\n" });
+    cases.git(dir, "commit", "-qam", "2");
+    cases.puts(dir, { a: "3\n" });
+    cases.git(dir, "add", "a");
+    cases.puts(dir, { a: "4\n" });
+    const revisions = { from: "HEAD~1", to: "HEAD" };
+    const changed = /^:100644 100644 \w+ \w+ M\0a\0$/;
+    cases.git(dir, "config", "core.preloadIndex", "nonsense"); // git diff of the work tree alone reads it
+    expect(await cases.expectDiff(dir, revisions)).toMatch(changed);
+    expect(await cases.expectDiff(dir, { to: INDEX })).toMatch(changed);
+    expect(await cases.expectDiff(dir, {})).toBeNull();
+    cases.git(dir, "config", "--unset", "core.preloadIndex");
+    cases.git(dir, "config", "index.threads", "nonsense"); // what reads the index reads it
+    expect(await cases.expectDiff(dir, revisions)).toMatch(changed);
+    expect(await cases.expectDiff(dir, { to: INDEX })).toBeNull();
+    cases.git(dir, "config", "--unset", "index.threads");
+    cases.git(dir, "config", "status.renameLimit", "nonsense"); // git status alone reads it
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\ta\0");
+    cases.git(dir, "config", "--unset", "status.renameLimit");
+    writeFileSync(join(dir, ".git/index"), "no index"); // git diff of two revisions reads none
+    expect(await cases.expectDiff(dir, revisions)).toMatch(changed);
+  });
+
+  it("counts a file past what it holds at once, the blob's and the file git reads for the index's", async () => {
+    const big = Array.from({ length: 2_700_000 }, (_, i) => `line ${String(i).padStart(7, "0")}\n`).join(""); // 35 MB
+    const dir = cases.repo({ big });
+    cases.puts(dir, { big: `${big}more\n` });
+    cases.git(dir, "add", "big");
+    age(dir);
+    cases.git(dir, "update-index", "-q", "--refresh");
+    expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe("1\t0\tbig\0");
+  });
+});
