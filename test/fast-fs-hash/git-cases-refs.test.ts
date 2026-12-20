@@ -435,4 +435,60 @@ describe("GitRepository's refs in files", () => {
       expect(kept.refsSync(asked), order.join(" ")).toEqual(cases.repository(dir).refsSync(asked));
     }
   });
+
+  it("find the refs packed-refs holds outside refs/, first, last or out of order, but for FETCH_HEAD and MERGE_HEAD", async () => {
+    const { dir, one, two } = twoCommits(...FILES);
+    cases.git(dir, "branch", "b");
+    cases.git(dir, "config", "branch.b.remote", ".");
+    cases.git(dir, "config", "branch.b.merge", "refs/heads/main");
+    writeFileSync(`${dir}/.git/refs/x`, `${two}\n`); // refs/x found loose before packed-refs is read
+    const outside = ["A-B", "FETCH_HEAD", "FOO", "FOO/BAR", "FOO_HEAD", "Foo", "HEAD2", "MERGE_HEAD", "ORIG_HEAD"];
+    const names = [...outside, "foo", "foo/bar", "main", "refs", "x", "zzz"];
+    const asked = [...names, "heads/main", "refs/heads/main", "t"];
+    const sorted = "# pack-refs with: peeled fully-peeled sorted \n";
+    const text = (header: string, order: readonly string[]) =>
+      header + order.map((name) => `${one} ${name}\n`).join("");
+    for (const packed of [
+      text(sorted, [...names, "refs/tags/t"].sort()), // first and last outside
+      text(sorted, ["FOO", "refs/tags/t"]), // first alone
+      text(sorted, ["refs/tags/t", "x", "zzz"]), // last alone
+      text("# pack-refs with: peeled \n", ["refs/tags/t", "FOO", "main", "refs/tags/u"]), // not sorted: git sorts it
+      text("", ["refs/tags/t", "x", "refs/tags/u"]), // no header: not sorted either
+    ]) {
+      writeFileSync(`${dir}/.git/packed-refs`, packed);
+      await cases.expectRefs(dir, asked, []);
+      await cases.expectRevisions(dir, [...asked, "b@{u}", "b@{u}@{0}"]);
+    }
+    writeFileSync(`${dir}/.git/packed-refs`, text(sorted, ["main", "refs/tags/t"]));
+    expect(cases.repository(dir).refsSync(["main"])?.[0]?.name).toBe("main"); // before refs/heads/main
+  });
+
+  it.each([
+    [
+      "a header git does not know and a last line with no end",
+      (id: string) => `# pack-refs with: zzz\n${id} refs/heads/p\nbad`,
+    ],
+    [
+      "a last line that is no ref",
+      (id: string) => `# pack-refs with: peeled fully-peeled sorted \n${id} refs/heads/p\nxyz\n`,
+    ],
+  ])("fail with git on a damaged packed-refs read for the names asked, with %s", async (_name, packed) => {
+    const { dir, two } = twoCommits(...FILES);
+    writeFileSync(`${dir}/.git/packed-refs`, packed(two));
+    for (const name of ["main", "heads/main", "p", "refs/heads/p", "FOO", "t"]) {
+      await cases.expectRefs(dir, [name], []); // packed-refs is read before any answer: null, git dies
+    }
+    // The one difference left (GitRepository's class JSDoc): a name found loose before packed-refs is read answers,
+    // where git goes on through its other rules to warn of an ambiguous one, reads packed-refs and dies.
+    for (const name of ["HEAD", "refs/heads/main"]) {
+      expect(await cases.ask(dir, ["rev-parse", "--verify", "-q", name]), name).toBeNull();
+      expect(
+        cases
+          .repository(dir)
+          .refsSync([name])
+          ?.map((ref) => ref?.oid),
+        name,
+      ).toEqual([two]);
+    }
+  });
 });

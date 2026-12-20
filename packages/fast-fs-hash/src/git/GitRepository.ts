@@ -347,6 +347,12 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * user's and the system's too: `null` where a file of it cannot be read or parsed, git refuses a value of it every
  * command reads, or it has an include only git can follow.
  *
+ * Two answers stand where git's differ, each only with a `packed-refs` made or damaged by hand, as judging them would
+ * read `packed-refs` on every call: `refs` and the methods on revisions answer a name whose own file is found before
+ * `packed-refs` is read (`HEAD`, `refs/heads/main`) where that file is damaged, while git goes on through its other
+ * rules to warn of an ambiguous name, reads it and dies; and they do not find a ref named outside `refs/` that a
+ * `packed-refs` claiming to be sorted holds out of order, other than first or last, where git's search may.
+ *
  * @example
  * ```ts
  * const repository = new GitRepository({ root: "/repo" });
