@@ -221,6 +221,9 @@ namespace fast_fs_hash {
     if (paths.empty() || settings == nullptr || !settings->hasTree()) {
       return;
     }
+    if (GitAttributeTree source; !source.open(repository, *settings)) {
+      return;  // git fails on the attributes' tree before it gives any attribute
+    }
     const std::string & top = settings->spelled;
     GitAskedPaths asked = settings->askedPaths();
     std::vector<uint32_t> modes(paths.size(), 0);

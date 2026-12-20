@@ -631,6 +631,16 @@ describe("GitRepository.attribute", () => {
         expect(ask(dir, paths, "x", env), source).toEqual(states);
       }
     }
+    // git resolves the source before it gives any attribute, the built-in one too
+    for (const [source, mode] of [
+      ["HEAD", "100644"],
+      ["nosuch", null],
+    ] as const) {
+      const env = { ...envOf(dir), GIT_ATTR_SOURCE: source };
+      const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", "a"], { env });
+      expect(said.code === 0 ? said.out.toString().trimEnd().split(": ").at(-1) : null, source).toBe(mode);
+      expect(ask(dir, ["a"], "builtin_objectmode", env), source).toEqual([mode]);
+    }
   });
 
   it("answers in a bare repository as git: each path from its git directory, no folder's file but from the tree named", () => {
