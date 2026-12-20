@@ -948,9 +948,17 @@ describe("GitRepository where the environment names another repository's parts",
       }
       cases.puts(other, { ".git/worktrees/.git/HEAD": "ref: refs/heads/main\n" });
       expect((await cases.expectWorktrees(linked, env))[0]?.branch).toBe("refs/heads/main");
-      writeFileSync(`${own}/.git/commondir`, "");
-      expect(await cases.ask(linked, ["worktree", "list"], env)).toBeNull();
-      expect(cases.repository(linked, env).worktreesSync()).toBeNull();
+      for (const text of ["", "nosuch/deep"]) {
+        writeFileSync(`${own}/.git/commondir`, text);
+        expect(await cases.ask(linked, ["worktree", "list"], env), text).toBeNull();
+        expect(cases.repository(linked, env).worktreesSync(), text).toBeNull();
+      }
+      rmSync(`${own}/.git/commondir`);
+      // a linked record without one is no linked tree's to git: its HEAD is the storage's own
+      cases.git(own, "worktree", "add", "-q", "--detach", `${own}-B`);
+      rmSync(`${own}/.git/worktrees/${basename(own)}-B/commondir`);
+      const listed = await cases.expectWorktrees(linked, env);
+      expect(listed.find((tree) => tree.path.endsWith("-B"))?.branch).toBe("refs/heads/side");
     },
   );
 

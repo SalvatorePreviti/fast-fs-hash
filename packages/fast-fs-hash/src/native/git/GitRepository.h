@@ -100,13 +100,37 @@ namespace fast_fs_hash {
     }
 
     /** refHomes() of the work tree recorded at `record`, below `commonDir`, the real one (empty: the main one), for git
-     *  worktree, which does not know the one asked by a git directory that has no path (`nameless`). */
-    GitRefHomes listedHomes(const std::string & commonDir, const std::string & record) const {
-      if (!this->nameless && commonDir + record == this->place->gitDir) {
+     *  worktree, which does not know the one asked by a git directory that has no path (`nameless`); none where git
+     *  dies on it. */
+    std::optional<GitRefHomes> listedHomes(const std::string & commonDir, const std::string & record) const {
+      const std::string gitDir = commonDir + record;
+      if (!this->nameless && gitDir == this->place->gitDir) {
         return this->refHomes();
       }
-      const std::string & shared = this->listed ? *this->listed : commonDir;
-      return {.own = shared + record, .shared = shared, .trees = this->reftable ? commonDir : shared};
+      if (!this->listed) {
+        return GitRefHomes{.own = gitDir, .shared = commonDir, .trees = commonDir};
+      }
+      // Below a named storage, git takes a git directory that holds a commondir for a linked tree's, its own refs below
+      // the storage's worktrees/, and dies where it does on that file (refs.c refs_compute_filesystem_location)
+      std::string text;
+      const std::string file = gitDir + "/commondir";
+      const GitFileRead got = git_read_(file, text);
+      const GitCommonDir common = git_common_dir_from_(gitDir, got, text, [&file] {
+        return git_exists_(file);
+      });
+      GitReads reads;
+      if (
+        got == GitFileRead::LARGE || common == GitCommonDir::DIES ||
+        (common == GitCommonDir::NAMED && git_common_dir_dies_(text, reads))
+      ) {
+        return std::nullopt;
+      }
+      const std::string & shared = *this->listed;
+      return GitRefHomes{
+        .own = common == GitCommonDir::NAMED ? shared + "/worktrees/" + gitDir.substr(gitDir.rfind('/') + 1) : shared,
+        .shared = shared,
+        .trees = this->reftable ? commonDir : shared
+      };
     }
 
     /** Whether there is a work tree to look into, by this config. `/` never is one, as for git_work_tree_tops. */

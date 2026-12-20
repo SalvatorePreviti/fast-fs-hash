@@ -141,7 +141,12 @@ namespace fast_fs_hash {
       dotGit.resize(dotGit.size() - suffix.size());
     }
     tree.path = std::move(dotGit);
-    git_worktree_head_(store, settings.listedHomes(commonDir, record), tree);
+    std::optional<GitRefHomes> homes = settings.listedHomes(commonDir, record);
+    if (!homes) {
+      told = false;  // git dies on it
+      return std::nullopt;
+    }
+    git_worktree_head_(store, std::move(*homes), tree);
     return tree;
   }
 
@@ -154,23 +159,11 @@ namespace fast_fs_hash {
       return std::nullopt;
     }
     const std::string commonDir = git_realpath_(settings->place->commonDir);
-    GitRefHomes homes = settings->listedHomes(commonDir, std::string());
-    if (settings->listed) [[unlikely]] {
-      // git takes a ref store whose folder holds a commondir for a linked tree's (refs.c
-      // refs_compute_filesystem_location): the main tree's HEAD is then below the named storage's worktrees/ too
-      std::string text;
-      const std::string file = commonDir + "/commondir";
-      const GitFileRead got = git_read_(file, text);
-      const GitCommonDir common = git_common_dir_from_(commonDir, got, text, [&file] {
-        return git_exists_(file);
-      });
-      if (common == GitCommonDir::DIES || got == GitFileRead::LARGE) {
-        return std::nullopt;  // git dies on it
-      }
-      if (common == GitCommonDir::NAMED) {
-        homes.own = *settings->listed + "/worktrees/" + commonDir.substr(commonDir.rfind('/') + 1);
-      }
+    std::optional<GitRefHomes> listedMain = settings->listedHomes(commonDir, std::string());
+    if (!listedMain) {
+      return std::nullopt;  // git dies on its commondir
     }
+    GitRefHomes homes = std::move(*listedMain);
     GitRefStore store(*settings, homes);
     std::vector<GitWorktree> trees(1);
     GitWorktree & main = trees.front();
