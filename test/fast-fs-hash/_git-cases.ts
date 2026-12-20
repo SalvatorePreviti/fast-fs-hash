@@ -869,10 +869,21 @@ function withHunks(records: string, patch: string): string {
   return out;
 }
 
-/** Whether the patch's `part` is of the file `name`: told by its diff --git line, unless git quotes the name there. */
+/** C escapes git writes in a quoted name, but for an octal byte's. */
+const ESCAPED: Readonly<Record<string, string>> = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+
+/** Whether the patch's `part` is of the file `name`: told by its diff --git line, its b/ name C-quoted where git
+ *  quotes it, each byte one character as the patch is read. */
 function partOf(part: string, name: string): boolean {
   const head = part.slice(0, part.indexOf("\n"));
-  return !head.startsWith("diff --git ") || head.endsWith(`"`) || head.endsWith(` b/${name}`);
+  if (!head.startsWith("diff --git ")) {
+    return true;
+  }
+  const quoted = / "b\/((?:[^"\\]|\\.)*)"$/.exec(head)?.[1];
+  const unquoted = quoted?.replace(/\\([0-7]{3}|.)/g, (_, code: string) =>
+    code.length === 3 ? String.fromCharCode(Number.parseInt(code, 8)) : (ESCAPED[code] ?? code),
+  );
+  return unquoted === undefined ? head.endsWith(` b/${name}`) : unquoted === name;
 }
 
 /** A work tree of git worktree list, its lines each ended by a NUL. */

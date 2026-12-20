@@ -83,6 +83,16 @@ describe("GitRepository.diff against the work tree: what git lists", () => {
     expect(hunks).toBe("M\0a\0M\0b\0@@ -1 +1 @@\n");
     await every(dir, { renames: true, untracked: true });
     expect((await every(dir, { to: INDEX }))[1]).toBe("M\0b\0"); // the index alone: no stat
+
+    // Before a file whose name git quotes in its patch: the hunks are that file's
+    const quoted = cases.repo({ a: "a\n", é: "e\n" });
+    cases.puts(quoted, { é: "x\n" });
+    age(quoted);
+    cases.git(quoted, "update-index", "-q", "--refresh");
+    utimesSync(join(quoted, "a"), 1_600_000_100, 1_600_000_100);
+    cases.git(quoted, "config", "diff.autoRefreshIndex", "false");
+    const named = Buffer.from("é").toString("latin1");
+    expect((await every(quoted))[4]).toBe(`M\0a\0M\0${named}\0@@ -1 +1 @@\n`);
   });
 
   it("lists a file added with --intent-to-add then marked unchanged as the index has it, whatever is on disk", async () => {
