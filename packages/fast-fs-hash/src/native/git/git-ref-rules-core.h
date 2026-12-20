@@ -70,11 +70,11 @@ namespace fast_fs_hash {
   /** The start of a loose ref's file that decides what it holds, but for a `ref:` with no NUL in it. */
   inline constexpr size_t GIT_LOOSE_READ = 4096;
 
-  /** git_loose_value_ of a loose ref's whole file, any size: its first GIT_LOOSE_READ bytes, but a `ref:` with no NUL
-   * in them reads on, whitespace alone leaving their answer, else BROKEN. `read(buffer, size)` as read(2), its errno
-   * into `error` (0: none; the answer then empty). */
-  template <typename Read>
-  GitRefValue git_loose_read_(Read && read, size_t hexSize, int & error) {
+  /** git_loose_value_ of a loose ref's whole file: its first GIT_LOOSE_READ bytes, a `ref:` with no NUL in them reading
+   * on where `regular()` holds (else BROKEN: no end), whitespace alone leaving their answer, else BROKEN. `read` as
+   * read(2), its errno into `error` (0: none; the answer then empty). */
+  template <typename Read, typename Regular>
+  GitRefValue git_loose_read_(Read && read, Regular && regular, size_t hexSize, int & error) {
     error = 0;
     char start[GIT_LOOSE_READ];
     const int64_t got = read(start, sizeof(start));  // short: the end of a regular file
@@ -85,6 +85,9 @@ namespace fast_fs_hash {
     const auto length = static_cast<size_t>(got);
     const std::string_view text(start, length);
     if (length == sizeof(start) && text.starts_with("ref:") && text.find('\0') == std::string_view::npos) [[unlikely]] {
+      if (!regular()) {
+        return {.kind = GitRefValue::Kind::BROKEN};
+      }
       char rest[GIT_LOOSE_READ];
       for (int64_t more; (more = read(rest, sizeof(rest))) != 0;) {
         if (more < 0) [[unlikely]] {
@@ -127,14 +130,10 @@ namespace fast_fs_hash {
       }
       fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     }
-    struct stat st{};
-    if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-      error = fd < 0 ? errno : S_ISDIR(st.st_mode) ? EISDIR : ELOOP;  // ELOOP: no file git reads, so broken
-      if (fd >= 0) {
-        ::close(fd);
-      }
-      out.elsewhere = !link && (error == ENOENT || error == EISDIR);
-      out.failed = error != ENOENT && error != ENOTDIR && error != EISDIR && error != ELOOP && error != ENAMETOOLONG;
+    if (fd < 0) {
+      error = errno;
+      out.elsewhere = !link && error == ENOENT;
+      out.failed = error != ENOENT && error != ENOTDIR && error != ELOOP && error != ENAMETOOLONG;
       out.value.kind = error == ELOOP ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT;
       return out;
     }
@@ -146,10 +145,18 @@ namespace fast_fs_hash {
         } while (got < 0 && errno == EINTR);
         return static_cast<int64_t>(got);
       },
+      [fd] {
+        struct stat st{};
+        return ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+      },
       hexSize,
       error
     );
     ::close(fd);
+    if (error == EISDIR) {  // a folder: read(2) tells
+      out.elsewhere = !link;
+      return out;
+    }
 #else
     FfshFile file = FfshFile::open_regular(path.c_str());
     if (!file) {
@@ -171,6 +178,9 @@ namespace fast_fs_hash {
         at += got > 0 ? static_cast<size_t>(got) : 0;
         return got;
       },
+      [] {
+        return true;
+      },  // open_regular opened a regular file
       hexSize,
       error
     );
