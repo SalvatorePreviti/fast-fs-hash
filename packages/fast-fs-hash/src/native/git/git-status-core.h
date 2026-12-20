@@ -620,6 +620,22 @@ namespace fast_fs_hash {
       return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
     }
 
+    /** blob(), of the file `path` as git reads it once its filter's program gave up: as it is, but for the rest of
+     *  its conversion; false where the filter is required, at which git fails. */
+    bool blobAsIs(const std::string & path, Blob & out) {
+      GitWorkStat st;
+      if (git_status_lstat_(path, this->folders, st, nullptr) != GIT_STATUS_CLEAN) {
+        return false;
+      }
+      GitConversion by = this->conversion_(path, st);
+      if (by.filter != nullptr && by.filter->required) {
+        return false;
+      }
+      by.pointer = false;
+      by.filter = nullptr;
+      return this->blob_(path, st, by, nullptr, out);
+    }
+
     /** Whether git fails where it hashes the file `path` of stat `st` (index_fd), on a core.bigFileThreshold it cannot
      *  read. */
     bool hashFails(const std::string & path, const GitWorkStat & st) {

@@ -98,8 +98,9 @@ namespace fast_fs_hash {
     enum class Content : uint8_t { TEXT, BINARY, AUTO, UNKNOWN };
     /** One answer for each path asked. */
     using Contents = std::function<std::vector<Content>(const std::vector<std::string> &)>;
-    /** The content of a record's new side, the work tree's file. */
-    using DiskReader = std::function<bool(const GitDiffRecord &, GitObject &)>;
+    /** The content of a record's new side, the work tree's file; `anew`: as git reads it once it freed the text it read
+     *  for its id. */
+    using DiskReader = std::function<bool(const GitDiffRecord &, bool anew, GitObject &)>;
     /** The bytes of the work tree's file at a path, for a side git reads from there in place of its blob (own). */
     using OwnReader = std::function<bool(std::string_view, GitObject &)>;
 
@@ -194,6 +195,7 @@ namespace fast_fs_hash {
       bool regular;
       bool sized = false;
       bool read = false;
+      bool dropped = false;  // an added file's text, read for its id, was freed since: git reads it anew to hold it
       uint32_t uses = 0;  // as a rename or a copy, and one for a source that is still there
       uint32_t mode;
       const uint8_t * oid;
@@ -329,6 +331,7 @@ namespace fast_fs_hash {
         }
         if (score >= least) {
           this->match_(from, *found->second, score);
+          this->records_[found->second->record].likened = true;  // git frees the text of a pair it matches
         }
       }
       return true;
@@ -346,9 +349,12 @@ namespace fast_fs_hash {
         Score * const kept = scores.data() + (to * KEPT);
         for (uint32_t from = 0; from < this->sources_.size(); ++from) {
           Score score{.from = from, .to = to, .sameName = this->sources_[from].base == this->added_[to].base};
-          if (!this->score_(this->sources_[from], this->added_[to], GIT_SCORE_RENAME, score.score)) {
+          File & added = this->added_[to];
+          if (!this->score_(this->sources_[from], added, GIT_SCORE_RENAME, score.score)) {
             return false;
           }
+          added.dropped = true;  // git frees the texts of each pair it held against each other, however it ended
+          this->records_[added.record].likened = true;
           Score * worst = kept;
           for (size_t i = 1; i < KEPT; ++i) {
             worst = *worst < kept[i] ? kept + i : worst;
@@ -387,7 +393,6 @@ namespace fast_fs_hash {
       if (this->unread_ || !this->readSize_(from) || !this->readSize_(to)) {
         return false;
       }
-      this->records_[to.record].likened = true;
       const uint64_t most = std::max(from.size, to.size);
       const uint64_t apart = most - std::min(from.size, to.size);
       if (most == 0 || most * (GIT_SCORE_MAX - least) < apart * GIT_SCORE_MAX) {
@@ -437,13 +442,14 @@ namespace fast_fs_hash {
       const bool disk = record.disk && file.oid == record.to;
       if (
         !blob.bytes &&
-        !(disk         ? this->disk_(record, blob)
+        !(disk         ? this->disk_(record, file.dropped, blob)
             : file.own ? this->own_(this->changes_.nameOf(record), blob)
                        : this->store_.read(file.oid, blob))
       ) {
         return false;
       }
       file.read = true;
+      file.size = blob.size;  // where git read a file anew, as later pairs weigh it
       this->known_(file) = true;
       bool text = false;
       if (blob.text().find("\r\n") != std::string_view::npos && !this->isText_(file, blob.text(), text)) {

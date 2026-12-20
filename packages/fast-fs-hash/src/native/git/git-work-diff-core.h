@@ -102,7 +102,7 @@ namespace fast_fs_hash {
         &this->pool_,
         out
       );
-      return told && !this->rereads_();
+      return told;
     }
 
     /** Whether run() failed at a file that was another than when it was first asked: a new run may tell. */
@@ -130,12 +130,9 @@ namespace fast_fs_hash {
         }
       }
       const bool unread = this->work_.judge(0).refuses();
-      if (
-        !git_diff_renames_(
-          this->repository_, this->work_.objects(), this->options_, unread, this->changes_, this->reader_()
-        ) ||
-        this->rereads_()
-      ) {
+      if (!git_diff_renames_(
+            this->repository_, this->work_.objects(), this->options_, unread, this->changes_, this->reader_()
+          )) {
         return false;
       }
       for (size_t i = 0; i < this->changes_.list.size(); ++i) {
@@ -205,8 +202,8 @@ namespace fast_fs_hash {
     }
 
     GitRenames::DiskReader reader_() {
-      return [this](const GitDiffRecord & record, GitObject & blob) {
-        return this->readBlob_(record, blob);
+      return [this](const GitDiffRecord & record, bool anew, GitObject & blob) {
+        return this->readBlob_(record, anew, blob);
       };
     }
 
@@ -526,15 +523,6 @@ namespace fast_fs_hash {
       others(nullptr);
     }
 
-    /** Whether a file was held against others for a rename by a text whose program gave up since. git may read such a
-     *  one as it is, between two of those others too, by which it finds other renames and counts other lines: not
-     *  followed. */
-    bool rereads_() const {
-      return std::ranges::any_of(this->changes_.list, [this](const GitDiffRecord & record) {
-        return record.likened && this->outlived_(record);
-      });
-    }
-
     /** GitFilterPrograms::outlived, of `record`'s file. */
     bool outlived_(const GitDiffRecord & record) const {
       return record.cleaned != 0 && this->cleanings_[record.cleaned - 1].filtered &&
@@ -757,10 +745,15 @@ namespace fast_fs_hash {
 
     /** The file of `record`, a link's target, still of the id it was given; of a submodule, the text git compares, of
      *  the commit checked out there. */
-    bool readBlob_(const GitDiffRecord & record, GitObject & blob) {
+    bool readBlob_(const GitDiffRecord & record, bool anew, GitObject & blob) {
       const std::string path = this->pathOf_(record);
       if ((record.toMode >> 12) == GIT_MODE_TYPE_GITLINK) {
         return this->readSubmodule_(record, path, blob);
+      }
+      // Read anew once git freed the text it read for its id, holding the file against others: as it is, where the
+      // program that filtered it gave up since
+      if (anew && record.likened && this->outlived_(record)) {
+        return this->readAsIs_(path, blob);
       }
       const auto size = static_cast<size_t>(record.size);
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);  // one byte more: a longer content is told
@@ -788,6 +781,23 @@ namespace fast_fs_hash {
         this->moved_.store(true, std::memory_order_relaxed);
       }
       return same;
+    }
+
+    /** The file `path` as git reads it anew once the program that filtered it gave up: as it is, under the id it had
+     *  (a text kept from before is not read again). */
+    bool readAsIs_(const std::string & path, GitObject & blob) {
+      const std::scoped_lock lock(this->asIsLock_);  // the crew's judges are idle: no file is compared now
+      GitEntryJudge::Blob made;
+      if (!this->work_.judge(0).blobAsIs(path, made)) {
+        return false;
+      }
+      const auto size = static_cast<size_t>(made.size);
+      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);
+      if (!bytes || !GitCleaner(path, made.how).read(bytes.get(), size)) {
+        return false;
+      }
+      blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
+      return true;
     }
 
     /** The `size` bytes git makes of the file `path` of `record` into `bytes`. */
@@ -850,6 +860,7 @@ namespace fast_fs_hash {
     Crew * crew_ = nullptr;
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
     std::mutex readLock_;  // of later_ and cleanings_, while the crew runs
+    std::mutex asIsLock_;  // of judge(0), for readAsIs_ from the threads that count
     Step step_ = Step::COMPARE;
     std::vector<uint32_t> turns_;  // of files_, those read for step_, in git's order
     std::vector<uint32_t> later_;  // of turns_, those a filter's program is to tell

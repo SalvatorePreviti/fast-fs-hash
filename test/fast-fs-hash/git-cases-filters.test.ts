@@ -750,6 +750,12 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       ],
     ],
     [
+      "counts a file it compared before the program gave up by the text it read then",
+      { a: ["X\n", "X\n", "x\nx\n"], b: ["B\n", "B\n", "b\nb\n"] },
+      { ...gives, "diff.orderFile": ".git/order" },
+      [[{ format: "numstat" }, "2\t1\tb\x001\t0\ta\0", "a b"]],
+    ],
+    [
       "keeps the exact renames of a program that then gives up",
       { a: [null, "N\n", `${TEN.toLowerCase()}`], b: [null, "B\n", "b\n"], d: [TEN, TEN, null] },
       gives,
@@ -773,6 +779,12 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   it.each<[name: string, files: Readonly<Record<string, Sides>>, GitDiffOptions, gits: string | null]>([
     ["counts", { a: [null, "N\n", longer], d: [TEN, TEN, null] }, { format: "numstat" }, "11\t10\t\0d\0a\x001\t0\tb\0"],
     [
+      "counts one renamed for its base name",
+      { "a/f": [null, "N\n", longer], "d/f": [TEN, TEN, null] },
+      { format: "numstat" },
+      "11\t10\t\0d/f\0a/f\x001\t0\tb\0",
+    ],
+    [
       "finds no rename, between two sources",
       { a: [null, "N\n", longer], c: ["X\n", "X\n", null], d: [TEN, TEN, null] },
       { format: "name-status" },
@@ -786,7 +798,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     ],
     ["fails", { a: [null, "N\n", longer], d: [TEN, TEN, null] }, { format: "numstat" }, null],
   ])(
-    "has no answer where git reads a file it compared for a rename once more, its program gone: it %s",
+    "answers as git, which reads a file it compared for a rename anew, as it is once its program gave up: it %s",
     async (name, files, options, gits) => {
       const root = arranged({ b: [null, "B\n", "b\n"], ...files });
       configure(root, gives);
@@ -794,28 +806,20 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
         configure(root, { "filter.x.required": "true", "filter.y.process": gives["filter.x.process"] });
         cases.puts(root, { ".git/info/attributes": "* filter=x\nb filter=y\n" });
       }
-      const asked = { ...options, renames: true };
-      expect(cases.repository(root, env).diffSync(asked)).toBeNull();
-      expect(await cases.diff(root, asked, { env })).toBe(gits);
-      // with no renames each text stands
-      if (name !== "fails") {
-        expect(await cases.expectDiff(root, options, { env })).not.toBeNull();
-      }
+      expect(await cases.expectDiff(root, { ...options, renames: true }, { env })).toBe(gits);
     },
   );
 
-  it("has no changes there either, where git status finds other renames", async () => {
+  it("has git status's changes there too, which finds no rename", async () => {
     const root = arranged({ c: ["X\n", "X\n"], d: [TEN, TEN] });
     rmSync(`${root}/c`);
     rmSync(`${root}/d`);
     cases.puts(root, { a: longer, b: "b\n" });
     cases.git(root, "add", "-N", "a", "b");
     configure(root, gives);
-    const repository = cases.repository(root, env);
-    expect(repository.changesSync({ renames: true })).toBeNull();
-    const says = await cases.ask(root, ["status", "--porcelain", "-z"], env);
-    expect(says?.toString()).toBe(" A a\0 A b\0 D c\0 D d\0");
-    expect(await cases.expectChanges(root, undefined, { env })).toEqual([" A a", " A b", " D c", " D d"]);
+    const listed = [" A a", " A b", " D c", " D d"];
+    expect(await cases.expectChanges(root, undefined, { env, renames: true })).toEqual(listed);
+    expect(await cases.expectChanges(root, undefined, { env })).toEqual(listed);
   });
 
   it("calls a conflict unmerged where its required filter fails, as git status, which asks of none", async () => {

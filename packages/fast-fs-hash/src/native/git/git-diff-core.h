@@ -604,7 +604,7 @@ namespace fast_fs_hash {
       }
       if (!object.bytes) {
         if (to && record.disk) {
-          if (!this->disk_(record, object)) {
+          if (!this->disk_(record, true, object)) {
             return false;
           }
         } else if (!this->readStored_(record, to, object, false)) {
