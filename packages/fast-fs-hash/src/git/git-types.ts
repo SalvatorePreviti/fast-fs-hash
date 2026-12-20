@@ -90,7 +90,7 @@ export interface GitRepositoryInfo {
  *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
  *   - any `filter` where the system's config is not known ({@link GitRepository.config}): on Windows, or by a `git` on
  *     `PATH` that does not tell it, unless `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
- *   - a `working-tree-encoding` for a file over 128 MiB, and on Windows for any;
+ *   - a `working-tree-encoding` on Windows;
  *   - on Windows, that config not known, CRLF line ends while `core.autocrlf` is set nowhere else.
  */
 export type GitFileStatus =

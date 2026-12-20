@@ -70,11 +70,11 @@ describe("GitRepository over files past 512 MiB, as git", { timeout: 60_000 }, (
   });
 
   // git holds whole what a filter makes of a file and a file it decodes, of any size: over 512 MiB, over 128 MiB here
-  it
-    .skipIf(isWindows)
-    .each<[string, string, (text: string) => string, number, number]>([
-      ["a filter", "filter=cat", (text) => text, 513, 513],
-    ])("hashes and counts a large file that %s converts", async (_, attribute, encode, mib, onDisk) => {
+  const UTF16 = (text: string) => Buffer.from(text, "utf16le").toString("latin1");
+  it.skipIf(isWindows).each<[string, string, (text: string) => string, number, number]>([
+    ["a filter", "filter=cat", (text) => text, 513, 513],
+    ["a working-tree-encoding", "working-tree-encoding=UTF-16LE", UTF16, 65, 130], // a NUL of UTF-16 is two bytes
+  ])("hashes and counts a large file that %s converts", async (_, attribute, encode, mib, onDisk) => {
     const dir = cases.repo({ ".gitattributes": `big ${attribute} diff\n` });
     cases.git(dir, "config", "filter.cat.clean", "cat");
     cases.puts(dir, { big: Buffer.from(encode("a\nline\n"), "latin1") });
