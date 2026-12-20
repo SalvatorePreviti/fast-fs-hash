@@ -485,6 +485,10 @@ jobs:
       - name: Inject optionalDependencies for publish
         run: node scripts/prepublish.js
 
+      # The platform packages' README copies are not committed: written here, checking LICENSE and NOTICES.md.
+      - name: Copy the README into the platform packages
+        run: node scripts/build-readme.js
+
       #  - Dry-run: always runs to verify the packages are publishable
       - name: Dry-run publish
         shell: bash

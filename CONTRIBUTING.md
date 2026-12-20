@@ -54,8 +54,9 @@ are out of date.
 
 - `packages/fast-fs-hash/README.md` is the authored source. The repo root `README.md` is a landing page
   and is copied nowhere.
-- `build-readme.js` copies `packages/fast-fs-hash/README.md` into the 10 `npm/<platform>` packages,
-  and `LICENSE`/`NOTICES.md` into every publishable directory.
+- `build-readme.js` copies `LICENSE`/`NOTICES.md` into every publishable directory, and
+  `packages/fast-fs-hash/README.md` into the 10 `npm/<platform>` packages: those README copies are not
+  committed (ignored), written by `npm run build` and by the publish job.
 - `update-benchmarks.js` writes the benchmark tables into the package's README.
 - `update-versions.js` syncs `packages/fast-fs-hash/package.json`'s version and metadata out to the
   platform packages.

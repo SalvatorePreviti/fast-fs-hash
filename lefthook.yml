@@ -1,8 +1,8 @@
 pre-commit:
-  piped: true # the README is copied once formatted
+  piped: true # the legal files are copied once formatted
   jobs:
     - name: format and check the staged tree
       run: node scripts/pre-commit.js
-    - name: platform package READMEs
-      glob: "{packages/fast-fs-hash/README.md,LICENSE,NOTICES.md}"
+    - name: package LICENSE and NOTICES copies
+      glob: "{LICENSE,NOTICES.md}"
       run: node scripts/build-readme.js && git add npm packages/fast-fs-hash/LICENSE packages/fast-fs-hash/NOTICES.md
