@@ -23,7 +23,7 @@ import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitRepositoryEnv, GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
-import { recordsOf } from "./git-records";
+import { linesOf, refListOf, refsOf, worktreesOf } from "./git-records";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -123,7 +123,6 @@ const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
 
 const DEFAULT_PREFIX = "refs/";
-const WORKTREE_FIELDS = 5;
 
 function infoOf(info: NativeGitInfo | null): GitRepositoryInfo | null {
   if (info === null) {
@@ -149,64 +148,6 @@ function ignoredOf(codes: string): (boolean | null)[] {
     ignored.push(code === 2 ? null : code === 1);
   }
   return ignored;
-}
-
-/** The ref of one native line, not empty. */
-function refOf(line: string): GitRef {
-  const name = line.indexOf(" ") + 1;
-  const target = line.indexOf(" ", name);
-  return {
-    name: target < 0 ? line.slice(name) : line.slice(name, target),
-    oid: name === 1 ? null : line.slice(0, name - 1),
-    target: target < 0 ? null : line.slice(target + 1),
-  };
-}
-
-/** Of a native text: a string, or bytes where no string holds it. A string calls no function of ours, as the first call
- *  of one compiles it: one call's time on a cold start. */
-function refsOf(text: string | Buffer | null): (GitRef | null)[] | null {
-  if (text === null) {
-    return null;
-  }
-  const lines = typeof text === "string" ? text.split("\n").slice(0, -1) : recordsOf(text, "\n", "utf8");
-  return lines.map((line) => (line === "" ? null : refOf(line)));
-}
-
-/** As refsOf. */
-function refListOf(text: string | Buffer | null): GitRef[] | null {
-  if (text === null) {
-    return null;
-  }
-  return (typeof text === "string" ? text.split("\n").slice(0, -1) : recordsOf(text, "\n", "utf8")).map(refOf);
-}
-function worktreesOf(text: string | Buffer | null): GitWorktree[] | null {
-  if (text === null) {
-    return null;
-  }
-  const fields = typeof text === "string" ? text.split("\0") : recordsOf(text, "\0", "utf8");
-  const trees: GitWorktree[] = [];
-  for (let i = 0; i + WORKTREE_FIELDS <= fields.length; i += WORKTREE_FIELDS) {
-    const marks = fields[i + 3]!;
-    trees.push({
-      path: fields[i]!,
-      head: fields[i + 1] || null,
-      branch: fields[i + 2] || null,
-      bare: marks.includes("b"),
-      detached: marks.includes("d"),
-      locked: marks.includes("l") ? fields[i + 4]! : null,
-      prunable: marks.includes("p"),
-    });
-  }
-  return trees;
-}
-
-function linesOf(bytes: Buffer | null): string[] | null {
-  if (bytes === null) {
-    return null;
-  }
-  return bytes.length <= constants.MAX_STRING_LENGTH
-    ? bytes.toString("latin1").split("\n").slice(0, -1)
-    : recordsOf(bytes, "\n", "latin1");
 }
 
 /** Of a line of resolve() or read() without an object. */

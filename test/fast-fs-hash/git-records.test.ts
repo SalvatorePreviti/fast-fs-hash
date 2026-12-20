@@ -1,8 +1,9 @@
-/** recordsOf, which cuts a native answer's text into records, at most `most` bytes decoded at a time. */
+/** Native answers' texts as records, given as a string or, where no string holds them, as bytes that recordsOf cuts
+ *  where a record ends, at most `most` bytes decoded at a time, a record longer than that whole. */
 
 import { describe, expect, it } from "vite-plus/test";
 
-import { recordsOf } from "../../packages/fast-fs-hash/src/git/git-records";
+import { linesOf, recordsOf, refListOf, refsOf, worktreesOf } from "../../packages/fast-fs-hash/src/git/git-records";
 
 describe("recordsOf", () => {
   it.each([
@@ -27,5 +28,52 @@ describe("recordsOf", () => {
 
   it("decodes latin1 as latin1", () => {
     expect(recordsOf(Buffer.from([0xff, 0x0a, 0xe9, 0x0a]), "\n", "latin1", 2)).toEqual(["ÿ", "é"]);
+  });
+});
+
+describe("native texts given as a string or as bytes", () => {
+  const refs = `${"1".repeat(40)} refs/heads/é\n\n${"2".repeat(40)} refs/tags/t refs/heads/é\n link\n`;
+  const trees = `/a\0${"1".repeat(40)}\0refs/heads/é\0l\0why é\0/b\0\0\0bdp\0\0`;
+  const lines = "ab\n\xe9\n\n";
+
+  it.each([
+    ["refsOf", refsOf, refs],
+    ["refListOf", refListOf, refs],
+    ["worktreesOf", worktreesOf, trees],
+  ] as const)("%s answers the same of either", (_name, of, text) => {
+    const answer = of(text);
+    expect(answer).not.toEqual([]);
+    expect(of(Buffer.from(text))).toEqual(answer);
+    expect(of(null)).toBeNull();
+  });
+
+  it("refsOf and refListOf take an empty line for no ref, and a ref with no id for a link", () => {
+    const tip = { name: "refs/heads/é", oid: "1".repeat(40), target: null };
+    const tag = { name: "refs/tags/t", oid: "2".repeat(40), target: "refs/heads/é" };
+    const link = { name: "link", oid: null, target: null };
+    expect(refsOf(refs)).toEqual([tip, null, tag, link]);
+    expect(refListOf(`${"1".repeat(40)} refs/heads/é\n link\n`)).toEqual([tip, link]);
+  });
+
+  it("worktreesOf reads five fields a work tree, its marks told apart", () => {
+    expect(worktreesOf(trees)).toEqual([
+      {
+        path: "/a",
+        head: "1".repeat(40),
+        branch: "refs/heads/é",
+        bare: false,
+        detached: false,
+        locked: "why é",
+        prunable: false,
+      },
+      { path: "/b", head: null, branch: null, bare: true, detached: true, locked: null, prunable: true },
+    ]);
+  });
+
+  it("linesOf decodes latin1 lines, as recordsOf does past a string's length", () => {
+    const bytes = Buffer.from(lines, "latin1");
+    expect(linesOf(bytes)).toEqual(["ab", "\xe9", ""]);
+    expect(recordsOf(bytes, "\n", "latin1", 1)).toEqual(linesOf(bytes));
+    expect(linesOf(null)).toBeNull();
   });
 });
