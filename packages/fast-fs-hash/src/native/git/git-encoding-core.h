@@ -100,11 +100,11 @@ namespace fast_fs_hash {
       if (this->converter_ == failed_()) {
         return GitDecoded::NONE;
       }
-      // One call takes them all, and starts over where the text outgrows its room: a call that ends elsewhere may lose
-      // the state it had reached (macOS). Most make two bytes of one at most; a Thai letter of one byte is three
       if (bytes.size() > (SIZE_MAX - 32) / 2) {
         return GitDecoded::UNKNOWN;  // no memory holds its room
       }
+      // One call takes them all, and starts over where the text outgrows its room: a call that ends elsewhere may lose
+      // the state it had reached (macOS). Most make two bytes of one at most; a Thai letter of one byte is three
       for (size_t room = (bytes.size() * 2) + 32;; room *= 2) {
         text.reset();
         text.reset(new (std::nothrow) char[room]);

@@ -104,8 +104,8 @@ const ATTRIBUTES = [
 const ENDS = [".a", ".b", ".c", ""];
 const NOW = 1600000000;
 
-/** Makes a random state of a new repository: two indexes copied from its own, `plain` and `intent` (every file
- *  added with --intent-to-add), each locked so git writes neither; the first commit's id, and the second's or null. */
+/** Makes a random state of a new repository and two copies of its index, `plain` and `intent`, for the test to add
+ *  every file to `intent` with --intent-to-add and to lock both; the first commit's id, and the second's or null. */
 function makeState(random: RandomState) {
   const dir = cases.init();
   const config = [
