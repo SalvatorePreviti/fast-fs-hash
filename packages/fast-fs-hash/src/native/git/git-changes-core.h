@@ -57,12 +57,20 @@ namespace fast_fs_hash {
     std::optional<GitDetect> renames;  // none: as git by itself, renames
     int32_t renameLimit = -1;  // below 0: git's own
     bool unread = false;  // GitDiffConfig's
+    bool orderFails = false;  // git fails at a diff.orderFile entry
+    bool orderUnread = false;  // diff.orderFile's file git fails to read, once something changed
 
     GitStatusConfig() = default;
 
     /** `settings`: ones opened for GIT_STATUS. */
     explicit GitStatusConfig(const GitSettings & settings) {
+      std::optional<std::string> order;
       for (const auto & [key, value] : settings.entries.list) {
+        if (key == "diff.orderfile" && !this->orderFails) {
+          std::optional<std::optional<std::string>> path = git_order_path_(value, settings.top);
+          this->orderFails = !path;
+          order = path ? std::move(*path) : std::nullopt;
+        }
         if (key == "status.showuntrackedfiles") {
           // A boolean since git 2.45: an older one takes "no" alone. Else `normal` or `all`
           this->untracked = git_config_truth_(value).value_or(true);
@@ -74,6 +82,11 @@ namespace fast_fs_hash {
           this->renameLimit = value ? git_config_int_(*value).value_or(-1) : -1;
         }
         this->unread = this->unread || git_filter_refused_(key, value);
+      }
+      if (order && !this->orderFails) {
+        GitDiffConfig read;
+        git_diff_order_(*order, read);
+        this->orderUnread = read.orderUnread;
       }
     }
   };
@@ -169,8 +182,8 @@ namespace fast_fs_hash {
 
     /** The answer into `out`, with no renames between the index and the work tree; false where only git can tell. */
     bool run(std::string & out) {
-      if (!this->gather()) {
-        return false;
+      if (!this->gather() || this->config_.orderFails || (this->config_.orderUnread && this->changed_())) {
+        return false;  // git status reads the order file where its two lists of changes hold any (diffcore_order)
       }
       this->write(out);
       return true;
@@ -298,6 +311,15 @@ namespace fast_fs_hash {
     }
 
     const GitSettings & settings_() const noexcept { return *this->objects_.settings; }
+
+    /** Whether, once gathered, HEAD's tree against the index (git takes none before the first commit) or the index
+     *  against the work tree holds a change. */
+    bool changed_() const {
+      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
+      return (!this->staged_.empty() && !this->diff_.fromNothing) ||
+        std::ranges::any_of(this->letters_, [](char letter) { return letter != ' '; }) ||
+        std::ranges::any_of(this->asked_, [&entries](uint32_t i) { return entries[i].stage != 0; });
+    }
 
     bool head_() {
       GitTreeDiff tree(this->repository_, this->objects_, this->diff_);

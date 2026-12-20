@@ -732,6 +732,19 @@ namespace fast_fs_hash {
     std::atomic<bool> failed_{false};
   };
 
+  /** The file a diff.orderFile entry of `value` names, from `folder`: none where it unsets it ('' is one git fails to
+   *  read); nullopt where git fails at the entry: its stat fails, or only git expands it. */
+  inline std::optional<std::optional<std::string>> git_order_path_(
+    const std::optional<std::string> & value, const std::string & folder
+  ) {
+    GitReads reads;
+    std::optional<std::string> path = value ? git_core_file_(&*value, std::string(), folder, reads) : std::nullopt;
+    if (!path) {
+      return std::nullopt;
+    }
+    return value->empty() || !path->empty() ? std::move(path) : std::nullopt;
+  }
+
   /** Reads the patterns of the order file at `path` into `config`, or marks it unread where git fails to read it. */
   inline void git_diff_order_(const std::string & path, GitDiffConfig & config) {
     std::string text;
@@ -774,12 +787,11 @@ namespace fast_fs_hash {
       } else if (key == "diff.indentheuristic") {
         config.indentHeuristic = git_config_truth_(value).value_or(false);
       } else if (key == "diff.orderfile") {
-        GitReads reads;
-        std::optional<std::string> path = value ? git_core_file_(&*value, std::string(), folder, reads) : std::nullopt;
+        std::optional<std::optional<std::string>> path = git_order_path_(value, folder);
         if (!path) {
-          return std::nullopt;  // its stat fails, or only git expands it
+          return std::nullopt;
         }
-        orderPath = value->empty() || !path->empty() ? std::move(path) : std::nullopt;  // else unset
+        orderPath = std::move(*path);
       } else if (key == "diff.submodule" && value) {
         if (*value == "short") {
           config.submodule = GitDiffSubmodule::SHORT;

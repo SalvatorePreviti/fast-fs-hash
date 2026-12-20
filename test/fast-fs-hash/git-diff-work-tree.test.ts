@@ -440,6 +440,31 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     await none({ from: "main", mergeBase: true });
   });
 
+  it("has changes() fail as git status does on a diff.orderFile it cannot read: once a list of changes holds one", async () => {
+    const dir = made({ "a.c": "1\n", "b.h": "1\n" }, init);
+    cases.git(dir, "config", "diff.orderFile", ".git/none");
+    const failed = async () =>
+      (await cases.expectChanges(dir)) === null || cases.repository(dir).changesSync() === null;
+    expect(await failed(), "clean").toBe(false);
+    cases.puts(dir, { new: "" });
+    expect(await failed(), "untracked alone").toBe(false);
+    cases.puts(dir, { "a.c": "2\n" });
+    expect(await failed(), "changed in the work tree").toBe(true);
+    cases.git(dir, "add", "a.c");
+    expect(await failed(), "staged").toBe(true);
+    cases.git(dir, "config", "--unset", "diff.orderFile"); // git commit reads it too
+    cases.git(dir, "commit", "-qm", "2");
+    cases.git(dir, "config", "diff.orderFile", ":(optional)a.c/x");
+    expect(await failed(), "an entry git fails at, clean").toBe(true);
+
+    const unborn = `${dir}-unborn`;
+    cases.git(cases.dir, "init", "-q", ...init, unborn);
+    cases.puts(unborn, { "a.c": "1\n" });
+    cases.git(unborn, "add", "a.c");
+    cases.git(unborn, "config", "diff.orderFile", ".git/none");
+    expect(await cases.expectChanges(unborn), "staged before the first commit").toEqual(["A  a.c"]);
+  });
+
   it("orders the changes as diff.orderFile does, in every format, and has no answer where git reads no such file", async () => {
     const dir = made({ ...texts("a.c", "b.h", "sub/z.h", "sub/y.c", "m.txt"), old: text("old") }, init);
     const first = cases.git(dir, "rev-parse", "HEAD");

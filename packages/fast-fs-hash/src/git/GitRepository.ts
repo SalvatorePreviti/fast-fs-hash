@@ -320,9 +320,9 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
  *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. A
  *   `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where git hashes
- *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. Not
- *   judged: how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a `diff.orderFile` git cannot
- *   read.
+ *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. A
+ *   `diff.orderFile` git cannot read counts for `status` and `changes` where something changed, but for untracked
+ *   files alone. Not judged: how deep a tree `core.maxTreeDepth` allows.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
