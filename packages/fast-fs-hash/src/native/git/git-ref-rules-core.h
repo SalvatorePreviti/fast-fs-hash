@@ -11,6 +11,7 @@
 #include "git/git-reftable-core.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -45,21 +46,17 @@ namespace fast_fs_hash {
     return hex;
   }
 
-  /** What a loose ref's file holds, to its first NUL, or of a longer one the start (`whole` false); BROKEN with the id
-   *  it starts with. */
-  inline GitRefValue git_loose_value_(std::string_view text, bool whole, size_t hexSize) {
+  /** What a loose ref whose whole file is `text` holds, as git (refs/files-backend.c files_read_raw_ref,
+   *  parse_loose_ref_contents): the end trimmed, which no NUL lets it pass, the text taken to its first NUL; BROKEN
+   * with the id it starts with. */
+  inline GitRefValue git_loose_value_(std::string_view text, size_t hexSize) {
     GitRefValue value;
-    // git trims the end of the whole file, which no NUL lets it pass, then takes the text to its first NUL
-    if (const size_t end = text.find('\0'); end != std::string_view::npos) {
-      whole = true;
-      text = text.substr(0, end);
-    } else {
-      text = text.substr(0, text.find_last_not_of(GIT_SPACE) + 1);
-    }
+    const size_t end = text.find('\0');
+    text = end != std::string_view::npos ? text.substr(0, end) : text.substr(0, text.find_last_not_of(GIT_SPACE) + 1);
     if (text.starts_with("ref:")) {
       const size_t start = text.find_first_not_of(GIT_SPACE, 4);
-      value.kind = whole ? GitRefValue::Kind::SYMBOLIC : GitRefValue::Kind::BROKEN;
-      value.text = !whole || start == std::string_view::npos ? std::string_view() : text.substr(start);
+      value.kind = GitRefValue::Kind::SYMBOLIC;
+      value.text = start == std::string_view::npos ? std::string_view() : text.substr(start);
     } else {
       if (!git_take_oid_(text, hexSize, value.text)) {
         value.text.clear();
@@ -70,18 +67,55 @@ namespace fast_fs_hash {
     return value;
   }
 
-  /** How much of a loose ref's file is read: its start tells what it holds, else it is broken. */
+  /** The start of a loose ref's file that decides what it holds, but for a `ref:` with no NUL in it. */
   inline constexpr size_t GIT_LOOSE_READ = 4096;
 
-  /** git_loose_value_ of the start of `path`, a loose ref too large to read whole; BROKEN where it cannot be read. */
-  inline GitRefValue git_loose_start_(const std::string & path, size_t hexSize) {
+  /** git_loose_value_ of a loose ref's whole file, any size: its first GIT_LOOSE_READ bytes, but a `ref:` with no NUL
+   * in them reads on, whitespace alone leaving their answer, else BROKEN. `read(buffer, size)` as read(2), its errno
+   * into `error` (0: none; the answer then empty). */
+  template <typename Read>
+  GitRefValue git_loose_read_(Read && read, size_t hexSize, int & error) {
+    error = 0;
     char start[GIT_LOOSE_READ];
-    const int64_t read = git_read_start_(path, start, sizeof(start));
-    if (read < 0) [[unlikely]] {
-      return {.kind = GitRefValue::Kind::BROKEN};
+    const int64_t got = read(start, sizeof(start));  // short: the end of a regular file
+    if (got < 0) [[unlikely]] {
+      error = errno != 0 ? errno : EIO;
+      return {};
     }
-    const auto length = static_cast<size_t>(read);
-    return git_loose_value_({start, length}, length < sizeof(start), hexSize);
+    const auto length = static_cast<size_t>(got);
+    const std::string_view text(start, length);
+    if (length == sizeof(start) && text.starts_with("ref:") && text.find('\0') == std::string_view::npos) [[unlikely]] {
+      char rest[GIT_LOOSE_READ];
+      for (int64_t more; (more = read(rest, sizeof(rest))) != 0;) {
+        if (more < 0) [[unlikely]] {
+          error = errno != 0 ? errno : EIO;
+          return {};
+        }
+        if (std::string_view(rest, static_cast<size_t>(more)).find_first_not_of(GIT_SPACE) != std::string_view::npos) {
+          return {.kind = GitRefValue::Kind::BROKEN};
+        }
+      }
+    }
+    return git_loose_value_(text, hexSize);
+  }
+
+  /** git_loose_read_ of the regular file `path`, opened; `error` too where it cannot be opened. */
+  inline GitRefValue git_loose_file_(const std::string & path, size_t hexSize, int & error) {
+    FfshFile file = FfshFile::open_regular(path.c_str());
+    if (!file) {
+      error = errno != 0 ? errno : ENOENT;
+      return {};
+    }
+    size_t at = 0;
+    return git_loose_read_(
+      [&](char * out, size_t size) {
+        const int64_t got = file.pread_at_most(out, size, at);
+        at += got > 0 ? static_cast<size_t>(got) : 0;
+        return got;
+      },
+      hexSize,
+      error
+    );
   }
 
   /** The git directories that hold the refs a work tree sees. */

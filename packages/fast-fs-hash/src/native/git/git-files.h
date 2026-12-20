@@ -942,8 +942,7 @@ namespace fast_fs_hash {
       return got;
     }
 
-    /** As read(), but one too large leaves large() as it was: a HEAD or a loose ref, which its first bytes judge
-     *  (git_is_head_, git_loose_start_). */
+    /** As read(), but one too large leaves large() as it was: a HEAD, which its first bytes judge (git_is_head_). */
     GitFileRead tryRead(const std::string & path, std::string & out, bool noFollow) {
       return git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
     }
@@ -953,6 +952,11 @@ namespace fast_fs_hash {
 
     /** As for a file read() found too large: one past a limit of git's own, on which it fails. */
     void setLarge() noexcept { this->large_ = true; }
+
+    /** The stamp of the regular file `path`, as read() takes it, without reading it: for one read in pieces. */
+    GitFileStamp file(const std::string & path, bool noFollow) {
+      return this->answer_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp;
+    }
 
     /** The stamp of what `path` leads to, a folder's too. */
     GitFileStamp entry(const std::string & path) { return this->answer_(Question::ENTRY, path).stamp; }

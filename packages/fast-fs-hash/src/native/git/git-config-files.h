@@ -859,23 +859,21 @@ namespace fast_fs_hash {
 
   /** What the loose ref in the file `path` holds; `follow`: a link is the file it leads to, for a watcher's stamps. */
   inline GitRefValue git_read_loose_(GitReads & reads, const std::string & path, size_t hexSize, bool follow) {
-    std::string text;
-    GitFileRead got = reads.tryRead(path, text, !follow);
+    bool present = reads.file(path, !follow).present;
 #ifndef _WIN32
-    if (std::string target = got == GitFileRead::OTHER ? reads.link(path) : std::string(); !target.empty()) {
+    if (std::string target = present || follow ? std::string() : reads.link(path); !target.empty()) {
       if (git_ref_link_(target)) {
         return {.kind = GitRefValue::Kind::SYMBOLIC, .text = std::move(target)};
       }
-      got = reads.tryRead(path, text, false);
+      present = reads.file(path, false).present;
     }
 #endif
-    if (got == GitFileRead::READ) {
-      return git_loose_value_(text, true, hexSize);
+    if (present) {
+      int error = 0;
+      const GitRefValue value = git_loose_file_(path, hexSize, error);
+      return error == 0 ? value : GitRefValue{.kind = GitRefValue::Kind::BROKEN};
     }
-    if (got == GitFileRead::LARGE) [[unlikely]] {
-      return git_loose_start_(path, hexSize);  // its start alone, as the ref store reads one
-    }
-    const bool absent = git_is_absent_(got, path) || reads.kind(path) == GitEntryKind::FOLDER;
+    const bool absent = reads.stat(path) == GitStat::MISSING || reads.kind(path) == GitEntryKind::FOLDER;
     return {.kind = absent ? GitRefValue::Kind::ABSENT : GitRefValue::Kind::BROKEN};
   }
 

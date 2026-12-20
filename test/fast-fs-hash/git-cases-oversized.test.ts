@@ -168,6 +168,29 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     rmSync(`${inner}/.git/HEAD`);
   });
 
+  it.each([
+    ["whitespace alone after it, past the window its start is read in", "", true],
+    ["a byte that is no whitespace at its end", "x", false],
+    ["a NUL at its end", "\0", false],
+  ])("reads a HEAD and a branch of a ref, then %s, as git", async (_name, tail, taken) => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "branch", "side");
+    cases.puts(`${dir}/.git`, { "on-main": "[on]\nmain = 1\n" });
+    cases.git(dir, "config", "includeIf.onbranch:main.path", "on-main");
+    const kept = open(dir);
+    expect(kept.configSync()).toEqual(await cases.configEntries(dir));
+    const text = `ref: refs/heads/main${" \n\t\r".repeat(16384)}${tail}`; // 64 KiB, past the start's 4 KiB
+    writeFileSync(`${dir}/.git/HEAD`, text);
+    writeFileSync(`${dir}/.git/refs/heads/side`, text);
+    const entries = await cases.configEntries(dir);
+    expect(entries?.some(([key]) => key === "on.main")).toBe(taken);
+    expect([open(dir).configSync(), kept.configSync()]).toEqual([entries, entries]);
+    await cases.expectRefs(dir, ["HEAD", "refs/heads/side", "refs/heads/main"]);
+    const id = cases.git(dir, "rev-parse", "main");
+    expect([open(dir).logSync({ from: ["side"] }), kept.logSync()]).toEqual(taken ? [[id], [id]] : [null, null]);
+    writeFileSync(`${dir}/.git/HEAD`, "ref: refs/heads/main\n");
+  });
+
   it("hangs an include on the branch a HEAD past 512 MiB names by its start, as git", async () => {
     const dir = cases.repo({ a: "1\n" });
     cases.puts(`${dir}/.git`, { "on-main": "[on]\nmain = 1\n" });

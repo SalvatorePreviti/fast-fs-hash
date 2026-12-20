@@ -137,7 +137,7 @@ namespace fast_fs_hash {
       }
       bool elsewhere = false;
       const bool known = bare == "HEAD" && !this->place_->head.empty() && directory == this->place_->gitDir;
-      value = known ? git_loose_value_(this->place_->head, true, this->hexSize_)
+      value = known ? git_loose_value_(this->place_->head, this->hexSize_)
                     : this->loose_(directory.append("/").append(bare), elsewhere);
       // packed-refs after the ref's own file: git puts a new one in place before it removes the files it packed.
       const bool packed = elsewhere && name.starts_with("refs/") && !this->reftable_;
@@ -548,28 +548,29 @@ namespace fast_fs_hash {
           this->failed_ || (errno != ENOENT && errno != ENOTDIR && errno != ELOOP && errno != ENAMETOOLONG);
         return {.kind = errno == ELOOP ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT};
       }
-      char text[GIT_LOOSE_READ];
-      ssize_t size = 0;
-      do {
-        size = ::read(fd, text, sizeof(text));
-      } while (size < 0 && errno == EINTR);
-      const int error = errno;
+      int error = 0;
+      const GitRefValue value = git_loose_read_(
+        [fd](char * out, size_t size) {
+          ssize_t got = 0;
+          do {
+            got = ::read(fd, out, size);
+          } while (got < 0 && errno == EINTR);
+          return static_cast<int64_t>(got);
+        },
+        this->hexSize_,
+        error
+      );
       ::close(fd);
-      if (size < 0) {
+      if (error != 0) {
         elsewhere = !link && error == EISDIR;
         this->failed_ = this->failed_ || error != EISDIR;
         return {};
       }
-      const auto length = static_cast<size_t>(size);
-      return git_loose_value_({text, length}, length < sizeof(text), this->hexSize_);
+      return value;
 #else
-      std::string text;
-      const GitFileRead got = git_read_(path, text, true);
-      if (got == GitFileRead::READ) {
-        return git_loose_value_(text, true, this->hexSize_);
-      }
-      if (got == GitFileRead::LARGE) [[unlikely]] {
-        return git_loose_start_(path, this->hexSize_);
+      int error = 0;
+      if (const GitRefValue value = git_loose_file_(path, this->hexSize_, error); error == 0) {
+        return value;
       }
       const GitEntryKind kind = git_entry_kind_(path);  // now: git may have packed it since it was listed
       this->failed_ = this->failed_ || (kind != GitEntryKind::GONE && kind != GitEntryKind::FOLDER);
