@@ -219,12 +219,24 @@ function namesOf<Key extends "folders" | "pathspecs">(
   if (given === undefined) {
     return undefined;
   }
-  // A copy, as an asynchronous method may ask once more when the caller has its array back
-  const names: readonly unknown[] | null = Array.isArray(given) ? [...given] : null;
-  if (names === null || !names.every((name) => typeof name === "string")) {
-    throw new TypeError(`expected ${key} to be an array of ${key === "folders" ? "names" : key}`);
+  if (!Array.isArray(given)) {
+    throw namesRefusal(key);
+  }
+  // A copy, as an asynchronous method may ask once more when the caller has its array back; by index, as a spread of
+  // a list of holes ends the process past what an array holds
+  const names: string[] = [];
+  for (let i = 0; i < given.length; ++i) {
+    const name: unknown = given[i];
+    if (typeof name !== "string") {
+      throw namesRefusal(key);
+    }
+    names.push(name);
   }
   return names;
+}
+
+function namesRefusal(key: "folders" | "pathspecs"): TypeError {
+  return new TypeError(`expected ${key} to be an array of ${key === "folders" ? "names" : key}`);
 }
 
 /** The two of a method that takes both. */

@@ -165,6 +165,32 @@ describe("a call whose options name the path", () => {
     }
   });
 
+  it("reads folders and pathspecs by index, never spreading a caller's list, which ends node for one of holes", async () => {
+    const git = new GitRepository({ root: cases.repo({ a: "1\n" }), env: cases.env });
+    // An array of 2^32 - 1 holes would take seconds and a gigabyte to end the process: its iterator stands for that
+    const holes = (): string[] =>
+      new Proxy<string[]>([], {
+        get: (target, key) =>
+          key === "length"
+            ? 2 ** 32 - 1
+            : key === Symbol.iterator
+              ? () => {
+                  throw new Error("spread");
+                }
+              : Reflect.get(target, key),
+      });
+    const refused = /^expected (folders|pathspecs) to be an array of (names|pathspecs)$/;
+    expect(() => git.trackedSync({ folders: holes() })).toThrow(refused);
+    await expect(git.tracked({ pathspecs: holes() })).rejects.toThrow(refused);
+    expect(() => git.treeSync("HEAD", { folders: holes() })).toThrow(refused);
+    expect(() => git.diffSync({ pathspecs: holes() })).toThrow(refused);
+    await expect(git.untracked({ folders: holes() })).rejects.toThrow(refused);
+    const sparse = ["a"];
+    sparse[2] = "b";
+    expect(() => git.trackedSync({ folders: sparse })).toThrow(refused);
+    expect(git.trackedSync({ folders: ["a"] })?.toString()).toBe("a\0");
+  });
+
   it("throws what an element of a list throws, and does nothing by the rest of it", async () => {
     const dir = cases.repo({ a: "1\n" });
     const thrower = <T>(items: T[]) =>
