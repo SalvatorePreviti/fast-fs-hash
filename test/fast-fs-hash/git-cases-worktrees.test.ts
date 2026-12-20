@@ -154,6 +154,50 @@ describe("GitRepository.worktrees over records written by hand", () => {
     ]);
   });
 
+  it("fails where git dies on the common directory a record names: empty, or below a missing folder", async () => {
+    for (const text of ["", "/none-385/deep"]) {
+      const dir = cases.repo({ a: "1\n" });
+      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+      writeFileSync(`${dir}/.git/info/exclude`, "");
+      writeFileSync(`${dir}/.git/worktrees/in/commondir`, text);
+      expect(await cases.ask(dir, ["ls-files", "-z", "--others"]), text).toBeNull();
+      // --directory lists a folder of no entries whole, unopened: "in/" (a gap, as git dies looking for a repository)
+      const repository = cases.repository(dir);
+      expect([{}, { ignored: true }, { excludeStandard: false }].map((form) => repository.untrackedSync(form))).toEqual(
+        [null, null, null],
+      );
+      await cases.expectChanges(dir);
+      expect(await cases.ask(`${dir}/in`, ["rev-parse", "HEAD"]), text).toBeNull();
+      const kept = cases.repository(`${dir}/in`);
+      expect(kept.infoSync(), text).toBeNull();
+      writeFileSync(`${dir}/.git/worktrees/in/commondir`, "../..\n");
+      const common = await cases.ask(`${dir}/in`, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      expect(kept.infoSync()?.commonDir, `${text}, the record fixed`).toBe(common?.toString().trim());
+    }
+  });
+
+  it("fails where git dies on the common directory of a tracked file's place or of a nested .git folder", async () => {
+    for (const text of ["", "/none-385/deep"]) {
+      const dir = cases.repo({ a: "1\n", f: "1\n" });
+      rmSync(`${dir}/f`);
+      cases.git(dir, "worktree", "add", "-q", "-b", "in", "f");
+      writeFileSync(`${dir}/.git/info/exclude`, "f/\n");
+      writeFileSync(`${dir}/.git/worktrees/f/commondir`, text);
+      expect(await cases.ask(dir, ["status", "--porcelain", "-z", "--untracked-files=no"]), text).toBeNull();
+      expect(await cases.ask(dir, ["diff", "--name-only", "-z"]), text).toBeNull();
+      const repository = cases.repository(dir);
+      expect(repository.changesSync({ untracked: "no" }), text).toBeNull();
+      expect(repository.statusSync([`${dir}/f`]), text).toEqual(["unknown"]);
+
+      const nest = cases.repo({ a: "1\n" });
+      cases.git(cases.dir, "init", "-q", `${nest}/in`);
+      writeFileSync(`${nest}/.git/info/exclude`, "");
+      writeFileSync(`${nest}/in/.git/commondir`, text);
+      expect(await cases.ask(nest, ["ls-files", "-z", "--others"]), text).toBeNull();
+      expect(cases.repository(nest).untrackedSync(), text).toBeNull();
+    }
+  });
+
   it("calls prunable one whose folder or .git is gone, unless it is locked", async () => {
     const top = parent(["gone", "kept", "no-git", "elsewhere", "a-folder"]);
     cases.git(`${top}/m`, "worktree", "lock", "../kept");

@@ -344,15 +344,18 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
- *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
+ *   a last `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for
+ *   `log`, `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
  *   with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
  *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. A
  *   `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where git hashes
- *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. Not
- *   judged: how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a `diff.orderFile` git cannot
- *   read.
+ *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. A
+ *   `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change; for
+ *   `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
+ *   (`:(optional)` through a file) counts for every tracked path. Not judged: how deep a tree `core.maxTreeDepth`
+ *   allows.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and

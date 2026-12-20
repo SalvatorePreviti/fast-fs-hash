@@ -903,6 +903,45 @@ namespace fast_fs_hash {
     std::optional<GitConversions> conversions_;  // once a file's content must tell
   };
 
+  /** diff.orderFile as git diff and git status take it (diff.c git_diff_ui_config), which read its file once they list
+   *  a change (diffcore_order). */
+  struct GitOrderFile {
+    std::optional<std::string> path;  // the file to read; '' too, which git fails to read
+    bool fails = false;  // git fails at an entry: a bare one, one whose stat fails, or one only git expands
+
+    GitOrderFile() = default;
+
+    /** By the entries of `settings`, a relative path taken from `folder`. */
+    GitOrderFile(const GitSettings & settings, const std::string & folder) {
+      for (const auto & [key, value] : settings.entries.list) {
+        if (key == "diff.orderfile") {
+          this->take(value, folder);
+        }
+      }
+    }
+
+    /** Takes an entry of `value`; past one git fails at, none. */
+    void take(const std::optional<std::string> & value, const std::string & folder) {
+      if (this->fails) {
+        return;
+      }
+      GitReads reads;
+      std::optional<std::string> named = value ? git_core_file_(&*value, std::string(), folder, reads) : std::nullopt;
+      this->fails = !named;
+      this->path = named && (value->empty() || !named->empty()) ? std::move(named) : std::nullopt;  // else unset
+    }
+
+    /** Whether git fails reading the file, where it reads one. */
+    bool unread() const {
+      if (!this->path) {
+        return false;
+      }
+      std::string text;
+      const GitFileRead got = git_read_(*this->path, text);
+      return got != GitFileRead::READ && !git_null_device_(got, *this->path);
+    }
+  };
+
   /** The status of the index's `entry`, whose `path` another repository has a say in: a submodule's, or one of a file
    *  (GIT_STATUS_NESTED). `folders`: what the folders above say. */
   using GitStatusElsewhere = std::function<
@@ -929,6 +968,7 @@ namespace fast_fs_hash {
     }
     const std::string & top = settings->spelled;
     const std::string & gitDir = settings->place->gitDir;
+    const GitOrderFile order(*settings, settings->top);
     const GitConfig & config = settings->config;
     const size_t oidSize = settings->oidSize();
     const bool fold = config.ignoreCase == 1;
@@ -1115,7 +1155,8 @@ namespace fast_fs_hash {
           bool holder = false;
           // git enters a nested repository whose folder the index has files of, by the rules of this one alone
           const auto enters = [&](const std::string & folder) {
-            return !git_nested_(folder, gitDir) || holding.contains(std::string_view(folder).substr(top.size() + 1));
+            return git_nested_(folder, gitDir) == GitNested::NO ||
+              holding.contains(std::string_view(folder).substr(top.size() + 1));
           };
           // `rel` is composed as git composes what it is asked and what it reads from disk: an entry, or a rule, of
           // another normalization names another file to git as well
@@ -1156,6 +1197,16 @@ namespace fast_fs_hash {
         : code == GIT_STATUS_DENIED                    ? GIT_STATUS_UNKNOWN
         : code == GIT_STATUS_MODIFIED && judge.touched ? GIT_STATUS_CLEAN
                                                        : code;
+    }
+    // git diff of a path fails at a diff.orderFile entry, and on its file where the path has a change
+    std::optional<bool> unread;  // read once, where a change asks
+    for (uint8_t & code : out) {
+      const bool changed = code == GIT_STATUS_MODIFIED || code == GIT_STATUS_ADDED || code == GIT_STATUS_DELETED ||
+        code == GIT_STATUS_UNMERGED;
+      if (order.fails ? changed || code == GIT_STATUS_CLEAN : changed && order.path) {
+        unread = order.fails || unread.value_or(order.unread());
+        code = *unread ? GIT_STATUS_UNKNOWN : code;
+      }
     }
   }
 
