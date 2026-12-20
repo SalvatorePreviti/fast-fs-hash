@@ -143,3 +143,39 @@ describe("GitRepository.diff against the work tree: a submodule's text", () => {
     expect((await every(dir))[2]).toMatch(/\x001\t1\ts\0$/);
   });
 });
+
+describe("GitRepository.diff: where git reads a side's content", () => {
+  it("reads the file on disk for the index's blob where its stat stands and nothing converts it now", async () => {
+    const dir = cases.init();
+    cases.git(dir, "config", "core.autocrlf", "true");
+    cases.puts(dir, { "b.c": "1\r\n2\r\n3\r\n", "d.c": "1\r\n2\r\n3\r\n4\r\n" });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-qm", "1");
+    cases.git(dir, "mv", "d.c", "e.c");
+    cases.puts(dir, { "b.c": "1\r\n2\r\nX\r\n", "e.c": "1\r\n2\r\n3\r\nY\r\n" });
+    cases.git(dir, "commit", "-qam", "2");
+    age(dir);
+    cases.git(dir, "update-index", "--refresh");
+    cases.puts(dir, { ".gitattributes": "*.c -text\n" }); // checked out as CRLF, stored as LF
+    for (const to of [undefined, INDEX]) {
+      const [, , numstat, , hunks] = await every(dir, { from: "HEAD~1", to });
+      expect(numstat).toMatch(/^3\t3\tb\.c\0/);
+      expect(hunks).toMatch(/^M\0b\.c\0@@ -1,3 \+1,3 @@\n/);
+      await every(dir, { from: "HEAD~1", to, renames: true });
+    }
+    expect((await every(dir, { from: "HEAD~1", to: "HEAD" }))[2]).toMatch(/^1\t1\tb\.c\0/); // no index there
+  });
+
+  it("counts in a sparse checkout what git reads alike from the file or the blob", async () => {
+    const dir = cases.repo({ a: "1\n", b: "1\n" });
+    cases.puts(dir, { a: "2\n" });
+    cases.git(dir, "commit", "-qam", "2");
+    age(dir);
+    cases.git(dir, "update-index", "--refresh");
+    cases.puts(dir, { b: "3\n" });
+    cases.git(dir, "config", "core.sparseCheckout", "true");
+    cases.puts(dir, { ".git/info/sparse-checkout": "/*\n" });
+    expect((await every(dir, { from: "HEAD~1" }))[2]).toBe("1\t1\ta\x001\t1\tb\0");
+    await every(dir, { from: "HEAD~1", to: INDEX, renames: true });
+  });
+});

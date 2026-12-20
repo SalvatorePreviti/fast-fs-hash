@@ -641,9 +641,6 @@ namespace fast_fs_hash {
       const GitConfig & config = this->settings_.config;
       const std::string path = this->top_ + "/" + name;
       GitWorkStat st;
-      if (config.sparseCheckout) {
-        return std::nullopt;  // its patterns tell too
-      }
       if (this->unchecked.holds(name, entry)) {
         return false;
       }
@@ -661,7 +658,11 @@ namespace fast_fs_hash {
         return false;
       }
       const std::optional<bool> converts = this->converts(path, st);
-      return converts ? std::optional(!*converts) : std::nullopt;
+      if (!converts || *converts) {
+        return converts ? std::optional(false) : std::nullopt;
+      }
+      return config.sparseCheckout ? std::nullopt
+                                   : std::optional(true);  // the patterns tell too (path_in_sparse_checkout)
     }
 
    private:

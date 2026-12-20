@@ -500,14 +500,14 @@ namespace fast_fs_hash {
 
     size_t oidSize() const noexcept { return this->oidSize_; }
 
-    /** The object `oid` into `out`; false when it is missing or no copy of it reads. `own`: itself, replaced or not. */
-    bool read(const uint8_t * oid, GitObject & out, bool own = false) { return this->find_(oid, out, false, own); }
+    /** The object `oid` into `out`; false when it is missing or no copy of it reads. */
+    bool read(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false); }
 
     /** As read, but as git streams a blob out (cat-file): a loose one with bytes after its stream reads. */
-    bool readStreamed(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false, false, true); }
+    bool readStreamed(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false, true); }
 
     /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. */
-    bool readSize(const uint8_t * oid, GitObject & out, bool own = false) { return this->find_(oid, out, true, own); }
+    bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
 
     /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. `parsed`: where git parses
      * the tree, so takes none that is replaced by another kind of object; else it follows that too. */
@@ -728,8 +728,8 @@ namespace fast_fs_hash {
     }
 
     /** `sizeOnly`: as readSize; `streamed`: as readStreamed. */
-    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool own, bool streamed = false) {
-      const uint8_t * const real = this->plain() || own ? oid : this->real(oid);
+    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool streamed = false) {
+      const uint8_t * const real = this->plain() ? oid : this->real(oid);
       if (real == nullptr) [[unlikely]] {
         return false;
       }
