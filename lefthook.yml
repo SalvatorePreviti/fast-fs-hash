@@ -1,13 +1,4 @@
 pre-commit:
-  piped: true # the legal files are copied once formatted
   jobs:
-    - name: check and fix the staged files
+    - name: check the staged files
       run: node scripts/pre-commit.js
-    - name: package LICENSE and NOTICES copies
-      glob: "{LICENSE,NOTICES.md}"
-      run: node scripts/build-readme.js && git add npm packages/fast-fs-hash/LICENSE packages/fast-fs-hash/NOTICES.md
-
-post-commit:
-  jobs:
-    - name: the fixes into fully staged working copies
-      run: node scripts/pre-commit.js --post-commit

@@ -5,11 +5,11 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-// scripts/pre-commit.js run in a scratch repository, with a stub vp and clang-format.
+// scripts/pre-commit.js as git's pre-commit hook in a scratch repository, with a stub vp and clang-format.
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" };
 
-/** A stub vp: fails on "ERROR" or when the checked tree's dep.ts holds "BROKEN"; hangs on "HANG"; "fixme": 2 lines. */
+/** A stub `vp check`: fails on "fixme" or when the checked tree's dep.ts holds "BROKEN"; hangs on "HANG". */
 const STUB_VP = `#!/usr/bin/env node
 const fs = require("node:fs");
 const files = process.argv.slice(2).filter((a) => !a.startsWith("-") && a !== "check");
@@ -21,54 +21,49 @@ for (const f of files) {
     setInterval(() => {}, 1000);
     return;
   }
-  ok = ok && !text.includes("ERROR");
-  fs.writeFileSync(f, text.replaceAll("fixme", "fixed\\nfixed"));
+  ok = ok && !text.includes("fixme");
 }
 process.exit(ok ? 0 : 1);
 `;
+/** A stub `clang-format --dry-run --Werror`: fails on "LONGLINE". */
 const STUB_CLANG = `#!/usr/bin/env node
 const fs = require("node:fs");
-for (const f of process.argv.slice(2).filter((a) => a !== "-i")) {
-  fs.writeFileSync(f, fs.readFileSync(f, "utf8").replaceAll("LONGLINE", "short"));
-}
+const files = process.argv.slice(2).filter((a) => !a.startsWith("-"));
+process.exit(files.some((f) => fs.readFileSync(f, "utf8").includes("LONGLINE")) ? 1 : 0);
 `;
+const COPIES = ["packages/fast-fs-hash/NOTICES.md", "npm/p1/NOTICES.md", "npm/p2/NOTICES.md"];
 
 let repo: string;
 let bin: string;
 
+function run(args: string[]) {
+  return spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env: hookEnv() });
+}
 function git(...args: string[]): string {
-  const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env: ENV });
+  const r = run(args);
   if (r.status !== 0) {
     throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   }
   return r.stdout;
 }
-
-const hookEnv = () => ({
-  ...ENV,
-  PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-  STUB_HANG_MARK: path.join(bin, "hang"),
-});
-const preCommit = (...args: string[]) =>
-  spawnSync(process.execPath, ["scripts/pre-commit.js", ...args], { cwd: repo, encoding: "utf8", env: hookEnv() });
-const write = (file: string, text: string | Buffer) => {
+function hookEnv() {
+  return { ...ENV, PATH: `${bin}${path.delimiter}${process.env.PATH}`, STUB_HANG_MARK: path.join(bin, "hang") };
+}
+const write = (file: string, text: string) => {
   fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
   fs.writeFileSync(path.join(repo, file), text);
 };
 const read = (file: string) => fs.readFileSync(path.join(repo, file), "utf8");
-const staged = (file: string) => git("show", `:${file}`);
 const commitAll = (files: Record<string, string>) => {
   for (const [f, t] of Object.entries(files)) {
     write(f, t);
   }
   git("add", "--", ...Object.keys(files));
-  git("commit", "-qm", "base");
+  git("commit", "-qm", "base", "--no-verify");
 };
-/** The commit the hook guards, then its post-commit pass. */
-const commit = () => {
-  git("commit", "-qm", "row", "--no-verify");
-  return preCommit("--post-commit");
-};
+/** The index and the bytes of every listed working file. */
+const state = (...files: string[]) => ({ index: git("ls-files", "-s"), files: files.map((f) => read(f)) });
+const commit = (...args: string[]) => run(["commit", "-m", "row", ...args]);
 
 beforeEach(() => {
   repo = fs.mkdtempSync(path.join(os.tmpdir(), "ffh-pre-commit-"));
@@ -77,15 +72,23 @@ beforeEach(() => {
   git("config", "user.email", "t@t");
   git("config", "user.name", "t");
   for (const f of ["scripts/pre-commit.js", "scripts/lib/utils.js"]) {
-    write(f, fs.readFileSync(path.join(ROOT, f)));
+    write(f, fs.readFileSync(path.join(ROOT, f), "utf8"));
   }
   write(".gitignore", "node_modules\n");
   write("node_modules/vite-plus/package.json", '{ "type": "commonjs" }\n');
   write("node_modules/vite-plus/bin/vp", STUB_VP);
   fs.symlinkSync(path.join(ROOT, "node_modules/ansis"), path.join(repo, "node_modules/ansis"), "junction");
+  write("NOTICES.md", "old\n");
+  for (const c of COPIES) {
+    write(c, "old\n");
+  }
   fs.writeFileSync(path.join(bin, "clang-format"), STUB_CLANG, { mode: 0o755 });
+  const hooks = path.join(bin, "hooks");
+  fs.mkdirSync(hooks);
+  fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\nexec node scripts/pre-commit.js\n", { mode: 0o755 });
   git("add", ".");
   git("commit", "-qm", "scripts");
+  git("config", "core.hooksPath", hooks);
 });
 
 afterEach(() => {
@@ -94,26 +97,27 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform === "win32")("pre-commit", () => {
-  it("fixes a partly staged file in the index only, its working copy byte for byte", () => {
+  it("refuses a partly staged file failing the check, naming it and lint:fix, touching nothing", () => {
     commitAll({ "a.ts": "keep\n" });
     write("a.ts", "fixme\nkeep\n");
     git("add", "a.ts");
     write("a.ts", "fixme\nkeep\nunstaged\n");
-    expect(preCommit().status).toBe(0);
-    expect(staged("a.ts")).toBe("fixed\nfixed\nkeep\n");
-    expect(read("a.ts")).toBe("fixme\nkeep\nunstaged\n");
-    expect(commit().status).toBe(0);
-    expect(read("a.ts")).toBe("fixme\nkeep\nunstaged\n");
+    const before = state("a.ts");
+    const r = commit();
+    expect(r.status).not.toBe(0);
+    expect(r.stderr + r.stdout).toContain("a.ts");
+    expect(r.stderr + r.stdout).toContain("npm run lint:fix");
+    expect(state("a.ts")).toEqual(before);
   });
 
-  it("gives a fully staged file its fixes in the working copy after the commit, never before", () => {
-    write("a.ts", "fixme\n");
+  it("commits a clean partly staged file, its working copy byte for byte", () => {
+    commitAll({ "a.ts": "keep\n" });
+    write("a.ts", "top\nkeep\n");
     git("add", "a.ts");
-    expect(preCommit().status).toBe(0);
-    expect(read("a.ts")).toBe("fixme\n");
+    write("a.ts", "top\nkeep\nunstaged\n");
     expect(commit().status).toBe(0);
-    expect(read("a.ts")).toBe("fixed\nfixed\n");
-    expect(git("status", "--porcelain")).toBe("");
+    expect(git("show", "HEAD:a.ts")).toBe("top\nkeep\n");
+    expect(read("a.ts")).toBe("top\nkeep\nunstaged\n");
   });
 
   it("checks the staged tree: an unstaged edit of another file is not read", () => {
@@ -121,35 +125,39 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     write("dep.ts", "BROKEN\n");
     write("a.ts", "x\n");
     git("add", "a.ts");
-    expect(preCommit().status).toBe(0);
+    expect(commit().status).toBe(0);
     expect(read("dep.ts")).toBe("BROKEN\n");
   });
 
-  it("stages nothing and writes nothing when the check fails", () => {
-    commitAll({ "a.ts": "keep\n" });
-    write("a.ts", "ERROR fixme\n");
-    git("add", "a.ts");
-    write("a.ts", "ERROR fixme\nunstaged\n");
-    expect(preCommit().status).toBe(1);
-    expect(staged("a.ts")).toBe("ERROR fixme\n");
-    expect(read("a.ts")).toBe("ERROR fixme\nunstaged\n");
-    expect(commit().status).toBe(0);
-    expect(read("a.ts")).toBe("ERROR fixme\nunstaged\n");
+  it("commits with -o PATH, leaving a clean status", () => {
+    commitAll({ "a.ts": "one\n" });
+    write("a.ts", "two\n");
+    expect(commit("-o", "a.ts").status).toBe(0);
+    expect(git("show", "HEAD:a.ts")).toBe("two\n");
+    expect(git("status", "--porcelain")).toBe("");
   });
 
-  it("leaves an intent-to-add file alone and still commits", () => {
+  it("leaves everything as it was when the commit is aborted, and commits on the retry", () => {
+    write("a.ts", "x\n");
+    git("add", "a.ts");
+    const before = state("a.ts");
+    expect(run(["commit", "-m", ""]).status).not.toBe(0);
+    expect(state("a.ts")).toEqual(before);
+    expect(commit().status).toBe(0);
+    expect(git("status", "--porcelain")).toBe("");
+  });
+
+  it("commits beside an intent-to-add file, which stays intent-to-add", () => {
     write("ita.ts", "fixme\n");
     git("add", "-N", "ita.ts");
-    write("a.ts", "fixme\n");
+    write("a.ts", "x\n");
     git("add", "a.ts");
-    expect(preCommit().status).toBe(0);
-    expect(staged("a.ts")).toBe("fixed\nfixed\n");
-    expect(read("ita.ts")).toBe("fixme\n");
-    expect(git("diff", "--cached", "--name-only")).toBe("a.ts\n");
-    expect(git("diff", "--name-only", "--", "ita.ts")).toBe("ita.ts\n");
+    expect(commit().status).toBe(0);
+    expect(git("ls-tree", "--name-only", "HEAD", "ita.ts")).toBe("");
+    expect(git("diff", "--name-only")).toBe("ita.ts\n");
   });
 
-  it("keeps a staged submodule commit when the submodule has moved on", () => {
+  it("commits the staged submodule commit when the submodule has moved on", () => {
     const sub = path.join(repo, "sub");
     fs.mkdirSync(sub);
     const subGit = (...args: string[]) =>
@@ -162,42 +170,42 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     }
     const first = subGit("rev-parse", "HEAD~1");
     git("update-index", "--add", "--cacheinfo", `160000,${first},sub`);
-    write("a.ts", "fixme\n");
+    write("a.ts", "x\n");
     git("add", "a.ts");
-    expect(preCommit().status).toBe(0);
-    expect(git("ls-files", "-s", "sub").split(" ")[1]).toBe(first);
+    expect(commit().status).toBe(0);
+    expect(git("ls-tree", "HEAD", "sub").split(/\s/)[2]).toBe(first);
   });
 
-  it("fixes a renamed file under its new name", () => {
-    commitAll({ "old.ts": "keep\n" });
-    git("mv", "old.ts", "new.ts");
-    write("new.ts", "fixme\nkeep\n");
-    git("add", "new.ts");
-    expect(preCommit().status).toBe(0);
-    expect(staged("new.ts")).toBe("fixed\nfixed\nkeep\n");
-    expect(git("ls-files", "old.ts")).toBe("");
-  });
-
-  it("leaves staged and unstaged binary files byte for byte", () => {
-    const bytes = Buffer.from([0, 1, 2, 255, 0, 10, 13, 10]);
-    commitAll({ "b.bin": "base" });
-    write("img.bin", bytes);
-    write("a.ts", "fixme\n");
-    git("add", "img.bin", "a.ts");
-    write("b.bin", Buffer.concat([bytes, bytes]));
-    expect(preCommit().status).toBe(0);
-    const blob = spawnSync("git", ["-C", repo, "cat-file", "blob", ":img.bin"], { env: ENV }).stdout;
-    expect(blob.equals(bytes)).toBe(true);
-    expect(fs.readFileSync(path.join(repo, "img.bin")).equals(bytes)).toBe(true);
-    expect(fs.readFileSync(path.join(repo, "b.bin")).equals(Buffer.concat([bytes, bytes]))).toBe(true);
-  });
-
-  it("formats staged native sources with clang-format into the index", () => {
+  it("refuses a staged native source clang-format rejects, touching nothing", () => {
     const h = "packages/fast-fs-hash/src/native/x.h";
     write(h, "LONGLINE\n");
     git("add", h);
-    expect(preCommit().status).toBe(0);
-    expect(staged(h)).toBe("short\n");
+    const before = state(h);
+    const r = commit();
+    expect(r.status).not.toBe(0);
+    expect(r.stderr + r.stdout).toContain(h);
+    expect(state(h)).toEqual(before);
+  });
+
+  it("refuses a staged NOTICES.md failing the check, its copies untouched", () => {
+    write("NOTICES.md", "fixme\n");
+    git("add", "NOTICES.md");
+    const before = state("NOTICES.md", ...COPIES);
+    expect(commit().status).not.toBe(0);
+    expect(state("NOTICES.md", ...COPIES)).toEqual(before);
+  });
+
+  it("commits each package's NOTICES.md copy as the staged root file, not its working copy", () => {
+    write("NOTICES.md", "staged\n");
+    git("add", "NOTICES.md");
+    write("NOTICES.md", "staged\nunstaged\n");
+    expect(commit().status).toBe(0);
+    const root = git("rev-parse", "HEAD:NOTICES.md");
+    for (const c of COPIES) {
+      expect(git("rev-parse", `HEAD:${c}`)).toBe(root);
+      expect(read(c)).toBe("staged\n");
+    }
+    expect(git("status", "--porcelain")).toBe(" M NOTICES.md\n");
   });
 
   it("leaves the working copy and the index untouched when killed mid-run", async () => {
@@ -206,7 +214,7 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     git("add", "a.ts");
     write("a.ts", "HANG\nkeep\nunstaged\n");
     write("other.txt", "two\n");
-    const index = git("ls-files", "-s");
+    const before = state("a.ts", "other.txt");
     const child = spawn(process.execPath, ["scripts/pre-commit.js"], { cwd: repo, env: hookEnv(), stdio: "ignore" });
     const mark = path.join(bin, "hang");
     while (!fs.existsSync(mark)) {
@@ -217,8 +225,6 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     child.kill("SIGKILL");
     await exited;
     spawnSync("pkill", ["-KILL", "-f", path.join(repo, "node_modules/vite-plus/bin/vp")]);
-    expect(read("a.ts")).toBe("HANG\nkeep\nunstaged\n");
-    expect(read("other.txt")).toBe("two\n");
-    expect(git("ls-files", "-s")).toBe(index);
+    expect(state("a.ts", "other.txt")).toEqual(before);
   });
 });

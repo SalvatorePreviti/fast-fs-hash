@@ -47,8 +47,9 @@ npm run lint:fix
 npm run typecheck  # all three tsconfig projects, in parallel
 ```
 
-The commit hooks (lefthook) check and fix the staged files in a copy of the index: the fixes go into the
-index, and into a file's working copy after the commit only when the whole file was staged.
+The pre-commit hook (lefthook) checks the staged files, as staged, and fixes nothing: a failure stops the
+commit and names the files; run `npm run lint:fix`, stage the result and commit again. A staged `LICENSE`
+or `NOTICES.md` has its package copies staged with it.
 
 ## Generated files
 
