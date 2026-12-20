@@ -1054,6 +1054,23 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
   });
 });
 
+it.each(["2", "4"])(
+  "GitRepository lists a name of 4,095 bytes or more, whose flags hold 0xFFF, in an index of version %s",
+  (version) => {
+    const dir = cases.repo({ a: "1\n" });
+    const blob = cases.git(dir, "rev-parse", "HEAD:a");
+    for (const length of [4094, 4095, 4200]) {
+      const name = `l/${"n".repeat(200)}/`.repeat(25).slice(0, length - 1) + "z";
+      cases.git(dir, "update-index", "--add", "--cacheinfo", `100644,${blob},${name}`); // no file of it
+    }
+    cases.git(dir, "update-index", "--index-version", version);
+    const tracked = cases.repository(dir).trackedSync()?.toString();
+    // z sorts after what it replaces in the longer names
+    expect(tracked?.split("\0").map((name) => name.length)).toEqual([1, 4200, 4095, 4094, 0]);
+    expect(tracked).toBe(cases.git(dir, "ls-files", "-z"));
+  },
+);
+
 it.each([
   ["2", ["update-index", "--index-version", "2"]],
   ["4", ["update-index", "--index-version", "4"]],

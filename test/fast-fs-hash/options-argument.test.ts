@@ -200,6 +200,31 @@ describe("a call whose options name the path", () => {
     expect((await repository.info())?.top).toBe(dir);
   });
 
+  it("rejects a watcher's getWatched with what the making of its list throws, and settles the calls after it", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const w = new Watcher({ paths: dir, onChange: () => {} });
+    onTestFinished(() => w.close());
+    await w.start().flush();
+    // Only the watcher's own list throws: every other array takes its first element as before
+    Object.defineProperty(Array.prototype, "0", {
+      configurable: true,
+      set(value: unknown) {
+        if (typeof value === "string" && value.startsWith(dir)) {
+          throw new RangeError("no element");
+        }
+        Object.defineProperty(this, "0", { value, writable: true, enumerable: true, configurable: true });
+      },
+    });
+    try {
+      const [watched, written] = await Promise.allSettled([w.getWatched(), w.writeSnapshot()]);
+      expect(watched).toEqual({ status: "rejected", reason: new RangeError("no element") });
+      expect(written.status).toBe("fulfilled");
+    } finally {
+      Reflect.deleteProperty(Array.prototype, "0");
+    }
+    expect(await w.getWatched()).toContain(`${dir}/a`);
+  });
+
   it.each(["HEAD", null])("throws a TypeError for names that is %j, never finding nothing", async (names) => {
     const repository = new GitRepository();
     // @ts-expect-error deliberate wrong type

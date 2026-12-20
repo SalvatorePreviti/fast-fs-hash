@@ -563,6 +563,15 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     expect(await s.events()).toEqual([]);
   });
 
+  it("watches the files an index tracks when one of its names is 4,095 bytes or more, its flags 0xFFF", async () => {
+    const dir = ignoringRepo();
+    const blob = git(dir, "rev-parse", "HEAD:a.txt");
+    git(dir, "update-index", "--add", "--cacheinfo", `100644,${blob},${"l/".repeat(2100)}z`); // no file of it
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    expect(await s.events()).toEqual(["update gen/t.ts"]);
+  });
+
   it("reports nothing new for a file the caller lists when git stops or starts tracking it, beside a forced add it creates", async () => {
     const dir = ignoringRepo();
     const s = await started(dir, { backend, paths: dir, files: [join(dir, "gen", "t.ts")], gitTracked: true });
