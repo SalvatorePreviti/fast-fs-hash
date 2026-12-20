@@ -436,7 +436,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       ["diff.algorithm", "MYERS", true],
       ["diff.algorithm", "default", true],
       ["core.bigFileThreshold", "512m", true],
-      ["core.bigFileThreshold", "0x7fffffffffffffff", true],
+      ["core.bigFileThreshold", "0x7fffffffffffffff", !isWindows], // past git's unsigned long there
       ["core.bigFileThreshold", "512t", false],
       ["core.bigFileThreshold", "-1", false],
     ] as const) {
