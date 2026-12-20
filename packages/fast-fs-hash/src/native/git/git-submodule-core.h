@@ -201,8 +201,8 @@ namespace fast_fs_hash {
       return 0;
     }
     const uint8_t link = git_win_link_(wide, attributes);  // a junction is a folder
-    return link == 2 ? 0
-      : link == 1    ? GIT_MODE_LINK
+    return link == 2                                 ? 0
+      : link == 1                                    ? GIT_MODE_LINK
       : (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? GIT_MODE_FOLDER
                                                      : GIT_MODE_FILE;  // git for Windows sets no executable bit
 #endif
@@ -257,7 +257,9 @@ namespace fast_fs_hash {
     for (size_t i = 0; i < paths.size(); ++i) {
       if (named[i]) {
         const std::string_view name = std::string_view(paths[i]).substr(top.size() + 1);
-        if (std::ranges::any_of(sparse, [&](std::string_view folder) { return name.starts_with(folder); })) {
+        if (std::ranges::any_of(sparse, [&](std::string_view folder) {
+              return name.starts_with(folder);
+            })) {
           continue;  // git expands the index to look in it
         }
         if (const auto at = held.find(name); at != held.end()) {

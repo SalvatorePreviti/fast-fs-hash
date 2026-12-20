@@ -245,7 +245,9 @@ namespace fast_fs_hash {
   };
 
   /** (handle, indexFile, folders, stage, unchecked, pathspecs) */
-  static void git_options_from_js_(const Napi::CallbackInfo & info, GitTrackedOptions & options, GitFolderNames & names) {
+  static void git_options_from_js_(
+    const Napi::CallbackInfo & info, GitTrackedOptions & options, GitFolderNames & names
+  ) {
     options.indexFile = git_text_(info[1]);
     names = git_folder_names_(info[2], false);
     options.stage = info[3].ToBoolean();
@@ -254,7 +256,9 @@ namespace fast_fs_hash {
   }
 
   /** (handle, indexFile, excludeStandard, ignored, directory, folders, pathspecs) */
-  static void git_options_from_js_(const Napi::CallbackInfo & info, GitUntrackedOptions & options, GitFolderNames & names) {
+  static void git_options_from_js_(
+    const Napi::CallbackInfo & info, GitUntrackedOptions & options, GitFolderNames & names
+  ) {
     options.indexFile = git_text_(info[1]);
     options.excludeStandard = info[2].ToBoolean();
     options.ignored = info[3].ToBoolean();
@@ -264,7 +268,9 @@ namespace fast_fs_hash {
   }
 
   /** (handle, untracked, folders, renames, pathspecs) */
-  static void git_options_from_js_(const Napi::CallbackInfo & info, GitChangesOptions & options, GitFolderNames & names) {
+  static void git_options_from_js_(
+    const Napi::CallbackInfo & info, GitChangesOptions & options, GitFolderNames & names
+  ) {
     options.untracked = static_cast<uint8_t>(info[1].ToNumber().Uint32Value());
     names = git_folder_names_(info[2], true);
     options.renames = info[3].ToBoolean();

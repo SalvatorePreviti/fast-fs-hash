@@ -135,7 +135,8 @@ namespace fast_fs_hash {
   static GitHistoryQuery git_tree_call_(const Napi::CallbackInfo & info) {
     const bool recursive = info[GIT_HISTORY_ASKED + 1].ToBoolean();
     // Beside the top, not recursive, the other names have git enter the folders on their way
-    return [name = git_text_(info[GIT_HISTORY_ASKED]), recursive,
+    return [name = git_text_(info[GIT_HISTORY_ASKED]),
+            recursive,
             names = git_folder_names_(info[GIT_HISTORY_ASKED + 2], !recursive)](
              const GitHistoryRepository & git, std::string & out
            ) {
