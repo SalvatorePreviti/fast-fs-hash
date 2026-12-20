@@ -1,8 +1,10 @@
 // Inputs of more levels than a pool thread's stack has room for: a call a level ends node, so our calls on them are
 // made in a child process, where an end is a failed row.
 import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -139,4 +141,84 @@ it.skipIf(isWindows)("lists a ref in as many folders as a path may have", async 
   const listed = [...names].sort().map((name) => expect.objectContaining({ name, oid }));
   expect(inChild(dir, ["refList", { prefix: "refs/heads/r" }])).toEqual([listed]);
   await cases.expectRefs(dir, names, ["refs/heads/r"]);
+});
+
+const sha1 = (...parts: readonly (string | Buffer)[]) =>
+  parts.reduce((hash, part) => hash.update(part), createHash("sha1")).digest();
+
+/** Makes the folder `dir` a repository whose one commit holds the submodule `s` at `commit`; its commit. */
+function holdSubmodule(dir: string, commit: Buffer): Buffer {
+  const git = `${dir}/.git`;
+  const put = (kind: string, content: Buffer): Buffer => {
+    const text = Buffer.concat([Buffer.from(`${kind} ${content.length}\0`), content]);
+    const id = sha1(text);
+    const folder = `${git}/objects/${id.toString("hex", 0, 1)}`;
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(`${folder}/${id.toString("hex", 1)}`, deflateSync(text));
+    return id;
+  };
+  const tree = put("tree", Buffer.concat([Buffer.from("160000 s\0"), commit]));
+  const by = "a <a@b.c> 1700000000 +0000";
+  const own = put("commit", Buffer.from(`tree ${tree.toString("hex")}\nauthor ${by}\ncommitter ${by}\n\nc\n`));
+  const index = Buffer.alloc(12 + 64);
+  index.write("DIRC");
+  index.writeUInt32BE(2, 4);
+  index.writeUInt32BE(1, 8);
+  index.writeUInt32BE(0o160000, 12 + 24); // the stat before it is left as none
+  commit.copy(index, 12 + 40);
+  index.writeUInt16BE(1, 12 + 60);
+  index.write("s", 12 + 62);
+  writeFileSync(`${git}/index`, Buffer.concat([index, sha1(index)]));
+  mkdirSync(`${git}/refs/heads`, { recursive: true });
+  writeFileSync(`${git}/refs/heads/main`, `${own.toString("hex")}\n`);
+  writeFileSync(`${git}/HEAD`, "ref: refs/heads/main\n");
+  writeFileSync(`${git}/config`, "[core]\n\trepositoryformatversion = 0\n\tbare = false\n");
+  return own;
+}
+
+describe("120 repositories, each in the one before it", () => {
+  it("are looked into as git looks, to the last", async () => {
+    const top = cases.init();
+    const levels = Array.from({ length: 120 }, (_, i) => `${top}${"/s".repeat(i)}`);
+    const last = `${levels.at(-1)}/s`;
+    mkdirSync(last, { recursive: true });
+    cases.git(last, "init", "-q");
+    cases.puts(last, { f: "" });
+    let commit: Buffer = Buffer.from(cases.commit(last), "hex");
+    for (const level of [...levels].reverse()) {
+      commit = holdSubmodule(level, commit);
+    }
+    const asked = [`${top}/s`];
+    const diff = ["diff", { format: "name-status" }];
+    const calls = [["changesSync"], ["changes"], ["statusSync", asked], ["status", asked], diff];
+    const status = async () => String(await cases.ask(top, ["status", "--porcelain", "-z"]));
+    const clean = [inChild(top, ...calls), await status()];
+    writeFileSync(`${last}/f`, "1");
+    const changed = [inChild(top, ...calls), await status()];
+
+    expect({ clean, changed }).toEqual({
+      clean: [["", "", ["clean"], ["clean"], ""], ""],
+      changed: [[" M s\0", " M s\0", ["modified"], ["modified"], "M\0s\0"], " M s\0"],
+    });
+  }, 60_000);
+});
+
+describe("a submodule whose work tree is that of the repository it lies in", () => {
+  // git asked to look into it starts itself in it for ever: it is not asked
+  it("is told by no method that looks into it", () => {
+    const dir = cases.init();
+    holdSubmodule(dir, sha1("any"));
+    cases.puts(dir, { "s/.git": "gitdir: ../.git\n" });
+    appendFileSync(`${dir}/.git/config`, `\tworktree = ${dir}\n`);
+    const asked = [`${dir}/s`];
+    const calls = [
+      ["changesSync"],
+      ["changes"],
+      ["diff", { format: "hunks" }],
+      ["diff", { format: "name-status" }],
+      ["statusSync", asked],
+      ["status", asked],
+    ];
+    expect(inChild(dir, ...calls)).toEqual([null, null, null, "M\0s\0", ["modified"], ["modified"]]);
+  });
 });
