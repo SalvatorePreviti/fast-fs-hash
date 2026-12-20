@@ -1,4 +1,16 @@
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { basename, dirname } from "node:path";
 
 import { GitRepository, type GitConfigEntry } from "fast-fs-hash";
@@ -538,6 +550,30 @@ describe("GitRepository where an include hangs on how git names the git director
       const entries = await cases.configEntries(linked);
       expect(cases.repository(linked).configSync(), target).toEqual(entries);
       expect(valuesOf(entries, "on.main"), target).toEqual(taken);
+    }
+  });
+
+  // Our answer alone: git blocks on a FIFO, which has no end
+  it.skipIf(isWindows).each([
+    [
+      "a ref: then more than one window of whitespace, which has no end to read to",
+      `ref: refs/heads/main${" ".repeat(6000)}`,
+      [null],
+    ],
+    ["nothing yet, which a read cannot wait for", "", null],
+  ])("fails or takes no ref of a FIFO a writer holds with %s", (_name, text, refs) => {
+    const dir = cases.repo(FILES);
+    const fifo = `${dir}/.git/refs/heads/f`;
+    execFileSync("mkfifo", [fifo]);
+    const writer = openSync(fifo, "r+"); // held open: a read finds what was written, then EAGAIN
+    try {
+      if (text !== "") {
+        writeSync(writer, text); // below macOS's 8 KiB of a FIFO, past which the write waits for a reader
+      }
+      expect(cases.repository(dir).refsSync(["refs/heads/f"])).toEqual(refs);
+    } finally {
+      closeSync(writer);
+      rmSync(fifo);
     }
   });
 });

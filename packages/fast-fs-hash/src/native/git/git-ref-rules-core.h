@@ -185,10 +185,7 @@ namespace fast_fs_hash {
       error
     );
 #endif
-    if (error != 0) [[unlikely]] {
-      out.failed = true;
-      out.value = {.kind = GitRefValue::Kind::BROKEN};
-    }
+    out.failed = error != 0;
     return out;
   }
 
