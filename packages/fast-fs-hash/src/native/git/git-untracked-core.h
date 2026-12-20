@@ -832,7 +832,7 @@ namespace fast_fs_hash {
     }
 
     /** Whether git takes `folder`, which may hold a .git, for another repository. */
-    bool nested_(const std::string & folder) const { return git_nested_(folder, this->settings_->place->gitDir); }
+    GitNested nested_(const std::string & folder) const { return git_nested_(folder, this->settings_->place->gitDir); }
 
     /** Where a name from the top starts in an absolute path. */
     size_t relative_() const noexcept {
@@ -1101,7 +1101,11 @@ namespace fast_fs_hash {
       Folder & folder = this->folders_[index];
       std::string path = std::move(folder.abs);
       folder.listing = nullptr;
-      if (folder.nests && listing.hasGit && this->nested_(path)) {
+      const GitNested nested = folder.nests && listing.hasGit ? this->nested_(path) : GitNested::NO;
+      if (nested == GitNested::FAILS) {
+        return false;
+      }
+      if (nested == GitNested::YES) {
         if (folder.leads) {
           return true;  // git lists nothing of one a name asked lies in
         }

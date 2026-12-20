@@ -49,7 +49,7 @@ namespace fast_fs_hash {
    * no repository, or one with no commit yet. False where git fails on it or only git can tell. */
   inline bool git_nested_head_(const GitEnv & env, const std::string & path, std::string & head) {
     head.clear();
-    if (!git_nested_(path)) {
+    if (git_nested_(path) != GitNested::YES) {  // where git dies, it is no repository either
       return true;
     }
     GitEnv own = git_submodule_env_(env);

@@ -1363,17 +1363,47 @@ namespace fast_fs_hash {
     return git_absolute_(named) ? named : path.substr(0, path.rfind('/') + 1) + named;
   }
 
-  /** The common directory `gitDir`'s commondir names, else `gitDir`; `named`: whether it names one, `gitDir` too. */
+  enum class GitCommonDir : uint8_t { NONE, NAMED, DIES };
+
+  /** What the commondir of `gitDir`, read as `got` into `text`, tells (setup.c get_common_dir_noenv): `text` made the
+   *  common directory it names, else `gitDir`; DIES where git does, on one there that is empty or cannot be read.
+   *  `present()`: whether one is there, asked only where the read told neither. */
+  template <typename Present>
+  inline GitCommonDir git_common_dir_from_(
+    const std::string & gitDir, GitFileRead got, std::string & text, const Present & present
+  ) {
+    if (got != GitFileRead::READ && (got == GitFileRead::ABSENT || !present())) {
+      text = gitDir;
+      return GitCommonDir::NONE;
+    }
+    const bool empty = text.empty();
+    git_trim_line_ends_(text);
+    text = text.empty() ? gitDir : git_absolute_(text) ? text : gitDir + "/" + text;
+    return empty ? GitCommonDir::DIES : GitCommonDir::NAMED;
+  }
+
+  /** The common directory `gitDir`'s commondir names, else `gitDir` (setup.c get_common_dir_noenv); `named`: whether
+   *  a commondir is there. One there that is empty or cannot be read git dies on: `reads` is made large(). */
   inline std::string git_common_dir_(const std::string & gitDir, GitReads & reads, bool * named = nullptr) {
     std::string text;
-    const std::string common = gitDir + "/commondir";
-    if (reads.read(common, text) == GitFileRead::READ) {
-      git_trim_line_ends_(text);
-    }
+    const std::string file = gitDir + "/commondir";
+    const GitFileRead got = reads.read(file, text);
+    const GitCommonDir common = git_common_dir_from_(gitDir, got, text, [&] {
+      return reads.entry(file).present;
+    });
     if (named != nullptr) {
-      *named = !text.empty();
+      *named = common != GitCommonDir::NONE;
     }
-    return text.empty() ? gitDir : git_absolute_(text) ? text : gitDir + "/" + text;
+    if (common == GitCommonDir::DIES) {
+      reads.setLarge();
+    }
+    return text;
+  }
+
+  /** Whether git, which takes the realpath of the common directory `commonDir` (git_common_dir_'s), dies on it: a name
+   *  before the last leads nowhere. Asked where its objects or refs are not found, as one that holds them resolves. */
+  inline bool git_common_dir_dies_(const std::string & commonDir, GitReads & reads) {
+    return reads.followed(commonDir).empty();
   }
 
   /** The git directory and common directory of the work tree `top`; `.git` is the first asked of `reads`. */
@@ -1386,12 +1416,14 @@ namespace fast_fs_hash {
     commonDir = git_common_dir_(gitDir, reads);
   }
 
+  enum class GitNested : uint8_t { NO, YES, FAILS };  // FAILS: git dies looking
+
   /** Whether git takes `folder` for another repository than the one of the git directory `own`, if given (setup.c
    *  is_nonbare_repository_dir): what its .git leads to is a git directory, or that is a file git cannot read. */
-  inline bool git_nested_(const std::string & folder, const std::string & own = {}) {
+  inline GitNested git_nested_(const std::string & folder, const std::string & own = {}) {
     const std::string git = folder + "/.git";
     if (!git_exists_(git)) {
-      return false;
+      return GitNested::NO;
     }
     GitReads reads;
     std::string gitDir;
@@ -1399,9 +1431,19 @@ namespace fast_fs_hash {
     git_top_dirs_(folder, reads, gitDir, commonDir);
     std::string text;
     if (git_stamp_(git, false).present && !reads.large() && !git_read_file_(git, text, false, nullptr)) {
-      return true;  // git errs on this side, but not of one too large
+      return GitNested::YES;  // git errs on this side, but not of one too large
     }
-    return git_is_directory_(gitDir, commonDir, reads) && (own.empty() || git_realpath_(git) != git_realpath_(own));
+    std::string head;
+    if (!git_is_head_(gitDir + "/HEAD", reads, head)) {
+      return GitNested::NO;
+    }
+    if (reads.large() && gitDir != git) {
+      return GitNested::FAILS;  // its commondir git cannot read
+    }
+    if (!git_has_stores_(commonDir + "/objects", commonDir + "/refs", reads)) {
+      return commonDir != gitDir && git_common_dir_dies_(commonDir, reads) ? GitNested::FAILS : GitNested::NO;
+    }
+    return own.empty() || git_realpath_(git) != git_realpath_(own) ? GitNested::YES : GitNested::NO;
   }
 
   /** git's XDG config folder: `$XDG_CONFIG_HOME/git`, else `.config/git` in the home folder, else none. */

@@ -154,6 +154,24 @@ describe("GitRepository.worktrees over records written by hand", () => {
     ]);
   });
 
+  it("fails where git dies on the common directory a record names: empty, or below a missing folder", async () => {
+    for (const text of ["", "/none-385/deep"]) {
+      const dir = cases.repo({ a: "1\n" });
+      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+      writeFileSync(`${dir}/.git/info/exclude`, "");
+      writeFileSync(`${dir}/.git/worktrees/in/commondir`, text);
+      expect(await cases.ask(dir, ["ls-files", "-z", "--others"]), text).toBeNull();
+      // --directory lists a folder of no entries whole, unopened: "in/" (a gap, as git dies looking for a repository)
+      const repository = cases.repository(dir);
+      expect([{}, { ignored: true }, { excludeStandard: false }].map((form) => repository.untrackedSync(form))).toEqual(
+        [null, null, null],
+      );
+      await cases.expectChanges(dir);
+      expect(await cases.ask(`${dir}/in`, ["rev-parse", "HEAD"]), text).toBeNull();
+      expect(cases.repository(`${dir}/in`).infoSync(), text).toBeNull();
+    }
+  });
+
   it("calls prunable one whose folder or .git is gone, unless it is locked", async () => {
     const top = parent(["gone", "kept", "no-git", "elsewhere", "a-folder"]);
     cases.git(`${top}/m`, "worktree", "lock", "../kept");
