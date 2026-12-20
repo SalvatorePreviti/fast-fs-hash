@@ -477,8 +477,10 @@ export class GitRepository {
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
    * exist, and is a folder's with a `/` at its end, or ending in `/.` or `/..`), as `git check-attr` prints it:
    * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded; the work tree's top as an empty path, which a
-   * `*` matches. `null` where only git can tell: a path outside the work tree, an attribute git computes (`builtin_…`),
-   * a `.gitattributes` read from the index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`, or a
+   * `*` matches; `builtin_objectmode` as git computes it from what is on disk: its mode, a folder's a gitlink where the
+   * index has one at its name or it is a repository with a commit. `null` where only git can tell: a path outside the
+   * work tree, `builtin_objectmode` of a path git cannot stat (none there, the top), a `.gitattributes` read from the
+   * index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE` (`builtin_objectmode` but for the latter), or a
    * `core.attributesFile` git cannot expand. As git, it reads from the index a `.gitattributes` that does not open: in
    * a conflict our side's, in a folder a sparse index holds as one entry the one of its tree, as git 2.43 and later,
    * where {@link tracked} can read such a tree. On Windows also where no line nearer than the system's attributes file

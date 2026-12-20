@@ -11,6 +11,7 @@
 #include "git/GitRepository.h"
 #include "git/GitRepositoryWorker.h"
 #include "git/git-attribute-core.h"
+#include "git/git-submodule-core.h"
 #include "git/git-changes-core.h"
 #include "git/git-config-core.h"
 #include "git/git-diff-core.h"
@@ -148,7 +149,11 @@ namespace fast_fs_hash {
     explicit GitAttributeCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])), name(git_text_(info[2])) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      git_attribute_run(repository, std::move(this->paths), this->name, this->states);
+      if (this->name == GIT_ATTRIBUTE_OBJECTMODE) {
+        git_object_modes_run(repository, std::move(this->paths), this->states);
+      } else {
+        git_attribute_run(repository, std::move(this->paths), this->name, this->states);
+      }
     }
 
     Napi::Value result(Napi::Env env) const {

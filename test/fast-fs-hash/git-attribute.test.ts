@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
@@ -6,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
 import { gitIs } from "./_git-version";
-import { runGit } from "./_run-git";
+import { askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-attribute");
@@ -371,7 +372,61 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, ["a", "b/c"], "x")).toEqual(["macro", "macro"]);
   });
 
-  it("answers null outside the work tree, though not at its top, for a computed attribute, and with an index it cannot read or an extension there git must not skip", () => {
+  it.skipIf(isWindows)(
+    "computes builtin_objectmode from the disk as git check-attr does: a folder's gitlink by the index at its name or a repository with a commit; null where git cannot stat",
+    () => {
+      const dir = tree({ a: "x", e: "x", "dir/in/f": "x" });
+      chmodSync(join(dir, "e"), 0o755);
+      symlinkSync("a", join(dir, "l"));
+      symlinkSync("dir", join(dir, "dl"));
+      execFileSync("mkfifo", [join(dir, "fifo")]);
+      const env = envOf(dir);
+      const nested = join(dir, "n");
+      mkdirSync(nested);
+      runGit(nested, ["init", "-q"], { env });
+      writeFileSync(join(nested, "y"), "y");
+      runGit(nested, ["add", "y"], { env });
+      runGit(nested, ["-c", "user.name=a", "-c", "user.email=b", "commit", "-qm", "y"], { env });
+      mkdirSync(join(dir, "m"));
+      runGit(join(dir, "m"), ["init", "-q"], { env }); // no commit: a plain folder to git
+      gitAdd(dir, "a", "e", "dir");
+      const commit = runGit(nested, ["rev-parse", "HEAD"], { env }).toString().trim();
+      runGit(dir, ["update-index", "--add", "--cacheinfo", `160000,${commit},sub`], { env });
+      mkdirSync(join(dir, "sub")); // a submodule not checked out
+      const told: [string, string | null][] = [
+        ["a", "100644"],
+        ["e", "100755"],
+        ["l", "120000"],
+        ["dir", "040000"],
+        ["dir/", "040000"],
+        ["dl", "120000"],
+        ["dl/", "040000"], // lstat follows a link with a `/` after it
+        ["dl/in/f", "100644"],
+        ["fifo", "160000"], // canon_mode: what is no file, link or folder
+        ["n", "160000"],
+        ["n/", "160000"],
+        ["m", "040000"],
+        ["sub", "160000"],
+        ["sub/", "040000"], // the index has `sub`, not `sub/`; nothing is checked out there
+        ["missing", null],
+        ["a/", null],
+      ];
+      expect(
+        ask(
+          dir,
+          told.map(([name]) => name),
+          "builtin_objectmode",
+        ),
+      ).toEqual(told.map(([, mode]) => mode));
+      expect(ask(dir, ["."], "builtin_objectmode")).toEqual([null]); // git cannot stat the top's empty name
+      for (const [name, mode] of told) {
+        const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", name], { env });
+        expect(said.code === 0 ? said.out.toString().trim().split(": ").pop() : null, name).toEqual(mode);
+      }
+    },
+  );
+
+  it("answers null outside the work tree, though not at its top, for builtin_objectmode of a path not there, and with an index it cannot read or an extension there git must not skip", () => {
     const dir = tree({ ".gitattributes": "* x builtin_objectmode=1\n* y\n" });
     const beside = "q".repeat(basename(dir).length); // as long as the top's name
     expect(ask(dir, ["a", "../a", `../${beside}/a`, "."], "y")).toEqual(["set", null, null, "set"]);

@@ -37,6 +37,7 @@ namespace fast_fs_hash {
   inline constexpr std::string_view GIT_ATTRIBUTE_BLANK = " \t\r\n";
   inline constexpr std::string_view GIT_ATTRIBUTE_MACRO = "[attr]";
   inline constexpr std::string_view GIT_ATTRIBUTE_RESERVED = "builtin_";  // computed by git, set by no line
+  inline constexpr std::string_view GIT_ATTRIBUTE_OBJECTMODE = "builtin_objectmode";  // git_object_modes_run's
   inline constexpr std::string_view GIT_ATTRIBUTE_BUILTIN = "[attr]binary -diff -merge -text";
   inline constexpr size_t GIT_ATTRIBUTE_MAX_LINE = 2048;  // git ignores a line this long
 
