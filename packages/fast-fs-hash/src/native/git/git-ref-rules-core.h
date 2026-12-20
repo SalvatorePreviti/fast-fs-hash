@@ -99,23 +99,87 @@ namespace fast_fs_hash {
     return git_loose_value_(text, hexSize);
   }
 
-  /** git_loose_read_ of the regular file `path`, opened; `error` too where it cannot be opened. */
-  inline GitRefValue git_loose_file_(const std::string & path, size_t hexSize, int & error) {
+  /** A loose ref's file as git's refs_resolve_ref_unsafe takes it: its value, ABSENT where git finds the ref missing
+   * (no file, a file in place of a folder above it, a folder); `elsewhere`: git then looks in packed-refs, as it does
+   * not past a file above it or a link; `failed`: an error git fails on. */
+  struct GitLooseFile {
+    GitRefValue value;
+    bool elsewhere = false;
+    bool failed = false;
+  };
+
+  /** The loose ref in the file `path`, opened and read: a link to a ref's name (`follow` false) is SYMBOLIC to it, as
+   *  git's files backend reads one, else the file it leads to. */
+  inline GitLooseFile git_loose_open_(const std::string & path, size_t hexSize, bool follow) {
+    GitLooseFile out;
+    int error = 0;
+#ifndef _WIN32
+    const int noFollow = follow ? 0 : O_NOFOLLOW;
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | noFollow);  // a FIFO never blocks
+    const bool link = fd < 0 && !follow && (errno == ELOOP || errno == EMLINK);
+    if (link) {
+      char to[PATH_MAX];
+      const ssize_t size = ::readlink(path.c_str(), to, sizeof(to));
+      const std::string_view target(to, size < 0 ? 0 : static_cast<size_t>(size));
+      if (git_ref_link_(target)) {
+        out.value = {.kind = GitRefValue::Kind::SYMBOLIC, .text = std::string(target)};
+        return out;
+      }
+      fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    }
+    struct stat st{};
+    if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+      error = fd < 0 ? errno : S_ISDIR(st.st_mode) ? EISDIR : ELOOP;  // ELOOP: no file git reads, so broken
+      if (fd >= 0) {
+        ::close(fd);
+      }
+      out.elsewhere = !link && (error == ENOENT || error == EISDIR);
+      out.failed = error != ENOENT && error != ENOTDIR && error != EISDIR && error != ELOOP && error != ENAMETOOLONG;
+      out.value.kind = error == ELOOP ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT;
+      return out;
+    }
+    out.value = git_loose_read_(
+      [fd](char * to, size_t size) {
+        ssize_t got = 0;
+        do {
+          got = ::read(fd, to, size);
+        } while (got < 0 && errno == EINTR);
+        return static_cast<int64_t>(got);
+      },
+      hexSize,
+      error
+    );
+    ::close(fd);
+#else
     FfshFile file = FfshFile::open_regular(path.c_str());
     if (!file) {
-      error = errno != 0 ? errno : ENOENT;
-      return {};
+      const GitEntryKind kind = git_entry_kind_(path);  // a folder, or none: what stands above tells
+      GitEntryKind above = kind;
+      for (std::string at = path; above == GitEntryKind::GONE && at.find('/') != std::string::npos;) {
+        at.resize(at.rfind('/'));
+        above = git_entry_kind_(at);
+      }
+      out.elsewhere = above != GitEntryKind::FILE;
+      out.failed = kind != GitEntryKind::GONE && kind != GitEntryKind::FOLDER;
+      out.value.kind = out.failed ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT;
+      return out;
     }
     size_t at = 0;
-    return git_loose_read_(
-      [&](char * out, size_t size) {
-        const int64_t got = file.pread_at_most(out, size, at);
+    out.value = git_loose_read_(
+      [&](char * to, size_t size) {
+        const int64_t got = file.pread_at_most(to, size, at);
         at += got > 0 ? static_cast<size_t>(got) : 0;
         return got;
       },
       hexSize,
       error
     );
+#endif
+    if (error != 0) [[unlikely]] {
+      out.failed = true;
+      out.value = {.kind = GitRefValue::Kind::BROKEN};
+    }
+    return out;
   }
 
   /** The git directories that hold the refs a work tree sees. */

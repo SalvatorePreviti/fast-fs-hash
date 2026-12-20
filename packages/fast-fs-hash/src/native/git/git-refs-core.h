@@ -530,58 +530,10 @@ namespace fast_fs_hash {
     /** A loose ref's file: ABSENT for none or a folder; `elsewhere`: git looks for it in packed-refs, as it does not
      *  where a file stands for one of its folders, or a link leads nowhere. */
     GitRefValue loose_(const std::string & path, bool & elsewhere) {
-#ifndef _WIN32
-      int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);  // a FIFO never blocks
-      const bool link = fd < 0 && (errno == ELOOP || errno == EMLINK);
-      if (link) {
-        char to[PATH_MAX];
-        const ssize_t size = ::readlink(path.c_str(), to, sizeof(to));
-        const std::string_view target(to, size < 0 ? 0 : static_cast<size_t>(size));
-        if (git_ref_link_(target)) {
-          return {.kind = GitRefValue::Kind::SYMBOLIC, .text = std::string(target)};
-        }
-        fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-      }
-      if (fd < 0) {
-        elsewhere = !link && errno == ENOENT;
-        this->failed_ =
-          this->failed_ || (errno != ENOENT && errno != ENOTDIR && errno != ELOOP && errno != ENAMETOOLONG);
-        return {.kind = errno == ELOOP ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT};
-      }
-      int error = 0;
-      const GitRefValue value = git_loose_read_(
-        [fd](char * out, size_t size) {
-          ssize_t got = 0;
-          do {
-            got = ::read(fd, out, size);
-          } while (got < 0 && errno == EINTR);
-          return static_cast<int64_t>(got);
-        },
-        this->hexSize_,
-        error
-      );
-      ::close(fd);
-      if (error != 0) {
-        elsewhere = !link && error == EISDIR;
-        this->failed_ = this->failed_ || error != EISDIR;
-        return {};
-      }
-      return value;
-#else
-      int error = 0;
-      if (const GitRefValue value = git_loose_file_(path, this->hexSize_, error); error == 0) {
-        return value;
-      }
-      const GitEntryKind kind = git_entry_kind_(path);  // now: git may have packed it since it was listed
-      this->failed_ = this->failed_ || (kind != GitEntryKind::GONE && kind != GitEntryKind::FOLDER);
-      GitEntryKind above = kind;
-      for (std::string at = path; above == GitEntryKind::GONE && at.find('/') != std::string::npos;) {
-        at.resize(at.rfind('/'));
-        above = git_entry_kind_(at);
-      }
-      elsewhere = above != GitEntryKind::FILE;
-      return {};
-#endif
+      GitLooseFile got = git_loose_open_(path, this->hexSize_, false);
+      elsewhere = got.elsewhere;
+      this->failed_ = this->failed_ || got.failed;
+      return std::move(got.value);
     }
 
     /** Every loose ref below `directory` (`refs/heads/`) into `out`, in no order; one gone since its folder was listed

@@ -859,22 +859,20 @@ namespace fast_fs_hash {
 
   /** What the loose ref in the file `path` holds; `follow`: a link is the file it leads to, for a watcher's stamps. */
   inline GitRefValue git_read_loose_(GitReads & reads, const std::string & path, size_t hexSize, bool follow) {
+    // The stamps hold() checks again, as the reader below asks: the file, of a link the name it holds and the file it
+    // leads to, and what stands in place of no file
     bool present = reads.file(path, !follow).present;
 #ifndef _WIN32
-    if (std::string target = present || follow ? std::string() : reads.link(path); !target.empty()) {
-      if (git_ref_link_(target)) {
-        return {.kind = GitRefValue::Kind::SYMBOLIC, .text = std::move(target)};
-      }
-      present = reads.file(path, false).present;
+    if (const std::string target = present || follow ? std::string() : reads.link(path); !target.empty()) {
+      present = git_ref_link_(target) || reads.file(path, false).present;
     }
 #endif
-    if (present) {
-      int error = 0;
-      const GitRefValue value = git_loose_file_(path, hexSize, error);
-      return error == 0 ? value : GitRefValue{.kind = GitRefValue::Kind::BROKEN};
+    if (!present) {
+      reads.stat(path);
+      reads.kind(path);
     }
-    const bool absent = reads.stat(path) == GitStat::MISSING || reads.kind(path) == GitEntryKind::FOLDER;
-    return {.kind = absent ? GitRefValue::Kind::ABSENT : GitRefValue::Kind::BROKEN};
+    GitLooseFile got = git_loose_open_(path, hexSize, follow);
+    return got.failed ? GitRefValue{.kind = GitRefValue::Kind::BROKEN} : std::move(got.value);
   }
 
   /** The branch HEAD leads to, born or not; empty: detached, another ref or a broken one. By loose refs a watcher goes
