@@ -45,10 +45,12 @@ namespace fast_fs_hash {
    * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
   class GitIgnoreCache : NonCopyable {
    public:
-    explicit GitIgnoreCache(GitEnv env) : GitIgnoreCache(env, git_xdg_dir_(env)) {}
+    /** A watcher's: kept while the folders move. */
+    explicit GitIgnoreCache(GitEnv env) : GitIgnoreCache(env, git_xdg_dir_(env), true) {}
 
-    /** `xdgGit`: git_xdg_dir_, absolute. */
-    GitIgnoreCache(GitEnv env, std::string xdgGit) :
+    /** `xdgGit`: git_xdg_dir_, absolute; `kept`: it outlives the call it is made for. */
+    GitIgnoreCache(GitEnv env, std::string xdgGit, bool kept) :
+      kept_(kept),
       env_(std::move(env)),
       xdgGit_(std::move(xdgGit)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
@@ -172,11 +174,10 @@ namespace fast_fs_hash {
       }
       this->setTop_(state, folder, hasGit);
       if (!state.gitignoreRead) {
-        state.gitignoreRead = true;
+        state.gitignoreStamp = GitFileStamp();  // as the listing showed it
         state.gitignore = hasGitignore ? readRules_(folder + "/.gitignore", true, state.gitignoreStamp) : nullptr;
-        if (!hasGitignore) {
-          state.gitignoreStamp = GitFileStamp();  // as the listing showed it
-        }
+        // One whose folder is gone may be away with a folder above: read again when next needed.
+        state.gitignoreRead = !hasGitignore || state.gitignoreStamp.present || git_exists_(folder);
       }
       const bool top = state.isTop == 1;
       if (top) {
@@ -684,12 +685,26 @@ namespace fast_fs_hash {
 
     Folder & folderLocked_(const std::string & folder) {
       Folder & state = this->folders_[folder];
+      if (state.isTop >= 0 && state.gitignoreRead) [[likely]] {
+        return state;
+      }
+      const bool hasGit = state.isTop < 0 && git_exists_(folder + "/.git");
+      GitFileStamp stamp;
+      std::shared_ptr<const IgnoreRules> rules;
+      if (!state.gitignoreRead) {
+        rules = readRules_(folder + "/.gitignore", true, stamp);
+      }
+      // A folder above renamed hides both: a kept cache asks for them again when next needed.
+      if (this->kept_ && !hasGit && !stamp.present && !git_exists_(folder)) {
+        return state;
+      }
       if (state.isTop < 0) {
-        this->setTop_(state, folder, git_exists_(folder + "/.git"), true);
+        this->setTop_(state, folder, hasGit, true);
       }
       if (!state.gitignoreRead) {
         state.gitignoreRead = true;
-        state.gitignore = readRules_(folder + "/.gitignore", true, state.gitignoreStamp);
+        state.gitignore = std::move(rules);
+        state.gitignoreStamp = stamp;
       }
       return state;
     }
@@ -747,6 +762,7 @@ namespace fast_fs_hash {
     }
 
     std::atomic<uint64_t> id_{nextId_()};
+    const bool kept_;
     const GitEnv env_;
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     std::mutex mu_;
