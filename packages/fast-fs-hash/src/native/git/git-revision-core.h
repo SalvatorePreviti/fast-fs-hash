@@ -724,7 +724,7 @@ namespace fast_fs_hash {
     /** The youngest commit that `starts` lead to and whose message `text` asks for: by their times alone, each once a
      *  child of it was passed, so a parent younger than its child comes late, as in git. */
     GitFound spoken_(std::string_view text, const std::vector<uint32_t> & starts, uint8_t * oid) {
-      const GitMessagePattern pattern(text, this->repository_.env);
+      GitMessagePattern pattern(text, this->repository_.env);
       if (pattern.state() != GitFound::YES) {
         return pattern.state();
       }

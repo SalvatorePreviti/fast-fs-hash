@@ -823,7 +823,8 @@ export class GitRepository {
    * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
    * an object, an index, a file of the refs or a reflog that does not read. Of `:/text` and `^{/text}`, whose `text` is
    * a regular expression, one with any of `^$.[]|()*+?{}\` is answered on macOS and on Linux with glibc alone, where
-   * git is built with the system's `regcomp`, and not with two `{` or over 100 `(`. With letters past ASCII in `text`
+   * git is built with the system's `regcomp`, and not past 1,024 characters or about 300 repeats, alternatives and
+   * groups, each repeat counted as often as it writes out what it repeats. With letters past ASCII in `text`
    * or a message, both are `undefined` on FreeBSD, and on macOS where `LC_ALL`, `LC_CTYPE` or `LANG` of `env` names no
    * locale there is. `@{upstream}`, `@{push}` and a short id of several objects are `undefined` also where the config
    * cannot be read as {@link config} reads it or git refuses a value of it, the first two where the remote is one of

@@ -79,6 +79,12 @@ namespace fast_fs_hash {
     return negative ? 0 - time : time;
   }
 
+  inline bool git_is_ascii_(std::string_view text) noexcept {
+    return std::ranges::none_of(text, [](char byte) {
+      return static_cast<unsigned char>(byte) >= 0x80;
+    });
+  }
+
   /** What a commit's message must hold, as git log -F --grep reads it: any line of the text asked, within a line. */
   class GitMessageFilter : NonCopyable {
    public:

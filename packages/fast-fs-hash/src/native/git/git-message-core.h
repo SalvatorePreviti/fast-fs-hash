@@ -14,6 +14,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 // Where git is built with the C library's regex: macOS, and Linux with glibc, which alone there has the REG_STARTEND
 // git asks for. With musl and on Windows it is built with the engine it brings (NO_REGEX).
@@ -21,6 +23,8 @@
 #  define FFSH_GIT_SYSTEM_REGEX
 #  include <cerrno>
 #  include <clocale>
+#  include <cstdlib>
+#  include <langinfo.h>
 #  include <regex.h>
 #  ifdef __APPLE__
 #    include <xlocale.h>
@@ -34,6 +38,10 @@ namespace fast_fs_hash {
   class GitMessagePattern : NonCopyable {
    public:
     GitMessagePattern(std::string_view text, [[maybe_unused]] const GitEnv & env) {
+      if (text.find('\0') != std::string_view::npos) {
+        this->state_ = GitFound::NONE;  // git cannot be asked it, and none of its messages holds one
+        return;
+      }
       if (text.starts_with('!')) {
         text.remove_prefix(1);
         this->negative_ = text.starts_with('-');
@@ -45,16 +53,11 @@ namespace fast_fs_hash {
         }
       }
       const bool plain = !text.empty() && text.find_first_of("^$.[]|()*+?{}\\") == std::string_view::npos;
-      this->plain_ = plain && (BYTES || isAscii_(text));
+      this->plain_ = plain && (BYTES || git_is_ascii_(text));
       this->text_ = text;
 #ifdef FFSH_GIT_SYSTEM_REGEX
       this->setLocale_(env.characters);
-      if (this->locale_ == nullptr || (!this->known_ && !isAscii_(text)) || isHeavy_(text)) {
-        return;
-      }
-      const Reading reading(this->locale_);
-      this->compiled_ = ::regcomp(&this->regex_, this->text_.c_str(), REG_EXTENDED) == 0;
-      this->state_ = this->compiled_ ? GitFound::YES : GitFound::NONE;
+      this->state_ = this->plain_ ? GitFound::YES : this->compile_();
 #else
       this->state_ = this->plain_ ? GitFound::YES : GitFound::UNTOLD;
 #endif
@@ -75,17 +78,20 @@ namespace fast_fs_hash {
     GitFound state() const noexcept { return this->state_; }
 
     /** Whether the commit of object text `commit` is one asked for; only where state() is YES. */
-    GitFound find(std::string_view commit) const {
+    GitFound find(std::string_view commit) {
       commit = commit.substr(0, commit.find('\0'));
       const size_t end = commit.find("\n\n");
       bool fits = false;
       if (end != std::string_view::npos) {
         const std::string_view message = commit.substr(end + 2);
-        if (this->plain_ && (BYTES || isAscii_(message))) {
+        if (this->plain_ && (BYTES || git_is_ascii_(message))) {
           fits = message.find(this->text_) != std::string_view::npos;
         } else {
 #ifdef FFSH_GIT_SYSTEM_REGEX
-          if ((!this->known_ && !isAscii_(message)) || message.size() > std::numeric_limits<regoff_t>::max()) {
+          if (
+            (!this->known_ && !git_is_ascii_(message)) || message.size() > std::numeric_limits<regoff_t>::max() ||
+            (!this->compiled_ && this->compile_() != GitFound::YES)
+          ) {
             return GitFound::UNTOLD;
           }
           const Reading reading(this->locale_);
@@ -106,12 +112,6 @@ namespace fast_fs_hash {
 #else
     static constexpr bool BYTES = false;
 #endif
-
-    static bool isAscii_(std::string_view text) noexcept {
-      return std::ranges::none_of(text, [](char byte) {
-        return static_cast<unsigned char>(byte) >= 0x80;
-      });
-    }
 
 #ifdef FFSH_GIT_SYSTEM_REGEX
     /** Has this thread read letters as `locale` does while it lives: regexec goes by the thread's, whatever macOS's
@@ -139,10 +139,128 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Whether the library may take all memory, or all of the stack, to read `text`: a repeat of a repeat is written
-     * out, and glibc goes into each group by a call. */
-    static bool isHeavy_(std::string_view text) noexcept {
-      return std::ranges::count(text, '{') > 1 || std::ranges::count(text, '(') > 100;
+    /** Reads text_ for regexec; NONE where git refuses it. */
+    GitFound compile_() {
+      if (this->locale_ == nullptr || (!this->known_ && !git_is_ascii_(this->text_))) {
+        return GitFound::UNTOLD;
+      }
+      const Reading reading(this->locale_);
+      // A character of two bytes may end in one that stands for something else here, but in UTF-8
+      if (!git_is_ascii_(this->text_) && MB_CUR_MAX > 1 && std::string_view(::nl_langinfo(CODESET)) != "UTF-8") {
+        return GitFound::UNTOLD;
+      }
+      if (isHeavy_(this->text_)) {
+        return GitFound::UNTOLD;
+      }
+      this->compiled_ = ::regcomp(&this->regex_, this->text_.c_str(), REG_EXTENDED) == 0;
+      return this->compiled_ ? GitFound::YES : GitFound::NONE;
+    }
+
+    /** The size of what the library builds of a text or a part of it. */
+    struct Weight {
+      uint32_t places = 0;  // what stands for a byte of a message, or for a group
+      uint32_t signs = 0;  // what repeats, joins or groups them: up to each pair of these is written out
+
+      void add(const Weight & other) noexcept {
+        this->places = std::min(this->places + other.places, MOST);
+        this->signs = std::min(this->signs + other.signs, MOST);
+      }
+      void repeat(uint32_t times) noexcept {
+        this->places = std::min(this->places * times, MOST);
+        this->signs = std::min((this->signs * times) + std::max(times, 2U), MOST);
+      }
+
+     private:
+      static constexpr uint32_t MOST = 1U << 20;  // times TIMES_MAX, still 32 bits
+    };
+    static constexpr uint32_t TIMES_MAX = 1U << 10;
+
+    /** Whether the library may take much memory, time or stack to read `text`: macOS's takes up to 12 MiB and 5 ms
+     * within these limits, and calls itself once for each place, on a thread whose stack is 256 KiB. */
+    static bool isHeavy_(std::string_view text) {
+      static constexpr uint32_t PLACES_MAX = 1024;
+      static constexpr uint32_t SIGNS_MAX = 300;
+      if (text.size() > PLACES_MAX) {
+        return true;
+      }
+      std::vector<Weight> open;  // what stands before each group not closed yet
+      Weight all;
+      Weight last;  // what a repeat now met repeats
+      const auto next = [&](const Weight & weight) {
+        all.add(last);
+        last = weight;
+      };
+      const auto close = [&] {
+        next(Weight{});
+        last = {.places = all.places + 1, .signs = all.signs + 1};
+        all = open.back();
+        open.pop_back();
+      };
+      for (size_t i = 0; i < text.size(); ++i) {
+        const char sign = text[i];
+        if (sign == '(') {
+          next(Weight{});
+          open.push_back(std::exchange(all, Weight{}));
+        } else if (sign == ')' && !open.empty()) {
+          close();
+        } else if (sign == '|') {
+          next({.places = 0, .signs = 1});
+          next(Weight{});
+        } else if (sign == '?') {
+          last.repeat(1);
+        } else if (sign == '*' || sign == '+') {
+          last.repeat(2);  // one that is there and one that may repeat, each repeated by another about it
+        } else if (sign == '{') {
+          last.repeat(timesOf_(text.substr(i + 1)));
+        } else {
+          const size_t end = std::min(i + atomSize_(text.substr(i)), text.size());
+          next({.places = static_cast<uint32_t>(end - i), .signs = 0});
+          i = end - 1;
+        }
+      }
+      while (!open.empty()) {
+        close();
+      }
+      next(Weight{});
+      return all.places > PLACES_MAX || all.signs > SIGNS_MAX;
+    }
+
+    /** How often what follows a `{` has the part before it written out: `n}`, `n,}`, `n,m}` or `,m}`. */
+    static uint32_t timesOf_(std::string_view text) noexcept {
+      uint32_t most = 1;
+      uint32_t number = 0;
+      bool open = false;  // the last number is none
+      for (const char byte : text) {
+        if (byte == ',') {
+          open = true;
+          number = 0;
+        } else if (byte >= '0' && byte <= '9') {
+          open = false;
+          number = std::min((number * 10) + static_cast<uint32_t>(byte - '0'), TIMES_MAX - 1);
+          most = std::max(most, number);
+        } else {
+          break;
+        }
+      }
+      return most + (open ? 1 : 0);
+    }
+
+    /** The bytes of the character `text` starts with: an escaped one, a class in brackets, or any other. */
+    static size_t atomSize_(std::string_view text) noexcept {
+      if (text[0] != '[') {
+        return text[0] == '\\' ? 2 : 1;
+      }
+      size_t at = text.substr(1).starts_with('^') ? 2 : 1;
+      at += text.substr(at).starts_with(']') ? 1 : 0;  // there it stands for itself
+      for (; at < text.size() && text[at] != ']'; ++at) {
+        const std::string_view inner = text.substr(at);
+        if (inner.starts_with("[:") || inner.starts_with("[.") || inner.starts_with("[=")) {
+          const char end[] = {inner[1], ']', '\0'};
+          const size_t closed = inner.find(end, 2);
+          at += closed == std::string_view::npos ? 0 : closed + 1;
+        }
+      }
+      return at + 1;
     }
 
     regex_t regex_{};

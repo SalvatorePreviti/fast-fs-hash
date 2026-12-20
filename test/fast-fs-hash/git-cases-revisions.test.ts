@@ -760,15 +760,39 @@ describe("GitRepository's revisions by a message", () => {
     }
   });
 
-  it.runIf(isSystems)("has no answer for a text that may take all memory or stack to read", () => {
+  it.runIf(isSystems)("has no answer for a text that may take much memory, time or stack to read", async () => {
     const dir = spoken().dir;
-    const revisions = [
+    // As heavy as what is read, each up to 12 MiB and 7 ms on macOS
+    const read = [
       ":/((x{2}){2})",
       `:/${"(".repeat(101)}${")".repeat(101)}`,
       `:/${"(".repeat(100)}fix${")".repeat(100)}`,
+      `:/${"x*".repeat(150)}`,
+      `:/${"x?".repeat(150)}fix`,
     ];
-    const main = cases.git(dir, "rev-parse", "main");
-    expect(cases.repository(dir).resolveSync(revisions)).toEqual([undefined, undefined, main]);
+    expect(await expectRevisions(dir, read, { ...cases.env, ...C })).not.toContain(undefined);
+    const heavy = [`:/${"x*".repeat(300)}`, `:/(${"a|".repeat(400)}b)`, `:/${"x".repeat(1025)}*`, `:/(x{0,40}){30}`];
+    expect(cases.repository(dir).resolveSync(heavy)).toEqual(heavy.map(() => undefined));
+  });
+
+  it.runIf(isSystems)("gives back what it read each text into", async () => {
+    const dir = spoken().dir;
+    const repository = cases.repository(dir, { ...cases.env, ...C });
+    const text = `:/${"x?".repeat(150)}zzz`; // about 11 MiB read each time
+    const asked = Array.from({ length: 50 }, () => text);
+    repository.resolveSync([text]);
+    const before = process.memoryUsage().rss;
+    expect(repository.resolveSync(asked)).toEqual(asked.map(() => null));
+    expect(await Promise.all(asked.map(async (one) => (await repository.resolve([one]))?.[0]))).toEqual(
+      asked.map(() => null),
+    );
+    expect(process.memoryUsage().rss - before).toBeLessThan(200 * 2 ** 20);
+  });
+
+  it("has none for a text holding a NUL, which no message holds", () => {
+    const dir = spoken().dir;
+    const revisions = [":/^fix\0zz", "main^{/^fix\0zz}", ":/fix\0zz", "main^{/fix\0zz}"];
+    expect(cases.repository(dir).resolveSync(revisions)).toEqual([null, null, null, null]);
   });
 
   it.skipIf(isSystems)("has no answer for a special character where git brings its own engine", () => {
