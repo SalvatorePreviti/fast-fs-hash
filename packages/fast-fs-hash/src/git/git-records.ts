@@ -86,7 +86,7 @@ export function worktreesOf(text: string | Buffer | null): GitWorktree[] | null 
   return trees;
 }
 
-/** The lines of log() or mergeBases(), as one string where one holds them. */
+/** The lines of a native text of lines, as one string where one holds them. */
 export function linesOf(bytes: Buffer | null): string[] | null {
   if (bytes === null) {
     return null;
