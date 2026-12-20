@@ -31,6 +31,9 @@ namespace fast_fs_hash {
     const std::string homePath = extractStringArg(info, 2);
     const std::string stopPath = extractStringArg(info, 3);
     const bool wantRead = arg_bool_(info, 4);
+    if (env.IsExceptionPending()) [[unlikely]] {
+      return env.Undefined();  // reading an argument threw
+    }
 
     NearestFileResult result;
     walkNearestFile(startPath.c_str(), names, homePath.c_str(), stopPath.c_str(), wantRead, result);

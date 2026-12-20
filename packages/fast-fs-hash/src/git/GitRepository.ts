@@ -275,6 +275,15 @@ function askedOf(
   return [folders, pathspecs];
 }
 
+function prefixOf(options: GitRefListOptions | undefined): string {
+  refusePath(options, "prefix");
+  const prefix: unknown = options?.prefix ?? DEFAULT_PREFIX;
+  if (typeof prefix !== "string") {
+    throw new TypeError("expected prefix to be a string");
+  }
+  return prefix;
+}
+
 function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFiles {
   const local = options?.local;
   return local === "worktree" ? 2 : local ? 1 : 0;
@@ -691,16 +700,12 @@ export class GitRepository {
    * `HEAD` is not among them. `null` as {@link refs}.
    */
   public async refList(options?: GitRefListOptions): Promise<GitRef[] | null> {
-    refusePath(options, "prefix");
-    const prefix = options?.prefix ?? DEFAULT_PREFIX;
-    return refListOf(await gitRefList(this.#native, prefix));
+    return refListOf(await gitRefList(this.#native, prefixOf(options)));
   }
 
   /** {@link refList} on the JS thread. */
   public refListSync(options?: GitRefListOptions): GitRef[] | null {
-    refusePath(options, "prefix");
-    const prefix = options?.prefix ?? DEFAULT_PREFIX;
-    return refListOf(gitRefListSync(this.#native, prefix));
+    return refListOf(gitRefListSync(this.#native, prefixOf(options)));
   }
 
   /**
@@ -926,15 +931,13 @@ export class GitRepository {
    * them. `null` as {@link mergeBases}, and where a listed ref's commit is damaged.
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
-    refusePath(options, "prefix");
-    const refs = await gitMergedInto(this.#native, options?.prefix ?? DEFAULT_PREFIX, revision);
+    const refs = await gitMergedInto(this.#native, prefixOf(options), revision);
     return refListOf(refs && refs.toString());
   }
 
   /** {@link mergedInto} on the JS thread. */
   public mergedIntoSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
-    refusePath(options, "prefix");
-    const refs = gitMergedIntoSync(this.#native, options?.prefix ?? DEFAULT_PREFIX, revision);
+    const refs = gitMergedIntoSync(this.#native, prefixOf(options), revision);
     return refListOf(refs && refs.toString());
   }
 

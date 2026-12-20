@@ -2,6 +2,7 @@
 #define _FAST_FS_HASH_ADDON_WORKER_H
 
 #include "core/AddonData.h"
+#include "core/napi-helpers.h"
 
 namespace fast_fs_hash {
 
@@ -24,10 +25,12 @@ namespace fast_fs_hash {
       this->walk = pWalk;
     }
 
-    /** Queue on the compute thread pool. Ref's the event loop handle. */
+    /** Queue on the compute thread pool. Ref's the event loop handle. Where reading the arguments threw, nothing runs:
+     *  the promise rejects with that. */
     void Queue() {
       AddonData * addonData = this->addon;
-      if (addonData == nullptr) [[unlikely]] {
+      if (addonData == nullptr || Napi::Env(this->env).IsExceptionPending()) [[unlikely]] {
+        fsh_reject_pending(Napi::Env(this->env), this->deferred);
         delete this;
         return;
       }

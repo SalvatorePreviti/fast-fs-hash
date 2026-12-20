@@ -7,6 +7,7 @@
 #define _FAST_FS_HASH_GIT_HISTORY_BINDING_H
 
 #include "core/NonCopyable.h"
+#include "core/napi-args.h"
 #include "git/GitRepository.h"
 #include "git/git-config-core.h"
 #include "git/git-history-core.h"
@@ -130,7 +131,7 @@ namespace fast_fs_hash {
   /** (…, revision, recursive, folders[] or undefined): git ls-tree's records. */
   static GitHistoryQuery git_tree_call_(const Napi::CallbackInfo & info) {
     const Napi::Value names = info[GIT_HISTORY_ASKED + 2];
-    const bool recursive = info[GIT_HISTORY_ASKED + 1].ToBoolean();
+    const bool recursive = arg_true_(info[GIT_HISTORY_ASKED + 1]);
     bool everything = false;
     std::vector<std::string> folders = git_only_folders_(names, everything);
     // The top beside other names: git enters the folders on their way
@@ -193,7 +194,7 @@ namespace fast_fs_hash {
     const Napi::Value message = info[GIT_HISTORY_ASKED + 4];
     return [from = git_texts_(info[GIT_HISTORY_ASKED]),
             without = git_texts_(info[GIT_HISTORY_ASKED + 1]),
-            firstParent = info[GIT_HISTORY_ASKED + 2].ToBoolean().Value(),
+            firstParent = arg_true_(info[GIT_HISTORY_ASKED + 2]),
             limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX,
             filtered = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {

@@ -19,6 +19,14 @@ namespace fast_fs_hash {
     return std::min<uint32_t>(length, uint32_t{1} << 20);
   }
 
+  /** Whether JS takes `value` for true; false while an exception is pending, as of an array's getter read before it. */
+  static FSH_FORCE_INLINE bool arg_true_(const Napi::Value & value) {
+    napi_value truth;
+    bool is = false;
+    return napi_coerce_to_bool(value.Env(), value, &truth) == napi_ok &&
+      napi_get_value_bool(value.Env(), truth, &is) == napi_ok && is;
+  }
+
   /** Read a JS string array into a vector (non-strings skipped). */
   static std::vector<std::string> arg_string_array_(Napi::Value value) {
     std::vector<std::string> out;
@@ -30,6 +38,9 @@ namespace fast_fs_hash {
     out.reserve(arg_room_(n));
     for (uint32_t i = 0; i < n; ++i) {
       const Napi::Value item = arr.Get(i);
+      if (item.IsEmpty()) [[unlikely]] {
+        break;  // its getter threw: the binding stops on that
+      }
       if (item.IsString()) {
         out.push_back(item.As<Napi::String>().Utf8Value());
       }
@@ -52,7 +63,7 @@ namespace fast_fs_hash {
   }
 
   static FSH_FORCE_INLINE bool arg_bool_(const Napi::CallbackInfo & info, size_t i) {
-    return info.Length() > i && info[i].ToBoolean().Value();
+    return info.Length() > i && arg_true_(info[i]);
   }
 
   /** countFilesSync(dir, globs[], exts[], max, recursive, onlyFiles, skipHidden, excludeGlobs[]) → number */

@@ -169,7 +169,7 @@ namespace fast_fs_hash {
     }
     // A folder-only pattern decides: `frames` holds every frame judging the path.
     FileMeta meta;
-    const bool isDir = poll_stat_dir(path.c_str(), meta, info[4].ToBoolean().Value());
+    const bool isDir = poll_stat_dir(path.c_str(), meta, arg_true_(info[4]));
     return Napi::Boolean::New(
       env,
       ign.pathIgnored(
@@ -286,20 +286,20 @@ namespace fast_fs_hash {
       std::move(rootPaths),
       std::move(members),
       watch_ignore_(ignore),
-      followSymlinks.ToBoolean().Value(),
-      directories.ToBoolean().Value(),
-      waitForGit.ToBoolean().Value(),
-      gitState.ToBoolean().Value(),
-      gitTracked.ToBoolean().Value()
+      arg_true_(followSymlinks),
+      arg_true_(directories),
+      arg_true_(waitForGit),
+      arg_true_(gitState),
+      arg_true_(gitTracked)
     );
     watcher->setDelivery(
       watch_read_u32_(pollIntervalMs, WATCH_DEFAULT_POLL_INTERVAL_MS),
       watch_read_u32_(debounceMs, WATCH_DEFAULT_DEBOUNCE_MS),
       watch_read_u32_(maxDebounceMs, WATCH_DEFAULT_MAX_DEBOUNCE_MS),
-      leading.ToBoolean().Value(),
-      alwaysStat.ToBoolean().Value()
+      arg_true_(leading),
+      arg_true_(alwaysStat)
     );
-    watcher->setRef(ref.ToBoolean().Value());
+    watcher->setRef(arg_true_(ref));
     if (since.IsNumber()) {
       const double sinceMs = since.As<Napi::Number>().DoubleValue();
       if (std::isfinite(sinceMs)) {
@@ -387,7 +387,7 @@ namespace fast_fs_hash {
       watch_read_path_(info[0]),
       info[1].As<Napi::String>().Utf8Value(),
       watch_ignore_(info[2]),
-      info.Length() > 3 && info[3].ToBoolean().Value()
+      info.Length() > 3 && arg_true_(info[3])
     );
     worker->Queue();
     return deferred.Promise();
@@ -408,8 +408,8 @@ namespace fast_fs_hash {
       watch_read_path_(info[0]),
       info[1].As<Napi::String>().Utf8Value(),
       watch_ignore_(info[2]),
-      info.Length() > 3 && info[3].ToBoolean().Value(),
-      info.Length() > 4 && info[4].ToBoolean().Value()
+      info.Length() > 3 && arg_true_(info[3]),
+      info.Length() > 4 && arg_true_(info[4])
     );
     worker->Queue();
     return deferred.Promise();
@@ -440,7 +440,7 @@ namespace fast_fs_hash {
       const int32_t handle = info[0].As<Napi::Number>().Int32Value();
       const auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
-        it->second->setRef(info[1].ToBoolean().Value());
+        it->second->setRef(arg_true_(info[1]));
       }
     }
     return env.Undefined();
@@ -454,7 +454,7 @@ namespace fast_fs_hash {
       const int32_t handle = info[0].As<Napi::Number>().Int32Value();
       const auto it = addon->heldWatchers.find(handle);
       if (it != addon->heldWatchers.end()) {
-        it->second->setHold(info[1].ToBoolean().Value(), info[2].ToBoolean().Value());
+        it->second->setHold(arg_true_(info[1]), arg_true_(info[2]));
       }
     }
     return env.Undefined();
@@ -496,7 +496,7 @@ namespace fast_fs_hash {
     if (addon != nullptr) [[likely]] {
       const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
       if (it != addon->heldWatchers.end()) {
-        it->second->snapshot(deferred, info[1].ToBoolean().Value());
+        it->second->snapshot(deferred, arg_true_(info[1]));
         return promise;
       }
     }
@@ -513,7 +513,7 @@ namespace fast_fs_hash {
       const auto it = addon->heldWatchers.find(info[0].As<Napi::Number>().Int32Value());
       if (it != addon->heldWatchers.end()) {
         const std::vector<std::string> paths =
-          info[1].ToBoolean().Value() ? it->second->inboxedPaths() : it->second->pendingPaths();
+          arg_true_(info[1]) ? it->second->inboxedPaths() : it->second->pendingPaths();
         auto arr = Napi::Array::New(env, paths.size());
         for (size_t i = 0; i < paths.size(); ++i) {
           arr.Set(static_cast<uint32_t>(i), watch_js_path(env, paths[i]));

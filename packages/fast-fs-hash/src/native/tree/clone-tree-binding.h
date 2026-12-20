@@ -29,9 +29,9 @@ namespace fast_fs_hash {
     }
     options.exclude = arg_string_array_(info[2]);
     options.sharing = info[3].IsUndefined() ? CloneSharing::WHERE_POSSIBLE
-      : info[3].ToBoolean().Value()         ? CloneSharing::REQUIRED
+      : arg_true_(info[3])                  ? CloneSharing::REQUIRED
                                             : CloneSharing::NEVER;
-    return true;
+    return !env.IsExceptionPending();  // a getter of exclude threw
   }
 
   /** cloneTreeSync(from, to, excludeGlobs[], copyOnWrite) → { skipped } */

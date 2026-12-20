@@ -68,9 +68,13 @@ namespace fast_fs_hash {
         .ThrowAsJavaScriptException();
       return env.Undefined();
     }
+    const std::vector<std::string> dirs = arg_dirs_(info[0]);
     const PruneOptions opts = prune_read_options_(info);
+    if (env.IsExceptionPending()) {
+      return env.Undefined();  // a list read in part would keep less than asked
+    }
     PruneResult result;
-    prune_files_run(arg_dirs_(info[0]), opts, result);
+    prune_files_run(dirs, opts, result);
     if (result.error != nullptr) [[unlikely]] {
       Napi::Error::New(env, result.error).ThrowAsJavaScriptException();
       return env.Undefined();

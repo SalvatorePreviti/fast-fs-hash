@@ -58,6 +58,12 @@ namespace fast_fs_hash {
       size_t total_size = 0;
       for (uint32_t i = 0; i < len; ++i) {
         const auto item = arr.Get(i);
+        if (item.IsEmpty()) [[unlikely]] {  // its getter threw, which the call then throws
+          this->items_buf.reset();
+          this->refs.clear();
+          this->has_error = true;
+          return;
+        }
         if (!item.IsTypedArray()) [[unlikely]] {
           this->items_buf.reset();
           this->refs.clear();

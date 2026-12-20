@@ -1,6 +1,7 @@
 #ifndef _FAST_FS_HASH_FILE_CACHE_BINDING_H
 #define _FAST_FS_HASH_FILE_CACHE_BINDING_H
 
+#include "core/napi-args.h"
 #include "file-hash-cache/CacheOpen.h"
 #include "file-hash-cache/CacheOpenLockOnly.h"
 #include "file-hash-cache/CacheWriter.h"
@@ -300,7 +301,7 @@ namespace fast_fs_hash {
 
     // Optional: take ownership of a held fd (lock-only promote-to-write).
     FfshFile heldFile;
-    if (info.Length() > 6 && info[6].ToBoolean()) {
+    if (info.Length() > 6 && arg_true_(info[6])) {
       const int32_t fileHandle = state->fileHandle;
       state->fileHandle = FFSH_FILE_HANDLE_INVALID;
       auto * addon = AddonData::get(env);

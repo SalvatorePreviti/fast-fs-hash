@@ -42,6 +42,11 @@ namespace fast_fs_hash {
     return value.IsString() ? value.As<Napi::String>().Utf8Value() : std::string();
   }
 
+  /** 0 for what is no number. */
+  static uint32_t git_number_(const Napi::Value & value) {
+    return value.IsNumber() ? value.As<Napi::Number>().Uint32Value() : 0;
+  }
+
   static std::vector<std::string> git_texts_(const Napi::Value & value) {
     std::vector<std::string> out;
     if (!value.IsArray()) {
@@ -51,7 +56,11 @@ namespace fast_fs_hash {
     const uint32_t n = list.Length();
     out.reserve(arg_room_(n));
     for (uint32_t i = 0; i < n; ++i) {
-      out.push_back(git_text_(list.Get(i)));
+      const Napi::Value item = list.Get(i);
+      if (item.IsEmpty()) [[unlikely]] {
+        break;  // its getter threw: the binding stops on that
+      }
+      out.push_back(git_text_(item));
     }
     return out;
   }
@@ -119,8 +128,7 @@ namespace fast_fs_hash {
   struct GitStatusCall : GitCall {
     static bool walks(const GitStatusCall & /*call*/) noexcept { return true; }
 
-    explicit GitStatusCall(const Napi::CallbackInfo & info) :
-      paths(git_texts_(info[1])), ignored(info[2].ToBoolean()) {}
+    explicit GitStatusCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])), ignored(arg_true_(info[2])) {}
 
     void run(GitRepository & repository, ThreadPool * pool) {
       const auto elsewhere =
@@ -241,7 +249,7 @@ namespace fast_fs_hash {
 
   /** (handle, prefix): a line per ref */
   struct GitRefListCall : GitTextCall {
-    explicit GitRefListCall(const Napi::CallbackInfo & info) : prefix(info[1].ToString().Utf8Value()) {}
+    explicit GitRefListCall(const Napi::CallbackInfo & info) : prefix(git_text_(info[1])) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
       this->text = git_ref_list_run(repository, this->prefix);
@@ -261,37 +269,37 @@ namespace fast_fs_hash {
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitTrackedOptions & options) {
     options.indexFile = git_text_(info[1]);
     options.folders = git_only_folders_(info[2], options.everything);
-    options.stage = info[3].ToBoolean();
-    options.unchecked = info[4].ToBoolean();
+    options.stage = arg_true_(info[3]);
+    options.unchecked = arg_true_(info[4]);
   }
 
   /** (handle, indexFile, excludeStandard, ignored, directory, folders) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitUntrackedOptions & options) {
     options.indexFile = git_text_(info[1]);
-    options.excludeStandard = info[2].ToBoolean();
-    options.ignored = info[3].ToBoolean();
-    options.directory = info[4].ToBoolean();
+    options.excludeStandard = arg_true_(info[2]);
+    options.ignored = arg_true_(info[3]);
+    options.directory = arg_true_(info[4]);
     options.folders = git_folders_(info[5], options.everything);
   }
 
   /** (handle, untracked, folders, renames, pathspecs) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitChangesOptions & options) {
-    options.untracked = static_cast<uint8_t>(info[1].ToNumber().Uint32Value());
+    options.untracked = static_cast<uint8_t>(git_number_(info[1]));
     options.folders = git_folders_(info[2], options.everything);
-    options.renames = info[3].ToBoolean();
+    options.renames = arg_true_(info[3]);
     options.pathspecs = git_texts_(info[4]);
   }
 
   /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
     options.from = git_text_(info[1]);
-    options.side = static_cast<GitDiffSide>(info[2].ToNumber().Uint32Value());
+    options.side = static_cast<GitDiffSide>(git_number_(info[2]));
     options.to = git_text_(info[3]);
-    options.mergeBase = info[4].ToBoolean();
-    options.untracked = info[5].ToBoolean();
-    options.format = static_cast<uint8_t>(info[6].ToNumber().Uint32Value());
+    options.mergeBase = arg_true_(info[4]);
+    options.untracked = arg_true_(info[5]);
+    options.format = static_cast<uint8_t>(git_number_(info[6]));
     options.filter = git_text_(info[7]);
-    options.detect = info[8].ToBoolean() ? GitDetect::RENAMES : GitDetect::NONE;
+    options.detect = arg_true_(info[8]) ? GitDetect::RENAMES : GitDetect::NONE;
     options.folders = git_only_folders_(info[9], options.everything);
     options.pathspecs = git_texts_(info[10]);
   }
@@ -299,7 +307,7 @@ namespace fast_fs_hash {
   /** (handle, revision, length) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitShortIdOptions & options) {
     options.revision = git_text_(info[1]);
-    options.length = info[2].ToNumber().Uint32Value();
+    options.length = git_number_(info[2]);
   }
 
   /** A call whose answer is the bytes `Run` writes → Buffer | null */
@@ -354,12 +362,12 @@ namespace fast_fs_hash {
     }
     GitEnv environment = git_env_from_js(info[1].As<Napi::Object>());
 #ifndef _WIN32
-    if (info[3].ToBoolean()) {
+    if (arg_true_(info[3])) {
       environment.programs = std::make_shared<GitProgramEnv>();
     }
 #endif
     auto * handle = new GitRepositoryHandle(
-      std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), info[2].ToBoolean())
+      std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), arg_true_(info[2]))
     );
     return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env, GitRepositoryHandle * owned) {
       delete owned;
@@ -400,6 +408,9 @@ namespace fast_fs_hash {
     }
     AddonData * const addon = AddonData::get(env);
     Call call(info);
+    if (env.IsExceptionPending()) [[unlikely]] {
+      return env.Undefined();  // reading an argument threw
+    }
     call.run(**info[0].As<Napi::External<GitRepositoryHandle>>().Data(), addon == nullptr ? nullptr : &addon->pool);
     return call.result(env);
   }
