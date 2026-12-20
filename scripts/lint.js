@@ -8,24 +8,14 @@
  * pass rather than failing, so contributors without it can still lint JS/TS.
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { logError, logInfo, logOk, ROOT_DIR } from "./lib/utils.js";
+import { CPP_EXTS, findClangFormat, isWin, logError, logInfo, logOk, NATIVE_DIR, ROOT_DIR } from "./lib/utils.js";
 
 const write = process.argv.includes("--write");
-const isWin = process.platform === "win32";
-
-const NATIVE_DIR = path.resolve(ROOT_DIR, "packages/fast-fs-hash/src/native");
-const CPP_EXTS = new Set([".h", ".hpp", ".hh", ".c", ".cc", ".cpp", ".cxx"]);
 const VP_BIN = path.resolve(ROOT_DIR, "node_modules/.bin/vp");
-
-/** First `clang-format` on PATH, or null if absent. */
-function findClangFormat() {
-  const r = spawnSync(isWin ? "where" : "which", ["clang-format"], { encoding: "utf8" });
-  return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() || null : null;
-}
 
 /** All first-party C++ sources under src/native (vendored deps live elsewhere). */
 function collectCpp(dir, out = []) {

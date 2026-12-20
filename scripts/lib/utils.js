@@ -10,7 +10,7 @@
  *   - Version reader (root package.json)
  */
 
-import { execFileSync, fork } from "node:child_process";
+import { execFileSync, fork, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -23,6 +23,19 @@ export const SCRIPTS_DIR = path.resolve(ROOT_DIR, "scripts");
 export const NPM_DIR = path.resolve(ROOT_DIR, "npm");
 
 export const isCI = !!process.env.CI;
+export const isWin = process.platform === "win32";
+
+//  - C++ formatting
+
+/** First-party C++ sources: clang-format covers these (vendored deps live elsewhere). */
+export const NATIVE_DIR = path.resolve(ROOT_DIR, "packages/fast-fs-hash/src/native");
+export const CPP_EXTS = new Set([".h", ".hpp", ".hh", ".c", ".cc", ".cpp", ".cxx"]);
+
+/** First `clang-format` on PATH, or null if absent. */
+export function findClangFormat() {
+  const r = spawnSync(isWin ? "where" : "which", ["clang-format"], { encoding: "utf8" });
+  return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() || null : null;
+}
 
 //  - Packages
 

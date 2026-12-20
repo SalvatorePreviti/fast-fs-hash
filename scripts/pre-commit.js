@@ -7,9 +7,8 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-import { logError, ROOT_DIR } from "./lib/utils.js";
+import { CPP_EXTS, findClangFormat, isWin, logError, logInfo, NATIVE_DIR, ROOT_DIR } from "./lib/utils.js";
 
-const isWin = process.platform === "win32";
 const VP_EXTS = new Set([
   ".js",
   ".ts",
@@ -24,6 +23,7 @@ const VP_EXTS = new Set([
   ".mts",
   ".cts",
 ]);
+const NATIVE_PREFIX = `${path.relative(ROOT_DIR, NATIVE_DIR).split(path.sep).join("/")}/`;
 /** Where the set-aside changes live while the tools run: a ref, so a killed run loses nothing. */
 const BACKUP_REF = "refs/worktree/pre-commit-backup";
 
@@ -95,6 +95,7 @@ if (backup) {
 let ok = false;
 try {
   const vpFiles = staged.filter((f) => VP_EXTS.has(path.extname(f)));
+  const cppFiles = staged.filter((f) => f.startsWith(NATIVE_PREFIX) && CPP_EXTS.has(path.extname(f)));
   ok =
     vpFiles.length === 0 ||
     run(path.resolve(ROOT_DIR, "node_modules/.bin/vp"), [
@@ -103,6 +104,14 @@ try {
       "--no-error-on-unmatched-pattern",
       ...vpFiles,
     ]);
+  if (cppFiles.length > 0) {
+    const clang = findClangFormat();
+    if (clang) {
+      ok = run(clang, ["-i", ...cppFiles]) && ok;
+    } else {
+      logInfo("clang-format not found on PATH — skipping C++ formatting");
+    }
+  }
   if (ok) {
     gitPaths(["add"], staged);
   }
