@@ -939,7 +939,8 @@ namespace fast_fs_hash {
       return got;
     }
 
-    /** As read(), but one too large leaves large() as it was: a HEAD, which its first bytes judge (git_is_head_). */
+    /** As read(), but one too large leaves large() as it was: a HEAD or a loose ref, which its first bytes judge
+     *  (git_is_head_, git_loose_start_). */
     GitFileRead tryRead(const std::string & path, std::string & out, bool noFollow) {
       return git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
     }
@@ -1090,6 +1091,13 @@ namespace fast_fs_hash {
   /** The most of a HEAD git reads to tell whether it is one (setup.c validate_headref). */
   inline constexpr size_t GIT_HEAD_TOLD = 255;
 
+  /** The first bytes of the regular file `path` into `out`, at most `size`: how many; -1 when it cannot be read. For a
+   *  file git judges by its start alone, too large to read whole. */
+  inline int64_t git_read_start_(const std::string & path, char * out, size_t size) {
+    FfshFile file = FfshFile::open_regular(path.c_str());
+    return file ? file.pread_at_most(out, size, 0) : -1;
+  }
+
   /** Whether git takes a HEAD that starts with `start` for one: "ref:", spaces, then "refs/", or an object id. */
   inline bool git_is_head_start_(std::string_view start) noexcept {
     start = start.substr(0, GIT_HEAD_TOLD);
@@ -1115,8 +1123,7 @@ namespace fast_fs_hash {
     kept.clear();
     if (got == GitFileRead::LARGE) [[unlikely]] {
       char start[GIT_HEAD_TOLD];
-      FfshFile file = FfshFile::open_regular(head.c_str());
-      const int64_t read = file ? file.pread_at_most(start, sizeof(start), 0) : -1;
+      const int64_t read = git_read_start_(head, start, sizeof(start));
       return read > 0 && git_is_head_start_({start, static_cast<size_t>(read)});
     }
     return NO_FOLLOW && got == GitFileRead::OTHER && reads.link(head).starts_with("refs/");

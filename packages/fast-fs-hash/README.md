@@ -715,7 +715,7 @@ There is no answer where
 - for `status`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
   work tree. A repository kept apart from its files (`core.worktree`, `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow;
-- a small file of git's own the method reads (`HEAD`, a config file, `.gitmodules`, `info/grafts`, `shallow`, a work
+- a small file of git's own the method reads (a config file, `.gitmodules`, `info/grafts`, `shallow`, a work
   tree's `locked`) is over 512 MiB, or a line of `packed-refs` or of a reflog over 16 MiB, for which git names no
   limit. The index and `packed-refs` are read at any size memory holds, and git's own limits are followed, as 1 MiB
   for a `.git` file;

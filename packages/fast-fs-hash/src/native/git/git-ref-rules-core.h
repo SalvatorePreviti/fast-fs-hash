@@ -70,6 +70,20 @@ namespace fast_fs_hash {
     return value;
   }
 
+  /** How much of a loose ref's file is read: its start tells what it holds, else it is broken. */
+  inline constexpr size_t GIT_LOOSE_READ = 4096;
+
+  /** git_loose_value_ of the start of `path`, a loose ref too large to read whole; BROKEN where it cannot be read. */
+  inline GitRefValue git_loose_start_(const std::string & path, size_t hexSize) {
+    char start[GIT_LOOSE_READ];
+    const int64_t read = git_read_start_(path, start, sizeof(start));
+    if (read < 0) [[unlikely]] {
+      return {.kind = GitRefValue::Kind::BROKEN};
+    }
+    const auto length = static_cast<size_t>(read);
+    return git_loose_value_({start, length}, length < sizeof(start), hexSize);
+  }
+
   /** The git directories that hold the refs a work tree sees. */
   struct GitRefHomes {
     std::string own;  // those it has apart: HEAD, refs/bisect/...

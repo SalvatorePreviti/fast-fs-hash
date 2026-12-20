@@ -309,7 +309,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. Not judged:
  *   `core.bigFileThreshold`, which git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and,
  *   for `status` and `changes`, a `diff.orderFile` git cannot read.
- * - a small file the method reads is over 512 MiB: `HEAD`, a config file, `commondir`, a work tree's `gitdir` or
+ * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
  *   `packed-refs` are read at any size memory holds. Git's own limits are followed: it refuses a `.git` file over

@@ -548,7 +548,7 @@ namespace fast_fs_hash {
           this->failed_ || (errno != ENOENT && errno != ENOTDIR && errno != ELOOP && errno != ENAMETOOLONG);
         return {.kind = errno == ELOOP ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT};
       }
-      char text[4096];
+      char text[GIT_LOOSE_READ];
       ssize_t size = 0;
       do {
         size = ::read(fd, text, sizeof(text));
@@ -564,8 +564,12 @@ namespace fast_fs_hash {
       return git_loose_value_({text, length}, length < sizeof(text), this->hexSize_);
 #else
       std::string text;
-      if (git_read_file_(path, text, true)) {
+      const GitFileRead got = git_read_(path, text, true);
+      if (got == GitFileRead::READ) {
         return git_loose_value_(text, true, this->hexSize_);
+      }
+      if (got == GitFileRead::LARGE) [[unlikely]] {
+        return git_loose_start_(path, this->hexSize_);
       }
       const GitEntryKind kind = git_entry_kind_(path);  // now: git may have packed it since it was listed
       this->failed_ = this->failed_ || (kind != GitEntryKind::GONE && kind != GitEntryKind::FOLDER);

@@ -168,6 +168,19 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     rmSync(`${inner}/.git/HEAD`);
   });
 
+  it("hangs an include on the branch a HEAD past 512 MiB names by its start, as git", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.puts(`${dir}/.git`, { "on-main": "[on]\nmain = 1\n" });
+    cases.git(dir, "config", "includeIf.onbranch:main.path", "on-main");
+    const kept = open(dir);
+    const before = kept.configSync();
+    writeSparse(`${dir}/.git/HEAD`, TOO_LONG, "ref: refs/heads/main");
+    const entries = await cases.configEntries(dir);
+    expect(entries).toEqual(before);
+    expect([open(dir).configSync(), kept.configSync()]).toEqual([entries, entries]);
+    writeFileSync(`${dir}/.git/HEAD`, "ref: refs/heads/main\n");
+  });
+
   it.each([
     ["small", 64],
     ["past 512 MiB", TOO_LONG],
