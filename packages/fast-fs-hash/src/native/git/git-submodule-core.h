@@ -209,9 +209,9 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** builtin_objectmode of each of `paths` (as git_attribute_run's) into `out`, as attr.c builtin_object_mode_attr
-   *  computes it: the entry's mode on disk, a folder's the index's gitlink at its name, else a gitlink where it is a
-   *  repository whose HEAD names a commit; none where git dies (a path not there, the top) or only git can tell. */
+  /** builtin_objectmode of `paths` into `out` as attr.c has it: the mode on disk; a folder by the index's entry at its
+   *  name (a sparse index expanded on the way), else a gitlink where a repository with a commit is, which alone decides
+   *  one asked with its `/`; none where git dies (a path not there, the top). */
   inline void git_object_modes_run(
     GitRepository & repository, std::vector<std::string> paths, std::vector<std::optional<std::string>> & out
   ) {
@@ -250,7 +250,8 @@ namespace fast_fs_hash {
       return;
     }
     GitIndexObjects objects(repository, settings);
-    const bool expanded = objects.expand(
+    // a tree that does not read leaves its folder one entry, which no name matches: git drops that folder
+    objects.expand(
       index,
       [&ways](std::string_view folder) {
         return ways.contains(std::string(folder));
@@ -268,9 +269,6 @@ namespace fast_fs_hash {
     std::string head;
     for (size_t i = 0; i < paths.size(); ++i) {
       if (named[i]) {
-        if (!expanded) {
-          continue;  // only git can tell what a tree it cannot read holds
-        }
         if (const auto at = held.find(std::string_view(paths[i]).substr(top.size() + 1)); at != held.end()) {
           modes[i] = (at->second >> 12) == GIT_MODE_TYPE_GITLINK ? GIT_MODE_GITLINK : GIT_MODE_FOLDER;
         } else if (!git_nested_head_(repository.env, paths[i], head)) {
