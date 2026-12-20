@@ -56,7 +56,7 @@ if (clang) {
 
 const failed = (await Promise.all(tasks)).filter((r) => r.code !== 0);
 if (failed.length > 0) {
-  logError(`lint failed: ${failed.map((f) => f.label).join(", ")}`);
+  logError(`lint failed: ${failed.map((f) => f.label).join(", ")}; npm run lint:fix formats and fixes what it can`);
   process.exit(1);
 }
 logOk(write ? "lint:fix complete" : "lint passed");
