@@ -191,6 +191,30 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     writeFileSync(`${dir}/.git/HEAD`, "ref: refs/heads/main\n");
   });
 
+  it.each([
+    [
+      "whitespace past the window its start is read in, then the name",
+      `ref:${" ".repeat(5000)}refs/heads/main\n`,
+      true,
+    ],
+    ["a name of 900 bytes, which no file can have", `ref: refs/heads/${"a".repeat(900)}\n`, false],
+    ["a name past the window", `ref: refs/heads/${"a".repeat(5000)}\n`, false],
+    ["a name past the window to a NUL", `ref: refs/heads/main${"b".repeat(5000)}\0x`, false],
+  ])("reads a ref: with %s whole, as git", async (_name, text, found) => {
+    const dir = cases.repo({ a: "1\n" });
+    writeFileSync(`${dir}/.git/refs/heads/l`, text);
+    await cases.expectRefs(dir, ["refs/heads/l"]);
+    const oid = cases.git(dir, "rev-parse", "main");
+    if (found) {
+      expect(cases.git(dir, "symbolic-ref", "refs/heads/l")).toBe("refs/heads/main");
+      expect(open(dir).refsSync(["refs/heads/l"])).toEqual([{ name: "refs/heads/l", oid, target: "refs/heads/main" }]);
+    } else {
+      // git takes no name it cannot look up for a target
+      expect(() => cases.git(dir, "symbolic-ref", "refs/heads/l")).toThrow(/No such ref/);
+      expect(open(dir).refsSync(["refs/heads/l"])).toEqual([null]);
+    }
+  });
+
   it("hangs an include on the branch a HEAD past 512 MiB names by its start, as git", async () => {
     const dir = cases.repo({ a: "1\n" });
     cases.puts(`${dir}/.git`, { "on-main": "[on]\nmain = 1\n" });

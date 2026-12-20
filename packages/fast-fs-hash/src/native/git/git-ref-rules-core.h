@@ -70,36 +70,45 @@ namespace fast_fs_hash {
   /** The start of a loose ref's file that decides what it holds, but for a `ref:` with no NUL in it. */
   inline constexpr size_t GIT_LOOSE_READ = 4096;
 
-  /** git_loose_value_ of a loose ref's whole file: its first GIT_LOOSE_READ bytes, a `ref:` with no NUL in them reading
-   * on where `regular()` holds (else BROKEN: no end), whitespace alone leaving their answer, else BROKEN. `read` as
-   * read(2), its errno into `error` (0: none; the answer then empty). */
-  template <typename Read, typename Regular>
-  GitRefValue git_loose_read_(Read && read, Regular && regular, size_t hexSize, int & error) {
+  /** git_loose_value_ of a loose ref's whole file: its first GIT_LOOSE_READ bytes, a `ref:` with no NUL in them read
+   * on to the end or a NUL, each run of whitespace past them kept as one byte, which leaves the answer. `read` as
+   * pread(2) of the regular file, its errno into `error` (0: none; the answer then empty). */
+  template <typename Read>
+  GitRefValue git_loose_read_(Read && read, size_t hexSize, int & error) {
     error = 0;
     char start[GIT_LOOSE_READ];
-    const int64_t got = read(start, sizeof(start));  // short: the end of a regular file
+    const int64_t got = read(start, sizeof(start), 0);  // short: the end
     if (got < 0) [[unlikely]] {
       error = errno != 0 ? errno : EIO;
       return {};
     }
     const auto length = static_cast<size_t>(got);
     const std::string_view text(start, length);
-    if (length == sizeof(start) && text.starts_with("ref:") && text.find('\0') == std::string_view::npos) [[unlikely]] {
-      if (!regular()) {
-        return {.kind = GitRefValue::Kind::BROKEN};
+    if (length < sizeof(start) || !text.starts_with("ref:") || text.find('\0') != std::string_view::npos) [[likely]] {
+      return git_loose_value_(text, hexSize);
+    }
+    std::string whole(text);  // a name git reads whole, however long
+    char rest[GIT_LOOSE_READ];
+    uint64_t at = length;
+    for (int64_t more; whole.back() != '\0' && (more = read(rest, sizeof(rest), at)) != 0;) {
+      if (more < 0) [[unlikely]] {
+        error = errno != 0 ? errno : EIO;
+        return {};
       }
-      char rest[GIT_LOOSE_READ];
-      for (int64_t more; (more = read(rest, sizeof(rest))) != 0;) {
-        if (more < 0) [[unlikely]] {
-          error = errno != 0 ? errno : EIO;
-          return {};
-        }
-        if (std::string_view(rest, static_cast<size_t>(more)).find_first_not_of(GIT_SPACE) != std::string_view::npos) {
-          return {.kind = GitRefValue::Kind::BROKEN};
+      at += static_cast<uint64_t>(more);
+      for (const char byte : std::string_view(rest, static_cast<size_t>(more))) {
+        if (
+          byte == '\0' || GIT_SPACE.find(byte) == std::string_view::npos ||
+          GIT_SPACE.find(whole.back()) == std::string_view::npos
+        ) {
+          whole += byte;
+          if (byte == '\0') {
+            break;
+          }
         }
       }
     }
-    return git_loose_value_(text, hexSize);
+    return git_loose_value_(whole, hexSize);
   }
 
   /** A loose ref's file as git's refs_resolve_ref_unsafe takes it: its value, ABSENT where git finds the ref missing
@@ -134,26 +143,23 @@ namespace fast_fs_hash {
       error = errno;
       out.elsewhere = !link && error == ENOENT;
       out.failed = error != ENOENT && error != ENOTDIR && error != ELOOP && error != ENAMETOOLONG;
-      out.value.kind = error == ELOOP ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT;
+      // A name too long to look up fails git's lookup, which takes no target for it then, as for a loop of links
+      out.value.kind = error == ELOOP || error == ENAMETOOLONG ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT;
       return out;
     }
     out.value = git_loose_read_(
-      [fd](char * to, size_t size) {
+      [fd](char * to, size_t size, uint64_t offset) {  // pread(2): ESPIPE where a FIFO would leave git waiting
         ssize_t got = 0;
         do {
-          got = ::read(fd, to, size);
+          got = ::pread(fd, to, size, static_cast<off_t>(offset));
         } while (got < 0 && errno == EINTR);
         return static_cast<int64_t>(got);
-      },
-      [fd] {
-        struct stat st{};
-        return ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
       },
       hexSize,
       error
     );
     ::close(fd);
-    if (error == EISDIR) {  // a folder: read(2) tells
+    if (error == EISDIR) {  // a folder: pread(2) tells
       out.elsewhere = !link;
       return out;
     }
@@ -171,16 +177,10 @@ namespace fast_fs_hash {
       out.value.kind = out.failed ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT;
       return out;
     }
-    size_t at = 0;
     out.value = git_loose_read_(
-      [&](char * to, size_t size) {
-        const int64_t got = file.pread_at_most(to, size, at);
-        at += got > 0 ? static_cast<size_t>(got) : 0;
-        return got;
+      [&](char * to, size_t size, uint64_t offset) {
+        return file.pread_at_most(to, size, static_cast<size_t>(offset));
       },
-      [] {
-        return true;
-      },  // open_regular opened a regular file
       hexSize,
       error
     );
