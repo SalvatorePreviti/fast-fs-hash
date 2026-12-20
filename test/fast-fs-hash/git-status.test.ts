@@ -882,7 +882,8 @@ describe("GitRepository.status", () => {
     git(decomposed, "add", "-A");
     git(decomposed, "config", "core.precomposeUnicode", "true");
     // git status -- é.txt: "?? é.txt", the entry spelled otherwise naming another file to git for macOS
-    expect(statuses(decomposed, [nfc])).toEqual({ [nfc]: process.platform === "darwin" ? "untracked" : "unknown" });
+    // elsewhere no file and no entry has that name: git lists nothing, ls-files --error-unmatch fails
+    expect(statuses(decomposed, [nfc])).toEqual({ [nfc]: process.platform === "darwin" ? "untracked" : "absent" });
     if (process.platform === "darwin") {
       expect(statuses(decomposed, [nfd])).toEqual({ [nfd]: "untracked" });
     }
