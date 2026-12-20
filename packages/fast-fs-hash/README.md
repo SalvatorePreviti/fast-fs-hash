@@ -1109,12 +1109,12 @@ A root that changes kind (a folder replaced by a file, or back) gets the old kin
 reported by what changed: a folder recreated at its path or a symlink pointed elsewhere by the files that differ, with
 no event for the folder itself; a file saved by renaming over it as an `update`; a symlink root to a file as the file it
 points at. A root whose folder moves while its path still reaches it (moved with a symlink left at its path, a symlink
-above it re-pointed) goes on being watched, with no event; with `"fsevents"`, when the folder renamed is one above the
-root, from the next `flush()` or change of the roots, what changed until then reported as created, updated or deleted
-(a folder above it renamed only in case: from the next change of the roots). With `"fsevents"`, what is changed under
-a root while a folder above it is renamed away is missed once that same folder is renamed back. On Windows only a root that is a symlink or
-junction is checked for more than its kind (which file or folder it reaches). On a case-insensitive volume (macOS and
-Windows by default), spell roots and listed files as they are on disk, in case and, on macOS, in Unicode normalization
+above it re-pointed) goes on being watched, with no event. With `"fsevents"`, a folder above every root renamed, moved with a
+symlink left at its path, or renamed away and back is seen on APFS at the next check of the roots (below), on another
+volume at the next `flush()`, what changed under the root until then reported as created, updated or deleted; on APFS an
+entry created, renamed or removed directly in that folder after the rename and before that check can hide it, and what
+changed while it was away is then missed. On Windows only a root that is a symlink or junction is checked for more than
+its kind (which file or folder it reaches). On a case-insensitive volume (macOS and Windows by default), spell roots and listed files as they are on disk, in case and, on macOS, in Unicode normalization
 (`fs.realpathSync.native` gives that spelling): a listed file spelled otherwise misses its changes with every backend
 but `"poll"`; with `"fsevents"` a file root so spelled may miss its saves, and an ignore rule spelled otherwise than on
 disk may drop a save that names the file in the rule's spelling. Every backend checks each root twice a second, at each
