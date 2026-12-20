@@ -560,7 +560,8 @@ export class GitRepository {
    *   user may not open nothing is listed, as git goes on past it with a warning;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
    * - with `ignored` and `directory`, an ignored folder lies above the one all of `folders` or `pathspecs` lie in,
-   *   where git stops.
+   *   where git stops;
+   * - a pathspec has an empty part (`:(top)a//b`) and the folder before that part is there, where git fails.
    *
    * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
    * of `folders` lie in. With `ignored`, as git does, an ignored folder (with `directory`) or repository is listed

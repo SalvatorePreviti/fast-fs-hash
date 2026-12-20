@@ -868,7 +868,8 @@ lists it for `"hunks"`);
 
 `tracked()`, `untracked()`, `changes()` and `diff()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
 work tree: a file, a folder (all below it) or a pattern, with any magic but `attr:`, long or short. Folders no pathspec
-leads to are not read.
+leads to are not read but, with `ignored`, as git does, `untracked()` reads an ignored folder whose name starts as a
+pathspec does before its first wildcard, or the other way round.
 
 ```ts
 const sources = await repository.diff({
@@ -890,8 +891,9 @@ const sources = await repository.diff({
 
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:`, and for a `prefix:`
-past the first wildcard or with `icase`, which are not covered. `changes()` is also `null` where it looks for untracked
-files by one with an empty part (`:(top)a//b`) and the folder before that part is there. `GIT_LITERAL_PATHSPECS`,
+past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
+as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.
 
 In a folder a sparse index holds as one entry, `pathspecs` and `folders` find what they name, as git does with

@@ -638,6 +638,7 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
       [":(exclude)i"],
       ["x.d/f", "src/sub/"],
       [":(literal)new/*", ":(top)only"],
+      [":(top)a//b"], // git ls-files --others fails here, the folder a being there
     ];
     expect(await cases.expectTracked(dir, { pathspecs: ["*.ts", ":(exclude)src"] })).toEqual(["a/b/g.ts", "a/f.ts"]);
     for (const pathspecs of lists) {
