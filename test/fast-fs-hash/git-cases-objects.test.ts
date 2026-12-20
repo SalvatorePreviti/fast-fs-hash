@@ -231,6 +231,25 @@ describe("an object in a file of its own", () => {
   });
 });
 
+it.each([
+  ["commit", "HEAD", false],
+  ["tree", "HEAD^{tree}", false],
+  ["tag", "v1", false],
+  ["blob", "HEAD:a", true],
+])("bytes after the end of a %s's file are refused as git refuses them", async (type, name, told) => {
+  const dir = cases.repo({ a: "a\n" });
+  cases.git(dir, "tag", "-a", "-m", "one", "v1");
+  const id = cases.git(dir, "rev-parse", name);
+  const path = `${objectsOf(dir)}/${id.slice(0, 2)}/${id.slice(2)}`;
+  const bytes = readFileSync(path);
+  rmSync(path); // git made it read-only
+  writeFileSync(path, Buffer.concat([bytes, Buffer.from("xyz")]));
+  const said = await cases.ask(dir, ["cat-file", type, id]);
+  expect(said !== null).toBe(told);
+  expect(cases.repository(dir).readSync([id])).toEqual([said === null ? undefined : { id, type, data: said }]);
+  await expectObjects(dir, []);
+});
+
 describe("a pack whose entry says more than it holds", () => {
   const GIB = 2 ** 30;
   const BASE = Buffer.from("0123456789");
@@ -283,6 +302,8 @@ describe("a pack whose entry says more than it holds", () => {
     ["nothing", [10, 10, ...COPY], (delta: Buffer) => delta.length, "0123456789"],
     ["its own size", [10, 10, ...COPY], () => 8 * GIB, null],
     ["the size it makes", [10, 0x80, 0x80, 0x40, ...COPY], (delta: Buffer) => delta.length, null],
+    ["nothing, it being under 4 bytes", [10, 0], (delta: Buffer) => delta.length, null],
+    ["nothing, it being of 4 bytes", [0x8a, 0x80, 0, 0], (delta: Buffer) => delta.length, ""],
   ])("is refused where that is, of a delta, %s", async (_name, bytes, size, text) => {
     const dir = cases.repo({ a: "a\n" });
     const delta = Buffer.from(bytes);

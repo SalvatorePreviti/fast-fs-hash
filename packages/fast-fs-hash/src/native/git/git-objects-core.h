@@ -1023,13 +1023,17 @@ namespace fast_fs_hash {
       return false;
     }
 
+    static constexpr size_t DELTA_MIN = 4;  // git refuses a smaller one
+
     /** `object` made what `delta` makes of it (gitformat-pack(5)). */
     static bool applyDelta_(GitObject & object, const uint8_t * delta, size_t deltaSize) {
       const uint8_t * at = delta;
       const uint8_t * const end = delta + deltaSize;
       uint64_t from = 0;
       uint64_t to = 0;
-      if (!nextDeltaSize_(at, end, from) || !nextDeltaSize_(at, end, to) || from != object.size) [[unlikely]] {
+      if (
+        deltaSize < DELTA_MIN || !nextDeltaSize_(at, end, from) || !nextDeltaSize_(at, end, to) || from != object.size
+      ) [[unlikely]] {
         return false;
       }
       // Each byte of it makes the whole base at most, and under 8 MiB: a size past that is no reason to take memory
@@ -1144,6 +1148,9 @@ namespace fast_fs_hash {
         if (whole) {
           if (got != at + size) [[unlikely]] {
             return false;
+          }
+          if (read != map.size() && type + 1 != GIT_OBJECT_BLOB) [[unlikely]] {
+            return false;  // bytes after it, which git reads past for a blob alone
           }
           std::shared_ptr<const uint8_t> kept(bytes, bytes.get() + at);
           if (sizeOnly && room / 2 > size) {  // its callers keep it: in its size alone where that can be allocated
