@@ -28,10 +28,14 @@
  *   ignored-no-descriptor: prints isIgnored of a/f and a/ with no descriptor left, then of a/f with them back.
  *   git-filter-pipe: prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE.
  *   ignored-here: prints isIgnored of each name against the working directory.
+ *   git-calls: calls on a GitRepository of `dir` in turn, each `[method, ...args]`, or `["append", file, text]` to
+ *              append to a file between them; prints their answers as JSON, a Buffer as its latin1 text.
  *   watch-ref: starts a watcher and reports ready, then lets the event loop decide.
  *              Whether this process exits on its own is the assertion — keepalive
  *              is only observable in a process the test runner does not hold open.
  */
+
+import { appendFileSync } from "node:fs";
 
 import { cloneTree, digestFile, FileHashCache, GitRepository, threadPoolTrim, watch } from "fast-fs-hash";
 
@@ -137,6 +141,20 @@ if (args.mode === "watch-close-then-start") {
 
 if (args.mode === "ignored-here") {
   console.log(JSON.stringify(new GitRepository({ root: args.dir }).isIgnoredSync(args.names)));
+}
+
+if (args.mode === "git-calls") {
+  const repository = new GitRepository({ root: args.dir });
+  const answers = [];
+  for (const [method, ...rest] of args.calls) {
+    if (method === "append") {
+      appendFileSync(rest[0], rest[1]);
+    } else {
+      answers.push(await repository[method](...rest));
+    }
+  }
+  const text = (key, value) => (value?.type === "Buffer" ? Buffer.from(value.data).toString("latin1") : value);
+  console.log(JSON.stringify(answers, text));
 }
 
 if (args.mode === "ignored-no-descriptor") {

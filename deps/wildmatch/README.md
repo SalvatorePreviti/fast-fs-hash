@@ -21,19 +21,27 @@ identically on every OS.
 
 ## Usage in this project
 
-Called via `src/native/watch/WatchGlob.h` with flags
-`WM_PATHNAME | WM_WILDSTAR` (gitignore semantics: `**` crosses `/`, a single `*`
-does not; dotfiles are matchable by `*`). Compiled directly into each `.node`
-addon target from `CMakeLists.txt`, like `deps/lz4/lz4.c`.
+Called with flags `WM_PATHNAME | WM_WILDSTAR` (gitignore semantics: `**` crosses
+`/`, a single `*` does not; dotfiles are matchable by `*`) by
+`src/native/core/glob.h` (git's ignore, attribute and `includeIf` patterns, and
+watcher globs) and by the
+name globs of `countFiles`, `pruneFiles` and `cloneTree`; with `0` or
+`WM_PATHNAME` alone by git's pathspecs and `diff.orderFile`. Compiled directly
+into each `.node` addon target from `CMakeLists.txt`, like `deps/lz4/lz4.c`.
 
 ## Updating
 
 Re-copy `wildmatch.c`, `wildmatch.h`, and `LICENSE` from the upstream repo, then
-redo the two local changes.
+keep the local `wildmatch()`, as three things differ.
 
-A star that tried every place left to it ends the stars before it that could only
-give it some of these again (`NO_LATER_NAME`, `NO_LATER_PATH`): upstream tries
-each, which takes a pattern of twelve stars past any time on a name of 200 bytes.
+It is a loop, and goes back to the last star within a name and to the last `**/`
+between slashes alone: upstream's `match()` calls itself at each star, which ends
+the process where the stars are many and the stack small (256 KiB on our pool
+threads), and takes a pattern of twelve stars past any time on a name of 200 bytes.
+
+It has no `WM_PERIOD` nor `WM_LEADING_DIR`, and a `**/` that follows neither a
+slash nor the start stands for nothing, where upstream lets it take folders. We
+match such a pattern against names alone: git's reach it rewritten (`core/glob.h`).
 
 `**/` looks for its next `/` from where the match has
 come to (`strchr(string, '/')`), where upstream starts again at the beginning

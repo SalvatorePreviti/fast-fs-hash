@@ -1,0 +1,51 @@
+// Inputs of more levels than a pool thread's stack has room for: a call a level ends node, so our calls on them are
+// made in a child process, where an end is a failed row.
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { GitCases } from "./_git-cases";
+
+const cases = new GitCases("git-cases-deep");
+
+afterAll(() => cases.clean());
+
+const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
+
+/** The answers of `calls` on a GitRepository of `dir`, made in a child process (_child-process-helper's git-calls),
+ *  or how that process ended. */
+function inChild(dir: string, ...calls: readonly unknown[][]): unknown {
+  const said = spawnSync(process.execPath, [helper, JSON.stringify({ mode: "git-calls", dir, calls })], {
+    encoding: "utf8",
+    env: cases.env,
+    maxBuffer: 1 << 26,
+    timeout: 60_000,
+  });
+  return said.status === 0 ? JSON.parse(said.stdout) : { status: said.status, signal: said.signal };
+}
+
+describe("a pattern of 5,000 stars", () => {
+  // Git calls itself at each star, and tries all twice at each `**/`: it is asked of few
+  const rows = (stars: number, folders: number): readonly [text: string, ignored: string, kept: string][] => [
+    ["*a".repeat(stars), "a".repeat(stars), "a".repeat(stars - 1)],
+    [`${"*a".repeat(stars)}*b`, `${"a".repeat(stars)}b`, `${"a".repeat(stars - 1)}b`],
+    [`d/${"**/a/".repeat(folders)}f`, `d/b/${"a/".repeat(folders)}f`, `d/b/${"a/".repeat(folders - 1)}f`],
+    [`e/**/${"?*".repeat(stars)}[f]`, `e/e/${"a".repeat(stars)}f`, `e/e/${"a".repeat(stars - 1)}f`],
+  ];
+
+  it("takes a name that has enough for all, and no other", async () => {
+    const dir = cases.init();
+    const few = rows(500, 12);
+    writeFileSync(`${dir}/.gitignore`, few.map(([text]) => `${text}\n`).join(""));
+    const names = few.flatMap(([, ignored, kept]) => [ignored, kept]);
+    expect(await cases.expectIgnored(dir, names)).toEqual(few.map(([, ignored]) => ignored));
+
+    const many = rows(5000, 5000);
+    writeFileSync(`${dir}/.gitignore`, many.map(([text]) => `${text}\n`).join(""));
+    const asked = many.flatMap(([, ignored, kept]) => [`${dir}/${ignored}`, `${dir}/${kept}`]);
+    const says = many.flatMap(() => [true, false]);
+    expect(inChild(dir, ["isIgnoredSync", asked], ["isIgnored", asked])).toEqual([says, says]);
+  });
+});
