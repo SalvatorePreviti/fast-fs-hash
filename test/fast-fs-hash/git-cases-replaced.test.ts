@@ -783,4 +783,41 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
       { bases: null, is: null },
     ]);
   });
+
+  it("pass over a parent that is no commit below the merge bases, as git's walk of what is uninteresting does", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const counts = async (left: string, right: string) => {
+      const said = await cases.ask(dir, ["rev-list", "--left-right", "--count", `${left}...${right}`]);
+      const [ahead, behind] = said?.toString().trim().split("\t").map(Number) ?? [];
+      const git = said && { ahead, behind };
+      expect(repository.aheadBehindSync(left, right), `${left}...${right}`).toEqual(git);
+      return git;
+    };
+    replace(repo, ids[0]!, cases.blob(dir, "no commit\n"));
+    expect(await counts("HEAD", "HEAD~1")).toEqual({ ahead: 1, behind: 0 });
+    expect(await counts("HEAD~1", "HEAD~1")).toEqual({ ahead: 0, behind: 0 });
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    expect(await counts("HEAD", "v1")).toBeNull();
+  });
+
+  it("take a commit uninteresting before reading its parents, where git knows it so first", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string, not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", from, `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
+      return git;
+    };
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    expect(await log(ids[2]!, "HEAD")).toEqual([]);
+    expect(await log("HEAD", ids[2]!)).toEqual([ids[3]]);
+    expect(await log("HEAD", "other")).toBeNull();
+    replace(repo, ids[0]!, cases.blob(dir, "no commit\n"));
+    cases.git(dir, "update-ref", "-d", `refs/replace/${ids[1]}`);
+    expect(await log("HEAD", "other")).toBeNull();
+  });
 });

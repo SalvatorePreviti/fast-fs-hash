@@ -545,8 +545,8 @@ namespace fast_fs_hash {
     static constexpr uint8_t RIGHT = 2;
     static constexpr uint8_t BOTH = LEFT | RIGHT;
 
-    /** `firstParent`: LEFT goes to the first parent alone; `lenient`: the mark that may be given to what is no commit.
-     */
+    /** `firstParent`: LEFT goes to the first parent alone; `lenient`: the marks that may be given to what is no
+     * commit, as git's walk passes over a parent of an uninteresting commit that does not parse (process_parents). */
     explicit GitCommitMarks(GitCommitTable & commits, bool firstParent = false, uint8_t lenient = 0) :
       commits_(commits), passed_(firstParent ? RIGHT : BOTH), lenient_(lenient), marks_(commits.count()) {}
 
@@ -556,9 +556,13 @@ namespace fast_fs_hash {
         this->marks_.resize(std::max<size_t>(this->commits_.count(), commit + size_t{1}));
       }
       const uint8_t before = this->marks_[commit];
-      const uint8_t after = before | marks;
+      uint8_t after = before | marks;
       if (after == before) {
         return;
+      }
+      if ((after & BROKEN) != 0 && (after & this->lenient_) == this->lenient_) {
+        after &= ~BROKEN;  // taken again, it gives its parents lenient marks
+        --this->broken_;
       }
       this->fresh_ -= isFresh_(before);
       this->marks_[commit] = after | WAITS;
@@ -571,11 +575,8 @@ namespace fast_fs_hash {
         --this->waiting_[was];
       } else if (this->commits_.load(commit)) [[likely]] {
         this->queue_.push(this->commits_.generation(commit), this->commits_.time(commit), commit);
-      } else if ((marks & this->lenient_) != 0 && this->commits_.isNone(commit)) {
-        this->marks_[commit] = after;
-        --this->waiting_[side];
       } else {
-        this->failed_ = true;
+        this->unread_(commit, marks, after, side);
       }
       if (side == BOTH && was != BOTH) {
         this->common_.push_back(commit);
@@ -599,17 +600,23 @@ namespace fast_fs_hash {
       --this->waiting_[side];
       const uint8_t gives = side == BOTH ? BOTH | BELOW : side;
       uint8_t passed = BOTH | BELOW;
+      this->taking_ = commit;
       const bool read = this->commits_.eachParent(commit, [&](uint32_t parent) {
         if ((gives & passed) != 0) {
           this->mark(parent, gives & passed);
         }
         passed = this->passed_ | BELOW;
       });
+      this->taking_ = NONE;
       this->failed_ = this->failed_ || !read;
       return !this->failed_;
     }
 
-    bool failed() const noexcept { return this->failed_; }
+    /** Whether the walk failed, or a commit taken BROKEN is still. */
+    bool failed() const noexcept { return this->failed_ || this->broken_ != 0; }
+
+    /** The marks from here on that a parent may be given to pass over where it is no commit. */
+    void lenient(uint8_t marks) noexcept { this->lenient_ = marks; }
     uint8_t side(uint32_t commit) const noexcept {
       return commit < this->marks_.size() ? this->marks_[commit] & BOTH : uint8_t{0};
     }
@@ -648,6 +655,25 @@ namespace fast_fs_hash {
     static constexpr uint8_t BELOW = 4;
     static constexpr uint8_t WAITS = 8;
     static constexpr uint8_t WANTED = 16;
+    static constexpr uint8_t BROKEN = 32;  // a parent does not load: waits for lenient marks
+    static constexpr uint32_t NONE = UINT32_MAX;
+
+    /** For `commit`, marked `after` by `marks`, that does not load: passed over where `marks` are lenient and git
+     * finds no commit there; else the commit taken is BROKEN until lenient marks reach it too, as git takes it after
+     * those it is reached by; else the walk failed. */
+    void unread_(uint32_t commit, uint8_t marks, uint8_t after, uint8_t side) {
+      --this->waiting_[side];
+      this->marks_[commit] = after;
+      if (this->lenient_ != 0 && (marks & this->lenient_) == this->lenient_) {
+        this->failed_ = this->failed_ || !this->commits_.isNone(commit);
+      } else if (this->lenient_ != 0 && this->taking_ != NONE) {
+        uint8_t & taking = this->marks_[this->taking_];
+        this->broken_ += (taking & BROKEN) == 0 ? 1 : 0;
+        taking |= BROKEN;
+      } else {
+        this->failed_ = true;
+      }
+    }
 
     /** 1 for the marks of a commit painting() waits for that has both. */
     static uint32_t isFresh_(uint8_t marks) noexcept {
@@ -664,18 +690,13 @@ namespace fast_fs_hash {
     uint32_t waiting_[4] = {};
     uint32_t wanted_ = 0;
     uint32_t fresh_ = 0;  // commits isFresh_() is 1 for
+    uint32_t broken_ = 0;  // commits BROKEN
+    uint32_t taking_ = NONE;  // the commit step() marks the parents of
     bool failed_ = false;
   };
 
-  /** The best common ancestors of two commits into `out`, the newest first; false where a commit cannot be read. */
-  inline bool git_merge_bases_(GitCommitTable & commits, uint32_t left, uint32_t right, std::vector<uint32_t> & out) {
-    GitCommitMarks marks(commits);
-    if (left == right) {
-      out.assign(1, left);  // git reads no parent
-      return true;
-    }
-    marks.mark(left, GitCommitMarks::LEFT);
-    marks.mark(right, GitCommitMarks::RIGHT);
+  /** git_merge_bases_() of two commits apart, `marks` given each one's. */
+  inline void git_paint_bases_(GitCommitTable & commits, GitCommitMarks & marks, std::vector<uint32_t> & out) {
     const auto best = [&] {
       out.clear();
       std::ranges::copy_if(marks.common(), std::back_inserter(out), [&](uint32_t commit) {
@@ -697,6 +718,18 @@ namespace fast_fs_hash {
         return commits.time(commit);
       });
     }
+  }
+
+  /** The best common ancestors of two commits into `out`, the newest first; false where a commit cannot be read. */
+  inline bool git_merge_bases_(GitCommitTable & commits, uint32_t left, uint32_t right, std::vector<uint32_t> & out) {
+    if (left == right) {
+      out.assign(1, left);  // git reads no parent (merge_bases_many)
+      return true;
+    }
+    GitCommitMarks marks(commits);
+    marks.mark(left, GitCommitMarks::LEFT);
+    marks.mark(right, GitCommitMarks::RIGHT);
+    git_paint_bases_(commits, marks, out);
     return !marks.failed();
   }
 
@@ -733,6 +766,14 @@ namespace fast_fs_hash {
     GitCommitMarks marks(commits);
     marks.mark(left, GitCommitMarks::LEFT);
     marks.mark(right, GitCommitMarks::RIGHT);
+    if (left != right) {  // git first finds their merge bases (handle_dotdot_1), failing where that does
+      std::vector<uint32_t> bases;
+      git_paint_bases_(commits, marks, bases);
+      if (marks.failed()) {
+        return false;
+      }
+    }
+    marks.lenient(GitCommitMarks::BOTH);  // what both lead to is uninteresting to git's walk
     const auto unsettled = [&] {
       const bool waits = marks.waiting(GitCommitMarks::LEFT) + marks.waiting(GitCommitMarks::RIGHT) != 0;
       const bool held = marks.held(GitCommitMarks::LEFT) + marks.held(GitCommitMarks::RIGHT) != 0;
