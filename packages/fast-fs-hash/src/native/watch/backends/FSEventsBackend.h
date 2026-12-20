@@ -903,9 +903,9 @@ namespace fast_fs_hash {
       std::string listed;
       if (renamed && !this->isRoot_(path) && !this->isListedMember_(path) && !spelledOnDisk_(path, listed))
         [[unlikely]] {
-        // On a case- or normalization-insensitive volume the path stats under a spelling no listing gives. One the
-        // backend recorded was renamed away (a case-only rename): it and what is under it are gone, the new spelling
-        // has its own event. Any other (a save naming a listed file otherwise, a rename never recorded): the listed.
+        // On a case- or normalization-insensitive volume the path stats under a spelling no listing gives. One recorded
+        // was renamed in case alone: it and what no root below holds are gone, the new spelling has its own event. Any
+        // other (a save naming a listed file otherwise, a rename never recorded, all it held held below): the listed.
         if (!this->forgetSpelling_(path, out)) {
           this->handleLogical_(
             listed,
