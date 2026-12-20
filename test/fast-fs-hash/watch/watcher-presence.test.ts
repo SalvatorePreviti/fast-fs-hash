@@ -217,6 +217,14 @@ for (const backend of WATCH_BACKENDS) {
           move: (base: string) => renameSync(join(base, "A"), join(base, "a")),
         },
         {
+          name: "a folder between it and another root renamed by case alone",
+          caseOnly: true,
+          root: "O/A/P",
+          outer: "O",
+          setup: (base: string) => mkdirSync(join(base, "O", "A", "P"), { recursive: true }),
+          move: (base: string) => renameSync(join(base, "O", "A"), join(base, "O", "a")),
+        },
+        {
           name: "a link above it re-pointed to the moved folder",
           swapsLink: true,
           root: "A/P",
