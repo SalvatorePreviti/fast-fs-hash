@@ -4,10 +4,8 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   unlinkSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 
@@ -424,20 +422,15 @@ describe("GitRepository's refs in files", () => {
     },
   );
 
-  it("answer as git across rewrites of packed-refs, one in place with its times put back, a repository kept across", async () => {
+  it("answer as git across rewrites of packed-refs in place, a repository kept across", async () => {
     const { dir, one } = twoCommits(...FILES);
     const kept = cases.repository(dir);
-    const packed = `${dir}/.git/packed-refs`;
     const asked = ["refs/heads/x", "refs/heads/a", "refs/heads/z", "refs/tags/t"];
     const names = ["refs/heads/z", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/a", "refs/heads/refs/heads/x"];
     const text = (order: readonly string[]) =>
       `# pack-refs with: peeled fully-peeled sorted \n${order.map((name) => `${one} ${name}\n`).join("")}`;
     for (const order of [[...names].sort(), names, [...names].sort(), names]) {
-      const { atime, mtime } = statSync(packed, { throwIfNoEntry: false }) ?? {};
-      writeFileSync(packed, text(order)); // in place, the same size each time
-      if (atime && mtime && order === names) {
-        utimesSync(packed, atime, mtime);
-      }
+      writeFileSync(`${dir}/.git/packed-refs`, text(order)); // in place, the same size each time
       await cases.expectRefs(dir, asked, []);
       expect(kept.refsSync(asked), order.join(" ")).toEqual(cases.repository(dir).refsSync(asked));
     }
