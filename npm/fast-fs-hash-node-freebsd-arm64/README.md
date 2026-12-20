@@ -735,8 +735,9 @@ There is no answer where
 
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
 environment's entries alone, so what is wrong with the user's goes unseen there; `config({ local: true })` reads what those
-files include too. `shortId`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of
-read it all, as every other method and `log` with `message`, and so do the methods on revisions where an object is replaced.
+files include too. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
+nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
+replaced.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.

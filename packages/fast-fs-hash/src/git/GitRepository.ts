@@ -926,10 +926,11 @@ export class GitRepository {
    * by a value git refuses (the names `log.date` and `format.pretty` take are not judged). With `not`, exact as {@link
    * aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names nothing, a commit on the
    * way is missing or damaged. `message` is searched as git does, in the encoding of `i18n.logOutputEncoding`, else of
-   * `i18n.commitEncoding`, else UTF-8, by the whole config, the system's where it is known: each message is converted
-   * to it from its commit's own by the system's `iconv`. So it is `null` also where that config cannot be read or git
-   * refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and on Windows
-   * for one to convert otherwise than from ISO-8859-1 to UTF-8.
+   * `i18n.commitEncoding`, else UTF-8, by the whole config, the system's where it is known (where not, as on Windows by
+   * default, it is `null` for a `message` or a commit past ASCII, or a commit with an `encoding`): each message is
+   * converted to it from its commit's own by the system's `iconv`. So it is `null` also where that config cannot be
+   * read or git refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and
+   * on Windows for one to convert otherwise than from ISO-8859-1 to UTF-8.
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
     return linesOf(await gitLog(...this.#logArgs(options)));

@@ -88,9 +88,13 @@ namespace fast_fs_hash {
   /** What a commit's message must hold, as git log -F --grep reads it: any line of the text asked, within a line. */
   class GitMessageFilter : NonCopyable {
    public:
-    /** `encoding`: the one git log shows messages in, and so searches them in; empty: each in its own. */
-    GitMessageFilter(std::string_view asked, std::string encoding) :
-      encoding_(std::move(encoding)), utf8_(git_is_utf8_name_(this->encoding_)) {
+    /** `encoding`: the one git log shows messages in, and so searches them in; empty: each in its own; none: it is not
+     *  known, but one that has ASCII as it is. */
+    GitMessageFilter(std::string_view asked, std::optional<std::string> encoding) :
+      known_(encoding.has_value()),
+      ascii_(git_is_ascii_(asked)),
+      encoding_(std::move(encoding).value_or("UTF-8")),
+      utf8_(git_is_utf8_name_(this->encoding_)) {
       for (size_t start = 0; start <= asked.size();) {
         const size_t end = std::min(asked.find('\n', start), asked.size());
         this->lines_.emplace_back(asked.substr(start, end - start));
@@ -104,6 +108,9 @@ namespace fast_fs_hash {
       size_t end = commit.find("\n\n");
       constexpr std::string_view KEY = "\nencoding ";
       const size_t key = commit.substr(0, end).find(KEY);
+      if (!this->known_ && (key != std::string_view::npos || !this->ascii_ || !git_is_ascii_(commit))) {
+        return GitFound::UNTOLD;
+      }
       if (key != std::string_view::npos || !this->utf8_) [[unlikely]] {
         std::string_view from = "UTF-8";
         if (key != std::string_view::npos) {
@@ -141,6 +148,8 @@ namespace fast_fs_hash {
     }
 
    private:
+    const bool known_;
+    const bool ascii_;  // what is asked
     const std::string encoding_;
     const bool utf8_;
     std::vector<std::string> lines_;

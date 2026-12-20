@@ -46,23 +46,24 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The encoding git log shows messages in into `out`, and `text`, an argument of it, made what git takes it for;
-     * false where git fails on the config or only git can tell. */
-    bool logEncoding(std::string & out, std::string & text) const {
+    /** The encoding git log shows messages in into `out`, none where the system's config, not known here, may name it,
+     * and `text`, an argument of it, made what git takes it for; false where git fails on the config or only git can
+     * tell. */
+    bool logEncoding(std::optional<std::string> & out, std::string & text) const {
       const std::shared_ptr<const GitSettings> settings = this->repository_->openWhole(GitConfigFiles::ALL, GIT_LOG);
       if (settings == nullptr) {
         return false;
       }
       std::optional<std::string> shown;
-      out = "UTF-8";
+      std::string made = "UTF-8";
       for (const auto & [key, value] : settings->entries.list) {
         if (key == "i18n.logoutputencoding") {
           shown = value;
         } else if (key == "i18n.commitencoding") {
-          out = value.value_or(std::string());
+          made = value.value_or(std::string());
         }
       }
-      out = shown.value_or(out);
+      out = shown || !this->repository_->systemKnown() ? std::move(shown) : std::move(made);
       return GitNameComposer(settings->config.precomposeUnicode).compose(text);
     }
 
@@ -196,7 +197,7 @@ namespace fast_fs_hash {
             limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX,
             filtered = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
-      std::string encoding;
+      std::optional<std::string> encoding;
       std::string text = message;
       if (filtered && !git.logEncoding(encoding, text)) {
         return false;

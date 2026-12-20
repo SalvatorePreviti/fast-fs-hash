@@ -334,6 +334,30 @@ describe("GitRepository.log", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "has no answer for a message where the system's config, not known, may name its encoding, but in ASCII",
+    () => {
+      const dir = git.init();
+      const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
+      const plain = git.write(dir, "commit", `${head}\nplain word\n`);
+      const accent = git.write(dir, "commit", `${head}\ncaf\u{e9} word\n`);
+      const encoded = git.write(dir, "commit", `${head}encoding UTF-8\n\nplain word\n`);
+      const tools = join(dir, ".git", "tools"); // a script, which may run any git
+      mkdirSync(tools);
+      writeFileSync(join(tools, "git"), "#!/bin/sh\nexit 1\n");
+      chmodSync(join(tools, "git"), 0o755);
+      const unknown = new GitRepository({
+        root: dir,
+        env: { ...git.env, PATH: tools, GIT_CONFIG_NOSYSTEM: undefined },
+      });
+      expect(unknown.logSync({ from: [plain], message: "word" })).toEqual([plain]);
+      expect(unknown.logSync({ from: [accent], message: "word" })).toBeNull();
+      expect(unknown.logSync({ from: [plain], message: "caf\u{e9}" })).toBeNull();
+      expect(unknown.logSync({ from: [encoded], message: "word" })).toBeNull();
+      expect(git.open(dir).logSync({ from: [accent, encoded], message: "word" })).toHaveLength(2);
+    },
+  );
+
   it("orders commits whose time is no plain number as git does", () => {
     const dir = git.init();
     const tree = git.write(dir, "tree", "");
