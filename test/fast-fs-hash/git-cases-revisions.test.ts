@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -793,6 +794,56 @@ describe("GitRepository's revisions by a message", () => {
     const dir = spoken().dir;
     const revisions = [":/^fix\0zz", "main^{/^fix\0zz}", ":/fix\0zz", "main^{/fix\0zz}"];
     expect(cases.repository(dir).resolveSync(revisions)).toEqual([null, null, null, null]);
+  });
+
+  /** Makes `dir` a partial clone, where git may fetch what is missing. */
+  function promised(dir: string): void {
+    const blob = cases.gitIn(dir, "promised\n", "hash-object", "-w", "--stdin").trim();
+    const packs = join(dir, ".git", "objects", "pack");
+    const pack = cases.gitIn(dir, `${blob}\n`, "pack-objects", join(packs, "pack")).trim();
+    writeFileSync(join(packs, `pack-${pack}.promisor`), "");
+    cases.git(dir, "config", "core.repositoryFormatVersion", "1");
+    cases.git(dir, "config", "extensions.partialClone", "origin");
+    cases.git(dir, "config", "remote.origin.promisor", "true");
+    cases.git(dir, "config", "remote.origin.url", join(dir, "nowhere"));
+  }
+
+  it.runIf(isSystems)("passes over a ref that leads to no commit, as git does once it said so", async () => {
+    const { dir, ids } = spoken();
+    const missing = "1".repeat(40);
+    const write = (type: string, text: string) =>
+      cases.gitIn(dir, text, "hash-object", "-t", type, "-w", "--literally", "--stdin").trim();
+    const tag = (type: string, object: string) =>
+      write("tag", `object ${object}\ntype ${type}\ntag t\ntagger a <a@x> 1 +0000\n\nt\n`);
+    const refs = {
+      commit: tag("commit", missing),
+      tag: tag("tag", missing),
+      tree: tag("tree", missing),
+      blob: tag("commit", write("blob", "b\n")),
+    };
+    for (const [name, id] of Object.entries(refs)) {
+      cases.git(dir, "update-ref", `refs/tags/broken-${name}`, id);
+    }
+    cases.git(dir, "update-ref", "refs/tags/gone", ids.side!);
+    rmSync(join(dir, ".git", "objects", ids.side!.slice(0, 2), ids.side!.slice(2)));
+    expect(await expectRevisions(dir, [":/fix", ":/first"])).toEqual([ids.merge, ids.root]);
+    promised(dir); // where git may fetch what is missing, only it can tell
+    expect(cases.repository(dir).resolveSync([":/fix"])).toEqual([undefined]);
+  });
+
+  it.runIf(isSystems)("passes over a commit whose object is gone, but where the commit-graph has it", async () => {
+    const { dir, ids } = spoken();
+    cases.git(dir, "commit-graph", "write", "--reachable");
+    const gone = (name: string) => rmSync(join(dir, ".git", "objects", ids[name]!.slice(0, 2), ids[name]!.slice(2)));
+    gone("right"); // a ref's own: git reads it, whatever the graph says, and passes over the ref
+    expect(await expectRevisions(dir, [":/first", ":/tied two"])).toEqual([ids.root, null]);
+    gone("side");
+    // git ends where it reads the message of a commit the graph told of
+    expect(await expectRevisions(dir, [":/Add", ":/first", ":/merge"])).toEqual([null, null, ids.merge]);
+    rmSync(join(dir, ".git", "objects", "info", "commit-graph"));
+    expect(await expectRevisions(dir, [":/Add", ":/first"])).toEqual([null, ids.root]);
+    promised(dir); // where git may fetch what is missing, only it can tell
+    expect(cases.repository(dir).resolveSync([":/first"])).toEqual([undefined]);
   });
 
   it.skipIf(isSystems)("has no answer for a special character where git brings its own engine", () => {

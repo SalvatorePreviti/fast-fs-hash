@@ -710,11 +710,12 @@ namespace fast_fs_hash {
           continue;  // an unborn HEAD
         }
         uint32_t commit = 0;
-        const GitFound found = this->commits_.peel(start, GitGraphWord::NAMED, commit);
+        // git reads each object a ref leads to (handle_one_ref), whatever the commit-graph says
+        const GitFound found = this->commits_.peel(start, GitGraphWord::NONE, commit);
         if (found == GitFound::YES) {
           starts.push_back(commit);
-        } else if (found != GitFound::NONE && found != GitFound::OTHER) {
-          return found == GitFound::ENDED ? found : GitFound::UNTOLD;
+        } else if (found == GitFound::UNTOLD) {
+          return found;  // git says what else is wrong with a ref, and goes on
         }
       }
       std::ranges::reverse(starts);  // as git has them: of one time, HEAD first and then the last ref
@@ -761,10 +762,8 @@ namespace fast_fs_hash {
           return GitFound::UNTOLD;
         }
         if (!this->objects_.read(this->commits_.id(commit), object)) {
-          if (!this->commits_.isNone(commit)) {
-            return GitFound::UNTOLD;
-          }
-          continue;
+          // one the commit-graph told of: git ends where it reads its message (repo_get_commit_buffer)
+          return this->commits_.isNone(commit) ? GitFound::ENDED : GitFound::UNTOLD;
         }
         if (const GitFound found = pattern.find(object.text()); found != GitFound::NONE) {
           std::memcpy(oid, this->commits_.id(commit), this->oidSize_);
