@@ -39,6 +39,7 @@
 #include <vector>
 
 // Vendored git/rsync-style glob matcher (deps/wildmatch), same as the watcher.
+#include "core/glob.h"
 #include "wildmatch.h"
 
 #ifndef _WIN32
@@ -58,6 +59,19 @@ namespace fast_fs_hash {
 
   /** Basename globs cross nothing (no `/` in a basename); the watcher's flags but for its leading-folder match. */
   static constexpr int COUNT_GLOB_FLAGS = WM_PATHNAME | WM_WILDSTAR;
+
+  /** Basename globs as wildmatch is to read them, git's way: a `**` within a name is a `*` (IgnorePattern::normalize).
+   *  One no name matches is kept as given, which wildmatch matches with nothing either. */
+  inline std::vector<std::string> count_globs_(std::vector<std::string> globs) {
+    std::string norm;
+    for (std::string & glob : globs) {
+      norm.clear();
+      if (IgnorePattern::normalize(glob, norm)) {
+        glob.swap(norm);
+      }
+    }
+    return globs;
+  }
 
   /** Parsed, JS-normalized filter/traversal config (see the JS wrapper). */
   struct CountFilesOptions {
