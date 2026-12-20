@@ -1,7 +1,7 @@
 // Inputs of more levels than a pool thread's stack has room for: a call a level ends node, so our calls on them are
 // made in a child process, where an end is a failed row.
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -111,4 +111,19 @@ describe("a folder missing when its entries were asked of", () => {
     ]);
     expect(await cases.expectIgnored(dir, ["a/b/c/x", "a/b/c/y", "a/b/y"])).toEqual(["a/b/c/y"]);
   });
+});
+
+const isWindows = process.platform === "win32";
+
+// Windows opens no path this long without its prefix, and git for Windows none
+it.skipIf(isWindows)("tells a file deleted in as many folders as a path may have, those folders gone", async () => {
+  const dir = cases.init();
+  const name = `${"a/".repeat(Math.floor((900 - dir.length) / 2))}f`;
+  cases.puts(dir, { [name]: "" });
+  cases.git(dir, "add", "-A");
+  cases.git(dir, "commit", "-q", "-m", "c");
+  rmSync(`${dir}/a`, { recursive: true });
+  expect(String(await cases.ask(dir, ["status", "--porcelain", "-z"]))).toBe(` D ${name}\0`);
+  const asked = [`${dir}/${name}`];
+  expect(inChild(dir, ["statusSync", asked], ["status", asked])).toEqual([["deleted"], ["deleted"]]);
 });
