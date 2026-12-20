@@ -153,9 +153,6 @@ namespace fast_fs_hash {
     /** False when the file could not be read. */
     bool valid() const noexcept { return this->valid_; }
 
-    /** Whether the file, as last refreshed, holds no ref: none there too. */
-    bool empty() const noexcept { return this->valid_ && this->start_ >= this->end_; }
-
     /** How many names are to be asked: for enough of them the file is read whole, at once. */
     void expect(size_t names) noexcept { this->names_ = names; }
 
@@ -165,6 +162,34 @@ namespace fast_fs_hash {
       const uint64_t at = this->search_(name, listed);
       const char * const text = listed ? this->view_.at(at, this->hexSize_) : nullptr;
       return text == nullptr ? std::string_view() : std::string_view(text, this->hexSize_);
+    }
+
+    /** The stamp of the file as last refreshed. */
+    const GitFileStamp & stamp() const noexcept { return this->stamp_; }
+
+    /** Whether its refs are in order, so that mayHold() tells what git's search finds of each name below a prefix: a
+     *  scan of every record where git's writer sorted them, for its caller to keep for the stamp. */
+    bool inOrder() {
+      if (this->sortedHere_) {
+        return this->valid_;
+      }
+      std::string last;
+      Record record;
+      for (uint64_t at = this->start_; this->valid_ && at < this->end_; at += record.size) {
+        if (!this->record_(at, record) || record.name < last) {
+          return false;
+        }
+        last.assign(record.name);
+      }
+      return this->valid_;
+    }
+
+    /** Whether it lists a ref whose name starts with `prefix`; true too where git fails on the one found. */
+    bool mayHold(std::string_view prefix) {
+      bool listed = false;
+      const uint64_t at = this->search_(prefix, listed);
+      Record record;
+      return !this->valid_ || (at < this->end_ && (!this->record_(at, record) || record.name.starts_with(prefix)));
     }
 
     /** Each ref whose name starts with `prefix` as `each(name, oid)`, in their order, and the one after them, which git
@@ -285,6 +310,7 @@ namespace fast_fs_hash {
     bool load_() {
       this->start_ = this->end_ = 0;
       this->valid_ = true;
+      this->sortedHere_ = false;
       if (!this->stamp_.present) {
         return true;
       }
@@ -328,6 +354,7 @@ namespace fast_fs_hash {
           text.begin()
         );
       }
+      this->sortedHere_ = !sorted;
       return this->valid_ && this->ends_() && (sorted || (this->sort_() && this->ends_()));
     }
 
@@ -392,6 +419,7 @@ namespace fast_fs_hash {
     size_t names_ = 1;
     bool loaded_ = true;
     bool valid_ = true;
+    bool sortedHere_ = false;  // sort_() put the refs in order
   };
 
 }  // namespace fast_fs_hash

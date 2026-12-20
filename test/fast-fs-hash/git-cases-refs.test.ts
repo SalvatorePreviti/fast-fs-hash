@@ -421,4 +421,19 @@ describe("GitRepository's refs in files", () => {
       expect(cases.repository(dir).refsSync(["refs/heads/x"])?.[0]?.oid).toBe(one); // git finds a ref of it below
     },
   );
+
+  it("judge the order of a packed-refs again once it is rewritten, a repository kept across", async () => {
+    const { dir, one } = twoCommits(...FILES);
+    const kept = cases.repository(dir);
+    const asked = ["refs/heads/x", "refs/heads/a", "refs/heads/z", "refs/tags/t"];
+    const names = ["refs/heads/z", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/a", "refs/heads/refs/heads/x"];
+    for (const order of [[...names].sort(), names, [...names].sort()]) {
+      writeFileSync(
+        `${dir}/.git/packed-refs`,
+        `# pack-refs with: peeled fully-peeled sorted \n${order.map((name) => `${one} ${name}\n`).join("")}`,
+      );
+      await cases.expectRefs(dir, asked, []);
+      expect(kept.refsSync(asked), order.join(" ")).toEqual(cases.repository(dir).refsSync(asked));
+    }
+  });
 });

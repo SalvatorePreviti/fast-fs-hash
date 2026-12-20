@@ -111,7 +111,8 @@ namespace fast_fs_hash {
       hexSize_(settings.oidSize() * 2),
       reftable_(settings.reftable),
       foldsCase_(settings.config.ignoreCase != 0),
-      failed_(this->homes_.shared.empty()) {}
+      failed_(this->homes_.shared.empty()),
+      order_(&settings.packedOrder) {}
 
     /** Whether a file could not be read since renew(), or holds what git refuses or only a later one may know. */
     bool failed() const noexcept { return this->failed_; }
@@ -399,6 +400,7 @@ namespace fast_fs_hash {
       std::string_view before;
       std::string_view after;
       bool nests = false;  // a folder or the reftable may hold refs below `before` + FULL: nest_()'s answer
+      bool packs = false;  // with no folder, packed-refs may: nest_()'s answer
     };
     static constexpr std::string_view FULL = "refs/";
 
@@ -418,7 +420,7 @@ namespace fast_fs_hash {
       }
       for (size_t i = 1; i < this->rules_.size(); ++i) {
         const Rule & rule = this->rules_[i];
-        if (nested && !rule.nests && (this->reftable_ || this->packed_.empty())) {
+        if (nested && !rule.nests && !rule.packs) {
           continue;  // no file of its own, nor a packed one
         }
         const std::string full = std::string(rule.before).append(name).append(rule.after);
@@ -446,9 +448,40 @@ namespace fast_fs_hash {
           ? stack == nullptr || stack->mayHold(prefix)
           : git_entry_kind_(this->homes_.shared + "/" + prefix.substr(0, prefix.size() - 1)) != GitEntryKind::GONE;
       }
-      if (!this->reftable_) {
-        this->packed_.refresh();  // after the folders, as in read()
+      if (this->reftable_) {
+        return;
       }
+      // packed-refs after the folders, as in read(); where it is in order, a search for the rule's folder tells what
+      // git's search finds of each name in it, else that search is each name's own
+      const bool ordered = this->packed_.refresh() && this->ordered_();
+      for (size_t i = 1; i < this->rules_.size(); ++i) {
+        Rule & rule = this->rules_[i];
+        const Rule & last = this->rules_[i - 1];
+        rule.packs = rule.nests ? false
+          : rule.before == last.before && !last.nests
+          ? last.packs
+          : !ordered || this->packed_.mayHold(std::string(rule.before).append(FULL));
+      }
+    }
+
+    /** Whether packed-refs, as refreshed, is in order: once for each stamp of the file while the settings are kept. */
+    bool ordered_() {
+      const GitFileStamp & stamp = this->packed_.stamp();
+      if (!stamp.present) {
+        return true;
+      }
+      GitPackedOrder & order = *this->order_;
+      {
+        const std::scoped_lock lock(order.mutex);
+        if (order.stamp == stamp && order.stamp.ctime == stamp.ctime) {
+          return order.ordered;
+        }
+      }
+      const bool ordered = this->packed_.inOrder();
+      const std::scoped_lock lock(order.mutex);
+      order.stamp = stamp;
+      order.ordered = ordered;
+      return ordered;
     }
 
     /** `name` into `logged` where that ref has a log, with no entry too: a file of its own, no link to one. False where
@@ -615,6 +648,7 @@ namespace fast_fs_hash {
     bool foldsCase_;  // core.ignoreCase is not false
     bool failed_ = false;
     bool nested_ = false;  // nest_() has answered
+    GitPackedOrder * order_;  // the settings'
     std::array<Rule, 6> rules_{
       // in the order git tries them
       {{""}, {"refs/"}, {"refs/tags/"}, {"refs/heads/"}, {"refs/remotes/"}, {"refs/remotes/", "/HEAD"}}
