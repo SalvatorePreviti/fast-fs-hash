@@ -235,7 +235,7 @@ namespace fast_fs_hash {
       modes[i] = git_disk_mode_(folder ? paths[i] + '/' : paths[i]);
       named[i] = modes[i] == GIT_MODE_FOLDER && !folder;
       if (named[i]) {
-        const std::string & name = *folders.emplace(paths[i], top.size() + 1).first;
+        const std::string & name = *folders.emplace(paths[i], watch_below_len(top)).first;
         for (size_t end = name.find('/'); end != std::string::npos; end = name.find('/', end + 1)) {
           ways.emplace(name, 0, end + 1);
         }
@@ -270,7 +270,7 @@ namespace fast_fs_hash {
     std::string head;
     for (size_t i = 0; i < paths.size(); ++i) {
       if (named[i]) {
-        if (const auto at = held.find(std::string_view(paths[i]).substr(top.size() + 1)); at != held.end()) {
+        if (const auto at = held.find(std::string_view(paths[i]).substr(watch_below_len(top))); at != held.end()) {
           modes[i] = (at->second >> 12) == GIT_MODE_TYPE_GITLINK ? GIT_MODE_GITLINK : GIT_MODE_FOLDER;
         } else if (!git_nested_head_(repository.env, paths[i], head)) {
           continue;

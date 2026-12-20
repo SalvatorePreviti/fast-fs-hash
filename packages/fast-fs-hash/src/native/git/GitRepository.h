@@ -133,8 +133,8 @@ namespace fast_fs_hash {
       };
     }
 
-    /** Whether there is a work tree to look into, by this config. `/` never is one, as for git_work_tree_tops. */
-    bool hasTree() const noexcept { return this->top.size() > 1 && !this->gone && !this->apart; }
+    /** Whether there is a work tree to look into, by this config. */
+    bool hasTree() const noexcept { return !this->top.empty() && !this->gone && !this->apart; }
 
     /** The folder git is in once started: the work tree's top when that holds the one it is started in, else this one,
      *  which only a command on the work tree leaves. */

@@ -23,14 +23,13 @@ namespace fast_fs_hash {
    *  whose target names the top uncomposed, or a folder below it, leads outside. */
   class GitAskedPaths : NonCopyable {
    public:
-    /** `top`: the work tree's, its links followed, composed, a root without its `/`; `spelled`: as take() is to spell
-     *  it. */
+    /** `top`: the work tree's, its links followed, composed (a root: `/`); `spelled`: as take() is to spell it. */
     GitAskedPaths(const std::string & top, const std::string & spelled, bool fold, bool precompose) :
       top_(top), spelled_(spelled), fold_(fold), composer_(precompose) {}
 
     /** Spells the top on `path`'s way as asked to; false where none is, and git fails. */
     bool take(std::string & path) {
-      if (!below_(path, this->spelled_)) [[unlikely]] {
+      if (!watch_root_covers(this->spelled_, path)) [[unlikely]] {
         const size_t len = this->topOn(path);
         if (len == 0) {
           return false;
@@ -47,11 +46,11 @@ namespace fast_fs_hash {
       }
       if (
         path.size() >= this->top_.size() && this->isTop_(std::string_view(path).substr(0, this->top_.size())) &&
-        (path.size() == this->top_.size() || path[this->top_.size()] == '/')
+        (path.size() == this->top_.size() || path[this->top_.size()] == '/' || this->top_.back() == '/')
       ) {
         return this->top_.size();
       }
-      if (!this->way_.empty() && below_(path, this->way_)) {
+      if (!this->way_.empty() && watch_root_covers(this->way_, path)) {
         return this->way_.size();
       }
       const size_t slash = path.rfind('/');
@@ -86,11 +85,6 @@ namespace fast_fs_hash {
       int links = 0;  // followed so far: git bounds those of a whole path
       bool resolves = true;
     };
-
-    static bool below_(const std::string & path, const std::string & folder) noexcept {
-      return path.size() >= folder.size() && path.compare(0, folder.size(), folder) == 0 &&
-        (path.size() == folder.size() || path[folder.size()] == '/');
-    }
 
     bool isTop_(std::string_view real) const noexcept {
       return real.size() == this->top_.size() &&

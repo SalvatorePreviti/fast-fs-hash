@@ -95,7 +95,7 @@ namespace fast_fs_hash {
      *  empty, a folder-only line by the disk. */
     uint8_t of(const std::string & path, uint64_t call, bool folder) {
       const std::scoped_lock lock(this->mutex_);
-      const GitFolderRules & rules = this->folder_(path.substr(0, path.rfind('/')), call);
+      const GitFolderRules & rules = this->folder_(path.substr(0, watch_parent_folder_len(path)), call);
       if (!rules.told) {
         return GIT_IGNORED_UNKNOWN;
       }
@@ -155,7 +155,7 @@ namespace fast_fs_hash {
       if (mine != 0) {
         return mine > 0;
       }
-      const uint32_t base = rules.frames.back().top + 1;
+      const uint32_t base = rules.frames.front().base;  // the top's frame: where a name from the top starts
       return this->none_.ruled(path.c_str(), &base, 1, rules.frames.data(), rules.frames.size(), folder);
     }
 
@@ -184,7 +184,7 @@ namespace fast_fs_hash {
         if (entry->first.size() <= this->top_.size()) {
           break;
         }
-        entry = at(folder.rfind('/', entry->first.size() - 1));
+        entry = at(watch_parent_folder_len(entry->first));
       }
       const GitFolderRules * above = this->stands_(entry->second, call) ? entry->second.rules.get() : nullptr;
       for (; !this->way_.empty(); this->way_.pop_back()) {
@@ -210,12 +210,12 @@ namespace fast_fs_hash {
         files = this->read_(folder, above, pruned);
       }
       if (moved || files != held.rules->files) {
-        held.rules = this->joined_(above, files, folder.size());
+        held.rules = this->joined_(above, files, folder);
       }
     }
 
     std::shared_ptr<const GitFolderRules> joined_(
-      const GitFolderRules * above, const std::shared_ptr<const GitFolderFiles> & files, size_t length
+      const GitFolderRules * above, const std::shared_ptr<const GitFolderFiles> & files, std::string_view folder
     ) {
       auto rules = std::make_shared<GitFolderRules>();
       rules->number = ++this->joins_;
@@ -225,16 +225,16 @@ namespace fast_fs_hash {
       if (!rules->told) {
         return rules;
       }
-      const auto base = static_cast<uint32_t>(length + 1);
+      const auto base = static_cast<uint32_t>(watch_below_len(folder));
       const auto add = [&](const std::shared_ptr<const IgnoreRules> & from, uint32_t top, bool fold) {
         rules->frames.push_back(GitFrame{.rules = from, .base = base, .top = top, .fold = fold});
       };
       if (files->top) {
         // The lowest first; info/exclude's stands for the work tree where it holds no line
         if (files->excludesFile) {
-          add(files->excludesFile, base - 1, files->fold);
+          add(files->excludesFile, static_cast<uint32_t>(folder.size()), files->fold);
         }
-        add(files->exclude, base - 1, files->fold);
+        add(files->exclude, static_cast<uint32_t>(folder.size()), files->fold);
       } else {
         rules->frames = above->frames;
         rules->ignored = files->pruned;
@@ -269,11 +269,11 @@ namespace fast_fs_hash {
         return files;
       }
       if (files->top || !pruned) {
-        const std::string path = folder + "/.gitignore";
+        const std::string path = watch_child_path(folder, ".gitignore");
         files->gitignore = rules_(*files, path, true, files->gitignoreTold);
         if (files->gitignore == nullptr && this->inIndex_) [[unlikely]] {
           std::string text;
-          switch (git_index_copy_(path, path.substr(this->top_.size() + 1), this->inIndex_, text)) {
+          switch (git_index_copy_(path, path.substr(watch_below_len(this->top_)), this->inIndex_, text)) {
             case GitIndexCopy::READ: files->gitignore = git_parse_rules_(text); break;
             case GitIndexCopy::UNKNOWN: files->gitignoreTold = false; break;
             case GitIndexCopy::NONE: break;

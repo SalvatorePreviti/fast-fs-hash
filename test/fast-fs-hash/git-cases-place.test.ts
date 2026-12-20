@@ -18,6 +18,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases, INDEX } from "./_git-cases";
 import { gitIs } from "./_git-version";
+import { runGit } from "./_run-git";
 
 type Env = NodeJS.ProcessEnv;
 
@@ -239,6 +240,55 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
         }),
       );
     }
+  });
+
+  it.skipIf(isWindows)("answers as git for a work tree at /, asked of the repository's own files", async () => {
+    // A system's configuration kept in a repository; nothing here lists the whole of /
+    const dir = cases.init();
+    const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: "/" };
+    cases.puts(dir, FILES);
+    runGit("/", ["add", "--", dir], { env });
+    runGit("/", ["commit", "-q", "-m", "c"], { env });
+    alter(dir);
+    const repository = cases.repository(dir, env);
+    const git = async (...args: string[]) => String(await cases.ask("/", args, env));
+    const zeroEnded = (lines: readonly string[]) => lines.map((line) => `${line}\0`).join("");
+    const name = dir.slice(1);
+    const changes = CHANGES.map((line) => `${line.slice(0, 3)}${name}/${line.slice(3)}`);
+    const told = changes.slice(0, 2); // " M", " D"
+    const others = [`${name}/d/new`, `${name}/new`];
+    const diff = zeroEnded(["M", `${name}/d/x`, "D", `${name}/gone`]);
+    expect([
+      await git("status", "--porcelain", "-z", "-uno"),
+      await git("status", "--porcelain", "-z", "--", `${dir}/`),
+      await git("ls-files", "-z", "--others", "--exclude-standard", "--", `${dir}/`),
+      await git("diff", "--name-status", "-z"),
+      await git("check-attr", "k", "--", `${dir}/d/x`, `${dir}/f`),
+      await git("check-ignore", "--", `${dir}/z.log`, `${dir}/f`),
+    ]).toEqual([
+      zeroEnded(told),
+      zeroEnded(changes),
+      zeroEnded(others),
+      diff,
+      `${dir}/d/x: k: v\n${dir}/f: k: unspecified\n`,
+      `${dir}/z.log\n`,
+    ]);
+    expect([
+      String(repository.changesSync({ untracked: "no" })),
+      String(repository.changesSync({ folders: [name] })),
+      String(repository.untrackedSync({ folders: [name] })),
+      String(repository.diffSync({ format: "name-status" })),
+    ]).toEqual([zeroEnded(told), zeroEnded(changes), zeroEnded(others), diff]);
+    const paths = ["d/x", "f", "new", "z.log", "gone"].map((each) => `${dir}/${each}`);
+    expect(repository.statusSync(paths, { ignored: true })).toEqual([
+      "modified",
+      "clean",
+      "untracked",
+      "ignored",
+      "deleted",
+    ]);
+    expect(repository.attributeSync(paths.slice(0, 2), "k")).toEqual(["v", "unspecified"]);
+    expect(repository.isIgnoredSync([paths[3], paths[1]])).toEqual([true, false]);
   });
 });
 

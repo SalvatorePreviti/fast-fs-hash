@@ -188,7 +188,7 @@ namespace fast_fs_hash {
         frames.push_back(
           GitFrame{
             .rules = state.gitignore,
-            .base = static_cast<uint32_t>(folder.size() + 1),
+            .base = static_cast<uint32_t>(watch_below_len(folder)),
             .top = frames.back().top,
             .fold = frames.back().fold,
           }
@@ -227,7 +227,7 @@ namespace fast_fs_hash {
     ) {
       const std::scoped_lock lk(this->mu_);
       Folder & state = this->folders_[top];
-      this->setTop_(state, top, true, true);
+      this->setTop_(state, top, true, true, true);
       state.topRead = true;
       readExclude_(commonDir, state);
       GitReads reads;
@@ -287,7 +287,7 @@ namespace fast_fs_hash {
           out.push_back(
             GitFrame{
               .rules = state.gitignore,
-              .base = static_cast<uint32_t>(i + 1),
+              .base = static_cast<uint32_t>(watch_below_len(folder)),
               .top = out.back().top,
               .fold = out.back().fold,
             }
@@ -490,8 +490,8 @@ namespace fast_fs_hash {
 
     /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
      *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
-    bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
-      top = top && folder != "/";  // `/` is never a work tree's top, as for git_work_tree_tops
+    bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false, bool taken = false) {
+      top = top && (taken || folder != "/");  // a walk finds no top at `/`, as git_work_tree_tops; takeTop's is told
       const int8_t was = state.isTop;
       const bool unseen = state.topUnseen;
       state.topUnseen = lazy && top;
@@ -597,12 +597,11 @@ namespace fast_fs_hash {
         this->readTop_(top, state);
       }
       const auto len = static_cast<uint32_t>(top.size());
+      const auto base = static_cast<uint32_t>(watch_below_len(top));
       if (state.excludesFile) {
-        out.push_back(
-          GitFrame{.rules = state.excludesFile, .base = len + 1, .top = len, .fold = state.config.ignoreCase}
-        );
+        out.push_back(GitFrame{.rules = state.excludesFile, .base = base, .top = len, .fold = state.config.ignoreCase});
       }
-      out.push_back(GitFrame{.rules = state.exclude, .base = len + 1, .top = len, .fold = state.config.ignoreCase});
+      out.push_back(GitFrame{.rules = state.exclude, .base = base, .top = len, .fold = state.config.ignoreCase});
     }
 
     /** What a top's config gives. */
@@ -754,7 +753,7 @@ namespace fast_fs_hash {
           out.push_back(
             GitFrame{
               .rules = state.gitignore,
-              .base = static_cast<uint32_t>(ends[k] + 1),
+              .base = static_cast<uint32_t>(watch_below_len(folder)),
               .top = out.back().top,
               .fold = out.back().fold,
             }

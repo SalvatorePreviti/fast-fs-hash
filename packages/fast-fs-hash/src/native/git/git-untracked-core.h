@@ -249,7 +249,7 @@ namespace fast_fs_hash {
    *  nothing then. */
   inline bool git_linked_way_(const std::string & top, const std::string & within) {
     for (size_t end = within.find('/'); end != std::string::npos; end = within.find('/', end + 1)) {
-      if (git_is_link_(top + "/" + within.substr(0, end))) {
+      if (git_is_link_(watch_child_path(top, std::string_view(within).substr(0, end)))) {
         return true;
       }
     }
@@ -616,7 +616,8 @@ namespace fast_fs_hash {
         const GitUntrackedIndex::Folder & folder = this->index_.folders()[this->asked_[i]];
         path.resize(top.size());
         if (!folder.name.empty()) {
-          path.append("/").append(folder.name);
+          path.resize(watch_below_len(top), '/');
+          path.append(folder.name);
         }
         struct stat st;
         uint32_t names = 0;
@@ -836,10 +837,7 @@ namespace fast_fs_hash {
     GitNested nested_(const std::string & folder) const { return git_nested_(folder, this->settings_->place->gitDir); }
 
     /** Where a name from the top starts in an absolute path. */
-    size_t relative_() const noexcept {
-      const std::string & top = this->settings_->top;
-      return top.size() + (top.ends_with('/') ? 0 : 1);
-    }
+    size_t relative_() const noexcept { return watch_below_len(this->settings_->top); }
 
     bool ruledOut_(const std::string & path, const Judge & at, bool isFolder) const {
       const std::vector<GitFrame> & frames = this->frames_[at.frames];

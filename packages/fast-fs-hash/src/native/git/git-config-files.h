@@ -464,7 +464,7 @@ namespace fast_fs_hash {
     if (relative && top.empty()) {
       return std::nullopt;  // from the folder git runs in
     }
-    const std::string file = relative ? top + "/" + named : named;
+    const std::string file = relative ? watch_child_path(top, named) : named;
     if (optional) {
       const GitStat stat = file.empty() ? GitStat::MISSING : reads.stat(file);
       if (stat != GitStat::THERE) {

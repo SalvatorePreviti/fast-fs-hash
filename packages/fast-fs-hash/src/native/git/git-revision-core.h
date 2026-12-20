@@ -669,7 +669,7 @@ namespace fast_fs_hash {
       if (top.empty() || !watch_root_covers(top, root)) {
         return false;
       }
-      out = root.substr(std::min(root.size(), top.size() + (top.ends_with('/') ? 0 : 1)));
+      out = root.substr(std::min(root.size(), watch_below_len(top)));
       if (!GitNameComposer(settings.config.precomposeUnicode).compose(out)) {
         return false;
       }
