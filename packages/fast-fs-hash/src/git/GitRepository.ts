@@ -465,8 +465,8 @@ export class GitRepository {
    * (no `/` at its end) the index's entry there decides, a gitlink's or else a folder's, and with no entry, as for a
    * folder asked with its `/`, it is a gitlink where it is a repository with a commit.
    * `null` where only git can tell: a path outside the work tree, `builtin_objectmode` of a path git cannot stat (none
-   * there, the top), a `.gitattributes` read from the index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`
-   * (`builtin_objectmode` but for the latter), or a `core.attributesFile` git cannot expand. As git, it reads from
+   * there, the top), a `.gitattributes` read from the index that cannot be read there, `GIT_ATTR_SOURCE`
+   * (`builtin_objectmode` too), or a `core.attributesFile` git cannot expand. As git, it reads from
    * the index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index holds as one
    * entry the one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On Windows also where
    * no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not

@@ -808,8 +808,11 @@ describe("GitRepository.diff: renames", () => {
     const scored = new GitRepository({ root: dir, env: set("core.attributesFile", join(dir, "global")) });
     expect(/R\d+/.exec(scored.diffSync({ from, to, renames: true })!.toString())?.[0]).toBe(scores[2]);
     for (const key of ["attr.tree", "Attr.Tree"]) {
-      const env = set(key, "/x");
-      expect(new GitRepository({ root: dir, env }).diffSync({ from, to, renames: true }), key).toBeNull();
+      // read from a tree, or from the work tree where the name leads to none
+      writeFileSync(join(dir, ".gitattributes"), "*.txt -diff\n");
+      expect(/R\d+/.exec(same(dir, { from, to, renames: true }, set(key, "/x")))?.[0], key).toBe(scores[2]);
+      expect(/R\d+/.exec(same(dir, { from, to, renames: true }, set(key, from)))?.[0], key).toBe(scores[0]);
+      writeFileSync(join(dir, ".gitattributes"), "");
     }
     // a driver, by the name git check-attr prints for an attribute set, unset or not there too: its content tells,
     // unless diff.<driver>.binary says

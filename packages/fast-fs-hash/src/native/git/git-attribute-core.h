@@ -14,11 +14,14 @@
 #include "git/git-filter-core.h"
 #include "git/git-index-core.h"
 #include "git/git-repository-core.h"
+#include "git/git-revision-core.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -139,7 +142,8 @@ namespace fast_fs_hash {
       config_(settings.config),
       inIndex_(std::move(inIndex)),
       asked_(names.size()),
-      onlyGit_(settings.config.attrTree || !repository.env.attrNoSystem) {
+      onlyGit_(!repository.env.attrNoSystem) {
+      this->onlyGit_ = this->onlyGit_ || !this->openTree_(repository, settings);
       for (const std::string & file : repository.system().attributes) {
         this->addOuter_(file);
       }
@@ -280,6 +284,10 @@ namespace fast_fs_hash {
       this->key_.assign(path, 0, len).append("/.gitattributes");
       const auto [it, added] = this->folders_.try_emplace(this->key_);
       std::string & text = it->second.text;
+      if (added && this->treeRevisions_ != nullptr) [[unlikely]] {
+        it->second.onlyGit = !this->readFromTree_(text);
+        return {it->second, added};
+      }
       // Without a work tree no folder's file is read, but the index's copy
       const GitFileRead got = !added ? GitFileRead::READ
         : this->tree_                ? git_read_(this->key_, text, true)
@@ -300,6 +308,47 @@ namespace fast_fs_hash {
         }
       }
       return {it->second, added};
+    }
+
+    /** Opens the tree attr.tree names, if any, which the folders' files are then read from (attr.c
+     *  compute_default_attr_source): one naming nothing is as none; false where only git can tell. */
+    bool openTree_(GitRepository & repository, const GitSettings & settings) {
+      if (!settings.config.attrTree) {
+        return true;
+      }
+      this->treeObjects_ = std::make_unique<GitRepositoryObjects>();
+      // Not owned: the settings outlive this call
+      if (!this->treeObjects_->open(
+            repository, std::shared_ptr<const GitSettings>(std::shared_ptr<void>(), &settings)
+          )) {
+        return false;
+      }
+      this->treeRevisions_ = std::make_unique<GitRevisions>(repository, *this->treeObjects_);
+      const GitFound found = this->treeRevisions_->resolve(*settings.config.attrTree, this->treeOid_.data());
+      if (found != GitFound::YES) {
+        this->treeRevisions_.reset();
+      }
+      return found != GitFound::UNTOLD;
+    }
+
+    /** The text of key_'s file in attr.tree's tree into `text`, as git reads a blob's (attr.c read_attr_from_blob):
+     *  none where that has none; false where only git can tell. */
+    bool readFromTree_(std::string & text) {
+      std::array<uint8_t, GIT_OID_MAX> oid = this->treeOid_;
+      const std::string_view name = std::string_view(this->key_).substr(this->top_.size() + 1);
+      const GitFound found = this->treeRevisions_->entry(name, oid.data());
+      if (found != GitFound::YES) {
+        return found == GitFound::NONE || found == GitFound::OTHER;  // a blob named: git reads no tree from it
+      }
+      GitObject object;
+      if (!this->treeObjects_->store->read(oid.data(), object) || object.type != GIT_OBJECT_BLOB) {
+        return false;
+      }
+      if (object.size < GIT_RULES_SIZE) {
+        text.assign(object.text().substr(0, object.text().find('\0')));
+        text.insert(0, 1, '\n');  // to git a byte order mark is of the first line, as of the index's copy
+      }
+      return true;
     }
 
     std::vector<GitAttributeSet> sets_(const GitAttributeLine & line) const {
@@ -379,6 +428,9 @@ namespace fast_fs_hash {
     std::vector<GitAttributeFile> outer_;  // the system files, then core.attributesFile
     GitAttributeFile info_;
     std::unordered_map<std::string, GitAttributeFile> folders_;  // by path
+    std::unique_ptr<GitRepositoryObjects> treeObjects_;  // with treeRevisions_: attr.tree's
+    std::unique_ptr<GitRevisions> treeRevisions_;  // null but where attr.tree names an object
+    std::array<uint8_t, GIT_OID_MAX> treeOid_{};  // that object
     std::string key_;
     std::unordered_map<std::string, size_t> slotOf_;  // by name
     std::vector<Slot> slots_;

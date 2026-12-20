@@ -390,7 +390,7 @@ namespace fast_fs_hash {
     bool sha256 = false;  // extensions.objectFormat sha256
     bool hasAttributesFile = false;
     std::string attributesFile;  // core.attributesFile, as excludesFile
-    bool attrTree = false;  // attr.tree: git reads the tree's attributes from a commit, not from disk
+    std::optional<std::string> attrTree;  // attr.tree's last value: the tree git reads the folders' attributes from
     bool commitGraph = true;  // core.commitGraph
     bool replaceRefs = true;  // core.useReplaceRefs
     bool sparseCheckout = false;  // core.sparseCheckout
@@ -1081,7 +1081,7 @@ namespace fast_fs_hash {
       } else if (this->section_ == Section::CORE && key == "attributesfile") {
         this->takeCoreFile_(value, bare, this->config_.hasAttributesFile, this->config_.attributesFile);
       } else if (this->section_ == Section::ATTR && key == "tree") {
-        this->config_.attrTree = true;
+        this->config_.attrTree = value;
       } else if (this->section_ == Section::CORE && key == "commitgraph") {
         this->config_.commitGraph = truth();
       } else if (this->section_ == Section::CORE && key == "usereplacerefs") {

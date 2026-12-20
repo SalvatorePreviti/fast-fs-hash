@@ -121,6 +121,41 @@ namespace fast_fs_hash {
       return GitFound::UNTOLD;
     }
 
+    /** What `path`, from the top, names in the tree `oid` leads to, into `oid` (tree-walk.c get_tree_entry). */
+    GitFound entry(std::string_view path, uint8_t * oid) {
+      GitObject tree;
+      for (;;) {
+        if (
+          const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree, true); found != GitFound::YES || path.empty()
+        ) {
+          return found;
+        }
+        const std::string_view name = path.substr(0, path.find('/'));
+        const uint8_t * at = tree.bytes.get();
+        const uint8_t * const end = at + tree.size;
+        GitTreeEntry item;
+        do {
+          if (at == end) {
+            return GitFound::NONE;
+          }
+          if (!git_next_tree_entry_(at, end, this->oidSize_, item)) {
+            return GitFound::UNTOLD;
+          }
+        } while (item.name != name);
+        std::memcpy(oid, item.oid, this->oidSize_);
+        if (path.size() == name.size()) {
+          return GitFound::YES;
+        }
+        if (item.mode != GIT_MODE_FOLDER) {
+          return GitFound::NONE;
+        }
+        path.remove_prefix(name.size() + 1);
+        if (path.empty()) {
+          return GitFound::YES;
+        }
+      }
+    }
+
    private:
     static GitGraphWord wordFor_(bool named) noexcept { return named ? GitGraphWord::LED_TO : GitGraphWord::ALL; }
 
@@ -776,41 +811,7 @@ namespace fast_fs_hash {
     /** What `asked` names in the tree `oid` leads to. */
     GitFound path_(std::string_view asked, uint8_t * oid) {
       std::string full;
-      if (!this->fromTop_(asked, full)) {
-        return GitFound::NONE;
-      }
-      std::string_view path = full;
-      GitObject tree;
-      for (;;) {
-        if (
-          const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree, true); found != GitFound::YES || path.empty()
-        ) {
-          return found;
-        }
-        const std::string_view name = path.substr(0, path.find('/'));
-        const uint8_t * at = tree.bytes.get();
-        const uint8_t * const end = at + tree.size;
-        GitTreeEntry entry;
-        do {
-          if (at == end) {
-            return GitFound::NONE;
-          }
-          if (!git_next_tree_entry_(at, end, this->oidSize_, entry)) {
-            return GitFound::UNTOLD;
-          }
-        } while (entry.name != name);
-        std::memcpy(oid, entry.oid, this->oidSize_);
-        if (path.size() == name.size()) {
-          return GitFound::YES;
-        }
-        if (entry.mode != GIT_MODE_FOLDER) {
-          return GitFound::NONE;
-        }
-        path.remove_prefix(name.size() + 1);
-        if (path.empty()) {
-          return GitFound::YES;
-        }
-      }
+      return this->fromTop_(asked, full) ? this->entry(full, oid) : GitFound::NONE;
     }
 
     GitRepository & repository_;

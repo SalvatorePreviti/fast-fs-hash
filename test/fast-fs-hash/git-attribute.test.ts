@@ -521,17 +521,57 @@ describe("GitRepository.attribute", () => {
     }
   });
 
-  it("answers null under attr.tree, where git reads a commit's attributes, and status() unknown", () => {
-    const dir = tree({ ".gitattributes": "* x\n", "a.txt": "one\n" }, "[attr]\n\ttree = HEAD\n");
-    gitAdd(dir, "a.txt");
-    writeFileSync(join(dir, "a.txt"), "two more\n");
-    const options = { root: dir, env: envOf(dir) };
-
-    expect(new GitRepository(options).attributeSync([join(dir, "a.txt")], "x")).toEqual([null]);
-    expect(new GitRepository(options).statusSync([join(dir, "a.txt")])).toEqual(["unknown"]);
+  it("reads the folders' files from attr.tree's tree, as git: none where that names no tree, as without it where nothing", () => {
+    const dir = tree({});
+    const git = (...args: string[]) => runGit(dir, args, { env: envOf(dir) }).toString();
+    const put = (files: Record<string, string>) => {
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, name)), { recursive: true });
+        writeFileSync(join(dir, name), text);
+      }
+    };
+    const paths = ["a", "ma", "d/x", "sub/y", "sub/a"];
+    put({
+      ...Object.fromEntries(paths.map((name) => [name, "1\n"])),
+      ".gitattributes": "a x=top-c1\n[attr]m x=macro\nma m\n",
+    });
+    put({ "d/.gitattributes": "x x=d-c1\n", "sub/.gitattributes": "y x=sub-c1\n" });
+    git("add", ".");
+    git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1");
+    git("tag", "c1");
+    put({ ".gitattributes": "a x=top-c2\n", "d/.gitattributes": "x x=d-c2\n" });
+    git("add", ".gitattributes");
+    git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c2");
+    put({ ".gitattributes": "a x=top-disk\n" });
+    git("rm", "-q", "--cached", "d/.gitattributes"); // on disk alone
+    const rows: readonly (readonly [tree: string, states: readonly string[]])[] = [
+      ["HEAD", ["top-c2", "unspecified", "d-c1", "sub-c1", "top-c2"]], // d/.gitattributes not committed again
+      ["c1", ["top-c1", "macro", "d-c1", "sub-c1", "top-c1"]],
+      ["HEAD~1", ["top-c1", "macro", "d-c1", "sub-c1", "top-c1"]],
+      ["c1^{tree}", ["top-c1", "macro", "d-c1", "sub-c1", "top-c1"]],
+      ["c1:sub", ["unspecified", "unspecified", "unspecified", "sub-c1", "unspecified"]], // its own top's file
+      ["HEAD:a", Array(5).fill("unspecified")], // a blob: no file read from it
+      ["nosuch", ["top-disk", "unspecified", "d-c2", "sub-c1", "top-disk"]], // ignored
+      ["", ["top-disk", "unspecified", "d-c2", "sub-c1", "top-disk"]],
+    ];
+    for (const [named, states] of rows) {
+      const env = { ...envOf(dir), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "attr.tree", GIT_CONFIG_VALUE_0: named };
+      const said = runGit(dir, ["check-attr", "x", "--", ...paths], { env }).toString();
+      expect(
+        said
+          .trimEnd()
+          .split("\n")
+          .map((line) => line.slice(line.lastIndexOf(": ") + 2)),
+        named,
+      ).toEqual(states);
+      expect(ask(dir, paths, "x", env), named).toEqual(states);
+    }
+    appendFileSync(join(dir, ".git", "config"), "[attr]\n\ttree\n");
+    expect(askGitSync(dir, ["check-attr", "x", "--", "a"], { env: envOf(dir) }).code).not.toBe(0);
+    expect(ask(dir, ["a"], "x")).toEqual([null]);
   });
 
-  it("follows the environment's own config, and answers null where it names a tree", () => {
+  it("follows the environment's own config, and answers null where GIT_ATTR_SOURCE names a tree", () => {
     const dir = tree({ more: "*.txt x\n" });
     const set = (key: string, value: string) => ({
       ...envOf(dir),
@@ -544,9 +584,11 @@ describe("GitRepository.attribute", () => {
 
     expect(told).toBe("a.txt: x: set\n");
     expect(ask(dir, ["a.txt"], "x", env)).toEqual(["set"]);
-    expect(ask(dir, ["a.txt"], "x", set("attr.tree", "HEAD"))).toEqual([null]);
+    expect(ask(dir, ["a.txt"], "x", set("attr.tree", "HEAD"))).toEqual(["unspecified"]); // names nothing yet
     expect(ask(dir, ["a.txt"], "x", { ...envOf(dir), GIT_ATTR_SOURCE: "HEAD" })).toEqual([null]);
-    expect(ask(dir, ["a.txt"], "x", { ...envOf(dir), GIT_CONFIG_PARAMETERS: "'attr.tree'='HEAD'" })).toEqual([null]);
+    expect(ask(dir, ["a.txt"], "x", { ...envOf(dir), GIT_CONFIG_PARAMETERS: "'attr.tree'='HEAD'" })).toEqual([
+      "unspecified",
+    ]);
     expect(ask(dir, ["a.txt"], "x", set("user.name", "n"))).toEqual(["unspecified"]);
   });
 

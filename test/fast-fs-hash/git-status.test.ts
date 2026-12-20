@@ -651,18 +651,16 @@ describe("GitRepository.status", () => {
     });
   });
 
-  it("answers alike below a folder whose .gitattributes is in the index alone, and unknown for every file under attr.tree", () => {
+  it("answers alike below a folder whose .gitattributes is in the index alone, or read from attr.tree's tree", () => {
     const dir = kinds().dir;
     const names = ["other.txt", "sub/other.txt", "sub/deep/other.txt", "sub/kept.txt"];
     const onDisk = statuses(dir, names);
     unlinkSync(join(dir, "sub", ".gitattributes"));
     const below = statuses(dir, names);
+    writeFileSync(join(dir, ".gitattributes"), "*.txt filter=x\n"); // not read under attr.tree
     git(dir, "config", "attr.tree", "HEAD");
 
-    expect([below, statuses(dir, names)]).toEqual([
-      onDisk,
-      { "other.txt": "unknown", "sub/other.txt": "unknown", "sub/deep/other.txt": "unknown", "sub/kept.txt": "clean" },
-    ]);
+    expect([below, statuses(dir, names)]).toEqual([onDisk, onDisk]);
   });
 
   it("reads a conflict", () => {
