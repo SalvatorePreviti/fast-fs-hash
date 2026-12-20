@@ -199,8 +199,10 @@ describe("GitRepository over files of sizes rare or damaged", () => {
 
   it.each([
     ["spaces past its first 255 bytes", `ref:${" ".repeat(300)}refs/heads/main\n`],
-    ["more after a ref", `ref: refs/heads/main\n${"x".repeat(300)}`],
-    ["more after an id", `${"1".repeat(40)}${"x".repeat(300)}`],
+    ["refs/ whose slash is its 256th byte", `ref:${" ".repeat(247)}refs/heads/main\n`],
+    ["refs/ ending at its 255th byte", `ref:${" ".repeat(246)}refs/heads/main\n`],
+    ["a ref and more after it", `ref: refs/heads/main\n${"x".repeat(300)}`],
+    ["an id and more after it", `${"1".repeat(40)}${"x".repeat(300)}`],
   ])("judges a HEAD by its first 255 bytes, as git: %s", (_name, head) => {
     const dir = cases.repo({ a: "1\n" });
     const inner = `${dir}/inner`;
