@@ -670,7 +670,8 @@ describe("a file past core.bigFileThreshold", () => {
     cases.git(dir, "config", "core.bigFileThreshold", "k");
     const two = { from: "HEAD~1", to: "HEAD", format: "numstat", renames: true } as const;
     expect(await cases.expectDiff(dir, two)).toBe(`-\t-\t\0a.bin\0b\0-\t-\tc.bin\0`);
-    // git -U0 shows the link added alone, so judges it by its size
-    expect(await cases.expectDiff(dir, { ...two, format: "hunks" })).toBe(isWindows ? expect.any(String) : null);
+    // git -U0 shows the link added alone, so judges it by its size; with none, the deleted file is binary by attribute
+    const hunks = isWindows ? "R100\0a.bin\0b\0D\0c.bin\0" : null;
+    expect(await cases.expectDiff(dir, { ...two, format: "hunks" })).toBe(hunks);
   });
 });
