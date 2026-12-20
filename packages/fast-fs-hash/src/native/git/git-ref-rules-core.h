@@ -49,10 +49,13 @@ namespace fast_fs_hash {
    *  it starts with. */
   inline GitRefValue git_loose_value_(std::string_view text, bool whole, size_t hexSize) {
     GitRefValue value;
-    const size_t end = text.find('\0');
-    whole = whole || end != std::string_view::npos;
-    text = text.substr(0, end);
-    text = text.substr(0, text.find_last_not_of(GIT_SPACE) + 1);
+    // git trims the end of the whole file, which no NUL lets it pass, then takes the text to its first NUL
+    if (const size_t end = text.find('\0'); end != std::string_view::npos) {
+      whole = true;
+      text = text.substr(0, end);
+    } else {
+      text = text.substr(0, text.find_last_not_of(GIT_SPACE) + 1);
+    }
     if (text.starts_with("ref:")) {
       const size_t start = text.find_first_not_of(GIT_SPACE, 4);
       value.kind = whole ? GitRefValue::Kind::SYMBOLIC : GitRefValue::Kind::BROKEN;

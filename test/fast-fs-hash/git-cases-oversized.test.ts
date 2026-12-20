@@ -169,6 +169,22 @@ describe("GitRepository over files of sizes rare or damaged", () => {
   });
 
   it.each([
+    ["small", 64],
+    ["past 512 MiB", TOO_LONG],
+  ])("has no HEAD where it is a ref, a line end, then NULs, as git: %s", (_name, size) => {
+    const dir = cases.repo({ a: "1\n" });
+    const kept = open(dir);
+    const answers = (git: GitRepository) => [git.logSync(), git.refsSync(["HEAD"]), git.resolveSync(["HEAD"])];
+    const before = answers(kept);
+    writeSparse(`${dir}/.git/HEAD`, size, "ref: refs/heads/main\n"); // the referent keeps its line end
+    expect(() => cases.git(dir, "rev-parse", "HEAD")).toThrow(/exit 128/);
+    const none = [null, [null], [null]];
+    expect([answers(open(dir)), answers(kept)]).toEqual([none, none]);
+    writeFileSync(`${dir}/.git/HEAD`, "ref: refs/heads/main\n");
+    expect(answers(kept)).toEqual(before);
+  });
+
+  it.each([
     ["spaces past its first 255 bytes", `ref:${" ".repeat(300)}refs/heads/main\n`],
     ["more after a ref", `ref: refs/heads/main\n${"x".repeat(300)}`],
     ["more after an id", `${"1".repeat(40)}${"x".repeat(300)}`],
