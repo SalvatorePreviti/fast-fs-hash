@@ -572,6 +572,14 @@ describe("a config value git refuses", () => {
     writeFileSync(global, bad);
     expect(await refused(dir, whole), "the user's").toEqual([whole, whole]);
     rmSync(global);
+    cases.puts(dir, { ".git/good-log": "[log]\ndate = iso\n" });
+    write("[log]\ndate = nosuch\n[include]\npath = good-log\n");
+    expect(await refused(dir), "a last log.date fixed by an include").toEqual([[], []]);
+    write("[format]\npretty = mine\n");
+    expect(await refused(dir), "format.pretty naming no format").toEqual([["log"], ["log"]]);
+    writeFileSync(global, "[pretty]\nmine = %H\n");
+    expect(await refused(dir), "format.pretty naming the user's").toEqual([[], []]);
+    rmSync(global);
 
     const command = (key: string, value: string): Env => ({
       ...cases.env,

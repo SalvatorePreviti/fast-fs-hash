@@ -468,6 +468,12 @@ namespace fast_fs_hash {
     return *type == "format" ? value.starts_with(':') : value.empty();
   }
 
+  /** Whether `value` is a commit format of its own, no name of one (pretty.c get_commit_format, git_pretty_formats_config):
+   *  empty, `format:`, `tformat:` or one holding a `%`. */
+  inline bool git_is_own_pretty_(std::string_view value) {
+    return value.empty() || value.starts_with("format:") || value.starts_with("tformat:") || value.find('%') != value.npos;
+  }
+
   /** A pretty.<name> of the config, as git takes it (pretty.c git_pretty_formats_config): `alias` holds the name of
    *  another format where the value is no format of its own. */
   struct GitPrettyFormat {
@@ -480,9 +486,7 @@ namespace fast_fs_hash {
    *  order: the shortest of the names it starts in any letters wins, an alias followed, at most as deep as there are
    *  names. */
   inline bool git_is_pretty_(std::string_view value, const std::vector<GitPrettyFormat> & formats) {
-    if (
-      value.empty() || value.starts_with("format:") || value.starts_with("tformat:") || value.find('%') != value.npos
-    ) {
+    if (git_is_own_pretty_(value)) {
       return true;
     }
     if (std::ranges::any_of(formats, &GitPrettyFormat::bare)) {
@@ -611,18 +615,26 @@ namespace fast_fs_hash {
     }
 
     /** From here on a file not read may set any key again. */
-    void forgetLast() noexcept {
+    void forgetLast() {
       for (const GitRefusedKey * bad : this->last_) {
         this->unsure_ |= bad->row->readers;
       }
       this->last_.clear();
+      if (this->logRefuses_(false)) {
+        this->unsure_ |= GIT_READS_LOG;
+        this->date_.reset();
+        this->pretty_.reset();
+      }
     }
 
-    /** Whether the whole config alone tells if git fails where `readers` read it. */
-    bool unsure(uint16_t readers) const noexcept { return (this->unsure_ & readers) != 0; }
+    /** Whether the whole config alone tells if git fails where `readers` read it; `alone`: of a read that leaves the
+     *  user's, the system's and included files out. */
+    bool unsure(uint16_t readers, bool alone) const {
+      return (this->unsure_ & readers) != 0 || (alone && (readers & GIT_READS_LOG) != 0 && this->prettyNamed_());
+    }
 
-    /** Whether git fails where `readers` read the config. */
-    bool any(uint16_t readers) const noexcept {
+    /** Whether git fails where `readers` read the config; `alone` as for unsure(). */
+    bool any(uint16_t readers, bool alone) const {
       return (this->every_ & readers) != 0 ||
         std::ranges::any_of(
                this->last_,
@@ -630,7 +642,7 @@ namespace fast_fs_hash {
                  return (bad->row->readers & readers) != 0;
                }
         ) ||
-        ((readers & GIT_READS_LOG) != 0 && this->logRefuses_());
+        ((readers & GIT_READS_LOG) != 0 && this->logRefuses_(alone));
     }
 
    private:
@@ -645,16 +657,18 @@ namespace fast_fs_hash {
         held = this->formats_.insert(held, GitPrettyFormat{.name = std::string(name)});
       }
       held->bare = !value;
-      const bool own = value &&
-        (value->starts_with("format:") || value->starts_with("tformat:") || value->find('%') != std::string::npos);
-      held->alias = !value || own ? std::nullopt : value;
+      held->alias = !value || git_is_own_pretty_(*value) ? std::nullopt : value;
     }
 
-    /** Whether git log fails on the last log.date or format.pretty. */
-    bool logRefuses_() const {
+    /** Whether git log fails on the last log.date or format.pretty; `alone`: of a read that leaves files out, where a
+     *  name format.pretty gives may be any pretty.* of theirs. */
+    bool logRefuses_(bool alone) const {
       return (this->date_ && !git_is_date_mode_(*this->date_)) ||
-        (this->pretty_ && !git_is_pretty_(*this->pretty_, this->formats_));
+        (this->pretty_ && !alone && !git_is_pretty_(*this->pretty_, this->formats_));
     }
+
+    /** Whether format.pretty names a format, which pretty.* of any file may tell. */
+    bool prettyNamed_() const { return this->pretty_ && !git_is_own_pretty_(*this->pretty_); }
 
     std::optional<std::string> date_;  // the last log.date
     std::optional<std::string> pretty_;  // the last format.pretty
