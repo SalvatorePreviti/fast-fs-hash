@@ -337,6 +337,21 @@ describe("GitRepository.tree", () => {
     expect(git.open(dir).treeSync(id, { recursive: true })).toBeNull();
   });
 
+  it.each(["true", "false"])("composes the names asked as git does, core.precomposeUnicode %s", (compose) => {
+    const dir = git.init(FORMATS[0]![1]);
+    const nfc = "\u{e9}";
+    const nfd = nfc.normalize("NFD");
+    const commit = "commit refs/heads/main\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
+    const files = [`${nfc}/f`, `${nfd}x/g`, `${nfc}x/h`].map((path) => `M 100644 inline ${path}\ndata 1\nx\n`);
+    git.run(dir, ["fast-import", "--quiet"], Buffer.from(commit + files.join("")));
+    git.run(dir, ["config", "core.precomposeUnicode", compose]);
+    for (const recursive of [false, true]) {
+      for (const name of [nfc, nfd, `${nfd}/`, `${nfd}/f`, `${nfd}x`, `${nfc}x`]) {
+        same(dir, "main", { recursive, folders: [name] });
+      }
+    }
+  });
+
   it("gives null for no tree and for what is no name from the top", () => {
     const dir = names().dir;
     for (const revision of ["of-blob", "HEAD:top", "none", ":/none", "f".repeat(40)]) {
