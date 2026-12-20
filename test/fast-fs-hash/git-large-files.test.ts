@@ -1,11 +1,7 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { constants, deflateRawSync } from "node:zlib";
-
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
-import { writeSparse } from "./_sparse-file";
+import { writeSparse, zeroBlob } from "./_sparse-file";
 
 const cases = new GitCases("git-large-files");
 const MiB = 2 ** 20;
@@ -13,35 +9,6 @@ const INDEX = { index: true } as const;
 const isWindows = process.platform === "win32";
 
 afterAll(() => cases.clean());
-
-/** Writes the loose blob of `head` then `mib` MiB of NULs, its zlib stream made by hand so no test deflates gigabytes;
- *  its id. */
-function zeroBlob(dir: string, head: string, mib: number): string {
-  const start = Buffer.concat([Buffer.from(`blob ${head.length + mib * MiB}\0`), Buffer.from(head, "latin1")]);
-  const zero = Buffer.alloc(MiB);
-  const sha = createHash("sha1").update(start);
-  for (let i = 0; i < mib; ++i) {
-    sha.update(zero);
-  }
-  const id = sha.digest("hex");
-  const flush = { finishFlush: constants.Z_FULL_FLUSH };
-  let a = 1;
-  let b = 0;
-  for (const byte of start) {
-    a = (a + byte) % 65521;
-    b = (b + a) % 65521;
-  }
-  b = Number((BigInt(b) + BigInt(a) * BigInt(mib) * BigInt(MiB)) % 65521n); // a NUL adds a to b, and nothing to a
-  const end = Buffer.alloc(6); // an empty last block, then the Adler-32 sum
-  end[0] = 3;
-  end.writeUInt32BE(((b << 16) | a) >>> 0, 2);
-  const one = deflateRawSync(zero, flush);
-  const folder = `${dir}/.git/objects/${id.slice(0, 2)}`;
-  mkdirSync(folder, { recursive: true });
-  const body = [Buffer.from([0x78, 1]), deflateRawSync(start, flush), ...Array<Buffer>(mib).fill(one), end];
-  writeFileSync(`${folder}/${id.slice(2)}`, Buffer.concat(body));
-  return id;
-}
 
 /** Writes `name` below `dir` as `head` then `mib` MiB of NULs, taking no room where the system can. */
 const putZeros = (dir: string, name: string, head: string, mib: number) =>
