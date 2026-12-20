@@ -14,10 +14,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -83,6 +85,7 @@ namespace fast_fs_hash {
       const std::scoped_lock lock(this->mutex_);
       if (this->revalidate_ && this->folders_.size() > KEPT_MAX) [[unlikely]] {
         this->folders_.clear();
+        this->texts_.clear();
       }
       return ++this->calls_;
     }
@@ -141,7 +144,7 @@ namespace fast_fs_hash {
       uint64_t asked = 0;  // the call the disk was asked for, the folders above asked for it or a later one
     };
 
-    using Entry = std::unordered_map<std::string, Held>::value_type;  // stays in place while others are added
+    using Entry = std::unordered_map<std::string_view, Held>::value_type;  // stays in place while others are added
 
     /** Whether `rules` ignore `path`, an entry of their folder; `own`: the rules of a `path` ending in `/`, deciding
      *  first. */
@@ -163,18 +166,31 @@ namespace fast_fs_hash {
     /** `folder`'s rules, the top's or below it, as they are or were since `call` began: up to a folder whose rules
      *  stand, then down, by a list as a path may hold more folders than a pool thread's stack has room for. */
     const GitFolderRules & folder_(const std::string & folder, uint64_t call) {
-      Entry * entry = &*this->folders_.try_emplace(folder).first;
+      const std::string * text = nullptr;  // the keys added: views into one copy of `folder`, not a path each
+      const auto at = [&](size_t length) -> Entry * {
+        if (
+          const auto it = this->folders_.find(std::string_view(folder).substr(0, length)); it != this->folders_.end()
+        ) {
+          return &*it;
+        }
+        if (text == nullptr) {
+          text = &this->texts_.emplace_back(folder);
+        }
+        return &*this->folders_.try_emplace(std::string_view(*text).substr(0, length)).first;
+      };
+      Entry * entry = at(folder.size());
       while (!this->stands_(entry->second, call)) {
         this->way_.push_back(entry);
         if (entry->first.size() <= this->top_.size()) {
           break;
         }
-        entry = &*this->folders_.try_emplace(folder.substr(0, folder.rfind('/', entry->first.size() - 1))).first;
+        entry = at(folder.rfind('/', entry->first.size() - 1));
       }
       const GitFolderRules * above = this->stands_(entry->second, call) ? entry->second.rules.get() : nullptr;
       for (; !this->way_.empty(); this->way_.pop_back()) {
         Entry & step = *this->way_.back();
-        this->renew_(step.second, above, step.first);
+        this->path_.assign(step.first);  // ended by a NUL, as the disk asks
+        this->renew_(step.second, above, this->path_);
         step.second.asked = call;
         above = step.second.rules.get();
       }
@@ -316,7 +332,9 @@ namespace fast_fs_hash {
     uint64_t calls_ = 0;
     uint64_t joins_ = 0;
     std::vector<Entry *> way_;  // folder_'s alone, empty between its calls
-    std::unordered_map<std::string, Held> folders_;
+    std::string path_;  // folder_'s alone: the folder it renews
+    std::deque<std::string> texts_;  // the bytes of folders_'s keys, each a path asked: memory linear in what is asked
+    std::unordered_map<std::string_view, Held> folders_;
   };
 
 }  // namespace fast_fs_hash
