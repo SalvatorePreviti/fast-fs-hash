@@ -265,7 +265,7 @@ function namesOf<Key extends "folders" | "pathspecs">(
 
 /** The two of a method that takes both. */
 function askedOf(
-  options: Pick<GitDiffOptions, "folders" | "pathspecs"> | undefined,
+  options: Pick<GitTrackedOptions, "folders" | "pathspecs"> | undefined,
 ): readonly [folders: readonly string[] | undefined, pathspecs: readonly string[] | undefined] {
   const folders = namesOf(options, "folders");
   const pathspecs = namesOf(options, "pathspecs");
@@ -527,14 +527,19 @@ export class GitRepository {
    * entry, by the files of its tree, as git expands it. `null` also where the index cannot be read or holds what this
    * library does not know; such a tree is to be read and an object is missing (a partial clone), a path lies in more
    * than 2048 folders, or the environment sets a relative `GIT_OBJECT_DIRECTORY`; a config file cannot be read or
-   * parsed, or has an include only git can follow; or a name in `folders` is empty, absolute, or leads out of the top
-   * by `..`.
+   * parsed, or has an include only git can follow; a name in `folders` is empty, or leads out of the work tree by
+   * `..` or as an absolute name; or a pathspec is one git refuses (empty, out of the work tree, of an unknown
+   * magic), or asks by `attr:` or by a `prefix:` that goes past its first wildcard or stands with `icase`, which are
+   * not covered.
+   * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
+   * read as git has them, never `folders`.
    *
    * @example
    * ```ts
    * const names = (await repository.tracked())?.toString().split("\0").slice(0, -1);
+   * const sources = await repository.tracked({ pathspecs: ["src/*.ts", ":(exclude)*.test.ts"] });
    * ```
-   * @throws TypeError when `folders` is no array of strings.
+   * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
    */
   public async tracked(options?: GitTrackedOptions): Promise<Buffer | null> {
     return gitTracked(this.#native, ...this.#trackedArgs(options));
@@ -554,11 +559,14 @@ export class GitRepository {
    * - a folder the walk enters is, on Windows, a junction, or cannot be read but for a lack of permission: of one the
    *   user may not open nothing is listed, as git goes on past it with a warning;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
-   * - with `ignored` and `directory`, an ignored folder lies above the one all of `folders` lie in, where git stops.
+   * - with `ignored` and `directory`, an ignored folder lies above the one all of `folders` or `pathspecs` lie in,
+   *   where git stops.
    *
    * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
-   * of `folders` lie in.
-   * @throws TypeError when `folders` is no array of strings.
+   * of `folders` lie in. With `ignored`, as git does, an ignored folder (with `directory`) or repository is listed
+   * though `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name
+   * as that.
+   * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
     return gitUntracked(this.#native, ...this.#untrackedArgs(options));
@@ -738,7 +746,8 @@ export class GitRepository {
    * - the environment sets `GIT_ATTR_SOURCE`, `GIT_BASENAME_FACTOR` or a relative `GIT_OBJECT_DIRECTORY`;
    * - against the index or the work tree under `core.sparseCheckout`, lines are counted, or deleted files compared
    *   with added ones for `renames`, where the blob the index has of a changed file is replaced;
-   * - a name in `folders` is empty, absolute, or leads out of the top by `..`;
+   * - a name in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, or is absolute in a
+   *   bare repository;
    * - for the index: it cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
@@ -934,18 +943,19 @@ export class GitRepository {
   }
 
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
-    const folders = namesOf(options, "folders");
+    const [folders, pathspecs] = askedOf(options);
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
       folders,
       options?.stage ?? false,
       options?.unchecked ?? false,
+      pathspecs,
     ];
   }
 
   #untrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs {
-    const folders = namesOf(options, "folders");
+    const [folders, pathspecs] = askedOf(options);
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
@@ -953,6 +963,7 @@ export class GitRepository {
       options?.ignored ?? false,
       options?.directory ?? false,
       folders,
+      pathspecs,
     ];
   }
 

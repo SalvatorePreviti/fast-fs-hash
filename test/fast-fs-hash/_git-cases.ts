@@ -25,6 +25,8 @@ import { tmpRoot } from "./_tmp-root";
 interface Asked {
   readonly root?: string;
   readonly env?: Env;
+  /** In place of the folders. */
+  readonly pathspecs?: readonly string[];
 }
 
 /** git init's options for git 2's formats and for git 3's, where the installed git knows the second (2.45). */
@@ -73,6 +75,10 @@ const UNTRACKED_MODES: readonly GitUntrackedMode[] = ["all", "normal", "no"];
 
 const literals = (folders: readonly string[] | undefined): string[] =>
   folders === undefined ? [] : ["--", ...folders.map((name) => `:(top,literal)${name}`)];
+
+/** git's arguments for the folders or the pathspecs asked. */
+const askedArgs = (folders: readonly string[] | undefined, pathspecs: readonly string[] | undefined): string[] =>
+  pathspecs === undefined ? literals(folders) : ["--", ...pathspecs];
 
 const namesOf = (listed: Buffer): string[] => listed.toString().split("\0").slice(0, -1);
 
@@ -292,7 +298,7 @@ export class GitCases {
   /** Expects git's tracked names, with and without their entries, and gives them. */
   public async expectTracked(dir: string, options: GitTrackedOptions = {}, asked: Asked = {}): Promise<string[]> {
     const { root = dir, env = this.env } = asked;
-    const said = await this.ask(dir, ["ls-files", "-z", "-s", ...literals(options.folders)], env);
+    const said = await this.ask(dir, ["ls-files", "-z", "-s", ...askedArgs(options.folders, options.pathspecs)], env);
     const names = said && namesOf(said).map((entry) => entry.slice(entry.indexOf("\t") + 1));
     const repository = this.repository(root, env);
     const forms = [options, { ...options, stage: true }];
@@ -313,8 +319,8 @@ export class GitCases {
 
   /** Expects git's untracked names in every form of the list, and gives those of each form. */
   public async expectUntracked(dir: string, folders?: readonly string[], asked: Asked = {}): Promise<string[][]> {
-    const { root = dir, env = this.env } = asked;
-    const asks = (form: GitUntrackedOptions) => this.ask(dir, untrackedArgs(form, folders), env);
+    const { root = dir, env = this.env, pathspecs } = asked;
+    const asks = (form: GitUntrackedOptions) => this.ask(dir, untrackedArgs(form, folders, pathspecs), env);
     const [first, ...others] = UNTRACKED_FORMS;
     const told = await Promise.all(others.map(asks));
     // The first form lists what no rule leaves out: of every name, those not among the ignored
@@ -325,8 +331,8 @@ export class GitCases {
     const repository = this.repository(root, env);
     const rows = (lists: readonly (Buffer | null)[]) =>
       lists.map((list, i) => [JSON.stringify(UNTRACKED_FORMS[i]), list?.toString() ?? null]);
-    const ours = UNTRACKED_FORMS.map((form) => repository.untrackedSync(folders ? { ...form, folders } : form));
-    expect(rows(ours), `in ${folders?.join() ?? "every folder"}`).toEqual(rows(says));
+    const ours = UNTRACKED_FORMS.map((form) => repository.untrackedSync({ ...form, folders, pathspecs }));
+    expect(rows(ours), `in ${(pathspecs ?? folders)?.join() ?? "every folder"}`).toEqual(rows(says));
     return says.map((said) => (said === null ? [] : namesOf(said)));
   }
 
@@ -756,7 +762,11 @@ function parents(name: string): string[] {
   return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
 }
 
-function untrackedArgs(form: GitUntrackedOptions, folders: readonly string[] | undefined): string[] {
+function untrackedArgs(
+  form: GitUntrackedOptions,
+  folders: readonly string[] | undefined,
+  pathspecs: readonly string[] | undefined,
+): string[] {
   const args = ["ls-files", "-z", "--others"];
   if (form.excludeStandard !== false) {
     args.push("--exclude-standard");
@@ -767,7 +777,7 @@ function untrackedArgs(form: GitUntrackedOptions, folders: readonly string[] | u
   if (form.directory) {
     args.push("--directory");
   }
-  return args.concat(literals(folders));
+  return args.concat(askedArgs(folders, pathspecs));
 }
 
 /** A patch of hunk headers as the hunks format has them. */

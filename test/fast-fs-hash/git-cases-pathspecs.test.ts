@@ -325,11 +325,12 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       [":(attr:)a"],
       ...Array.from("\"#%&',-;<=>@_`~", (mark) => [`:${mark}a`]),
     ];
+    const repository = cases.repository(made.dir);
     for (const pathspecs of bad) {
       expect(await expectAll(made, pathspecs), pathspecs.join()).toEqual([]);
       expect(cases.failure).not.toBe("");
+      expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
     }
-    const repository = cases.repository(made.dir);
     for (const pathspecs of [
       [":(attr:x)a"],
       [":(attr:x,exclude)a"],
@@ -338,6 +339,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       ["a\0"],
     ]) {
       expect([repository.diffSync({ pathspecs }), repository.changesSync({ pathspecs })]).toEqual([null, null]);
+      expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
     }
   });
 
@@ -605,12 +607,65 @@ describe("pathspecs of GitRepository.changes and diff", () => {
 
   it("throw beside folders, and where they are no strings", () => {
     const repository = cases.repository(changed(["a"]).dir);
-    for (const method of ["diffSync", "changesSync"] as const) {
+    for (const method of ["diffSync", "changesSync", "trackedSync", "untrackedSync"] as const) {
       expect(() => repository[method]({ folders: ["a"], pathspecs: ["a"] })).toThrow(TypeError);
       expect(() => repository[method]({ folders: [], pathspecs: [] })).toThrow(TypeError);
       expect(() => repository[method]({ pathspecs: "a" as unknown as string[] })).toThrow(TypeError);
       expect(() => repository[method]({ pathspecs: [1] as unknown as string[] })).toThrow(TypeError);
       expect(repository[method]({ folders: ["a"], pathspecs: undefined })).toEqual(repository[method]());
     }
+  });
+});
+
+describe("pathspecs of GitRepository.tracked and untracked", () => {
+  it("list what git ls-files lists of the index and of the work tree, in every form", async () => {
+    const dir = tree().dir;
+    cases.puts(dir, { ".gitignore": "*.log\nig/\n", "ig/a": "", "ig/deep/b": "", "i/c.log": "", "a/b/x.log": "" });
+    const lists = [
+      [],
+      ["*.ts"],
+      [":(glob)a/**"],
+      [":(glob)**/*.snap", ":(exclude)new"],
+      ["a", ":(exclude)a/b"],
+      [":(exclude)*.snap"],
+      ["a/"],
+      ["sub", "nest"],
+      ["sub/", "nest/"],
+      ["new/*"],
+      [":(icase)A/F.TS", ":(icase)NEW/"],
+      ["[id*"],
+      ["ig", "i"],
+      [":(exclude)i"],
+      ["x.d/f", "src/sub/"],
+      [":(literal)new/*", ":(top)only"],
+    ];
+    expect(await cases.expectTracked(dir, { pathspecs: ["*.ts", ":(exclude)src"] })).toEqual(["a/b/g.ts", "a/f.ts"]);
+    for (const pathspecs of lists) {
+      await cases.expectTracked(dir, { pathspecs });
+      await cases.expectUntracked(dir, undefined, { pathspecs });
+    }
+  });
+
+  it("list an ignored folder unmatched, by the start of a pathspec before its wildcards, as git ls-files does", async () => {
+    const dir = cases.repo({ "t/f": "" });
+    cases.puts(dir, { ".gitignore": "ig/\n", "ig/a": "", "t/ig/b": "", "u/ig/c": "", "x.ts": "" });
+    // git asks of an ignored folder only that a pathspec starts as it does or it as one, up to the first wildcard; it
+    // enters a tracked folder whatever is asked, and an untracked one any wildcard may lead into
+    const told: [pathspecs: string[], ignored: string[]][] = [
+      [["ig"], ["ig/"]],
+      [["i"], ["ig/"]],
+      [["t/x"], []],
+      [["x.ts"], []],
+      [["t/i*"], ["t/ig/"]],
+      [["*.ts"], ["ig/", "t/ig/", "u/ig/"]],
+      [["x.ts", ":(exclude)t/ig"], ["t/ig/"]],
+    ];
+    for (const [pathspecs, ignored] of told) {
+      const forms = await cases.expectUntracked(dir, undefined, { pathspecs });
+      expect(forms[3], pathspecs.join()).toEqual(ignored);
+    }
+    // Those that exclude alone leave all the rest, so what is listed unasked
+    const [, , , whole] = await cases.expectUntracked(dir);
+    expect((await cases.expectUntracked(dir, undefined, { pathspecs: [":(exclude)x.ts"] }))[3]).toEqual(whole);
   });
 });

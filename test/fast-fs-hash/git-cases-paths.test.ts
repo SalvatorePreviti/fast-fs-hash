@@ -105,6 +105,37 @@ describe("names given to GitRepository's lists as folders", () => {
     }
     expect(given).toEqual([...lists.map(() => 6), ...refused.map(() => 0)]);
   });
+
+  it("may be absolute, below the top or through a link to the top, as git takes them; elsewhere they fail", async () => {
+    const dir = linkedRepo();
+    const from = cases.git(dir, "mktree", "--missing");
+    const repository = cases.repository(dir);
+    expect(repository.trackedSync({ folders: [`${dir}/a`] })).toEqual(repository.trackedSync({ folders: ["a"] }));
+    const lists = [[`${dir}/a`], [dir], [`${dir}/`, "new"], [`${dir}/a/b/`], [`${dir}-by/a`]];
+    // git follows a link to the top alone, not one to a folder in it
+    const refused = [[`${dir}-in/b`], [`${dir}x/a`], ["/"], [`${dir}/..`]];
+    const given: number[] = [];
+    for (const folders of [...lists, ...refused]) {
+      const says = await Promise.all(
+        [
+          ["ls-files", "-z"],
+          ["ls-files", "-z", "--others", "--exclude-standard"],
+          ["status", "--porcelain", "-z", "--no-renames"],
+          ["diff", "--name-only", "-z", "--no-renames", from],
+        ].map((args) => cases.ask(dir, ["--literal-pathspecs", ...args, "--", ...folders])),
+      );
+      const ours = [
+        repository.trackedSync({ folders }),
+        repository.untrackedSync({ folders }),
+        repository.changesSync({ folders }),
+        repository.diffSync({ from, format: "name-only", folders }),
+      ];
+      const texts = (answers: readonly (Buffer | null)[]) => answers.map((answer) => answer?.toString() ?? null);
+      expect(texts(ours), folders.join()).toEqual(texts(says));
+      given.push(says.filter((said) => said !== null).length);
+    }
+    expect(given).toEqual([...lists.map(() => 4), ...refused.map(() => 0)]);
+  });
 });
 
 describe("a path given to GitRepository's isIgnored, attribute and status", () => {

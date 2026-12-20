@@ -24,6 +24,60 @@
 
 namespace fast_fs_hash {
 
+  /** `name` as git has it from the top: what normalizes it, or takes an absolute one by the top it leads to. */
+  inline bool git_place_name_(std::string & name, const GitSettings & settings) {
+#ifdef _WIN32
+    std::ranges::replace(name, '\\', '/');  // git for Windows leaves no escape in one it normalizes
+#endif
+    if (!git_absolute_(name)) {
+      return git_normal_name_(name);
+    }
+    size_t root = name.find('/') + 1;  // `/` or `X:/`
+#ifdef _WIN32
+    if (name.starts_with("//")) {
+      const size_t share = name.find('/', name.find('/', 2) + 1);  // `//server/share/`, whole where it ends before
+      root = share < 3 || share == std::string::npos ? name.size() : share + 1;
+    }
+#endif
+    std::string rest = name.substr(root);
+    std::string top = settings.top;
+    if (!git_normal_name_(rest) || top.empty()) {
+      return false;
+    }
+    const bool folder = rest.ends_with('/');
+    rest.resize(rest.size() - (folder ? 1 : 0));
+    name.replace(root, std::string::npos, rest);
+    top.resize(top.size() - (top.ends_with('/') ? 1 : 0));  // a root's
+    GitNameComposer(settings.config.precomposeUnicode).compose(top);
+    if (!GitAskedPaths(top, top, settings.config.ignoreCase == 1, settings.config.precomposeUnicode).take(name)) {
+      return false;
+    }
+    name.erase(0, top.size() + 1);
+    name += folder && !name.empty() ? "/" : "";
+    return true;
+  }
+
+  /** The absolute names of `folders` as names from the top they lead into, as git takes them, `everything` set where
+   *  one is the top; false where one leads elsewhere, or no work tree is there. */
+  inline bool git_place_folders_(GitRepository & repository, std::vector<std::string> & folders, bool & everything) {
+    if (std::ranges::none_of(folders, [](const std::string & folder) {
+          return git_absolute_(folder);
+        })) {
+      return true;
+    }
+    const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::WORKTREE);
+    if (settings == nullptr) {
+      return false;
+    }
+    for (std::string & folder : folders) {
+      if (git_absolute_(folder) && !git_place_name_(folder, *settings)) {
+        return false;
+      }
+    }
+    everything = std::erase(folders, "") != 0 || everything;
+    return true;
+  }
+
   /** The pathspecs of one call. Once read, any thread may ask. */
   class GitPathspecs : NonCopyable {
    public:
@@ -111,10 +165,37 @@ namespace fast_fs_hash {
       return excludes ? std::min(taken, Share::SOME) : taken;
     }
 
+    /** Whether `name` starts as an item does up to its first wildcard, or that start as `name`: git's simplify_away,
+     *  all it asks of an ignored folder or a repository found as it walks, an excluding item too. */
+    bool nears(const std::string & name) const {
+      return std::ranges::any_of(this->items_, [&](const Item & item) {
+        return item.starts(name, std::min(item.plain, name.size()));
+      });
+    }
+
     /** What git status makes of the untracked `folder`, `/` at its end: ALL, one entry where a file in it is asked for;
      *  SOME, entered for what may be. It matches the name with that `/`, and the best of its matches holds. */
     Share untracked(const std::string & folder) const {
-      enum Rank : uint8_t { NO, BELOW_ONE, LEADS, GLOB, SAME };
+      const Rank best = this->rank_(folder);
+      if (best == LEADS) {
+        return std::min(this->below(folder), Share::SOME);  // git opens it, for nothing where that is NONE
+      }
+      return best == NO ? Share::NONE : Share::ALL;
+    }
+
+    /** Whether git status opens the untracked `folder`, `/` at its end: where untracked() is not NONE, and where a
+     *  wildcard may match below it, as git guesses, though nothing can. */
+    bool opens(const std::string & folder) const { return this->rank_(folder) != NO; }
+
+    /** The folder all that is asked for lies in, `/` at its end, empty for the top: git status opens it by this name,
+     *  whatever the disk has it spelled as. */
+    const std::string & within() const noexcept { return this->within_; }
+
+   private:
+    enum Rank : uint8_t { NO, BELOW_ONE, LEADS, GLOB, SAME };
+
+    /** untracked()'s best match of `folder`, NO where an excluding one matches. */
+    Rank rank_(const std::string & folder) const {
       Rank best = NO;
       for (const Item & item : this->items_) {
         const Rank rank = item.holds(folder)     ? (item.text.size() == folder.size() ? SAME : BELOW_ONE)
@@ -122,21 +203,13 @@ namespace fast_fs_hash {
           : !item.excludes && item.leads(folder) ? LEADS
                                                  : NO;
         if (item.excludes && rank != NO) {
-          return Share::NONE;
+          return NO;
         }
         best = std::max(best, rank);
       }
-      if (best == LEADS) {
-        return std::min(this->below(folder), Share::SOME);  // git opens it, for nothing where that is NONE
-      }
-      return best == NO ? Share::NONE : Share::ALL;
+      return best;
     }
 
-    /** The folder all that is asked for lies in, `/` at its end, empty for the top: git status opens it by this name,
-     *  whatever the disk has it spelled as. */
-    const std::string & within() const noexcept { return this->within_; }
-
-   private:
     /** Whether `takes` holds of one of the items, and of none that excludes. */
     template <typename Takes>
     bool any_(const Takes & takes) const {
@@ -331,7 +404,7 @@ namespace fast_fs_hash {
       const bool glob = magic.glob || (env.glob && !magic.literal);
       const bool literal = magic.literal || env.literal || (env.noglob && !magic.glob);
       item.text = spec;
-      if ((literal && glob) || (!magic.top && magic.prefix < 0 && !place_(item.text, settings))) {
+      if ((literal && glob) || (!magic.top && magic.prefix < 0 && !git_place_name_(item.text, settings))) {
         return false;
       }
       item.excludes = magic.excludes;
@@ -342,39 +415,6 @@ namespace fast_fs_hash {
         setWild_(item);
       }
       return magic.prefix <= 0 || (!item.fold && static_cast<size_t>(magic.prefix) <= item.plain);
-    }
-
-    /** `name` as git has it from the top: what normalizes it, or takes an absolute one by the top it leads to. */
-    static bool place_(std::string & name, const GitSettings & settings) {
-#ifdef _WIN32
-      std::ranges::replace(name, '\\', '/');  // git for Windows leaves no escape in one it normalizes
-#endif
-      if (!git_absolute_(name)) {
-        return git_normal_name_(name);
-      }
-      size_t root = name.find('/') + 1;  // `/` or `X:/`
-#ifdef _WIN32
-      if (name.starts_with("//")) {
-        const size_t share = name.find('/', name.find('/', 2) + 1);  // `//server/share/`, whole where it ends before
-        root = share < 3 || share == std::string::npos ? name.size() : share + 1;
-      }
-#endif
-      std::string rest = name.substr(root);
-      std::string top = settings.top;
-      if (!git_normal_name_(rest) || top.empty()) {
-        return false;
-      }
-      const bool folder = rest.ends_with('/');
-      rest.resize(rest.size() - (folder ? 1 : 0));
-      name.replace(root, std::string::npos, rest);
-      top.resize(top.size() - (top.ends_with('/') ? 1 : 0));  // a root's
-      GitNameComposer(settings.config.precomposeUnicode).compose(top);
-      if (!GitAskedPaths(top, top, settings.config.ignoreCase == 1, settings.config.precomposeUnicode).take(name)) {
-        return false;
-      }
-      name.erase(0, top.size() + 1);
-      name += folder && !name.empty() ? "/" : "";
-      return true;
     }
 
     /** The wildcards of `item`, its text and glob set. */

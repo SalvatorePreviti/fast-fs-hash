@@ -339,7 +339,6 @@ namespace fast_fs_hash {
           )) {
         return false;
       }
-      this->others_.pathspecs = this->diff_.asked;
       this->copies_.emplace(this->repository_, settings);
       if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
                            : git_head_(*settings, this->diff_.from))) {
@@ -350,7 +349,7 @@ namespace fast_fs_hash {
       this->diff_.side = GitDiffSide::INDEX;
       this->diff_.refreshed = !this->forDiff_;
       if (this->options_.untracked != GIT_UNTRACKED_NO) {
-        if (!this->walk_.take(settings, index, *this->copies_)) {
+        if (!this->walk_.take(settings, index, *this->copies_, this->diff_.asked)) {
           return false;
         }
         if (GitFullFolders::told(settings->top, settings->config.ignoreCase == 1)) {
