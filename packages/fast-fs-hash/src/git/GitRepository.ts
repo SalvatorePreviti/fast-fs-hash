@@ -764,7 +764,7 @@ export class GitRepository {
    *   `diff`;
    * - `core.bigFileThreshold` is a value git refuses: counting lines or with `renames`, against the index or the work
    *   tree (git fails where it hashes a racy file, too often to tell) and between revisions where git judges a side
-   *   by its size: one counted whose `diff` attribute does not say, or a link's or a submodule's whatever it says;
+   *   by its size: one counted whose `diff` attribute does not say, or a link's whatever it says;
    *   the new side only where the old one is not binary, but for `"hunks"` both sides of a file that changed kind;
    *   and where git hashes a file of the work tree: a racy one, or one it counts.
    *
