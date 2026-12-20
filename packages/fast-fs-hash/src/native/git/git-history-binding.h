@@ -156,7 +156,8 @@ namespace fast_fs_hash {
         return false;
       }
       const bool precompose = settings != nullptr && settings->config.precomposeUnicode;
-      return GitTreeList(git.objects(), recursive, everything, std::move(folders), precompose).run(std::move(tree), out);
+      return GitTreeList(git.objects(), recursive, everything, std::move(folders), precompose)
+        .run(std::move(tree), out);
     };
   }
 

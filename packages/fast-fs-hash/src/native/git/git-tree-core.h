@@ -21,9 +21,9 @@ namespace fast_fs_hash {
 
   class GitTreeList : NonCopyable {
    public:
-    /** `recursive`: ls-tree -r; `everything`, else the `names` alone, each from the top, composed as core.precomposeUnicode
-     *  (`precompose`) has git compose them; without `recursive`, names beside `everything` have git enter the folders on
-     *  their way. */
+    /** `recursive`: ls-tree -r; `everything`, else the `names` alone, each from the top, composed as git composes
+     *  them by core.precomposeUnicode (`precompose`); without `recursive`, names beside `everything` have git enter
+     *  the folders on their way. */
     GitTreeList(
       GitObjectStore & objects, bool recursive, bool everything, std::vector<std::string> names, bool precompose
     ) :
