@@ -398,7 +398,8 @@ namespace fast_fs_hash {
     struct Rule {
       std::string_view before;
       std::string_view after;
-      bool nests = false;  // there may be refs below `before` + FULL, so one for a full name: nest_()'s answer
+      bool nests = false;  // a folder or the reftable may hold refs below `before` + FULL: nest_()'s answer
+      bool packs = false;  // with no folder, packed-refs may: nest_()'s answer
     };
     static constexpr std::string_view FULL = "refs/";
 
@@ -418,11 +419,14 @@ namespace fast_fs_hash {
       }
       for (size_t i = 1; i < this->rules_.size(); ++i) {
         const Rule & rule = this->rules_[i];
-        if (nested && !rule.nests) {
-          continue;
+        if (nested && !rule.nests && !rule.packs) {
+          continue;  // no file of its own, nor a packed one
         }
         const std::string full = std::string(rule.before).append(name).append(rule.after);
-        if (!each(full, this->resolve(full))) {
+        // No folder holds its file: packed-refs alone, as read for the call, searched for that name as git searches it
+        const GitResolvedRef found =
+          nested && !rule.nests ? this->follow_(this->findPacked_(full)) : this->resolve(full);
+        if (!each(full, found)) {
           return;
         }
       }
@@ -433,29 +437,27 @@ namespace fast_fs_hash {
      *  in the common directory. */
     void nest_() {
       this->nested_ = true;
-      const auto ask = [this](const auto & holds) {
-        for (size_t i = 1; i < this->rules_.size(); ++i) {
-          Rule & rule = this->rules_[i];
-          const Rule & last = this->rules_[i - 1];
-          rule.nests =
-            rule.before == last.before ? last.nests : rule.nests || holds(std::string(rule.before).append(FULL));
-        }
-      };
+      GitRefStack * const stack = this->reftable_ ? this->stack_(this->homes_.shared) : nullptr;
+      for (size_t i = 1; i < this->rules_.size(); ++i) {
+        Rule & rule = this->rules_[i];
+        const Rule & last = this->rules_[i - 1];
+        const std::string prefix = std::string(rule.before).append(FULL);
+        rule.nests = rule.before == last.before ? last.nests
+          : this->reftable_
+          ? stack == nullptr || stack->mayHold(prefix)
+          : git_entry_kind_(this->homes_.shared + "/" + prefix.substr(0, prefix.size() - 1)) != GitEntryKind::GONE;
+      }
       if (this->reftable_) {
-        GitRefStack * const stack = this->stack_(this->homes_.shared);
-        ask([&](const std::string & prefix) {
-          return stack == nullptr || stack->mayHold(prefix);
-        });
         return;
       }
-      ask([&](const std::string & prefix) {
-        return git_entry_kind_(std::string(this->homes_.shared).append("/").append(prefix, 0, prefix.size() - 1)) !=
-          GitEntryKind::GONE;
-      });
-      const bool read = this->packed_.refresh();  // after the folders, as in read()
-      ask([&](const std::string & prefix) {
-        return !read || this->packed_.mayHold(prefix);
-      });
+      this->packed_.refresh();  // after the folders, as in read()
+      for (size_t i = 1; i < this->rules_.size(); ++i) {
+        Rule & rule = this->rules_[i];
+        const Rule & last = this->rules_[i - 1];
+        rule.packs = rule.nests                       ? false
+          : rule.before == last.before && !last.nests ? last.packs
+                                                      : this->packed_.mayHold(std::string(rule.before).append(FULL));
+      }
     }
 
     /** `name` into `logged` where that ref has a log, with no entry too: a file of its own, no link to one. False where
@@ -499,8 +501,14 @@ namespace fast_fs_hash {
     }
 
     GitRefValue readPacked_(std::string_view name) {
+      this->packed_.refresh();
+      return this->findPacked_(name);
+    }
+
+    /** `name`'s ref in packed-refs as last refreshed. */
+    GitRefValue findPacked_(std::string_view name) {
       GitRefValue value;
-      const std::string_view oid = this->packed_.refresh() ? this->packed_.find(name) : std::string_view();
+      const std::string_view oid = this->packed_.find(name);
       const bool taken = !oid.empty() && git_take_oid_(oid, this->hexSize_, value.text);
       value.kind = taken ? GitRefValue::Kind::OID : GitRefValue::Kind::ABSENT;
       this->failed_ = this->failed_ || !this->packed_.valid() || taken == oid.empty();

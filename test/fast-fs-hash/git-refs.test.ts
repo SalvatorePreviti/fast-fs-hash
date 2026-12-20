@@ -868,38 +868,49 @@ describe("GitRepository.refs, refList and worktrees", () => {
     }
   });
 
-  it.runIf(gitIs(45))("answer null for a reftable cut short, changed, of another version or gone", () => {
-    const { dir, git: gitDir } = repo("--ref-format=reftable");
-    const list = join(gitDir, "reftable/tables.list");
-    const table = join(gitDir, "reftable", readFileSync(list, "utf8").split("\n")[0]!);
-    const bytes = readFileSync(table);
-    const ask = (): GitRef[] | null => new GitRepository({ root: dir, env: ENV }).refListSync();
-    expect(ask()).toEqual(gitLists(dir, "refs/"));
+  it.runIf(gitIs(45))(
+    "answer null for a reftable cut short, changed, of another version or gone, or a list of tables with no end",
+    () => {
+      const { dir, git: gitDir } = repo("--ref-format=reftable");
+      const list = join(gitDir, "reftable/tables.list");
+      const table = join(gitDir, "reftable", readFileSync(list, "utf8").split("\n")[0]!);
+      const bytes = readFileSync(table);
+      const ask = (): GitRef[] | null => new GitRepository({ root: dir, env: ENV }).refListSync();
+      expect(ask()).toEqual(gitLists(dir, "refs/"));
 
-    const changed = (at: number, value: number): Buffer => {
-      const copy = Buffer.from(bytes);
-      copy[at] = value;
-      return copy;
-    };
-    for (const text of [
-      bytes.subarray(0, -1),
-      bytes.subarray(0, 40),
-      Buffer.alloc(0),
-      changed(0, 0x51),
-      changed(4, 3),
-      changed(bytes.length - 1, bytes.at(-1)! ^ 1),
-    ]) {
-      rmSync(table, { force: true });
-      writeFileSync(table, text);
+      const changed = (at: number, value: number): Buffer => {
+        const copy = Buffer.from(bytes);
+        copy[at] = value;
+        return copy;
+      };
+      for (const text of [
+        bytes.subarray(0, -1),
+        bytes.subarray(0, 40),
+        Buffer.alloc(0),
+        changed(0, 0x51),
+        changed(4, 3),
+        changed(bytes.length - 1, bytes.at(-1)! ^ 1),
+      ]) {
+        rmSync(table, { force: true });
+        writeFileSync(table, text);
+        expect(oidOf(dir, "main")).toBeNull();
+        expect(ask()).toBeNull();
+        expect(new GitRepository({ root: dir, env: ENV }).refsSync(["main"])).toBeNull();
+      }
+      writeFileSync(table, bytes);
+      const tables = readFileSync(list, "utf8");
+      writeFileSync(list, tables.trimEnd()); // git lists nothing then, yet exits 0: null, as for the others
       expect(oidOf(dir, "main")).toBeNull();
       expect(ask()).toBeNull();
-      expect(new GitRepository({ root: dir, env: ENV }).refsSync(["main"])).toBeNull();
-    }
-    rmSync(table);
-    expect(oidOf(dir, "main")).toBeNull();
-    expect(ask()).toBeNull();
+      writeFileSync(list, tables);
+      expect(ask()).toEqual(gitLists(dir, "refs/"));
 
-    renameSync(list, `${list}.gone`);
-    expect(ask()).toEqual(gitLists(dir, "refs/"));
-  });
+      rmSync(table);
+      expect(oidOf(dir, "main")).toBeNull();
+      expect(ask()).toBeNull();
+
+      renameSync(list, `${list}.gone`);
+      expect(ask()).toEqual(gitLists(dir, "refs/"));
+    },
+  );
 });

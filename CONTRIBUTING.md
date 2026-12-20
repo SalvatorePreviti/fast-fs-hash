@@ -47,15 +47,21 @@ npm run lint:fix
 npm run typecheck  # all three tsconfig projects, in parallel
 ```
 
+The pre-commit hook (lefthook) checks the staged files, as staged, and writes nothing. When vp check or
+clang-format fails, run `npm run lint:fix`, stage the fixed lines (`git add -p` for a partly staged file) and
+commit again. A staged `LICENSE` or `NOTICES.md` needs its package copies staged with it: run
+`node scripts/build-readme.js` and stage them.
+
 ## Generated files
 
-Several files are generated and checked in; `npm run build` regenerates them and CI fails if they
-are out of date.
+Several files are generated; `npm run build` regenerates them, and CI fails when a committed one is
+out of date.
 
 - `packages/fast-fs-hash/README.md` is the authored source. The repo root `README.md` is a landing page
   and is copied nowhere.
-- `build-readme.js` copies `packages/fast-fs-hash/README.md` into the 10 `npm/<platform>` packages,
-  and `LICENSE`/`NOTICES.md` into every publishable directory.
+- `build-readme.js` copies `LICENSE`/`NOTICES.md` into every publishable directory, and
+  `packages/fast-fs-hash/README.md` into the 10 `npm/<platform>` packages: those README copies are not
+  committed (ignored), written by `npm run build` and by the publish job.
 - `update-benchmarks.js` writes the benchmark tables into the package's README.
 - `update-versions.js` syncs `packages/fast-fs-hash/package.json`'s version and metadata out to the
   platform packages.
