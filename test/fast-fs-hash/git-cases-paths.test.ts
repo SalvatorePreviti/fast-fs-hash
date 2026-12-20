@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -412,15 +412,16 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       symlinkSync("sub", `${dir}/part`);
       const beyond = [`${dir}/part/x`, `${dir}/part/y/z`];
       const says = Object.values(await cases.expectPlaced(dir, beyond));
-      expect(says).toEqual(beyond.map(() => [null, "unspecified", "unknown"]));
+      expect(says).toEqual(beyond.map(() => [null, "unspecified", "absent"])); // nothing in sub there either
       expect(repository.isIgnoredSync(beyond)).toEqual([null, null]);
     }
   });
 
   it("names no file with a `/` at its end: it has the state of a folder, or none", async () => {
-    const dir = cases.repo({ f: "f", "d/f": "f", "was/f": "f" });
+    const dir = cases.repo({ f: "f", "d/f": "f", "was/f": "f", gone: "g" });
     mkdirSync(`${dir}/empty`);
     rmSync(`${dir}/was`, { recursive: true });
+    rmSync(`${dir}/gone`);
     cases.puts(dir, { new: "", f: "more", was: "a file now" });
     const states = {
       f: "modified",
@@ -432,6 +433,7 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       new: "untracked",
       "new/": "unknown",
       "empty/": "unknown",
+      "gone/": "absent", // a file of the index gone: `/` names no file
     };
     const paths = Object.entries(states).map(([name, state]) => [`${dir}/${name}`, [false, "unspecified", state]]);
     const says = await cases.expectPlaced(
@@ -439,5 +441,74 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       Object.keys(states).map((name) => `${dir}/${name}`),
     );
     expect(says).toEqual(Object.fromEntries(paths));
+  });
+});
+
+describe("status of a path neither on disk nor in the index", () => {
+  it('is "absent" where git status lists nothing, ls-files matches nothing and nothing is there; "unknown" below a submodule or where the disk cannot be read', async () => {
+    const dir = cases.repo({ ".gitignore": "*.log\nign/\n", f: "f", "d/a": "a", del: "d", "gonedir/a": "a" });
+    cases.puts(dir, { "sub/k": "k" });
+    cases.git(`${dir}/sub`, "init", "-q", "-b", "main");
+    cases.git(`${dir}/sub`, "add", "k");
+    cases.git(`${dir}/sub`, "commit", "-q", "-m", "s");
+    cases.git(dir, "add", "sub"); // a gitlink
+    cases.git(dir, "commit", "-q", "-m", "sub");
+    rmSync(`${dir}/del`);
+    rmSync(`${dir}/gonedir`, { recursive: true });
+    symlinkSync(`${dir}/d`, `${dir}/link`, "junction");
+    mkdirSync(`${dir}/nested`);
+    cases.git(`${dir}/nested`, "init", "-q");
+    mkdirSync(`${dir}/empty`);
+    const states: Record<string, string> = {
+      gone: "absent",
+      "x.log": "absent", // ignored by name
+      "ign/x": "absent", // under an ignored folder
+      "missing/x": "absent",
+      "missing/": "absent",
+      "f/x": "absent", // through a file
+      "f/x/": "absent",
+      ".git/nothing": "absent",
+      "link/x": "absent", // through a symlink to a folder
+      "nested/x": "absent", // a repository the index has no gitlink of
+      "empty/x": "absent",
+      "sub/x": "unknown", // the submodule's own index may hold it
+      empty: "unknown", // a folder: on disk
+      del: "deleted",
+      gonedir: "tracked",
+      "gonedir/a": "deleted",
+      "d/a": "clean",
+    };
+    if (!isWindows) {
+      mkdirSync(`${dir}/locked`);
+      chmodSync(`${dir}/locked`, 0);
+      states["locked/x"] = "unknown"; // what is there cannot be told
+      mkdirSync(`${dir}/listless`);
+      chmodSync(`${dir}/listless`, 0o311);
+      states["listless/x"] = "absent"; // entered, not listed: a stat tells
+    }
+    try {
+      const names = Object.keys(states);
+      const gone = names.filter((name) => states[name] === "absent" || states[name] === "unknown");
+      const listed = await Promise.all(
+        gone.map(async (name) => [
+          name,
+          (await cases.ask(dir, ["status", "--porcelain", "--ignored", "--", name]))?.toString(),
+          (await cases.ask(dir, ["ls-files", "--error-unmatch", "--", name]))?.length,
+        ]),
+      );
+      expect(listed, "git: [name, status, ls-files]").toEqual(gone.map((name) => [name, "", 0]));
+      const repository = cases.repository(dir);
+      const paths = names.map((name) => `${dir}/${name}`);
+      for (const ignored of [false, true]) {
+        const ours = repository.statusSync(paths, { ignored });
+        expect(Object.fromEntries(names.map((name, i) => [name, ours[i]])), `ignored: ${ignored}`).toEqual(states);
+        expect(await repository.status(paths, { ignored })).toEqual(ours);
+      }
+    } finally {
+      if (!isWindows) {
+        chmodSync(`${dir}/locked`, 0o755);
+        chmodSync(`${dir}/listless`, 0o755);
+      }
+    }
   });
 });

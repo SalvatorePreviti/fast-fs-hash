@@ -716,7 +716,7 @@ describe("GitRepository.status", () => {
       "out/gone.txt": "clean",
       "out/deep/b.txt": "clean",
       "out/new.txt": "untracked",
-      "out/nowhere.txt": "unknown",
+      "out/nowhere.txt": "absent",
       "out/deep": "tracked",
     };
 
@@ -882,7 +882,8 @@ describe("GitRepository.status", () => {
     git(decomposed, "add", "-A");
     git(decomposed, "config", "core.precomposeUnicode", "true");
     // git status -- é.txt: "?? é.txt", the entry spelled otherwise naming another file to git for macOS
-    expect(statuses(decomposed, [nfc])).toEqual({ [nfc]: process.platform === "darwin" ? "untracked" : "unknown" });
+    // elsewhere no file and no entry has that name: git lists nothing, ls-files --error-unmatch fails
+    expect(statuses(decomposed, [nfc])).toEqual({ [nfc]: process.platform === "darwin" ? "untracked" : "absent" });
     if (process.platform === "darwin") {
       expect(statuses(decomposed, [nfd])).toEqual({ [nfd]: "untracked" });
     }
@@ -1254,7 +1255,7 @@ describe("GitRepository.status", () => {
     });
   });
 
-  it("answers unknown for what git ls-files --others does not list, a pruned worktree, and a file it cannot stat", () => {
+  it("answers unknown for what git ls-files --others does not list, a pruned worktree, and a file it cannot stat; absent where nothing is", () => {
     const dir = repo({ "a.txt": "one\n", "locked/b.txt": "one\n" });
     mkdirSync(join(dir, "n"));
     git(join(dir, "n"), "init", "-q");
@@ -1296,7 +1297,7 @@ describe("GitRepository.status", () => {
       }).toEqual({
         dir: {
           "new.txt": "untracked",
-          "gone.txt": "unknown",
+          "gone.txt": "absent",
           n: "unknown",
           "n/x.txt": "unknown",
           "locked/b.txt": isWindows ? "clean" : "unknown", // Windows: chmod leaves the folder readable
@@ -1364,7 +1365,7 @@ describe("GitRepository.status", () => {
         "linked/folder-only": "untracked",
         "link.log": "ignored",
         "out/sub": "unknown",
-        "none.log": "unknown",
+        "none.log": "absent",
       },
       async: [...Object.values(answers), "ignored"],
       git: Object.fromEntries(Object.entries(answers).filter(([, state]) => /^(?:ignored|untracked)$/.test(state))),

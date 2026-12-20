@@ -55,10 +55,11 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_STATUS_UNKNOWN = 6;
   inline constexpr uint8_t GIT_STATUS_TRACKED = 7;  // no entry of its own, entries below it: git ls-files lists them
   inline constexpr uint8_t GIT_STATUS_IGNORED = 8;  // untracked, left out by git's ignore rules
-  inline constexpr uint8_t GIT_STATUS_RETYPED = 9;  // GitEntryJudge's: modified, from a file to a symlink or back
+  inline constexpr uint8_t GIT_STATUS_ABSENT = 9;  // neither on disk nor in the index
+  inline constexpr uint8_t GIT_STATUS_RETYPED = 10;  // GitEntryJudge's: modified, from a file to a symlink or back
   inline constexpr uint8_t GIT_STATUS_NESTED =
-    10;  // GitEntryJudge's: a folder with a .git is there, git_nested_head_'s to tell
-  inline constexpr uint8_t GIT_STATUS_DENIED = 11;  // GitEntryJudge's: the user may not look, git names it in an error
+    11;  // GitEntryJudge's: a folder with a .git is there, git_nested_head_'s to tell
+  inline constexpr uint8_t GIT_STATUS_DENIED = 12;  // GitEntryJudge's: the user may not look, git names it in an error
 
   /** What a failed stat says, `kind` git_failed_kind_'s. */
   inline constexpr uint8_t git_failed_status_(GitEntryKind kind) noexcept {
@@ -243,8 +244,9 @@ namespace fast_fs_hash {
     std::unordered_map<std::string_view, Folder> folders_;
   };
 
-  /** Untracked for a file or symlink git ls-files --others lists at `path`, else unknown. `enters(folder)`: false of a
-   *  nested repository. `holder`: no regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
+  /** Untracked for a file or symlink git ls-files --others lists at `path`, absent where nothing is there (its name or
+   *  a folder on its way missing, or a file on its way), else unknown. `enters(folder)`: false of a nested repository.
+   *  `holder`: no regular file, so index entries may lie below it (GIT_STATUS_TRACKED). */
   template <typename Enters>
   inline uint8_t git_status_untracked_(
     const std::string & top,
@@ -260,17 +262,27 @@ namespace fast_fs_hash {
       return GIT_STATUS_UNKNOWN;
     }
     const DWORD attributes = ::GetFileAttributesW(wide.c_str());
-    holder = attributes == INVALID_FILE_ATTRIBUTES ||
-      (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
-    const uint8_t link = attributes == INVALID_FILE_ATTRIBUTES ? 2 : git_win_link_(wide, attributes);
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+      holder = true;
+      const DWORD error = ::GetLastError();
+      // ERROR_DIRECTORY: a file on the way where a folder is named
+      return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_DIRECTORY
+        ? GIT_STATUS_ABSENT
+        : GIT_STATUS_UNKNOWN;
+    }
+    holder = (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
+    const uint8_t link = git_win_link_(wide, attributes);
     if (link == 2 || (link == 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)) {
       return GIT_STATUS_UNKNOWN;  // a folder, a junction too (a link to one is a link: git lists it), or unreadable
     }
 #else
     struct stat st{};
-    const bool absent = ::lstat(path.c_str(), &st) != 0;
-    holder = absent || !S_ISREG(st.st_mode);  // a file answers as itself; any other kind may stand where entries lie
-    if (absent || (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))) {
+    if (::lstat(path.c_str(), &st) != 0) {
+      holder = true;
+      return errno == ENOENT || errno == ENOTDIR ? GIT_STATUS_ABSENT : GIT_STATUS_UNKNOWN;
+    }
+    holder = !S_ISREG(st.st_mode);  // a file answers as itself; any other kind may stand where entries lie
+    if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
       return GIT_STATUS_UNKNOWN;  // a folder, or a FIFO or socket: git lists neither as untracked
     }
 #endif
@@ -908,6 +920,45 @@ namespace fast_fs_hash {
     std::optional<GitConversions> conversions_;  // once a file's content must tell
   };
 
+  /** diff.orderFile as git diff and git status take it (diff.c git_diff_ui_config), which read its file once they list
+   *  a change (diffcore_order). */
+  struct GitOrderFile {
+    std::optional<std::string> path;  // the file to read; '' too, which git fails to read
+    bool fails = false;  // git fails at an entry: a bare one, one whose stat fails, or one only git expands
+
+    GitOrderFile() = default;
+
+    /** By the entries of `settings`, a relative path taken from `folder`. */
+    GitOrderFile(const GitSettings & settings, const std::string & folder) {
+      for (const auto & [key, value] : settings.entries.list) {
+        if (key == "diff.orderfile") {
+          this->take(value, folder);
+        }
+      }
+    }
+
+    /** Takes an entry of `value`; past one git fails at, none. */
+    void take(const std::optional<std::string> & value, const std::string & folder) {
+      if (this->fails) {
+        return;
+      }
+      GitReads reads;
+      std::optional<std::string> named = value ? git_core_file_(&*value, std::string(), folder, reads) : std::nullopt;
+      this->fails = !named;
+      this->path = named && (value->empty() || !named->empty()) ? std::move(named) : std::nullopt;  // else unset
+    }
+
+    /** Whether git fails reading the file, where it reads one. */
+    bool unread() const {
+      if (!this->path) {
+        return false;
+      }
+      std::string text;
+      const GitFileRead got = git_read_(*this->path, text);
+      return got != GitFileRead::READ && !git_null_device_(got, *this->path);
+    }
+  };
+
   /** The status of the index's `entry`, whose `path` another repository has a say in: a submodule's, or one of a file
    *  (GIT_STATUS_NESTED). `folders`: what the folders above say. */
   using GitStatusElsewhere = std::function<
@@ -934,6 +985,7 @@ namespace fast_fs_hash {
     }
     const std::string & top = settings->spelled;
     const std::string & gitDir = settings->place->gitDir;
+    const GitOrderFile order(*settings, settings->top);
     const GitConfig & config = settings->config;
     const size_t oidSize = settings->oidSize();
     const bool fold = config.ignoreCase == 1;
@@ -1080,6 +1132,32 @@ namespace fast_fs_hash {
     }
     GitIgnoreRules & rules = indexed ? *indexed : *settings->rules;
     const uint64_t call = rules.begin();
+    // A path with no entry of its own: untracked, absent, tracked (entries below it) or unknown, by the index and disk
+    const auto unlisted = [&](const std::string & path, const std::string & rel) {
+      for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1)) {
+        const auto above = range(rel.substr(0, slash));
+        if (
+          !above.empty() && ((fold ? above.back() : above.front()).entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK &&
+          !(fold && holding.contains(std::string_view(rel).substr(0, slash)))  // entries lie there in another case
+        ) {
+          return GIT_STATUS_UNKNOWN;  // a submodule's file: its own index's
+        }
+        const auto folder = range(rel.substr(0, slash + 1));
+        if (!folder.empty() && (folder.front().entry.mode() >> 12) == GIT_MODE_TYPE_FOLDER) {
+          return GIT_STATUS_UNKNOWN;  // under a sparse index's folder: only its tree object names its files
+        }
+      }
+      bool holder = false;
+      // git enters a nested repository whose folder the index has files of, by the rules of this one alone
+      const auto enters = [&](const std::string & folder) {
+        return git_nested_(folder, gitDir) == GitNested::NO ||
+          holding.contains(std::string_view(folder).substr(top.size() + 1));
+      };
+      // `rel` is composed as git composes what it is asked and what it reads from disk: an entry, or a rule, of
+      // another normalization names another file to git as well
+      const uint8_t code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
+      return holder && holding.contains(rel) ? GIT_STATUS_TRACKED : code;  // as git ls-files lists the entries below it
+    };
 
     for (size_t i = 0; i < paths.size(); ++i) {
       const std::string & path = paths[i];
@@ -1096,45 +1174,22 @@ namespace fast_fs_hash {
       if (folders[i] && std::ranges::none_of(found, [](const GitStatusEntry & named) {
             return (named.entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK;
           })) {
-        out[i] = holding.contains(rel) ? GIT_STATUS_TRACKED : GIT_STATUS_UNKNOWN;  // `x/` names no file
+        // `x/` names no file: a folder's state, or none
+        out[i] = holding.contains(rel)               ? GIT_STATUS_TRACKED
+          : unlisted(path, rel) == GIT_STATUS_ABSENT ? GIT_STATUS_ABSENT
+                                                     : GIT_STATUS_UNKNOWN;
         continue;
       }
       if (found.empty()) {
-        uint8_t code = GIT_STATUS_UNTRACKED;
-        for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1)) {
-          const auto above = range(rel.substr(0, slash));
-          if (
-            !above.empty() && ((fold ? above.back() : above.front()).entry.mode() >> 12) == GIT_MODE_TYPE_GITLINK &&
-            !(fold && holding.contains(std::string_view(rel).substr(0, slash)))  // entries lie there in another case
-          ) {
-            code = GIT_STATUS_UNKNOWN;  // a submodule's file: its own index's
-            break;
-          }
-          const auto folder = range(rel.substr(0, slash + 1));
-          if (!folder.empty() && (folder.front().entry.mode() >> 12) == GIT_MODE_TYPE_FOLDER) {
-            code = GIT_STATUS_UNKNOWN;  // under a sparse index's folder: only its tree object names its files
-            break;
-          }
-        }
-        if (code == GIT_STATUS_UNTRACKED) {
-          bool holder = false;
-          // git enters a nested repository whose folder the index has files of, by the rules of this one alone
-          const auto enters = [&](const std::string & folder) {
-            return !git_nested_(folder, gitDir) || holding.contains(std::string_view(folder).substr(top.size() + 1));
-          };
-          // `rel` is composed as git composes what it is asked and what it reads from disk: an entry, or a rule, of
-          // another normalization names another file to git as well
-          code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
-          if (holder && holding.contains(rel)) {
-            code = GIT_STATUS_TRACKED;  // as git ls-files lists the entries below it
-          } else if (ignored && code == GIT_STATUS_UNTRACKED) {
-            const uint8_t answer = rules.of(path, call, false);
-            code = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
-              : answer == GIT_IGNORED_NO     ? GIT_STATUS_UNTRACKED
+        const uint8_t code = unlisted(path, rel);
+        if (ignored && code == GIT_STATUS_UNTRACKED) {
+          const uint8_t answer = rules.of(path, call, false);
+          out[i] = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
+            : answer == GIT_IGNORED_NO       ? GIT_STATUS_UNTRACKED
                                              : GIT_STATUS_UNKNOWN;
-          }
+        } else {
+          out[i] = code;
         }
-        out[i] = code;
         continue;
       }
       if (std::ranges::any_of(found, [](const GitStatusEntry & named) {
@@ -1161,6 +1216,16 @@ namespace fast_fs_hash {
         : code == GIT_STATUS_DENIED                    ? GIT_STATUS_UNKNOWN
         : code == GIT_STATUS_MODIFIED && judge.touched ? GIT_STATUS_CLEAN
                                                        : code;
+    }
+    // git diff of a path fails at a diff.orderFile entry, and on its file where the path has a change
+    std::optional<bool> unread;  // read once, where a change asks
+    for (uint8_t & code : out) {
+      const bool changed = code == GIT_STATUS_MODIFIED || code == GIT_STATUS_ADDED || code == GIT_STATUS_DELETED ||
+        code == GIT_STATUS_UNMERGED;
+      if (order.fails ? changed || code == GIT_STATUS_CLEAN : changed && order.path) {
+        unread = order.fails || unread.value_or(order.unread());
+        code = *unread ? GIT_STATUS_UNKNOWN : code;
+      }
     }
   }
 

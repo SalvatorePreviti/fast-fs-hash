@@ -79,8 +79,8 @@ describe.each([
       "out/s/b": "clean",
       "out/s/t/c": "clean",
       "far/z": "clean",
-      "out/gone": "unknown",
-      "out/s/gone": "unknown",
+      "out/gone": "absent",
+      "out/s/gone": "absent",
       "out/s": "tracked",
       out: "tracked",
     });
@@ -102,7 +102,7 @@ describe.each([
       "out/s/new": "untracked",
       "out/n.log": "ignored",
       "far/z": "clean",
-      "out/a/below": "unknown",
+      "out/a/below": "absent", // through a file
     } as const;
     await cases.expectStates(dir, after, { ignored: true });
     await expectIndex(dir);
@@ -246,7 +246,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     const names = "far/z\0p/a/1\0p/a/b/2\0p/f\0p/in/x\0p/z/3\0top\0";
     const replaced = await cases.expectTracked(dir);
     expect(replaced).toEqual(["far/other", ...names.split("\0").slice(1, -1)]);
-    expect(all()).toEqual([`${replaced.join("\0")}\0`, "unknown", "clean"]);
+    expect(all()).toEqual([`${replaced.join("\0")}\0`, "absent", "clean"]); // far/z: no entry in the tree replaced
     expect(all({ ...cases.env, GIT_NO_REPLACE_OBJECTS: "1" })).toEqual([names, "clean", "clean"]);
     cases.git(dir, "replace", "-d", out);
     expect(await cases.ask(dir, ["ls-files"], { ...cases.env, GIT_REPLACE_REF_BASE: "refs/other/" })).not.toBeNull();
@@ -573,7 +573,7 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     cases.git(dir, "status");
     rmSync(`${dir}/e`, { recursive: true });
     cases.git(dir, "rm", "-q", "--cached", "d/a");
-    const last = { "d/a": "untracked", "d/u": "ignored", "e/y": "unknown" } as const;
+    const last = { "d/a": "untracked", "d/u": "ignored", "e/y": "absent" } as const;
     await cases.expectStates(dir, last, { ignored: true });
     await expectIndex(dir);
   });

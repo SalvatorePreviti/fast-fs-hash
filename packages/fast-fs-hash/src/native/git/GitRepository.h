@@ -82,7 +82,7 @@ namespace fast_fs_hash {
      *  tells. */
     bool opens(uint16_t command = 0) const noexcept {
       return !this->entries.failed && !this->misplaced && this->entries.opens(this->config.version) &&
-        !this->entries.refusals.any(command);
+        !this->entries.refusals.any(command, this->entries.formatOnly());
     }
 
     /** The folder of the refs all work trees share. */
@@ -181,7 +181,7 @@ namespace fast_fs_hash {
      *  value unsure, or a ref storage that an include may ask for the branch has a folder, by the whole config. */
     bool takes(const GitSettings & settings, uint16_t command) {
       return settings.opens(command) &&
-        ((!settings.entries.refusals.unsure(command) && !settings.refs) ||
+        ((!settings.entries.refusals.unsure(command, settings.entries.formatOnly()) && !settings.refs) ||
          this->openWhole(GitConfigFiles::ALL, command) != nullptr);
     }
 
@@ -578,8 +578,13 @@ namespace fast_fs_hash {
         dirs.commonDir = dirs.refs;
       }
       dirs.objects = this->env.objects ? inRoot_(place, *this->env.objects) : dirs.commonDir + "/objects";
-      return git_has_stores_(dirs.objects, dirs.commonDir + "/refs", reads) ? std::optional(std::move(dirs))
-                                                                            : std::nullopt;
+      if (git_has_stores_(dirs.objects, dirs.commonDir + "/refs", reads)) [[likely]] {
+        return dirs;
+      }
+      if (dirs.pointed && git_common_dir_dies_(dirs.refs, reads)) {
+        reads.setLarge();
+      }
+      return std::nullopt;
     }
 
     /** The innermost repository at or above the root, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). The

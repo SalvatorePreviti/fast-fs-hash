@@ -109,7 +109,7 @@ namespace fast_fs_hash {
   inline bool git_head_(const GitSettings & settings, std::string & oid) {
     GitRefStore refs(settings);
     GitResolvedRef head = refs.resolve("HEAD");
-    if (refs.failed() || (head.kind == GitRefValue::Kind::ABSENT && !settings.refs)) {
+    if (refs.failed() || (head.kind == GitRefValue::Kind::ABSENT && !settings.refs && !settings.reftable)) {
       return false;
     }
     oid = head.kind == GitRefValue::Kind::OID ? std::move(head.oid) : std::string();
@@ -782,7 +782,7 @@ namespace fast_fs_hash {
     GitDiffConfig config{.bigFile = settings->config.bigFileThreshold};
     bool myers = true;
     const std::string & folder = side == GitDiffSide::WORK_TREE ? settings->top : settings->startedIn();
-    std::optional<std::string> orderPath;  // the last entry's file to read: '' too, which git fails to read
+    GitOrderFile order;
     for (const auto & [key, value] : settings->entries.list) {
       if (key == "diff.algorithm") {
         const auto is = [&](std::string_view word) {
@@ -794,12 +794,10 @@ namespace fast_fs_hash {
       } else if (key == "diff.indentheuristic") {
         config.indentHeuristic = git_config_truth_(value).value_or(false);
       } else if (key == "diff.orderfile") {
-        GitReads reads;
-        std::optional<std::string> path = value ? git_core_file_(&*value, std::string(), folder, reads) : std::nullopt;
-        if (!path) {
-          return std::nullopt;  // its stat fails, or only git expands it
+        order.take(value, folder);
+        if (order.fails) {
+          return std::nullopt;
         }
-        orderPath = value->empty() || !path->empty() ? std::move(path) : std::nullopt;  // else unset
       } else if (key == "diff.submodule" && value) {
         if (*value == "short") {
           config.submodule = GitDiffSubmodule::SHORT;
@@ -816,8 +814,8 @@ namespace fast_fs_hash {
     // Beside the index git hashes a racy file for its blob (reuse_worktree_file) and judges or hashes the work tree's:
     // on a threshold it cannot read it fails at one of them, too often to tell which
     config.unread = config.unread || (side != GitDiffSide::REVISION && !config.bigFile);
-    if (orderPath) {
-      git_diff_order_(*orderPath, config);
+    if (order.path) {
+      git_diff_order_(*order.path, config);
     }
     return config;
   }
