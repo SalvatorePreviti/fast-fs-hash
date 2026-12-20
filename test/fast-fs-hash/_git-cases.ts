@@ -852,9 +852,12 @@ function withHunks(records: string, patch: string): string {
   for (let i = 0; i + 1 < fields.length;) {
     const status = fields[i]!;
     const end = i + (/^[RC]/.test(status) ? 3 : 2);
+    const name = fields[end - 1]!;
     out += fields.slice(i, end).join("\0") + "\0";
     i = end;
-    for (const text of parts.slice(part, (part += status === "T" ? 2 : 1))) {
+    // git prints no part for a record whose sides it finds equal (a stat alone changed, diff.autoRefreshIndex false)
+    for (let n = status === "T" ? 2 : 1; n > 0 && part < parts.length && partOf(parts[part]!, name); --n) {
+      const text = parts[part++]!;
       for (const line of text.split("\n")) {
         const head = /^@@ -\S+ \+\S+ @@/.exec(line);
         if (head !== null) {
@@ -864,6 +867,12 @@ function withHunks(records: string, patch: string): string {
     }
   }
   return out;
+}
+
+/** Whether the patch's `part` is of the file `name`: told by its diff --git line, unless git quotes the name there. */
+function partOf(part: string, name: string): boolean {
+  const head = part.slice(0, part.indexOf("\n"));
+  return !head.startsWith("diff --git ") || head.endsWith(`"`) || head.endsWith(` b/${name}`);
 }
 
 /** A work tree of git worktree list, its lines each ended by a NUL. */

@@ -182,9 +182,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const listed = ["M modified", "M same", "M second", "M touched"];
     expect(await every(dir)).toEqual(listed);
     cases.git(dir, "config", "diff.autoRefreshIndex", "false"); // git then lists what only another stat tells apart
-    expect(cases.repository(dir).diffSync({ format: "name-status" })?.toString()).toBe(
-      listed.map((line) => `${line.replace(" ", "\0")}\0`).join(""),
-    );
+    expect(await every(dir)).toEqual(["M modified", "M only-touched", "M same", "M second", "M touched"]);
   });
 
   it("gives added files their id once git has looked for renames, which takes a deleted one", async () => {

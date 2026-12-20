@@ -1,6 +1,7 @@
-import { writeFileSync } from "node:fs";
+import { readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases, INDEX } from "./_git-cases";
@@ -8,6 +9,28 @@ import { GitCases, INDEX } from "./_git-cases";
 const cases = new GitCases("git-cases-diff-sides");
 
 afterAll(() => cases.clean());
+
+const FORMS: readonly GitDiffOptions[] = [
+  { format: "raw" },
+  { format: "name-status" },
+  { format: "numstat" },
+  { format: "raw-numstat" },
+  { format: "hunks" },
+];
+
+/** Every file of `dir` but git's own as old as `seconds`: git then trusts the stat its index takes of it. */
+function age(dir: string, seconds = 1_600_000_000): void {
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    const file = join(entry.parentPath, entry.name);
+    if (entry.isFile() && !`${file.replaceAll("\\", "/")}/`.includes("/.git/")) {
+      utimesSync(file, seconds, seconds);
+    }
+  }
+}
+
+/** Expects git's answer in each of FORMS for `options`, and gives it, one per form. */
+const every = (dir: string, options: GitDiffOptions = {}, root = dir) =>
+  cases.expectForms(dir, options, FORMS, { root });
 
 /** git diff --cached of no revision, in raw, numstat or name-status, as GitRepository.diff to the index writes it. */
 const cached = async (dir: string, flags: readonly string[]) =>
@@ -39,5 +62,43 @@ describe("GitRepository.diff against the index without a revision", () => {
     expect(repository.diffSync({ to: INDEX })?.toString()).toBe(git);
     expect(await cached(dir, ["--raw", "--merge-base"])).toBeNull(); // no HEAD to take a merge base of
     expect(repository.diffSync({ to: INDEX, mergeBase: true })).toBeNull();
+  });
+});
+
+describe("GitRepository.diff against the work tree: what git lists", () => {
+  it("lists a file whose stat alone changed where diff.autoRefreshIndex is false, of no id, counted as no change", async () => {
+    const dir = cases.repo({ a: "a\n", b: "b\n", c: "c\n" });
+    cases.puts(dir, { b: "x\n" });
+    age(dir);
+    cases.git(dir, "add", "b");
+    cases.git(dir, "update-index", "--refresh");
+    utimesSync(join(dir, "a"), 1_600_000_100, 1_600_000_100); // its content HEAD's, its stat another
+    utimesSync(join(dir, "b"), 1_600_000_100, 1_600_000_100); // its content the index's
+    expect((await every(dir))[1]).toBe("M\0b\0");
+    cases.git(dir, "config", "diff.autoRefreshIndex", "false");
+    const [raw, names, numstat, , hunks] = await every(dir);
+    expect(raw).toMatch(/^:100644 100644 \w+ 0{40} M\0a\0:100644 100644 \w+ 0{40} M\0b\0$/);
+    expect(names).toBe("M\0a\0M\0b\0");
+    expect(numstat).toBe("1\t1\tb\0");
+    expect(hunks).toBe("M\0a\0M\0b\0@@ -1 +1 @@\n");
+    await every(dir, { renames: true, untracked: true });
+    expect((await every(dir, { to: INDEX }))[1]).toBe("M\0b\0"); // the index alone: no stat
+  });
+
+  it("lists a file added with --intent-to-add then marked unchanged as the index has it, whatever is on disk", async () => {
+    for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+      const dir = cases.repo({ a: "1\n", gone: "g\n" });
+      cases.puts(dir, { empty: "", full: "x\n" });
+      cases.git(dir, "add", "-N", "empty", "full");
+      cases.git(dir, "rm", "-q", "--cached", "gone");
+      cases.git(dir, "add", "-N", "gone"); // over HEAD's file
+      cases.git(dir, "update-index", flag, "empty", "full", "gone");
+      const [raw, , numstat] = await every(dir);
+      expect(raw, flag).toMatch(
+        / e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 A\0empty\0.* e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 A\0full\0.* M\0gone\0$/,
+      );
+      expect(numstat, flag).toBe("0\t0\tempty\x000\t0\tfull\x000\t1\tgone\0");
+      await every(dir, { renames: true });
+    }
   });
 });

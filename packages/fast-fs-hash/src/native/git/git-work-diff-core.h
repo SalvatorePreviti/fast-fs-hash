@@ -76,6 +76,7 @@ namespace fast_fs_hash {
     /** The answer into `out`, `config` git diff's; false where only git can tell. */
     bool run(std::string & out, const GitDiffConfig & config) {
       this->config_ = git_diff_counts_(this->options_.format) ? &config : nullptr;
+      this->refreshes_ = config.refreshes;
       if (!this->work_.gather()) {
         return false;
       }
@@ -355,7 +356,13 @@ namespace fast_fs_hash {
       // One git add --intent-to-add made, or unmerged, stands for the file on disk alone
       const bool alone = entry.intended() || entry.stage != 0;
       const GitIndexTable::Entry * const old = alone ? nullptr : &entry;
-      if (letter == 'D') {
+      if (letter == ' ' && entry.intended()) {
+        // assume-unchanged or skip-worktree: git takes the entry as it is, of the id an intent to add gave it
+        GitDiffRecord & record = this->add_(name, staged, nullptr);
+        record.toMode = entry.mode;
+        record.status = git_diff_status_(record.fromMode, record.toMode);
+        std::memcpy(record.to, entry.oid, this->work_.objects().oidSize);
+      } else if (letter == 'D') {
         this->addGone_(name, staged, old);
       } else if (letter == GitChanges::NESTED) {
         this->addMoved_(name, staged, old);
@@ -376,7 +383,7 @@ namespace fast_fs_hash {
         letter == GitChanges::TOUCHED && !this->replaced_(entry.oid) &&
         (staged == nullptr || !this->replaced_(staged->from))
       ) {
-        if (staged != nullptr) {
+        if (staged != nullptr || !this->refreshes_) {
           this->addUnnamed_(name, staged, old, entry.mode, entry.oid);
           if (this->config_ != nullptr) {
             const auto record = static_cast<uint32_t>(this->changes_.list.size() - 1);
@@ -495,7 +502,7 @@ namespace fast_fs_hash {
         const std::string_view name = entry.text();
         others(&name);
         const bool both = isStaged(name);
-        if (both || letter != ' ') {
+        if (both || letter != ' ' || (entry.intended() && entry.stage == 0)) {
           this->addTracked_(entry, letter, both ? &*nextStaged : nullptr);
         }
         nextStaged += both ? 1 : 0;
@@ -621,7 +628,9 @@ namespace fast_fs_hash {
         record.disk = true;
         record.unnamed = true;
         if (st.other && one && git_is_empty_blob_(record.from, oidSize)) [[unlikely]] {
-          return true;  // of no size, it is empty to git, which fails at what else it would read there
+          return this->alike_(
+            file, record
+          );  // of no size, it is empty to git, which fails at what else it would read there
         }
         if (st.other || !one || (!file.compared && !converts)) {
           record.status = git_diff_status_(record.fromMode, mode);
@@ -651,7 +660,7 @@ namespace fast_fs_hash {
         this->step_ == Step::COMPARE &&
         std::memcmp(blob.oid, this->work_.objects().store->real(record.from), oidSize) == 0
       ) {
-        return true;
+        return this->alike_(file, record);
       }
       std::memcpy(record.to, blob.oid, oidSize);
       record.unnamed = record.unnamed && this->step_ != Step::NAME;
@@ -682,6 +691,18 @@ namespace fast_fs_hash {
       }
       record.fromKnown = from.size == (record.disk ? size : to.size);
       record.toKnown = converts || record.fromKnown;
+      return true;
+    }
+
+    /** readFile_'s answer for a file whose content is the old side's: no change, but where git keeps a pair its stat
+     *  alone changed (diff.autoRefreshIndex false), one of the old side's content that git shows no id of. */
+    bool alike_(File & file, GitDiffRecord & record) {
+      if (!this->refreshes_) {
+        record.status = git_diff_status_(record.fromMode, record.toMode);
+        std::memcpy(record.to, record.from, GIT_OID_MAX);
+        record.disk = false;
+        file.counted = true;
+      }
       return true;
     }
 
@@ -806,6 +827,7 @@ namespace fast_fs_hash {
     GitChanges & work_;
     GitDiffRecords changes_;
     const GitDiffConfig * config_ = nullptr;  // run()'s, where lines are counted
+    bool refreshes_ = true;  // run()'s GitDiffConfig::refreshes
     std::unordered_set<std::string> retaken_;  // findRetaken_'s
     std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
     std::vector<File> files_;

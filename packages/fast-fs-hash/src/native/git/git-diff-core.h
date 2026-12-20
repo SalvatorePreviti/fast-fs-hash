@@ -67,6 +67,7 @@ namespace fast_fs_hash {
     bool indentHeuristic = true;
     GitDiffSubmodule submodule = GitDiffSubmodule::SHORT;
     bool unread = false;  // git fails at the first content it reads, of a file or of a blob: at a `filter.*` value
+    bool refreshes = true;  // diff.autoRefreshIndex: against the work tree, a file of another stat alone is no change
   };
 
   /** What git diff compares a tree with: each value is the JS side's number for it. */
@@ -717,6 +718,8 @@ namespace fast_fs_hash {
           return value && git_config_is_word_(*value, word);
         };
         myers = is("myers") || is("default");
+      } else if (key == "diff.autorefreshindex") {
+        config.refreshes = git_config_truth_(value).value_or(false);
       } else if (key == "diff.indentheuristic") {
         config.indentHeuristic = git_config_truth_(value).value_or(false);
       } else if (key == "diff.orderfile") {
