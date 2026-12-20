@@ -931,18 +931,22 @@ namespace fast_fs_hash {
    * it rests on: hold() then leaves none out. */
   class GitReads {
    public:
-    /** git_read_'s. */
+    /** git_read_'s, of a file that counts: too large, it is large(). */
     GitFileRead read(const std::string & path, std::string & out, bool noFollow = false) {
-      const GitFileRead got =
-        git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
+      const GitFileRead got = this->tryRead(path, out, noFollow);
       this->large_ = this->large_ || got == GitFileRead::LARGE;
       return got;
+    }
+
+    /** As read(), of a file that may be nothing of git's: the caller tells whether one too large counts (setLarge). */
+    GitFileRead tryRead(const std::string & path, std::string & out, bool noFollow) {
+      return git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
     }
 
     /** Whether a file read was too large, so that only git can tell what rests on these. */
     bool large() const noexcept { return this->large_; }
 
-    /** As for a file read() found too large: one past a limit of git's own, on which it fails. */
+    /** As for a file read() found too large. */
     void setLarge() noexcept { this->large_ = true; }
 
     /** The stamp of what `path` leads to, a folder's too. */
@@ -1082,25 +1086,24 @@ namespace fast_fs_hash {
     bool large_ = false;
   };
 
+  enum class GitHead : uint8_t { NONE, HEAD, LARGE };
+
   /** Whether git takes `head` for a HEAD: it names a ref or an object (setup.c validate_headref); what it holds into
-   *  `kept`, empty of a symlink. */
-  inline bool git_is_head_(const std::string & head, GitReads & reads, std::string & kept) {
+   *  `kept`, empty of a symlink. LARGE: too large to tell, which counts only of a folder that is a repository else. */
+  inline GitHead git_is_head_(const std::string & head, GitReads & reads, std::string & kept) {
 #ifndef _WIN32
-    if (const GitFileRead got = reads.read(head, kept, true); got != GitFileRead::READ) {
-      kept.clear();
-      return got == GitFileRead::OTHER && reads.link(head).starts_with("refs/");
-    }
+    static constexpr bool NO_FOLLOW = true;
 #else
-    if (reads.read(head, kept) != GitFileRead::READ) {
-      kept.clear();
-      return false;
-    }
+    static constexpr bool NO_FOLLOW = false;
 #endif
-    if (!kept.starts_with("ref:")) {
-      return git_is_oid_(kept);
+    if (const GitFileRead got = reads.tryRead(head, kept, NO_FOLLOW); got != GitFileRead::READ) {
+      kept.clear();
+      const bool named = NO_FOLLOW && got == GitFileRead::OTHER && reads.link(head).starts_with("refs/");
+      return got == GitFileRead::LARGE ? GitHead::LARGE : named ? GitHead::HEAD : GitHead::NONE;
     }
-    const size_t ref = kept.find_first_not_of(" \t\n\r", 4);
-    return ref != std::string::npos && kept.compare(ref, 5, "refs/") == 0;
+    const size_t ref = kept.starts_with("ref:") ? kept.find_first_not_of(" \t\n\r", 4) : 0;
+    const bool told = ref == 0 ? git_is_oid_(kept) : ref != std::string::npos && kept.compare(ref, 5, "refs/") == 0;
+    return told ? GitHead::HEAD : GitHead::NONE;
   }
 
   /** Whether git can search the folders `objects` and `refs`, without which it takes nothing for a repository. */
@@ -1112,7 +1115,7 @@ namespace fast_fs_hash {
    *  objects and refs. */
   inline bool git_is_directory_(const std::string & gitDir, const std::string & commonDir, GitReads & reads) {
     std::string head;
-    return git_is_head_(gitDir + "/HEAD", reads, head) &&
+    return git_is_head_(gitDir + "/HEAD", reads, head) == GitHead::HEAD &&
       git_has_stores_(commonDir + "/objects", commonDir + "/refs", reads);
   }
 

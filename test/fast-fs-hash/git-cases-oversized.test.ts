@@ -159,6 +159,24 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     rmSync(`${inner}/.git/HEAD`);
   });
 
+  it.each(["d/e", "d"])("finds the repository above a HEAD past 512 MiB that is no repository's, from %s", (below) => {
+    const dir = cases.repo({ a: "1\n", "d/e/f": "1\n" });
+    const root = `${dir}/${below}`;
+    const answers = (git: GitRepository) => [git.infoSync()?.top, git.trackedSync()?.toString(), git.logSync()?.length];
+    const told = [dir, "a\0d/e/f\0", 1];
+    const kept = open(root);
+    expect(answers(kept)).toEqual(told);
+    writeSparse(`${dir}/d/HEAD`, TOO_LONG, "ref: refs/heads/main\n");
+    expect(cases.git(root, "rev-parse", "--show-toplevel")).toBe(dir);
+    expect(answers(open(root))).toEqual(told);
+    expect(answers(kept)).toEqual(told);
+    mkdirSync(`${dir}/d/objects`);
+    expect(answers(open(root))).toEqual(told);
+    mkdirSync(`${dir}/d/refs`); // now it may be one, as its HEAD says
+    expect(open(root).infoSync()).toBeNull();
+    rmSync(`${dir}/d/HEAD`);
+  });
+
   it("takes git's own limits: 1 MiB for a .git file, 100 MiB for ignore and attribute files", async () => {
     const dir = cases.repo({ a: "1\n" });
     const linked = `${dir}-linked`;
