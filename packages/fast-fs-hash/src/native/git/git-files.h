@@ -7,6 +7,7 @@
 
 #include "core/NonCopyable.h"
 #include "core/includes.h"
+#include "io/FfshFile.h"
 #include "io/path-spelling.h"
 
 #include <algorithm>
@@ -249,7 +250,21 @@ namespace fast_fs_hash {
     ABSENT,  // told apart on POSIX alone, as DENIED
     DENIED,
     OTHER,  // a folder, a device, with `noFollow` a symlink, or a failure
+    LARGE,  // past GIT_READ_MAX: left unread
   };
+
+  /** The most read at once of a small file of git's own, which names no limit but for rules and a `.git` file. No real
+   *  one comes near, and its size must size no allocation: past it only git can tell. */
+  inline constexpr uint64_t GIT_READ_MAX = uint64_t{512} << 20;
+  /** The longest text in UTF-8 that a V8 string holds on every platform: v8::String::kMaxLength on 32 bits, in UTF-16
+   *  units, which a UTF-8 text has no more of than bytes. */
+  inline constexpr size_t GIT_TEXT_STRING_MAX = (size_t{1} << 28) - 16;
+  /** The most read of one line of packed-refs or a reflog, files of any size read in pieces. Git holds a line as long
+   * as memory does, but writes none near it: a ref's name is a path's length, a reflog's message a command's argument.
+   */
+  inline constexpr uint64_t GIT_LINE_MAX = uint64_t{16} << 20;
+  /** Git fails on a `.git` file larger than this (setup.c read_gitfile_raw). */
+  inline constexpr size_t GIT_DOT_GIT_MAX = size_t{1} << 20;
 
   /** What an index holds in place of a file that does not open. */
   enum class GitIndexCopy : uint8_t {
@@ -279,6 +294,9 @@ namespace fast_fs_hash {
     std::wstring w;
     if (!s.present || !git_wide_(path, w)) {
       return GitFileRead::OTHER;
+    }
+    if (s.size > GIT_READ_MAX) [[unlikely]] {
+      return GitFileRead::LARGE;
     }
     std::FILE * f = ::_wfopen(w.c_str(), L"rb");
     if (!f) {
@@ -312,6 +330,10 @@ namespace fast_fs_hash {
     const GitFileStamp fileStamp = ::fstat(fd, &st) == 0 ? git_stamp_of_(st) : GitFileStamp();
     if (stamp != nullptr) {
       *stamp = fileStamp;
+    }
+    if (fileStamp.present && fileStamp.size > GIT_READ_MAX) [[unlikely]] {
+      ::close(fd);
+      return GitFileRead::LARGE;
     }
     bool ok = fileStamp.present;
     char buf[4096];
@@ -946,9 +968,27 @@ namespace fast_fs_hash {
    * it rests on: hold() then leaves none out. */
   class GitReads {
    public:
-    /** git_read_'s. */
+    /** git_read_'s; one too large makes large(). */
     GitFileRead read(const std::string & path, std::string & out, bool noFollow = false) {
+      const GitFileRead got = this->tryRead(path, out, noFollow);
+      this->large_ = this->large_ || got == GitFileRead::LARGE;
+      return got;
+    }
+
+    /** As read(), but one too large leaves large() as it was: a HEAD, which its first bytes judge (git_is_head_). */
+    GitFileRead tryRead(const std::string & path, std::string & out, bool noFollow) {
       return git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
+    }
+
+    /** Whether a file read was too large, so that only git can tell what rests on these. */
+    bool large() const noexcept { return this->large_; }
+
+    /** As for a file read() found too large: one past a limit of git's own, on which it fails. */
+    void setLarge() noexcept { this->large_ = true; }
+
+    /** The stamp of the regular file `path`, as read() takes it, without reading it: for one read in pieces. */
+    GitFileStamp file(const std::string & path, bool noFollow) {
+      return this->answer_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp;
     }
 
     /** The stamp of what `path` leads to, a folder's too. */
@@ -1085,27 +1125,48 @@ namespace fast_fs_hash {
 
     std::vector<Asked> asked_;
     uint64_t begun_ = git_now_();
+    bool large_ = false;
   };
 
-  /** Whether git takes `head` for a HEAD: it names a ref or an object (setup.c validate_headref); what it holds into
-   *  `kept`, empty of a symlink. */
+  /** The most of a HEAD git reads to tell whether it is one (setup.c validate_headref). */
+  inline constexpr size_t GIT_HEAD_TOLD = 255;
+
+  /** The first bytes of the regular file `path` into `out`, at most `size`: how many; -1 when it cannot be read. For a
+   *  file git judges by its start alone, too large to read whole. */
+  inline int64_t git_read_start_(const std::string & path, char * out, size_t size) {
+    FfshFile file = FfshFile::open_regular(path.c_str());
+    return file ? file.pread_at_most(out, size, 0) : -1;
+  }
+
+  /** Whether git takes a HEAD that starts with `start` for one: "ref:", spaces, then "refs/", or an object id. */
+  inline bool git_is_head_start_(std::string_view start) noexcept {
+    start = start.substr(0, GIT_HEAD_TOLD);
+    if (!start.starts_with("ref:")) {
+      return git_is_oid_(start);
+    }
+    const size_t ref = start.find_first_not_of(" \t\n\r", 4);
+    return ref != std::string_view::npos && start.substr(ref).starts_with("refs/");
+  }
+
+  /** Whether git takes `head` for a HEAD, by its first bytes as git (setup.c validate_headref); what it holds into
+   *  `kept`, empty of a symlink and of one too large to read whole, which each call that asks reads itself. */
   inline bool git_is_head_(const std::string & head, GitReads & reads, std::string & kept) {
 #ifndef _WIN32
-    if (const GitFileRead got = reads.read(head, kept, true); got != GitFileRead::READ) {
-      kept.clear();
-      return got == GitFileRead::OTHER && reads.link(head).starts_with("refs/");
-    }
+    static constexpr bool NO_FOLLOW = true;
 #else
-    if (reads.read(head, kept) != GitFileRead::READ) {
-      kept.clear();
-      return false;
-    }
+    static constexpr bool NO_FOLLOW = false;
 #endif
-    if (!kept.starts_with("ref:")) {
-      return git_is_oid_(kept);
+    const GitFileRead got = reads.tryRead(head, kept, NO_FOLLOW);
+    if (got == GitFileRead::READ) {
+      return git_is_head_start_(kept);
     }
-    const size_t ref = kept.find_first_not_of(" \t\n\r", 4);
-    return ref != std::string::npos && kept.compare(ref, 5, "refs/") == 0;
+    kept.clear();
+    if (got == GitFileRead::LARGE) [[unlikely]] {
+      char start[GIT_HEAD_TOLD];
+      const int64_t read = git_read_start_(head, start, sizeof(start));
+      return read > 0 && git_is_head_start_({start, static_cast<size_t>(read)});
+    }
+    return NO_FOLLOW && got == GitFileRead::OTHER && reads.link(head).starts_with("refs/");
   }
 
   /** Whether git can search the folders `objects` and `refs`, without which it takes nothing for a repository. */

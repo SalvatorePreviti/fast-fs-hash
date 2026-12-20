@@ -75,7 +75,11 @@ namespace fast_fs_hash {
       return bare;
     }
     std::string text;
-    if (git_read_(place.commonDir + "/config.worktree", text) != GitFileRead::READ) {
+    const GitFileRead got = git_read_(place.commonDir + "/config.worktree", text);
+    if (got == GitFileRead::LARGE) [[unlikely]] {
+      return std::nullopt;
+    }
+    if (got != GitFileRead::READ) {
       return false;
     }
     const GitConfigList entries = git_config_list_(text);
@@ -100,13 +104,23 @@ namespace fast_fs_hash {
     tree.branch = std::move(head.target);
   }
 
-  /** The linked work tree recorded at `record`, below `commonDir`, the real one; none where git leaves it out. */
+  /** The linked work tree recorded at `record`, below `commonDir`, the real one; none where git leaves it out, `told`
+   *  false where only git can tell. */
   inline std::optional<GitWorktree> git_linked_worktree_(
-    const GitSettings & settings, GitRefStore & store, const std::string & commonDir, const std::string & record
+    const GitSettings & settings,
+    GitRefStore & store,
+    const std::string & commonDir,
+    const std::string & record,
+    bool & told
   ) {
     std::string text;
     const std::string folder = commonDir + record;
-    if (!git_read_file_(folder + "/gitdir", text, false, nullptr) || text.empty()) {
+    const auto read = [&](const char * name) {
+      const GitFileRead got = git_read_(folder + name, text);
+      told = told && got != GitFileRead::LARGE;
+      return got == GitFileRead::READ;
+    };
+    if (!read("/gitdir") || text.empty()) {
       return std::nullopt;
     }
     GitWorktree tree;
@@ -117,7 +131,7 @@ namespace fast_fs_hash {
     std::string dotGit = leadsTo(GIT_SPACE);
     // To prune, git drops line ends alone.
     tree.prunable = text.find_first_not_of("\r\n") == std::string::npos || !git_exists_(leadsTo("\r\n"));
-    if (git_read_file_(folder + "/locked", text, false, nullptr)) {
+    if (read("/locked")) {
       const size_t start = std::min(text.find_first_not_of(GIT_SPACE), text.size());
       tree.locked = text.substr(start, text.find_last_not_of(GIT_SPACE) + 1 - start);
     }
@@ -165,10 +179,16 @@ namespace fast_fs_hash {
         })) {
       return std::nullopt;
     }
+    bool told = true;
     for (const std::string & name : names) {
-      if (std::optional<GitWorktree> tree = git_linked_worktree_(*settings, store, commonDir, records + "/" + name)) {
+      if (
+        std::optional<GitWorktree> tree = git_linked_worktree_(*settings, store, commonDir, records + "/" + name, told)
+      ) {
         trees.push_back(std::move(*tree));
       }
+    }
+    if (!told) [[unlikely]] {
+      return std::nullopt;
     }
     const auto sort = [&trees](bool foldCase) {
       std::sort(trees.begin() + 1, trees.end(), [foldCase](const GitWorktree & a, const GitWorktree & b) {
@@ -186,8 +206,11 @@ namespace fast_fs_hash {
       }
     }
     std::string out;
-    const auto field = [&out](std::string_view text) {
-      out.append(text.substr(0, text.find('\0'))).push_back('\0');
+    bool fits = true;  // each field a string: a longer path or lock reason is a null of ours
+    const auto field = [&out, &fits](std::string_view text) {
+      text = text.substr(0, text.find('\0'));
+      fits = fits && text.size() <= GIT_TEXT_STRING_MAX;
+      out.append(text).push_back('\0');
     };
     for (const GitWorktree & tree : trees) {
       field(tree.path);
@@ -199,7 +222,7 @@ namespace fast_fs_hash {
       field(marks);
       field(tree.locked.value_or(std::string()));
     }
-    return store.failed() || !git_is_utf8_(out) ? std::nullopt : std::optional(std::move(out));
+    return store.failed() || !fits || !git_is_utf8_(out) ? std::nullopt : std::optional(std::move(out));
   }
 
 }  // namespace fast_fs_hash

@@ -11,6 +11,7 @@
 #include "git/git-reftable-core.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -45,18 +46,17 @@ namespace fast_fs_hash {
     return hex;
   }
 
-  /** What a loose ref's file holds, to its first NUL, or of a longer one the start (`whole` false); BROKEN with the id
-   *  it starts with. */
-  inline GitRefValue git_loose_value_(std::string_view text, bool whole, size_t hexSize) {
+  /** What a loose ref whose whole file is `text` holds, as git (refs/files-backend.c files_read_raw_ref,
+   *  parse_loose_ref_contents): the end trimmed, which no NUL lets it pass, the text taken to its first NUL; BROKEN
+   * with the id it starts with. */
+  inline GitRefValue git_loose_value_(std::string_view text, size_t hexSize) {
     GitRefValue value;
     const size_t end = text.find('\0');
-    whole = whole || end != std::string_view::npos;
-    text = text.substr(0, end);
-    text = text.substr(0, text.find_last_not_of(GIT_SPACE) + 1);
+    text = end != std::string_view::npos ? text.substr(0, end) : text.substr(0, text.find_last_not_of(GIT_SPACE) + 1);
     if (text.starts_with("ref:")) {
       const size_t start = text.find_first_not_of(GIT_SPACE, 4);
-      value.kind = whole ? GitRefValue::Kind::SYMBOLIC : GitRefValue::Kind::BROKEN;
-      value.text = !whole || start == std::string_view::npos ? std::string_view() : text.substr(start);
+      value.kind = GitRefValue::Kind::SYMBOLIC;
+      value.text = start == std::string_view::npos ? std::string_view() : text.substr(start);
     } else {
       if (!git_take_oid_(text, hexSize, value.text)) {
         value.text.clear();
@@ -65,6 +65,128 @@ namespace fast_fs_hash {
       value.kind = ends && !value.text.empty() ? GitRefValue::Kind::OID : GitRefValue::Kind::BROKEN;
     }
     return value;
+  }
+
+  /** The start of a loose ref's file that decides what it holds, but for a `ref:` with no NUL in it. */
+  inline constexpr size_t GIT_LOOSE_READ = 4096;
+
+  /** git_loose_value_ of a loose ref's whole file: its first GIT_LOOSE_READ bytes, a `ref:` with no NUL in them reading
+   * on where `regular()` holds (else BROKEN: no end), whitespace alone leaving their answer, else BROKEN. `read` as
+   * read(2), its errno into `error` (0: none; the answer then empty). */
+  template <typename Read, typename Regular>
+  GitRefValue git_loose_read_(Read && read, Regular && regular, size_t hexSize, int & error) {
+    error = 0;
+    char start[GIT_LOOSE_READ];
+    const int64_t got = read(start, sizeof(start));  // short: the end of a regular file
+    if (got < 0) [[unlikely]] {
+      error = errno != 0 ? errno : EIO;
+      return {};
+    }
+    const auto length = static_cast<size_t>(got);
+    const std::string_view text(start, length);
+    if (length == sizeof(start) && text.starts_with("ref:") && text.find('\0') == std::string_view::npos) [[unlikely]] {
+      if (!regular()) {
+        return {.kind = GitRefValue::Kind::BROKEN};
+      }
+      char rest[GIT_LOOSE_READ];
+      for (int64_t more; (more = read(rest, sizeof(rest))) != 0;) {
+        if (more < 0) [[unlikely]] {
+          error = errno != 0 ? errno : EIO;
+          return {};
+        }
+        if (std::string_view(rest, static_cast<size_t>(more)).find_first_not_of(GIT_SPACE) != std::string_view::npos) {
+          return {.kind = GitRefValue::Kind::BROKEN};
+        }
+      }
+    }
+    return git_loose_value_(text, hexSize);
+  }
+
+  /** A loose ref's file as git's refs_resolve_ref_unsafe takes it: its value, ABSENT where git finds the ref missing
+   * (no file, a file in place of a folder above it, a folder); `elsewhere`: git then looks in packed-refs, as it does
+   * not past a file above it or a link; `failed`: an error git fails on. */
+  struct GitLooseFile {
+    GitRefValue value;
+    bool elsewhere = false;
+    bool failed = false;
+  };
+
+  /** The loose ref in the file `path`, opened and read: a link to a ref's name (`follow` false) is SYMBOLIC to it, as
+   *  git's files backend reads one, else the file it leads to. */
+  inline GitLooseFile git_loose_open_(const std::string & path, size_t hexSize, bool follow) {
+    GitLooseFile out;
+    int error = 0;
+#ifndef _WIN32
+    const int noFollow = follow ? 0 : O_NOFOLLOW;
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | noFollow);  // a FIFO never blocks
+    const bool link = fd < 0 && !follow && (errno == ELOOP || errno == EMLINK);
+    if (link) {
+      char to[PATH_MAX];
+      const ssize_t size = ::readlink(path.c_str(), to, sizeof(to));
+      const std::string_view target(to, size < 0 ? 0 : static_cast<size_t>(size));
+      if (git_ref_link_(target)) {
+        out.value = {.kind = GitRefValue::Kind::SYMBOLIC, .text = std::string(target)};
+        return out;
+      }
+      fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    }
+    if (fd < 0) {
+      error = errno;
+      out.elsewhere = !link && error == ENOENT;
+      out.failed = error != ENOENT && error != ENOTDIR && error != ELOOP && error != ENAMETOOLONG;
+      out.value.kind = error == ELOOP ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT;
+      return out;
+    }
+    out.value = git_loose_read_(
+      [fd](char * to, size_t size) {
+        ssize_t got = 0;
+        do {
+          got = ::read(fd, to, size);
+        } while (got < 0 && errno == EINTR);
+        return static_cast<int64_t>(got);
+      },
+      [fd] {
+        struct stat st{};
+        return ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+      },
+      hexSize,
+      error
+    );
+    ::close(fd);
+    if (error == EISDIR) {  // a folder: read(2) tells
+      out.elsewhere = !link;
+      return out;
+    }
+#else
+    FfshFile file = FfshFile::open_regular(path.c_str());
+    if (!file) {
+      const GitEntryKind kind = git_entry_kind_(path);  // a folder, or none: what stands above tells
+      GitEntryKind above = kind;
+      for (std::string at = path; above == GitEntryKind::GONE && at.find('/') != std::string::npos;) {
+        at.resize(at.rfind('/'));
+        above = git_entry_kind_(at);
+      }
+      out.elsewhere = above != GitEntryKind::FILE;
+      out.failed = kind != GitEntryKind::GONE && kind != GitEntryKind::FOLDER;
+      out.value.kind = out.failed ? GitRefValue::Kind::BROKEN : GitRefValue::Kind::ABSENT;
+      return out;
+    }
+    size_t at = 0;
+    out.value = git_loose_read_(
+      [&](char * to, size_t size) {
+        const int64_t got = file.pread_at_most(to, size, at);
+        at += got > 0 ? static_cast<size_t>(got) : 0;
+        return got;
+      },
+      [] {
+        return true;
+      },  // open_regular opened a regular file
+      hexSize,
+      error
+    );
+#endif
+    out.failed = error != 0;
+    return out;
   }
 
   /** The git directories that hold the refs a work tree sees. */

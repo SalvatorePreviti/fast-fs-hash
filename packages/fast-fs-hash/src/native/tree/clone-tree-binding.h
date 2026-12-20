@@ -8,7 +8,7 @@
 
 namespace fast_fs_hash {
 
-  /** The arguments into `options`; false with a TypeError thrown. */
+  /** The arguments into `options`; false with an exception pending: a TypeError, or what a getter threw. */
   static bool clone_read_options_(const Napi::CallbackInfo & info, CloneTreeOptions & options) {
     const auto env = info.Env();
     if (
@@ -29,9 +29,9 @@ namespace fast_fs_hash {
     }
     options.exclude = count_globs_(arg_string_array_(info[2]));
     options.sharing = info[3].IsUndefined() ? CloneSharing::WHERE_POSSIBLE
-      : info[3].ToBoolean().Value()         ? CloneSharing::REQUIRED
+      : arg_true_(info[3])                  ? CloneSharing::REQUIRED
                                             : CloneSharing::NEVER;
-    return true;
+    return !env.IsExceptionPending();  // a getter of exclude threw
   }
 
   /** cloneTreeSync(from, to, excludeGlobs[], copyOnWrite) → { skipped } */

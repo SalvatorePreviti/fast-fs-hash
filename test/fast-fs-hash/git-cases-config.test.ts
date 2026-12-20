@@ -647,6 +647,21 @@ describe("GitRepository.config", () => {
     await cases.expectStates(dir, { f: "clean" }, { env: parameters("core.bare=true") });
   });
 
+  it("takes onbranch: by an unborn branch below a branch's file, which git finds missing", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "branch", "a");
+    cases.git(dir, "symbolic-ref", "HEAD", "refs/heads/a/b"); // refs/heads/a is a file: a/b is no file below it
+    cases.puts(`${dir}/.git`, { "on-ab": "[on]\nab = 1\n" });
+    cases.git(dir, "config", "includeIf.onbranch:a/b.path", "on-ab");
+    const kept = cases.repository(dir);
+    kept.configSync();
+    const entries = await cases.configEntries(dir);
+    expect(valuesOf(entries, "on.ab")).toEqual(["1"]);
+    expect([cases.repository(dir).configSync(), kept.configSync()]).toEqual([entries, entries]);
+    await cases.expectRefs(dir, ["HEAD", "refs/heads/a", "refs/heads/a/b"]);
+    expect(kept.refsSync(["HEAD"])).toEqual([{ name: "HEAD", oid: null, target: "refs/heads/a/b" }]);
+  });
+
   it.runIf(gitIs(45)).each([
     ["files", ["--ref-format=files"]],
     ["a reftable", ["--ref-format=reftable"]],

@@ -4,6 +4,8 @@
  * @module
  */
 
+import { constants } from "node:buffer";
+
 import type {
   NativeGitChangesArgs,
   NativeGitConfigFiles,
@@ -21,6 +23,7 @@ import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitRepositoryEnv, GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
+import { linesOf, refListOf, refsOf, worktreesOf } from "./git-records";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -120,7 +123,6 @@ const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
 
 const DEFAULT_PREFIX = "refs/";
-const WORKTREE_FIELDS = 5;
 
 function infoOf(info: NativeGitInfo | null): GitRepositoryInfo | null {
   if (info === null) {
@@ -146,55 +148,6 @@ function ignoredOf(codes: string): (boolean | null)[] {
     ignored.push(code === 2 ? null : code === 1);
   }
   return ignored;
-}
-
-/** The ref of one native line, not empty. */
-function refOf(line: string): GitRef {
-  const name = line.indexOf(" ") + 1;
-  const target = line.indexOf(" ", name);
-  return {
-    name: target < 0 ? line.slice(name) : line.slice(name, target),
-    oid: name === 1 ? null : line.slice(0, name - 1),
-    target: target < 0 ? null : line.slice(target + 1),
-  };
-}
-
-function refsOf(text: string | null): (GitRef | null)[] | null {
-  return (
-    text
-      ?.split("\n")
-      .slice(0, -1)
-      .map((line) => (line === "" ? null : refOf(line))) ?? null
-  );
-}
-
-function refListOf(text: string | null): GitRef[] | null {
-  return text?.split("\n").slice(0, -1).map(refOf) ?? null;
-}
-
-function worktreesOf(text: string | null): GitWorktree[] | null {
-  if (text === null) {
-    return null;
-  }
-  const fields = text.split("\0");
-  const trees: GitWorktree[] = [];
-  for (let i = 0; i + WORKTREE_FIELDS <= fields.length; i += WORKTREE_FIELDS) {
-    const marks = fields[i + 3]!;
-    trees.push({
-      path: fields[i]!,
-      head: fields[i + 1] || null,
-      branch: fields[i + 2] || null,
-      bare: marks.includes("b"),
-      detached: marks.includes("d"),
-      locked: marks.includes("l") ? fields[i + 4]! : null,
-      prunable: marks.includes("p"),
-    });
-  }
-  return trees;
-}
-
-function linesOf(bytes: Buffer | null): string[] | null {
-  return bytes?.toString("latin1").split("\n").slice(0, -1) ?? null;
 }
 
 /** Of a line of resolve() or read() without an object. */
@@ -286,6 +239,15 @@ function askedOf(
   return [folders, pathspecs];
 }
 
+function prefixOf(options: GitRefListOptions | undefined): string {
+  refusePath(options, "prefix");
+  const prefix: unknown = options?.prefix ?? DEFAULT_PREFIX;
+  if (typeof prefix !== "string") {
+    throw new TypeError("expected prefix to be a string");
+  }
+  return prefix;
+}
+
 function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFiles {
   const local = options?.local;
   return local === "worktree" ? 2 : local ? 1 : 0;
@@ -360,6 +322,12 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. Not
  *   judged: how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a `diff.orderFile` git cannot
  *   read.
+ * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
+ *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
+ *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
+ *   `packed-refs` are read at any size memory holds. Git's own limits are followed: it refuses a `.git` file over
+ *   1 MiB, and passes over a `.gitignore` or `.gitattributes` of 100 MiB or more. `worktrees` is null too where a
+ *   work tree's path or lock reason is longer than 2^28 − 16 bytes, V8's longest string on 32 bits.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
@@ -712,16 +680,12 @@ export class GitRepository {
    * `HEAD` is not among them. `null` as {@link refs}.
    */
   public async refList(options?: GitRefListOptions): Promise<GitRef[] | null> {
-    refusePath(options, "prefix");
-    const prefix = options?.prefix ?? DEFAULT_PREFIX;
-    return refListOf(await gitRefList(this.#native, prefix));
+    return refListOf(await gitRefList(this.#native, prefixOf(options)));
   }
 
   /** {@link refList} on the JS thread. */
   public refListSync(options?: GitRefListOptions): GitRef[] | null {
-    refusePath(options, "prefix");
-    const prefix = options?.prefix ?? DEFAULT_PREFIX;
-    return refListOf(gitRefListSync(this.#native, prefix));
+    return refListOf(gitRefListSync(this.#native, prefixOf(options)));
   }
 
   /**
@@ -965,16 +929,14 @@ export class GitRepository {
    * them. `null` as {@link mergeBases}, and where a listed ref's commit is damaged.
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
-    refusePath(options, "prefix");
-    const refs = await gitMergedInto(this.#native, options?.prefix ?? DEFAULT_PREFIX, revision);
-    return refListOf(refs && refs.toString());
+    const refs = await gitMergedInto(this.#native, prefixOf(options), revision);
+    return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
   /** {@link mergedInto} on the JS thread. */
   public mergedIntoSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
-    refusePath(options, "prefix");
-    const refs = gitMergedIntoSync(this.#native, options?.prefix ?? DEFAULT_PREFIX, revision);
-    return refListOf(refs && refs.toString());
+    const refs = gitMergedIntoSync(this.#native, prefixOf(options), revision);
+    return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {

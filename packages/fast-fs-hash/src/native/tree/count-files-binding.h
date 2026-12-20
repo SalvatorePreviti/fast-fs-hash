@@ -39,6 +39,9 @@ namespace fast_fs_hash {
       .onlyFiles = arg_bool_(info, 5),
       .skipHidden = arg_bool_(info, 6),
     };
+    if (env.IsExceptionPending()) [[unlikely]] {
+      return env.Undefined();  // reading an argument threw
+    }
     CountFilesResult result;
     count_files_run(dirs, opts, result);
     return Napi::Number::New(env, static_cast<double>(result.count));
@@ -92,6 +95,9 @@ namespace fast_fs_hash {
       .bytes = arg_bool_(info, 8),
       .diskBytes = arg_bool_(info, 9),
     };
+    if (env.IsExceptionPending()) [[unlikely]] {
+      return env.Undefined();  // reading an argument threw
+    }
     DirStatsResult result;
     dir_stats_run(AddonData::get(env)->pool, dirs, opts, result);
     return dir_stats_object(env, result, opts.bytes);

@@ -858,21 +858,20 @@ namespace fast_fs_hash {
 
   /** What the loose ref in the file `path` holds; `follow`: a link is the file it leads to, for a watcher's stamps. */
   inline GitRefValue git_read_loose_(GitReads & reads, const std::string & path, size_t hexSize, bool follow) {
-    std::string text;
-    GitFileRead got = reads.read(path, text, !follow);
+    // The stamps hold() checks again, as the reader below asks: the file, of a link the name it holds and the file it
+    // leads to, and what stands in place of no file
+    bool present = reads.file(path, !follow).present;
 #ifndef _WIN32
-    if (std::string target = got == GitFileRead::OTHER ? reads.link(path) : std::string(); !target.empty()) {
-      if (git_ref_link_(target)) {
-        return {.kind = GitRefValue::Kind::SYMBOLIC, .text = std::move(target)};
-      }
-      got = reads.read(path, text);
+    if (const std::string target = present || follow ? std::string() : reads.link(path); !target.empty()) {
+      present = git_ref_link_(target) || reads.file(path, false).present;
     }
 #endif
-    if (got == GitFileRead::READ) {
-      return git_loose_value_(text, true, hexSize);
+    if (!present) {
+      reads.stat(path);
+      reads.kind(path);
     }
-    const bool absent = git_is_absent_(got, path) || reads.kind(path) == GitEntryKind::FOLDER;
-    return {.kind = absent ? GitRefValue::Kind::ABSENT : GitRefValue::Kind::BROKEN};
+    GitLooseFile got = git_loose_open_(path, hexSize, follow);
+    return got.failed ? GitRefValue{.kind = GitRefValue::Kind::BROKEN} : std::move(got.value);
   }
 
   /** The branch HEAD leads to, born or not; empty: detached, another ref or a broken one. By loose refs a watcher goes
@@ -1355,6 +1354,10 @@ namespace fast_fs_hash {
     if (reads.read(path, text) != GitFileRead::READ || !text.starts_with("gitdir: ")) {
       return path;
     }
+    if (text.size() > GIT_DOT_GIT_MAX) [[unlikely]] {
+      reads.setLarge();
+      return path;
+    }
     std::string named = text.substr(8);
     git_trim_line_ends_(named);
     return git_absolute_(named) ? named : path.substr(0, path.rfind('/') + 1) + named;
@@ -1395,8 +1398,8 @@ namespace fast_fs_hash {
     std::string commonDir;
     git_top_dirs_(folder, reads, gitDir, commonDir);
     std::string text;
-    if (git_stamp_(git, false).present && !git_read_file_(git, text, false, nullptr)) {
-      return true;  // git errs on this side
+    if (git_stamp_(git, false).present && !reads.large() && !git_read_file_(git, text, false, nullptr)) {
+      return true;  // git errs on this side, but not of one too large
     }
     return git_is_directory_(gitDir, commonDir, reads) && (own.empty() || git_realpath_(git) != git_realpath_(own));
   }

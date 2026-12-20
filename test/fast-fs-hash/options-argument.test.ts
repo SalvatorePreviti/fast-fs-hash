@@ -1,4 +1,17 @@
-import { GitRepository, watch, Watcher } from "fast-fs-hash";
+import { existsSync, utimesSync } from "node:fs";
+
+import {
+  cloneTree,
+  cloneTreeSync,
+  FileHashCache,
+  findNearestFile,
+  findNearestFileSync,
+  GitRepository,
+  pruneFiles,
+  pruneFilesSync,
+  watch,
+  Watcher,
+} from "fast-fs-hash";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
@@ -83,6 +96,133 @@ describe("a call whose options name the path", () => {
     expect((await repository.diff(null))?.toString()).toMatch(modified);
     // @ts-expect-error deliberate wrong type
     expect(repository.changesSync(null)?.toString()).toBe(" M a\0");
+  });
+
+  it.each([[Symbol("x")], [5], [{}], [{ toString: undefined }]])(
+    "throws a TypeError for a prefix that is %s, never listing every ref",
+    async (prefix) => {
+      const repository = new GitRepository();
+      // @ts-expect-error deliberate wrong type
+      const options: { prefix: string } = { prefix };
+      expect(() => repository.refListSync(options)).toThrow(TypeError);
+      await expect(repository.refList(options)).rejects.toThrow(TypeError);
+      expect(() => repository.mergedIntoSync("HEAD", options)).toThrow(TypeError);
+      await expect(repository.mergedInto("HEAD", options)).rejects.toThrow(TypeError);
+    },
+  );
+
+  it("throws or answers for a Symbol in place of any text, node going on", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    // @ts-expect-error deliberate wrong type
+    const symbol: string = Symbol("x");
+    const git = new GitRepository({ root: dir, env: cases.env });
+    expect(() => new GitRepository({ root: symbol })).toThrow(TypeError);
+    expect(() => git.statusSync([symbol])).toThrow(TypeError);
+    await expect(git.status([symbol])).rejects.toThrow(TypeError);
+    expect(() => git.isIgnoredSync([symbol])).toThrow(TypeError);
+    expect(() => git.attributeSync([symbol], "text")).toThrow(TypeError);
+    expect(() => git.attributeSync([`${dir}/a`], symbol)).toThrow(TypeError);
+    await expect(git.attribute([`${dir}/a`], symbol)).rejects.toThrow(TypeError);
+    expect(git.refsSync([symbol, "HEAD"])).toEqual([null, expect.objectContaining({ name: "HEAD" })]);
+    expect(await git.refs([symbol])).toEqual([null]);
+    expect(git.resolveSync([symbol, "HEAD"])).toEqual([null, expect.any(String)]);
+    expect(git.readSync([symbol])).toEqual([null]);
+    for (const ask of [
+      () => git.treeSync(symbol),
+      () => git.logSync({ from: symbol }),
+      () => git.logSync({ not: [symbol] }),
+      () => git.mergeBasesSync(symbol, "HEAD"),
+      () => git.isAncestorSync("HEAD", symbol),
+      () => git.aheadBehindSync(symbol, symbol),
+      () => git.mergedIntoSync(symbol),
+      () => git.shortIdSync(symbol),
+    ]) {
+      let told: unknown;
+      try {
+        told = ask();
+      } catch (error) {
+        told = error;
+      }
+      expect([String(ask), told === null || Array.isArray(told) || told instanceof TypeError]).toEqual([
+        String(ask),
+        true,
+      ]);
+    }
+    expect(await git.log({ from: symbol })).toEqual(git.logSync({ from: symbol }));
+    expect(() => git.diffSync({ from: symbol })).toThrow(TypeError);
+    expect(() => git.diffSync({ from: "HEAD", to: symbol })).toThrow(TypeError);
+  });
+
+  it("throws what an element of a list throws, and does nothing by the rest of it", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const thrower = <T>(items: T[]) =>
+      Object.defineProperty(items, 0, {
+        get() {
+          throw new RangeError("no element");
+        },
+      });
+    const list = thrower(["a", "b"]);
+    const git = new GitRepository({ root: dir, env: cases.env });
+    expect(() => git.logSync({ from: list })).toThrow(RangeError);
+    await expect(git.log({ not: list })).rejects.toThrow(RangeError);
+    expect(() => findNearestFileSync(dir, list)).toThrow(RangeError);
+    await expect(findNearestFile(dir, list)).rejects.toThrow(RangeError);
+    utimesSync(`${dir}/a`, 1, 1);
+    expect(() => pruneFilesSync(dir, { maxAgeMs: 1, keep: list })).toThrow(RangeError);
+    await expect(pruneFiles(dir, { maxAgeMs: 1, keep: list })).rejects.toThrow(RangeError);
+    expect(existsSync(`${dir}/a`)).toBe(true);
+    expect(() => cloneTreeSync(dir, `${dir}-sync`, { exclude: list })).toThrow(RangeError);
+    expect(() => cloneTree(dir, `${dir}-async`, { exclude: list })).toThrow(RangeError);
+    expect([existsSync(`${dir}-sync`), existsSync(`${dir}-async`)]).toEqual([false, false]);
+    const cache = new FileHashCache({ cachePath: `${dir}/c.cache`, files: [`${dir}/a`] });
+    for (const payloads of ["compressedPayloads", "uncompressedPayloads"]) {
+      using session = await cache.open();
+      await expect(session.write({ [payloads]: thrower([Buffer.from("p")]) })).rejects.toThrow(RangeError);
+    }
+  });
+
+  it("rejects with what the making of an answer throws, and settles the calls after it", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const repository = cases.repository(dir);
+    Object.defineProperty(Object.prototype, "gitDir", {
+      configurable: true,
+      set() {
+        throw new RangeError("no field");
+      },
+    });
+    try {
+      const [info, tracked] = await Promise.allSettled([repository.info(), repository.tracked()]);
+      expect(info).toEqual({ status: "rejected", reason: new RangeError("no field") });
+      expect(tracked.status).toBe("fulfilled");
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "gitDir");
+    }
+    expect((await repository.info())?.top).toBe(dir);
+  });
+
+  it("rejects a watcher's getWatched with what the making of its list throws, and settles the calls after it", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const w = new Watcher({ paths: dir, onChange: () => {} });
+    onTestFinished(() => w.close());
+    await w.start().flush();
+    // Only the watcher's own list throws: every other array takes its first element as before
+    Object.defineProperty(Array.prototype, "0", {
+      configurable: true,
+      set(value: unknown) {
+        if (typeof value === "string" && value.startsWith(dir)) {
+          throw new RangeError("no element");
+        }
+        Object.defineProperty(this, "0", { value, writable: true, enumerable: true, configurable: true });
+      },
+    });
+    try {
+      const [watched, written] = await Promise.allSettled([w.getWatched(), w.writeSnapshot()]);
+      expect(watched).toEqual({ status: "rejected", reason: new RangeError("no element") });
+      expect(written.status).toBe("fulfilled");
+    } finally {
+      Reflect.deleteProperty(Array.prototype, "0");
+    }
+    expect(await w.getWatched()).toContain(`${dir}/a`);
   });
 
   it.each(["HEAD", null])("throws a TypeError for names that is %j, never finding nothing", async (names) => {

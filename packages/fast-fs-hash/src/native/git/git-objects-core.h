@@ -765,7 +765,9 @@ namespace fast_fs_hash {
 
     void addAlternatesOf_(const std::string & folder, size_t depth) {
       std::string lines;
-      if (git_read_file_(folder + "/info/alternates", lines)) {
+      const GitFileRead got = git_read_(folder + "/info/alternates", lines);
+      this->whole_ = this->whole_ && got != GitFileRead::LARGE;
+      if (got == GitFileRead::READ) {
         lines.resize(std::min(lines.find('\0'), lines.size()));  // git reads them as a C string
         this->addAlternates_(lines, '\n', folder, depth);
       }

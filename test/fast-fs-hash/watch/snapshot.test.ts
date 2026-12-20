@@ -8,6 +8,7 @@ import type { WatchBatch } from "fast-fs-hash";
 import { getWatchEventsSince, writeWatchSnapshot } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { hasHugeFiles, HUGE, writeSparse } from "../_sparse-file";
 import { tmpRoot } from "../_tmp-root";
 
 const TMP_DIR = tmpRoot("watch-snap");
@@ -56,6 +57,16 @@ describe("writeWatchSnapshot / getWatchEventsSince", () => {
     const batch = await getWatchEventsSince(dir, snap);
     expect(batch.events.length).toBe(0);
     expect(batch.overflow).toBe(false);
+  });
+
+  it.skipIf(!hasHugeFiles)("reports each file as created since a snapshot longer than memory holds", async () => {
+    const dir = freshDir();
+    writeFileSync(join(dir, "a.txt"), "a");
+    const snap = join(TMP_DIR, "huge.snap");
+    writeSparse(snap, HUGE);
+
+    const batch = await getWatchEventsSince(dir, snap);
+    expect(batch.events.map((e) => `${e.type} ${toPosix(relative(dir, e.path))}`)).toEqual(["create a.txt"]);
   });
 
   it("reports a write under every followed symlink path that reaches it", async () => {

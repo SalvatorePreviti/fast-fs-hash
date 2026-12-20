@@ -578,7 +578,9 @@ namespace fast_fs_hash {
       const std::string path = this->settings_().top + "/" + name;
       std::string text;
       if (git_entry_kind_(path) != GitEntryKind::GONE) {
-        return !git_read_file_(path, text) || modules.read(text, false);  // of a folder or a lost link git warns alone
+        const GitFileRead read = git_read_(path, text);
+        return read == GitFileRead::READ ? modules.read(text, false)
+                                         : read != GitFileRead::LARGE;  // of a folder or a lost link git warns alone
       }
       const GitIndexTable::Entry * const entry = index.copyOf(name);
       GitIndexCopy copy = this->copies_->copy(entry, name, text);
