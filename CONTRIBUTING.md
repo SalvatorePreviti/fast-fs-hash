@@ -47,6 +47,9 @@ npm run lint:fix
 npm run typecheck  # all three tsconfig projects, in parallel
 ```
 
+The commit hooks (lefthook) check and fix the staged files in a copy of the index: the fixes go into the
+index, and into a file's working copy after the commit only when the whole file was staged.
+
 ## Generated files
 
 Several files are generated and checked in; `npm run build` regenerates them and CI fails if they

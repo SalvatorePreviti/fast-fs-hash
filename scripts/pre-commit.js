@@ -1,13 +1,14 @@
 /**
- * The pre-commit job (lefthook.yml): fixes and checks the staged tree with unstaged changes set aside,
- * and stages its fixes. A partly staged file gets them in the index only and its working copy back
- * byte for byte, as lefthook's line-number restore onto a fixed file misplaced hunks.
+ * The commit hooks (lefthook.yml). pre-commit checks and fixes the staged files in a copy of the index under
+ * .git, and writes the fixes into the index only: it never writes the working copy. --post-commit then gives
+ * the fixes to the working copy of each file the user had fully staged (still its pre-fix staged content).
  */
 
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 
-import { CPP_EXTS, findClangFormat, isWin, logError, logInfo, NATIVE_DIR, ROOT_DIR } from "./lib/utils.js";
+import { CPP_EXTS, findClangFormat, logInfo, NATIVE_DIR, ROOT_DIR, VP_ENTRY } from "./lib/utils.js";
 
 const VP_EXTS = new Set([
   ".js",
@@ -24,106 +25,127 @@ const VP_EXTS = new Set([
   ".cts",
 ]);
 const NATIVE_PREFIX = `${path.relative(ROOT_DIR, NATIVE_DIR).split(path.sep).join("/")}/`;
-/** Where the set-aside changes live while the tools run: a ref, so a killed run loses nothing. */
-const BACKUP_REF = "refs/worktree/pre-commit-backup";
 
-/** Runs git in the root with literal pathspecs; throws on a non-zero exit unless `allowFail`. */
-function git(args, { input, allowFail = false } = {}) {
-  const r = spawnSync("git", args, {
-    cwd: ROOT_DIR,
-    input,
-    encoding: "utf8",
-    env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" },
-  });
-  if (r.status !== 0 && !allowFail) {
+/** Runs git in the root; throws on a non-zero exit. */
+function git(args, input) {
+  const r = spawnSync("git", args, { cwd: ROOT_DIR, input, encoding: "utf8", maxBuffer: 1 << 30 });
+  if (r.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${r.stderr.trim()}`);
   }
-  return r.status === 0 ? r.stdout : null;
+  return r.stdout;
 }
 
-/** Paths of a `-z` listing. */
-const paths = (out) => (out ? out.split("\0").filter(Boolean) : []);
+/** Fields of a `-z` listing. */
+const fields = (out) => out.split("\0").filter(Boolean);
 
-/** git with the paths on stdin, NUL-separated: no command-line length limit. */
-const gitPaths = (args, list) =>
-  list.length > 0 && git([...args, "--pathspec-from-file=-", "--pathspec-file-nul"], { input: list.join("\0") });
+/** A path inside the git directory, absolute. */
+const gitPath = (name) => path.resolve(ROOT_DIR, git(["rev-parse", "--git-path", name]).trim());
 
-/** Runs a tool to completion, output inherited; resolves true on exit 0. */
+/** The copy of the index the tools work in, and the fixes pre-commit staged: `path NUL pre-fix blob NUL fixed blob`. */
+const TREE = gitPath("pre-commit-tree");
+const FIXED = gitPath("pre-commit-fixed");
+
+/** Runs a tool to completion in the copy, output inherited, no shell; true on exit 0, false on a spawn error. */
 function run(cmd, args) {
-  const r = spawnSync(cmd, args, { cwd: ROOT_DIR, stdio: "inherit", shell: isWin });
-  return r.status === 0;
+  return spawnSync(cmd, args, { cwd: TREE, stdio: "inherit" }).status === 0;
 }
 
-/**
- * The staged files whose unstaged hunks lefthook hid before this job: lefthook keeps them in a
- * "lefthook auto backup" stash entry whose index is the current one, and restores them after.
- */
-function hiddenByLefthook(indexTree) {
-  const top = git(["log", "-g", "-1", "--format=%gs%x00%H", "refs/stash"], { allowFail: true });
-  const [subject, commit] = (top ?? "").trim().split("\0");
-  if (subject !== "lefthook auto backup" || git(["rev-parse", `${commit}^2^{tree}`]).trim() !== indexTree) {
-    return [];
-  }
-  return paths(git(["diff", "--name-only", "-z", `${commit}^2`, commit]));
-}
-
-if (git(["rev-parse", "-q", "--verify", BACKUP_REF], { allowFail: true })) {
-  logError(
-    `A killed pre-commit left your unstaged changes in ${BACKUP_REF}. Restore them with\n` +
-      `  git restore --source=${BACKUP_REF} --worktree -- . && git update-ref -d ${BACKUP_REF}`,
-  );
-  process.exit(1);
-}
-
-// A Ctrl-C stops the tools, and this process lives on to give the working copy back.
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.on(signal, () => {});
-}
-
-const staged = paths(git(["diff", "--cached", "--name-only", "-z", "--diff-filter=d"]));
-const stagedSet = new Set(staged);
-const unstaged = paths(git(["diff", "--name-only", "-z"]));
-const indexTree = git(["write-tree"]).trim();
-const partlyStaged = [...new Set([...unstaged.filter((f) => stagedSet.has(f)), ...hiddenByLefthook(indexTree)])];
-
-const backup = unstaged.length > 0 ? git(["stash", "create"]).trim() : "";
-if (backup) {
-  git(["update-ref", BACKUP_REF, backup]);
-  gitPaths(["restore", "--worktree"], unstaged);
-}
-
-let ok = false;
-try {
-  const vpFiles = staged.filter((f) => VP_EXTS.has(path.extname(f)));
-  const cppFiles = staged.filter((f) => f.startsWith(NATIVE_PREFIX) && CPP_EXTS.has(path.extname(f)));
-  ok =
-    vpFiles.length === 0 ||
-    run(path.resolve(ROOT_DIR, "node_modules/.bin/vp"), [
-      "check",
-      "--fix",
-      "--no-error-on-unmatched-pattern",
-      ...vpFiles,
-    ]);
-  if (cppFiles.length > 0) {
-    const clang = findClangFormat();
-    if (clang) {
-      ok = run(clang, ["-i", ...cppFiles]) && ok;
-    } else {
-      logInfo("clang-format not found on PATH — skipping C++ formatting");
+function preCommit() {
+  // The staged regular files and executables (no links, no submodules) the tools read: mode, blob, path.
+  const staged = new Set(fields(git(["diff", "--cached", "--name-only", "-z", "--diff-filter=d"])));
+  const entries = [];
+  for (const line of fields(git(["ls-files", "-s", "-z"]))) {
+    const [mode, blob] = line.split(" ");
+    const file = line.slice(line.indexOf("\t") + 1);
+    if (staged.has(file) && (mode === "100644" || mode === "100755")) {
+      entries.push({ mode, blob, file });
     }
   }
-  if (ok) {
-    gitPaths(["add"], staged);
+  const vpFiles = entries.filter((e) => VP_EXTS.has(path.extname(e.file)));
+  const cppFiles = entries.filter((e) => e.file.startsWith(NATIVE_PREFIX) && CPP_EXTS.has(path.extname(e.file)));
+  const clang = cppFiles.length > 0 ? findClangFormat() : null;
+  if (cppFiles.length > 0 && !clang) {
+    logInfo("clang-format not found on PATH — skipping C++ formatting");
   }
-} finally {
-  // Back to what lefthook set aside, which it restores itself; then to what this job set aside.
-  gitPaths(
-    ["restore", `--source=${indexTree}`, "--worktree"],
-    partlyStaged.filter((f) => !unstaged.includes(f)),
-  );
-  if (backup) {
-    gitPaths(["restore", `--source=${backup}`, "--worktree"], unstaged);
-    git(["update-ref", "-d", BACKUP_REF]);
+  if (vpFiles.length === 0 && !clang) {
+    return true;
+  }
+
+  fs.rmSync(TREE, { recursive: true, force: true });
+  fs.rmSync(FIXED, { force: true });
+  try {
+    git(["checkout-index", "--all", `--prefix=${TREE}${path.sep}`]);
+    fs.symlinkSync(path.resolve(ROOT_DIR, "node_modules"), path.join(TREE, "node_modules"), "junction");
+    const checked = [...vpFiles, ...(clang ? cppFiles : [])];
+    // The bytes as checked out, then as the tools left them: a file whose bytes moved is fixed.
+    const rawHashes = () =>
+      git(
+        ["hash-object", "--no-filters", "--stdin-paths"],
+        checked.map((e) => path.join(TREE, e.file)).join("\n"),
+      ).split("\n");
+    const before = rawHashes();
+    let ok =
+      vpFiles.length === 0 ||
+      run(process.execPath, [
+        VP_ENTRY,
+        "check",
+        "--fix",
+        "--no-error-on-unmatched-pattern",
+        ...vpFiles.map((e) => e.file),
+      ]);
+    if (clang) {
+      ok = run(clang, ["-i", ...cppFiles.map((e) => e.file)]) && ok;
+    }
+    if (!ok) {
+      return false;
+    }
+    const fixed = [];
+    for (const [i, hash] of rawHashes().entries()) {
+      if (hash !== before[i]) {
+        const e = checked[i];
+        fixed.push({ ...e, fixed: git(["hash-object", "-w", `--path=${e.file}`, path.join(TREE, e.file)]).trim() });
+      }
+    }
+    if (fixed.length > 0) {
+      git(["update-index", "-z", "--index-info"], fixed.map((e) => `${e.mode} ${e.fixed}\t${e.file}\0`).join(""));
+      fs.writeFileSync(FIXED, fixed.map((e) => `${e.file}\0${e.blob}\0${e.fixed}\0`).join(""));
+    }
+    return true;
+  } finally {
+    fs.rmSync(TREE, { recursive: true, force: true });
   }
 }
-process.exit(ok ? 0 : 1);
+
+function postCommit() {
+  let record;
+  try {
+    record = fields(fs.readFileSync(FIXED, "utf8"));
+  } catch {
+    return;
+  }
+  fs.rmSync(FIXED, { force: true });
+  const index = new Map(
+    fields(git(["ls-files", "-s", "-z"])).map((l) => [l.slice(l.indexOf("\t") + 1), l.split(" ")[1]]),
+  );
+  const candidates = [];
+  for (let i = 0; i + 2 < record.length; i += 3) {
+    const [file, pre, fixed] = record.slice(i, i + 3);
+    if (index.get(file) === fixed && fs.existsSync(path.join(ROOT_DIR, file))) {
+      candidates.push({ file, pre });
+    }
+  }
+  if (candidates.length === 0) {
+    return;
+  }
+  const now = git(["hash-object", "--stdin-paths"], candidates.map((c) => c.file).join("\n")).split("\n");
+  const fully = candidates.filter((c, i) => now[i] === c.pre).map((c) => c.file);
+  if (fully.length > 0) {
+    git(["checkout-index", "-f", "-z", "--stdin"], fully.join("\0"));
+  }
+}
+
+if (process.argv.includes("--post-commit")) {
+  postCommit();
+} else if (!preCommit()) {
+  process.exit(1);
+}

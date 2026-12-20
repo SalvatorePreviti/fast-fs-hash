@@ -21,6 +21,8 @@ import ansis from "ansis";
 export const ROOT_DIR = path.resolve(import.meta.dirname, "../..");
 export const SCRIPTS_DIR = path.resolve(ROOT_DIR, "scripts");
 export const NPM_DIR = path.resolve(ROOT_DIR, "npm");
+/** vp's JS entry, run with `process.execPath`: no shell, so no file name is ever parsed by one. */
+export const VP_ENTRY = path.resolve(ROOT_DIR, "node_modules/vite-plus/bin/vp");
 
 export const isCI = !!process.env.CI;
 export const isWin = process.platform === "win32";
