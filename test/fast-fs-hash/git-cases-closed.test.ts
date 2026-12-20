@@ -3,7 +3,7 @@ import { chmodSync, renameSync, unlinkSync } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { FORMATS, GitCases, onDisk } from "./_git-cases";
 
 const cases = new GitCases("git-cases-closed");
 const isWindows = process.platform === "win32";
@@ -95,7 +95,7 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
         const names = ["shut/q", "shut/in/z", "u/shut/z", "ig/q", "u/v", "new"];
         const listed = names.map((name) => cases.git(dir, "ls-files", "--others", "-z", "--", name) === `${name}\0`);
         expect(repository.statusSync(names.map((name) => `${dir}/${name}`))).toEqual(
-          listed.map((is) => (is ? "untracked" : "unknown")),
+          listed.map((is, i) => (is ? "untracked" : onDisk(`${dir}/${names[i]}`))),
         );
       }
     } finally {

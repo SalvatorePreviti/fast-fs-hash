@@ -105,6 +105,7 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "unknown",
   "tracked",
   "ignored",
+  "absent",
 ];
 
 const UNKNOWN = String.fromCharCode(GIT_STATUS_NAMES.indexOf("unknown"));
