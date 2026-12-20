@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
-import type { GitTreeOptions } from "fast-fs-hash";
+import { GitRepository, type GitTreeOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, Git, shape } from "./_git-history-repo";
@@ -336,6 +336,33 @@ describe("GitRepository.tree", () => {
     expect(() => same(dir, id, { recursive: true })).toThrow("exit 128:");
     expect(git.open(dir).treeSync(id, { recursive: true })).toBeNull();
   });
+
+  it.each(["true", "false"])("composes the names asked as git does, core.precomposeUnicode %s", (compose) => {
+    const dir = git.init(FORMATS[0]![1]);
+    const nfc = "\u{e9}";
+    const nfd = nfc.normalize("NFD");
+    const commit = "commit refs/heads/main\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
+    const files = [`${nfc}/f`, `${nfd}x/g`, `${nfc}x/h`].map((path) => `M 100644 inline ${path}\ndata 1\nx\n`);
+    git.run(dir, ["fast-import", "--quiet"], Buffer.from(commit + files.join("")));
+    git.run(dir, ["config", "core.precomposeUnicode", compose]);
+    for (const recursive of [false, true]) {
+      for (const name of [nfc, nfd, `${nfd}/`, `${nfd}/f`, `${nfd}x`, `${nfc}x`]) {
+        same(dir, "main", { recursive, folders: [name] });
+      }
+    }
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "gives null for names asked where git fails on the global config it reads them by, as git ls-tree does",
+    () => {
+      const dir = names().dir;
+      const global = `${dir}-global`;
+      writeFileSync(global, "[core\n");
+      const env = { ...git.env, GIT_CONFIG_GLOBAL: global };
+      expect(git.ask(dir, ["ls-tree", "HEAD", "--", "a"], env)).toBeNull();
+      expect(new GitRepository({ root: dir, env }).treeSync("HEAD", { folders: ["a"] })).toBeNull();
+    },
+  );
 
   it("gives null for no tree and for what is no name from the top", () => {
     const dir = names().dir;

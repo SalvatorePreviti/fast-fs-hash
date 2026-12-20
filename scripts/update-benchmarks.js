@@ -9,7 +9,7 @@
  * `--check` never benchmarks: re-running would produce different numbers every
  * time, so it validates structure instead — that every marker pair is intact
  * (they are easy to delete while hand-editing docs) and that the per-package
- * README copies match. Table contents are compared only against the previous
+ * LICENSE and NOTICES copies match. Table contents are compared only against the previous
  * run's output, when one exists.
  */
 
@@ -208,7 +208,7 @@ function runBenchmarks() {
     const data = readBenchJson("fast-fs-hash");
     if (!data) {
       if (CHECK) {
-        logInfo("No previous vitest 5 benchmark output — validating markers and package copies only.");
+        logInfo("No previous vitest 5 benchmark output — validating markers and package legal files only.");
         return null;
       }
       logError(`No previous vitest 5 benchmark output found at ${BENCH_JSON}`);
@@ -372,7 +372,7 @@ if (CHECK) {
   } else {
     logOk(`README.md: all ${MARKER_PAIRS.length} benchmark marker pairs intact`);
   }
-  // Package copies are verified by build-readme.js, which never writes under CI.
+  // The committed package copies are verified by build-readme.js, which never writes them under CI.
   process.env.CI = "true";
   if (benchData === null) {
     await runScript("build-readme.js").catch(() => {

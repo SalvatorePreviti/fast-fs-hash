@@ -68,6 +68,14 @@ export default defineConfig({
           },
         },
       },
+      {
+        // The repository's own scripts (scripts/), each in a scratch repository: no addon.
+        test: {
+          name: "scripts",
+          include: ["test/scripts/**/*.test.ts"],
+          pool: "forks",
+        },
+      },
     ],
     coverage: {
       provider: "v8",

@@ -191,6 +191,41 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     writeFileSync(`${dir}/.git/HEAD`, "ref: refs/heads/main\n");
   });
 
+  it.each([
+    [
+      "whitespace past the window its start is read in, then the name",
+      `ref:${" ".repeat(5000)}refs/heads/main\n`,
+      true,
+    ],
+    ["a name of 900 bytes, which no file can have", `ref: refs/heads/${"a".repeat(900)}\n`, false],
+    ["a name past the window", `ref: refs/heads/${"a".repeat(5000)}\n`, false],
+    ["a name past the window to a NUL", `ref: refs/heads/main${"b".repeat(5000)}\0x`, false],
+  ])("reads a ref: with %s whole, as git", async (_name, text, found) => {
+    const dir = cases.repo({ a: "1\n" });
+    writeFileSync(`${dir}/.git/refs/heads/l`, text);
+    await cases.expectRefs(dir, ["refs/heads/l"]);
+    const oid = cases.git(dir, "rev-parse", "main");
+    if (found) {
+      expect(cases.git(dir, "symbolic-ref", "refs/heads/l")).toBe("refs/heads/main");
+      expect(open(dir).refsSync(["refs/heads/l"])).toEqual([{ name: "refs/heads/l", oid, target: "refs/heads/main" }]);
+    } else {
+      // git takes no name it cannot look up for a target
+      expect(() => cases.git(dir, "symbolic-ref", "refs/heads/l")).toThrow(/No such ref/);
+      expect(open(dir).refsSync(["refs/heads/l"])).toEqual([null]);
+    }
+  });
+
+  it("reads a ref: whose name runs past any path in a file of 64 MiB as git, keeping none of it past that", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    writeSparse(`${dir}/.git/refs/heads/l`, 64 * 1024 * 1024, `ref: refs/heads/${"a".repeat(8192)}`, "x\n");
+    await cases.expectRefs(dir, ["refs/heads/l"]);
+    expect(
+      open(dir)
+        .refsSync(["refs/heads/l", "HEAD"])
+        ?.map((ref) => ref?.name ?? null),
+    ).toEqual([null, "HEAD"]);
+  });
+
   it("hangs an include on the branch a HEAD past 512 MiB names by its start, as git", async () => {
     const dir = cases.repo({ a: "1\n" });
     cases.puts(`${dir}/.git`, { "on-main": "[on]\nmain = 1\n" });
@@ -284,4 +319,27 @@ describe("GitRepository over files of sizes rare or damaged", () => {
       expect(cases.git(dir, "check-attr", "x", "a")).toBe(`a: x: ${read ? "set" : "unspecified"}`);
     }
   });
+
+  it.each([["info/exclude"], ["core.excludesFile"]])(
+    "fails with git where %s reaches git's 100 MiB, listing nothing untracked",
+    async (which) => {
+      const dir = cases.repo({ a: "1\n" });
+      writeFileSync(`${dir}/b`, "2\n");
+      const file = which === "info/exclude" ? `${dir}/.git/info/exclude` : `${dir}/.git/excludes`;
+      if (which === "core.excludesFile") {
+        cases.git(dir, "config", "core.excludesFile", file);
+      }
+      const rules = 100 * 1024 * 1024;
+      for (const [size, read] of [
+        [rules - 1, true],
+        [rules, false],
+      ] as const) {
+        writeSparse(file, size, "b\n");
+        const untracked = await cases.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"]);
+        expect([size, untracked?.toString() ?? null]).toEqual([size, read ? "" : null]);
+        expect([size, open(dir).untrackedSync()?.toString() ?? null]).toEqual([size, read ? "" : null]);
+        expect([size, open(dir).changesSync()?.toString() ?? null]).toEqual([size, read ? "" : null]);
+      }
+    },
+  );
 });

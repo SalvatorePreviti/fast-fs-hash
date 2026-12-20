@@ -332,6 +332,15 @@ describe("GitRepository.untracked", () => {
     }
   });
 
+  it("lists an ignored folder by itself where a folder asked is a prefix of its name, or it", async () => {
+    const dir = cases.repo({ ".gitignore": "ig/\n" });
+    cases.puts(dir, { "ig/x/y": "" });
+    for (const folder of ["i", "ig", "ig/"]) {
+      const [, , , ignored] = await cases.expectUntracked(dir, [folder]); // ignored, by folder
+      expect([folder, ignored]).toEqual([folder, ["ig/"]]);
+    }
+  });
+
   it("tells repositories nested in ignored folders and beside, with a commit and without", async () => {
     const dir = cases.init();
     cases.puts(dir, { ".gitignore": "ig/\n*.r\n" });

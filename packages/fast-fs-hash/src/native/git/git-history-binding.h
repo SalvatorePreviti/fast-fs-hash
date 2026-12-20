@@ -143,10 +143,26 @@ namespace fast_fs_hash {
       bool everything = false;
       uint8_t oid[GIT_OID_MAX];
       GitObject tree;
-      return names.place(git.repository(), folders, everything) &&
-        git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
-        git.revisions().peel(oid, GIT_OBJECT_TREE, tree) == GitFound::YES &&
-        GitTreeList(git.objects(), recursive, everything, folders).run(std::move(tree), out);
+      if (
+        !names.place(git.repository(), folders, everything) ||
+        git.revisions().resolve(name, oid, GitRevisions::Means::TREE) != GitFound::YES ||
+        git.revisions().peel(oid, GIT_OBJECT_TREE, tree) != GitFound::YES
+      ) {
+        return false;
+      }
+      bool precompose = false;
+#ifdef __APPLE__
+      // git for macOS composes the names by the whole config (precompose_argv_prefix)
+      if (!folders.empty()) {
+        const std::shared_ptr<const GitSettings> settings = git.repository().openWhole(GitConfigFiles::ALL);
+        if (settings == nullptr) {
+          return false;
+        }
+        precompose = settings->config.precomposeUnicode;
+      }
+#endif
+      return GitTreeList(git.objects(), recursive, everything, std::move(folders), precompose)
+        .run(std::move(tree), out);
     };
   }
 

@@ -8,24 +8,13 @@
  * pass rather than failing, so contributors without it can still lint JS/TS.
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { logError, logInfo, logOk, ROOT_DIR } from "./lib/utils.js";
+import { CPP_EXTS, findClangFormat, logError, logInfo, logOk, NATIVE_DIR, ROOT_DIR, VP_ENTRY } from "./lib/utils.js";
 
 const write = process.argv.includes("--write");
-const isWin = process.platform === "win32";
-
-const NATIVE_DIR = path.resolve(ROOT_DIR, "packages/fast-fs-hash/src/native");
-const CPP_EXTS = new Set([".h", ".hpp", ".hh", ".c", ".cc", ".cpp", ".cxx"]);
-const VP_BIN = path.resolve(ROOT_DIR, "node_modules/.bin/vp");
-
-/** First `clang-format` on PATH, or null if absent. */
-function findClangFormat() {
-  const r = spawnSync(isWin ? "where" : "which", ["clang-format"], { encoding: "utf8" });
-  return r.status === 0 ? r.stdout.split(/\r?\n/)[0].trim() || null : null;
-}
 
 /** All first-party C++ sources under src/native (vendored deps live elsewhere). */
 function collectCpp(dir, out = []) {
@@ -40,17 +29,19 @@ function collectCpp(dir, out = []) {
   return out;
 }
 
-/** Run a command to completion, inheriting stdio; resolves with its exit code (never rejects). */
+/** Run a command to completion, inheriting stdio, no shell; resolves with its exit code (never rejects). */
 function run(cmd, args) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd: ROOT_DIR, stdio: "inherit", shell: isWin });
+    const child = spawn(cmd, args, { cwd: ROOT_DIR, stdio: "inherit" });
     child.on("exit", (code) => resolve(code ?? 1));
     child.on("error", () => resolve(1));
   });
 }
 
 // vp check + clang-format run concurrently; we await both and OR their exit codes.
-const tasks = [run(VP_BIN, ["check", ...(write ? ["--fix"] : [])]).then((code) => ({ label: "vp check", code }))];
+const tasks = [
+  run(process.execPath, [VP_ENTRY, "check", ...(write ? ["--fix"] : [])]).then((code) => ({ label: "vp check", code })),
+];
 
 const clang = findClangFormat();
 if (clang) {
@@ -66,7 +57,7 @@ if (clang) {
 
 const failed = (await Promise.all(tasks)).filter((r) => r.code !== 0);
 if (failed.length > 0) {
-  logError(`lint failed: ${failed.map((f) => f.label).join(", ")}`);
+  logError(`lint failed: ${failed.map((f) => f.label).join(", ")}; npm run lint:fix formats and fixes what it can`);
   process.exit(1);
 }
 logOk(write ? "lint:fix complete" : "lint passed");

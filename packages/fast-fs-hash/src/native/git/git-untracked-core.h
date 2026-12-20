@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -58,13 +59,12 @@ namespace fast_fs_hash {
     bool added = false;  // these match as git diff matches what git add --intent-to-add made of the files
   };
 
-  /** Whether git reads `name`, a file's or with a `/` at its end a folder's, as that one from the top and no other. */
-  inline bool git_names_from_top_(const std::string & name, GitNameComposer & composer) {
+  /** `name`, a file's or with a `/` at its end a folder's, composed as git reads it; false when it is no name from the
+   *  top. */
+  inline bool git_names_from_top_(std::string & name, GitNameComposer & composer) {
     const std::string framed = "/" + name + (name.ends_with('/') ? "" : "/");
-    std::string composed = name;
     return !name.empty() && name.find('\0') == std::string::npos && framed.find("//") == std::string::npos &&
-      framed.find("/./") == std::string::npos && framed.find("/../") == std::string::npos &&
-      composer.compose(composed) && composed == name;
+      framed.find("/./") == std::string::npos && framed.find("/../") == std::string::npos && composer.compose(name);
   }
 
   /** A folder asked for, its trailing `/` dropped, as git would match it; false when it is no name from the top. */
@@ -95,6 +95,7 @@ namespace fast_fs_hash {
 
     std::string abs;  // the folder
     bool precompose = false;
+    std::optional<uint32_t> user;  // git_listable_'s, kept for the walk
 
     Outcome outcome = Outcome::READ;
     bool hasGit = false;  // in any case, as a volume may fold it: opening it decides
@@ -117,7 +118,7 @@ namespace fast_fs_hash {
 
     /** Whether git could list the folder; this is the answer where it cannot. */
     bool opens() {
-      const GitEntryKind kind = git_listable_(this->abs);
+      const GitEntryKind kind = git_listable_(this->abs, this->user);
       if (kind != GitEntryKind::FOLDER) {
         this->failed_(kind);
       }

@@ -1,16 +1,9 @@
 #!/usr/bin/env node
 
 /**
- * Syncs the files each publishable package must carry in its tarball.
- *
- * Direction matters: the package's own README.md is the authored source (npm
- * reads it for the package landing page). The repo root README is a landing page for the repository
- * and is deliberately copied nowhere.
- *
- *   packages/fast-fs-hash/README.md  ->  npm/<platform>/README.md  (+ notice)
- *   LICENSE, NOTICES.md              ->  packages/fast-fs-hash, npm/<platform>
- *
- * Only writes files that actually changed. In CI: throws if any is out of date.
+ * Syncs the files each publishable package carries; the publish job runs it too. The root README goes nowhere.
+ *   packages/fast-fs-hash/README.md  ->  npm/<platform>/README.md  (+ notice; ignored, written every run)
+ *   LICENSE, NOTICES.md              ->  packages/fast-fs-hash, npm/<platform>  (committed; in CI: checked)
  */
 
 import fs from "node:fs";
@@ -47,11 +40,12 @@ sync.quiet = process.env.CI !== "true";
 
 logInfo(`Syncing shared files -> ${platformDirs.length + 1} packages`);
 
-//  - fast-fs-hash's README is what the platform packages show
+//  - fast-fs-hash's README is what the platform packages show: not committed, so a README change
+//    never conflicts ten times
 const ffhReadme = fs.readFileSync(path.resolve(ffh.dir, "README.md"), "utf8");
 for (const dir of platformDirs) {
   const pkgName = `@fast-fs-hash/${path.basename(dir)}`;
-  sync.syncFile(path.resolve(dir, "README.md"), platformReadmeNotice(pkgName) + ffhReadme);
+  fs.writeFileSync(path.resolve(dir, "README.md"), platformReadmeNotice(pkgName) + ffhReadme);
 }
 
 //  - Legal files come from the root and are identical everywhere
