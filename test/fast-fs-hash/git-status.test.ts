@@ -866,7 +866,7 @@ describe("GitRepository.status", () => {
     expect(statuses(links, ["l", "m"])).toEqual({ l: "clean", m: "modified" });
   });
 
-  it("composes a name under core.precomposeUnicode, as git for macOS does; unknown where the index holds another normalization of it", () => {
+  it("composes a name under core.precomposeUnicode, as git for macOS does; untracked, as git lists it, where the index holds another normalization of it", () => {
     const nfc = `${String.fromCharCode(0xe9)}.txt`;
     const nfd = nfc.normalize("NFD");
     const unicode = repo({ [nfc]: "one\n", "f/g.txt": "one\n" });
@@ -881,9 +881,10 @@ describe("GitRepository.status", () => {
     writeFileSync(join(decomposed, nfd), "one\n");
     git(decomposed, "add", "-A");
     git(decomposed, "config", "core.precomposeUnicode", "true");
-    expect(statuses(decomposed, [nfc])).toEqual({ [nfc]: "unknown" });
+    // git status -- é.txt: "?? é.txt", the entry spelled otherwise naming another file to git for macOS
+    expect(statuses(decomposed, [nfc])).toEqual({ [nfc]: process.platform === "darwin" ? "untracked" : "unknown" });
     if (process.platform === "darwin") {
-      expect(statuses(decomposed, [nfd])).toEqual({ [nfd]: "unknown" });
+      expect(statuses(decomposed, [nfd])).toEqual({ [nfd]: "untracked" });
     }
   });
 
@@ -1613,7 +1614,7 @@ describe("GitRepository.status", () => {
     },
   );
 
-  it("answers unknown, asked for ignored, for a non-ASCII name under core.precomposeUnicode with no index", () => {
+  it("answers ignored, as git for macOS composes it, for a non-ASCII name under core.precomposeUnicode with no index", () => {
     const dir = join(TMP_DIR, `r${dirSeq++}`);
     mkdirSync(dir);
     git(dir, "init", "-q");
@@ -1624,7 +1625,7 @@ describe("GitRepository.status", () => {
     writeFileSync(join(dir, decomposed), "1");
 
     expect(statuses(realpathSync(dir), [decomposed, ".gitignore"], { ignored: true })).toEqual({
-      [decomposed]: "unknown",
+      [decomposed]: process.platform === "darwin" ? "ignored" : "untracked", // git: !! é.txt; elsewhere none composes
       ".gitignore": "untracked",
     });
   });

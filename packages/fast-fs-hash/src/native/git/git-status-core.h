@@ -1064,25 +1064,21 @@ namespace fast_fs_hash {
           }
         }
         if (code == GIT_STATUS_UNTRACKED) {
-          if ((!indexAbsent || ignored) && config.precomposeUnicode && std::ranges::any_of(rel, [](char byte) {
-                return (byte & 0x80) != 0;
-              })) {
-            code = GIT_STATUS_UNKNOWN;  // perhaps another normalization of the name an entry, or a rule, has
-          } else {
-            bool holder = false;
-            // git enters a nested repository whose folder the index has files of, by the rules of this one alone
-            const auto enters = [&](const std::string & folder) {
-              return !git_nested_(folder, gitDir) || holding.contains(std::string_view(folder).substr(top.size() + 1));
-            };
-            code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
-            if (holder && holding.contains(rel)) {
-              code = GIT_STATUS_TRACKED;  // as git ls-files lists the entries below it
-            } else if (ignored && code == GIT_STATUS_UNTRACKED) {
-              const uint8_t answer = rules.of(path, call, false);
-              code = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
-                : answer == GIT_IGNORED_NO     ? GIT_STATUS_UNTRACKED
-                                               : GIT_STATUS_UNKNOWN;
-            }
+          bool holder = false;
+          // git enters a nested repository whose folder the index has files of, by the rules of this one alone
+          const auto enters = [&](const std::string & folder) {
+            return !git_nested_(folder, gitDir) || holding.contains(std::string_view(folder).substr(top.size() + 1));
+          };
+          // `rel` is composed as git composes what it is asked and what it reads from disk: an entry, or a rule, of
+          // another normalization names another file to git as well
+          code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
+          if (holder && holding.contains(rel)) {
+            code = GIT_STATUS_TRACKED;  // as git ls-files lists the entries below it
+          } else if (ignored && code == GIT_STATUS_UNTRACKED) {
+            const uint8_t answer = rules.of(path, call, false);
+            code = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
+              : answer == GIT_IGNORED_NO     ? GIT_STATUS_UNTRACKED
+                                             : GIT_STATUS_UNKNOWN;
           }
         }
         out[i] = code;
