@@ -461,6 +461,10 @@ describe("GitRepository's refs in files", () => {
     }
     writeFileSync(`${dir}/.git/packed-refs`, text(sorted, ["main", "refs/tags/t"]));
     expect(cases.repository(dir).refsSync(["main"])?.[0]?.name).toBe("main"); // before refs/heads/main
+    // A difference left (GitRepository's class JSDoc): a file wrongly called sorted, the name neither first nor last.
+    writeFileSync(`${dir}/.git/packed-refs`, text(sorted, ["refs/heads/a", "FOO", "refs/tags/t"]));
+    expect(cases.git(dir, "rev-parse", "--verify", "FOO")).toBe(one); // git's search meets it in the middle
+    expect(cases.repository(dir).refsSync(["FOO"])).toEqual([null]); // not searched: nothing outside refs/ at the ends
   });
 
   it.each([

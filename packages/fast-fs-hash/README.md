@@ -732,6 +732,12 @@ files include too. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and
 nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
 replaced.
 
+Two answers differ from git's, each only with a `packed-refs` made or damaged by hand, as judging them would read
+`packed-refs` on every call: `refs` and the methods on revisions answer a name whose own file is found first (`HEAD`,
+`refs/heads/main`) where `packed-refs` is damaged, where git reads it on to warn of an ambiguous name and dies; and
+they do not find a ref named outside `refs/` that a `packed-refs` claiming to be sorted holds out of order, other
+than first or last.
+
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.
 
