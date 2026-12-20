@@ -158,6 +158,8 @@ export type NativeGitTrackedArgs = [
   folders: readonly string[] | undefined,
   stage: boolean,
   unchecked: boolean,
+  /** `undefined` = none: `folders` alone. */
+  pathspecs: readonly string[] | undefined,
 ];
 
 /** One gitUntracked call's, as gitTracked's. */
@@ -169,6 +171,8 @@ export type NativeGitUntrackedArgs = [
   directory: boolean,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
+  /** `undefined` = none: `folders` alone. */
+  pathspecs: readonly string[] | undefined,
 ];
 
 /** One gitChanges call's, as gitTracked's. */

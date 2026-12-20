@@ -9,15 +9,22 @@
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-diff-core.h"
+#include "git/git-repository-core.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#  include <sys/stat.h>
+#endif
 
 namespace fast_fs_hash {
 
@@ -172,6 +179,115 @@ namespace fast_fs_hash {
     bool refused_ = false;  // a line: bad to git wherever it is read
     bool failed_ = false;  // a value git gives up at
   };
+
+  /** The mode git check-attr gives `path` (its `/` at its end kept) for builtin_objectmode, as attr.c reads it by
+   *  lstat (canon_mode): a FIFO, a socket or a device a gitlink, as git has it; 0 where git dies, as for none there. */
+  inline uint32_t git_disk_mode_(const std::string & path) {
+#ifndef _WIN32
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) != 0) {
+      return 0;
+    }
+    return S_ISREG(st.st_mode) ? ((st.st_mode & S_IXUSR) != 0 ? 0100755 : GIT_MODE_FILE)
+      : S_ISLNK(st.st_mode)    ? GIT_MODE_LINK
+      : S_ISDIR(st.st_mode)    ? GIT_MODE_FOLDER
+                               : GIT_MODE_GITLINK;
+#else
+    std::wstring wide;
+    if (!git_wide_(path, wide)) {
+      return 0;
+    }
+    const DWORD attributes = ::GetFileAttributesW(wide.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+      return 0;
+    }
+    const uint8_t link = git_win_link_(wide, attributes);  // a junction is a folder
+    return link == 2                                 ? 0
+      : link == 1                                    ? GIT_MODE_LINK
+      : (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? GIT_MODE_FOLDER
+                                                     : GIT_MODE_FILE;  // git for Windows sets no executable bit
+#endif
+  }
+
+  /** builtin_objectmode of `paths` into `out` as attr.c has it: the mode on disk; a folder by the index's entry at its
+   *  name (a sparse index expanded on the way), else a gitlink where a repository with a commit is, which alone decides
+   *  one asked with its `/`; none where git dies (a path not there, the top). */
+  inline void git_object_modes_run(
+    GitRepository & repository, std::vector<std::string> paths, std::vector<std::optional<std::string>> & out
+  ) {
+    out.assign(paths.size(), std::nullopt);
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_LS_OTHERS);
+    if (paths.empty() || settings == nullptr || !settings->hasTree()) {
+      return;
+    }
+    const std::string & top = settings->spelled;
+    GitAskedPaths asked = settings->askedPaths();
+    std::vector<uint32_t> modes(paths.size(), 0);
+    std::vector<bool> named(paths.size(), false);  // a folder asked by its name, which the index may have
+    std::unordered_set<std::string> folders;  // their names from the top
+    std::unordered_set<std::string> ways;  // the folders above them, each with its `/`
+    for (size_t i = 0; i < paths.size(); ++i) {
+      const bool folder = git_cut_slash_(paths[i]);
+      if (!asked.take(paths[i]) || paths[i].size() == top.size()) {
+        continue;  // the top: git cannot stat its empty name
+      }
+      modes[i] = git_disk_mode_(folder ? paths[i] + '/' : paths[i]);
+      named[i] = modes[i] == GIT_MODE_FOLDER && !folder;
+      if (named[i]) {
+        const std::string & name = *folders.emplace(paths[i], top.size() + 1).first;
+        for (size_t end = name.find('/'); end != std::string::npos; end = name.find('/', end + 1)) {
+          ways.emplace(name, 0, end + 1);
+        }
+      }
+    }
+    // git reads the index whatever is asked, and fails where it cannot; it expands a sparse one
+    GitIndexTable index;
+    const auto keep = [&folders](std::string_view file, uint32_t mode) {
+      return mode == GIT_MODE_FOLDER || (!folders.empty() && folders.contains(std::string(file)));
+    };
+    const std::string indexPath = repository.indexFile(*settings);
+    if (indexPath.empty() || !index.read(indexPath, settings->place->gitDir, settings->oidSize(), keep)) {
+      return;
+    }
+    GitIndexObjects objects(repository, settings);
+    // a tree that does not read leaves its folder one entry, which no name matches: git drops that folder
+    objects.expand(
+      index,
+      [&ways](std::string_view folder) {
+        return ways.contains(std::string(folder));
+      },
+      [&folders](std::string_view file, uint32_t) {
+        return folders.contains(std::string(file));
+      }
+    );
+    std::unordered_map<std::string_view, uint32_t> held;  // the stage-0 entry at each name
+    for (const GitIndexTable::Entry & entry : index.entries()) {
+      if (entry.stage == 0) {
+        held.emplace(entry.text(), entry.mode);
+      }
+    }
+    std::string head;
+    for (size_t i = 0; i < paths.size(); ++i) {
+      if (named[i]) {
+        if (const auto at = held.find(std::string_view(paths[i]).substr(top.size() + 1)); at != held.end()) {
+          modes[i] = (at->second >> 12) == GIT_MODE_TYPE_GITLINK ? GIT_MODE_GITLINK : GIT_MODE_FOLDER;
+        } else if (!git_nested_head_(repository.env, paths[i], head)) {
+          continue;
+        } else if (!head.empty()) {
+          modes[i] = GIT_MODE_GITLINK;
+        }
+      } else if (modes[i] == GIT_MODE_FOLDER && !git_nested_head_(repository.env, paths[i], head)) {
+        continue;  // asked with its `/`: git looks for a repository there alone
+      } else if (modes[i] == GIT_MODE_FOLDER && !head.empty()) {
+        modes[i] = GIT_MODE_GITLINK;
+      }
+      if (modes[i] != 0) {
+        char text[8];
+        std::snprintf(text, sizeof(text), "%06o", modes[i]);
+        out[i] = text;
+      }
+    }
+  }
 
 }  // namespace fast_fs_hash
 

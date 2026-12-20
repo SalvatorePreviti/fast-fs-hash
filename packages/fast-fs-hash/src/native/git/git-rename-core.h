@@ -64,13 +64,16 @@ namespace fast_fs_hash {
     bool unnamed = false;  // `to` is known here but git shows zeros, not having worked it out
     bool binary = false;  // once counted: git counts no lines of it
     bool alike = false;  // once counted: modified to the same content, which git --numstat does not list
-    bool fromOwn = false;  // git reads the side from disk, so the blob itself, which another replaces
+    bool fromOwn = false;  // git reads the side's file on disk in place of its blob (reuse_worktree_file), as it is
     bool toOwn = false;
     // What git has for a file's content, where no attribute tells if it is binary: a side it read for another end it
     // goes by the bytes of, any other past core.bigFileThreshold it takes for binary unread
     bool fromKnown = false;
     bool toKnown = false;
-    bool likened = false;  // its new side was held against others for a rename, after which git reads it anew
+    bool toDirty = false;  // its new side is a submodule with changes of its own: git's text of it ends in -dirty
+    // Its new side's text was freed once held against others for a rename (the matrix, or a basename match), after
+    // which git reads it anew
+    bool likened = false;
     uint16_t cleaned = 0;  // with `disk`: how git converts the file, in GitWorkDiff's cleanings_; 0: it does not
   };
 
@@ -97,8 +100,12 @@ namespace fast_fs_hash {
     enum class Content : uint8_t { TEXT, BINARY, AUTO, UNKNOWN };
     /** One answer for each path asked. */
     using Contents = std::function<std::vector<Content>(const std::vector<std::string> &)>;
-    /** The content of a record's new side, the work tree's file. */
-    using DiskReader = std::function<bool(const GitDiffRecord &, GitObject &)>;
+    /** The content of a record's new side, the work tree's file; `anew`: as git reads it once it freed the text it read
+     *  for its id. */
+    using DiskReader = std::function<bool(const GitDiffRecord &, bool anew, GitObject &)>;
+    /** The bytes of the work tree's file at a path, or (`sizeOnly`) its size, for a side git reads from there in
+     *  place of its blob (own). */
+    using OwnReader = std::function<bool(std::string_view, bool sizeOnly, GitObject &)>;
 
     /** `limit`: git's -l, 0 for none; `sameName`: GitEnv::sameName; `unread`: git fails at the first content; `disk`:
      *  called for the records marked so. */
@@ -110,7 +117,8 @@ namespace fast_fs_hash {
       long sameName,
       bool unread,
       Contents contents,
-      DiskReader disk
+      DiskReader disk,
+      OwnReader own
     ) :
       store_(store),
       changes_(changes),
@@ -120,7 +128,8 @@ namespace fast_fs_hash {
       sameName_(sameName),
       unread_(unread),
       contents_(std::move(contents)),
-      disk_(std::move(disk)) {}
+      disk_(std::move(disk)),
+      own_(std::move(own)) {}
 
     /** Whether `changes` hold an added file and one it may come from: else git reads none of them. */
     static bool pairs(const GitDiffRecords & changes, GitDetect detect) {
@@ -189,6 +198,7 @@ namespace fast_fs_hash {
       bool regular;
       bool sized = false;
       bool read = false;
+      bool dropped = false;  // an added file's text, read for its id, was freed since: git reads it anew to hold it
       uint32_t uses = 0;  // as a rename or a copy, and one for a source that is still there
       uint32_t mode;
       const uint8_t * oid;
@@ -324,6 +334,7 @@ namespace fast_fs_hash {
         }
         if (score >= least) {
           this->match_(from, *found->second, score);
+          this->records_[found->second->record].likened = true;  // git frees the text of a pair it matches
         }
       }
       return true;
@@ -341,9 +352,12 @@ namespace fast_fs_hash {
         Score * const kept = scores.data() + (to * KEPT);
         for (uint32_t from = 0; from < this->sources_.size(); ++from) {
           Score score{.from = from, .to = to, .sameName = this->sources_[from].base == this->added_[to].base};
-          if (!this->score_(this->sources_[from], this->added_[to], GIT_SCORE_RENAME, score.score)) {
+          File & added = this->added_[to];
+          if (!this->score_(this->sources_[from], added, GIT_SCORE_RENAME, score.score)) {
             return false;
           }
+          added.dropped = true;  // git frees the texts of each pair it held against each other, however it ended
+          this->records_[added.record].likened = true;
           Score * worst = kept;
           for (size_t i = 1; i < KEPT; ++i) {
             worst = *worst < kept[i] ? kept + i : worst;
@@ -382,7 +396,6 @@ namespace fast_fs_hash {
       if (this->unread_ || !this->readSize_(from) || !this->readSize_(to)) {
         return false;
       }
-      this->records_[to.record].likened = true;
       const uint64_t most = std::max(from.size, to.size);
       const uint64_t apart = most - std::min(from.size, to.size);
       if (most == 0 || most * (GIT_SCORE_MAX - least) < apart * GIT_SCORE_MAX) {
@@ -415,7 +428,8 @@ namespace fast_fs_hash {
 
     bool readSize_(File & file) {
       if (!file.sized) [[unlikely]] {
-        file.sized = this->store_.readSize(file.oid, file.blob, file.own);
+        file.sized = file.own ? this->own_(this->changes_.nameOf(this->records_[file.record]), true, file.blob)
+                              : this->store_.readSize(file.oid, file.blob);
         file.size = file.blob.size;
       }
       return file.sized;
@@ -429,10 +443,16 @@ namespace fast_fs_hash {
       GitObject blob = std::exchange(file.blob, GitObject());
       const GitDiffRecord & record = this->records_[file.record];
       const bool disk = record.disk && file.oid == record.to;
-      if (!blob.bytes && !(disk ? this->disk_(record, blob) : this->store_.read(file.oid, blob, file.own))) {
+      if (
+        !blob.bytes &&
+        !(disk         ? this->disk_(record, file.dropped, blob)
+            : file.own ? this->own_(this->changes_.nameOf(record), false, blob)
+                       : this->store_.read(file.oid, blob))
+      ) {
         return false;
       }
       file.read = true;
+      file.size = blob.size;  // where git read a file anew, as later pairs weigh it
       this->known_(file) = true;
       bool text = false;
       if (blob.text().find("\r\n") != std::string_view::npos && !this->isText_(file, blob.text(), text)) {
@@ -515,6 +535,7 @@ namespace fast_fs_hash {
     const bool unread_;
     Contents contents_;
     DiskReader disk_;
+    OwnReader own_;
     std::vector<Content> contentOf_;  // each record's, once one must tell
     std::vector<File> sources_;
     std::vector<File> added_;

@@ -325,6 +325,8 @@ describe("GitRepository.untracked", () => {
       ["nest"],
       ["ig"],
       ["ig/deep"],
+      ["i"],
+      ["i", "x"],
     ]) {
       await cases.expectUntracked(dir, folders);
     }

@@ -572,6 +572,7 @@ namespace fast_fs_hash {
       STATUS,  // git status: one of another size than the index recorded is modified, else its blob's id tells
       INDEX,  // the blob's id tells, whatever git diff then finds (`compares`)
       DIFF,  // git diff: its content tells, against what git reads for the index's blob
+      UNREFRESHED,  // INDEX, for git diff without diff.autoRefreshIndex: one its stat alone changed is modified, unread
     };
 
     /** `index`: its stamp, taken before it was read; `objects`: those `inIndex` reads; `programs`: the
@@ -620,6 +621,22 @@ namespace fast_fs_hash {
       return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
     }
 
+    /** blob(), of the file `path` as git reads it once its filter's program gave up: as it is, but for the rest of
+     *  its conversion; false where the filter is required, at which git fails. */
+    bool blobAsIs(const std::string & path, Blob & out) {
+      GitWorkStat st;
+      if (git_status_lstat_(path, this->folders, st, nullptr) != GIT_STATUS_CLEAN) {
+        return false;
+      }
+      GitConversion by = this->conversion_(path, st);
+      if (by.filter != nullptr && by.filter->required) {
+        return false;
+      }
+      by.pointer = false;
+      by.filter = nullptr;
+      return this->blob_(path, st, by, nullptr, out);
+    }
+
     /** Whether git fails where it hashes the file `path` of stat `st` (index_fd), on a core.bigFileThreshold it cannot
      *  read. */
     bool hashFails(const std::string & path, const GitWorkStat & st) {
@@ -641,9 +658,6 @@ namespace fast_fs_hash {
       const GitConfig & config = this->settings_.config;
       const std::string path = this->top_ + "/" + name;
       GitWorkStat st;
-      if (config.sparseCheckout) {
-        return std::nullopt;  // its patterns tell too
-      }
       if (this->unchecked.holds(name, entry)) {
         return false;
       }
@@ -661,7 +675,11 @@ namespace fast_fs_hash {
         return false;
       }
       const std::optional<bool> converts = this->converts(path, st);
-      return converts ? std::optional(!*converts) : std::nullopt;
+      if (!converts || *converts) {
+        return converts ? std::optional(false) : std::nullopt;
+      }
+      return config.sparseCheckout ? std::nullopt
+                                   : std::optional(true);  // the patterns tell too (path_in_sparse_checkout)
     }
 
    private:
@@ -735,6 +753,9 @@ namespace fast_fs_hash {
         this->touched = st.size == 0 && !st.link && git_is_empty_blob_(old, oidSize);
         return GIT_STATUS_MODIFIED;
       };
+      if (moves && this->as_ == As::UNREFRESHED) {
+        return modified(entry.oid);  // git reads a file only where its stat is racy (ie_match_stat)
+      }
       if (this->compares && moves && this->as_ == As::INDEX) {
         return GIT_STATUS_MODIFIED;
       }
@@ -1087,25 +1108,21 @@ namespace fast_fs_hash {
           }
         }
         if (code == GIT_STATUS_UNTRACKED) {
-          if ((!indexAbsent || ignored) && config.precomposeUnicode && std::ranges::any_of(rel, [](char byte) {
-                return (byte & 0x80) != 0;
-              })) {
-            code = GIT_STATUS_UNKNOWN;  // perhaps another normalization of the name an entry, or a rule, has
-          } else {
-            bool holder = false;
-            // git enters a nested repository whose folder the index has files of, by the rules of this one alone
-            const auto enters = [&](const std::string & folder) {
-              return !git_nested_(folder, gitDir) || holding.contains(std::string_view(folder).substr(top.size() + 1));
-            };
-            code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
-            if (holder && holding.contains(rel)) {
-              code = GIT_STATUS_TRACKED;  // as git ls-files lists the entries below it
-            } else if (ignored && code == GIT_STATUS_UNTRACKED) {
-              const uint8_t answer = rules.of(path, call, false);
-              code = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
-                : answer == GIT_IGNORED_NO     ? GIT_STATUS_UNTRACKED
-                                               : GIT_STATUS_UNKNOWN;
-            }
+          bool holder = false;
+          // git enters a nested repository whose folder the index has files of, by the rules of this one alone
+          const auto enters = [&](const std::string & folder) {
+            return !git_nested_(folder, gitDir) || holding.contains(std::string_view(folder).substr(top.size() + 1));
+          };
+          // `rel` is composed as git composes what it is asked and what it reads from disk: an entry, or a rule, of
+          // another normalization names another file to git as well
+          code = git_status_untracked_(top, path, fold, judge.folders, enters, holder);
+          if (holder && holding.contains(rel)) {
+            code = GIT_STATUS_TRACKED;  // as git ls-files lists the entries below it
+          } else if (ignored && code == GIT_STATUS_UNTRACKED) {
+            const uint8_t answer = rules.of(path, call, false);
+            code = answer == GIT_IGNORED_YES ? GIT_STATUS_IGNORED
+              : answer == GIT_IGNORED_NO     ? GIT_STATUS_UNTRACKED
+                                             : GIT_STATUS_UNKNOWN;
           }
         }
         out[i] = code;

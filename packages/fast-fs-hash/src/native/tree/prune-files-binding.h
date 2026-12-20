@@ -28,9 +28,9 @@ namespace fast_fs_hash {
   /** Arguments 1-23 as {@link PruneOptions}, in its field order. */
   static PruneOptions prune_read_options_(const Napi::CallbackInfo & info) {
     return PruneOptions{
-      .globs = arg_string_array_(info[1]),
+      .globs = count_globs_(arg_string_array_(info[1])),
       .exts = arg_string_array_(info[2]),
-      .excludeGlobs = arg_string_array_(info[3]),
+      .excludeGlobs = count_globs_(arg_string_array_(info[3])),
       .groupSuffixes = arg_string_array_(info[4]),
       .maxCount = arg_max_(info[5]),
       .olderThanMs = arg_max_(info[6]),

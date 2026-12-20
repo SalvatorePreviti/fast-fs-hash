@@ -182,9 +182,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const listed = ["M modified", "M same", "M second", "M touched"];
     expect(await every(dir)).toEqual(listed);
     cases.git(dir, "config", "diff.autoRefreshIndex", "false"); // git then lists what only another stat tells apart
-    expect(cases.repository(dir).diffSync({ format: "name-status" })?.toString()).toBe(
-      listed.map((line) => `${line.replace(" ", "\0")}\0`).join(""),
-    );
+    expect(await every(dir)).toEqual(["M modified", "M only-touched", "M same", "M second", "M touched"]);
   });
 
   it("gives added files their id once git has looked for renames, which takes a deleted one", async () => {
@@ -667,6 +665,15 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const short = id.slice(0, id.length === 64 ? 40 : 20);
     expect(await cases.expectDiff(dir, { from: short, to: INDEX })).toBe("");
     expect(ask({ GIT_GRAFT_FILE: "x" }, { from: short, to: INDEX })).toBe("");
+  });
+
+  it.skipIf(isWindows)("takes a FIFO over an empty file for one, unless diff.autoRefreshIndex is false", async () => {
+    const dir = made({ ...texts("a"), e: "" }, init);
+    rmSync(join(dir, "e"));
+    fifo(join(dir, "e"));
+    expect(await cases.expectDiff(dir, {})).toBe(""); // of no size, empty to git, which compares them
+    cases.git(dir, "config", "diff.autoRefreshIndex", "false");
+    expect(await cases.expectDiff(dir, {})).toMatch(/^:100644 100644 \w+ 0+ M\0e\0$/); // its stat alone tells
   });
 
   it("answers the same for many files, several calls at once, and writes nothing", async () => {

@@ -32,6 +32,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -76,6 +77,8 @@ namespace fast_fs_hash {
     /** The answer into `out`, `config` git diff's; false where only git can tell. */
     bool run(std::string & out, const GitDiffConfig & config) {
       this->config_ = git_diff_counts_(this->options_.format) ? &config : nullptr;
+      this->refreshes_ = config.refreshes;
+      this->work_.refreshes = config.refreshes;
       if (!this->work_.gather()) {
         return false;
       }
@@ -100,7 +103,7 @@ namespace fast_fs_hash {
         &this->pool_,
         out
       );
-      return told && !this->rereads_();
+      return told;
     }
 
     /** Whether run() failed at a file that was another than when it was first asked: a new run may tell. */
@@ -128,12 +131,9 @@ namespace fast_fs_hash {
         }
       }
       const bool unread = this->work_.judge(0).refuses();
-      if (
-        !git_diff_renames_(
-          this->repository_, this->work_.objects(), this->options_, unread, this->changes_, this->reader_()
-        ) ||
-        this->rereads_()
-      ) {
+      if (!git_diff_renames_(
+            this->repository_, this->work_.objects(), this->options_, unread, this->changes_, this->reader_()
+          )) {
         return false;
       }
       for (size_t i = 0; i < this->changes_.list.size(); ++i) {
@@ -203,8 +203,8 @@ namespace fast_fs_hash {
     }
 
     GitRenames::DiskReader reader_() {
-      return [this](const GitDiffRecord & record, GitObject & blob) {
-        return this->readBlob_(record, blob);
+      return [this](const GitDiffRecord & record, bool anew, GitObject & blob) {
+        return this->readBlob_(record, anew, blob);
       };
     }
 
@@ -340,35 +340,53 @@ namespace fast_fs_hash {
     }
 
     /** A submodule at another commit than the index's: git hashes the text it would print of it, of no commit; its
-     *  lines are those of the commit checked out. */
-    void addMoved_(std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry) {
+     *  lines are those of the commit checked out, `seen` where a look into it saw that. */
+    void addMoved_(
+      std::string_view name,
+      const GitDiffRecord * staged,
+      const GitIndexTable::Entry * entry,
+      const GitLinkSeen * seen = nullptr
+    ) {
       uint8_t oid[GIT_OID_MAX];
       this->nameBlob_("Subproject commit " + std::string(this->work_.objects().oidSize * 2, '0') + "\n", oid);
       this->addUnnamed_(name, staged, entry, GIT_MODE_GITLINK, oid);
-      this->changes_.list.back().disk = true;
+      GitDiffRecord & record = this->changes_.list.back();
+      record.disk = true;
+      if (seen != nullptr) {
+        record.toDirty = seen->dirty;
+        this->heads_.emplace(name, seen->head);
+      }
     }
 
     /** What the index has and the disk changes, or the index changes itself (`staged`). */
-    void addTracked_(const GitIndexTable::Entry & entry, char letter, const GitDiffRecord * staged) {
+    void addTracked_(const GitIndexTable::Entry & entry, uint32_t at, char letter, const GitDiffRecord * staged) {
       const std::string_view name = entry.text();
       const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
       // One git add --intent-to-add made, or unmerged, stands for the file on disk alone
       const bool alone = entry.intended() || entry.stage != 0;
       const GitIndexTable::Entry * const old = alone ? nullptr : &entry;
-      if (letter == 'D') {
+      if (letter == ' ' && entry.intended()) {
+        // assume-unchanged or skip-worktree: git takes the entry as it is, of the id an intent to add gave it
+        GitDiffRecord & record = this->add_(name, staged, nullptr);
+        record.toMode = entry.mode;
+        record.status = git_diff_status_(record.fromMode, record.toMode);
+        std::memcpy(record.to, entry.oid, this->work_.objects().oidSize);
+      } else if (letter == 'D') {
         this->addGone_(name, staged, old);
       } else if (letter == GitChanges::NESTED) {
         this->addMoved_(name, staged, old);
       } else if (link && letter != 'T') {
+        const GitLinkSeen * const seen = this->work_.seen(at);
         const auto same = [&] {  // unmerged, the tree's commit there
           return staged->fromMode == entry.mode &&
             std::memcmp(staged->from, entry.oid, this->work_.objects().oidSize) == 0;
         };
         if (letter == 'M' || entry.intended()) {
-          this->addMoved_(name, staged, old);
+          this->addMoved_(name, staged, old, seen);
         } else if (letter == GitChanges::INSIDE || (staged == nullptr ? entry.stage != 0 : !same())) {
           GitDiffRecord & record = this->add_(name, staged, old);
           record.toMode = entry.mode;
+          record.toDirty = letter == GitChanges::INSIDE;
           record.status = git_diff_status_(record.fromMode, record.toMode);
           std::memcpy(record.to, entry.oid, this->work_.objects().oidSize);
         }
@@ -376,7 +394,7 @@ namespace fast_fs_hash {
         letter == GitChanges::TOUCHED && !this->replaced_(entry.oid) &&
         (staged == nullptr || !this->replaced_(staged->from))
       ) {
-        if (staged != nullptr) {
+        if (staged != nullptr || !this->refreshes_) {
           this->addUnnamed_(name, staged, old, entry.mode, entry.oid);
           if (this->config_ != nullptr) {
             const auto record = static_cast<uint32_t>(this->changes_.list.size() - 1);
@@ -495,8 +513,8 @@ namespace fast_fs_hash {
         const std::string_view name = entry.text();
         others(&name);
         const bool both = isStaged(name);
-        if (both || letter != ' ') {
-          this->addTracked_(entry, letter, both ? &*nextStaged : nullptr);
+        if (both || letter != ' ' || (entry.intended() && entry.stage == 0)) {
+          this->addTracked_(entry, static_cast<uint32_t>(i), letter, both ? &*nextStaged : nullptr);
         }
         nextStaged += both ? 1 : 0;
         for (++i; entry.stage != 0 && i < asked.size() && entries[asked[i]].text() == name;) {
@@ -504,15 +522,6 @@ namespace fast_fs_hash {
         }
       }
       others(nullptr);
-    }
-
-    /** Whether a file was held against others for a rename by a text whose program gave up since. git may read such a
-     *  one as it is, between two of those others too, by which it finds other renames and counts other lines: not
-     *  followed. */
-    bool rereads_() const {
-      return std::ranges::any_of(this->changes_.list, [this](const GitDiffRecord & record) {
-        return record.likened && this->outlived_(record);
-      });
     }
 
     /** GitFilterPrograms::outlived, of `record`'s file. */
@@ -538,13 +547,33 @@ namespace fast_fs_hash {
     /** Whether the lines of `written`, changes in the order git writes them, can be counted, the files there read. */
     bool count_(std::span<const uint32_t> written) {
       std::vector<uint32_t> files;
+      this->asIs_.assign(this->changes_.list.size(), false);
       for (const uint32_t record : written) {
         const auto at = std::ranges::lower_bound(this->files_, record, {}, &File::record);
         if (at != this->files_.end() && at->record == record && !at->counted) {
           files.push_back(static_cast<uint32_t>(at - this->files_.begin()));
         }
+        const GitDiffRecord & held = this->changes_.list[record];
+        if (held.likened && held.disk && held.cleaned != 0) {
+          this->heldAnew_.push_back({.record = record, .before = static_cast<uint32_t>(files.size())});
+        }
       }
-      return this->readFiles_(Step::COUNT, std::move(files));
+      this->readAnew_(0);
+      const bool told = this->readFiles_(Step::COUNT, std::move(files));
+      this->readAnew_(UINT32_MAX);
+      return told;
+    }
+
+    /** Decides of heldAnew_ those git counts before the file of turn `turn` of the count's reads: read as they are,
+     *  where the program that filtered them gave up by then. */
+    void readAnew_(uint32_t turn) {
+      std::erase_if(this->heldAnew_, [this, turn](const HeldAnew & held) {
+        if (held.before > turn) {
+          return false;
+        }
+        this->asIs_[held.record] = this->outlived_(this->changes_.list[held.record]);
+        return true;
+      });
     }
 
     /** `files`, of files_, read for `step` over the crew, but those a program must tell, by one thread in the order
@@ -565,6 +594,9 @@ namespace fast_fs_hash {
       GitEntryJudge & judge = this->work_.judge(0);
       judge.asks = true;
       const bool told = std::ranges::all_of(this->later_, [&](uint32_t i) {
+        if (this->step_ == Step::COUNT) {
+          this->readAnew_(i);  // git counts each file in turn, those before this one by what it had then
+        }
         return this->readSettled_(judge, this->files_[this->turns_[i]]);
       });
       judge.asks = false;
@@ -606,7 +638,7 @@ namespace fast_fs_hash {
       if (this->step_ == Step::COMPARE) {
         record.seen = st.other || st.link ? 0 : st.size;
         const bool one = record.fromMode == (file.stored ? record.toMode : mode);
-        if (one && this->config_ != nullptr && !st.other && !st.link) {
+        if (one && this->refreshes_ && this->config_ != nullptr && !st.other && !st.link) {
           const std::optional<bool> told = judge.converts(path, st);
           if (!told) {
             return false;
@@ -621,11 +653,14 @@ namespace fast_fs_hash {
         record.disk = true;
         record.unnamed = true;
         if (st.other && one && git_is_empty_blob_(record.from, oidSize)) [[unlikely]] {
-          return true;  // of no size, it is empty to git, which fails at what else it would read there
+          return this->alike_(
+            file, record
+          );  // of no size, it is empty to git, which fails at what else it would read there
         }
-        if (st.other || !one || (!file.compared && !converts)) {
+        // Without the refresh git holds no pair against itself to drop a change of the stat alone: it reads none
+        if (st.other || !one || !this->refreshes_ || (!file.compared && !converts)) {
           record.status = git_diff_status_(record.fromMode, mode);
-          return st.other || !one || this->meet_(record, false, st.size);
+          return st.other || !one || !this->refreshes_ || this->meet_(record, false, st.size);
         }
         if (file.lost) {
           return false;
@@ -651,7 +686,7 @@ namespace fast_fs_hash {
         this->step_ == Step::COMPARE &&
         std::memcmp(blob.oid, this->work_.objects().store->real(record.from), oidSize) == 0
       ) {
-        return true;
+        return this->alike_(file, record);
       }
       std::memcpy(record.to, blob.oid, oidSize);
       record.unnamed = record.unnamed && this->step_ != Step::NAME;
@@ -682,6 +717,18 @@ namespace fast_fs_hash {
       }
       record.fromKnown = from.size == (record.disk ? size : to.size);
       record.toKnown = converts || record.fromKnown;
+      return true;
+    }
+
+    /** readFile_'s answer for a file whose content is the old side's: no change, but where git keeps a pair its stat
+     *  alone changed (diff.autoRefreshIndex false), one of the old side's content that git shows no id of. */
+    bool alike_(File & file, GitDiffRecord & record) {
+      if (!this->refreshes_) {
+        record.status = git_diff_status_(record.fromMode, record.toMode);
+        std::memcpy(record.to, record.from, GIT_OID_MAX);
+        record.disk = false;
+        file.counted = true;
+      }
       return true;
     }
 
@@ -723,10 +770,19 @@ namespace fast_fs_hash {
 
     /** The file of `record`, a link's target, still of the id it was given; of a submodule, the text git compares, of
      *  the commit checked out there. */
-    bool readBlob_(const GitDiffRecord & record, GitObject & blob) {
+    bool readBlob_(const GitDiffRecord & record, bool anew, GitObject & blob) {
       const std::string path = this->pathOf_(record);
       if ((record.toMode >> 12) == GIT_MODE_TYPE_GITLINK) {
-        return this->readSubmodule_(path, blob);
+        return this->readSubmodule_(record, path, blob);
+      }
+      // Read anew once git freed the text it read for its id, holding the file against others: as it is, where the
+      // program that filtered it gave up since
+      if (
+        anew &&
+        (!this->asIs_.empty() ? this->asIs_[&record - this->changes_.list.data()]
+                              : record.likened && this->outlived_(record))
+      ) {
+        return this->readAsIs_(path, blob);
       }
       const auto size = static_cast<size_t>(record.size);
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);  // one byte more: a longer content is told
@@ -756,6 +812,28 @@ namespace fast_fs_hash {
       return same;
     }
 
+    /** The file `path` as git reads it anew once the program that filtered it gave up: as it is, under the id it had
+     *  (a text kept from before is not read again). */
+    bool readAsIs_(const std::string & path, GitObject & blob) {
+      const std::scoped_lock lock(this->asIsLock_);  // the crew's judges are idle: no file is compared now
+      GitEntryJudge::Blob made;
+      if (!this->work_.judge(0).blobAsIs(path, made)) {
+        this->moved_.store(true, std::memory_order_relaxed);  // gone or changed while read: a new run may tell
+        return false;
+      }
+      const auto size = static_cast<size_t>(made.size);
+      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);
+      if (!bytes) {
+        return false;
+      }
+      if (!GitCleaner(path, made.how).read(bytes.get(), size)) {
+        this->moved_.store(true, std::memory_order_relaxed);  // changed since it was hashed
+        return false;
+      }
+      blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
+      return true;
+    }
+
     /** The `size` bytes git makes of the file `path` of `record` into `bytes`. */
     bool readCleaned_(const GitDiffRecord & record, const std::string & path, uint8_t * bytes, size_t size) {
       const GitCleaning & how = this->cleanings_[record.cleaned - 1];
@@ -783,11 +861,12 @@ namespace fast_fs_hash {
       return file && file.read_at_most(bytes, size + 1) == static_cast<int64_t>(size);
     }
 
-    /** "Subproject commit <id>\n" of the repository at `path`, by its HEAD, as git hashes it for a line count; false
-     *  where it has no commit, which git fails on. */
-    bool readSubmodule_(const std::string & path, GitObject & blob) {
-      std::string head;
-      if (!git_nested_head_(this->repository_.env, path, head) || head.empty()) {
+    /** "Subproject commit <id>\n" of `record`'s repository at `path`, by its HEAD, as git hashes it for a line count;
+     *  false where it has no commit, which git fails on. */
+    bool readSubmodule_(const GitDiffRecord & record, const std::string & path, GitObject & blob) {
+      const auto seen = this->heads_.find(std::string(this->changes_.nameOf(record)));
+      std::string head = seen != this->heads_.end() ? seen->second : std::string();
+      if (head.empty() && (!git_nested_head_(this->repository_.env, path, head) || head.empty())) {
         return false;
       }
       const std::string text = "Subproject commit " + head + "\n";
@@ -806,12 +885,23 @@ namespace fast_fs_hash {
     GitChanges & work_;
     GitDiffRecords changes_;
     const GitDiffConfig * config_ = nullptr;  // run()'s, where lines are counted
+    bool refreshes_ = true;  // run()'s GitDiffConfig::refreshes
     std::unordered_set<std::string> retaken_;  // findRetaken_'s
+    std::unordered_map<std::string, std::string>
+      heads_;  // a moved submodule's name: what a look into it saw checked out
     std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
     std::vector<File> files_;
     Crew * crew_ = nullptr;
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
     std::mutex readLock_;  // of later_ and cleanings_, while the crew runs
+    std::mutex asIsLock_;  // of judge(0), for readAsIs_ from the threads that count
+    /** A file held for renames, git counting it after `before` of the count's reads. */
+    struct HeldAnew {
+      uint32_t record;
+      uint32_t before;
+    };
+    std::vector<HeldAnew> heldAnew_;  // of count_, not decided yet
+    std::vector<bool> asIs_;  // of count_, by record: git counts it as it is; empty before count_
     Step step_ = Step::COMPARE;
     std::vector<uint32_t> turns_;  // of files_, those read for step_, in git's order
     std::vector<uint32_t> later_;  // of turns_, those a filter's program is to tell

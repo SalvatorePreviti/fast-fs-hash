@@ -27,7 +27,7 @@ namespace fast_fs_hash {
       napi_throw_type_error(env, nullptr, "cloneTree: a path must not hold a NUL");
       return false;
     }
-    options.exclude = arg_string_array_(info[2]);
+    options.exclude = count_globs_(arg_string_array_(info[2]));
     options.sharing = info[3].IsUndefined() ? CloneSharing::WHERE_POSSIBLE
       : arg_true_(info[3])                  ? CloneSharing::REQUIRED
                                             : CloneSharing::NEVER;

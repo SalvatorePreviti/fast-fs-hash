@@ -229,7 +229,7 @@ function namesOf<Key extends "folders" | "pathspecs">(
 
 /** The two of a method that takes both. */
 function askedOf(
-  options: Pick<GitDiffOptions, "folders" | "pathspecs"> | undefined,
+  options: Pick<GitTrackedOptions, "folders" | "pathspecs"> | undefined,
 ): readonly [folders: readonly string[] | undefined, pathspecs: readonly string[] | undefined] {
   const folders = namesOf(options, "folders");
   const pathspecs = namesOf(options, "pathspecs");
@@ -458,13 +458,17 @@ export class GitRepository {
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
    * exist, and is a folder's with a `/` at its end, or ending in `/.` or `/..`), as `git check-attr` prints it:
    * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded; the work tree's top as an empty path, which a
-   * `*` matches. `null` where only git can tell: a path outside the work tree, an attribute git computes (`builtin_…`),
-   * a `.gitattributes` read from the index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`, or a
-   * `core.attributesFile` git cannot expand. As git, it reads from the index a `.gitattributes` that does not open: in
-   * a conflict our side's, in a folder a sparse index holds as one entry the one of its tree, as git 2.43 and later,
-   * where {@link tracked} can read such a tree. On Windows also where no line nearer than the system's attributes file
-   * decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every path where a config file
-   * cannot be read or parsed, or has an include only git can follow.
+   * `*` matches; `builtin_objectmode` as git computes it from what is on disk: its mode; for a folder asked by its name
+   * (no `/` at its end) the index's entry there decides, a gitlink's or else a folder's, and with no entry, as for a
+   * folder asked with its `/`, it is a gitlink where it is a repository with a commit.
+   * `null` where only git can tell: a path outside the work tree, `builtin_objectmode` of a path git cannot stat (none
+   * there, the top), a `.gitattributes` read from the index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`
+   * (`builtin_objectmode` but for the latter), or a `core.attributesFile` git cannot expand. As git, it reads from
+   * the index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index holds as one
+   * entry the one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On Windows also where
+   * no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not
+   * looked for there. For every path where a config file cannot be read or parsed, or has an include only git can
+   * follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
@@ -507,14 +511,19 @@ export class GitRepository {
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name; a folder a sparse index holds as one
    * entry, by the files of its tree, as git expands it. `null` also where the index cannot be read or holds what this
    * library does not know; such a tree is to be read and an object is missing (a partial clone), or a path lies in
-   * more than 2048 folders; a config file cannot be read or parsed, or has an include only git can follow; or a name in
-   * `folders` is empty, absolute, or leads out of the top by `..`.
+   * more than 2048 folders; a config file cannot be read or parsed, or has an include only git can follow; a name in
+   * `folders` is empty, or leads out of the work tree by `..` or as an absolute name; or a pathspec is one git refuses
+   * (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a `prefix:` that goes past its first
+   * wildcard or stands with `icase`, which are not covered.
+   * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
+   * read as git has them, never `folders`.
    *
    * @example
    * ```ts
    * const names = (await repository.tracked())?.toString().split("\0").slice(0, -1);
+   * const sources = await repository.tracked({ pathspecs: ["src/*.ts", ":(exclude)*.test.ts"] });
    * ```
-   * @throws TypeError when `folders` is no array of strings.
+   * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
    */
   public async tracked(options?: GitTrackedOptions): Promise<Buffer | null> {
     return gitTracked(this.#native, ...this.#trackedArgs(options));
@@ -534,11 +543,15 @@ export class GitRepository {
    * - a folder the walk enters is, on Windows, a junction, or cannot be read but for a lack of permission: of one the
    *   user may not open nothing is listed, as git goes on past it with a warning;
    * - `ignored` is asked without `excludeStandard`, which git refuses;
-   * - with `ignored` and `directory`, an ignored folder lies above the one all of `folders` lie in, where git stops.
+   * - with `ignored` and `directory`, an ignored folder lies above the one all of `folders` or `pathspecs` lie in,
+   *   where git stops;
+   * - a pathspec has an empty part (`:(top)a//b`) and the folder before that part is there, where git fails.
    *
    * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
-   * of `folders` lie in.
-   * @throws TypeError when `folders` is no array of strings.
+   * of `folders` lie in. With `ignored`, as git does, an ignored folder (with `directory`) or repository is listed
+   * though `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name
+   * as that.
+   * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
     return gitUntracked(this.#native, ...this.#untrackedArgs(options));
@@ -715,7 +728,8 @@ export class GitRepository {
    * - the environment sets `GIT_ATTR_SOURCE` or, with `renames`, a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - against the index or the work tree under `core.sparseCheckout`, lines are counted, or deleted files compared
    *   with added ones for `renames`, where the blob the index has of a changed file is replaced;
-   * - a name in `folders` is empty, absolute, or leads out of the top by `..`;
+   * - a name in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, or is absolute in a
+   *   bare repository;
    * - for the index: it cannot be read;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
@@ -837,7 +851,7 @@ export class GitRepository {
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
-   * in `folders` is empty, absolute, leads out of the top by `..` or, not `recursive`, is the top beside others.
+   * in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come beside it.
    * @throws TypeError when `folders` is no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
@@ -926,18 +940,19 @@ export class GitRepository {
   }
 
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
-    const folders = namesOf(options, "folders");
+    const [folders, pathspecs] = askedOf(options);
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
       folders,
       options?.stage ?? false,
       options?.unchecked ?? false,
+      pathspecs,
     ];
   }
 
   #untrackedArgs(options: GitUntrackedOptions | undefined): NativeGitUntrackedArgs {
-    const folders = namesOf(options, "folders");
+    const [folders, pathspecs] = askedOf(options);
     const indexFile = options?.indexFile;
     return [
       indexFile === undefined ? undefined : toAbsPosix(indexFile),
@@ -945,6 +960,7 @@ export class GitRepository {
       options?.ignored ?? false,
       options?.directory ?? false,
       folders,
+      pathspecs,
     ];
   }
 

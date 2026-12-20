@@ -342,7 +342,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     expect(await counted(dir, { from: second, to: third, filter: "M" })).toEqual(["9\t1\ty", "9\t1\ty"]);
   });
 
-  it("counts a submodule by the commit checked out, null where that is the old side's", async () => {
+  it("counts a submodule by the commit checked out, nothing where that is the old side's", async () => {
     const inner = cases.repo({ f: "1\n" }, ...init);
     cases.puts(inner, { f: "2\n" });
     cases.commit(inner);
@@ -384,8 +384,9 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "add", "s");
     cases.git(sub, "checkout", "-q", "main"); // HEAD's commit again, not the index's
     expect(await cases.expectDiff(dir, {})).toContain("s");
-    expect(await cases.diff(dir, { format: "numstat" }), "git leaves it out, or counts changes inside it").toBe("");
-    uncounted(dir, {});
+    expect(await cases.expectDiff(dir, { format: "numstat" }), "git leaves it out").toBe("");
+    await cases.expectDiff(dir, { format: "raw-numstat" });
+    expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0");
     // made a file: git lists the submodule's commits for the old side, the file's lines for the new
     cases.git(dir, "rm", "-qf", "--cached", "s");
     rmSync(sub, { recursive: true, force: true });

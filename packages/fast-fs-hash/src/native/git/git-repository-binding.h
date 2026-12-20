@@ -12,6 +12,7 @@
 #include "git/GitRepository.h"
 #include "git/GitRepositoryWorker.h"
 #include "git/git-attribute-core.h"
+#include "git/git-submodule-core.h"
 #include "git/git-changes-core.h"
 #include "git/git-config-core.h"
 #include "git/git-diff-core.h"
@@ -65,26 +66,9 @@ namespace fast_fs_hash {
     return out;
   }
 
-  /** The names `value` lists as git has them from the top, which they are without, `everything` then set as where
-   *  `value` is no list; where one is none from the top or absolute, an empty one alone, no name to any that reads it.
-   */
-  static std::vector<std::string> git_folders_(const Napi::Value & value, bool & everything) {
-    std::vector<std::string> folders = git_texts_(value);
-    everything = !value.IsArray();
-    for (std::string & folder : folders) {
-      if (folder.empty() || folder.front() == '/' || !git_normal_name_(folder)) {
-        everything = false;
-        return {std::string()};
-      }
-    }
-    everything = std::erase(folders, "") != 0 || everything;
-    return folders;
-  }
-
-  /** As git_folders_, none where everything is asked for: the others change nothing. */
-  static std::vector<std::string> git_only_folders_(const Napi::Value & value, bool & everything) {
-    std::vector<std::string> folders = git_folders_(value, everything);
-    return everything ? std::vector<std::string>() : folders;
+  /** The names `value` lists, placed and checked by GitFolderNames::place; `keep`: those beside everything stay. */
+  static GitFolderNames git_folder_names_(const Napi::Value & value, bool keep) {
+    return {.given = git_texts_(value), .listed = value.IsArray(), .keep = keep};
   }
 
   /** A code per character: a string crosses for a fraction of a typed array's cost. */
@@ -174,7 +158,11 @@ namespace fast_fs_hash {
     explicit GitAttributeCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])), name(git_text_(info[2])) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
-      git_attribute_run(repository, std::move(this->paths), this->name, this->states);
+      if (this->name == GIT_ATTRIBUTE_OBJECTMODE) {
+        git_object_modes_run(repository, std::move(this->paths), this->states);
+      } else {
+        git_attribute_run(repository, std::move(this->paths), this->name, this->states);
+      }
     }
 
     Napi::Value result(Napi::Env env) const {
@@ -273,33 +261,41 @@ namespace fast_fs_hash {
     void run(GitRepository & repository, ThreadPool * /*pool*/) { this->text = git_worktrees_run(repository); }
   };
 
-  /** (handle, indexFile, folders, stage, unchecked) */
-  static void git_options_from_js_(const Napi::CallbackInfo & info, GitTrackedOptions & options) {
+  /** (handle, indexFile, folders, stage, unchecked, pathspecs) */
+  static void git_options_from_js_(
+    const Napi::CallbackInfo & info, GitTrackedOptions & options, GitFolderNames & names
+  ) {
     options.indexFile = git_text_(info[1]);
-    options.folders = git_only_folders_(info[2], options.everything);
+    names = git_folder_names_(info[2], false);
     options.stage = arg_true_(info[3]);
     options.unchecked = arg_true_(info[4]);
+    options.pathspecs = git_texts_(info[5]);
   }
 
-  /** (handle, indexFile, excludeStandard, ignored, directory, folders) */
-  static void git_options_from_js_(const Napi::CallbackInfo & info, GitUntrackedOptions & options) {
+  /** (handle, indexFile, excludeStandard, ignored, directory, folders, pathspecs) */
+  static void git_options_from_js_(
+    const Napi::CallbackInfo & info, GitUntrackedOptions & options, GitFolderNames & names
+  ) {
     options.indexFile = git_text_(info[1]);
     options.excludeStandard = arg_true_(info[2]);
     options.ignored = arg_true_(info[3]);
     options.directory = arg_true_(info[4]);
-    options.folders = git_folders_(info[5], options.everything);
+    names = git_folder_names_(info[5], true);
+    options.pathspecs = git_texts_(info[6]);
   }
 
   /** (handle, untracked, folders, renames, pathspecs) */
-  static void git_options_from_js_(const Napi::CallbackInfo & info, GitChangesOptions & options) {
+  static void git_options_from_js_(
+    const Napi::CallbackInfo & info, GitChangesOptions & options, GitFolderNames & names
+  ) {
     options.untracked = static_cast<uint8_t>(git_number_(info[1]));
-    options.folders = git_folders_(info[2], options.everything);
+    names = git_folder_names_(info[2], true);
     options.renames = arg_true_(info[3]);
     options.pathspecs = git_texts_(info[4]);
   }
 
   /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs) */
-  static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options) {
+  static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options, GitFolderNames & names) {
     options.from = git_text_(info[1]);
     options.side = static_cast<GitDiffSide>(git_number_(info[2]));
     options.to = git_text_(info[3]);
@@ -308,7 +304,7 @@ namespace fast_fs_hash {
     options.format = static_cast<uint8_t>(git_number_(info[6]));
     options.filter = git_text_(info[7]);
     options.detect = arg_true_(info[8]) ? GitDetect::RENAMES : GitDetect::NONE;
-    options.folders = git_only_folders_(info[9], options.everything);
+    names = git_folder_names_(info[9], false);
     options.pathspecs = git_texts_(info[10]);
   }
 
@@ -323,9 +319,20 @@ namespace fast_fs_hash {
   struct GitBytesCall : GitCall {
     static bool walks(const GitBytesCall & /*call*/) noexcept { return walk; }
 
-    explicit GitBytesCall(const Napi::CallbackInfo & info) { git_options_from_js_(info, this->options); }
+    explicit GitBytesCall(const Napi::CallbackInfo & info) {
+      if constexpr (requires { this->options.folders; }) {
+        git_options_from_js_(info, this->options, this->names);
+      } else {
+        git_options_from_js_(info, this->options);
+      }
+    }
 
     void run(GitRepository & repository, ThreadPool * pool) {
+      if constexpr (requires { this->options.folders; }) {
+        if (!this->names.place(repository, this->options.folders, this->options.everything)) {
+          return;
+        }
+      }
       if constexpr (std::is_invocable_v<decltype(Run), GitRepository &, const Options &, ThreadPool *, std::string &>) {
         this->told = Run(repository, this->options, pool, this->bytes);
       } else {
@@ -338,6 +345,7 @@ namespace fast_fs_hash {
     }
 
     Options options;
+    GitFolderNames names;  // what places options.folders, for a call that has them
     std::string bytes;
     bool told = false;
   };

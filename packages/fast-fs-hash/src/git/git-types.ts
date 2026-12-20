@@ -124,10 +124,14 @@ export interface GitTrackedOptions {
   /** The index to read in place of the work tree's own, as `GIT_INDEX_FILE` names one (relative: against the working
    *  directory). One that does not exist holds nothing, as git reads it. */
   indexFile?: string | undefined;
-  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..` and empty
-   *  parts taken off as git does), as the index spells them. A name that is a tracked file is listed too, unless it
-   *  ends in `/`. None (`[]`) lists nothing. Default everything. */
+  /** Folders to list, literal names from the work tree's top or absolute ones in it (`"packages/a"`, `/`-separated;
+   *  `.`, `..` and empty parts taken off as git does), as the index spells them. A name that is a tracked file is
+   *  listed too, unless it ends in `/`. None (`[]`) lists nothing. Default everything. */
   folders?: readonly string[] | undefined;
+  /** Git's pathspecs, what comes after `--` in `git ls-files`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
+   *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
+   *  everything. Not beside `folders`. Default everything. See {@link GitRepository.tracked} for what has no answer. */
+  pathspecs?: readonly string[] | undefined;
   /** `-s`: each name after its entry's mode, object id and stage (`"100644 <id> 0\t<name>"`). Default `false`. */
   stage?: boolean | undefined;
   /** Only the entries git status compares with nothing on disk, which `git ls-files -v` tags with a lower-case letter
@@ -150,11 +154,17 @@ export interface GitUntrackedOptions {
   ignored?: boolean | undefined;
   /** `--directory`: an untracked folder is one entry, its name ending in `/`. Default `false`. */
   directory?: boolean | undefined;
-  /** Folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..` and empty
-   *  parts taken off as git does). A name that is an untracked file is listed too, unless it ends in `/`.
-   *  As git does, with `ignored` an ignored folder whose name is the start of one of these or starts with one is listed
-   *  too, if `directory` is set or it is a nested repository. None (`[]`) lists nothing. Default everything. */
+  /** Folders to list, literal names from the work tree's top or absolute ones in it (`"packages/a"`, `/`-separated;
+   *  `.`, `..` and empty parts taken off as git does). A name that is an untracked file is listed too, unless it ends
+   *  in `/`. As git does, with `ignored` an ignored folder whose name is the start of one of these or starts with one
+   *  is listed too, if `directory` is set or it is a nested repository. None (`[]`) lists nothing. Default
+   *  everything. */
   folders?: readonly string[] | undefined;
+  /** Git's pathspecs, what comes after `--` in `git ls-files`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
+   *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
+   *  everything. Not beside `folders`. Default everything. See {@link GitRepository.untracked} for what has no
+   *  answer. */
+  pathspecs?: readonly string[] | undefined;
 }
 
 /** Which untracked files {@link GitRepository.changes} lists, as git's `--untracked-files`: each, an untracked folder
@@ -165,8 +175,9 @@ export type GitUntrackedMode = "all" | "normal" | "no";
 export interface GitChangesOptions {
   /** Default `"normal"`, git's own: `status.showUntrackedFiles` changes nothing but by a value git refuses. */
   untracked?: GitUntrackedMode | undefined;
-  /** Files and folders to compare, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..`
-   *  and empty parts taken off as git does). None (`[]`) compares nothing. Default everything. */
+  /** Files and folders to compare, literal names from the work tree's top or absolute ones in it (`"packages/a"`,
+   *  `/`-separated; `.`, `..` and empty parts taken off as git does). None (`[]`) compares nothing. Default
+   *  everything. */
   folders?: readonly string[] | undefined;
   /** Git's pathspecs, what comes after `--` in `git status`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
    *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
@@ -263,9 +274,9 @@ export interface GitDiffOptions {
   /** `-M -l0`: a deleted and an added file at least half alike are one change, `R` and its score, the old name before
    *  the new one, however many files that compares. Default `false`. */
   renames?: boolean | undefined;
-  /** Files and folders to list, literal names from the work tree's top (`"packages/a"`, `/`-separated; `.`, `..` and
-   *  empty parts taken off as git does); one ending in `/` is a folder alone. None (`[]`) lists nothing. Default
-   *  everything. */
+  /** Files and folders to list, literal names from the work tree's top or absolute ones in it (`"packages/a"`,
+   *  `/`-separated; `.`, `..` and empty parts taken off as git does); one ending in `/` is a folder alone. None (`[]`)
+   *  lists nothing. Default everything. */
   folders?: readonly string[] | undefined;
   /** Git's pathspecs, what comes after `--` in `git diff`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
    *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is
@@ -292,9 +303,10 @@ export interface GitObject {
 export interface GitTreeOptions {
   /** The files and submodules of every folder below, in place of the folders. Default `false`. */
   recursive?: boolean | undefined;
-  /** Only what has one of these names from the top (`.`, `..` and empty parts taken off as git does): a folder's own
-   *  entry (or, `recursive`, what is in it), with a `/` at its end the entries in it. None (`[]`) lists nothing.
-   *  Default everything. */
+  /** Only what has one of these names from the top or absolute ones in the work tree (`.`, `..` and empty parts taken
+   *  off as git does): a folder's own entry (or, `recursive`, what is in it), with a `/` at its end the entries in
+   *  it. Beside the top (`.`), not `recursive`, a folder on the way to another is listed by what is in it, as git
+   *  enters it. None (`[]`) lists nothing. Default everything. */
   folders?: readonly string[] | undefined;
 }
 

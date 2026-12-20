@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
@@ -6,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
 import { gitIs } from "./_git-version";
-import { runGit } from "./_run-git";
+import { askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-attribute");
@@ -35,6 +36,16 @@ function envOf(dir: string): Env {
 }
 
 let dirSeq = 0;
+
+/** `path` made a repository holding one commit; returns it. */
+function committed(path: string, env: Env): string {
+  mkdirSync(path, { recursive: true });
+  runGit(path, ["init", "-q"], { env });
+  writeFileSync(join(path, "y"), "y");
+  runGit(path, ["add", "y"], { env });
+  runGit(path, ["-c", "user.name=a", "-c", "user.email=b", "commit", "-qm", "y"], { env });
+  return path;
+}
 
 /** A work tree holding files (named from its top), its .git written by hand: git init is a process. */
 function tree(files: Record<string, string>, config = ""): string {
@@ -371,7 +382,57 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, ["a", "b/c"], "x")).toEqual(["macro", "macro"]);
   });
 
-  it("answers null outside the work tree, though not at its top, for a computed attribute, and with an index it cannot read or an extension there git must not skip", () => {
+  it.skipIf(isWindows)(
+    "computes builtin_objectmode from the disk as git check-attr does: a folder's gitlink by the index at its name or a repository with a commit; null where git cannot stat",
+    () => {
+      const dir = tree({ a: "x", e: "x", "dir/in/f": "x" });
+      chmodSync(join(dir, "e"), 0o755);
+      symlinkSync("a", join(dir, "l"));
+      symlinkSync("dir", join(dir, "dl"));
+      execFileSync("mkfifo", [join(dir, "fifo")]);
+      const env = envOf(dir);
+      const nested = committed(join(dir, "n"), env);
+      mkdirSync(join(dir, "m"));
+      runGit(join(dir, "m"), ["init", "-q"], { env }); // no commit: a plain folder to git
+      gitAdd(dir, "a", "e", "dir");
+      const commit = runGit(nested, ["rev-parse", "HEAD"], { env }).toString().trim();
+      runGit(dir, ["update-index", "--add", "--cacheinfo", `160000,${commit},sub`], { env });
+      mkdirSync(join(dir, "sub")); // a submodule not checked out
+      const told: [string, string | null][] = [
+        ["a", "100644"],
+        ["e", "100755"],
+        ["l", "120000"],
+        ["dir", "040000"],
+        ["dir/", "040000"],
+        ["dl", "120000"],
+        ["dl/", "040000"], // lstat follows a link with a `/` after it
+        ["dl/in/f", "100644"],
+        ["fifo", "160000"], // canon_mode: what is no file, link or folder
+        ["n", "160000"],
+        ["n/", "160000"],
+        ["m", "040000"],
+        ["sub", "160000"],
+        ["sub/", "040000"], // the index has `sub`, not `sub/`; nothing is checked out there
+        ["missing", null],
+        ["a/", null],
+      ];
+      expect(
+        ask(
+          dir,
+          told.map(([name]) => name),
+          "builtin_objectmode",
+        ),
+      ).toEqual(told.map(([, mode]) => mode));
+      expect(ask(dir, ["."], "builtin_objectmode")).toEqual([null]); // git cannot stat the top's empty name
+      for (const [name, mode] of told) {
+        expect(ask(dir, [name], "builtin_objectmode"), name).toEqual([mode]); // alone: no other row's folder read
+        const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", name], { env });
+        expect(said.code === 0 ? said.out.toString().trim().split(": ").pop() : null, name).toEqual(mode);
+      }
+    },
+  );
+
+  it("answers null outside the work tree, though not at its top, for builtin_objectmode of a path not there, and with an index it cannot read or an extension there git must not skip", () => {
     const dir = tree({ ".gitattributes": "* x builtin_objectmode=1\n* y\n" });
     const beside = "q".repeat(basename(dir).length); // as long as the top's name
     expect(ask(dir, ["a", "../a", `../${beside}/a`, "."], "y")).toEqual(["set", null, null, "set"]);
@@ -382,11 +443,82 @@ describe("GitRepository.attribute", () => {
 
     gitAdd(dir, ".gitattributes");
     expect(ask(dir, ["a"], "y")).toEqual(["set"]);
+    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual(["100644"]);
+    // git reads the index for builtin_objectmode too, and dies where it cannot
+    const dies = () =>
+      askGitSync(dir, ["check-attr", "builtin_objectmode", "--", ".gitattributes"], { env: envOf(dir) }).code;
     addIndexExtension(join(dir, ".git", "index"), "zzzz");
     expect(ask(dir, ["a"], "y")).toEqual([null]);
+    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
+    expect(dies()).toBe(128);
 
     writeFileSync(join(dir, ".git", "index"), "DIRC, cut short");
     expect(ask(dir, ["a"], "y")).toEqual([null]);
+    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
+    expect(dies()).toBe(128);
+
+    rmSync(join(dir, ".git", "index"));
+    appendFileSync(join(dir, ".git", "config"), "[core\n"); // a config git cannot read
+    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
+    expect(dies()).toBe(128);
+  });
+
+  it("computes builtin_objectmode of a folder in one a sparse index holds as one entry as git does, which expands it", () => {
+    const dir = tree({ "w/in/f": "1", "w/x": "1", "y/g": "1" });
+    const env = envOf(dir);
+    gitAdd(dir, "w", "y");
+    runGit(dir, ["-c", "user.name=a", "-c", "user.email=b", "commit", "-qm", "x"], { env });
+    runGit(dir, ["sparse-checkout", "init", "--cone", "--sparse-index"], { env });
+    runGit(dir, ["sparse-checkout", "set", "y"], { env });
+    expect(runGit(dir, ["ls-files", "--sparse"], { env }).toString()).toBe("w/\ny/g\n");
+    mkdirSync(join(dir, "w", "in"), { recursive: true });
+    committed(join(dir, "w", "x"), env); // a repository where the tree has a file
+    committed(join(dir, "w", "r"), env); // and where it has nothing
+
+    const told: [string, string][] = [
+      ["w/in", "040000"],
+      ["w", "040000"],
+      ["w/x", "040000"], // the file entry at its name, over the repository there
+      ["w/x/", "160000"],
+      ["w/r", "160000"],
+    ];
+    expect(
+      ask(
+        dir,
+        told.map(([name]) => name),
+        "builtin_objectmode",
+      ),
+    ).toEqual(told.map(([, mode]) => mode));
+    for (const [name, mode] of told) {
+      expect(ask(dir, [name], "builtin_objectmode"), name).toEqual([mode]);
+      const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", name], { env }); // expands the index
+      expect(said.out.toString(), name).toBe(`${name}: builtin_objectmode: ${mode}\n`);
+    }
+
+    // a tree that does not read: git drops its folder from the index it expands, and answers from the disk
+    const oid = runGit(dir, ["rev-parse", "HEAD:w"], { env }).toString().trim();
+    rmSync(join(dir, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+    mkdirSync(join(dir, "dir"));
+    const lost: [string, string][] = [
+      ["dir", "040000"],
+      ["w/in", "040000"],
+      ["w/x", "160000"],
+    ];
+    expect(
+      ask(
+        dir,
+        lost.map(([name]) => name),
+        "builtin_objectmode",
+      ),
+    ).toEqual(lost.map(([, mode]) => mode));
+    const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", ...lost.map(([name]) => name)], { env });
+    expect(said.code).toBe(0);
+    expect(said.out.toString().match(/^.*: builtin_objectmode: .*$/gm)).toEqual(
+      lost.map(([name, mode]) => `${name}: builtin_objectmode: ${mode}`),
+    );
+    for (const [name, mode] of lost) {
+      expect(ask(dir, [name], "builtin_objectmode"), name).toEqual([mode]);
+    }
   });
 
   it("answers null under attr.tree, where git reads a commit's attributes, and status() unknown", () => {

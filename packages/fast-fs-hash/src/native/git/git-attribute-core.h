@@ -37,6 +37,7 @@ namespace fast_fs_hash {
   inline constexpr std::string_view GIT_ATTRIBUTE_BLANK = " \t\r\n";
   inline constexpr std::string_view GIT_ATTRIBUTE_MACRO = "[attr]";
   inline constexpr std::string_view GIT_ATTRIBUTE_RESERVED = "builtin_";  // computed by git, set by no line
+  inline constexpr std::string_view GIT_ATTRIBUTE_OBJECTMODE = "builtin_objectmode";  // git_object_modes_run's
   inline constexpr std::string_view GIT_ATTRIBUTE_BUILTIN = "[attr]binary -diff -merge -text";
   inline constexpr size_t GIT_ATTRIBUTE_MAX_LINE = 2048;  // git ignores a line this long
 
@@ -123,15 +124,18 @@ namespace fast_fs_hash {
    * each folder's file from the path's folder up to the top, then `outer_` from its last to its first. */
   class GitAttributeValues : NonCopyable {
    public:
-    /** `top`: the work tree's as the paths asked spell it. */
+    /** `top`: the work tree's as the paths asked spell it; `tree`: false where there is none, whose folders' files git
+     *  then reads none of (`top` empty). */
     GitAttributeValues(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
       GitInIndex inIndex,
-      std::vector<std::string_view> names
+      std::vector<std::string_view> names,
+      bool tree = true
     ) :
       top_(top),
+      tree_(tree),
       config_(settings.config),
       inIndex_(std::move(inIndex)),
       asked_(names.size()),
@@ -276,7 +280,10 @@ namespace fast_fs_hash {
       this->key_.assign(path, 0, len).append("/.gitattributes");
       const auto [it, added] = this->folders_.try_emplace(this->key_);
       std::string & text = it->second.text;
-      const GitFileRead got = added ? git_read_(this->key_, text, true) : GitFileRead::READ;
+      // Without a work tree no folder's file is read, but the index's copy
+      const GitFileRead got = !added ? GitFileRead::READ
+        : this->tree_                ? git_read_(this->key_, text, true)
+                                     : GitFileRead::ABSENT;
       const bool large = got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE;
       if (added && (got != GitFileRead::READ || large)) {
         const std::string name = this->key_.substr(this->top_.size() + 1);
@@ -362,6 +369,7 @@ namespace fast_fs_hash {
 
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its query's stack only
     const std::string & top_;
+    bool tree_;  // folders' files are read
     const GitConfig & config_;
     GitInIndex inIndex_;
     size_t asked_;  // the first slots
