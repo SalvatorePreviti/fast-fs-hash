@@ -116,24 +116,30 @@ describe("a folder missing when its entries were asked of", () => {
 });
 
 const isWindows = process.platform === "win32";
+const PATH_MAX = process.platform === "linux" ? 4096 : 1024; // limits.h's
+/** How many folders of a one-letter name a path below `dir` may hold, PATH_MAX and some room for the rest left. */
+const levelsBelow = (dir: string) => Math.floor((PATH_MAX - 124 - dir.length) / 2);
 
 // Windows opens no path this long without its prefix, and git for Windows none
-it.skipIf(isWindows)("tells a file deleted in as many folders as a path may have, those folders gone", async () => {
-  const dir = cases.init();
-  const name = `${"a/".repeat(Math.floor((900 - dir.length) / 2))}f`;
-  cases.puts(dir, { [name]: "" });
-  cases.git(dir, "add", "-A");
-  cases.git(dir, "commit", "-q", "-m", "c");
-  rmSync(`${dir}/a`, { recursive: true });
-  expect(String(await cases.ask(dir, ["status", "--porcelain", "-z"]))).toBe(` D ${name}\0`);
-  const asked = [`${dir}/${name}`];
-  expect(inChild(dir, ["statusSync", asked], ["status", asked])).toEqual([["deleted"], ["deleted"]]);
-});
+it.skipIf(isWindows)(
+  `tells a file deleted in as many folders as PATH_MAX (${PATH_MAX}) holds, those gone`,
+  async () => {
+    const dir = cases.init();
+    const name = `${"a/".repeat(levelsBelow(dir))}f`;
+    cases.puts(dir, { [name]: "" });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-q", "-m", "c");
+    rmSync(`${dir}/a`, { recursive: true });
+    expect(String(await cases.ask(dir, ["status", "--porcelain", "-z"]))).toBe(` D ${name}\0`);
+    const asked = [`${dir}/${name}`];
+    expect(inChild(dir, ["statusSync", asked], ["status", asked])).toEqual([["deleted"], ["deleted"]]);
+  },
+);
 
-it.skipIf(isWindows)("lists a ref in as many folders as a path may have", async () => {
+it.skipIf(isWindows)(`lists a ref in as many folders as PATH_MAX (${PATH_MAX}) holds`, async () => {
   const dir = cases.repo({ f: "" });
   const oid = cases.git(dir, "rev-parse", "HEAD");
-  const levels = Math.floor((900 - dir.length) / 2);
+  const levels = levelsBelow(dir);
   const names = [1, levels >> 1, levels].map((count) => `refs/heads/${"r/".repeat(count)}z`);
   for (const name of names) {
     cases.puts(`${dir}/.git`, { [name]: `${oid}\n` });
