@@ -464,7 +464,7 @@ namespace fast_fs_hash {
     if (relative && top.empty()) {
       return std::nullopt;  // from the folder git runs in
     }
-    const std::string file = relative ? watch_child_path(top, named) : named;
+    const std::string file = relative ? git_path_from_(top, named) : named;
     if (optional) {
       const GitStat stat = file.empty() ? GitStat::MISSING : reads.stat(file);
       if (stat != GitStat::THERE) {
@@ -1617,8 +1617,8 @@ namespace fast_fs_hash {
     }
   }
 
-  /** The work trees holding `roots`, sorted: each root's innermost folder with a `.git` (the root itself included,
-   *  `/` never), one per work tree. */
+  /** The work trees a walk finds holding `roots`, sorted: each root's innermost folder with a `.git` (the root itself
+   *  included, `/` never), one per work tree. */
   inline std::vector<std::string> git_work_tree_tops(const std::vector<std::string> & roots) {
     std::unordered_map<std::string, std::string> topOf;  // a folder walked: its work tree's top, "" for none
     std::set<std::string> tops;
@@ -1627,7 +1627,7 @@ namespace fast_fs_hash {
       std::string folder = root;
       std::string top;
       chain.clear();
-      while (folder.size() > 1) {  // `/` is never a work tree's top, as for the ignore rules
+      while (folder.size() > 1) {  // a walk takes no top at `/`, as for a walk's ignore rules (GitIgnoreCache)
         const auto known = topOf.find(folder);
         if (known != topOf.end()) {
           top = known->second;

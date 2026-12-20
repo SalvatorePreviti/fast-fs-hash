@@ -498,7 +498,7 @@ namespace fast_fs_hash {
 
   /** `path` from `folder` when relative. */
   inline std::string git_path_from_(const std::string & folder, const std::string & path) {
-    return git_absolute_(path) ? path : folder + (folder.ends_with('/') ? "" : "/") + path;
+    return git_absolute_(path) ? path : watch_child_path(folder, path);
   }
 
   /** A C-quoted string at the start of `text` into `out`: the length read, its quotes included, 0 when malformed. */

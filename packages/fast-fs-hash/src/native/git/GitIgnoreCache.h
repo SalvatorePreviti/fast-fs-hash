@@ -81,7 +81,7 @@ namespace fast_fs_hash {
       const auto it = this->folders_.find(folder);
       if (it != this->folders_.end()) {
         const int8_t was = it->second.isTop;
-        const bool moved = this->setTop_(it->second, folder, hasGit);  // a flip it notes
+        const bool moved = this->setTop_(it->second, folder, walkTop_(folder, hasGit));  // a flip it notes
         if (flipped != nullptr) {
           *flipped = was >= 0 && it->second.isTop != was;
         }
@@ -89,7 +89,7 @@ namespace fast_fs_hash {
       }
       if (hasGit) {
         // Unknown: no frames were read through it, and any walk listing it saw no `.git`.
-        this->setTop_(this->folders_[folder], folder, true);
+        this->setTop_(this->folders_[folder], folder, walkTop_(folder, true));
         if (folder != "/") {
           this->noteMoved_(folder);
         }
@@ -172,7 +172,7 @@ namespace fast_fs_hash {
       if (state.isTop < 0 && hasGit && folder != "/") [[unlikely]] {
         this->noteFound_(folder);  // a walk notes no folder outside git's reach: one listed before without `.git` too
       }
-      this->setTop_(state, folder, hasGit);
+      this->setTop_(state, folder, walkTop_(folder, hasGit));
       if (!state.gitignoreRead) {
         state.gitignoreStamp = GitFileStamp();  // as the listing showed it
         state.gitignore = hasGitignore ? readRules_(folder + "/.gitignore", true, state.gitignoreStamp) : nullptr;
@@ -209,7 +209,7 @@ namespace fast_fs_hash {
         struct stat st;
         const bool hasGit = ::fstatat(fd, ".git", &st, 0) == 0;
         if (state.isTop < 0 || !hasGit) {
-          this->setTop_(state, folder, hasGit, state.isTop < 0);
+          this->setTop_(state, folder, walkTop_(folder, hasGit), state.isTop < 0);
         }
       }
       if (!state.gitignoreRead) {
@@ -227,7 +227,7 @@ namespace fast_fs_hash {
     ) {
       const std::scoped_lock lk(this->mu_);
       Folder & state = this->folders_[top];
-      this->setTop_(state, top, true, true, true);
+      this->setTop_(state, top, true, true);
       state.topRead = true;
       readExclude_(commonDir, state);
       GitReads reads;
@@ -425,7 +425,7 @@ namespace fast_fs_hash {
           if ((state.isTop == 1) != check->was.present) {
             continue;
           }
-          this->setTop_(state, check->folder, !check->was.present);
+          this->setTop_(state, check->folder, walkTop_(check->folder, !check->was.present));
         } else {
           if (std::ranges::none_of(state.topFiles, [check](const auto & file) {
                 return file.first == check->path && file.second == check->was;
@@ -490,8 +490,11 @@ namespace fast_fs_hash {
 
     /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
      *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
-    bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false, bool taken = false) {
-      top = top && (taken || folder != "/");  // a walk finds no top at `/`, as git_work_tree_tops; takeTop's is told
+    /** Whether a walk or a lookup takes `folder`, holding `.git` by `hasGit`, for a top: never `/`, as
+     *  git_work_tree_tops; takeTop's is told, whatever it is. */
+    static bool walkTop_(const std::string & folder, bool hasGit) noexcept { return hasGit && folder != "/"; }
+
+    bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
       const int8_t was = state.isTop;
       const bool unseen = state.topUnseen;
       state.topUnseen = lazy && top;
@@ -705,7 +708,7 @@ namespace fast_fs_hash {
         return state;
       }
       if (state.isTop < 0) {
-        this->setTop_(state, folder, hasGit, true);
+        this->setTop_(state, folder, walkTop_(folder, hasGit), true);
       }
       if (!state.gitignoreRead) {
         state.gitignoreRead = true;

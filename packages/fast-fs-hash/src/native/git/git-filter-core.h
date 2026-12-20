@@ -201,7 +201,7 @@ namespace fast_fs_hash {
     if (env.workTree) {
       out.emplace_back("GIT_WORK_TREE=.");
     }
-    if (env.gitDir || env.workTree || settings.config.worktree || place.gitDir != top + "/.git") {
+    if (env.gitDir || env.workTree || settings.config.worktree || place.gitDir != watch_child_path(top, ".git")) {
       const std::string dir = env.gitDir.value_or(".git");  // as git was told of it, or looks for it
       const bool there =
         place.root == top && place.gitDir == (git_absolute_(dir) ? dir : watch_child_path(place.root, dir));
@@ -698,9 +698,7 @@ namespace fast_fs_hash {
       return {};
     }
 
-    std::string fromTop_(const std::string & path) const {
-      return git_absolute_(path) ? path : watch_child_path(this->settings_.top, path);
-    }
+    std::string fromTop_(const std::string & path) const { return git_path_from_(this->settings_.top, path); }
 
     /** `text` at the end of `out` as one word of the shell, as git quotes it. */
     static void quote_(std::string_view text, std::string & out) {
