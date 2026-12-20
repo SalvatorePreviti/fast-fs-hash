@@ -215,6 +215,17 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     }
   });
 
+  it("reads a ref: whose name runs past any path in a file of 64 MiB as git, keeping none of it past that", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    writeSparse(`${dir}/.git/refs/heads/l`, 64 * 1024 * 1024, `ref: refs/heads/${"a".repeat(8192)}`, "x\n");
+    await cases.expectRefs(dir, ["refs/heads/l"]);
+    expect(
+      open(dir)
+        .refsSync(["refs/heads/l", "HEAD"])
+        ?.map((ref) => ref?.name ?? null),
+    ).toEqual([null, "HEAD"]);
+  });
+
   it("hangs an include on the branch a HEAD past 512 MiB names by its start, as git", async () => {
     const dir = cases.repo({ a: "1\n" });
     cases.puts(`${dir}/.git`, { "on-main": "[on]\nmain = 1\n" });

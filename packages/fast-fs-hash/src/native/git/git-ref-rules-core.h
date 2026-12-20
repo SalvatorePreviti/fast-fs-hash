@@ -70,9 +70,9 @@ namespace fast_fs_hash {
   /** The start of a loose ref's file that decides what it holds, but for a `ref:` with no NUL in it. */
   inline constexpr size_t GIT_LOOSE_READ = 4096;
 
-  /** git_loose_value_ of a loose ref's whole file: its first GIT_LOOSE_READ bytes, a `ref:` with no NUL in them read
-   * on to the end or a NUL, each run of whitespace past them kept as one byte, which leaves the answer. `read` as
-   * pread(2) of the regular file, its errno into `error` (0: none; the answer then empty). */
+  /** git_loose_value_ of a loose ref's whole file: a `ref:` filling GIT_LOOSE_READ with no NUL read on to a NUL or the
+   * end, whitespace runs kept as one byte; a name longer than GIT_LOOSE_READ BROKEN, as git's lookup of it fails.
+   * `read` as pread(2), its errno into `error` (0: none; the answer then empty). */
   template <typename Read>
   GitRefValue git_loose_read_(Read && read, size_t hexSize, int & error) {
     error = 0;
@@ -87,7 +87,8 @@ namespace fast_fs_hash {
     if (length < sizeof(start) || !text.starts_with("ref:") || text.find('\0') != std::string_view::npos) [[likely]] {
       return git_loose_value_(text, hexSize);
     }
-    std::string whole(text);  // a name git reads whole, however long
+    std::string whole(text);
+    size_t name = whole.find_first_not_of(GIT_SPACE, 4);  // where the name starts; npos: further on
     char rest[GIT_LOOSE_READ];
     uint64_t at = length;
     for (int64_t more; whole.back() != '\0' && (more = read(rest, sizeof(rest), at)) != 0;) {
@@ -106,6 +107,10 @@ namespace fast_fs_hash {
             break;
           }
         }
+      }
+      name = name != std::string::npos ? name : whole.find_first_not_of(GIT_SPACE, 4);
+      if (name != std::string::npos && whole.size() - name > GIT_LOOSE_READ) {
+        return {.kind = GitRefValue::Kind::BROKEN};
       }
     }
     return git_loose_value_(whole, hexSize);
