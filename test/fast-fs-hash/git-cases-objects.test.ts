@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { constants, crc32, deflateRawSync, deflateSync } from "node:zlib";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -425,17 +425,19 @@ describe("an object past 512 MiB", () => {
     expect(await cases.expectDiff(dir, { from: "HEAD", to: INDEX, format: "numstat" })).toContain("-\t-\tlarge\0");
   });
 
-  it.each(["", "large text=auto\n"])(
-    "is binary by its size in the work tree too, with the attributes %j",
-    async (set) => {
-      const dir = cases.repo({ large: "1\n", ".gitattributes": set });
-      truncateSync(`${dir}/large`, 513 * MIB);
-      for (const format of ["numstat", "hunks"] as const) {
-        const said = await cases.expectDiff(dir, { from: "HEAD", format });
-        expect(said).toContain(format === "numstat" ? "-\t-\tlarge\0" : "large");
-      }
-    },
-  );
+  it("has its lines counted in the work tree where git has read it, and is told renamed there", async () => {
+    const text = Buffer.alloc(513 * MIB, `${"0123456789".repeat(6)}\n`);
+    const dir = cases.repo({ large: text });
+    text[99] = 0x78;
+    writeFileSync(`${dir}/large`, text);
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\tlarge\0");
+    writeFileSync(`${dir}/large`, "\n", { flag: "a" });
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("-\t-\tlarge\0");
+    renameSync(`${dir}/large`, `${dir}/moved`);
+    cases.git(dir, "add", "-N", "moved");
+    expect(await cases.expectDiff(dir, { renames: true })).toContain("R099\0large\0moved\0");
+    expect((await cases.repository(dir).changes({ renames: true }))?.toString()).toContain("R");
+  });
 });
 
 describe("core.abbrev", () => {

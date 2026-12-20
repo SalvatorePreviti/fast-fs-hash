@@ -756,9 +756,12 @@ export class GitRepository {
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
    *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
-   *   `core.bigFileThreshold` is set at all, or {@link config} cannot tell where the system's config is, by the
-   *   `git` on `PATH`; for `"hunks"`, `diff.indentHeuristic` is false, or
-   *   a submodule is counted and the last value of `diff.submodule` git knows is `diff`.
+   *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
+   *   1023 MiB, where git fails too, or there is no memory to count its lines (about 110 bytes each); for `"hunks"`,
+   *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
+   *   `diff`;
+   * - beside the index, counting lines or with `renames`, `core.bigFileThreshold` is a value git refuses: git fails
+   *   where it hashes a file for a blob of the index whose stat is racy, too often to tell.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where
@@ -769,8 +772,7 @@ export class GitRepository {
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
    *   git diff has it;
    * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
-   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`), or a side over
-   *   512 MiB is text by its `diff` attribute;
+   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`);
    * - a pathspec is one git refuses, or not covered: those {@link changes} names, but for one with an empty
    *   part, read by the same environment and as there in a sparse index.
    *

@@ -383,6 +383,8 @@ namespace fast_fs_hash {
     bool symlinks = true;  // core.symlinks
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
     bool precomposeUnicode = false;  // core.precomposeUnicode
+    std::optional<uint64_t> bigFileThreshold = uint64_t{512}
+      << 20;  // core.bigFileThreshold; none: git fails once it asks
     bool bare = false;  // core.bare in the repository's own files
     std::optional<std::string> worktree;  // core.worktree as written there
     bool sha256 = false;  // extensions.objectFormat sha256
@@ -1071,6 +1073,8 @@ namespace fast_fs_hash {
         this->config_.autocrlf = static_cast<int8_t>(git_config_is_word_(value, "input") || truth() ? 1 : 0);
       } else if (this->section_ == Section::CORE && key == "precomposeunicode") {
         this->config_.precomposeUnicode = truth();
+      } else if (this->section_ == Section::CORE && key == "bigfilethreshold") {
+        this->config_.bigFileThreshold = bare ? std::nullopt : std::optional<uint64_t>(git_config_ulong_(value));
       } else if (this->section_ == Section::CORE && key == "bare" && this->role_ != GitConfigRole::OTHER) {
         this->config_.bare = truth();
       } else if (this->section_ == Section::CORE && key == "worktree" && this->role_ != GitConfigRole::OTHER) {

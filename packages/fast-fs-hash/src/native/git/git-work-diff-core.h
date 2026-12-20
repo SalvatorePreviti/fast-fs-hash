@@ -75,6 +75,7 @@ namespace fast_fs_hash {
 
     /** The answer into `out`, `config` git diff's; false where only git can tell. */
     bool run(std::string & out, const GitDiffConfig & config) {
+      this->config_ = git_diff_counts_(this->options_.format) ? &config : nullptr;
       if (!this->work_.gather()) {
         return false;
       }
@@ -190,6 +191,7 @@ namespace fast_fs_hash {
       bool compared;  // the old side's content may be its own: then it is no change
       bool lost;  // git fails to read that side
       bool counted = false;  // its content is read: its count asks nothing more of it
+      bool stored = false;  // its entry's blob is its content: only what git knows of it is asked
     };
 
     const GitSettings & settings_() { return *this->work_.objects().settings; }
@@ -376,6 +378,11 @@ namespace fast_fs_hash {
       ) {
         if (staged != nullptr) {
           this->addUnnamed_(name, staged, old, entry.mode, entry.oid);
+          if (this->config_ != nullptr) {
+            const auto record = static_cast<uint32_t>(this->changes_.list.size() - 1);
+            this->files_.push_back({.record = record, .mode = entry.mode, .compared = false, .lost = false});
+            this->files_.back().counted = this->files_.back().stored = true;
+          }
         }
       } else if (letter != ' ') {
         this->addFile_(name, staged, old, entry.mode);
@@ -518,7 +525,7 @@ namespace fast_fs_hash {
     std::vector<uint32_t> filesOf_(bool added) const {
       std::vector<uint32_t> files;
       for (uint32_t i = 0; i < this->files_.size(); ++i) {
-        if (!added || this->changes_.list[this->files_[i].record].fromMode == 0) {
+        if (!added || (!this->files_[i].stored && this->changes_.list[this->files_[i].record].fromMode == 0)) {
           files.push_back(i);
         }
       }
@@ -595,25 +602,39 @@ namespace fast_fs_hash {
         return false;
       }
       const size_t oidSize = this->work_.objects().oidSize;
+      bool converts = false;
       if (this->step_ == Step::COMPARE) {
+        record.seen = st.other || st.link ? 0 : st.size;
+        const bool one = record.fromMode == (file.stored ? record.toMode : mode);
+        if (one && this->config_ != nullptr && !st.other && !st.link) {
+          const std::optional<bool> told = judge.converts(path, st);
+          if (!told) {
+            return false;
+          }
+          converts = *told;
+        }
+        if (file.stored) {
+          return !one || this->meet_(record, converts, st.size);
+        }
         record.toMode = mode;
         record.size = st.size;
         record.disk = true;
-        record.large = st.size > GitLineDiff::MAX_SIZE;
         record.unnamed = true;
-        const bool one = record.fromMode == mode;
         if (st.other && one && git_is_empty_blob_(record.from, oidSize)) [[unlikely]] {
           return true;  // of no size, it is empty to git, which fails at what else it would read there
         }
-        if (st.other || !one || !file.compared) {
+        if (st.other || !one || (!file.compared && !converts)) {
           record.status = git_diff_status_(record.fromMode, mode);
-          return true;
+          return st.other || !one || this->meet_(record, false, st.size);
         }
         if (file.lost) {
           return false;
         }
       } else if (st.other) [[unlikely]] {
         return false;
+      }
+      if (this->step_ == Step::COUNT && judge.hashFails(path, st)) {
+        return false;  // git hashes the file to count it (diff_fill_oid_info)
       }
       GitEntryJudge::Blob blob;
       if (st.size == 0) {
@@ -639,7 +660,29 @@ namespace fast_fs_hash {
         record.status = git_diff_status_(record.fromMode, mode);
       }
       file.counted = st.size != 0;
-      return blob.how == GitCleaning() || this->keepCleaning_(blob.how, record);
+      return (this->step_ != Step::COMPARE || this->meet_(record, converts, blob.size)) &&
+        (blob.how == GitCleaning() || this->keepCleaning_(blob.how, record));
+    }
+
+    /** What git has of `record`, its sides of one mode, once it held them against each other to drop a change of the
+     *  stat alone: the new side, of `size` bytes, where it `converts`, and both where they are of one size. False where
+     *  only git can tell. */
+    bool meet_(GitDiffRecord & record, bool converts, uint64_t size) {
+      const uint64_t big = this->config_ == nullptr ? UINT64_MAX : this->config_->bigFile.value_or(0);
+      record.toKnown = converts;
+      if (size <= big && (record.disk || !converts)) {
+        return true;  // of that size, the old side is told by its bytes
+      }
+      GitObjectStore & store = *this->work_.objects().store;
+      const std::scoped_lock lock(this->readLock_);
+      GitObject from;
+      GitObject to;
+      if (!store.readSize(record.from, from) || (!record.disk && !store.readSize(record.to, to))) {
+        return false;
+      }
+      record.fromKnown = from.size == (record.disk ? size : to.size);
+      record.toKnown = converts || record.fromKnown;
+      return true;
     }
 
     /** How `record`'s file is converted, for readBlob_; false where only git can tell. */
@@ -684,9 +727,6 @@ namespace fast_fs_hash {
       const std::string path = this->pathOf_(record);
       if ((record.toMode >> 12) == GIT_MODE_TYPE_GITLINK) {
         return this->readSubmodule_(path, blob);
-      }
-      if (record.size > GitLineDiff::MAX_SIZE) {
-        return false;
       }
       const auto size = static_cast<size_t>(record.size);
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);  // one byte more: a longer content is told
@@ -765,6 +805,7 @@ namespace fast_fs_hash {
     ThreadPool & pool_;
     GitChanges & work_;
     GitDiffRecords changes_;
+    const GitDiffConfig * config_ = nullptr;  // run()'s, where lines are counted
     std::unordered_set<std::string> retaken_;  // findRetaken_'s
     std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
     std::vector<File> files_;
