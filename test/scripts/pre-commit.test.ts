@@ -97,7 +97,7 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform === "win32")("pre-commit", () => {
-  it("refuses a partly staged file failing the check, naming it and lint:fix, touching nothing", () => {
+  it("refuses a partly staged file failing the check, naming vp check, lint:fix and git add -p, touching nothing", () => {
     commitAll({ "a.ts": "keep\n" });
     write("a.ts", "fixme\nkeep\n");
     git("add", "a.ts");
@@ -105,8 +105,9 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     const before = state("a.ts");
     const r = commit();
     expect(r.status).not.toBe(0);
-    expect(r.stderr + r.stdout).toContain("a.ts");
+    expect(r.stderr + r.stdout).toContain("vp check failed");
     expect(r.stderr + r.stdout).toContain("npm run lint:fix");
+    expect(r.stderr + r.stdout).toContain("git add -p");
     expect(state("a.ts")).toEqual(before);
   });
 
@@ -183,7 +184,7 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     const before = state(h);
     const r = commit();
     expect(r.status).not.toBe(0);
-    expect(r.stderr + r.stdout).toContain(h);
+    expect(r.stderr + r.stdout).toContain("clang-format rejects");
     expect(state(h)).toEqual(before);
   });
 
@@ -195,17 +196,39 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     expect(state("NOTICES.md", ...COPIES)).toEqual(before);
   });
 
-  it("commits each package's NOTICES.md copy as the staged root file, not its working copy", () => {
-    write("NOTICES.md", "staged\n");
+  it("refuses a staged NOTICES.md whose package copies are stale, naming build-readme, touching nothing", () => {
+    write("NOTICES.md", "new\n");
     git("add", "NOTICES.md");
-    write("NOTICES.md", "staged\nunstaged\n");
-    expect(commit().status).toBe(0);
-    const root = git("rev-parse", "HEAD:NOTICES.md");
-    for (const c of COPIES) {
-      expect(git("rev-parse", `HEAD:${c}`)).toBe(root);
-      expect(read(c)).toBe("staged\n");
+    const before = state("NOTICES.md", ...COPIES);
+    const r = commit();
+    expect(r.status).not.toBe(0);
+    expect(r.stderr + r.stdout).toContain("node scripts/build-readme.js");
+    expect(r.stderr + r.stdout).toContain(COPIES[1]);
+    expect(state("NOTICES.md", ...COPIES)).toEqual(before);
+  });
+
+  it("refuses a staged copy that differs from the staged NOTICES.md", () => {
+    write(COPIES[0], "edited\n");
+    git("add", COPIES[0]);
+    expect(commit().status).not.toBe(0);
+  });
+
+  it("commits a staged NOTICES.md with its fresh copies", () => {
+    for (const f of ["NOTICES.md", ...COPIES]) {
+      write(f, "new\n");
     }
-    expect(git("status", "--porcelain")).toBe(" M NOTICES.md\n");
+    git("add", "NOTICES.md", ...COPIES);
+    expect(commit().status).toBe(0);
+    expect(git("status", "--porcelain")).toBe("");
+  });
+
+  it("refuses -o NOTICES.md without its copies, and commits -o with them, leaving a clean status", () => {
+    for (const f of ["NOTICES.md", ...COPIES]) {
+      write(f, "new\n");
+    }
+    expect(commit("-o", "NOTICES.md").status).not.toBe(0);
+    expect(commit("-o", "NOTICES.md", ...COPIES).status).toBe(0);
+    expect(git("status", "--porcelain")).toBe("");
   });
 
   it("leaves the working copy and the index untouched when killed mid-run", async () => {

@@ -1,7 +1,7 @@
 /**
- * The pre-commit hook (lefthook.yml): checks the staged files, never fixing them. vp check and clang-format
- * read a copy of the index under .git, so no unstaged edit is seen; a failure stops the commit, naming the files and
- * `npm run lint:fix`. The hook writes neither the index nor the working copy, but for the generated legal copies.
+ * The pre-commit hook (lefthook.yml): checks the staged files and writes nothing. vp check and clang-format read a
+ * copy of the index under .git, so no unstaged edit is seen; the legal copies must be staged as their root file. A
+ * failure stops the commit, naming the tool or the stale copies and the command that fixes them.
  */
 
 import { spawnSync } from "node:child_process";
@@ -34,7 +34,7 @@ const VP_EXTS = new Set([
   ".cts",
 ]);
 const NATIVE_PREFIX = `${path.relative(ROOT_DIR, NATIVE_DIR).split(path.sep).join("/")}/`;
-/** Root files whose copies each publishable package commits (build-readme.js writes them outside the hook). */
+/** Root files whose copies each publishable package commits (build-readme.js writes them). */
 const LEGAL = ["LICENSE", "NOTICES.md"];
 
 /** Runs git in the root; throws on a non-zero exit. */
@@ -58,11 +58,14 @@ function run(cmd, args) {
 }
 
 // The staged regular files and executables (no links, no submodules): mode, blob, path.
-const staged = new Set(fields(git(["diff", "--cached", "--name-only", "-z", "--diff-filter=d"])));
+const staged = new Set(fields(git(["diff", "--cached", "--name-only", "-z"])));
 const entries = [];
+/** Every index entry's blob, by path. */
+const index = new Map();
 for (const line of fields(git(["ls-files", "-s", "-z"]))) {
   const [mode, blob] = line.split(" ");
   const file = line.slice(line.indexOf("\t") + 1);
+  index.set(file, blob);
   if (staged.has(file) && (mode === "100644" || mode === "100755")) {
     entries.push({ mode, blob, file });
   }
@@ -76,8 +79,8 @@ if (cppFiles.length > 0 && !clang) {
   logInfo("clang-format not found on PATH — skipping the C++ check");
 }
 
+const problems = [];
 if (vpFiles.length > 0 || clang) {
-  const failed = [];
   fs.rmSync(TREE, { recursive: true, force: true });
   try {
     git(["checkout-index", "--all", `--prefix=${TREE}${path.sep}`]);
@@ -86,31 +89,37 @@ if (vpFiles.length > 0 || clang) {
       vpFiles.length > 0 &&
       !run(process.execPath, [VP_ENTRY, "check", "--no-error-on-unmatched-pattern", ...vpFiles])
     ) {
-      failed.push(...vpFiles);
+      problems.push("vp check failed on the staged files (its output above names them)");
     }
     if (clang && !run(clang, ["--dry-run", "--Werror", ...cppFiles])) {
-      failed.push(...cppFiles);
+      problems.push("clang-format rejects staged C/C++ files (its output above names them)");
     }
   } finally {
     fs.rmSync(TREE, { recursive: true, force: true });
   }
-  if (failed.length > 0) {
-    logError(
-      `pre-commit: the staged files fail the check: ${failed.join(", ")}\n` +
-        "  Run npm run lint:fix (it formats and fixes what it can), stage the result and commit again.",
+  if (problems.length > 0) {
+    problems.push(
+      "Run npm run lint:fix, then stage the fixed lines (git add -p for a partly staged file) and commit again.",
     );
-    process.exit(1);
   }
 }
 
-// Each package's legal copy is the staged root file: staged from its blob, and checked out to match.
-const copies = [];
-for (const e of entries.filter((x) => LEGAL.includes(x.file))) {
-  for (const dir of getPublishDirs()) {
-    copies.push({ ...e, file: path.relative(ROOT_DIR, path.join(dir, e.file)).split(path.sep).join("/") });
+// When a legal root file or one of its package copies is staged, every copy must be staged as the root's blob.
+for (const root of LEGAL) {
+  const copies = getPublishDirs().map((dir) => path.relative(ROOT_DIR, path.join(dir, root)).split(path.sep).join("/"));
+  if (!staged.has(root) && !copies.some((c) => staged.has(c))) {
+    continue;
+  }
+  const stale = copies.filter((c) => index.get(c) !== index.get(root));
+  if (stale.length > 0) {
+    problems.push(
+      `The staged package copies of ${root} differ from the staged ${root}: ${stale.join(", ")}\n` +
+        `  Run node scripts/build-readme.js, then stage them (git add ${stale.join(" ")}).`,
+    );
   }
 }
-if (copies.length > 0) {
-  git(["update-index", "--add", "-z", "--index-info"], copies.map((c) => `${c.mode} ${c.blob}\t${c.file}\0`).join(""));
-  git(["checkout-index", "-f", "-z", "--stdin"], copies.map((c) => c.file).join("\0"));
+
+if (problems.length > 0) {
+  logError(`pre-commit: ${problems.join("\n  ")}`);
+  process.exit(1);
 }
