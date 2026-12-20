@@ -418,13 +418,13 @@ namespace fast_fs_hash {
       }
       for (size_t i = 1; i < this->rules_.size(); ++i) {
         const Rule & rule = this->rules_[i];
-        const std::string full = std::string(rule.before).append(name).append(rule.after);
-        if (nested && !rule.nests && this->reftable_) {
-          continue;
+        if (nested && !rule.nests && (this->reftable_ || this->packed_.empty())) {
+          continue;  // no file of its own, nor a packed one
         }
+        const std::string full = std::string(rule.before).append(name).append(rule.after);
         // No folder holds its file: packed-refs alone, as read for the call, searched for that name as git searches it
         const GitResolvedRef found =
-          nested && !rule.nests ? this->follow_(this->findPacked_(full, this->packedRead_)) : this->resolve(full);
+          nested && !rule.nests ? this->follow_(this->findPacked_(full)) : this->resolve(full);
         if (!each(full, found)) {
           return;
         }
@@ -446,7 +446,9 @@ namespace fast_fs_hash {
           ? stack == nullptr || stack->mayHold(prefix)
           : git_entry_kind_(this->homes_.shared + "/" + prefix.substr(0, prefix.size() - 1)) != GitEntryKind::GONE;
       }
-      this->packedRead_ = !this->reftable_ && this->packed_.refresh();  // after the folders, as in read()
+      if (!this->reftable_) {
+        this->packed_.refresh();  // after the folders, as in read()
+      }
     }
 
     /** `name` into `logged` where that ref has a log, with no entry too: a file of its own, no link to one. False where
@@ -489,12 +491,15 @@ namespace fast_fs_hash {
       out += '\n';
     }
 
-    GitRefValue readPacked_(std::string_view name) { return this->findPacked_(name, this->packed_.refresh()); }
+    GitRefValue readPacked_(std::string_view name) {
+      this->packed_.refresh();
+      return this->findPacked_(name);
+    }
 
-    /** `name`'s ref in packed-refs, `read` where it could be read. */
-    GitRefValue findPacked_(std::string_view name, bool read) {
+    /** `name`'s ref in packed-refs as last refreshed. */
+    GitRefValue findPacked_(std::string_view name) {
       GitRefValue value;
-      const std::string_view oid = read ? this->packed_.find(name) : std::string_view();
+      const std::string_view oid = this->packed_.find(name);
       const bool taken = !oid.empty() && git_take_oid_(oid, this->hexSize_, value.text);
       value.kind = taken ? GitRefValue::Kind::OID : GitRefValue::Kind::ABSENT;
       this->failed_ = this->failed_ || !this->packed_.valid() || taken == oid.empty();
@@ -610,7 +615,6 @@ namespace fast_fs_hash {
     bool foldsCase_;  // core.ignoreCase is not false
     bool failed_ = false;
     bool nested_ = false;  // nest_() has answered
-    bool packedRead_ = false;  // packed-refs, as nest_() refreshed it, could be read
     std::array<Rule, 6> rules_{
       // in the order git tries them
       {{""}, {"refs/"}, {"refs/tags/"}, {"refs/heads/"}, {"refs/remotes/"}, {"refs/remotes/", "/HEAD"}}

@@ -153,6 +153,9 @@ namespace fast_fs_hash {
     /** False when the file could not be read. */
     bool valid() const noexcept { return this->valid_; }
 
+    /** Whether the file, as last refreshed, holds no ref: none there too. */
+    bool empty() const noexcept { return this->valid_ && this->start_ >= this->end_; }
+
     /** How many names are to be asked: for enough of them the file is read whole, at once. */
     void expect(size_t names) noexcept { this->names_ = names; }
 
