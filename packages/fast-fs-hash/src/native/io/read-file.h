@@ -14,16 +14,28 @@
 namespace fast_fs_hash {
 
   /** The bytes of the file at `path`, of any size; none when it is empty, cannot be read whole or is more than memory
-   *  gives. Of one that does not start with `magic`, no more than as many. Read, not mapped: for a file another program
-   *  replaces, or cuts short. */
+   *  gives. Of one that does not start with `magic`, its first bytes alone, nothing allocated for the rest. Read, not
+   *  mapped: for a file another program replaces, or cuts short. */
   inline OwnedBuf<> read_file_bytes(const std::string & path, std::string_view magic = {}) {
     FfshFile file(path.c_str());
     const int64_t size = file ? file.fsize() : -1;
-    OwnedBuf<> bytes = OwnedBuf<>::alloc(size > 0 ? static_cast<size_t>(size) : 0);
-    const size_t head = std::min(magic.size(), bytes.len);
-    if (head != 0 && file.pread_at_most(bytes.ptr, head, 0) == static_cast<int64_t>(head)) {
-      bytes.len = std::memcmp(bytes.ptr, magic.data(), head) == 0 ? bytes.len : head;
+    if (size <= 0) {
+      return {};
     }
+    if (const size_t head = std::min(magic.size(), static_cast<size_t>(size)); head != 0) {
+      std::string start(head, '\0');  // as long as the magic, not the file
+      if (file.pread_at_most(start.data(), head, 0) != static_cast<int64_t>(head)) {
+        return {};
+      }
+      if (std::memcmp(start.data(), magic.data(), head) != 0) {
+        OwnedBuf<> bytes = OwnedBuf<>::alloc(head);
+        if (bytes) {
+          std::memcpy(bytes.ptr, start.data(), head);
+        }
+        return bytes;
+      }
+    }
+    OwnedBuf<> bytes = OwnedBuf<>::alloc(static_cast<size_t>(size));
     if (bytes && file.pread_at_most(bytes.ptr, bytes.len, 0) != static_cast<int64_t>(bytes.len)) {
       bytes.reset();
     }

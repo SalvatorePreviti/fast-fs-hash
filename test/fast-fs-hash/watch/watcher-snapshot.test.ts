@@ -175,18 +175,21 @@ describe.each(WATCH_BACKENDS)("Watcher snapshot (%s)", (backend) => {
     });
   });
 
-  it.skipIf(!hasHugeFiles)("starts as without a snapshot when its file is longer than memory holds", async () => {
+  it.skipIf(!hasHugeFiles).each([
+    ["starts as a snapshot", "FSHW2", "cannot read the watch snapshot"],
+    ["is no snapshot, told by its first bytes alone", "", "not a watch snapshot, or written by another version"],
+  ])("starts as without a snapshot when its file, longer than memory holds, %s", async (_name, head, message) => {
     const dir = freshDir();
     const snapshot = join(TMP_DIR, "huge.snap");
-    writeSparse(snapshot, HUGE);
+    writeSparse(snapshot, HUGE, head);
     files(dir, { "a.txt": "1" });
     const errors: string[] = [];
-    const onError = (e: Error & { code?: string }) => void errors.push(e.code ?? e.message);
+    const onError = (e: Error & { code?: string }) => void errors.push(`${e.code} ${e.message.split(" /")[0]}`);
     const { w, events } = await started(dir, { backend, paths: dir, snapshot, onError });
     files(dir, { "a.txt": "22" });
     await w.flush();
 
-    expect({ errors, events: events() }).toEqual({ errors: ["ESNAPSHOT"], events: ["update a.txt"] });
+    expect({ errors, events: events() }).toEqual({ errors: [`ESNAPSHOT ${message}`], events: ["update a.txt"] });
   });
 });
 
