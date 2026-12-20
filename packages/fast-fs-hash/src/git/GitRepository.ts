@@ -196,8 +196,27 @@ function aheadBehindOf(bytes: Buffer | null): GitAheadBehind | null {
 
 const isOf = (bytes: Buffer | null): boolean | null => bytes && bytes[0] === 49;
 
-const listOf = (value: string | readonly string[] | undefined): readonly string[] =>
-  typeof value === "string" ? [value] : (value ?? []);
+/** A revision or a list of them as a list of its own, each element read once and checked: one of another type would
+ *  stand for none, the whole answer null or empty. */
+function revisionsOf(value: string | readonly string[]): readonly string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  if (!Array.isArray(value)) {
+    throw new TypeError(GIT_REVISION_REFUSAL);
+  }
+  const revisions: string[] = [];
+  for (let i = 0; i < value.length; ++i) {
+    const revision: unknown = value[i];
+    if (typeof revision !== "string") {
+      throw new TypeError(GIT_REVISION_REFUSAL);
+    }
+    revisions.push(revision);
+  }
+  return revisions;
+}
+
+const GIT_REVISION_REFUSAL = "git: a revision must be a string";
 
 /** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
 const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
@@ -220,12 +239,24 @@ function namesOf<Key extends "folders" | "pathspecs">(
   if (given === undefined) {
     return undefined;
   }
-  // A copy, as an asynchronous method may ask once more when the caller has its array back
-  const names: readonly unknown[] | null = Array.isArray(given) ? [...given] : null;
-  if (names === null || !names.every((name) => typeof name === "string")) {
-    throw new TypeError(`expected ${key} to be an array of ${key === "folders" ? "names" : key}`);
+  if (!Array.isArray(given)) {
+    throw namesRefusal(key);
+  }
+  // A copy, as an asynchronous method may ask once more when the caller has its array back; by index, as a spread of
+  // a list of holes ends the process past what an array holds
+  const names: string[] = [];
+  for (let i = 0; i < given.length; ++i) {
+    const name: unknown = given[i];
+    if (typeof name !== "string") {
+      throw namesRefusal(key);
+    }
+    names.push(name);
   }
   return names;
+}
+
+function namesRefusal(key: "folders" | "pathspecs"): TypeError {
+  return new TypeError(`expected ${key} to be an array of ${key === "folders" ? "names" : key}`);
 }
 
 /** The two of a method that takes both. */
@@ -314,15 +345,18 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
- *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
+ *   a last `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for
+ *   `log`, `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
  *   with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
  *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. A
  *   `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where git hashes
- *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. Not
- *   judged: how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a `diff.orderFile` git cannot
- *   read.
+ *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. A
+ *   `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change; for
+ *   `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
+ *   (`:(optional)` through a file) counts for every tracked path. Not judged: how deep a tree `core.maxTreeDepth`
+ *   allows.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
@@ -655,9 +689,9 @@ export class GitRepository {
    * repository) is given, its `oid` `null`, where no other answers.
    *
    * A ref is `null` where there is none: for an object id, an expression (`main~2`), a name git refuses, or a ref that
-   * holds no object id. The object is not looked for. The whole answer is `null` also where the repository's own config
-   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, or a name is not valid
-   * UTF-8, which a string cannot hold.
+   * holds no object id; also for a name that is no string, itself alone. The object is not looked for. The whole answer
+   * is `null` also where the repository's own config file cannot be parsed, the damage of a file of the refs is met or
+   * one cannot be read, or a name is not valid UTF-8, which a string cannot hold.
    *
    * @example
    * ```ts
@@ -786,6 +820,7 @@ export class GitRepository {
    * object of the repository starts with them. The object of a full id need not exist. `null` where {@link resolve}
    * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
    * {@link config} reads it, or an objects folder cannot be read.
+   * @throws TypeError when `revision` is no string.
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
     const short = await gitShortId(this.#native, ...this.#shortIdArgs(revision, options));
@@ -804,7 +839,8 @@ export class GitRepository {
    * by a reflog `main@{1}`, `main@{2.days.ago}` and `@{-1}` (the branch checked out before), `main:packages/a`,
    * `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other way, to an id's
    * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
-   * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
+   * it, as a short id of several, a number past the end of a reflog, or one that is no string; `undefined`: only git
+   * can tell, as for
    * an object, an index, a file of the refs or a reflog that does not read. Of `:/text` and `^{/text}`, whose `text` is
    * a regular expression, one with any of `^$.[]|()*+?{}\` is answered on macOS and on Linux with glibc alone, where
    * git is built with the system's `regcomp`, and not past 1,024 characters or about 300 repeats, alternatives and
@@ -835,7 +871,7 @@ export class GitRepository {
 
   /**
    * The object each of `revisions` names, as `git cat-file --batch` reads it. Of each, `null` and `undefined` as
-   * {@link resolve}, the second also for one there is no memory for.
+   * {@link resolve}, the second also for one there is no memory for; `null` for one that is no string, itself alone.
    * @throws TypeError when `revisions` is no array.
    */
   public async read(revisions: readonly string[]): Promise<(GitObject | null | undefined)[] | null> {
@@ -853,7 +889,7 @@ export class GitRepository {
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
    * in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come beside it.
-   * @throws TypeError when `folders` is no array of strings.
+   * @throws TypeError when `revision` is no string, or `folders` no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
     return gitTree(...this.#treeArgs(revision, options));
@@ -868,6 +904,7 @@ export class GitRepository {
    * The ids of the best common ancestors of two commits, as `git merge-base --all` tells them: the newest first, empty
    * where the two share no history. `null` as {@link resolve}, and where one leads to no commit or a commit on the way
    * is missing or damaged.
+   * @throws TypeError when `left` or `right` is no string.
    */
   public async mergeBases(left: string, right: string): Promise<string[] | null> {
     return linesOf(await gitMergeBases(this.#native, left, right));
@@ -881,6 +918,7 @@ export class GitRepository {
   /**
    * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells. `null` as
    * {@link mergeBases}.
+   * @throws TypeError when `ancestor` or `commit` is no string.
    */
   public async isAncestor(ancestor: string, commit: string): Promise<boolean | null> {
     return isOf(await gitIsAncestor(this.#native, ancestor, commit));
@@ -895,6 +933,7 @@ export class GitRepository {
    * How many commits each of two has that the other has not, as `git rev-list --left-right --count left...right` counts
    * them, exact too where a commit is dated before its parents. Without a commit-graph the whole history is read.
    * `null` as {@link mergeBases}.
+   * @throws TypeError when `left` or `right` is no string.
    */
   public async aheadBehind(left: string, right: string): Promise<GitAheadBehind | null> {
     return aheadBehindOf(await gitAheadBehind(this.#native, left, right));
@@ -915,6 +954,7 @@ export class GitRepository {
    * converted to it from its commit's own by the system's `iconv`. So it is `null` also where that config cannot be
    * read or git refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and
    * on Windows for one to convert otherwise than from ISO-8859-1 to UTF-8.
+   * @throws TypeError when `from` or `not` is neither a string nor an array of strings.
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
     return linesOf(await gitLog(...this.#logArgs(options)));
@@ -928,6 +968,7 @@ export class GitRepository {
   /**
    * The refs of {@link refList} whose commit is in the history of `revision`, as `git for-each-ref --merged` lists
    * them. `null` as {@link mergeBases}, and where a listed ref's commit is damaged.
+   * @throws TypeError when `revision` or `prefix` is no string.
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
     const refs = await gitMergedInto(this.#native, prefixOf(options), revision);
@@ -1021,8 +1062,8 @@ export class GitRepository {
     const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
     return [
       this.#native,
-      listOf(options?.from ?? "HEAD"),
-      listOf(options?.not),
+      revisionsOf(options?.from ?? "HEAD"),
+      revisionsOf(options?.not ?? []),
       options?.firstParent ?? false,
       limit < 0 ? undefined : Math.min(0xffffffff, limit),
       options?.message,

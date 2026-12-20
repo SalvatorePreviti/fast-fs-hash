@@ -57,13 +57,16 @@ namespace fast_fs_hash {
     std::optional<GitDetect> renames;  // none: as git by itself, renames
     int32_t renameLimit = -1;  // below 0: git's own
     bool unread = false;  // GitDiffConfig's
+    GitOrderFile order;
 
     GitStatusConfig() = default;
 
     /** `settings`: ones opened for GIT_STATUS. */
     explicit GitStatusConfig(const GitSettings & settings) {
       for (const auto & [key, value] : settings.entries.list) {
-        if (key == "status.showuntrackedfiles") {
+        if (key == "diff.orderfile") {
+          this->order.take(value, settings.top);
+        } else if (key == "status.showuntrackedfiles") {
           // A boolean since git 2.45: an older one takes "no" alone. Else `normal` or `all`
           this->untracked = git_config_truth_(value).value_or(true);
         } else if (key == "diff.ignoresubmodules") {
@@ -298,6 +301,29 @@ namespace fast_fs_hash {
     }
 
     const GitSettings & settings_() const noexcept { return *this->objects_.settings; }
+
+    /** Whether git status, its changes gathered, takes diff.orderFile: it fails at an entry, and on the file where its
+     *  two lists hold a change. */
+    bool ordered_() const {
+      const GitOrderFile & order = this->config_.order;
+      return !order.fails && (!order.path || !this->changed_() || !order.unread());
+    }
+
+    /** Whether, once gathered, HEAD's tree against the index (git takes none before the first commit) or the index
+     *  against the work tree holds a change. */
+    bool changed_() const {
+      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
+      return (!this->staged_.empty() && !this->diff_.fromNothing) ||
+        std::ranges::any_of(
+               this->letters_,
+               [](char letter) {
+                 return letter != ' ';
+               }
+        ) ||
+        std::ranges::any_of(this->asked_, [&entries](uint32_t i) {
+               return entries[i].stage != 0;
+             });
+    }
 
     bool head_() {
       GitTreeDiff tree(this->repository_, this->objects_, this->diff_);
@@ -787,6 +813,7 @@ namespace fast_fs_hash {
         at->full_->settle();
         told = at->walk_.list(&*at->full_, at->untracked_);
       }
+      told = told && at->ordered_();  // its own level gathered whole, the letters of its submodules told
       if (looks.empty()) {
         return told;
       }
