@@ -56,7 +56,7 @@ namespace fast_fs_hash {
     UNKNOWN,  // only git can tell: the file was another, or no room for the text
   };
 
-  /** The text a program made of a file, up to GIT_OBJECT_MAX. */
+  /** The text a program made of a file, up to TEXT_MAX. */
   class GitFilterText : NonCopyable {
    public:
     ~GitFilterText() { std::free(this->bytes_); }
@@ -65,7 +65,7 @@ namespace fast_fs_hash {
 
     /** False where it has no room, now and after. */
     bool add(std::string_view bytes) noexcept {
-      if (this->full_ || bytes.size() > GIT_OBJECT_MAX - this->size_) {
+      if (this->full_ || bytes.size() > TEXT_MAX - this->size_) {
         this->full_ = true;
         return false;
       }
@@ -89,6 +89,8 @@ namespace fast_fs_hash {
     bool full() const noexcept { return this->full_; }
 
    private:
+    static constexpr size_t TEXT_MAX = size_t{512} << 20;
+
     char * bytes_ = nullptr;
     size_t size_ = 0;
     size_t room_ = 0;

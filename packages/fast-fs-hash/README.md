@@ -691,7 +691,7 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 The `env` option (default `process.env`, read at the construction and at `clear()`; what the programs of
 [git filters](#git-filters) get of it, at the first need of one) is the environment git would run with. `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REFERENCE_BACKEND`, `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
-`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_BASENAME_FACTOR`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
 (what `git -c` hands the commands it runs) add to the files'. Objects replaced by `git replace`, grafts and shallow
 clones are followed as git follows them, with `core.useReplaceRefs`, `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`,
@@ -699,8 +699,11 @@ clones are followed as git follows them, with `core.useReplaceRefs`, `GIT_NO_REP
 `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` may be relative, to where git is as it reads them, and
 `PWD` spells `root` for a `gitdir:` include where it names that folder.
 
-A revision is whatever git takes for one but `:/text` and `^{/text}`: `HEAD~2`, `main@{upstream}`, `v1^{commit}`,
-`main:src/a.ts`, `:2:a`, and by the reflog `main@{1}`, `main@{yesterday}` or `@{-1}`, the branch checked out before.
+A revision is whatever git takes for one: `HEAD~2`, `main@{upstream}`, `v1^{commit}`, `main:src/a.ts`, `:2:a`, and by the
+reflog `main@{1}`, `main@{yesterday}` or `@{-1}`, the branch checked out before. Of `:/text` and `^{/text}`, whose `text`
+is a regular expression, one with a special character (`^$.[]|()*+?{}\`) is answered on macOS (git 2.39 and
+later) and on Linux with glibc alone, where git is built with the system's `regcomp`: with musl and on Windows it
+brings an engine of its own.
 
 There is no answer where
 
@@ -725,8 +728,9 @@ There is no answer where
 
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
 environment's entries alone, so what is wrong with the user's goes unseen there; `config({ local: true })` reads what those
-files include too. `shortId`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of
-read it all, as every other method, and so do the methods on revisions where an object is replaced.
+files include too. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
+nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
+replaced.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.
@@ -783,7 +787,7 @@ worked out without its program in both cases, unless only that can tell a file.
 
 Both give names from the top of the work tree in byte order, each ended by a NUL. A folder a sparse index holds as one
 entry is read from its tree, by `untracked` only where something is on disk at its name; `null` where such a tree is to
-be read and it is not there (a partial clone) or the environment names a relative `GIT_OBJECT_DIRECTORY`:
+be read and it is not there (a partial clone):
 
 ```ts
 const names = (await repository.tracked({ folders: ["src"] }))?.toString().split("\0").slice(0, -1);
@@ -860,8 +864,10 @@ the blob the index has of a changed file is replaced, where against the work tre
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
-renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is set, where
-the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
+renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is a
+value git refuses and git reads it (against the index or the work tree, where git may fail as it hashes a racy file;
+between revisions, at a side judged binary by its size, which no `diff` attribute decides), where a side counted is
+over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), for
 a file so converted, and for a submodule checked out at the old side's commit where the index has anything else (git counts nothing of it, and
 lists it for `"hunks"`);

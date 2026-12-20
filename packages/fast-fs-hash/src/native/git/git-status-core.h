@@ -620,6 +620,18 @@ namespace fast_fs_hash {
       return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
     }
 
+    /** Whether git fails where it hashes the file `path` of stat `st` (index_fd), on a core.bigFileThreshold it cannot
+     *  read. */
+    bool hashFails(const std::string & path, const GitWorkStat & st) {
+      return this->hashFails_(st, this->conversion_(path, st));
+    }
+
+    /** Whether git may change what it reads of a regular file (would_convert_to_git); none where only git can tell. */
+    std::optional<bool> converts(const std::string & path, const GitWorkStat & st) {
+      const GitConversion by = this->conversion_(path, st);
+      return by.told ? std::optional(!by.linesOnly() || by.lines != GitLineEnds::KEPT) : std::nullopt;
+    }
+
     /** Whether git fails where it looks at how a file is converted. */
     bool refuses() { return this->conversionsOf_().refuses(); }
 
@@ -648,8 +660,8 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      const GitConversion by = this->conversion_(path, st);
-      return by.told ? std::optional(by.linesOnly() && by.lines == GitLineEnds::KEPT) : std::nullopt;
+      const std::optional<bool> converts = this->converts(path, st);
+      return converts ? std::optional(!*converts) : std::nullopt;
     }
 
    private:
@@ -752,7 +764,12 @@ namespace fast_fs_hash {
         }
         const uint8_t * const old = reads ? real : entry.oid;
         Blob blob;
-        if (!this->blob_(path, st, by, reads || !replaced ? old : nullptr, blob)) {
+        // git hashes a file it reads nothing for (ce_compare_data): a racy one; for status, one moved in whole seconds,
+        // as git 2.56.1's Makefile, meson.build, config.mak.uname, Git for Windows and distributions set no USE_NSEC
+        const bool hashed = !reads && (racy || (moves && this->as_ == As::STATUS));
+        if (
+          (hashed && this->hashFails_(st, by)) || !this->blob_(path, st, by, reads || !replaced ? old : nullptr, blob)
+        ) {
           return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
         }
         if (std::memcmp(blob.oid, old, oidSize) == 0) {
@@ -764,6 +781,12 @@ namespace fast_fs_hash {
       }
       this->touched = moves;
       return GIT_STATUS_CLEAN;
+    }
+
+    /** hashFails(), `by` the file's conversion: index_fd asks the threshold of a file no required filter reads
+     *  (object-file.c:952-957). */
+    bool hashFails_(const GitWorkStat & st, const GitConversion & by) const noexcept {
+      return !st.link && (by.filter == nullptr || !by.filter->required) && !this->settings_.config.bigFileThreshold;
     }
 
     /** blob(), `by` the file's conversion; with `entry`, only whether its id is that one is told. */

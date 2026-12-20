@@ -1,0 +1,535 @@
+import { createHash, randomBytes } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { constants, crc32, deflateRawSync, deflateSync } from "node:zlib";
+
+import { afterAll, describe, expect, it } from "vite-plus/test";
+
+import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import type { Env } from "./_run-git";
+
+const cases = new GitCases("git-cases-objects");
+
+afterAll(() => cases.clean());
+
+const lines = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `line ${from + i}\n`).join("");
+
+/** Expects of each object named, of HEAD's tree, history and short id, and of the changes since its parent what git
+ *  answers in `root`; gives the objects' bytes. */
+async function expectObjects(root: string, names: readonly string[], env: Env = cases.env) {
+  const ask = (...args: string[]) => cases.ask(root, args, env);
+  const repository = cases.repository(root, env);
+  const [short, tree, log, ...says] = await Promise.all([
+    ask("rev-parse", "--short", "HEAD"),
+    ask("ls-tree", "-z", "--full-tree", "HEAD"),
+    ask("log", "--format=%H"),
+    ...names.map((name) => ask("cat-file", "blob", name)),
+  ]);
+  const texts = says.map((said) => said?.toString() ?? null);
+  const ours = repository.readSync(names)?.map((object) => object && object.data.toString());
+  expect(ours ?? names.map(() => null)).toEqual(texts);
+  expect(repository.shortIdSync("HEAD")).toEqual(short?.toString().trimEnd() ?? null);
+  expect(repository.treeSync("HEAD")?.toString() ?? null).toEqual(tree?.toString() ?? null);
+  expect(
+    repository
+      .logSync()
+      ?.map((id) => `${id}\n`)
+      .join("") ?? null,
+  ).toEqual(log?.toString() ?? null);
+  const asked = { root, env };
+  if (tree === null) {
+    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD" })).toBeNull(); // git diff compares files named HEAD there
+    return texts;
+  }
+  await Promise.all([
+    cases.expectDiff(root, { from: "HEAD~1", to: "HEAD" }, asked),
+    cases.expectDiff(root, { from: "HEAD~1", to: INDEX }, asked),
+    cases.expectChanges(root, undefined, asked),
+  ]);
+  return texts;
+}
+
+/** Two commits, the second's change of `a` one a pack holds as a delta. */
+function commits(...init: string[]): string {
+  const dir = cases.repo({ a: lines(0, 200), "s/b": "b\n" }, ...init);
+  cases.puts(dir, { a: `${lines(0, 199)}last\n` });
+  cases.commit(dir);
+  return dir;
+}
+
+const objectsOf = (dir: string) => `${dir}/.git/objects`;
+
+const blobId = (data: Buffer) => createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
+
+/** Writes the blob `data` into the objects folder `store` as a file of its own that starts with `header`; gives its
+ *  id. */
+function loose(store: string, data: Buffer, header = `blob ${data.length}\0`): string {
+  const id = blobId(data);
+  mkdirSync(`${store}/${id.slice(0, 2)}`, { recursive: true });
+  writeFileSync(`${store}/${id.slice(0, 2)}/${id.slice(2)}`, deflateSync(Buffer.concat([Buffer.from(header), data])));
+  return id;
+}
+
+describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
+  const indexes = (dir: string) =>
+    readdirSync(`${objectsOf(dir)}/pack`)
+      .filter((name) => name.endsWith(".idx"))
+      .map((name) => `${objectsOf(dir)}/pack/${name}`);
+  const repack = (dir: string, version: number, ...options: string[]) =>
+    cases.git(dir, "-c", `pack.indexVersion=${version}`, "repack", "-dq", ...options);
+
+  it.each([
+    ["alone", [1]],
+    ["beside one of version 2", [2, 1]],
+    ["under a multi-pack-index", [1, 1]],
+  ] as const)("is read %s", async (name, versions) => {
+    const dir = commits(...init);
+    for (const version of versions) {
+      repack(dir, version);
+      cases.puts(dir, { [`more${version}`]: `${version}\n` });
+      cases.commit(dir);
+    }
+    repack(dir, versions.at(-1)!);
+    if (name.startsWith("under")) {
+      cases.git(dir, "multi-pack-index", "write");
+    }
+    // Version 2 starts with a signature
+    const found = indexes(dir).map((file) => (readFileSync(file).readUInt32BE(0) === 0xff744f63 ? "2" : "1"));
+    expect(found.sort()).toEqual([...versions, versions.at(-1)].map(String).sort());
+    const texts = await expectObjects(dir, ["HEAD:a", "HEAD:s/b", "HEAD~2:a", "HEAD:none"]);
+    expect(texts).toEqual([expect.any(String), "b\n", expect.any(String), null]);
+    const ids = cases.git(dir, "rev-list", "--objects", "--no-object-names", "HEAD").split("\n");
+    await cases.expectRevisions(dir, [...ids, ...ids.map((id) => id.slice(0, 6)), "0".repeat(7)]);
+  });
+
+  it.each([
+    ["a byte too long", (bytes: Buffer) => Buffer.concat([bytes, Buffer.alloc(1)])],
+    ["a byte too short", (bytes: Buffer) => bytes.subarray(0, -1)],
+    ["cut in its first table", (bytes: Buffer) => bytes.subarray(0, 1000)],
+    [
+      "of a later version's start",
+      (bytes: Buffer) => Buffer.concat([Buffer.from([0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 3]), bytes]),
+    ],
+  ])("is none of its pack's %s", async (_name, broken) => {
+    const dir = commits(...init);
+    repack(dir, 1, "-a");
+    const [index] = indexes(dir);
+    const bytes = readFileSync(index!);
+    rmSync(index!);
+    writeFileSync(index!, broken(bytes));
+    expect(await cases.ask(dir, ["cat-file", "blob", "HEAD:a"])).toBeNull();
+    expect(cases.repository(dir).readSync(["HEAD:a"])?.[0] ?? undefined).toBeUndefined();
+    expect(cases.repository(dir).logSync()).toBeNull();
+  });
+});
+
+describe("objects borrowed from another repository", () => {
+  const octal = (text: string) =>
+    [...Buffer.from(text)].map((byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
+
+  it.each([
+    ["quoted", (one: string) => `"${one}"`],
+    ["quoted in octal bytes", (one: string) => `"${octal(one)}"`],
+    ["quoted, and a second one", (one: string, two: string, end: string) => `"${one}"${end}"${two}"${end}`],
+    ["quoted, and a second one after another byte than the separator", (one: string, two: string) => `"${one}"x${two}`],
+    ["quoted, then one whose first byte is taken for the separator", (one: string, two: string) => `"${one}"${two}`],
+    ["with an end missing to its quotes", (one: string, two: string, end: string) => `"${one}${end}${two}`],
+    ["with an escape git has not", (one: string, two: string, end: string) => `"${one}\\q"${end}${two}`],
+    ["commented out", (one: string, two: string, end: string) => `#${one}${end}${two}`],
+    ["relative", (_one: string, _two: string, _end: string, up: string) => `${up}one/.git/objects`],
+    ["relative and quoted", (_one: string, _two: string, _end: string, up: string) => `"${up}one/.git/objects"`],
+  ])("are read where the name is %s", async (_name, name) => {
+    const home = `${cases.dir}/lent${cases.init().split("/").pop()}`;
+    const dir = `${home}/own`;
+    const ids = ["one", "two"].map((from) => {
+      mkdirSync(`${home}/${from}`, { recursive: true });
+      cases.git(`${home}/${from}`, "init", "-q");
+      return cases.blob(`${home}/${from}`, `${from}\n`);
+    });
+    cpSync(commits(), dir, { recursive: true, preserveTimestamps: true });
+    const [one, two] = [`${home}/one/.git/objects`, `${home}/two/.git/objects`];
+    const separator = process.platform === "win32" ? ";" : ":";
+    for (const root of [dir, `${dir}/s`]) {
+      const env = { ...cases.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: name(one, two, separator, "../") };
+      expect(await expectObjects(root, ids, env)).toContainEqual(expect.any(String));
+    }
+    cases.puts(dir, { ".git/objects/info/alternates": name(one, two, "\n", "../../../") });
+    expect(await expectObjects(dir, ids)).toContainEqual(expect.any(String));
+  });
+});
+
+describe("stores that borrow from each other", () => {
+  const separator = process.platform === "win32" ? ";" : ":";
+
+  /** `count` stores of an object each, each borrowing from the next and the last from `last`. */
+  function chain(count: number, last?: number) {
+    const dir = commits();
+    const stores = Array.from({ length: count }, (_, i) => `${dir}/store${i + 1}`);
+    const ids = stores.map((store, i) => {
+      const next = i + 1 === count ? last : i + 2;
+      mkdirSync(`${store}/info`, { recursive: true });
+      if (next !== undefined) {
+        writeFileSync(`${store}/info/alternates`, `../store${next}\n`);
+      }
+      return loose(store, Buffer.from(`${i + 1}\n`));
+    });
+    return { dir, stores, ids };
+  }
+
+  // By number, the stores each place names; git goes six deep, the environment's first
+  it.each<readonly [name: string, file: number[], environment: number[], last: number | undefined, found: number]>([
+    ["a chain the file starts", [1], [], undefined, 6],
+    ["a chain the environment starts", [], [1], undefined, 6],
+    ["a cycle", [1], [], 4, 6],
+    ["a chain the environment enters further on than the file", [1], [5], undefined, 9],
+    ["a chain the file enters further on than the environment", [5], [1], undefined, 6],
+  ])("are read as deep as git reads them: %s", async (_name, inFile, inEnvironment, last, found) => {
+    const { dir, stores, ids } = chain(9, last);
+    const named = (numbers: number[]) => numbers.map((number) => stores[number - 1]!);
+    cases.puts(dir, { ".git/objects/info/alternates": named(inFile).join("\n") });
+    const env = { ...cases.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: named(inEnvironment).join(separator) };
+    const texts = ids.map((_, i) => (i < found ? `${i + 1}\n` : null));
+    expect(await expectObjects(dir, ids, env)).toEqual(texts);
+  });
+
+  it("are those before the file's first NUL", async () => {
+    const { dir, stores, ids } = chain(2);
+    writeFileSync(`${stores[0]!}/info/alternates`, "");
+    cases.puts(dir, { ".git/objects/info/alternates": `${stores[0]!}\0\n${stores[1]!}\n` });
+    expect(await expectObjects(dir, ids)).toEqual(["1\n", null]);
+  });
+});
+
+describe("an object in a file of its own", () => {
+  it("is read whatever its size", async () => {
+    const dir = cases.repo({ a: "a\n" });
+    const sizes = [
+      0, 1, 1000, 1015, 1016, 1017, 4000, 16_300, 16_400, 65_520, 65_530, 65_540, 70_000, 300_000, 3_000_000,
+    ];
+    const datas = sizes.flatMap((size) => [randomBytes(size), Buffer.alloc(size, "line\n")]);
+    const ids = datas.map((data) => loose(objectsOf(dir), data));
+    expect(cases.gitIn(dir, `${ids.join("\n")}\n`, "cat-file", "--batch-check")).toBe(
+      ids.map((id, i) => `${id} blob ${datas[i]!.length}`).join("\n"),
+    );
+    const read = cases.repository(dir).readSync(ids);
+    expect(read?.map((object) => object && blobId(object.data))).toEqual(ids);
+  });
+
+  it.each([
+    ["without a zero before its size", "blob 10\0", "0123456789"],
+    ["with one", "blob 010\0", null],
+    ["with a size and no digit", "blob \0", null],
+  ])("is read %s", async (_name, header, text) => {
+    const dir = cases.repo({ a: "a\n" });
+    const id = loose(objectsOf(dir), Buffer.from("0123456789"), header);
+    expect((await cases.ask(dir, ["cat-file", "blob", id]))?.toString() ?? null).toBe(text);
+    expect(
+      cases
+        .repository(dir)
+        .readSync([id])
+        ?.map((object) => object?.data.toString() ?? null),
+    ).toEqual([text]);
+  });
+});
+
+it.each([
+  ["commit", "HEAD", false],
+  ["tree", "HEAD^{tree}", false],
+  ["tag", "v1", false],
+  ["blob", "HEAD:a", true],
+])("bytes after the end of a %s's file are refused as git refuses them", async (type, name, told) => {
+  const dir = cases.repo({ a: "a\n" });
+  cases.git(dir, "tag", "-a", "-m", "one", "v1");
+  const id = cases.git(dir, "rev-parse", name);
+  const path = `${objectsOf(dir)}/${id.slice(0, 2)}/${id.slice(2)}`;
+  const bytes = readFileSync(path);
+  rmSync(path); // git made it read-only
+  writeFileSync(path, Buffer.concat([bytes, Buffer.from("xyz")]));
+  const said = await cases.ask(dir, ["cat-file", type, id]);
+  expect(said !== null).toBe(told);
+  expect(cases.repository(dir).readSync([id])).toEqual([said === null ? undefined : { id, type, data: said }]);
+  await expectObjects(dir, []);
+});
+
+it.each([
+  ["numstat", { format: "numstat" }],
+  ["hunks", { format: "hunks" }],
+  ["renames", { renames: true }],
+] as const)(
+  "a loose blob with bytes after its stream is read by cat-file alone: %s fails as git fails",
+  async (_, asked) => {
+    const dir = cases.repo({ a: "a\n", c: lines(0, 20) });
+    writeFileSync(`${dir}/a`, "a\nb\n");
+    rmSync(`${dir}/c`);
+    writeFileSync(`${dir}/d`, lines(0, 21));
+    cases.commit(dir);
+    for (const name of ["HEAD:a", "HEAD:d"]) {
+      const id = cases.git(dir, "rev-parse", name);
+      const path = `${objectsOf(dir)}/${id.slice(0, 2)}/${id.slice(2)}`;
+      const bytes = readFileSync(path);
+      rmSync(path);
+      writeFileSync(path, Buffer.concat([bytes, Buffer.from("xyz")]));
+    }
+    expect(cases.repository(dir).readSync(["HEAD:a"])?.[0]?.data.toString()).toBe("a\nb\n");
+    expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", ...asked })).toBeNull();
+    expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", format: "name-status" })).toBe(
+      "M\0a\0D\0c\0A\0d\0",
+    );
+  },
+);
+
+describe("a pack whose entry says more than it holds", () => {
+  const GIB = 2 ** 30;
+  const BASE = Buffer.from("0123456789");
+
+  /** An entry's start, and `data` deflated. */
+  function entry(type: number, size: number, start: Buffer, data: Buffer): Buffer {
+    const head = [(type << 4) | (size % 16)];
+    for (let left = Math.floor(size / 16); left > 0; left = Math.floor(left / 128)) {
+      head[head.length - 1]! |= 0x80;
+      head.push(left % 128);
+    }
+    return Buffer.concat([Buffer.from(head), start, deflateSync(data)]);
+  }
+
+  const number = (value: number) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32BE(value);
+    return bytes;
+  };
+  const sha1 = (data: Buffer) => createHash("sha1").update(data).digest();
+
+  /** Puts a pack of `entries` and its index of version 2 into `store`. */
+  function pack(store: string, entries: readonly (readonly [id: string, bytes: Buffer])[]): void {
+    let offset = 12;
+    const rows = entries.map(([id, bytes]) => {
+      const row = { id: Buffer.from(id, "hex"), crc: crc32(bytes), offset };
+      offset += bytes.length;
+      return row;
+    });
+    rows.sort((left, right) => left.id.compare(right.id));
+    const body = Buffer.concat([Buffer.from("PACK"), number(2), number(rows.length), ...entries.map((one) => one[1])]);
+    const fanout = Array.from({ length: 256 }, (_, byte) => number(rows.filter((row) => row.id[0]! <= byte).length));
+    const index = Buffer.concat([
+      Buffer.from([0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 2]),
+      ...fanout,
+      ...rows.map((row) => row.id),
+      ...rows.map((row) => number(row.crc)),
+      ...rows.map((row) => number(row.offset)),
+      sha1(body),
+    ]);
+    mkdirSync(`${store}/pack`, { recursive: true });
+    writeFileSync(`${store}/pack/pack-${"1".repeat(40)}.pack`, Buffer.concat([body, sha1(body)]));
+    writeFileSync(`${store}/pack/pack-${"1".repeat(40)}.idx`, Buffer.concat([index, sha1(index)]));
+  }
+
+  // The delta: its base's size, the size it makes, then a copy of the base's first 10 bytes
+  const COPY = [0x90, 10];
+
+  it.each([
+    ["nothing", [10, 10, ...COPY], (delta: Buffer) => delta.length, "0123456789"],
+    ["its own size", [10, 10, ...COPY], () => 8 * GIB, null],
+    ["the size it makes", [10, 0x80, 0x80, 0x40, ...COPY], (delta: Buffer) => delta.length, null],
+    ["nothing, it being under 4 bytes", [10, 0], (delta: Buffer) => delta.length, null],
+    ["nothing, it being of 4 bytes", [0x8a, 0x80, 0, 0], (delta: Buffer) => delta.length, ""],
+  ])("is refused where that is, of a delta, %s", async (_name, bytes, size, text) => {
+    const dir = cases.repo({ a: "a\n" });
+    const delta = Buffer.from(bytes);
+    const id = "2".repeat(40);
+    const baseId = blobId(BASE);
+    pack(objectsOf(dir), [
+      [baseId, entry(3, BASE.length, Buffer.alloc(0), BASE)],
+      [id, entry(7, size(delta), Buffer.from(baseId, "hex"), delta)],
+    ]);
+    expect(await Promise.all([baseId, id].map((one) => cases.ask(dir, ["cat-file", "blob", one])))).toEqual([
+      BASE,
+      text === null ? null : Buffer.from(text),
+    ]);
+    const read = cases.repository(dir).readSync([baseId, id]);
+    expect(read?.map((object) => object && object.data.toString())).toEqual([BASE.toString(), text ?? undefined]);
+  });
+
+  it("is refused where that is the size of a whole object", async () => {
+    const dir = cases.repo({ a: "a\n" });
+    const id = blobId(BASE);
+    pack(objectsOf(dir), [[id, entry(3, 8 * GIB, Buffer.alloc(0), BASE)]]);
+    // Not as a stream, which git prints what there is of
+    expect(await cases.ask(dir, ["-c", "core.bigFileThreshold=9g", "cat-file", "blob", id])).toBeNull();
+    expect(cases.repository(dir).readSync([id])).toEqual([undefined]);
+  });
+});
+
+it("gives many objects in memory of a bounded size", async () => {
+  const MIB = 2 ** 20;
+  const dir = cases.repo({ a: "a\n" });
+  const [small, large] = [randomBytes(3 * MIB), randomBytes(5 * MIB)];
+  const [smallId, largeId] = [loose(objectsOf(dir), small), loose(objectsOf(dir), large)];
+  const names = Array.from({ length: 50 }, (_, i) => (i % 10 === 5 ? largeId : i % 10 === 7 ? "none" : smallId));
+  const read = await cases.repository(dir).read(names);
+  expect(read?.map((object) => object && object.id + blobId(object.data))).toEqual(
+    names.map((name) => (name === "none" ? null : name + name)),
+  );
+  for (const object of read ?? []) {
+    expect(object?.data.buffer.byteLength ?? 0).toBeLessThanOrEqual(64 * MIB);
+  }
+});
+
+it("holds no memory of the objects read one after the other on the JS thread", () => {
+  const MIB = 2 ** 20;
+  const dir = cases.repo({ a: "a\n" });
+  const ids = [loose(objectsOf(dir), randomBytes(5 * MIB)), loose(objectsOf(dir), randomBytes(3 * MIB))];
+  const names = [ids[0]!, ...Array<string>(10).fill(ids[1]!)];
+  const repository = cases.repository(dir);
+  const before = process.memoryUsage.rss();
+  for (let i = 0; i < 60; ++i) {
+    expect(repository.readSync(names)?.length).toBe(names.length); // 35 MiB, 2 GiB in all
+  }
+  expect(process.memoryUsage.rss() - before).toBeLessThan(1024 * MIB);
+});
+
+describe("GIT_OBJECT_DIRECTORY, relative", () => {
+  const FULL = "full";
+  const EMPTY = "empty";
+  let template: string | undefined;
+
+  it.each([
+    ["the top", "dir", "dir", {}],
+    ["a folder below the top", "dir/s", "dir", {}],
+    ["a folder that is the top by itself, as GIT_DIR names the repository", "out", "out", { GIT_DIR: "dir/.git" }],
+    ["below the top GIT_WORK_TREE names", "dir/s", "dir", { GIT_DIR: "dir/.git", GIT_WORK_TREE: "dir" }],
+    ["outside the work tree", "out", "dir", { GIT_DIR: "dir/.git", GIT_WORK_TREE: "dir" }],
+    ["the git directory", "dir/.git", "dir", {}],
+  ])(
+    "is looked for in the folder git starts in, and read from the one it goes to: %s",
+    async (_name, start, top, set) => {
+      template ??= commits();
+      const home = `${cases.dir}/named${cases.init().split("/").pop()}`;
+      mkdirSync(`${home}/out`, { recursive: true });
+      cpSync(template, `${home}/dir`, { recursive: true, preserveTimestamps: true });
+      const env = {
+        ...cases.env,
+        ...Object.fromEntries(Object.entries(set).map(([key, value]) => [key, `${home}/${value}`])),
+        GIT_OBJECT_DIRECTORY: "store",
+      };
+      const place = (at: string, kind: string | undefined) => {
+        rmSync(`${home}/${at}/store`, { recursive: true, force: true });
+        if (kind === EMPTY) {
+          mkdirSync(`${home}/${at}/store`);
+        } else if (kind === FULL) {
+          cpSync(objectsOf(template!), `${home}/${at}/store`, { recursive: true });
+        }
+      };
+      const read: string[] = [];
+      for (const here of [undefined, EMPTY, FULL]) {
+        for (const there of start === top ? [here] : [undefined, EMPTY, FULL]) {
+          place(top, there);
+          place(start, here);
+          const [text] = await expectObjects(`${home}/${start}`, ["HEAD:s/b"], env);
+          expect(existsSync(`${home}/${start}/store`)).toBe(here !== undefined);
+          if (text !== null) {
+            read.push(`${here}, ${there}`);
+          }
+        }
+      }
+      expect(read).not.toEqual([]);
+    },
+  );
+});
+
+describe("an object past 512 MiB", () => {
+  const MIB = 1 << 20;
+  const flushed = { finishFlush: constants.Z_FULL_FLUSH };
+
+  /** `header`, then `mebibytes` of zeros, as a loose object's file: one deflated mebibyte over and over. */
+  function deflated(header: Buffer, mebibytes: number): Buffer {
+    let low = 1; // of the checksum, Adler-32, which zeros leave as it is
+    let high = 0;
+    for (const byte of header) {
+      low = (low + byte) % 65521;
+      high = (high + low) % 65521;
+    }
+    high = (high + low * ((mebibytes * MIB) % 65521)) % 65521;
+    const end = Buffer.from([3, 0, 0, 0, 0, 0]);
+    end.writeUInt16BE(high, 2);
+    end.writeUInt16BE(low, 4);
+    const zeros = deflateRawSync(Buffer.alloc(MIB), flushed);
+    const start = deflateRawSync(header, flushed);
+    return Buffer.concat([Buffer.from([0x78, 0x01]), start, ...Array<Buffer>(mebibytes).fill(zeros), end]);
+  }
+
+  it("is read whole, and is binary to git diff --numstat", async () => {
+    const dir = commits();
+    const header = Buffer.from(`blob ${513 * MIB}\0`);
+    const hashOf = (data: Buffer) => createHash("sha1").update(header).update(data).digest("hex");
+    const id = hashOf(Buffer.alloc(513 * MIB));
+    cases.puts(dir, { [`.git/objects/${id.slice(0, 2)}/${id.slice(2)}`]: deflated(header, 513) });
+    const kind = cases.gitIn(dir, `${id}\n`, "cat-file", "--batch-check");
+    expect(kind).toBe(`${id} blob ${513 * MIB}`);
+    const read = await cases.repository(dir).read(["HEAD:s/b", id, "HEAD:none", "HEAD:s/b"]);
+    const shown = read?.map((object) => object && [object.id, object.type, object.data.length, hashOf(object.data)]);
+    const small = cases.git(dir, "rev-parse", "HEAD:s/b");
+    const row = [small, "blob", 2, hashOf(Buffer.from("b\n"))];
+    expect(shown).toEqual([row, [id, "blob", 513 * MIB, id], null, row]);
+    cases.git(dir, "update-index", "--add", "--cacheinfo", `100644,${id},large`);
+    expect(await cases.expectDiff(dir, { from: "HEAD", to: INDEX, format: "numstat" })).toContain("-\t-\tlarge\0");
+  });
+
+  it("has its lines counted in the work tree where git has read it, and is told renamed there", async () => {
+    const text = Buffer.alloc(513 * MIB, `${"0123456789".repeat(6)}\n`);
+    const dir = cases.repo({ large: text });
+    text[99] = 0x78;
+    writeFileSync(`${dir}/large`, text);
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\tlarge\0");
+    writeFileSync(`${dir}/large`, "\n", { flag: "a" });
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("-\t-\tlarge\0");
+    renameSync(`${dir}/large`, `${dir}/moved`);
+    cases.git(dir, "add", "-N", "moved");
+    expect(await cases.expectDiff(dir, { renames: true })).toContain("R099\0large\0moved\0");
+    expect((await cases.repository(dir).changes({ renames: true }))?.toString()).toContain("R");
+  });
+});
+
+describe("core.abbrev", () => {
+  it.each(["0x8", "010", "1k", " 9", "9 ", "-1", "auto"])("of %j gives the digits git reads in it", async (value) => {
+    const dir = cases.repo({ a: "a\n" });
+    cases.git(dir, "config", "core.abbrev", value);
+    const said = await cases.ask(dir, ["rev-parse", "--short", "HEAD"]);
+    expect(cases.repository(dir).shortIdSync("HEAD")).toEqual(said?.toString().trimEnd() ?? null);
+  });
+});
+
+describe("GIT_BASENAME_FACTOR", () => {
+  // old/f's likeness to new/f is 60%, to other 90%
+  const renamed = () => {
+    const dir = cases.repo({ "old/f": lines(100, 200) });
+    rmSync(`${dir}/old`, { recursive: true });
+    cases.puts(dir, { "new/f": lines(100, 160) + lines(500, 540), other: lines(100, 190) + lines(600, 610) });
+    cases.commit(dir);
+    return dir;
+  };
+
+  it.each([
+    [undefined, "other"],
+    ["50", "other"],
+    ["", "new/f"],
+    ["0", "new/f"],
+    ["x", "new/f"],
+    [" +10%", "new/f"],
+    ["30", "other"],
+    ["100", "other"],
+    ["0x32", "new/f"],
+  ])("of %j pairs a file by its name where git does", async (factor, to) => {
+    const dir = renamed();
+    const env = { ...cases.env, ...(factor === undefined ? {} : { GIT_BASENAME_FACTOR: factor }) };
+    const list = await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", renames: true }, { env });
+    expect(list).toContain(`old/f\0${to}\0`);
+    cases.git(dir, "reset", "-q", "--soft", "HEAD~1");
+    expect(await cases.expectChanges(dir, undefined, { env, renames: true })).toContain(`R  ${to}`);
+  });
+
+  it.each(["-1", "101", "99999999999999999999"])("of %s, which git aborts on, leaves a rename untold", (factor) => {
+    const dir = renamed();
+    const repository = cases.repository(dir, { ...cases.env, GIT_BASENAME_FACTOR: factor });
+    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD", renames: true })).toBeNull();
+    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD" })).not.toBeNull();
+  });
+});

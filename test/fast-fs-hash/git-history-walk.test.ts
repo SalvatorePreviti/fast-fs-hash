@@ -238,11 +238,125 @@ describe("GitRepository.log", () => {
       const limited = git.lines(dir, "log", "--format=%H", "-F", "--grep=word3", "-2", "b119", "^b20");
       expect(git.open(dir).logSync({ from: "b119", not: "b20", message: "word3", limit: 2 })).toEqual(limited);
     }
-    const other = git.write(dir, "commit", `${plain}encoding Shift_JIS\n\nword\n`);
-    expect(git.open(dir).logSync({ from: ["b119", other], message: "word9", limit: 1 })).toHaveLength(1);
-    expect(git.open(dir).logSync({ from: ["b119", other], message: "word9" })).toBeNull();
-    expect(git.open(dir).logSync({ from: other })).toEqual([other]);
   });
+
+  it.each(["true", "false"])("composes the text as core.precomposeUnicode %j has git do", (value) => {
+    const dir = git.init();
+    const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n\n`;
+    const texts = ["caf\u{e9}", "cafe\u{301}"];
+    const from = texts.map((text) => git.write(dir, "commit", `${head}${text}\n`));
+    git.run(dir, ["config", "core.precomposeUnicode", value]);
+    for (const message of [...texts, "\u{301}"]) {
+      const expected = git.lines(dir, "rev-list", "-F", `--grep=${message}`, ...from);
+      expect(git.open(dir).logSync({ from, message }), message).toEqual(expected);
+    }
+  });
+
+  // What Windows has no iconv for is null there
+  describe.skipIf(process.platform === "win32")("searches a message in the encoding git log shows it in", () => {
+    const bytes = (hex: string, text: string) => Buffer.concat([Buffer.from(hex, "hex"), Buffer.from(text)]);
+    const messages: readonly [encoding: string | undefined, message: string | Buffer][] = [
+      ["EUC-JP", bytes("c6fccbdc", " word\n")],
+      ["Shift_JIS", bytes("93fa967b", " word\n")],
+      ["ISO-2022-JP", "\x1b$BF|K\\\x1b(B word\n"],
+      ["latin-1", bytes("c6fccbdc", " word\n")],
+      ["UTF-16LE", Buffer.from("word\n\nword\n", "utf16le")],
+      ["UTF8", "\u{65e5}\u{672c} word\n"],
+      [undefined, "\u{65e5}\u{672c} word\n"],
+      [undefined, bytes("c6fccbdc", " word\n")],
+      [undefined, "caf\u{e9} word\0after"],
+      ["UTF7", "+AGE- word\n"],
+      // none of what they say: searched as they are
+      ["EUC-JP", "\u{65e5}\u{672c} word\n"],
+      ["no-such-encoding", "\u{65e5}\u{672c} word\n"],
+    ];
+    const asked = [
+      "word",
+      "\u{65e5}\u{672c}",
+      "\u{c6}\u{fc}",
+      "caf\u{e9}",
+      "$BF",
+      "+AGE-",
+      "after",
+      "none\n\u{65e5}",
+      "",
+    ];
+    let written: { readonly dir: string; readonly from: readonly string[] } | undefined;
+
+    it.each<readonly [log: string | undefined, commit: string | undefined]>([
+      [undefined, undefined],
+      ["EUC-JP", undefined],
+      ["utf8", "EUC-JP"],
+      [undefined, "euc-jp"],
+      ["ISO-8859-1", "EUC-JP"],
+      ["latin-1", undefined],
+      ["UTF-7", undefined],
+      ["UTF-16", undefined],
+      ["UTF-16LE-BOM", undefined],
+      ["no-such-encoding", undefined],
+      ["", "EUC-JP"],
+    ])("i18n.logOutputEncoding %j, i18n.commitEncoding %j", (log, commit) => {
+      written ??= (() => {
+        const made = git.init();
+        const head = `tree ${git.write(made, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
+        const from = messages.map(([encoding, message]) => {
+          const start = `${head}${encoding === undefined ? "" : `encoding ${encoding}\n`}\n`;
+          return git.write(made, "commit", Buffer.concat([Buffer.from(start), Buffer.from(message)]));
+        });
+        return { dir: made, from };
+      })();
+      const dir = git.copy(written.dir);
+      for (const [key, value] of Object.entries({ logOutputEncoding: log, commitEncoding: commit })) {
+        if (value !== undefined) {
+          git.run(dir, ["config", `i18n.${key}`, value]);
+        }
+      }
+      for (const message of asked) {
+        // Not git log, which writes the ids themselves in the encoding
+        const expected = git.lines(dir, "rev-list", "-F", `--grep=${message}`, ...written.from);
+        expect(git.open(dir).logSync({ from: written.from, message }), message).toEqual(expected);
+      }
+    });
+
+    it("goes by the user's config too, and has no answer where git refuses that", () => {
+      const dir = git.init();
+      const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
+      const id = git.write(dir, "commit", `${head}\ncaf\u{e9}\n`);
+      const config = join(git.root, "user-config");
+      const env = { ...git.env, GIT_CONFIG_GLOBAL: config };
+      const repository = new GitRepository({ root: dir, env });
+      writeFileSync(config, "[i18n]\nlogOutputEncoding = latin1\n");
+      expect(git.ask(dir, ["log", "--format=%H", "-F", "--grep=caf\u{e9}", id], env)).toBe("");
+      expect(repository.logSync({ from: id, message: "caf\u{e9}" })).toEqual([]);
+      writeFileSync(config, "[i18n]\nlogOutputEncoding\n");
+      expect(git.ask(dir, ["log", "--format=%H", "-F", "--grep=caf", id], env)).toBeNull();
+      expect(repository.logSync({ from: id, message: "caf" })).toBeNull();
+    });
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "has no answer for a message where the system's config, not known, may name its encoding, but in ASCII",
+    () => {
+      const dir = git.init();
+      const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
+      const plain = git.write(dir, "commit", `${head}\nplain word\n`);
+      const accent = git.write(dir, "commit", `${head}\ncaf\u{e9} word\n`);
+      const encoded = git.write(dir, "commit", `${head}encoding UTF-8\n\nplain word\n`);
+      const tools = join(dir, ".git", "tools"); // a script, which may run any git
+      mkdirSync(tools);
+      writeFileSync(join(tools, "git"), "#!/bin/sh\nexit 1\n");
+      chmodSync(join(tools, "git"), 0o755);
+      const unknown = new GitRepository({
+        root: dir,
+        env: { ...git.env, PATH: tools, GIT_CONFIG_NOSYSTEM: undefined },
+      });
+      expect(unknown.logSync({ from: [plain], message: "word" })).toEqual([plain]);
+      expect(unknown.logSync({ from: [accent], message: "word" })).toBeNull();
+      expect(unknown.logSync({ from: [plain], message: "caf\u{e9}" })).toBeNull();
+      expect(unknown.logSync({ from: [encoded], message: "word" })).toBeNull();
+      expect(git.open(dir).logSync({ from: [accent, encoded], message: "word" })).toHaveLength(2);
+    },
+  );
 
   it("orders commits whose time is no plain number as git does", () => {
     const dir = git.init();

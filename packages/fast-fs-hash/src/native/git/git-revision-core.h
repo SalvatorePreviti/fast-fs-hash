@@ -1,7 +1,7 @@
 /**
  * git-revision-core.h — what a revision names (gitrevisions(7)), read from the right as git 2.56 reads one: a ref, an
  * id, full or short, a branch's upstream, what a ref was by its reflog, then its parents, what it leads to or a path in
- * its tree; or a file of the index. The forms that read messages are left to git.
+ * its tree; or a file of the index, or the youngest commit of a message.
  */
 
 #ifndef _FAST_FS_HASH_GIT_REVISION_CORE_H
@@ -14,6 +14,7 @@
 #include "git/git-files.h"
 #include "git/git-history-core.h"
 #include "git/git-index-core.h"
+#include "git/git-message-core.h"
 #include "git/git-objects-core.h"
 #include "git/git-reflog-core.h"
 #include "git/git-refs-core.h"
@@ -29,6 +30,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -129,6 +131,7 @@ namespace fast_fs_hash {
       uint32_t number = 0;
       std::string_view type;
       std::string_view whole;  // the text it ends
+      std::string_view text;  // of a MESSAGE
     };
 
     /** The `<rev>` and the path of `<rev>:<path>` part at the first `:` in no braces; npos for none. */
@@ -224,6 +227,7 @@ namespace fast_fs_hash {
       }
       step = {.kind = message && type.size() > 1 ? Step::Kind::MESSAGE : Step::Kind::TYPE};
       step.type = message ? "commit" : type;
+      step.text = message ? rest.substr(1, rest.size() - 2) : std::string_view();
       step.whole = name;
       name = name.substr(0, brace);
       return true;
@@ -565,7 +569,12 @@ namespace fast_fs_hash {
     GitFound step_(const Step & step, uint8_t * oid, bool named) {
       if (step.kind == Step::Kind::TYPE || step.kind == Step::Kind::MESSAGE) {
         const GitFound found = this->toType_(step.type, oid);
-        return found == GitFound::YES && step.kind == Step::Kind::MESSAGE ? GitFound::UNTOLD : found;
+        if (found != GitFound::YES || step.kind == Step::Kind::TYPE) {
+          return found;
+        }
+        uint32_t commit = 0;
+        const GitFound loaded = this->commits_.peel(oid, GitGraphWord::LED_TO, commit);
+        return loaded == GitFound::YES ? this->spoken_(step.text, {commit}, oid) : loaded;
       }
       if (step.number > INT32_MAX) {
         return GitFound::NONE;
@@ -655,7 +664,7 @@ namespace fast_fs_hash {
     GitFound indexed_(std::string_view asked, uint8_t * oid) {
       uint8_t stage = 0;
       if (asked.size() > 1 && asked[0] == '/') {
-        return GitFound::UNTOLD;  // a message
+        return this->spokenAnywhere_(asked.substr(1), oid);
       }
       if (asked.size() > 1 && asked[1] == ':' && asked[0] >= '0' && asked[0] <= '3') {
         stage = static_cast<uint8_t>(asked[0] - '0');
@@ -683,6 +692,85 @@ namespace fast_fs_hash {
         std::memcpy(oid, entry->oid, this->oidSize_);
       }
       return entry == nullptr ? GitFound::NONE : GitFound::YES;
+    }
+
+    /** The youngest commit that HEAD or a ref leads to and whose message `text` asks for. */
+    GitFound spokenAnywhere_(std::string_view text, uint8_t * oid) {
+      std::string lines;
+      this->refs_.list("refs/", lines);
+      lines.append(this->refs_.find("HEAD")).append("\n");
+      if (this->refs_.failed()) {
+        return GitFound::UNTOLD;
+      }
+      std::vector<uint32_t> starts;
+      for (size_t at = 0; at < lines.size(); at = lines.find('\n', at) + 1) {
+        uint8_t start[GIT_OID_MAX];
+        const std::string_view line = std::string_view(lines).substr(at);
+        if (!git_parse_oid_(line.substr(0, line.find_first_of(" \n")), this->oidSize_, start)) {
+          continue;  // an unborn HEAD
+        }
+        uint32_t commit = 0;
+        // git reads each object a ref leads to (handle_one_ref), whatever the commit-graph says
+        const GitFound found = this->commits_.peel(start, GitGraphWord::NONE, commit);
+        if (found == GitFound::YES) {
+          starts.push_back(commit);
+        } else if (found == GitFound::UNTOLD) {
+          return found;  // git says what else is wrong with a ref, and goes on
+        }
+      }
+      std::ranges::reverse(starts);  // as git has them: of one time, HEAD first and then the last ref
+      return this->spoken_(text, starts, oid);
+    }
+
+    /** The youngest commit that `starts` lead to and whose message `text` asks for: by their times alone, each once a
+     *  child of it was passed, so a parent younger than its child comes late, as in git. */
+    GitFound spoken_(std::string_view text, const std::vector<uint32_t> & starts, uint8_t * oid) {
+      GitMessagePattern pattern(text, this->repository_.env);
+      if (pattern.state() != GitFound::YES) {
+        return pattern.state();
+      }
+      struct Next {
+        uint64_t time;
+        size_t met;
+        uint32_t commit;
+      };
+      const auto later = [](const Next & left, const Next & right) noexcept {
+        return left.time != right.time ? left.time < right.time : left.met > right.met;
+      };
+      std::vector<Next> heap;
+      std::unordered_set<uint32_t> met;
+      bool told = true;
+      const auto meet = [&](uint32_t commit) {
+        if (met.contains(commit)) {
+          return;
+        }
+        if (!this->commits_.load(commit)) {
+          told = told && this->commits_.isNone(commit);  // git says so and goes on
+          return;
+        }
+        met.insert(commit);
+        heap.push_back({.time = this->commits_.time(commit), .met = met.size(), .commit = commit});
+        std::ranges::push_heap(heap, later);
+      };
+      std::ranges::for_each(starts, meet);
+      GitObject object;
+      while (!heap.empty()) {
+        std::ranges::pop_heap(heap, later);
+        const uint32_t commit = heap.back().commit;
+        heap.pop_back();
+        if (!this->commits_.eachParent(commit, meet) || !told) {
+          return GitFound::UNTOLD;
+        }
+        if (!this->objects_.read(this->commits_.id(commit), object)) {
+          // one the commit-graph told of: git ends where it reads its message (repo_get_commit_buffer)
+          return this->commits_.isNone(commit) ? GitFound::ENDED : GitFound::UNTOLD;
+        }
+        if (const GitFound found = pattern.find(object.text()); found != GitFound::NONE) {
+          std::memcpy(oid, this->commits_.id(commit), this->oidSize_);
+          return found;
+        }
+      }
+      return GitFound::NONE;
     }
 
     /** What `asked` names in the tree `oid` leads to. */

@@ -64,10 +64,7 @@ namespace fast_fs_hash {
     bool open(GitRepository & repository, std::shared_ptr<const GitSettings> opened) {
       const GitEnv & env = repository.env;
       this->settings = std::move(opened);
-      if (
-        this->settings == nullptr || !this->settings->opens() || this->settings->refsFolder().empty() ||
-        (env.objects && !git_absolute_(*env.objects))  // git reads a relative one from two folders
-      ) {
+      if (this->settings == nullptr || !this->settings->opens() || this->settings->refsFolder().empty()) {
         return false;
       }
       const GitPlace & place = *this->settings->place;
@@ -75,7 +72,12 @@ namespace fast_fs_hash {
       this->grafts = env.graftFile ? this->settings->fromStart(*env.graftFile) : place.commonDir + "/info/grafts";
       this->shallow = env.shallowFile ? this->settings->fromStart(*env.shallowFile) : place.commonDir + "/shallow";
       this->store = std::make_unique<GitObjectStore>(
-        place.objects, env.alternates, this->oidSize, [&repository, settings = this->settings](GitReplacements & out) {
+        // Found from the folder asked (GitPlace), read from the one git goes to
+        env.objects ? this->settings->fromStart(*env.objects) : place.objects,
+        env.alternates,
+        this->settings->startedIn(),
+        this->oidSize,
+        [&repository, settings = this->settings](GitReplacements & out) {
           return git_replacements_(repository, *settings, out);
         }
       );

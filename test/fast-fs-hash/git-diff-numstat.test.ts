@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, readdirSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import { appendFileSync, chmodSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 
 import type { GitDiffOptions } from "fast-fs-hash";
@@ -415,7 +415,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       await cases.expectDiff(dir, { from: first, to: second, filter: "R", format: "numstat", renames: true }),
     ).toBe("0\t0\t\0moved-from\0moved-to\0");
     // a `*` listing none: git writes and counts nothing, where counting would have no answer
-    cases.git(dir, "config", "core.bigFileThreshold", "512m");
+    cases.git(dir, "config", "diff.algorithm", "histogram");
     expect(await counted(dir, { from: first, to: second, filter: "X*" })).toEqual([]);
   });
 
@@ -435,7 +435,10 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       ["diff.algorithm", "myers", true],
       ["diff.algorithm", "MYERS", true],
       ["diff.algorithm", "default", true],
-      ["core.bigFileThreshold", "512m", false],
+      ["core.bigFileThreshold", "512m", true],
+      ["core.bigFileThreshold", "0x7fffffffffffffff", !isWindows], // past git's unsigned long there
+      ["core.bigFileThreshold", "512t", false],
+      ["core.bigFileThreshold", "-1", false],
     ] as const) {
       cases.git(dir, "config", key, value);
       await cases.expectDiff(dir, two);
@@ -469,5 +472,206 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "config", "filter.up.clean", "false");
     cases.git(dir, "config", "filter.up.required", "true");
     uncounted(dir, untracked, "a filter that fails");
+  });
+});
+
+describe("a file past core.bigFileThreshold", () => {
+  /** `lines` lines of nine bytes, the `changed`th of them another. */
+  const long = (lines: number, changed = -1) =>
+    Array.from({ length: lines }, (_, i) => `line ${i === changed ? "X" : i % 10}${"abc"[i % 3]}${i % 7}\n`).join("");
+  const WORK: GitDiffOptions = {};
+  const STAGED: GitDiffOptions = { to: INDEX };
+  const RENAMES = { renames: true } as const;
+
+  function changed(files: Readonly<Record<string, string>>, value = "100"): string {
+    const dir = cases.repo(files);
+    cases.git(dir, "config", "core.bigFileThreshold", value);
+    return dir;
+  }
+
+  // What git takes for binary by its size, unread, unless it has read the file before: to tell whether only its stat
+  // changed, or to find what was renamed.
+  it.each<[string, GitDiffOptions, Readonly<Record<string, string>>, (dir: string) => void, string]>([
+    ["of the old size", WORK, {}, (dir) => cases.puts(dir, { a: long(30, 4) }), "1\t1\ta"],
+    ["of another size", WORK, {}, (dir) => cases.puts(dir, { a: long(31) }), "-\t-\ta"],
+    ["that shrank below it", WORK, {}, (dir) => cases.puts(dir, { a: long(3) }), "-\t-\ta"],
+    [
+      "of another size that converts",
+      WORK,
+      { ".gitattributes": "* text\n" },
+      (dir) => cases.puts(dir, { a: long(3) + long(30) }),
+      "-\t-\ta",
+    ],
+    [
+      "that converts to the old size",
+      WORK,
+      { ".gitattributes": "* text\n" },
+      (dir) => cases.puts(dir, { a: long(30, 4).replaceAll("\n", "\r\n") }),
+      "1\t1\ta",
+    ],
+    [
+      "that converts and grew",
+      WORK,
+      { ".gitattributes": "* text\n", a: "a\n" },
+      (dir) => cases.puts(dir, { a: long(30) }),
+      "30\t1\ta",
+    ],
+    [
+      "its attribute has for text",
+      WORK,
+      { ".gitattributes": "* diff\n" },
+      (dir) => cases.puts(dir, { a: long(31) }),
+      "1\t0\ta",
+    ],
+    [
+      "staged, its stat another",
+      WORK,
+      {},
+      (dir) => {
+        cases.puts(dir, { a: long(30, 4) });
+        cases.git(dir, "add", "a");
+        utimesSync(join(dir, "a"), 1, 1);
+      },
+      "1\t1\ta",
+    ],
+    [
+      "staged, of the old size",
+      STAGED,
+      {},
+      (dir) => {
+        cases.puts(dir, { a: long(30, 4) });
+        cases.git(dir, "add", "a");
+      },
+      "-\t-\ta",
+    ],
+    [
+      "renamed by the likeness of its lines",
+      { ...STAGED, ...RENAMES },
+      {},
+      (dir) => {
+        cases.git(dir, "mv", "a", "b");
+        cases.puts(dir, { b: long(31) });
+        cases.git(dir, "add", "b");
+      },
+      "1\t0\ta b",
+    ],
+    ["renamed as it is", { ...STAGED, ...RENAMES }, {}, (dir) => cases.git(dir, "mv", "a", "b"), "-\t-\ta b"],
+    [
+      "in the work tree renamed as it is",
+      { ...WORK, ...RENAMES, untracked: true },
+      {},
+      (dir) => renameSync(join(dir, "a"), join(dir, "b")),
+      "-\t-\ta b",
+    ],
+    [
+      "held against a deleted one too unlike in size",
+      { ...WORK, ...RENAMES, untracked: true },
+      {},
+      (dir) => {
+        rmSync(join(dir, "a"));
+        cases.puts(dir, { b: long(90) });
+      },
+      "-\t-\tb",
+    ],
+    [
+      "held against a deleted one of other lines",
+      { ...WORK, ...RENAMES, untracked: true },
+      {},
+      (dir) => {
+        rmSync(join(dir, "a"));
+        cases.puts(dir, { b: "other\n".repeat(50) });
+      },
+      "50\t0\tb",
+    ],
+    [
+      "added beside no deleted one",
+      { ...WORK, ...RENAMES, untracked: true },
+      {},
+      (dir) => cases.puts(dir, { b: long(50) }),
+      "-\t-\tb",
+    ],
+  ])("%s counts as git counts it", async (_name, options, files, change, row) => {
+    const dir = changed({ a: long(30), ...files });
+    change(dir);
+    expect(await cases.expectDiff(dir, { ...options, format: "numstat" })).toContain(
+      `${row.replace("a b", "\0a\0b")}\0`,
+    );
+    await cases.expectForms(dir, options, COUNTED);
+  });
+
+  it.skipIf(isWindows)(
+    "is judged by its size once its mode changes, a link by its target but once stored",
+    async () => {
+      const dir = changed({ a: long(30), b: "b\n", ".gitattributes": "* text\n" });
+      cases.puts(dir, { a: long(30, 4) });
+      chmodSync(join(dir, "a"), 0o755);
+      symlinkSync(`${"a/".repeat(60)}one`, join(dir, "link"));
+      expect(await cases.expectDiff(dir, { format: "numstat", untracked: true })).toBe("-\t-\ta\x001\t0\tlink\0");
+      await cases.expectForms(dir, { untracked: true }, COUNTED);
+      cases.git(dir, "add", "-A");
+      expect(await cases.expectDiff(dir, { format: "numstat", to: INDEX })).toBe("-\t-\ta\0-\t-\tlink\0");
+      await cases.expectForms(dir, { to: INDEX }, COUNTED);
+      cases.commit(dir);
+      rmSync(join(dir, "link"));
+      symlinkSync(`${"a/".repeat(60)}two`, join(dir, "link"));
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\tlink\0");
+      await cases.expectForms(dir, WORK, COUNTED);
+    },
+  );
+
+  it("ends git where it reads a file of the work tree, and at no other, past a threshold it cannot read", async () => {
+    const dir = cases.repo({ a: "hello\n" });
+    utimesSync(join(dir, "a"), 1, 1);
+    cases.git(dir, "add", "a"); // its stat taken long after it was written: git need not read it again
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    expect(await cases.expectChanges(dir)).toEqual([]);
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("");
+    utimesSync(join(dir, "a"), 1, 1.5); // nanoseconds alone, which git compares in no stat it hashes the file for
+    expect(await cases.expectChanges(dir)).toEqual([]);
+    await cases.expectStates(dir, { a: "clean" });
+    expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("");
+    cases.puts(dir, { a: "jello\n" });
+    await cases.expectChanges(dir);
+    expect(cases.repository(dir).changesSync()).toBeNull();
+    // git diff reads it to find whether more than its stat changed, which asks no threshold, and hashes it to count it
+    expect(await cases.expectDiff(dir, { format: "raw" })).toMatch(/ M\0a\0$/);
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull();
+  });
+
+  it.each<[string, string | null]>([
+    ["0", "-\t-\ta\0"],
+    ["0x10d", "-\t-\ta\0"],
+    ["269", "-\t-\ta\0"],
+    ["270", "29\t0\ta\0"],
+    ["1k", "29\t0\ta\0"],
+    [" 1K", "29\t0\ta\0"],
+    ["", null],
+    ["k", null],
+    ["1kb", null],
+  ])("is past %j as git reads it", async (value, expected) => {
+    const dir = cases.repo({ a: long(1) });
+    cases.puts(dir, { a: long(30) });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "config", "core.bigFileThreshold", value);
+    const said = await cases.expectDiff(dir, { format: "numstat", to: INDEX });
+    expect(said).toBe(expected);
+    await cases.expectDiff(dir, { format: "hunks", to: INDEX });
+  });
+
+  it("is not asked of the new side where the old one is binary by its attribute, as git's || stops there", async () => {
+    const dir = cases.repo({ ".gitattributes": "*.bin -diff\n", "a.bin": long(30), "c.bin": long(20) });
+    cases.git(dir, "mv", "a.bin", "b");
+    rmSync(join(dir, "c.bin"));
+    if (!isWindows) {
+      symlinkSync("b", join(dir, "c.bin"));
+    }
+    cases.commit(dir);
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    const two = { from: "HEAD~1", to: "HEAD", format: "numstat", renames: true } as const;
+    expect(await cases.expectDiff(dir, two)).toBe(`-\t-\t\0a.bin\0b\0-\t-\tc.bin\0`);
+    // git -U0 shows the link added alone, so judges it by its size; with none, the deleted file is binary by attribute
+    const hunks = isWindows ? "R100\0a.bin\0b\0D\0c.bin\0" : null;
+    expect(await cases.expectDiff(dir, { ...two, format: "hunks" })).toBe(hunks);
   });
 });

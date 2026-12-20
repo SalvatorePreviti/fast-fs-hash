@@ -78,6 +78,8 @@ export interface NativeGitRepositoryEnv extends NativeGitEnv {
   indexFile: string | undefined;
   /** TZ. */
   timeZone: string | undefined;
+  /** The first of LC_ALL, LC_CTYPE and LANG that is not empty: the locale git reads letters by. */
+  characters: string | undefined;
   /** `undefined`: not one of them is set, as nearly always. */
   rare: NativeGitRareEnv | undefined;
 }
@@ -94,6 +96,8 @@ export interface NativeGitRareEnv {
   objects: string | undefined;
   /** GIT_ALTERNATE_OBJECT_DIRECTORIES. */
   alternates: string | undefined;
+  /** GIT_BASENAME_FACTOR. */
+  sameName: string | undefined;
   /** GIT_GRAFT_FILE. */
   graftFile: string | undefined;
   /** GIT_SHALLOW_FILE. */
@@ -606,9 +610,10 @@ export interface BindingExportNative {
   /** A line per revision: its id, empty for none, `?` where only git can tell. */
   gitResolve(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
   gitResolveSync(this: void, ...args: NativeGitRevisions): Buffer | null;
-  /** As gitResolve, an id followed by the object's type and size, then on the next line its bytes. */
-  gitRead(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
-  gitReadSync(this: void, ...args: NativeGitRevisions): Buffer | null;
+  /** As gitResolve, an id followed by the object's type and size, then on the next line its bytes. Where a Buffer ends
+   *  the lines go on in the next one; but an object whose size has a `+` after it is a whole one, the next by then. */
+  gitRead(this: void, ...args: NativeGitRevisions): Promise<Buffer[] | null>;
+  gitReadSync(this: void, ...args: NativeGitRevisions): Buffer[] | null;
   gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
   gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
   /** An id a line. */
