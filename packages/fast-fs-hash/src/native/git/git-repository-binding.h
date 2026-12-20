@@ -227,10 +227,6 @@ namespace fast_fs_hash {
     GitConfigFiles of;
   };
 
-  /** The longest text in UTF-8 that a V8 string holds on every platform: v8::String::kMaxLength on 32 bits, in UTF-16
-   *  units, which a UTF-8 text has no more of than bytes. */
-  inline constexpr size_t GIT_TEXT_STRING_MAX = (size_t{1} << 28) - 16;
-
   /** A call whose answer is text → string | null; Buffer where no string holds it, as of a large repository's refs */
   struct GitTextCall : GitCall {
     Napi::Value result(Napi::Env env) const {

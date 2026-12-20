@@ -256,6 +256,9 @@ namespace fast_fs_hash {
   /** The most read at once of a small file of git's own, which names no limit but for rules and a `.git` file. No real
    *  one comes near, and its size must size no allocation: past it only git can tell. */
   inline constexpr uint64_t GIT_READ_MAX = uint64_t{512} << 20;
+  /** The longest text in UTF-8 that a V8 string holds on every platform: v8::String::kMaxLength on 32 bits, in UTF-16
+   *  units, which a UTF-8 text has no more of than bytes. */
+  inline constexpr size_t GIT_TEXT_STRING_MAX = (size_t{1} << 28) - 16;
   /** The most read of one line of packed-refs or a reflog, files of any size read in pieces. Git holds a line as long
    * as memory does, but writes none near it: a ref's name is a path's length, a reflog's message a command's argument.
    */

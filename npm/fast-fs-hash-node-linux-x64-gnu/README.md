@@ -730,7 +730,8 @@ There is no answer where
 - a small file of git's own the method reads (a config file, `.gitmodules`, `info/grafts`, `shallow`, a work
   tree's `locked`) is over 512 MiB, or a line of `packed-refs` or of a reflog over 16 MiB, for which git names no
   limit. The index and `packed-refs` are read at any size memory holds, and git's own limits are followed, as 1 MiB
-  for a `.git` file;
+  for a `.git` file. `worktrees` is null too where a work tree's path or lock reason is over 256 MiB, which no string
+  holds on every platform;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
 

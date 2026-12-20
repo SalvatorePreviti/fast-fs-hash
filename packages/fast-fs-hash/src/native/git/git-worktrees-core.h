@@ -206,8 +206,11 @@ namespace fast_fs_hash {
       }
     }
     std::string out;
-    const auto field = [&out](std::string_view text) {
-      out.append(text.substr(0, text.find('\0'))).push_back('\0');
+    bool fits = true;  // each field a string: a longer path or lock reason is a null of ours
+    const auto field = [&out, &fits](std::string_view text) {
+      text = text.substr(0, text.find('\0'));
+      fits = fits && text.size() <= GIT_TEXT_STRING_MAX;
+      out.append(text).push_back('\0');
     };
     for (const GitWorktree & tree : trees) {
       field(tree.path);
@@ -219,7 +222,7 @@ namespace fast_fs_hash {
       field(marks);
       field(tree.locked.value_or(std::string()));
     }
-    return store.failed() || !git_is_utf8_(out) ? std::nullopt : std::optional(std::move(out));
+    return store.failed() || !fits || !git_is_utf8_(out) ? std::nullopt : std::optional(std::move(out));
   }
 
 }  // namespace fast_fs_hash

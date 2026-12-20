@@ -313,7 +313,8 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
  *   `packed-refs` are read at any size memory holds. Git's own limits are followed: it refuses a `.git` file over
- *   1 MiB, and passes over a `.gitignore` or `.gitattributes` of 100 MiB or more.
+ *   1 MiB, and passes over a `.gitignore` or `.gitattributes` of 100 MiB or more. `worktrees` is null too where a
+ *   work tree's path or lock reason is over 256 MiB, which no string holds on every platform.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
