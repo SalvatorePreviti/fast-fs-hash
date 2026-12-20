@@ -196,9 +196,7 @@ namespace fast_fs_hash {
     const GitLinkSeen * seen(uint32_t i) const noexcept {
       const auto at = std::ranges::lower_bound(this->links_, i);
       const auto link = static_cast<size_t>(at - this->links_.begin());
-      return at != this->links_.end() && *at == i && link < this->seen_.size() && !this->seen_[link].head.empty()
-        ? &this->seen_[link]
-        : nullptr;
+      return at != this->links_.end() && *at == i && !this->seen_[link].head.empty() ? &this->seen_[link] : nullptr;
     }
 
     /** How its two trees are compared: HEAD's with the index. */
@@ -421,6 +419,7 @@ namespace fast_fs_hash {
         this->asked_.push_back(i);
       }
       this->letters_.assign(this->asked_.size(), ' ');
+      this->seen_.resize(this->forDiff_ ? this->links_.size() : 0);
       return true;
     }
 
@@ -810,8 +809,7 @@ namespace fast_fs_hash {
     } else if (!this->forDiff_) {
       const bool intended = this->objects_.index.entries()[this->asked_[i]].intended();
       letter = letter == INSIDE ? 'M' : letter == 'T' && intended ? 'A' : letter;
-    } else if (!look.seen.head.empty()) {
-      this->seen_.resize(this->links_.size());
+    } else {
       this->seen_[link] = std::move(look.seen);
     }
     this->letters_[i] = letter;

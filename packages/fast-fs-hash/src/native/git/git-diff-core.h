@@ -205,7 +205,7 @@ namespace fast_fs_hash {
     if (sizeOnly) {  // read when counted
       const GitFileStamp stamp = git_stamp_(top + "/" + std::string(name), false);
       out.size = stamp.size;
-      return stamp.present && stamp.size < GitFileStamp::STAT;
+      return stamp.present;
     }
     auto text = std::make_shared<std::string>();
     if (!git_read_file_(top + "/" + std::string(name), *text)) {
@@ -879,7 +879,7 @@ namespace fast_fs_hash {
         const std::string path = whole->top + "/" + std::string(name);
         const GitFileStamp stamp = git_stamp_(path, false);
         uint8_t id[GIT_OID_MAX];
-        return stamp.present && stamp.size < GitFileStamp::STAT &&
+        return stamp.present &&
           git_status_blob_id_(path, false, stamp.size, objects.oidSize == 32, false, id) == GIT_BLOB_READ &&
           std::memcmp(id, oid, objects.oidSize) == 0;
       };
