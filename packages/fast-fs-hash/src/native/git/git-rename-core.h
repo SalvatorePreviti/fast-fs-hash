@@ -101,8 +101,9 @@ namespace fast_fs_hash {
     /** The content of a record's new side, the work tree's file; `anew`: as git reads it once it freed the text it read
      *  for its id. */
     using DiskReader = std::function<bool(const GitDiffRecord &, bool anew, GitObject &)>;
-    /** The bytes of the work tree's file at a path, for a side git reads from there in place of its blob (own). */
-    using OwnReader = std::function<bool(std::string_view, GitObject &)>;
+    /** The bytes of the work tree's file at a path, or (`sizeOnly`) its size, for a side git reads from there in
+     *  place of its blob (own). */
+    using OwnReader = std::function<bool(std::string_view, bool sizeOnly, GitObject &)>;
 
     /** `limit`: git's -l, 0 for none; `sameName`: GitEnv::sameName; `unread`: git fails at the first content; `disk`:
      *  called for the records marked so. */
@@ -425,7 +426,7 @@ namespace fast_fs_hash {
 
     bool readSize_(File & file) {
       if (!file.sized) [[unlikely]] {
-        file.sized = file.own ? this->own_(this->changes_.nameOf(this->records_[file.record]), file.blob)
+        file.sized = file.own ? this->own_(this->changes_.nameOf(this->records_[file.record]), true, file.blob)
                               : this->store_.readSize(file.oid, file.blob);
         file.size = file.blob.size;
       }
@@ -443,7 +444,7 @@ namespace fast_fs_hash {
       if (
         !blob.bytes &&
         !(disk         ? this->disk_(record, file.dropped, blob)
-            : file.own ? this->own_(this->changes_.nameOf(record), blob)
+            : file.own ? this->own_(this->changes_.nameOf(record), false, blob)
                        : this->store_.read(file.oid, blob))
       ) {
         return false;

@@ -200,8 +200,13 @@ namespace fast_fs_hash {
   }
 
   /** The work tree's file `name` below `top` into `out`, its bytes as they are, where git reads it in place of a
-   *  blob; false where it does not read. */
-  inline bool git_diff_read_own_(const std::string & top, std::string_view name, GitObject & out) {
+   *  blob, or (`sizeOnly`) its size alone; false where it does not read. */
+  inline bool git_diff_read_own_(const std::string & top, std::string_view name, bool sizeOnly, GitObject & out) {
+    if (sizeOnly) {  // read when counted
+      const GitFileStamp stamp = git_stamp_(top + "/" + std::string(name), false);
+      out.size = stamp.size;
+      return stamp.present && stamp.size < GitFileStamp::STAT;
+    }
     auto text = std::make_shared<std::string>();
     if (!git_read_file_(top + "/" + std::string(name), *text)) {
       return false;
@@ -552,13 +557,7 @@ namespace fast_fs_hash {
       if (to ? record.toOwn : record.fromOwn) {
         const uint32_t source = record.source;
         const GitDiffRecord & named = to || source == GitDiffRecord::NONE ? record : this->changes_.list[source];
-        const std::string & top = this->objects_.settings->top;
-        if (sizeOnly) {  // read when counted
-          const GitFileStamp stamp = git_stamp_(top + "/" + std::string(this->changes_.nameOf(named)), false);
-          object.size = stamp.size;
-          return stamp.present && stamp.size < GitFileStamp::STAT;
-        }
-        return git_diff_read_own_(top, this->changes_.nameOf(named), object);
+        return git_diff_read_own_(this->objects_.settings->top, this->changes_.nameOf(named), sizeOnly, object);
       }
       GitObjectStore & store = *this->objects_.store;
       const uint8_t * const oid = to ? record.to : record.from;
@@ -908,8 +907,8 @@ namespace fast_fs_hash {
       return git_diff_contents_(repository, objects, options, names);
     };
     const std::string & top = objects.settings->top;
-    const auto own = [&top](std::string_view name, GitObject & blob) {
-      return git_diff_read_own_(top, name, blob);
+    const auto own = [&top](std::string_view name, bool sizeOnly, GitObject & blob) {
+      return git_diff_read_own_(top, name, sizeOnly, blob);
     };
     return !GitRenames::pairs(changes, options.detect) ||
       (git_diff_own_(repository, objects, options, changes) &&
