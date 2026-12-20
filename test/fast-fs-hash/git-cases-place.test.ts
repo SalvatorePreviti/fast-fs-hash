@@ -118,6 +118,32 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
     expect(await expectTree(dir, `${top}-l`, git)).toEqual(CHANGES);
   });
 
+  it.skipIf(isWindows)("takes no path beside the top that starts with its name, asked by either spelling", async () => {
+    const dir = cases.repo(FILES);
+    alter(dir);
+    cases.puts(`${dir}2`, { f: "", "z.log": "" });
+    cases.puts(cases.dir, { [`${basename(dir)}X`]: "" });
+    symlinkSync(dir, `${dir}-l`);
+    const beside = [`${dir}2/f`, `${dir}2/z.log`, `${dir}X`];
+    const below = [`${dir}/z.log`, `${dir}/d/x`];
+    for (const root of [dir, `${dir}-l`]) {
+      // git refuses each one outside: "is outside repository"
+      for (const path of beside) {
+        expect(await cases.ask(root, ["check-ignore", "--", path]), path).toBeNull();
+        expect(await cases.ask(root, ["check-attr", "k", "--", path]), path).toBeNull();
+      }
+      expect(String(await cases.ask(root, ["check-ignore", "--", ...below]))).toBe(`${below[0]}\n`);
+      expect(String(await cases.ask(root, ["check-attr", "k", "--", ...below]))).toBe(
+        `${below[0]}: k: unspecified\n${below[1]}: k: v\n`,
+      );
+      const repository = cases.repository(root);
+      const paths = [...beside, ...below];
+      expect(repository.isIgnoredSync(paths), root).toEqual([null, null, null, true, false]);
+      expect(repository.attributeSync(paths, "k"), root).toEqual([null, null, null, "unspecified", "v"]);
+      expect(repository.statusSync(paths), root).toEqual(["unknown", "unknown", "unknown", "untracked", "modified"]);
+    }
+  });
+
   it("answers for a work tree above the .git's folder, and below it", async () => {
     for (const below of [false, true]) {
       const outer = cases.repo({ other: "" });
