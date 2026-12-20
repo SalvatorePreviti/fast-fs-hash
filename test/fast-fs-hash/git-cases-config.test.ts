@@ -607,15 +607,16 @@ describe("GitRepository.config", () => {
     expect(valuesOf(held.configSync(), "hit.by")).toEqual(["0", "one", "changed", "home", "9"]);
 
     cases.git(dir, "config", "remote.o.url", "https://one/");
-    const conditions = ["gitdir:**/.git", "gitdir:none/", "gitdir:./none", "onbranch:main", "onbranch:x"].concat(
-      gitIs(36) ? ["hasconfig:remote.*.url:https://one/**", "hasconfig:remote.*.url:https://two/**"] : [],
-    );
+    // since git 2.51 the error of a relative gitdir: outside a file is a condition that holds (include_by_gitdir)
+    const conditions = ["gitdir:**/.git", "gitdir:none/", ...(gitIs(51) ? ["gitdir:./none"] : []), "onbranch:main"]
+      .concat("onbranch:x")
+      .concat(gitIs(36) ? ["hasconfig:remote.*.url:https://one/**", "hasconfig:remote.*.url:https://two/**"] : []);
     const rows = conditions.map((condition, i) => {
       cases.puts(dir, { [`c${i}`]: `[hit]\nby = "${condition}"\n` });
       return `includeIf.${condition}.path=${dir}/c${i}`;
     });
     expect(valuesOf(await expectAnswers(dir, parameters(...rows)), "hit.by")).toEqual(
-      ["gitdir:**/.git", "gitdir:./none", "onbranch:main"].concat(
+      ["gitdir:**/.git", ...(gitIs(51) ? ["gitdir:./none"] : []), "onbranch:main"].concat(
         gitIs(36) ? ["hasconfig:remote.*.url:https://one/**"] : [],
       ),
     );
@@ -836,9 +837,12 @@ describe("GitRepository.config", () => {
     }
   });
 
-  it.each([
+  const optional: [name: string, value: string, fails: boolean][] = gitIs(52) // :(optional) came with git 2.52
+    ? [["core.excludesFile", ":(optional)folder", true]]
+    : [];
+  it.each<[name: string, value: string, fails: boolean]>([
     ["core.excludesFile", "folder", true],
-    ["core.excludesFile", ":(optional)folder", true],
+    ...optional,
     ["info/exclude", "", true],
     ["git/ignore of the user", "", true],
     [".gitignore", "", false],
@@ -986,7 +990,10 @@ describe("GitRepository.config", () => {
     const none = "false sha1|false sha1|false sha1|false sha1";
     const below = "false sha1|true sha1|false sha1|false sha256";
     expect([await opened(), await opened("-1"), await opened("1", "-1")]).toEqual([none, none, none]);
-    expect([await opened("-2"), await opened("-1k")]).toEqual([below, below]);
+    if (gitIs(56)) {
+      // under a version below -1 git 2.50.1 opens a work tree beside core.bare = true, 2.56.1 a bare repository
+      expect([await opened("-2"), await opened("-1k")]).toEqual([below, below]);
+    }
     for (const zero of [["0"], ["00"], ["0k"], ["2", "0"]]) {
       expect(await opened(...zero), zero.join()).toBe("false sha1|true sha1|false sha1|fails");
     }
