@@ -133,7 +133,8 @@ namespace fast_fs_hash {
     void Execute() override {
       std::unordered_map<std::string, FileMeta> oldSnap;
       {
-        const OwnedBuf<> bytes = read_file_bytes(this->snapshotPath_);
+        const OwnedBuf<> bytes =
+          read_file_bytes(this->snapshotPath_, {WATCH_SNAPSHOT_MAGIC, sizeof(WATCH_SNAPSHOT_MAGIC)});
         watch_deserialize(bytes.ptr, bytes.len, oldSnap);
       }
       std::unordered_map<std::string, FileMeta> cur;

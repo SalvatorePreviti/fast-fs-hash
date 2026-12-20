@@ -285,7 +285,7 @@ namespace fast_fs_hash {
     OwnedBuf<> read;
     std::string_view bytes = this->snapshotBytes_;
     if (!this->snapshotPath_.empty()) {
-      read = read_file_bytes(this->snapshotPath_);
+      read = read_file_bytes(this->snapshotPath_, {WATCH_RESTORE_MAGIC, sizeof(WATCH_RESTORE_MAGIC)});
       bytes = {reinterpret_cast<const char *>(read.ptr), read.len};
       if (!read) {
         this->reportError("cannot read the watch snapshot " + this->snapshotPath_, "ESNAPSHOT");
