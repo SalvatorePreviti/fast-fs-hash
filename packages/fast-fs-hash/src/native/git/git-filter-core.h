@@ -63,6 +63,18 @@ namespace fast_fs_hash {
 
     std::string_view view() const noexcept { return {this->bytes_, this->size_}; }
 
+    /** Room for `bytes` before any is added, the size of the file a program converts: most texts are that long, so
+     *  they grow by no copy. Where memory refuses it, the text grows as it comes. */
+    void reserve(uint64_t bytes) noexcept {
+      if (bytes > this->room_ && bytes < SIZE_MAX) {
+        auto * const grown = static_cast<char *>(std::realloc(this->bytes_, static_cast<size_t>(bytes)));
+        if (grown != nullptr) {
+          this->bytes_ = grown;
+          this->room_ = static_cast<size_t>(bytes);
+        }
+      }
+    }
+
     /** False where it has no room, now and after. */
     bool add(std::string_view bytes) noexcept {
       if (this->full_ || bytes.size() > SIZE_MAX - this->size_) {
@@ -426,6 +438,7 @@ namespace fast_fs_hash {
         this->env_ = git_program_env_(this->repository_, this->settings_, this->path_);
       }
       const auto made = std::make_shared<GitFilterText>();
+      made->reserve(bytes);
       const GitFiltered filtered = filter.process ? this->process_(filter, name, path, bytes, *made)
                                                   : this->clean_(filter, name, path, bytes, *made);
       text = filtered == GitFiltered::TEXT ? made : nullptr;
