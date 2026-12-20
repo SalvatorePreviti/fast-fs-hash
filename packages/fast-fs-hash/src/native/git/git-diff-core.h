@@ -113,10 +113,19 @@ namespace fast_fs_hash {
       if (!git_head_(*objects.settings, options.from)) {
         return false;
       }
+      options.fromNothing = options.side == GitDiffSide::INDEX && !options.mergeBase;  // git fails on a merge base
       if (options.from.empty()) {
-        options.fromNothing = options.side == GitDiffSide::INDEX && !options.mergeBase;
         return options.fromNothing;
       }
+      // git diff --cached of no revision takes the empty tree where it finds no object for HEAD (add_head_to_pending)
+      if (options.fromNothing && objects.id(options.from, oid)) {
+        GitObject head;
+        if (!objects.store->readSize(oid, head) && objects.store->absent(oid)) {
+          options.from.clear();
+          return true;
+        }
+      }
+      options.fromNothing = false;
     }
     if (!options.mergeBase && objects.id(options.from, oid) && (!two || objects.id(options.to, oid))) {
       return true;
