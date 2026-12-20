@@ -113,6 +113,19 @@ describe.each(FORMATS)("GitRepository.worktrees, %s", (_name, init) => {
 });
 
 describe("GitRepository.worktrees over records written by hand", () => {
+  it.each([
+    ["a lock's reason", "locked", ""],
+    ["a branch", "HEAD", "ref: refs/heads/"],
+    ["a path", "gitdir", "/gone/"],
+  ])("has no answer where %s is not UTF-8, which a string cannot hold", async (_what, file, before) => {
+    const top = parent(["w"]);
+    const repository = cases.repository(`${top}/m`);
+    expect(repository.worktreesSync()).toHaveLength(2);
+    writeFileSync(`${top}/m/.git/worktrees/w/${file}`, Buffer.concat([Buffer.from(before), Buffer.from([0xe9, 0x0a])]));
+    expect(cases.git(`${top}/m`, "worktree", "list", "--porcelain", "-z")).toContain("\u{fffd}");
+    expect([repository.worktreesSync(), await repository.worktrees()]).toEqual([null, null]);
+  });
+
   it("reads a lock's text, what a gitdir or HEAD file holds, and what is missing, as git does", async () => {
     const names = ["why", "cr", "ends", "blank", "g0", "g1", "gcr", "gsp", "gdir", "h0", "hjunk", "c0", "rel"];
     const top = parent(names);

@@ -62,7 +62,8 @@ namespace fast_fs_hash {
   struct GitDiffConfig {
     std::vector<std::string> order;  // diff.orderFile's patterns as wildmatch reads them, empty: none
     bool orderUnread = false;  // diff.orderFile names a file git fails to read, once a change is listed
-    bool countsDefault = true;  // diff.algorithm myers or default, core.bigFileThreshold unset, the system file known
+    bool countsDefault = true;  // diff.algorithm myers or default, the system file known
+    std::optional<uint64_t> bigFile;  // GitConfig's bigFileThreshold
     bool indentHeuristic = true;
     GitDiffSubmodule submodule = GitDiffSubmodule::SHORT;
     bool unread = false;  // git fails at the first content it reads, of a file or of a blob: at a `filter.*` value
@@ -276,7 +277,7 @@ namespace fast_fs_hash {
       if (!this->listed_ && this->options_.filter.find('*') != std::string::npos) {
         this->out_.clear();
       }
-      return this->out_.size() <= GIT_OBJECT_MAX;
+      return this->out_.size() <= GIT_LIST_MAX;
     }
 
     size_t size() const noexcept { return this->out_.size(); }
@@ -553,22 +554,58 @@ namespace fast_fs_hash {
       return true;  // whatever its type, as git reads it
     }
 
-    /** Whether git takes a side for binary: so its path's `diff` attribute says, else a NUL in its first bytes. */
-    static bool binary_(Content content, std::string_view text) noexcept {
-      return content == Content::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
+    /** What git tells a side by: its bytes, or what it knows before it reads them. */
+    enum class Judged : uint8_t { READ, BINARY, FAILS };
+
+    /** How git tells whether a side of `record` is binary: by what its path's `diff` attribute makes of it, else, where
+     *  it has not read it yet (`known`), by its size, `size` for one of an object. */
+    Judged judge_(const GitDiffRecord & record, bool to, Content content, bool known, uint64_t size) const noexcept {
+      if (content != Content::AUTO) {
+        return content == Content::BINARY ? Judged::BINARY : Judged::READ;
+      }
+      const uint64_t seen = to && record.seen != GitDiffRecord::STORED ? record.seen : size;
+      if ((to ? record.toMode : record.fromMode) == 0 || known || gitlink_(record, to) || (to && record.seen == 0)) {
+        return Judged::READ;
+      }
+      return !this->config_.bigFile ? Judged::FAILS : seen > *this->config_.bigFile ? Judged::BINARY : Judged::READ;
     }
 
     bool count_(Item & item, int thread) {
       GitDiffRecord & record = this->changes_.list[item.record];
-      const Content fromContent = this->contents_[record.source == GitDiffRecord::NONE ? item.record : record.source];
-      const Content toContent = this->contents_[item.record];
+      const uint32_t old = record.source == GitDiffRecord::NONE ? item.record : record.source;
+      // git loads a diff driver only for a regular file: a link or a submodule is binary by its content alone
+      const auto content = [this](uint32_t of, uint32_t mode) {
+        return (mode & 0170000U) == 0100000U ? this->contents_[of] : Content::AUTO;
+      };
+      const Content fromContent = content(old, record.fromMode);
+      const Content toContent = content(item.record, record.toMode);
+      if (fromContent == Content::UNKNOWN || toContent == Content::UNKNOWN) {
+        return false;
+      }
+      const bool fromKnown = this->changes_.list[old].fromKnown;  // a source's content is known to all renamed from it
+      const Judged fromJudged = this->judge_(record, false, fromContent, fromKnown, item.from.size);
+      const Judged toJudged = this->judge_(record, true, toContent, record.toKnown, item.to.size);
       std::string fromLine;
       std::string toLine;
       std::string_view from;
       std::string_view to;
       if (
-        fromContent == Content::UNKNOWN || toContent == Content::UNKNOWN ||
-        !this->read_(record, false, item.from, fromLine, from) || !this->read_(record, true, item.to, toLine, to)
+        fromJudged == Judged::FAILS ||
+        (fromJudged == Judged::READ && !this->read_(record, false, item.from, fromLine, from))
+      ) {
+        return false;
+      }
+      // git -U0 shows a file that became another kind deleted, and the new one added, each alone; else it judges the
+      // new side only where the old one is not binary
+      const bool apart = this->hunks_ != nullptr && record.status == 'T';
+      const auto binary = [](Judged judged, Content content, std::string_view text) {
+        return judged == Judged::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
+      };
+      const bool fromBinary = binary(fromJudged, fromContent, from);
+      const bool toJudgedToo = apart || !fromBinary;
+      if (
+        toJudgedToo &&
+        (toJudged == Judged::FAILS || (toJudged == Judged::READ && !this->read_(record, true, item.to, toLine, to)))
       ) {
         return false;
       }
@@ -576,12 +613,7 @@ namespace fast_fs_hash {
       if (inside && record.disk) {
         return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
       }
-      // git loads a diff driver only for a regular file: a link or a submodule is binary by its content alone
-      const auto content = [](Content attribute, uint32_t mode) {
-        return (mode & 0170000U) == 0100000U ? attribute : Content::AUTO;
-      };
-      const bool fromBinary = binary_(content(fromContent, record.fromMode), from);
-      const bool toBinary = binary_(content(toContent, record.toMode), to);
+      const bool toBinary = toJudgedToo && binary(toJudged, toContent, to);
       record.binary = fromBinary || toBinary;
       // the sides git -p heads no hunk of: binary, or a submodule whose commits it lists
       const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;
@@ -591,8 +623,7 @@ namespace fast_fs_hash {
       const bool same = this->hunks_ == nullptr && !record.unnamed && !record.disk && record.fromMode != 0 &&
         record.toMode != 0 && std::memcmp(record.from, record.to, this->objects_.oidSize) == 0;
       GitLineDiff & lines = this->lines_[thread];
-      if (this->hunks_ != nullptr && record.status == 'T') {
-        // git -U0 shows the old file deleted and the new one added, each alone
+      if (apart) {
         std::vector<GitHunk> & hunks = (*this->hunks_)[item.record];
         for (const bool added : {false, true}) {
           if (!(added ? toHeadless : fromHeadless)) {
@@ -667,15 +698,12 @@ namespace fast_fs_hash {
     if (settings == nullptr) {
       return std::nullopt;
     }
-    GitDiffConfig config;
+    GitDiffConfig config{.bigFile = settings->config.bigFileThreshold};
     bool myers = true;
-    bool threshold = false;
     const std::string & folder = side == GitDiffSide::WORK_TREE ? settings->top : settings->startedIn();
     std::optional<std::string> orderPath;  // the last entry's file to read: '' too, which git fails to read
     for (const auto & [key, value] : settings->entries.list) {
-      if (key == "core.bigfilethreshold") {
-        threshold = true;  // files past it binary, which no default here is
-      } else if (key == "diff.algorithm") {
+      if (key == "diff.algorithm") {
         const auto is = [&](std::string_view word) {
           return value && git_config_is_word_(*value, word);
         };
@@ -701,7 +729,10 @@ namespace fast_fs_hash {
       // between revisions it converts none
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
-    config.countsDefault = repository.systemKnown() && !threshold && myers;
+    config.countsDefault = repository.systemKnown() && myers;
+    // Beside the index git hashes a racy file for its blob (reuse_worktree_file) and judges or hashes the work tree's:
+    // on a threshold it cannot read it fails at one of them, too often to tell which
+    config.unread = config.unread || (side != GitDiffSide::REVISION && !config.bigFile);
     if (orderPath) {
       git_diff_order_(*orderPath, config);
     }
@@ -788,7 +819,10 @@ namespace fast_fs_hash {
     };
     return !GitRenames::pairs(changes, options.detect) ||
       (git_diff_own_(repository, objects, options, changes) &&
-       GitRenames(*objects.store, changes, options.detect, options.renameLimit, unread, contents, disk).run());
+       GitRenames(
+         *objects.store, changes, options.detect, options.renameLimit, repository.env.sameName, unread, contents, disk
+       )
+         .run());
   }
 
   /** Reads the files of changes, in git's order of writing them, before their lines are counted; false where only git
@@ -1241,10 +1275,10 @@ namespace fast_fs_hash {
       }
       record.status = to.unmerged ? 'U' : git_diff_status_(from.mode, to.mode);
       if (this->changes_ != nullptr) {
-        return this->changes_->names.size() <= GIT_OBJECT_MAX;
+        return this->changes_->names.size() <= GIT_LIST_MAX;
       }
       this->writer_->write(record, this->path_, {}, this->options_.format);
-      return this->writer_->size() <= GIT_OBJECT_MAX;
+      return this->writer_->size() <= GIT_LIST_MAX;
     }
 
     const GitDiffOptions & options_;

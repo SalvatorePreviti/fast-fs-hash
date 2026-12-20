@@ -251,7 +251,7 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     ["GIT_INDEX_FILE, relative to the top", A, { GIT_INDEX_FILE: ".git/other-index" }, A],
     ["GIT_INDEX_FILE naming no file", A, { GIT_INDEX_FILE: `${A}/none` }, A],
     ["GIT_OBJECT_DIRECTORY", A, { GIT_OBJECT_DIRECTORY: `${A}/.git/objects` }, A],
-    ["GIT_OBJECT_DIRECTORY, relative", A, { GIT_OBJECT_DIRECTORY: ".git/objects" }, A, ["diff", "workDiff", "shortId"]],
+    ["GIT_OBJECT_DIRECTORY, relative", A, { GIT_OBJECT_DIRECTORY: ".git/objects" }, A],
     ["GIT_OBJECT_DIRECTORY naming no folder", A, { GIT_OBJECT_DIRECTORY: `${A}/none` }, A, ["config"]],
     ["GIT_CEILING_DIRECTORIES above the top", `${A}`, { GIT_CEILING_DIRECTORIES: TMP_DIR }, A],
     [

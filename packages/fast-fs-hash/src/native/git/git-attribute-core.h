@@ -56,34 +56,6 @@ namespace fast_fs_hash {
     std::vector<std::pair<std::string_view, std::string_view>> states;  // each attribute named, with its state
   };
 
-  /** A C-quoted string at the start of `text` into `out`: the length read, its quotes included, 0 when malformed. */
-  inline size_t git_unquote_(std::string_view text, std::string & out) {
-    constexpr std::string_view letters = "abfnrtv\\\"";
-    constexpr std::string_view bytes = "\a\b\f\n\r\t\v\\\"";
-    const auto octal = [&](size_t i, char last) {
-      return i < text.size() && text[i] >= '0' && text[i] <= last;
-    };
-    out.clear();
-    for (size_t i = 1; i < text.size(); ++i) {
-      if (text[i] == '"') {
-        return i + 1;
-      }
-      if (text[i] != '\\') {
-        out.push_back(text[i]);
-      } else if (++i == text.size()) {
-        return 0;
-      } else if (const size_t letter = letters.find(text[i]); letter != std::string_view::npos) {
-        out.push_back(bytes[letter]);
-      } else if (octal(i, '3') && octal(i + 1, '7') && octal(i + 2, '7')) {
-        out.push_back(static_cast<char>(((text[i] - '0') * 64) + ((text[i + 1] - '0') * 8) + (text[i + 2] - '0')));
-        i += 2;
-      } else {
-        return 0;
-      }
-    }
-    return 0;
-  }
-
   /** Parses `line` into `out`, its states viewing `line`; false for one git ignores whole: blank, a comment, too long,
    * an attribute name it refuses. */
   inline bool git_attribute_line_(std::string_view line, GitAttributeLine & out) {

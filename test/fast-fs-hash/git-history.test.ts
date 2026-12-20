@@ -129,12 +129,6 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
     expect(git.open(dir).resolveSync([first, first.slice(0, 7)])).toEqual([first, head]);
   });
 
-  it("leaves the forms that read messages to git", () => {
-    const dir = names(formats).dir;
-    const revisions = [":/one", "HEAD^{/one}", "HEAD^{/a:b}", "@{0}^{/one}"];
-    expect(git.open(dir).resolveSync(revisions)).toEqual(revisions.map(() => undefined));
-  });
-
   it("gives nothing for a branch with no commit yet, and no answer outside a repository", async () => {
     const dir = git.init(formats);
     expect(git.open(dir).resolveSync(["HEAD", "main", "HEAD^"])).toEqual([null, null, null]);
@@ -255,21 +249,9 @@ describe.each(FORMATS)("GitRepository.read, in %s", (_, formats) => {
     const bytes = Buffer.from([0, 10, 255, 13, 10, 0]);
     const binary = git.write(dir, "blob", bytes);
     const large = git.write(dir, "blob", Buffer.alloc(3 << 20, "line\n"));
-    const revisions = [
-      "HEAD",
-      "v1",
-      "HEAD^{tree}",
-      "HEAD:top",
-      "HEAD:a-b",
-      binary,
-      large,
-      "none",
-      first,
-      "HEAD:none",
-      ":/one",
-    ];
+    const revisions = ["HEAD", "v1", "HEAD^{tree}", "HEAD:top", "HEAD:a-b", binary, large, "none", first, "HEAD:none"];
     const read = git.open(dir).readSync(revisions)!;
-    for (const [i, revision] of revisions.slice(0, -1).entries()) {
+    for (const [i, revision] of revisions.entries()) {
       const told = git.run(dir, ["cat-file", "--batch"], `${revision}\n`);
       const got = read[i];
       const shown = got
@@ -277,7 +259,6 @@ describe.each(FORMATS)("GitRepository.read, in %s", (_, formats) => {
         : Buffer.from(`${revision} missing\n`);
       expect(shown.equals(told), revision).toBe(true);
     }
-    expect(read.at(-1)).toBeUndefined();
     expect(read[5]!.data).toEqual(bytes);
     expect(await git.open(dir).read(revisions)).toEqual(read);
     const empty = git.run(dir, ["hash-object", "-t", "tree", "--stdin"], "").toString().trim();
@@ -358,7 +339,7 @@ describe("GitRepository.tree", () => {
 
   it("gives null for no tree and for what is no name from the top", () => {
     const dir = names().dir;
-    for (const revision of ["of-blob", "HEAD:top", "none", ":/one", "f".repeat(40)]) {
+    for (const revision of ["of-blob", "HEAD:top", "none", ":/none", "f".repeat(40)]) {
       expect(git.open(dir).treeSync(revision), revision).toBeNull();
     }
     for (const name of ["", "/", "/a", "/a/./b", "..", "a/../../a"]) {

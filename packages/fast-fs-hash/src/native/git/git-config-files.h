@@ -111,6 +111,7 @@ namespace fast_fs_hash {
     std::optional<std::string> indexFile;  // GIT_INDEX_FILE
     std::optional<std::string> objects;  // GIT_OBJECT_DIRECTORY
     std::string alternates;  // GIT_ALTERNATE_OBJECT_DIRECTORIES
+    long sameName = 50;  // GIT_BASENAME_FACTOR: how much more alike, in percent, files paired by their name must be
     std::optional<std::string> replaceBase = "refs/replace/";  // GIT_REPLACE_REF_BASE; none: nothing is replaced
     std::optional<std::string> graftFile;  // GIT_GRAFT_FILE
     std::optional<std::string> shallowFile;  // GIT_SHALLOW_FILE
@@ -125,6 +126,7 @@ namespace fast_fs_hash {
     std::string sudoUser;  // SUDO_UID
     GitConfigEnv config;  // the entries set beside the files
     std::optional<std::string> timeZone;  // TZ
+    std::optional<std::string> characters;  // the locale LC_ALL, LC_CTYPE or LANG names; none: they are unset or empty
     std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
     std::shared_ptr<GitProgramEnv> programs;  // null: none is started; a submodule's is its repository's
     bool submodule = false;  // of a git started in a submodule
@@ -381,6 +383,8 @@ namespace fast_fs_hash {
     bool symlinks = true;  // core.symlinks
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
     bool precomposeUnicode = false;  // core.precomposeUnicode
+    std::optional<uint64_t> bigFileThreshold = uint64_t{512}
+      << 20;  // core.bigFileThreshold; none: git fails once it asks
     bool bare = false;  // core.bare in the repository's own files
     std::optional<std::string> worktree;  // core.worktree as written there
     bool sha256 = false;  // extensions.objectFormat sha256
@@ -672,11 +676,6 @@ namespace fast_fs_hash {
     };
     std::function<Refs()> refs;  // none: in GitConfigScope's two folders
   };
-
-  /** `path` from `folder` when relative. */
-  inline std::string git_path_from_(const std::string & folder, const std::string & path) {
-    return git_absolute_(path) ? path : folder + (folder.ends_with('/') ? "" : "/") + path;
-  }
 
   /** What a config is read for: the environment its paths expand by, and the git directory a gitdir condition matches.
    */
@@ -1074,6 +1073,8 @@ namespace fast_fs_hash {
         this->config_.autocrlf = static_cast<int8_t>(git_config_is_word_(value, "input") || truth() ? 1 : 0);
       } else if (this->section_ == Section::CORE && key == "precomposeunicode") {
         this->config_.precomposeUnicode = truth();
+      } else if (this->section_ == Section::CORE && key == "bigfilethreshold") {
+        this->config_.bigFileThreshold = bare ? std::nullopt : std::optional<uint64_t>(git_config_ulong_(value));
       } else if (this->section_ == Section::CORE && key == "bare" && this->role_ != GitConfigRole::OTHER) {
         this->config_.bare = truth();
       } else if (this->section_ == Section::CORE && key == "worktree" && this->role_ != GitConfigRole::OTHER) {

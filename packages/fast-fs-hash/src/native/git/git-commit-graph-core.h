@@ -40,7 +40,7 @@ namespace fast_fs_hash {
     bool find(const uint8_t * oid, uint32_t & position) const noexcept {
       for (size_t i = this->layers_.size(); i-- > 0;) {
         const Layer & layer = this->layers_[i];
-        if (git_find_oid_(layer.fanout, layer.names, layer.count, this->oidSize_, oid, position)) {
+        if (git_find_oid_(layer.fanout, layer.names, layer.count, this->oidSize_, this->oidSize_, oid, position)) {
           position += layer.first;
           return true;
         }

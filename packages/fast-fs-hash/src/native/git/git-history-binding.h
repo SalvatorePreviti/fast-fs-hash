@@ -17,10 +17,12 @@
 #include "git/git-revision-core.h"
 #include "git/git-tree-core.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -39,12 +41,33 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      this->repository_ = &repository;
       this->revisions_ = std::make_unique<GitRevisions>(repository, this->opened_);
+      this->repository_ = &repository;
       return true;
     }
 
     GitRepository & repository() const noexcept { return *this->repository_; }
+
+    /** The encoding git log shows messages in into `out`, none where the system's config, not known here, may name it,
+     * and `text`, an argument of it, made what git takes it for; false where git fails on the config or only git can
+     * tell. */
+    bool logEncoding(std::optional<std::string> & out, std::string & text) const {
+      const std::shared_ptr<const GitSettings> settings = this->repository_->openWhole(GitConfigFiles::ALL, GIT_LOG);
+      if (settings == nullptr) {
+        return false;
+      }
+      std::optional<std::string> shown;
+      std::string made = "UTF-8";
+      for (const auto & [key, value] : settings->entries.list) {
+        if (key == "i18n.logoutputencoding") {
+          shown = value;
+        } else if (key == "i18n.commitencoding") {
+          made = value.value_or(std::string());
+        }
+      }
+      out = shown || !this->repository_->systemKnown() ? std::move(shown) : std::move(made);
+      return GitNameComposer(settings->config.precomposeUnicode).compose(text);
+    }
 
     GitObjectStore & objects() const noexcept { return *this->opened_.store; }
     GitRefStore & refs() const noexcept { return this->revisions_->refs(); }
@@ -101,31 +124,6 @@ namespace fast_fs_hash {
           git_append_hex_(out, oid, git.objects().oidSize());
         }
         out += found == GitFound::UNTOLD ? "?\n" : "\n";
-      }
-      return true;
-    };
-  }
-
-  /** (…, revisions[]): an `<id> <type> <size>` line each, the bytes and a line end after it; or as gitResolve's. */
-  static GitHistoryQuery git_read_call_(const Napi::CallbackInfo & info) {
-    return [names = git_texts_(info[GIT_HISTORY_ASKED])](const GitHistoryRepository & git, std::string & out) {
-      static constexpr const char * TYPES[] = {"", " commit ", " tree ", " blob ", " tag "};
-      git.refs().expect(names.size());
-      for (const std::string & name : names) {
-        uint8_t oid[GIT_OID_MAX];
-        GitObject object;
-        git.commits().forget();  // each is asked of git apart
-        GitFound found = git.revisions().resolve(name, oid);
-        if (found == GitFound::YES && (out.size() > GIT_OBJECT_MAX || !git.objects().read(oid, object))) {
-          found = git.commits().missing(oid);
-        }
-        if (found != GitFound::YES) {
-          out += found == GitFound::UNTOLD ? "?\n" : "\n";
-          continue;
-        }
-        git_append_hex_(out, oid, git.objects().oidSize());
-        out.append(TYPES[object.type]).append(std::to_string(object.size)).append("\n");
-        out.append(object.text()).append("\n");
       }
       return true;
     };
@@ -202,7 +200,12 @@ namespace fast_fs_hash {
             limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX,
             filtered = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
-      GitMessageFilter filter(message);
+      std::optional<std::string> encoding;
+      std::string text = message;
+      if (filtered && !git.logEncoding(encoding, text)) {
+        return false;
+      }
+      GitMessageFilter filter(text, std::move(encoding));
       GitLogOptions options{.firstParent = firstParent, .limit = limit, .message = filtered ? &filter : nullptr};
       std::vector<uint32_t> commits;
       if (
@@ -278,10 +281,119 @@ namespace fast_fs_hash {
     bool told = false;
   };
 
+  /** (handle, revisions[]): an `<id> <type> <size>` line each, the bytes and a line end after it; or as gitResolve's.
+   *  → Buffer[] | null: what they fill, a line and its bytes in one, the next where one ends; and after the one being
+   *  filled, as it is, each object past GitObjectStore::KEPT_MAX, whose line ends in ` +`. */
+  struct GitReadCall : GitCall {
+    explicit GitReadCall(const Napi::CallbackInfo & info) : names(git_texts_(info[GIT_HISTORY_ASKED])) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      static constexpr const char * TYPES[] = {"", " commit ", " tree ", " blob ", " tag "};
+      GitHistoryRepository git;
+      this->told = git.open(repository, GIT_CAT_FILE);
+      if (!this->told) {
+        return;
+      }
+      git.refs().expect(this->names.size());
+      std::string line;
+      for (const std::string & name : this->names) {
+        uint8_t oid[GIT_OID_MAX];
+        GitObject object;
+        git.commits().forget();  // each is asked of git apart
+        GitFound found = git.revisions().resolve(name, oid);
+        if (found == GitFound::YES && !git.objects().readStreamed(oid, object)) {
+          found = git.commits().missing(oid);
+        }
+        if (found == GitFound::YES) {
+          const bool apart = object.size > GitObjectStore::KEPT_MAX;
+          line.clear();
+          git_append_hex_(line, oid, git.objects().oidSize());
+          line.append(TYPES[object.type]).append(std::to_string(object.size)).append(apart ? " +\n" : "\n");
+          if (this->put_(line, apart ? std::string_view() : object.text(), apart ? "" : "\n")) {
+            if (apart) {
+              this->parts.push_back({.bytes = std::move(object.bytes), .size = object.size});
+            }
+            continue;
+          }
+          found = GitFound::UNTOLD;  // no memory for it
+        }
+        if (!this->put_(found == GitFound::UNTOLD ? "?\n" : "\n", {}, {})) [[unlikely]] {
+          this->told = false;
+          return;
+        }
+      }
+    }
+
+    Napi::Value result(Napi::Env env) const {
+      if (!this->told) {
+        return env.Null();
+      }
+      auto all = Napi::Array::New(env, this->parts.size());
+      for (uint32_t i = 0; i < this->parts.size(); ++i) {
+        const Part & part = this->parts[i];
+        // No one else has the bytes, which the store did not keep
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+        auto * const own = const_cast<uint8_t *>(part.bytes.get());
+        if (part.size <= ROOM_MAX) {  // node gives memory of ours back in a later tick alone
+          all.Set(i, Napi::Buffer<uint8_t>::Copy(env, own, part.size));
+          continue;
+        }
+        const auto drop = [](Napi::Env, uint8_t *, Part * held) {
+          delete held;
+        };
+        all.Set(i, Napi::Buffer<uint8_t>::New(env, own, part.size, drop, new Part(part)));
+      }
+      return all;
+    }
+
+   private:
+    struct Part {
+      std::shared_ptr<const uint8_t> bytes;
+      size_t size = 0;
+    };
+
+    /** The memory of the parts filled: each has twice that of the one before, up to the most, so that no list of names
+     *  asks for more at once. */
+    static constexpr size_t ROOM_MIN = size_t{64} << 10;
+    static constexpr size_t ROOM_MAX = size_t{64} << 20;
+
+    /** Puts `line`, `bytes` and `end` after what the part being filled has, or in a new one; false without memory. */
+    bool put_(std::string_view line, std::string_view bytes, std::string_view end) {
+      const size_t size = line.size() + bytes.size() + end.size();
+      if (this->parts.empty() || size > this->room_ - this->parts[this->filled_].size) {
+        size_t room = std::max(size, std::clamp(this->room_ * 2, ROOM_MIN, ROOM_MAX));
+        std::shared_ptr<uint8_t> made = git_new_bytes_(room);
+        if (!made) [[unlikely]] {
+          room = size;
+          made = git_new_bytes_(room);
+          if (!made) {
+            return false;
+          }
+        }
+        this->to_ = made.get();
+        this->room_ = room;
+        this->filled_ = this->parts.size();
+        this->parts.push_back({.bytes = std::move(made)});
+      }
+      for (const std::string_view one : {line, bytes, end}) {
+        this->to_ = std::ranges::copy(one, this->to_).out;
+      }
+      this->parts[this->filled_].size += size;
+      return true;
+    }
+
+    const std::vector<std::string> names;
+    std::vector<Part> parts;
+    uint8_t * to_ = nullptr;  // past what parts[filled_] has, of room_
+    size_t filled_ = 0;
+    size_t room_ = 0;
+    bool told = false;
+  };
+
   static void git_history_exports(Napi::Object & exports) {
     using For = GitRevisions::For;
     git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
-    git_export_<GitHistoryCall<git_read_call_, GIT_CAT_FILE>>(exports, "gitRead");
+    git_export_<GitReadCall>(exports, "gitRead");
     git_export_<GitHistoryCall<git_tree_call_>>(exports, "gitTree");
     git_export_<GitHistoryCall<git_pair_call_<git_merge_bases_ask_>>>(exports, "gitMergeBases");
     git_export_<GitHistoryCall<git_pair_call_<git_is_ancestor_ask_>>>(exports, "gitIsAncestor");
