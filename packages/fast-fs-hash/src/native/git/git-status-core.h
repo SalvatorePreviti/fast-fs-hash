@@ -164,11 +164,11 @@ namespace fast_fs_hash {
       if (!known.entered) {
         known.entered = known.answer == GIT_STATUS_CLEAN && enters(folder);
       }
-      return *known.entered && (!holds || listed_(folder, known));
+      return *known.entered && (!holds || this->listed_(folder, known));
     }
 
     /** Whether git can list `top`. */
-    bool listed(const std::string & top) { return listed_(top, this->top_); }
+    bool listed(const std::string & top) { return this->listed_(top, this->top_); }
 
    private:
     struct Folder {
@@ -202,7 +202,7 @@ namespace fast_fs_hash {
     }
 
     /** Reads `folder` into `known`, `above` being the answer of the one above it; its answer. */
-    uint8_t readBelow_(uint8_t above, const std::string & folder, Folder & known) const {
+    uint8_t readBelow_(uint8_t above, const std::string & folder, Folder & known) {
       known.answer = above;
       if (above == GIT_STATUS_CLEAN) {
         this->readOne_(folder, known);
@@ -210,16 +210,16 @@ namespace fast_fs_hash {
       return known.answer;
     }
 
-    static bool listed_(const std::string & folder, Folder & known) {
+    bool listed_(const std::string & folder, Folder & known) {
       if (!known.listed) {
-        known.listed = git_listable_(folder) == GitEntryKind::FOLDER;
+        known.listed = git_listable_(folder, this->euid_()) == GitEntryKind::FOLDER;
       }
       return *known.listed;
     }
 
-    void readOne_(const std::string & folder, Folder & known) const {
+    void readOne_(const std::string & folder, Folder & known) {
       bool lists = false;
-      const GitEntryKind kind = git_folder_kind_(folder, this->user_, lists);
+      const GitEntryKind kind = git_folder_kind_(folder, this->euid_(), lists);
       known.answer = kind == GitEntryKind::FOLDER || kind == GitEntryKind::JUNCTION ? GIT_STATUS_CLEAN
         : kind == GitEntryKind::FILE || kind == GitEntryKind::OTHER                 ? GIT_STATUS_DELETED
                                                                                     : git_failed_status_(kind);
@@ -228,8 +228,16 @@ namespace fast_fs_hash {
       }
     }
 
+    /** git_user_(), asked once a query, where a folder is read. */
+    uint32_t euid_() {
+      if (!this->user_) {
+        this->user_ = git_user_();
+      }
+      return *this->user_;
+    }
+
     size_t topLen_;
-    uint32_t user_ = git_user_();
+    std::optional<uint32_t> user_;
     Folder top_;
     std::deque<std::string> texts_;  // the bytes of folders_'s keys, each a path asked: memory linear in what is asked
     std::unordered_map<std::string_view, Folder> folders_;

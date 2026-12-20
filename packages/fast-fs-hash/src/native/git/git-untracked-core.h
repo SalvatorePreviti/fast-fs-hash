@@ -116,7 +116,7 @@ namespace fast_fs_hash {
 
     /** Whether git could list the folder; this is the answer where it cannot. */
     bool opens() {
-      const GitEntryKind kind = git_listable_(this->abs);
+      const GitEntryKind kind = git_listable_(this->abs, git_user_());
       if (kind != GitEntryKind::FOLDER) {
         this->failed_(kind);
       }
