@@ -150,12 +150,17 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      // git composes the names by the whole config (precompose_argv_prefix)
-      std::shared_ptr<const GitSettings> settings;
-      if (!folders.empty() && (settings = git.repository().openWhole(GitConfigFiles::ALL)) == nullptr) {
-        return false;
+      bool precompose = false;
+#ifdef __APPLE__
+      // git for macOS composes the names by the whole config (precompose_argv_prefix)
+      if (!folders.empty()) {
+        const std::shared_ptr<const GitSettings> settings = git.repository().openWhole(GitConfigFiles::ALL);
+        if (settings == nullptr) {
+          return false;
+        }
+        precompose = settings->config.precomposeUnicode;
       }
-      const bool precompose = settings != nullptr && settings->config.precomposeUnicode;
+#endif
       return GitTreeList(git.objects(), recursive, everything, std::move(folders), precompose)
         .run(std::move(tree), out);
     };

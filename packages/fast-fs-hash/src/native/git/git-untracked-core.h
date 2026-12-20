@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -94,6 +95,7 @@ namespace fast_fs_hash {
 
     std::string abs;  // the folder
     bool precompose = false;
+    std::optional<uint32_t> user;  // git_listable_'s, kept for the walk
 
     Outcome outcome = Outcome::READ;
     bool hasGit = false;  // in any case, as a volume may fold it: opening it decides
@@ -116,7 +118,7 @@ namespace fast_fs_hash {
 
     /** Whether git could list the folder; this is the answer where it cannot. */
     bool opens() {
-      const GitEntryKind kind = git_listable_(this->abs, git_user_());
+      const GitEntryKind kind = git_listable_(this->abs, this->user);
       if (kind != GitEntryKind::FOLDER) {
         this->failed_(kind);
       }

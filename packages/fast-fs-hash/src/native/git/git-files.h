@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -925,12 +926,15 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** FOLDER where git can list the folder `path`, else why not. `user`: git_user_()'s. */
-  inline GitEntryKind git_listable_(const std::string & path, [[maybe_unused]] uint32_t user) {
+  /** FOLDER where git can list the folder `path`, else why not. `user`: git_user_()'s, asked into it where needed. */
+  inline GitEntryKind git_listable_(const std::string & path, [[maybe_unused]] std::optional<uint32_t> & user) {
 #ifndef _WIN32
     bool lists = false;
 #  ifdef __APPLE__
-    git_folder_kind_(path, user, lists);  // at less than access() costs
+    if (!user) {
+      user = git_user_();
+    }
+    git_folder_kind_(path, *user, lists);  // at less than access() costs
 #  endif
     return lists || ::faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) == 0 ? GitEntryKind::FOLDER
                                                                                : git_failed_kind_(errno);

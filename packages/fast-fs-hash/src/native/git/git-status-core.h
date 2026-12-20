@@ -212,7 +212,7 @@ namespace fast_fs_hash {
 
     bool listed_(const std::string & folder, Folder & known) {
       if (!known.listed) {
-        known.listed = git_listable_(folder, this->euid_()) == GitEntryKind::FOLDER;
+        known.listed = git_listable_(folder, this->user_) == GitEntryKind::FOLDER;
       }
       return *known.listed;
     }
