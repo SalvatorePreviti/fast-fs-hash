@@ -579,14 +579,22 @@ namespace fast_fs_hash {
 #endif
     }
 
-    /** Every loose ref below `directory` (`refs/heads/`) into `out`; one gone since its folder was listed is left to
-     *  packed-refs. */
+    /** Every loose ref below `directory` (`refs/heads/`) into `out`, in no order; one gone since its folder was listed
+     *  is left to packed-refs. */
     void walk_(const std::string & directory, std::vector<Own> & out) {
+      for (std::vector<std::string> folders{directory}; !folders.empty();) {
+        const std::string folder = std::move(folders.back());
+        folders.pop_back();
+        this->list_(folder, folders, out);
+      }
+    }
+
+    /** walk_()'s refs of `directory` itself; the folders in it are added to `folders`. */
+    void list_(const std::string & directory, std::vector<std::string> & folders, std::vector<Own> & out) {
       std::string path = git_ref_per_worktree_(directory) ? this->homes_.own : this->homes_.shared;
       path.append("/").append(directory);
       path.pop_back();
       const bool top = this->linked_() && directory == "refs/";
-      std::vector<std::string> folders;
       const bool listed = git_each_entry_(path, [&](const std::string & entry, bool isFolder) {
         if (entry.starts_with('.') || entry.ends_with(".lock")) {
           return;
@@ -613,9 +621,6 @@ namespace fast_fs_hash {
         folders.insert(folders.end(), {"refs/worktree/", "refs/bisect/", "refs/rewritten/"});
       }
       this->failed_ = this->failed_ || !listed;
-      for (const std::string & folder : folders) {
-        this->walk_(folder, out);
-      }
     }
 
     /** Whether a loose ref found at or below `name` bears it: false where the disk matches a part of it in other

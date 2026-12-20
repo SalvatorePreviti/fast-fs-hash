@@ -127,3 +127,16 @@ it.skipIf(isWindows)("tells a file deleted in as many folders as a path may have
   const asked = [`${dir}/${name}`];
   expect(inChild(dir, ["statusSync", asked], ["status", asked])).toEqual([["deleted"], ["deleted"]]);
 });
+
+it.skipIf(isWindows)("lists a ref in as many folders as a path may have", async () => {
+  const dir = cases.repo({ f: "" });
+  const oid = cases.git(dir, "rev-parse", "HEAD");
+  const levels = Math.floor((900 - dir.length) / 2);
+  const names = [1, levels >> 1, levels].map((count) => `refs/heads/${"r/".repeat(count)}z`);
+  for (const name of names) {
+    cases.puts(`${dir}/.git`, { [name]: `${oid}\n` });
+  }
+  const listed = [...names].sort().map((name) => expect.objectContaining({ name, oid }));
+  expect(inChild(dir, ["refList", { prefix: "refs/heads/r" }])).toEqual([listed]);
+  await cases.expectRefs(dir, names, ["refs/heads/r"]);
+});
