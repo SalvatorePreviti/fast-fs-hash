@@ -1086,7 +1086,8 @@ describe("GitRepository where the environment names another repository's parts",
     expect(await cases.expectChanges(dir, undefined, { env })).toEqual(["AM f", "?? u"]);
     const [tree] = await cases.expectWorktrees(dir, env);
     expect(tree).toMatchObject({ head: null, branch: null, detached: true });
-    expect(await cases.expectRevisions(dir, ["HEAD", "main"], env)).toEqual([null, null]);
+    // a full name is not there either: git reads no packed-refs below a file (files_read_raw_ref on ENOTDIR)
+    expect(await cases.expectRevisions(dir, ["HEAD", "main", "refs/heads/main"], env)).toEqual([null, null, null]);
     expect([await cases.refList(dir, "", env), repository.refListSync()]).toEqual([null, null]);
     // the empty tree git diff --cached starts from is read through the replacements, which are refs
     expect(await cases.expectDiff(dir, { to: INDEX }, { env })).toBeNull();
