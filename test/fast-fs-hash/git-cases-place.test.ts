@@ -8,6 +8,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -290,6 +291,52 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
     expect(repository.attributeSync(paths.slice(0, 2), "k")).toEqual(["v", "unspecified"]);
     expect(repository.isIgnoredSync([paths[3], paths[1]])).toEqual([true, false]);
   });
+
+  it.skipIf(isWindows)(
+    "answers as git at / for pathspecs, object modes, a revision from a folder, numstat and a filter's GIT_PREFIX",
+    async () => {
+      const dir = cases.init();
+      const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: "/" };
+      cases.puts(dir, { ...FILES, ".gitattributes": "d/* k=v\np filter=x\n", p: "" });
+      runGit(dir, ["config", "filter.x.clean", 'printf %s "$GIT_PREFIX"; cat >/dev/null'], { env });
+      runGit("/", ["add", "--", dir], { env });
+      utimesSync(`${dir}/p`, 1_000_000_000, 1_000_000_000); // older than the index: not racily clean
+      runGit(`${dir}/d`, ["add", "--", `${dir}/p`], { env }); // its blob: the prefix of d, cleaned again
+      runGit("/", ["commit", "-q", "-m", "c"], { env });
+      alter(dir);
+      const name = dir.slice(1);
+      const ask = async (cwd: string, ...args: string[]) => String(await cases.ask(cwd, args, env));
+      const zeroEnded = (lines: readonly string[]) => lines.map((line) => `${line}\0`).join("");
+      const repository = cases.repository(dir, env);
+      const below = cases.repository(`${dir}/d`, env);
+
+      const inD = zeroEnded([` M ${name}/d/x`, `?? ${name}/d/new`]);
+      const numstat = zeroEnded([`1\t1\t${name}/d/x`, `0\t1\t${name}/gone`]);
+      const modes = `${dir}/d/x: builtin_objectmode: 100644\n${dir}/d: builtin_objectmode: 040000\n`;
+      const x = (await ask("/", "rev-parse", `HEAD:${name}/d/x`)).trim();
+      expect([
+        await ask("/", "status", "--porcelain", "-z", "--", `${dir}/d`),
+        await ask("/", "diff", "--numstat", "-z", "--", `${dir}/d`, `${dir}/gone`), // p: the filter's own row below
+        await ask("/", "check-attr", "builtin_objectmode", "--", `${dir}/d/x`, `${dir}/d`),
+        (await ask(`${dir}/d`, "rev-parse", "HEAD:./x")).trim(),
+      ]).toEqual([inD, numstat, modes, x]);
+      expect([
+        String(repository.changesSync({ pathspecs: [`${dir}/d`] })),
+        String(repository.diffSync({ format: "numstat", pathspecs: [`${dir}/d`, `${dir}/gone`] })),
+      ]).toEqual([inD, numstat]);
+      expect(repository.attributeSync([`${dir}/d/x`, `${dir}/d`], "builtin_objectmode")).toEqual(["100644", "040000"]);
+      expect(below.resolveSync(["HEAD:./x"])).toEqual([x]);
+
+      // Its stamp moved, git cleans p again: with the prefix of where it is started
+      utimesSync(`${dir}/p`, 2_000_000_000, 2_000_000_000);
+      expect([
+        await ask(`${dir}/d`, "status", "--porcelain", "-z", "--", `${dir}/p`),
+        await ask(dir, "status", "--porcelain", "-z", "--", `${dir}/p`),
+      ]).toEqual(["", zeroEnded([` M ${name}/p`])]);
+      const of = (asked: GitRepository) => String(asked.changesSync({ untracked: "no", pathspecs: [`${dir}/p`] }));
+      expect([of(below), of(repository)]).toEqual(["", zeroEnded([` M ${name}/p`])]);
+    },
+  );
 });
 
 const valuesOf = (entries: readonly GitConfigEntry[] | null, name: string): (string | null)[] =>
