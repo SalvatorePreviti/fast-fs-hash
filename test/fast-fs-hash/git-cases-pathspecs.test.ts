@@ -1,4 +1,5 @@
 import { mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -639,6 +640,7 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
       ["x.d/f", "src/sub/"],
       [":(literal)new/*", ":(top)only"],
       [":(top)a//b"], // git ls-files --others fails here, the folder a being there
+      [":(prefix:1)a/./f.ts"], // past its prefix git takes the text as it is: `./` matches nothing
     ];
     expect(await cases.expectTracked(dir, { pathspecs: ["*.ts", ":(exclude)src"] })).toEqual(["a/b/g.ts", "a/f.ts"]);
     for (const pathspecs of lists) {
@@ -646,6 +648,31 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
       await cases.expectUntracked(dir, undefined, { pathspecs });
     }
   });
+
+  it.skipIf(isWindows)(
+    "read no tree of a folder a sparse index holds as one entry that they do not reach, as git ls-files",
+    async () => {
+      const dir = cases.repo({ "w/in/f": "w", "y/g": "y" });
+      cases.git(dir, "sparse-checkout", "init", "--cone", "--sparse-index");
+      cases.git(dir, "sparse-checkout", "set", "y");
+      const tree = cases.git(dir, "rev-parse", "HEAD:w").trim();
+      rmSync(join(dir, ".git", "objects", tree.slice(0, 2), tree.slice(2))); // as in a partial clone
+      const repository = cases.repository(dir);
+      for (const pathspecs of [["y/g"], ["y"]]) {
+        const said = await cases.ask(dir, [
+          "-c",
+          "advice.sparseIndexExpanded=false",
+          "ls-files",
+          "-z",
+          "--",
+          ...pathspecs,
+        ]);
+        expect(said?.toString(), pathspecs.join()).toBe("y/g\0");
+        expect(repository.trackedSync({ pathspecs })?.toString(), pathspecs.join()).toBe("y/g\0");
+      }
+      expect(repository.trackedSync({ folders: ["y"] })?.toString()).toBe("y/g\0");
+    },
+  );
 
   it("list an ignored folder unmatched, by the start of a pathspec before its wildcards, as git ls-files does", async () => {
     const dir = cases.repo({ "t/f": "" });
@@ -660,6 +687,9 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
       [["t/i*"], ["t/ig/"]],
       [["*.ts"], ["ig/", "t/ig/", "u/ig/"]],
       [["x.ts", ":(exclude)t/ig"], ["t/ig/"]],
+      // nor does git enter an untracked folder a pathspec excludes, to find one there
+      [["x.ts", ":(exclude)u"], []],
+      [["t", ":(exclude)u"], ["t/ig/"]],
     ];
     for (const [pathspecs, ignored] of told) {
       const forms = await cases.expectUntracked(dir, undefined, { pathspecs });
