@@ -9,6 +9,7 @@
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-diff-core.h"
+#include "git/git-repository-core.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -224,6 +225,7 @@ namespace fast_fs_hash {
     std::vector<uint32_t> modes(paths.size(), 0);
     std::vector<bool> named(paths.size(), false);  // a folder asked by its name, which the index may have
     std::unordered_set<std::string> folders;  // their names from the top
+    std::unordered_set<std::string> ways;  // the folders above them, each with its `/`
     for (size_t i = 0; i < paths.size(); ++i) {
       const bool folder = git_cut_slash_(paths[i]);
       if (!asked.take(paths[i]) || paths[i].size() == top.size()) {
@@ -232,10 +234,13 @@ namespace fast_fs_hash {
       modes[i] = git_disk_mode_(folder ? paths[i] + '/' : paths[i]);
       named[i] = modes[i] == GIT_MODE_FOLDER && !folder;
       if (named[i]) {
-        folders.emplace(paths[i], top.size() + 1);
+        const std::string & name = *folders.emplace(paths[i], top.size() + 1).first;
+        for (size_t end = name.find('/'); end != std::string::npos; end = name.find('/', end + 1)) {
+          ways.emplace(name, 0, end + 1);
+        }
       }
     }
-    // git reads the index whatever is asked, and fails where it cannot
+    // git reads the index whatever is asked, and fails where it cannot; it expands a sparse one
     GitIndexTable index;
     const auto keep = [&folders](std::string_view file, uint32_t mode) {
       return mode == GIT_MODE_FOLDER || (!folders.empty() && folders.contains(std::string(file)));
@@ -244,29 +249,29 @@ namespace fast_fs_hash {
     if (indexPath.empty() || !index.read(indexPath, settings->place->gitDir, settings->oidSize(), keep)) {
       return;
     }
+    GitIndexObjects objects(repository, settings);
+    const bool expanded = objects.expand(
+      index,
+      [&ways](std::string_view folder) {
+        return ways.contains(std::string(folder));
+      },
+      [&folders](std::string_view file, uint32_t) {
+        return folders.contains(std::string(file));
+      }
+    );
     std::unordered_map<std::string_view, uint32_t> held;  // the stage-0 entry at each name
-    std::vector<std::string_view> sparse;  // folders a sparse index holds as one entry, each with its `/`
     for (const GitIndexTable::Entry & entry : index.entries()) {
-      if (entry.mode == GIT_MODE_FOLDER) {
-        sparse.push_back(entry.text());
-      } else if (entry.stage == 0) {
+      if (entry.stage == 0) {
         held.emplace(entry.text(), entry.mode);
       }
     }
     std::string head;
     for (size_t i = 0; i < paths.size(); ++i) {
       if (named[i]) {
-        const std::string_view name = std::string_view(paths[i]).substr(top.size() + 1);
-        const bool hidden = std::ranges::any_of(sparse, [&](std::string_view folder) {
-          return name.starts_with(folder);
-        });
-        if (hidden) {
-          // git expands the index; a folder it holds as one entry has no gitlink, as git collapses none with one,
-          // but may have a file entry at this name, which git takes over a repository there
-          if (!git_nested_head_(repository.env, paths[i], head) || !head.empty()) {
-            continue;
-          }
-        } else if (const auto at = held.find(name); at != held.end()) {
+        if (!expanded) {
+          continue;  // only git can tell what a tree it cannot read holds
+        }
+        if (const auto at = held.find(std::string_view(paths[i]).substr(top.size() + 1)); at != held.end()) {
           modes[i] = (at->second >> 12) == GIT_MODE_TYPE_GITLINK ? GIT_MODE_GITLINK : GIT_MODE_FOLDER;
         } else if (!git_nested_head_(repository.env, paths[i], head)) {
           continue;

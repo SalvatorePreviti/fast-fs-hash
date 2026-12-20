@@ -37,6 +37,16 @@ function envOf(dir: string): Env {
 
 let dirSeq = 0;
 
+/** `path` made a repository holding one commit; returns it. */
+function committed(path: string, env: Env): string {
+  mkdirSync(path, { recursive: true });
+  runGit(path, ["init", "-q"], { env });
+  writeFileSync(join(path, "y"), "y");
+  runGit(path, ["add", "y"], { env });
+  runGit(path, ["-c", "user.name=a", "-c", "user.email=b", "commit", "-qm", "y"], { env });
+  return path;
+}
+
 /** A work tree holding files (named from its top), its .git written by hand: git init is a process. */
 function tree(files: Record<string, string>, config = ""): string {
   const dir = join(TMP_DIR, `r${dirSeq++}`);
@@ -381,12 +391,7 @@ describe("GitRepository.attribute", () => {
       symlinkSync("dir", join(dir, "dl"));
       execFileSync("mkfifo", [join(dir, "fifo")]);
       const env = envOf(dir);
-      const nested = join(dir, "n");
-      mkdirSync(nested);
-      runGit(nested, ["init", "-q"], { env });
-      writeFileSync(join(nested, "y"), "y");
-      runGit(nested, ["add", "y"], { env });
-      runGit(nested, ["-c", "user.name=a", "-c", "user.email=b", "commit", "-qm", "y"], { env });
+      const nested = committed(join(dir, "n"), env);
       mkdirSync(join(dir, "m"));
       runGit(join(dir, "m"), ["init", "-q"], { env }); // no commit: a plain folder to git
       gitAdd(dir, "a", "e", "dir");
@@ -420,6 +425,7 @@ describe("GitRepository.attribute", () => {
       ).toEqual(told.map(([, mode]) => mode));
       expect(ask(dir, ["."], "builtin_objectmode")).toEqual([null]); // git cannot stat the top's empty name
       for (const [name, mode] of told) {
+        expect(ask(dir, [name], "builtin_objectmode"), name).toEqual([mode]); // alone: no other row's folder read
         const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", name], { env });
         expect(said.code === 0 ? said.out.toString().trim().split(": ").pop() : null, name).toEqual(mode);
       }
@@ -450,10 +456,15 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, ["a"], "y")).toEqual([null]);
     expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
     expect(dies()).toBe(128);
+
+    rmSync(join(dir, ".git", "index"));
+    appendFileSync(join(dir, ".git", "config"), "[core\n"); // a config git cannot read
+    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
+    expect(dies()).toBe(128);
   });
 
   it("computes builtin_objectmode of a folder in one a sparse index holds as one entry as git does, which expands it", () => {
-    const dir = tree({ "w/in/f": "1", "y/g": "1" });
+    const dir = tree({ "w/in/f": "1", "w/x": "1", "y/g": "1" });
     const env = envOf(dir);
     gitAdd(dir, "w", "y");
     runGit(dir, ["-c", "user.name=a", "-c", "user.email=b", "commit", "-qm", "x"], { env });
@@ -461,11 +472,27 @@ describe("GitRepository.attribute", () => {
     runGit(dir, ["sparse-checkout", "set", "y"], { env });
     expect(runGit(dir, ["ls-files", "--sparse"], { env }).toString()).toBe("w/\ny/g\n");
     mkdirSync(join(dir, "w", "in"), { recursive: true });
+    committed(join(dir, "w", "x"), env); // a repository where the tree has a file
+    committed(join(dir, "w", "r"), env); // and where it has nothing
 
-    expect(ask(dir, ["w/in", "w"], "builtin_objectmode")).toEqual(["040000", "040000"]);
-    for (const name of ["w/in", "w"]) {
+    const told: [string, string][] = [
+      ["w/in", "040000"],
+      ["w", "040000"],
+      ["w/x", "040000"], // the file entry at its name, over the repository there
+      ["w/x/", "160000"],
+      ["w/r", "160000"],
+    ];
+    expect(
+      ask(
+        dir,
+        told.map(([name]) => name),
+        "builtin_objectmode",
+      ),
+    ).toEqual(told.map(([, mode]) => mode));
+    for (const [name, mode] of told) {
+      expect(ask(dir, [name], "builtin_objectmode"), name).toEqual([mode]);
       const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", name], { env }); // expands the index
-      expect(said.out.toString(), name).toBe(`${name}: builtin_objectmode: 040000\n`);
+      expect(said.out.toString(), name).toBe(`${name}: builtin_objectmode: ${mode}\n`);
     }
   });
 
