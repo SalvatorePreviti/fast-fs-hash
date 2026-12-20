@@ -132,15 +132,15 @@ namespace fast_fs_hash {
     const Napi::Value names = info[GIT_HISTORY_ASKED + 2];
     const bool recursive = info[GIT_HISTORY_ASKED + 1].ToBoolean();
     bool everything = false;
-    std::vector<std::string> folders = git_only_folders_(names, everything);
-    // The top beside other names: git enters the folders on their way
-    const bool told = recursive || !everything || !names.IsArray() || names.As<Napi::Array>().Length() == 1;
-    return [name = git_text_(info[GIT_HISTORY_ASKED]), recursive, everything, told, folders = std::move(folders)](
+    // Beside the top, the other names have git enter the folders on their way
+    std::vector<std::string> folders =
+      recursive ? git_only_folders_(names, everything) : git_folders_(names, everything);
+    return [name = git_text_(info[GIT_HISTORY_ASKED]), recursive, everything, folders = std::move(folders)](
              const GitHistoryRepository & git, std::string & out
            ) {
       uint8_t oid[GIT_OID_MAX];
       GitObject tree;
-      return told && git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
+      return git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
         git.revisions().peel(oid, GIT_OBJECT_TREE, tree) == GitFound::YES &&
         GitTreeList(git.objects(), recursive, everything, folders).run(std::move(tree), out);
     };

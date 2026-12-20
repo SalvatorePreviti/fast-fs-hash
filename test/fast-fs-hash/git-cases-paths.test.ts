@@ -58,7 +58,18 @@ function linkedRepo(): string {
 describe("names given to GitRepository's lists as folders", () => {
   it("lose their `.`, `..` and empty parts as git takes them off, the top itself being everything", async () => {
     const dir = linkedRepo();
-    const lists = [["./a"], ["a//b/"], ["a/../a/b", "new"], ["a/b/.."], ["a/b/x.b/."], ["."], ["./"], ["a/.."]];
+    // The top beside other names: ls-tree without -r enters the folders on their way
+    const lists = [
+      ["./a"],
+      ["a//b/"],
+      ["a/../a/b", "new"],
+      ["a/b/.."],
+      ["a/b/x.b/."],
+      ["."],
+      ["./"],
+      ["a/.."],
+      ["a/b", "."],
+    ];
     const refused = [[".."], ["a/../.."], ["../a"], [""], ["./a", ".."], [".", "../a"]];
     const from = cases.git(dir, "mktree", "--missing");
     const repository = cases.repository(dir);
@@ -67,8 +78,8 @@ describe("names given to GitRepository's lists as folders", () => {
     expect([
       repository.trackedSync({ folders: beside }),
       repository.treeSync("HEAD", { recursive: true, folders: beside }),
-      repository.treeSync("HEAD", { folders: beside }), // git's to tell
-    ]).toEqual([repository.trackedSync(), repository.treeSync("HEAD", { recursive: true }), null]);
+    ]).toEqual([repository.trackedSync(), repository.treeSync("HEAD", { recursive: true })]);
+    expect(repository.treeSync("HEAD", { folders: beside })).not.toEqual(repository.treeSync("HEAD"));
     for (const folders of [...lists, ...refused]) {
       const says = await Promise.all(
         [
