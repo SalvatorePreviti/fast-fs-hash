@@ -88,6 +88,8 @@ namespace fast_fs_hash {
     SPACE,  // core.whitespace
     MOVED_SPACE,  // diff.colorMovedWS
     ERROR_SPACE,  // diff.wsErrorHighlight
+    DATE,  // log.date: its last value alone
+    PRETTY,  // format.pretty: its last value alone, by the pretty.* of the whole config
   };
 
   /** Keys of one section (`prefix`: its name, its subsection, each with its dot) read and refused alike. */
@@ -205,7 +207,8 @@ namespace fast_fs_hash {
     {"fetch.", "negotiationalgorithm", GIT_READS_SETTINGS, GitValueKind::WORD_ANY, "default skipping noop consecutive"},
     {"format.", "encodeemailheaders", GIT_READS_LOG, GitValueKind::BOOL},
     {"format.", "filenamemaxlength", GIT_READS_LOG, GitValueKind::INT},
-    {"format.", "pretty subjectprefix", GIT_READS_LOG, GitValueKind::TEXT},
+    {"format.", "subjectprefix", GIT_READS_LOG, GitValueKind::TEXT},
+    {"format.", "pretty", GIT_READS_LOG, GitValueKind::PRETTY},
     {"gc.", "writecommitgraph", GIT_READS_SETTINGS, GitValueKind::BOOL},
     {"grep.", "column extendedregexp fullname linenumber", GIT_READS_LOG, GitValueKind::BOOL},
     {"grep.", "patterntype", GIT_READS_LOG, GitValueKind::WORD, "default basic extended fixed perl"},
@@ -215,7 +218,7 @@ namespace fast_fs_hash {
     {"index.", "maxpathlen", GIT_READS_DEFAULT, GitValueKind::LENGTH},
     {"index.", "threads", GIT_READS_INDEX, GitValueKind::BOOL},
     {"log.", "abbrevcommit follow mailmap showroot showsignature", GIT_READS_LOG, GitValueKind::BOOL},
-    {"log.", "date", GIT_READS_LOG, GitValueKind::TEXT},
+    {"log.", "date", GIT_READS_LOG, GitValueKind::DATE},
     {"log.",
      "diffmerges",
      GIT_READS_LOG,
@@ -228,6 +231,7 @@ namespace fast_fs_hash {
      GIT_READS_SETTINGS,
      GitValueKind::BOOL},
     {"pager.", "color", GIT_READS_DEFAULT, GitValueKind::BOOL},
+    {"pretty.", "*", GIT_READS_LOG, GitValueKind::PRETTY},  // any name: the formats format.pretty may name
     {"pack.", "compression", GIT_READS_DEFAULT, GitValueKind::LEVEL},
     {"pack.", "packsizelimit", GIT_READS_DEFAULT, GitValueKind::ULONG},
     {"push.", "default", GIT_READS_DEFAULT, GitValueKind::WORD, "nothing matching simple upstream tracking current"},
@@ -428,6 +432,83 @@ namespace fast_fs_hash {
     return true;
   }
 
+  /** Whether git reads `value` as a date format (date.c parse_date_format), git log run with no terminal. */
+  inline bool git_is_date_mode_(std::string_view value) {
+    if (value.starts_with("auto:")) {
+      return true;  // "default" where no terminal is
+    }
+    if (value == "local") {
+      return true;  // "default-local"
+    }
+    static constexpr std::string_view TYPES[] = {
+      "relative", "iso8601-strict", "iso-strict", "iso8601", "iso", "rfc2822", "rfc", "short", "default", "human", "raw",
+      "unix", "format"
+    };
+    const auto * const type = std::ranges::find_if(TYPES, [value](std::string_view name) {
+      return value.starts_with(name);
+    });
+    if (type == std::end(TYPES)) {
+      return false;
+    }
+    value.remove_prefix(type->size());
+    if (value.starts_with("-local")) {
+      value.remove_prefix(6);
+    }
+    return *type == "format" ? value.starts_with(':') : value.empty();
+  }
+
+  /** A pretty.<name> of the config, as git takes it (pretty.c git_pretty_formats_config): `alias` holds the name of
+   *  another format where the value is no format of its own. */
+  struct GitPrettyFormat {
+    std::string name;
+    std::optional<std::string> alias;  // none: a format; the bare key is `bare`
+    bool bare = false;
+  };
+
+  /** Whether git takes `value` for a commit format (pretty.c get_commit_format) beside the user's `formats`, in their
+   *  order: the shortest of the names it starts in any letters wins, an alias followed, at most as deep as there are
+   *  names. */
+  inline bool git_is_pretty_(std::string_view value, const std::vector<GitPrettyFormat> & formats) {
+    if (value.empty() || value.starts_with("format:") || value.starts_with("tformat:") || value.find('%') != value.npos) {
+      return true;
+    }
+    if (std::ranges::any_of(formats, &GitPrettyFormat::bare)) {
+      return false;  // reading them, git fails on that
+    }
+    static constexpr std::string_view BUILTIN[] = {
+      "raw", "medium", "short", "email", "mboxrd", "fuller", "full", "oneline", "reference"
+    };
+    const size_t names = std::size(BUILTIN) + formats.size();
+    std::string sought(value);
+    for (size_t depth = 0; depth < names; ++depth) {
+      const auto starts = [&sought](std::string_view name) {
+        const auto lower = [](char c) {
+          return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+        };
+        return name.size() >= sought.size() && std::equal(sought.begin(), sought.end(), name.begin(), [&](char a, char b) {
+                 return lower(a) == lower(b);
+               });
+      };
+      size_t found = SIZE_MAX;  // an index of BUILTIN, then of formats past it
+      size_t length = SIZE_MAX;
+      for (size_t i = 0; i < names; ++i) {
+        const std::string_view name = i < std::size(BUILTIN) ? BUILTIN[i] : formats[i - std::size(BUILTIN)].name;
+        if (starts(name) && name.size() < length) {
+          found = i;
+          length = name.size();
+        }
+      }
+      if (found == SIZE_MAX) {
+        return false;
+      }
+      if (found < std::size(BUILTIN) || !formats[found - std::size(BUILTIN)].alias) {
+        return true;
+      }
+      sought = *formats[found - std::size(BUILTIN)].alias;
+    }
+    return false;  // an alias that leads back to itself
+  }
+
   /** Whether git fails on `value`, none being a bare key's, for a key of `row`. */
   inline bool git_config_refuses_(
     const GitConfigRefusal & row, const std::optional<std::string> & value, const GitEnv & env
@@ -463,6 +544,7 @@ namespace fast_fs_hash {
       case GitValueKind::SPACE: return !git_is_space_(*value);
       case GitValueKind::MOVED_SPACE: return !git_is_moved_space_(*value);
       case GitValueKind::ERROR_SPACE: return !git_is_error_space_(*value);
+      case GitValueKind::DATE: return !git_is_date_mode_(*value);
       default: return false;
     }
   }
@@ -473,6 +555,10 @@ namespace fast_fs_hash {
     /** Takes an entry of `section`'s (git_refused_section_), whose value is `given()`. */
     template <typename Given>
     void take(std::span<const GitRefusedKey> section, std::string_view key, const Given & given, const GitEnv & env) {
+      if (!section.empty() && section.front().row->kind == GitValueKind::PRETTY && section.front().key == "*") {
+        this->takePretty_(key, given());
+        return;
+      }
       const auto found = std::ranges::lower_bound(section, key, {}, &GitRefusedKey::key);
       if (found == section.end() || found->key != key) {
         if (!section.empty() && section.front().prefix.starts_with(GIT_GREP_COLORS)) {
@@ -486,6 +572,11 @@ namespace fast_fs_hash {
           break;
         }
         const uint16_t readers = known.row->readers;
+        if (value && (known.row->kind == GitValueKind::DATE || known.row->kind == GitValueKind::PRETTY)) {
+          // git keeps the last value as text, and reads it once all is read; a bare one ends it at once
+          (known.row->kind == GitValueKind::DATE ? this->date_ : this->pretty_) = *value;
+          continue;
+        }
         const bool refused = git_config_refuses_(*known.row, value, env);
         if ((readers & GIT_READS_LAST) != 0) {
           std::erase(this->last_, &known);
@@ -520,10 +611,35 @@ namespace fast_fs_hash {
     bool any(uint16_t readers) const noexcept {
       return (this->every_ & readers) != 0 || std::ranges::any_of(this->last_, [readers](const GitRefusedKey * bad) {
                return (bad->row->readers & readers) != 0;
-             });
+             }) || ((readers & GIT_READS_LOG) != 0 && this->logRefuses_());
     }
 
    private:
+    /** Takes pretty.<name>, `name` in lower case: one of git's own names is no user's. */
+    void takePretty_(std::string_view name, const std::optional<std::string> & value) {
+      static constexpr std::string_view BUILTIN = "raw medium short email mboxrd fuller full oneline reference";
+      if (git_is_one_of_(BUILTIN, name, false)) {
+        return;
+      }
+      auto held = std::ranges::find(this->formats_, name, &GitPrettyFormat::name);
+      if (held == this->formats_.end()) {
+        held = this->formats_.insert(held, GitPrettyFormat{.name = std::string(name)});
+      }
+      held->bare = !value;
+      const bool own = value && (value->starts_with("format:") || value->starts_with("tformat:") ||
+                                 value->find('%') != std::string::npos);
+      held->alias = !value || own ? std::nullopt : value;
+    }
+
+    /** Whether git log fails on the last log.date or format.pretty. */
+    bool logRefuses_() const {
+      return (this->date_ && !git_is_date_mode_(*this->date_)) ||
+        (this->pretty_ && !git_is_pretty_(*this->pretty_, this->formats_));
+    }
+
+    std::optional<std::string> date_;  // the last log.date
+    std::optional<std::string> pretty_;  // the last format.pretty
+    std::vector<GitPrettyFormat> formats_;  // pretty.*, in their order
     uint16_t every_ = 0;  // the readers an entry ended
     uint16_t unsure_ = 0;  // those of the keys forgetLast found refused
     bool renamesTold_ = false;

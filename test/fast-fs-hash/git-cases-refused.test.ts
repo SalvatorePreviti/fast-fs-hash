@@ -407,6 +407,24 @@ describe("a config value git refuses", () => {
       ],
     ],
     [
+      "a date format or a commit format of git log",
+      [
+        [
+          "log.date",
+          ["log"],
+          [undefined, "nosuch", "ISO", "", "format", "iso-locals", "local-default", "relative-local-x"],
+          ["iso", "relative-local", "format:%Y", "format-local:%Y", "auto:nosuch", "local", "iso8601-strict", "rfc"],
+        ],
+        ["log.date", ["log"], [], ["iso-strict-local", "short", "human", "unix-local", "raw", "default-local", "unix"]],
+        [
+          "format.pretty",
+          ["log"],
+          [undefined, "nosuch", "onelinex", "o line"],
+          ["oneline", "Oneline", "onel", "%H", "format:x", "tformat:x", "", "f", "mboxrd", "reference", "e"],
+        ],
+      ],
+    ],
+    [
       "a number",
       [
         ["core.abbrev", OPENS, ["3", "maybe"], ["4", "AUTO", "no"]],
@@ -511,6 +529,19 @@ describe("a config value git refuses", () => {
       ["[diff]\nrenameLimit = -1\nrenameLimit = maybe\n", DIFFS],
       ["[diff]\nrenameLimit = 5\nrenameLimit = maybe\n", DIFFS.filter((name) => name !== "changes")],
       ['[remote "x"]\npromisor = maybe\npromisor = true\n', COMPARES],
+      ["[log]\ndate = nosuch\ndate = iso\n", []],
+      ["[log]\ndate = iso\ndate = nosuch\n", ["log"]],
+      ["[log]\ndate\ndate = iso\n", ["log"]],
+      ["[format]\npretty = nosuch\npretty = short\n", []],
+      ["[format]\npretty\npretty = short\n", ["log"]],
+      ["[format]\npretty = mine\n[pretty]\nmine = %H\n", []],
+      ["[format]\npretty = mi\n[pretty]\nmine = short\nmore = nosuch\n", []],
+      ["[format]\npretty = mo\n[pretty]\nmine = short\nmore = nosuch\n", ["log"]],
+      ["[format]\npretty = loop\n[pretty]\nloop = loop\n", ["log"]],
+      ["[format]\npretty = mine\n[pretty]\nmine = %H\nother\n", ["log"]],
+      ["[format]\npretty = %H\n[pretty]\nother\n", []],
+      ["[format]\npretty = medium\n[pretty]\nmedium = nosuch\nm = short\n", []],
+      ["[format]\npretty = Mine\n[pretty]\nMINE = %H\n", []],
     ];
     for (const [text, by] of rows) {
       write(text);

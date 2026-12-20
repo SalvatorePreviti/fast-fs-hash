@@ -313,7 +313,8 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
- *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
+ *   a last `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for
+ *   `log`, `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
  *   with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
