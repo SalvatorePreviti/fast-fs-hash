@@ -167,6 +167,17 @@ namespace fast_fs_hash {
       return hash(indexed.crlf == 0 || indexed.binary());
     }
 
+    /** Held while a file of `bytes` bytes is converted whole, past LARGE: one such file at a time, decoded or
+     *  filtered, so the peak is one file and its text. Not recursive: never asked while held. */
+    static std::unique_lock<std::mutex> alone([[maybe_unused]] uint64_t bytes) {
+#ifndef _WIN32
+      if (bytes > static_cast<uint64_t>(LARGE)) {
+        return std::unique_lock(large_);
+      }
+#endif
+      return {};
+    }
+
     /** The `size` bytes of the blob `how` makes of the file into `bytes`; false where it makes another size. */
     bool read(uint8_t * bytes, uint64_t size) {
       Bytes out{.at = bytes, .room = size};
@@ -364,9 +375,7 @@ namespace fast_fs_hash {
         if (size < 0 || static_cast<uint64_t>(size) >= SIZE_MAX) {
           return false;
         }
-        if (size > LARGE) {
-          this->alone_ = std::unique_lock(large_);
-        }
+        this->alone_ = alone(static_cast<uint64_t>(size));
         read.reset(new (std::nothrow) char[static_cast<size_t>(size) + 1]);
         if (!read || this->file_.pread_at_most(read.get(), static_cast<size_t>(size) + 1, 0) != size) {
           return false;

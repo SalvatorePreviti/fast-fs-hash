@@ -873,10 +873,15 @@ namespace fast_fs_hash {
       GitConversion rest = by;  // what git does to the filter's text, or to the file where that gave none
       rest.pointer = false;
       rest.filter = nullptr;
-      GitFilterPrograms::Text text;
-      const GitFiltered filtered = this->programs_.ask(*by.filter, name, path, st, text);
-      if (filtered == GitFiltered::TEXT) {
-        return cleans(GitCleaner(text->view()), rest, text->view().size());
+      GitFiltered filtered = GitFiltered::UNKNOWN;
+      {
+        // One large file is converted whole at a time, as decoded: let go before read_, which may decode one
+        const std::unique_lock<std::mutex> alone = GitCleaner::alone(st.size);
+        GitFilterPrograms::Text text;
+        filtered = this->programs_.ask(*by.filter, name, path, st, text);
+        if (filtered == GitFiltered::TEXT) {
+          return cleans(GitCleaner(text->view()), rest, text->view().size());
+        }
       }
       return filtered == GitFiltered::FAILED && !by.filter->required && this->read_(path, st, rest, entry, out);
     }

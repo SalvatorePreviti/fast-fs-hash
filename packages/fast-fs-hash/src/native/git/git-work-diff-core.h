@@ -840,6 +840,7 @@ namespace fast_fs_hash {
       if (!how.filtered) {
         return GitCleaner(path, how).read(bytes, size);
       }
+      const std::unique_lock<std::mutex> alone = GitCleaner::alone(size);  // as GitEntryJudge holds a text
       const GitFilterPrograms::Text text =
         this->work_.programs().again(std::string(this->changes_.nameOf(record)), path);
       return text != nullptr && GitCleaner(text->view(), how).read(bytes, size);
