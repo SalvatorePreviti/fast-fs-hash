@@ -149,7 +149,9 @@ describe("a call whose options name the path", () => {
       for (const [label, revision] of Object.entries(revisions)) {
         // @ts-expect-error deliberate wrong type
         const r: string = revision;
+        expect(() => sync(git, r), label).toThrow(TypeError);
         expect(() => sync(git, r), label).toThrow(/^git: a revision must be a string$/);
+        await expect(promised(git, r), label).rejects.toBeInstanceOf(TypeError);
         await expect(promised(git, r), label).rejects.toThrow(/^git: a revision must be a string$/);
       }
     },
@@ -160,9 +162,30 @@ describe("a call whose options name the path", () => {
     for (const [label, revision] of Object.entries({ symbol: Symbol("x"), number: 5, object: {} })) {
       // @ts-expect-error deliberate wrong type
       const r: string = revision;
+      expect(() => git.logSync({ from: r }), label).toThrow(TypeError);
       expect(() => git.logSync({ from: r }), label).toThrow(/^git: a revision must be a string$/);
+      await expect(git.log({ not: r }), label).rejects.toBeInstanceOf(TypeError);
       await expect(git.log({ not: r }), label).rejects.toThrow(/^git: a revision must be a string$/);
     }
+  });
+
+  it("log reads each element of from and not once, answering for the value it checked", async () => {
+    const git = new GitRepository({ root: cases.repo({ a: "1\n" }), env: cases.env });
+    const head = git.logSync();
+    // "HEAD" at the first read, 5 at the next: a second read would refuse, or stand for no revision
+    const changing = (): { list: string[]; reads: () => number } => {
+      let reads = 0;
+      const list = new Proxy<string[]>(["HEAD"], {
+        get: (target, key) => (key === "0" ? (reads++ === 0 ? "HEAD" : 5) : Reflect.get(target, key)),
+      });
+      return { list, reads: () => reads };
+    };
+    const from = changing();
+    expect(git.logSync({ from: from.list })).toEqual(head);
+    expect(from.reads()).toBe(1);
+    const not = changing();
+    expect(await git.log({ not: not.list })).toEqual([]);
+    expect(not.reads()).toBe(1);
   });
 
   it("reads folders and pathspecs by index, never spreading a caller's list, which ends node for one of holes", async () => {

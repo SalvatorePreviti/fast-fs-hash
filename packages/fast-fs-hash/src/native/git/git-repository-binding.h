@@ -441,8 +441,12 @@ namespace fast_fs_hash {
       deferred.Reject(Napi::TypeError::New(env, refusal).Value());
       return deferred.Promise();
     }
+    Call call(info);
+    if (env.IsExceptionPending()) [[unlikely]] {
+      return env.Undefined();  // reading an argument threw: no worker, as bindGitSync
+    }
     auto * worker = new GitRepositoryWorker<Call>(
-      env, deferred, *info[0].As<Napi::External<GitRepositoryHandle>>().Data(), Call(info)
+      env, deferred, *info[0].As<Napi::External<GitRepositoryHandle>>().Data(), std::move(call)
     );
     worker->Queue();
     return deferred.Promise();

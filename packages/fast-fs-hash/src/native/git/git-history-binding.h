@@ -279,28 +279,12 @@ namespace fast_fs_hash {
     };
   }
 
-  /** Refuses a call unless its arguments from GIT_HISTORY_ASKED + `first`, `count` of them, are each a revision, or
-   *  with `lists` an array of revisions: one of another type would stand for none, the whole answer null or empty. */
-  template <size_t first, size_t count, bool lists = false>
+  /** Refuses a call unless its arguments from GIT_HISTORY_ASKED + `first`, `count` of them, are each a revision: one
+   *  of another type would stand for none, the whole answer null. */
+  template <size_t first, size_t count>
   static const char * git_revisions_refusal_(const Napi::CallbackInfo & info) {
     for (size_t i = GIT_HISTORY_ASKED + first; i < GIT_HISTORY_ASKED + first + count; ++i) {
-      const Napi::Value value = info[i];
-      if constexpr (lists) {
-        if (!value.IsArray()) {
-          return GIT_REVISION_REFUSAL;
-        }
-        const auto list = value.As<Napi::Array>();
-        const uint32_t n = list.Length();
-        for (uint32_t k = 0; k < n; ++k) {
-          const Napi::Value item = list.Get(k);
-          if (item.IsEmpty()) [[unlikely]] {
-            return nullptr;  // its getter threw: the call's own reading stops there too
-          }
-          if (!item.IsString()) {
-            return GIT_REVISION_REFUSAL;
-          }
-        }
-      } else if (!value.IsString()) {
+      if (!info[i].IsString()) {
         return GIT_REVISION_REFUSAL;
       }
     }
@@ -451,7 +435,7 @@ namespace fast_fs_hash {
     git_export_<GitHistoryCall<git_pair_call_<git_ahead_behind_ask_, For::RANGE>, GIT_REV_LIST, pair>>(
       exports, "gitAheadBehind"
     );
-    git_export_<GitHistoryCall<git_log_call_, GIT_LOG, git_revisions_refusal_<0, 2, true>>>(exports, "gitLog");
+    git_export_<GitHistoryCall<git_log_call_, GIT_LOG>>(exports, "gitLog");
     git_export_<GitHistoryCall<git_merged_into_call_, GIT_REV_LIST, git_revisions_refusal_<1, 1>>>(
       exports, "gitMergedInto"
     );

@@ -195,8 +195,27 @@ function aheadBehindOf(bytes: Buffer | null): GitAheadBehind | null {
 
 const isOf = (bytes: Buffer | null): boolean | null => bytes && bytes[0] === 49;
 
-const listOf = (value: string | readonly string[] | undefined): readonly string[] =>
-  typeof value === "string" ? [value] : (value ?? []);
+/** A revision or a list of them as a list of its own, each element read once and checked: one of another type would
+ *  stand for none, the whole answer null or empty. */
+function revisionsOf(value: string | readonly string[]): readonly string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  if (!Array.isArray(value)) {
+    throw new TypeError(GIT_REVISION_REFUSAL);
+  }
+  const revisions: string[] = [];
+  for (let i = 0; i < value.length; ++i) {
+    const revision: unknown = value[i];
+    if (typeof revision !== "string") {
+      throw new TypeError(GIT_REVISION_REFUSAL);
+    }
+    revisions.push(revision);
+  }
+  return revisions;
+}
+
+const GIT_REVISION_REFUSAL = "git: a revision must be a string";
 
 /** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
 const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
@@ -666,9 +685,9 @@ export class GitRepository {
    * repository) is given, its `oid` `null`, where no other answers.
    *
    * A ref is `null` where there is none: for an object id, an expression (`main~2`), a name git refuses, or a ref that
-   * holds no object id. The object is not looked for. The whole answer is `null` also where the repository's own config
-   * file cannot be parsed, the damage of a file of the refs is met or one cannot be read, or a name is not valid
-   * UTF-8, which a string cannot hold.
+   * holds no object id; also for a name that is no string, itself alone. The object is not looked for. The whole answer
+   * is `null` also where the repository's own config file cannot be parsed, the damage of a file of the refs is met or
+   * one cannot be read, or a name is not valid UTF-8, which a string cannot hold.
    *
    * @example
    * ```ts
@@ -816,7 +835,8 @@ export class GitRepository {
    * by a reflog `main@{1}`, `main@{2.days.ago}` and `@{-1}` (the branch checked out before), `main:packages/a`,
    * `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other way, to an id's
    * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
-   * it, as a short id of several, or a number past the end of a reflog; `undefined`: only git can tell, as for
+   * it, as a short id of several, a number past the end of a reflog, or one that is no string; `undefined`: only git
+   * can tell, as for
    * an object, an index, a file of the refs or a reflog that does not read. Of `:/text` and `^{/text}`, whose `text` is
    * a regular expression, one with any of `^$.[]|()*+?{}\` is answered on macOS and on Linux with glibc alone, where
    * git is built with the system's `regcomp`, and not past 1,024 characters or about 300 repeats, alternatives and
@@ -847,7 +867,7 @@ export class GitRepository {
 
   /**
    * The object each of `revisions` names, as `git cat-file --batch` reads it. Of each, `null` and `undefined` as
-   * {@link resolve}, the second also for one there is no memory for.
+   * {@link resolve}, the second also for one there is no memory for; `null` for one that is no string, itself alone.
    * @throws TypeError when `revisions` is no array.
    */
   public async read(revisions: readonly string[]): Promise<(GitObject | null | undefined)[] | null> {
@@ -1038,8 +1058,8 @@ export class GitRepository {
     const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
     return [
       this.#native,
-      listOf(options?.from ?? "HEAD"),
-      listOf(options?.not),
+      revisionsOf(options?.from ?? "HEAD"),
+      revisionsOf(options?.not ?? []),
       options?.firstParent ?? false,
       limit < 0 ? undefined : Math.min(0xffffffff, limit),
       options?.message,
