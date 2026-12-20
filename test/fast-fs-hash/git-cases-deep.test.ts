@@ -49,3 +49,66 @@ describe("a pattern of 5,000 stars", () => {
     expect(inChild(dir, ["isIgnoredSync", asked], ["isIgnored", asked])).toEqual([says, says]);
   });
 });
+
+describe("a path of 5,000 folders", () => {
+  const DEEP = "a/".repeat(5000);
+  const files = { ".gitignore": "x\n/out/\nin/**/a/a/y\n", "in/.gitignore": "*.log\n!a/**/kept.log\n" };
+
+  it("is judged by the rules of the folders there are, where those below are missing", async () => {
+    const dir = cases.init();
+    cases.puts(dir, files);
+    const ignored = [`${DEEP}x`, `in/${DEEP}b.log`, `in/${DEEP}y`, `out/${DEEP}z`, `${DEEP}x/`];
+    const asked = [...ignored, `${DEEP}y`, `in/${DEEP}kept.log`, `${DEEP}b.log`, DEEP];
+    const said = await cases.ask(
+      dir,
+      ["check-ignore", "--no-index", "-z", "--stdin"],
+      cases.env,
+      `${asked.join("\0")}\0`,
+    );
+    expect(String(said)).toBe(ignored.map((name) => `${name}\0`).join(""));
+    const says = asked.map((name) => ignored.includes(name));
+    const paths = asked.map((name) => `${dir}/${name}`);
+    expect(inChild(dir, ["isIgnoredSync", paths], ["isIgnored", paths])).toEqual([says, says]);
+  });
+
+  it("leaves its rules to be freed by a call on another thread", () => {
+    const dir = cases.init();
+    cases.puts(dir, files);
+    const config = ["append", `${dir}/.git/config`, "[core]\n\tignoreCase = true\n"]; // none of them stands
+    const after = ["isIgnored", [`${dir}/X`, `${dir}/${DEEP}X`]];
+    expect(inChild(dir, ["isIgnoredSync", [`${dir}/${DEEP}x`]], config, after)).toEqual([[true], [true, true]]);
+  });
+
+  it("has no state git can tell, and the attributes of the folders there are", async () => {
+    const dir = cases.init();
+    cases.puts(dir, { ".gitattributes": "x k=1\na/** k=2\n" });
+    const asked = [`${dir}/${DEEP}x`];
+    const [, says] = (await cases.ask(dir, ["check-attr", "-z", "k", "--", `${DEEP}x`]))!.toString().split(/\0k\0/);
+    expect(says).toBe("2\0");
+    const calls = [
+      ["statusSync", asked],
+      ["status", asked],
+      ["attributeSync", asked, "k"],
+      ["attribute", asked, "k"],
+    ];
+    expect(inChild(dir, ...calls)).toEqual([["unknown"], ["unknown"], ["2"], ["2"]]);
+  });
+});
+
+describe("a folder missing when its entries were asked of", () => {
+  it("is read once it is there, as those in it are", async () => {
+    const dir = cases.init();
+    cases.puts(dir, { ".gitignore": "x\n" });
+    const repository = cases.repository(dir);
+    const asked = ["a/b/c/x", "a/b/c/y", "a/b/y"].map((name) => `${dir}/${name}`);
+    const seen = [repository.isIgnoredSync(asked)];
+    cases.puts(dir, { "a/b/c/.gitignore": "y\n!x\n" });
+    seen.push(repository.isIgnoredSync(asked), await repository.isIgnored(asked));
+    expect(seen).toEqual([
+      [true, false, false],
+      [false, true, false],
+      [false, true, false],
+    ]);
+    expect(await cases.expectIgnored(dir, ["a/b/c/x", "a/b/c/y", "a/b/y"])).toEqual(["a/b/c/y"]);
+  });
+});
