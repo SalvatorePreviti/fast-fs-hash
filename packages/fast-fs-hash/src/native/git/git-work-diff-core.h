@@ -784,6 +784,9 @@ namespace fast_fs_hash {
       ) {
         return this->readAsIs_(path, blob);
       }
+      if (record.size >= SIZE_MAX) {
+        return false;  // no memory holds it on 32 bits
+      }
       const auto size = static_cast<size_t>(record.size);
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);  // one byte more: a longer content is told
       if (!bytes) {
@@ -821,6 +824,9 @@ namespace fast_fs_hash {
         this->moved_.store(true, std::memory_order_relaxed);  // gone or changed while read: a new run may tell
         return false;
       }
+      if (made.size >= SIZE_MAX) {
+        return false;  // no memory holds it on 32 bits
+      }
       const auto size = static_cast<size_t>(made.size);
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);
       if (!bytes) {
@@ -840,6 +846,7 @@ namespace fast_fs_hash {
       if (!how.filtered) {
         return GitCleaner(path, how).read(bytes, size);
       }
+      const std::unique_lock<std::mutex> alone = GitCleaner::alone(size);  // as GitEntryJudge holds a text
       const GitFilterPrograms::Text text =
         this->work_.programs().again(std::string(this->changes_.nameOf(record)), path);
       return text != nullptr && GitCleaner(text->view(), how).read(bytes, size);

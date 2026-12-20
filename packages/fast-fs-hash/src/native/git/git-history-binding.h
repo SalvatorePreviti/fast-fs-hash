@@ -286,9 +286,26 @@ namespace fast_fs_hash {
     };
   }
 
-  /** (handle, …): the bytes `take`'s query writes → Buffer | null */
-  template <GitHistoryQuery (*take)(const Napi::CallbackInfo &), uint16_t command = GIT_REV_LIST>
+  /** Refuses a call unless its arguments from GIT_HISTORY_ASKED + `first`, `count` of them, are each a revision: one
+   *  of another type would stand for none, the whole answer null. */
+  template <size_t first, size_t count>
+  static const char * git_revisions_refusal_(const Napi::CallbackInfo & info) {
+    for (size_t i = GIT_HISTORY_ASKED + first; i < GIT_HISTORY_ASKED + first + count; ++i) {
+      if (!info[i].IsString()) {
+        return GIT_REVISION_REFUSAL;
+      }
+    }
+    return nullptr;
+  }
+
+  /** (handle, …): the bytes `take`'s query writes → Buffer | null; `refuse`: what refuses its arguments. */
+  template <
+    GitHistoryQuery (*take)(const Napi::CallbackInfo &),
+    uint16_t command = GIT_REV_LIST,
+    const char * (*refuse)(const Napi::CallbackInfo &) = GitCall::refusal>
   struct GitHistoryCall : GitCall {
+    static const char * refusal(const Napi::CallbackInfo & info) { return refuse(info); }
+
     explicit GitHistoryCall(const Napi::CallbackInfo & info) : query(take(info)) {}
 
     void run(GitRepository & repository, ThreadPool * /*pool*/) {
@@ -418,12 +435,17 @@ namespace fast_fs_hash {
     using For = GitRevisions::For;
     git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
     git_export_<GitReadCall>(exports, "gitRead");
-    git_export_<GitHistoryCall<git_tree_call_>>(exports, "gitTree");
-    git_export_<GitHistoryCall<git_pair_call_<git_merge_bases_ask_>>>(exports, "gitMergeBases");
-    git_export_<GitHistoryCall<git_pair_call_<git_is_ancestor_ask_>>>(exports, "gitIsAncestor");
-    git_export_<GitHistoryCall<git_pair_call_<git_ahead_behind_ask_, For::RANGE>>>(exports, "gitAheadBehind");
+    git_export_<GitHistoryCall<git_tree_call_, GIT_REV_LIST, git_revisions_refusal_<0, 1>>>(exports, "gitTree");
+    constexpr auto pair = git_revisions_refusal_<0, 2>;
+    git_export_<GitHistoryCall<git_pair_call_<git_merge_bases_ask_>, GIT_REV_LIST, pair>>(exports, "gitMergeBases");
+    git_export_<GitHistoryCall<git_pair_call_<git_is_ancestor_ask_>, GIT_REV_LIST, pair>>(exports, "gitIsAncestor");
+    git_export_<GitHistoryCall<git_pair_call_<git_ahead_behind_ask_, For::RANGE>, GIT_REV_LIST, pair>>(
+      exports, "gitAheadBehind"
+    );
     git_export_<GitHistoryCall<git_log_call_, GIT_LOG>>(exports, "gitLog");
-    git_export_<GitHistoryCall<git_merged_into_call_>>(exports, "gitMergedInto");
+    git_export_<GitHistoryCall<git_merged_into_call_, GIT_REV_LIST, git_revisions_refusal_<1, 1>>>(
+      exports, "gitMergedInto"
+    );
   }
 
 }  // namespace fast_fs_hash

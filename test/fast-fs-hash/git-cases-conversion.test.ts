@@ -7,7 +7,6 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
-  truncateSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -288,17 +287,6 @@ describe("GitRepository and what git converts", () => {
     it("has its lines counted as git does", async () => {
       expect(await cases.expectDiff(root, { format: "numstat" })).toContain("1\t0\te0/600-0/less\0");
     });
-  });
-
-  it.skipIf(isWindows)("leaves to git a file of over 128 MiB to decode", () => {
-    const root = cases.repo({ f: "", ".gitattributes": "f working-tree-encoding=UTF-16LE\n" });
-    const asked = (bytes: number) => {
-      truncateSync(`${root}/f`, bytes);
-      const repository = cases.repository(root);
-      return [repository.statusSync([`${root}/f`])[0], repository.diffSync({ format: "name-status" })?.toString()];
-    };
-    expect(asked(2 ** 27)).toEqual(["modified", "M\0f\0"]);
-    expect(asked(2 ** 27 + 2)).toEqual(["unknown", undefined]);
   });
 
   it("stops where git does: an encoding with no name, a filter required with no command or with a bare entry", async () => {

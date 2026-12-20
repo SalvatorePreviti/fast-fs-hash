@@ -132,7 +132,9 @@ namespace fast_fs_hash {
 
   /** A packed-refs file (git-pack-refs(1)): a header naming its traits, then a `<oid> <ref>` line per ref, a tag's
    *  followed by `^<peeled oid>`: the two are a record. Read as git does, which takes what stands after an id's length
-   *  for the name, and judges only the records it meets: a damaged file answers where git's does. */
+   *  for the name, and judges only the records it meets: a damaged file answers where git's does. Names outside refs/
+   *  are judged by the first and last records, where sorting puts them: not elsewhere in a file wrongly called sorted.
+   */
   class GitPackedRefs : NonCopyable {
    public:
     /** `hexSize`: an object id's; 0: as the first one is, for who does not know the repository's format. */
@@ -143,6 +145,7 @@ namespace fast_fs_hash {
 
     /** refresh() by the file's stamp, just taken. */
     bool refresh(const GitFileStamp & stamp) {
+      this->refreshed_ = true;
       if (stamp != this->stamp_) {
         this->stamp_ = stamp;
         this->loaded_ = this->load_();
@@ -152,6 +155,13 @@ namespace fast_fs_hash {
 
     /** False when the file could not be read. */
     bool valid() const noexcept { return this->valid_; }
+
+    /** Whether refresh() has run. */
+    bool refreshed() const noexcept { return this->refreshed_; }
+
+    /** Whether a ref whose name lies outside refs/ may be found: git pack-refs writes none, so only a file made by hand
+     *  holds one. True where the file could not be read, for find() to fail as git does. */
+    bool mayHoldOutside() const noexcept { return !this->valid_ || this->outside_; }
 
     /** How many names are to be asked: for enough of them the file is read whole, at once. */
     void expect(size_t names) noexcept { this->names_ = names; }
@@ -296,6 +306,7 @@ namespace fast_fs_hash {
     bool load_() {
       this->start_ = this->end_ = 0;
       this->valid_ = true;
+      this->outside_ = false;
       if (!this->stamp_.present) {
         return true;
       }
@@ -339,11 +350,24 @@ namespace fast_fs_hash {
           text.begin()
         );
       }
-      return this->valid_ && this->ends_() && (sorted || (this->sort_() && this->ends_()));
+      bool first = this->outsideAt_(this->start_);  // while the window holds the file's start
+      bool last = false;
+      if (!this->valid_ || !this->ends_(last) || (!sorted && !(this->sort_() && this->ends_(last)))) {
+        return false;
+      }
+      first = sorted ? first : this->outsideAt_(this->start_);
+      this->outside_ = first || last;
+      return true;
     }
 
-    /** Whether the last record is one git can search. */
-    bool ends_() {
+    /** Whether the record at `at` is named outside refs/, or is one git fails on; none there: false. */
+    bool outsideAt_(uint64_t at) {
+      Record record;
+      return at < this->end_ && (!this->record_(at, record) || !record.name.starts_with("refs/"));
+    }
+
+    /** Whether the last record is one git can search; `outside`: whether it is named outside refs/. */
+    bool ends_(bool & outside) {
       for (uint64_t reach = 256;; reach *= 4) {
         const std::string_view text = this->text_(this->end_ - std::min(reach, this->end_ - this->start_), this->end_);
         if (text.empty()) {
@@ -354,6 +378,7 @@ namespace fast_fs_hash {
           --start;
         }
         if (start > 0 || text.size() == this->end_ - this->start_) {
+          outside = !text.substr(std::min(start + this->hexSize_ + 1, text.size())).starts_with("refs/");
           return text.ends_with('\n') && text.size() - start >= this->hexSize_ + 2;
         }
       }
@@ -403,6 +428,8 @@ namespace fast_fs_hash {
     size_t names_ = 1;
     bool loaded_ = true;
     bool valid_ = true;
+    bool refreshed_ = false;
+    bool outside_ = false;  // a record is named outside refs/
   };
 
 }  // namespace fast_fs_hash

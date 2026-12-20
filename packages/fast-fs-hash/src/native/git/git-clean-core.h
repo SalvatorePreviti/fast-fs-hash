@@ -78,10 +78,6 @@ namespace fast_fs_hash {
   };
 
 #ifndef _WIN32
-  /** The most bytes of a file decoded, held whole with the room for its text, twice as much, doubled where
-   *  an encoding makes more of a byte; git holds as much. */
-  inline constexpr size_t GIT_ENCODED_MAX = size_t{128} << 20;
-
   /** Whether a file has a byte order mark where git requires one, and none where `encoding` names the order. */
   inline bool git_marked_(std::string_view encoding, std::string_view bytes) noexcept {
     using namespace std::string_view_literals;
@@ -169,6 +165,17 @@ namespace fast_fs_hash {
       GitTextStats indexed;
       indexed.add(copy);
       return hash(indexed.crlf == 0 || indexed.binary());
+    }
+
+    /** Held while a file of `bytes` bytes is converted whole, past LARGE: one such file at a time, decoded or
+     *  filtered, so the peak is one file and its text. Not recursive: never asked while held. */
+    static std::unique_lock<std::mutex> alone([[maybe_unused]] uint64_t bytes) {
+#ifndef _WIN32
+      if (bytes > static_cast<uint64_t>(LARGE)) {
+        return std::unique_lock(large_);
+      }
+#endif
+      return {};
     }
 
     /** The `size` bytes of the blob `how` makes of the file into `bytes`; false where it makes another size. */
@@ -365,12 +372,10 @@ namespace fast_fs_hash {
         bytes = *this->held_;
       } else {
         const int64_t size = this->file_ ? this->file_.fsize() : -1;
-        if (size < 0 || static_cast<uint64_t>(size) > GIT_ENCODED_MAX) {
+        if (size < 0 || static_cast<uint64_t>(size) >= SIZE_MAX) {
           return false;
         }
-        if (size > LARGE) {
-          this->alone_ = std::unique_lock(large_);
-        }
+        this->alone_ = alone(static_cast<uint64_t>(size));
         read.reset(new (std::nothrow) char[static_cast<size_t>(size) + 1]);
         if (!read || this->file_.pread_at_most(read.get(), static_cast<size_t>(size) + 1, 0) != size) {
           return false;

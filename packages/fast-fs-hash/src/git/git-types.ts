@@ -78,20 +78,21 @@ export interface GitRepositoryInfo {
  * - `"unmerged"`: a conflict, as `git status` has it: whatever is on disk, where a `filter` fails too.
  * - `"tracked"`: anything but a file (a folder, the top too, a symlink, a FIFO) or a path gone, entries below it
  *   (`git ls-files`).
+ * - `"absent"`: neither on disk nor in the index, nor below a submodule or a sparse index's folder: its name or a
+ *   folder on its way is missing, or a file is on its way; `git status` lists nothing and `git ls-files` matches
+ *   nothing. Ignored or not, in a nested repository, in `.git` or asked as a folder (`x/`) alike.
  * - `"unknown"`: only git can tell. Outside the work tree, in another repository the index has no file of, or at one it
- *   has no entry for; a submodule git fails on; neither on disk nor in the index; below a
- *   folder a sparse index holds as one entry whose tree cannot be read here (`tracked()` says where); a folder or a
- *   FIFO with no entry below it; in a folder the user may not enter or, not in the index, may not list; a file that
- *   changes at each of three reads; the index, or what decides the file's attributes, cannot be read; or git fails on a
- *   touched file, as where the program of a `filter` with `required` fails on it, or converts it by what is not worked
- *   out here:
+ *   has no entry for; a submodule git fails on; below a folder a sparse index holds as one entry whose tree cannot be
+ *   read here (`tracked()` says where); a folder or a FIFO with no entry below it; in a folder the user may not enter
+ *   or, for a file there not in the index, may not list; a file that changes at each of three reads; the index, or
+ *   what decides the file's attributes, cannot be read; or git fails on a touched file, as where the program of a
+ *   `filter` with `required` fails on it, or converts it by what is not worked out here:
  *   - a `filter` with a command, on Windows or with {@link GitRepositoryOptions.filters} `false`: but Git LFS's own
  *     (`git-lfs filter-process`, `git-lfs clean -- %f`) with `git-lfs` on `PATH`, no `lfs.extension.*` configured,
  *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
- *   - a `filter` that makes over 512 MiB of a file;
  *   - any `filter` where the system's config is not known ({@link GitRepository.config}): on Windows, or by a `git` on
  *     `PATH` that does not tell it, unless `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
- *   - a `working-tree-encoding` for a file over 128 MiB, and on Windows for any;
+ *   - a `working-tree-encoding` on Windows;
  *   - on Windows, that config not known, CRLF line ends while `core.autocrlf` is set nowhere else.
  */
 export type GitFileStatus =
@@ -103,6 +104,7 @@ export type GitFileStatus =
   | "ignored"
   | "unmerged"
   | "tracked"
+  | "absent"
   | "unknown";
 
 /** Options for {@link GitRepository.status}. */

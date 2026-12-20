@@ -100,6 +100,9 @@ namespace fast_fs_hash {
       if (this->converter_ == failed_()) {
         return GitDecoded::NONE;
       }
+      if (bytes.size() > (SIZE_MAX - 32) / 2) {
+        return GitDecoded::UNKNOWN;  // no memory holds its room
+      }
       // One call takes them all, and starts over where the text outgrows its room: a call that ends elsewhere may lose
       // the state it had reached (macOS). Most make two bytes of one at most; a Thai letter of one byte is three
       for (size_t room = (bytes.size() * 2) + 32;; room *= 2) {
@@ -122,6 +125,9 @@ namespace fast_fs_hash {
         if (errno != E2BIG) {
           return GitDecoded::NONE;
         }
+        if (room > SIZE_MAX / 2) {
+          return GitDecoded::UNKNOWN;
+        }
       }
 #endif
     }
@@ -133,6 +139,9 @@ namespace fast_fs_hash {
     }
 
     static GitDecoded widen_(std::string_view bytes, std::unique_ptr<char[]> & text, size_t & size) {
+      if (bytes.size() > SIZE_MAX / 2) {
+        return GitDecoded::UNKNOWN;
+      }
       text.reset(new (std::nothrow) char[bytes.size() * 2]);
       if (!text) {
         return GitDecoded::UNKNOWN;

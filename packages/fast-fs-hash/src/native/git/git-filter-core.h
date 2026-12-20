@@ -56,21 +56,34 @@ namespace fast_fs_hash {
     UNKNOWN,  // only git can tell: the file was another, or no room for the text
   };
 
-  /** The text a program made of a file, up to TEXT_MAX. */
+  /** The text a program made of a file, as long as memory holds: git holds it whole too. */
   class GitFilterText : NonCopyable {
    public:
     ~GitFilterText() { std::free(this->bytes_); }
 
     std::string_view view() const noexcept { return {this->bytes_, this->size_}; }
 
+    /** Room for `bytes` before any is added, the size of the file a program converts: most texts are that long, so
+     *  they grow by no copy. Where memory refuses it, the text grows as it comes. */
+    void reserve(uint64_t bytes) noexcept {
+      if (bytes > this->room_ && bytes < SIZE_MAX) {
+        auto * const grown = static_cast<char *>(std::realloc(this->bytes_, static_cast<size_t>(bytes)));
+        if (grown != nullptr) {
+          this->bytes_ = grown;
+          this->room_ = static_cast<size_t>(bytes);
+        }
+      }
+    }
+
     /** False where it has no room, now and after. */
     bool add(std::string_view bytes) noexcept {
-      if (this->full_ || bytes.size() > TEXT_MAX - this->size_) {
+      if (this->full_ || bytes.size() > SIZE_MAX - this->size_) {
         this->full_ = true;
         return false;
       }
       if (this->size_ + bytes.size() > this->room_) {
-        const size_t room = std::max(this->size_ + bytes.size(), this->room_ * 2);
+        const size_t need = this->size_ + bytes.size();
+        const size_t room = std::max(need, this->room_ > SIZE_MAX / 2 ? need : this->room_ * 2);
         auto * const grown = static_cast<char *>(std::realloc(this->bytes_, room));
         if (grown == nullptr) {
           this->full_ = true;
@@ -89,8 +102,6 @@ namespace fast_fs_hash {
     bool full() const noexcept { return this->full_; }
 
    private:
-    static constexpr size_t TEXT_MAX = size_t{512} << 20;
-
     char * bytes_ = nullptr;
     size_t size_ = 0;
     size_t room_ = 0;
@@ -427,6 +438,7 @@ namespace fast_fs_hash {
         this->env_ = git_program_env_(this->repository_, this->settings_, this->path_);
       }
       const auto made = std::make_shared<GitFilterText>();
+      made->reserve(bytes);
       const GitFiltered filtered = filter.process ? this->process_(filter, name, path, bytes, *made)
                                                   : this->clean_(filter, name, path, bytes, *made);
       text = filtered == GitFiltered::TEXT ? made : nullptr;

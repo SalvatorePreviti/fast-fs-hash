@@ -125,8 +125,10 @@ namespace fast_fs_hash {
       this->homes_.own = std::move(own);
     }
 
-    /** What the ref `name` (a full one: HEAD, refs/heads/main) itself holds. */
-    GitRefValue read(std::string_view name) {
+    /** What the ref `name` (a full one: HEAD, refs/heads/main) itself holds. `deferred`, where given: set, and ABSENT,
+     *  for a name outside refs/ with no file of its own while packed-refs is unread, its caller asking rootPacked_()
+     *  once its next rule has read it. */
+    GitRefValue read(std::string_view name, bool * deferred = nullptr) {
       GitRefValue value;
       std::string_view bare = name;
       std::string directory = this->homes_.of(bare);
@@ -140,8 +142,17 @@ namespace fast_fs_hash {
       value = known ? git_loose_value_(this->place_->head, this->hexSize_)
                     : this->loose_(directory.append("/").append(bare), elsewhere);
       // packed-refs after the ref's own file: git puts a new one in place before it removes the files it packed.
-      const bool packed = elsewhere && name.starts_with("refs/") && !this->reftable_;
-      return packed ? this->readPacked_(name) : value;
+      if (!elsewhere || name == "FETCH_HEAD" || name == "MERGE_HEAD") {
+        return value;  // those two git reads as files alone
+      }
+      if (name.starts_with(FULL)) {
+        return this->readPacked_(name);
+      }
+      if (deferred != nullptr && !this->packed_.refreshed()) {
+        *deferred = true;
+        return value;
+      }
+      return this->rootPacked_(name);
     }
 
     /** What the ref `name` leads to. */
@@ -241,10 +252,16 @@ namespace fast_fs_hash {
           continue;
         }
         rest.remove_suffix(rule.after.size());
+        bool deferred = false;  // rule 0's packed-refs search, once another rule has read packed-refs
         const auto taken = [&](const Rule & other) {
-          return this->resolve(std::string(other.before).append(rest)).kind == GitRefValue::Kind::OID;
+          const std::string full = std::string(other.before).append(rest);
+          const bool root = &other == &this->rules_[0];
+          return this->follow_(this->read(full, root ? &deferred : nullptr)).kind == GitRefValue::Kind::OID;
         };
-        if (!rest.empty() && std::none_of(this->rules_.begin(), this->rules_.begin() + i, taken)) {
+        if (
+          !rest.empty() && std::none_of(this->rules_.begin(), this->rules_.begin() + i, taken) &&
+          !(deferred && this->rootPacked_(rest).kind == GitRefValue::Kind::OID)
+        ) {
           return std::string(rest);
         }
       }
@@ -410,7 +427,11 @@ namespace fast_fs_hash {
     template <typename Each>
     void eachMeaning_(const std::string & asked, const Each & each) {
       const std::string name = asked == "@" ? "HEAD" : asked;
-      if (!git_ref_name_valid_(name) || !each(name, this->resolve(name))) {
+      bool deferred = false;  // its packed-refs search, before the next rule's answer once that rule has read the file
+      if (!git_ref_name_valid_(name)) {
+        return;
+      }
+      if (const GitResolvedRef own = this->follow_(this->read(name, &deferred)); !deferred && !each(name, own)) {
         return;
       }
       const bool nested = name.starts_with(FULL);
@@ -426,6 +447,13 @@ namespace fast_fs_hash {
         // No folder holds its file: packed-refs alone, as read for the call, searched for that name as git searches it
         const GitResolvedRef found =
           nested && !rule.nests ? this->follow_(this->findPacked_(full)) : this->resolve(full);
+        if (deferred) {
+          deferred = false;
+          const GitRefValue packed = this->rootPacked_(name);
+          if (packed.kind == GitRefValue::Kind::OID && !each(name, this->follow_(packed))) {
+            return;
+          }
+        }
         if (!each(full, found)) {
           return;
         }
@@ -503,6 +531,15 @@ namespace fast_fs_hash {
     GitRefValue readPacked_(std::string_view name) {
       this->packed_.refresh();
       return this->findPacked_(name);
+    }
+
+    /** `name`'s ref in packed-refs, a name outside refs/: searched only where the file may hold one, as read for the
+     *  call, read first if not yet. */
+    GitRefValue rootPacked_(std::string_view name) {
+      if (!this->packed_.refreshed()) {
+        this->packed_.refresh();
+      }
+      return this->packed_.mayHoldOutside() ? this->findPacked_(name) : GitRefValue();
     }
 
     /** `name`'s ref in packed-refs as last refreshed. */

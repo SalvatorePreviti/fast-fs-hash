@@ -151,8 +151,11 @@ namespace fast_fs_hash {
     std::string_view text() const noexcept { return {reinterpret_cast<const char *>(this->bytes.get()), this->size}; }
   };
 
-  /** `size` bytes not set, null when there is no memory for them. */
+  /** `size` bytes not set and one more, null when there is no memory for them (SIZE_MAX: never). */
   inline std::shared_ptr<uint8_t> git_new_bytes_(size_t size) {
+    if (size == SIZE_MAX) [[unlikely]] {
+      return nullptr;
+    }
     return {static_cast<uint8_t *>(std::malloc(size + 1)), [](uint8_t * bytes) noexcept {
               std::free(bytes);
             }};
