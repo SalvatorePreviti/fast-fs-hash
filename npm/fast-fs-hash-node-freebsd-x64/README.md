@@ -871,9 +871,10 @@ the blob the index has of a changed file is replaced, where against the work tre
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
 `git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
 no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
-renamed one, its old path's; an unmerged one's too) names another algorithm, beside the index where
-`core.bigFileThreshold` is a value git refuses (git may fail where it hashes a racy file), where a side counted is over
-1023 MiB (git fails there too) or there is no memory to count it, where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
+renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is a
+value git refuses and git reads it (against the index or the work tree, where git may fail as it hashes a racy file;
+between revisions, at a side judged binary by its size, which no `diff` attribute decides), where a side counted is
+over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
 `GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), for
 a file so converted, and for a submodule checked out at the old side's commit where the index has anything else (git counts nothing of it, and
 lists it for `"hunks"`);

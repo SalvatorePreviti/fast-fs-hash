@@ -355,9 +355,11 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
  *   with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
- *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. Not judged:
- *   `core.bigFileThreshold`, which git reads as it converts a file; how deep a tree `core.maxTreeDepth` allows; and,
- *   for `status` and `changes`, a `diff.orderFile` git cannot read.
+ *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. A
+ *   `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where git hashes
+ *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. Not
+ *   judged: how deep a tree `core.maxTreeDepth` allows; and, for `status` and `changes`, a `diff.orderFile` git cannot
+ *   read.
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
@@ -760,8 +762,10 @@ export class GitRepository {
    *   1023 MiB, where git fails too; for `"hunks"`,
    *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
    *   `diff`;
-   * - beside the index, counting lines or with `renames`, `core.bigFileThreshold` is a value git refuses: git fails
-   *   where it hashes a file for a blob of the index whose stat is racy, too often to tell.
+   * - `core.bigFileThreshold` is a value git refuses: counting lines or with `renames`, against the index or the work
+   *   tree (git fails where it hashes a racy file, too often to tell) and between revisions where git judges a side
+   *   by its size: one counted whose `diff` attribute does not say, the new side only where the old one is not
+   *   binary; and where git hashes a file of the work tree: a racy one, or one it counts.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where
