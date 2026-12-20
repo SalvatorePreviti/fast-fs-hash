@@ -88,7 +88,6 @@ export interface GitRepositoryInfo {
  *   - a `filter` with a command, on Windows or with {@link GitRepositoryOptions.filters} `false`: but Git LFS's own
  *     (`git-lfs filter-process`, `git-lfs clean -- %f`) with `git-lfs` on `PATH`, no `lfs.extension.*` configured,
  *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
- *   - a `filter` that makes over 512 MiB of a file;
  *   - any `filter` where the system's config is not known ({@link GitRepository.config}): on Windows, or by a `git` on
  *     `PATH` that does not tell it, unless `GIT_CONFIG_NOSYSTEM` or `GIT_CONFIG_SYSTEM` is set;
  *   - a `working-tree-encoding` for a file over 128 MiB, and on Windows for any;

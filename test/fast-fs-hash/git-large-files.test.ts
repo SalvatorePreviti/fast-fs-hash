@@ -10,6 +10,7 @@ import { writeSparse } from "./_sparse-file";
 const cases = new GitCases("git-large-files");
 const MiB = 2 ** 20;
 const INDEX = { index: true } as const;
+const isWindows = process.platform === "win32";
 
 afterAll(() => cases.clean());
 
@@ -66,5 +67,22 @@ describe("GitRepository over files past 512 MiB, as git", { timeout: 60_000 }, (
     cases.git(dir, "update-index", "--cacheinfo", `100644,${id},big`);
     cases.git(dir, "update-index", "--refresh"); // its stat is the file's
     expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe("2\t1\tbig\0");
+  });
+
+  // git holds whole what a filter makes of a file and a file it decodes, of any size: over 512 MiB, over 128 MiB here
+  it
+    .skipIf(isWindows)
+    .each<[string, string, (text: string) => string, number, number]>([
+      ["a filter", "filter=cat", (text) => text, 513, 513],
+    ])("hashes and counts a large file that %s converts", async (_, attribute, encode, mib, onDisk) => {
+    const dir = cases.repo({ ".gitattributes": `big ${attribute} diff\n` });
+    cases.git(dir, "config", "filter.cat.clean", "cat");
+    cases.puts(dir, { big: Buffer.from(encode("a\nline\n"), "latin1") });
+    cases.commit(dir);
+    const id = zeroBlob(dir, "b\nline\n", mib);
+    putZeros(dir, "big", encode("b\nline\n"), onDisk);
+    cases.git(dir, "update-index", "--cacheinfo", `100644,${id},big`);
+    await cases.expectStates(dir, { big: "clean" });
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("2\t1\tbig\0");
   });
 });
