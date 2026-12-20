@@ -19,6 +19,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-work-tree");
 const isWindows = process.platform === "win32";
@@ -440,22 +441,40 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     await none({ from: "main", mergeBase: true });
   });
 
-  it("has changes() fail as git status does on a diff.orderFile it cannot read: once a list of changes holds one", async () => {
+  it("fails as git status and git diff do on a diff.orderFile they cannot read: once a list of changes holds one", async () => {
     const dir = made({ "a.c": "1\n", "b.h": "1\n" }, init);
+    const paths = ["a.c", "b.h", "new"].map((name) => join(dir, name));
+    const diffs = async (name: string) => (await cases.ask(dir, ["diff", "--name-only", "-z", "--", name])) !== null;
     cases.git(dir, "config", "diff.orderFile", ".git/none");
-    const failed = async () =>
-      (await cases.expectChanges(dir)) === null || cases.repository(dir).changesSync() === null;
+    const failed = async () => {
+      await cases.expectChanges(dir);
+      return cases.repository(dir).changesSync() === null;
+    };
     expect(await failed(), "clean").toBe(false);
     cases.puts(dir, { new: "" });
     expect(await failed(), "untracked alone").toBe(false);
     cases.puts(dir, { "a.c": "2\n" });
     expect(await failed(), "changed in the work tree").toBe(true);
+    expect([await diffs("a.c"), await diffs("b.h")], "git diff of each").toEqual([false, true]);
+    expect(cases.repository(dir).statusSync(paths), "status").toEqual(["unknown", "clean", "untracked"]);
     cases.git(dir, "add", "a.c");
     expect(await failed(), "staged").toBe(true);
     cases.git(dir, "config", "--unset", "diff.orderFile"); // git commit reads it too
     cases.git(dir, "commit", "-qm", "2");
-    cases.git(dir, "config", "diff.orderFile", ":(optional)a.c/x");
-    expect(await failed(), "an entry git fails at, clean").toBe(true);
+    if (gitIs(52)) {
+      cases.git(dir, "config", "diff.orderFile", ":(optional)a.c/x"); // :(optional) came with git 2.52
+      expect(await failed(), "an entry git fails at, clean").toBe(true);
+      expect([await diffs("a.c"), await diffs("new")], "git diff of each, at an entry it fails at").toEqual([
+        false,
+        false,
+      ]);
+      expect(cases.repository(dir).statusSync(paths), "status at an entry git fails at").toEqual([
+        "unknown",
+        "unknown",
+        "untracked",
+      ]);
+      cases.git(dir, "config", "--unset", "diff.orderFile");
+    }
 
     const unborn = `${dir}-unborn`;
     cases.git(cases.dir, "init", "-q", ...init, unborn);
@@ -463,6 +482,17 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     cases.git(unborn, "add", "a.c");
     cases.git(unborn, "config", "diff.orderFile", ".git/none");
     expect(await cases.expectChanges(unborn), "staged before the first commit").toEqual(["A  a.c"]);
+
+    // A submodule's own: the git status git runs in it fails, and so the one above
+    const source = made({ s: "1\n" }, init);
+    cases.git(dir, "submodule", "add", "-q", source, "sub");
+    cases.git(dir, "commit", "-qm", "sub");
+    cases.git(join(dir, "sub"), "config", "diff.orderFile", ".git/none");
+    expect(await failed(), "a submodule's, clean").toBe(false);
+    cases.puts(dir, { "sub/s": "2\n" });
+    expect(await failed(), "a submodule's, changed in it").toBe(true);
+    expect(await diffs("sub"), "git diff of the submodule").toBe(false);
+    expect(cases.repository(dir).statusSync([join(dir, "sub")]), "status of the submodule").toEqual(["unknown"]);
   });
 
   it("orders the changes as diff.orderFile does, in every format, and has no answer where git reads no such file", async () => {

@@ -57,21 +57,16 @@ namespace fast_fs_hash {
     std::optional<GitDetect> renames;  // none: as git by itself, renames
     int32_t renameLimit = -1;  // below 0: git's own
     bool unread = false;  // GitDiffConfig's
-    bool orderFails = false;  // git fails at a diff.orderFile entry
-    bool orderUnread = false;  // diff.orderFile's file git fails to read, once something changed
+    GitOrderFile order;
 
     GitStatusConfig() = default;
 
     /** `settings`: ones opened for GIT_STATUS. */
     explicit GitStatusConfig(const GitSettings & settings) {
-      std::optional<std::string> order;
       for (const auto & [key, value] : settings.entries.list) {
-        if (key == "diff.orderfile" && !this->orderFails) {
-          std::optional<std::optional<std::string>> path = git_order_path_(value, settings.top);
-          this->orderFails = !path;
-          order = path ? std::move(*path) : std::nullopt;
-        }
-        if (key == "status.showuntrackedfiles") {
+        if (key == "diff.orderfile") {
+          this->order.take(value, settings.top);
+        } else if (key == "status.showuntrackedfiles") {
           // A boolean since git 2.45: an older one takes "no" alone. Else `normal` or `all`
           this->untracked = git_config_truth_(value).value_or(true);
         } else if (key == "diff.ignoresubmodules") {
@@ -82,11 +77,6 @@ namespace fast_fs_hash {
           this->renameLimit = value ? git_config_int_(*value).value_or(-1) : -1;
         }
         this->unread = this->unread || git_filter_refused_(key, value);
-      }
-      if (order && !this->orderFails) {
-        GitDiffConfig read;
-        git_diff_order_(*order, read);
-        this->orderUnread = read.orderUnread;
       }
     }
   };
@@ -182,8 +172,8 @@ namespace fast_fs_hash {
 
     /** The answer into `out`, with no renames between the index and the work tree; false where only git can tell. */
     bool run(std::string & out) {
-      if (!this->gather() || this->config_.orderFails || (this->config_.orderUnread && this->changed_())) {
-        return false;  // git status reads the order file where its two lists of changes hold any (diffcore_order)
+      if (!this->gather()) {
+        return false;
       }
       this->write(out);
       return true;
@@ -311,6 +301,13 @@ namespace fast_fs_hash {
     }
 
     const GitSettings & settings_() const noexcept { return *this->objects_.settings; }
+
+    /** Whether git status, its changes gathered, takes diff.orderFile: it fails at an entry, and on the file where its
+     *  two lists hold a change. */
+    bool ordered_() const {
+      const GitOrderFile & order = this->config_.order;
+      return !order.fails && (!order.path || !this->changed_() || !order.unread());
+    }
 
     /** Whether, once gathered, HEAD's tree against the index (git takes none before the first commit) or the index
      *  against the work tree holds a change. */
@@ -816,6 +813,7 @@ namespace fast_fs_hash {
         at->full_->settle();
         told = at->walk_.list(&*at->full_, at->untracked_);
       }
+      told = told && at->ordered_();  // its own level gathered whole, the letters of its submodules told
       if (looks.empty()) {
         return told;
       }

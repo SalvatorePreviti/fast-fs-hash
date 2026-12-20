@@ -732,19 +732,6 @@ namespace fast_fs_hash {
     std::atomic<bool> failed_{false};
   };
 
-  /** The file a diff.orderFile entry of `value` names, from `folder`: none where it unsets it ('' is one git fails to
-   *  read); nullopt where git fails at the entry: its stat fails, or only git expands it. */
-  inline std::optional<std::optional<std::string>> git_order_path_(
-    const std::optional<std::string> & value, const std::string & folder
-  ) {
-    GitReads reads;
-    std::optional<std::string> path = value ? git_core_file_(&*value, std::string(), folder, reads) : std::nullopt;
-    if (!path) {
-      return std::nullopt;
-    }
-    return value->empty() || !path->empty() ? std::move(path) : std::nullopt;
-  }
-
   /** Reads the patterns of the order file at `path` into `config`, or marks it unread where git fails to read it. */
   inline void git_diff_order_(const std::string & path, GitDiffConfig & config) {
     std::string text;
@@ -775,7 +762,7 @@ namespace fast_fs_hash {
     GitDiffConfig config{.bigFile = settings->config.bigFileThreshold};
     bool myers = true;
     const std::string & folder = side == GitDiffSide::WORK_TREE ? settings->top : settings->startedIn();
-    std::optional<std::string> orderPath;  // the last entry's file to read: '' too, which git fails to read
+    GitOrderFile order;
     for (const auto & [key, value] : settings->entries.list) {
       if (key == "diff.algorithm") {
         const auto is = [&](std::string_view word) {
@@ -787,11 +774,10 @@ namespace fast_fs_hash {
       } else if (key == "diff.indentheuristic") {
         config.indentHeuristic = git_config_truth_(value).value_or(false);
       } else if (key == "diff.orderfile") {
-        std::optional<std::optional<std::string>> path = git_order_path_(value, folder);
-        if (!path) {
+        order.take(value, folder);
+        if (order.fails) {
           return std::nullopt;
         }
-        orderPath = std::move(*path);
       } else if (key == "diff.submodule" && value) {
         if (*value == "short") {
           config.submodule = GitDiffSubmodule::SHORT;
@@ -808,8 +794,8 @@ namespace fast_fs_hash {
     // Beside the index git hashes a racy file for its blob (reuse_worktree_file) and judges or hashes the work tree's:
     // on a threshold it cannot read it fails at one of them, too often to tell which
     config.unread = config.unread || (side != GitDiffSide::REVISION && !config.bigFile);
-    if (orderPath) {
-      git_diff_order_(*orderPath, config);
+    if (order.path) {
+      git_diff_order_(*order.path, config);
     }
     return config;
   }
