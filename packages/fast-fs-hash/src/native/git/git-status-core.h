@@ -210,15 +210,11 @@ namespace fast_fs_hash {
       return known.answer;
     }
 
-    static bool listed_([[maybe_unused]] const std::string & folder, [[maybe_unused]] Folder & known) {
-#ifdef _WIN32
-      return true;  // only an ACL denies it, and telling costs an open
-#else
+    static bool listed_(const std::string & folder, Folder & known) {
       if (!known.listed) {
         known.listed = git_listable_(folder) == GitEntryKind::FOLDER;
       }
       return *known.listed;
-#endif
     }
 
     void readOne_(const std::string & folder, Folder & known) const {
