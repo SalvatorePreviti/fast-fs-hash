@@ -547,7 +547,6 @@ namespace fast_fs_hash {
     /** Whether the lines of `written`, changes in the order git writes them, can be counted, the files there read. */
     bool count_(std::span<const uint32_t> written) {
       std::vector<uint32_t> files;
-      this->counting_ = true;
       this->asIs_.assign(this->changes_.list.size(), false);
       for (const uint32_t record : written) {
         const auto at = std::ranges::lower_bound(this->files_, record, {}, &File::record);
@@ -569,8 +568,11 @@ namespace fast_fs_hash {
      *  where the program that filtered them gave up by then. */
     void readAnew_(uint32_t turn) {
       std::erase_if(this->heldAnew_, [this, turn](const HeldAnew & held) {
+        if (held.before > turn) {
+          return false;
+        }
         this->asIs_[held.record] = this->outlived_(this->changes_.list[held.record]);
-        return held.before <= turn;
+        return true;
       });
     }
 
@@ -777,8 +779,8 @@ namespace fast_fs_hash {
       // program that filtered it gave up since
       if (
         anew &&
-        (this->counting_ ? this->asIs_[&record - this->changes_.list.data()]
-                         : record.likened && this->outlived_(record))
+        (!this->asIs_.empty() ? this->asIs_[&record - this->changes_.list.data()]
+                              : record.likened && this->outlived_(record))
       ) {
         return this->readAsIs_(path, blob);
       }
@@ -816,11 +818,16 @@ namespace fast_fs_hash {
       const std::scoped_lock lock(this->asIsLock_);  // the crew's judges are idle: no file is compared now
       GitEntryJudge::Blob made;
       if (!this->work_.judge(0).blobAsIs(path, made)) {
+        this->moved_.store(true, std::memory_order_relaxed);  // gone or changed while read: a new run may tell
         return false;
       }
       const auto size = static_cast<size_t>(made.size);
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);
-      if (!bytes || !GitCleaner(path, made.how).read(bytes.get(), size)) {
+      if (!bytes) {
+        return false;
+      }
+      if (!GitCleaner(path, made.how).read(bytes.get(), size)) {
+        this->moved_.store(true, std::memory_order_relaxed);  // changed since it was hashed
         return false;
       }
       blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
@@ -894,8 +901,7 @@ namespace fast_fs_hash {
       uint32_t before;
     };
     std::vector<HeldAnew> heldAnew_;  // of count_, not decided yet
-    std::vector<bool> asIs_;  // of count_, by record: git counts it as it is
-    bool counting_ = false;  // count_ ran: asIs_ tells
+    std::vector<bool> asIs_;  // of count_, by record: git counts it as it is; empty before count_
     Step step_ = Step::COMPARE;
     std::vector<uint32_t> turns_;  // of files_, those read for step_, in git's order
     std::vector<uint32_t> later_;  // of turns_, those a filter's program is to tell
