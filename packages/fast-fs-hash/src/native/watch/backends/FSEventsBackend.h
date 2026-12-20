@@ -905,7 +905,7 @@ namespace fast_fs_hash {
         [[unlikely]] {
         // On a case- or normalization-insensitive volume the path stats under a spelling no listing gives. One recorded
         // was renamed in case alone: it and what no root below holds are gone, the new spelling has its own event. Any
-        // other (a save naming a listed file otherwise, a rename never recorded): the listed.
+        // other (a save naming a listed file otherwise, a rename never recorded, all it held held below): the listed.
         if (!this->forgetSpelling_(path, out)) {
           this->handleLogical_(
             listed,

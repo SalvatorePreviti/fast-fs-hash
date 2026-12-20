@@ -221,8 +221,13 @@ for (const backend of WATCH_BACKENDS) {
           caseOnly: true,
           root: "O/A/P",
           outer: "O",
-          setup: (base: string) => mkdirSync(join(base, "O", "A", "P"), { recursive: true }),
+          setup: (base: string) => {
+            mkdirSync(join(base, "O", "A", "P"), { recursive: true });
+            writeFileSync(join(base, "O", "A", "b.txt"), "1");
+          },
           move: (base: string) => renameSync(join(base, "O", "A"), join(base, "O", "a")),
+          // what no root below holds is told under both spellings, as a folder listing tells it
+          outerMoved: ["create a/b.txt", "delete A/b.txt"],
         },
         {
           name: "a link above it re-pointed to the moved folder",
@@ -264,7 +269,7 @@ for (const backend of WATCH_BACKENDS) {
         );
         const w = watchers[watchers.length - 1];
         /** What the root's path names: an outer tree tells of the link and of the moved folder too. */
-        const seen = () => seenIn(root, batches.splice(0)).filter((e) => !e.includes(" .."));
+        const seen = (taken = batches.splice(0)) => seenIn(root, taken).filter((e) => !e.includes(" .."));
 
         c.move(base);
         if (c.checked !== "at once") {
@@ -272,7 +277,12 @@ for (const backend of WATCH_BACKENDS) {
         }
         await w.flush();
         await w.flush();
-        const moved = seen();
+        const taken = batches.splice(0);
+        const moved = seen(taken);
+        if (c.outerMoved !== undefined) {
+          const outerMoved = seenIn(outer[0], taken).filter((e) => e.endsWith("b.txt"));
+          expect(outerMoved.sort()).toEqual(c.mode === "paths" ? c.outerMoved : []);
+        }
         writeFileSync(join(root, "a.txt"), "22");
         writeFileSync(join(root, "new.txt"), "1");
         await w.flush();
