@@ -406,4 +406,33 @@ describe("GitRepository's refs in files", () => {
     unlinkSync(`${dir}/.git/refs/heads/main`);
     expect((await cases.expectRefs(dir, ["t", "light", "main", "HEAD"])).map((ref) => ref.oid)).toContain(two);
   });
+
+  it.each([
+    ["refs/heads/z", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/a", "refs/heads/refs/heads/x"],
+    ["refs/remotes/o/m", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/refs/heads/x", "refs/heads/b"],
+    ["refs/heads/b", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/a", "refs/heads/z", "refs/remotes/o/m"],
+  ])(
+    "find a full name's ref in a packed-refs out of order that says it is sorted, as git's search does: %s, …",
+    async (...names) => {
+      const { dir, one } = twoCommits(...FILES);
+      const lines = names.map((name) => `${one} ${name}\n`).join("");
+      writeFileSync(`${dir}/.git/packed-refs`, `# pack-refs with: peeled fully-peeled sorted \n${lines}`);
+      await cases.expectRefs(dir, ["refs/heads/x", "refs/heads/a", "refs/heads/z", "refs/tags/t"], []);
+      expect(cases.repository(dir).refsSync(["refs/heads/x"])?.[0]?.oid).toBe(one); // git finds a ref of it below
+    },
+  );
+
+  it("answer as git across rewrites of packed-refs in place, a repository kept across", async () => {
+    const { dir, one } = twoCommits(...FILES);
+    const kept = cases.repository(dir);
+    const asked = ["refs/heads/x", "refs/heads/a", "refs/heads/z", "refs/tags/t"];
+    const names = ["refs/heads/z", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/a", "refs/heads/refs/heads/x"];
+    const text = (order: readonly string[]) =>
+      `# pack-refs with: peeled fully-peeled sorted \n${order.map((name) => `${one} ${name}\n`).join("")}`;
+    for (const order of [[...names].sort(), names, [...names].sort(), names]) {
+      writeFileSync(`${dir}/.git/packed-refs`, text(order)); // in place, the same size each time
+      await cases.expectRefs(dir, asked, []);
+      expect(kept.refsSync(asked), order.join(" ")).toEqual(cases.repository(dir).refsSync(asked));
+    }
+  });
 });
