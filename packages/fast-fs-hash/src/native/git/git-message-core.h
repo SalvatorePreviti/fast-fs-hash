@@ -23,8 +23,7 @@
 #  define FFSH_GIT_SYSTEM_REGEX
 #  include <cerrno>
 #  include <clocale>
-#  include <cstdlib>
-#  include <langinfo.h>
+#  include <cwchar>
 #  include <regex.h>
 #  ifdef __APPLE__
 #    include <xlocale.h>
@@ -145,10 +144,6 @@ namespace fast_fs_hash {
         return GitFound::UNTOLD;
       }
       const Reading reading(this->locale_);
-      // A character of two bytes may end in one that stands for something else here, but in UTF-8
-      if (!git_is_ascii_(this->text_) && MB_CUR_MAX > 1 && std::string_view(::nl_langinfo(CODESET)) != "UTF-8") {
-        return GitFound::UNTOLD;
-      }
       if (isHeavy_(this->text_)) {
         return GitFound::UNTOLD;
       }
@@ -176,7 +171,8 @@ namespace fast_fs_hash {
     static constexpr uint32_t TIMES_MAX = 1U << 10;
 
     /** Whether the library may take much memory, time or stack to read `text`: macOS's takes up to 12 MiB and 5 ms
-     * within these limits, and calls itself once for each place, on a thread whose stack is 256 KiB. */
+     * within these limits, and calls itself once for each place, on a thread whose stack is 256 KiB. `text` is read by
+     * the letters of the thread's locale. */
     static bool isHeavy_(std::string_view text) {
       static constexpr uint32_t PLACES_MAX = 1024;
       static constexpr uint32_t SIGNS_MAX = 300;
@@ -245,14 +241,22 @@ namespace fast_fs_hash {
       return most + (open ? 1 : 0);
     }
 
+    /** The bytes of the letter `text` starts with, by the thread's locale: in one of two bytes as Shift JIS, the second
+     *  may be one that stands for something else alone. 1 for none the locale reads. */
+    static size_t letterSize_(std::string_view text) noexcept {
+      std::mbstate_t state{};
+      const size_t size = std::mbrlen(text.data(), text.size(), &state);
+      return size == 0 || size > text.size() ? 1 : size;
+    }
+
     /** The bytes of the character `text` starts with: an escaped one, a class in brackets, or any other. */
     static size_t atomSize_(std::string_view text) noexcept {
       if (text[0] != '[') {
-        return text[0] == '\\' ? 2 : 1;
+        return text[0] == '\\' ? 1 + letterSize_(text.substr(1)) : letterSize_(text);
       }
       size_t at = text.substr(1).starts_with('^') ? 2 : 1;
       at += text.substr(at).starts_with(']') ? 1 : 0;  // there it stands for itself
-      for (; at < text.size() && text[at] != ']'; ++at) {
+      for (; at < text.size() && text[at] != ']'; at += letterSize_(text.substr(at))) {
         const std::string_view inner = text.substr(at);
         if (inner.starts_with("[:") || inner.starts_with("[.") || inner.starts_with("[=")) {
           const char end[] = {inner[1], ']', '\0'};

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -632,6 +633,12 @@ describe("GitRepository's revisions by a message", () => {
   // Where git is built with the system's regcomp: with musl and on Windows it brings its own
   const isSystems = isMac || isGlibc;
   const UTF8 = isMac ? "en_US.UTF-8" : "C.UTF-8";
+  // A locale of letters of two bytes, whose second may be a byte that stands for a sign alone
+  const SJIS = isSystems
+    ? ["ja_JP.SJIS", "ja_JP.sjis"].find((name) =>
+        spawnSync("locale", ["-a"]).stdout?.toString().split("\n").includes(name),
+      )
+    : undefined;
   const TIED = 1_700_000_005;
 
   /** Commits a second apart but the last two, on branches of their own at one time; main is at `merge`. */
@@ -789,6 +796,23 @@ describe("GitRepository's revisions by a message", () => {
     );
     expect(process.memoryUsage().rss - before).toBeLessThan(200 * 2 ** 20);
   });
+
+  it.runIf(SJIS !== undefined)(
+    "reads a text by the letters of a locale of two bytes, and weighs it by them",
+    async () => {
+      const dir = cases.repo({ a: "a\n" });
+      cases.git(dir, "commit", "-q", "--allow-empty", "-m", "\u{3041}[x"); // E3 81 81 5B: the last two one letter in SJIS
+      const id = cases.git(dir, "rev-parse", "HEAD");
+      const env = { ...cases.env, LC_ALL: SJIS };
+      const revisions = [":/^\u{3041}[x", ":/\u{3041}[", ":/\u{3041}[x*\n$", ":/\u{3041}[]"];
+      // The helper has git's own LC_ALL be C: an alias of the shell sets another
+      const alias = `alias.spoken=!LC_ALL=${SJIS} git rev-parse --verify -q`;
+      const told = await Promise.all(revisions.map((name) => cases.ask(dir, ["-c", alias, "spoken", name])));
+      expect(told.map((said) => said?.toString().trim() || null)).toEqual([id, id, id, null]);
+      expect(cases.repository(dir, env).resolveSync(revisions)).toEqual([id, id, id, null]);
+      expect(cases.repository(dir, env).resolveSync([`:/\u{3041}[${"x*".repeat(300)}]`])).toEqual([undefined]);
+    },
+  );
 
   it("has none for a text holding a NUL, which no message holds", () => {
     const dir = spoken().dir;
