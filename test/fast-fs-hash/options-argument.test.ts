@@ -127,30 +127,42 @@ describe("a call whose options name the path", () => {
     expect(await git.refs([symbol])).toEqual([null]);
     expect(git.resolveSync([symbol, "HEAD"])).toEqual([null, expect.any(String)]);
     expect(git.readSync([symbol])).toEqual([null]);
-    for (const ask of [
-      () => git.treeSync(symbol),
-      () => git.logSync({ from: symbol }),
-      () => git.logSync({ not: [symbol] }),
-      () => git.mergeBasesSync(symbol, "HEAD"),
-      () => git.isAncestorSync("HEAD", symbol),
-      () => git.aheadBehindSync(symbol, symbol),
-      () => git.mergedIntoSync(symbol),
-      () => git.shortIdSync(symbol),
-    ]) {
-      let told: unknown;
-      try {
-        told = ask();
-      } catch (error) {
-        told = error;
-      }
-      expect([String(ask), told === null || Array.isArray(told) || told instanceof TypeError]).toEqual([
-        String(ask),
-        true,
-      ]);
-    }
-    expect(await git.log({ from: symbol })).toEqual(git.logSync({ from: symbol }));
     expect(() => git.diffSync({ from: symbol })).toThrow(TypeError);
     expect(() => git.diffSync({ from: "HEAD", to: symbol })).toThrow(TypeError);
+  });
+
+  it.each<[string, (git: GitRepository, r: string) => unknown, (git: GitRepository, r: string) => Promise<unknown>]>([
+    ["tree", (git, r) => git.treeSync(r), (git, r) => git.tree(r)],
+    ["mergeBases left", (git, r) => git.mergeBasesSync(r, "HEAD"), (git, r) => git.mergeBases(r, "HEAD")],
+    ["mergeBases right", (git, r) => git.mergeBasesSync("HEAD", r), (git, r) => git.mergeBases("HEAD", r)],
+    ["isAncestor", (git, r) => git.isAncestorSync("HEAD", r), (git, r) => git.isAncestor(r, "HEAD")],
+    ["aheadBehind", (git, r) => git.aheadBehindSync(r, "HEAD"), (git, r) => git.aheadBehind("HEAD", r)],
+    ["mergedInto", (git, r) => git.mergedIntoSync(r), (git, r) => git.mergedInto(r)],
+    ["shortId", (git, r) => git.shortIdSync(r), (git, r) => git.shortId(r)],
+    ["log from", (git, r) => git.logSync({ from: [r] }), (git, r) => git.log({ from: ["HEAD", r] })],
+    ["log not", (git, r) => git.logSync({ not: ["HEAD", r] }), (git, r) => git.log({ not: [r] })],
+  ])(
+    "%s throws a TypeError for a revision that is no string, as it would decide the whole answer",
+    async (_, sync, promised) => {
+      const git = new GitRepository({ root: cases.repo({ a: "1\n" }), env: cases.env });
+      const revisions = { symbol: Symbol("x"), number: 5, object: {}, null: null, array: ["HEAD"] };
+      for (const [label, revision] of Object.entries(revisions)) {
+        // @ts-expect-error deliberate wrong type
+        const r: string = revision;
+        expect(() => sync(git, r), label).toThrow(/^git: a revision must be a string$/);
+        await expect(promised(git, r), label).rejects.toThrow(/^git: a revision must be a string$/);
+      }
+    },
+  );
+
+  it("log throws a TypeError for a from or not that is neither a string, an array nor absent", async () => {
+    const git = new GitRepository({ root: cases.repo({ a: "1\n" }), env: cases.env });
+    for (const [label, revision] of Object.entries({ symbol: Symbol("x"), number: 5, object: {} })) {
+      // @ts-expect-error deliberate wrong type
+      const r: string = revision;
+      expect(() => git.logSync({ from: r }), label).toThrow(/^git: a revision must be a string$/);
+      await expect(git.log({ not: r }), label).rejects.toThrow(/^git: a revision must be a string$/);
+    }
   });
 
   it("throws what an element of a list throws, and does nothing by the rest of it", async () => {

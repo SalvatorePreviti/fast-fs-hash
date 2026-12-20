@@ -39,6 +39,8 @@ namespace fast_fs_hash {
 
   using GitRepositoryHandle = std::shared_ptr<GitRepository>;
 
+  static constexpr const char * GIT_REVISION_REFUSAL = "git: a revision must be a string";
+
   static std::string git_text_(const Napi::Value & value) {
     return value.IsString() ? value.As<Napi::String>().Utf8Value() : std::string();
   }
@@ -357,7 +359,7 @@ namespace fast_fs_hash {
     using GitBytesCall::GitBytesCall;
 
     static const char * refusal(const Napi::CallbackInfo & info) {
-      return info[1].IsString() ? nullptr : "git: a revision must be a string";
+      return info[1].IsString() ? nullptr : GIT_REVISION_REFUSAL;
     }
   };
   struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false> {

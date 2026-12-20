@@ -785,6 +785,7 @@ export class GitRepository {
    * object of the repository starts with them. The object of a full id need not exist. `null` where {@link resolve}
    * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
    * {@link config} reads it, or an objects folder cannot be read.
+   * @throws TypeError when `revision` is no string.
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
     const short = await gitShortId(this.#native, ...this.#shortIdArgs(revision, options));
@@ -852,7 +853,7 @@ export class GitRepository {
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
    * in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come beside it.
-   * @throws TypeError when `folders` is no array of strings.
+   * @throws TypeError when `revision` is no string, or `folders` no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
     return gitTree(...this.#treeArgs(revision, options));
@@ -867,6 +868,7 @@ export class GitRepository {
    * The ids of the best common ancestors of two commits, as `git merge-base --all` tells them: the newest first, empty
    * where the two share no history. `null` as {@link resolve}, and where one leads to no commit or a commit on the way
    * is missing or damaged.
+   * @throws TypeError when `left` or `right` is no string.
    */
   public async mergeBases(left: string, right: string): Promise<string[] | null> {
     return linesOf(await gitMergeBases(this.#native, left, right));
@@ -880,6 +882,7 @@ export class GitRepository {
   /**
    * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells. `null` as
    * {@link mergeBases}.
+   * @throws TypeError when `ancestor` or `commit` is no string.
    */
   public async isAncestor(ancestor: string, commit: string): Promise<boolean | null> {
     return isOf(await gitIsAncestor(this.#native, ancestor, commit));
@@ -894,6 +897,7 @@ export class GitRepository {
    * How many commits each of two has that the other has not, as `git rev-list --left-right --count left...right` counts
    * them, exact too where a commit is dated before its parents. Without a commit-graph the whole history is read.
    * `null` as {@link mergeBases}.
+   * @throws TypeError when `left` or `right` is no string.
    */
   public async aheadBehind(left: string, right: string): Promise<GitAheadBehind | null> {
     return aheadBehindOf(await gitAheadBehind(this.#native, left, right));
@@ -914,6 +918,7 @@ export class GitRepository {
    * converted to it from its commit's own by the system's `iconv`. So it is `null` also where that config cannot be
    * read or git refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and
    * on Windows for one to convert otherwise than from ISO-8859-1 to UTF-8.
+   * @throws TypeError when `from` or `not` is neither a string nor an array of strings.
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
     return linesOf(await gitLog(...this.#logArgs(options)));
@@ -927,6 +932,7 @@ export class GitRepository {
   /**
    * The refs of {@link refList} whose commit is in the history of `revision`, as `git for-each-ref --merged` lists
    * them. `null` as {@link mergeBases}, and where a listed ref's commit is damaged.
+   * @throws TypeError when `revision` or `prefix` is no string.
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
     const refs = await gitMergedInto(this.#native, prefixOf(options), revision);
