@@ -741,8 +741,9 @@ namespace fast_fs_hash {
         }
         const uint8_t * const old = reads ? real : entry.oid;
         Blob blob;
-        // git hashes the file where it reads none for the entry (ce_compare_data): for git diff, only a racy one
-        const bool hashed = !reads && (this->as_ != As::INDEX || racy);
+        // git hashes the file where it reads none for the entry (ce_compare_data): a racy one, and one whose stat it
+        // sees changed as git status refreshes the index
+        const bool hashed = !reads && (racy || (moves && this->as_ == As::STATUS));
         if (
           (hashed && this->hashFails_(st, by)) || !this->blob_(path, st, by, reads || !replaced ? old : nullptr, blob)
         ) {

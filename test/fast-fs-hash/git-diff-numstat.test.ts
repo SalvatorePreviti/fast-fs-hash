@@ -624,8 +624,13 @@ describe("a file past core.bigFileThreshold", () => {
     utimesSync(join(dir, "a"), 1, 1);
     cases.git(dir, "add", "a"); // its stat taken long after it was written: git need not read it again
     cases.git(dir, "config", "core.bigFileThreshold", "k");
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
     expect(await cases.expectChanges(dir)).toEqual([]);
     expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("");
+    utimesSync(join(dir, "a"), 1, 1.5); // nanoseconds alone, which git compares in no stat it hashes the file for
+    expect(await cases.expectChanges(dir)).toEqual([]);
+    await cases.expectStates(dir, { a: "clean" });
+    expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("");
     cases.puts(dir, { a: "jello\n" });
     await cases.expectChanges(dir);
     expect(cases.repository(dir).changesSync()).toBeNull();
