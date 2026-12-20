@@ -19,6 +19,40 @@ describe("recordsOf", () => {
     }
   });
 
+  it.each([
+    ["all of it, as it fits a window", "ab\ncd\nef", 9, [[0, 8]]],
+    ["all of it, as long as a window", "ab\ncd\nef", 8, [[0, 8]]],
+    [
+      "as many whole records as a window holds, then the rest",
+      "ab\ncd\nef",
+      4,
+      [
+        [0, 3],
+        [3, 6],
+        [6, 8],
+      ],
+    ],
+    [
+      "a record longer than the window whole",
+      "abcdefgh\ni\n",
+      1,
+      [
+        [0, 9],
+        [9, 11],
+      ],
+    ],
+  ])("decodes %s", (_name, text, most, windows) => {
+    const bytes = Buffer.from(text);
+    const decoded: [number | undefined, number | undefined][] = [];
+    const toString = bytes.toString.bind(bytes);
+    bytes.toString = (encoding?: BufferEncoding, start?: number, end?: number) => {
+      decoded.push([start, end]);
+      return toString(encoding, start, end);
+    };
+    expect(recordsOf(bytes, "\n", "utf8", most)).toEqual(text.split("\n").slice(0, -1));
+    expect(decoded).toEqual(windows);
+  });
+
   it("decodes characters of several bytes whole, as records end only at an ASCII end", () => {
     const bytes = Buffer.from("é\0üü\0€\0");
     for (let most = 1; most <= bytes.length; ++most) {

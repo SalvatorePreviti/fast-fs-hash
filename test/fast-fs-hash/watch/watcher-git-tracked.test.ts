@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   mkdirSync,
@@ -545,6 +546,22 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
       });
     },
   );
+
+  it("watches nothing tracked through an index where a name holds a NUL", async () => {
+    const dir = ignoringRepo();
+    writeFileSync(join(dir, "zzTabc"), "1");
+    git(dir, "add", "zzTabc");
+    const index = join(dir, ".git", "index");
+    const bytes = readFileSync(index);
+    // zzTabc made z, a NUL, then Tabc: a name read to its NUL would leave Tabc and NULs, an empty optional extension
+    bytes[bytes.indexOf("zzTabc") + 1] = 0;
+    const body = bytes.subarray(0, -20);
+    writeFileSync(index, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+    const s = await started(dir, { backend, paths: dir, gitTracked: true });
+    writeFileSync(join(dir, "gen", "t.ts"), "2");
+    writeFileSync(join(dir, "x.log"), "2");
+    expect(await s.events()).toEqual([]);
+  });
 
   it("reports nothing new for a file the caller lists when git stops or starts tracking it, beside a forced add it creates", async () => {
     const dir = ignoringRepo();
