@@ -128,7 +128,7 @@ namespace fast_fs_hash {
       }
       options.fromNothing = options.side == GitDiffSide::INDEX && !options.mergeBase;  // git fails on a merge base
       if (options.from.empty()) {
-        return options.fromNothing;
+        return options.fromNothing && objects.store->readsEmptyTree();  // git reads it, through what replaces objects
       }
       // git diff --cached of no revision takes the empty tree where it finds no object for HEAD (add_head_to_pending)
       if (options.fromNothing && objects.id(options.from, oid)) {

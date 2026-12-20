@@ -463,10 +463,9 @@ namespace fast_fs_hash {
         return true;
       }
       const std::string & folder = *storage.folder;
+      // A folder that is a file is kept: git reads no ref in it, HEAD as none, and fails on its packed-refs
       const auto opened = [&settings](const std::string & named) {
-        std::string refs = settings.reads.followed(named);
-        const GitFileStamp entry = settings.reads.entry(refs);
-        return entry.present && !entry.folder() ? std::string() : refs;
+        return settings.reads.followed(named);
       };
       if (!folder.empty()) {
         settings.listed = opened(git_path_from_(place.commonDir, folder));

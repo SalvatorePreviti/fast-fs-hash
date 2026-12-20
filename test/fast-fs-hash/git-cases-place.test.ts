@@ -1077,6 +1077,25 @@ describe("GitRepository where the environment names another repository's parts",
     await cases.expectTracked(own, {}, { env });
   });
 
+  it.runIf(gitIs(56))("answers as before the first commit where a ref storage's folder is a file, as git", async () => {
+    const dir = cases.repo({ f: "1\n" });
+    cases.puts(dir, { f: "2\n", u: "u\n" });
+    const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${dir}/.git/HEAD` };
+    const repository = cases.repository(dir, env);
+    // HEAD is none to git: the index is all added; its packed-refs, in no folder, fails each read of the refs
+    expect(await cases.expectChanges(dir, undefined, { env })).toEqual(["AM f", "?? u"]);
+    const [tree] = await cases.expectWorktrees(dir, env);
+    expect(tree).toMatchObject({ head: null, branch: null, detached: true });
+    expect(await cases.expectRevisions(dir, ["HEAD", "main"], env)).toEqual([null, null]);
+    expect([await cases.refList(dir, "", env), repository.refListSync()]).toEqual([null, null]);
+    // the empty tree git diff --cached starts from is read through the replacements, which are refs
+    expect(await cases.expectDiff(dir, { to: INDEX }, { env })).toBeNull();
+    const unreplaced = { ...env, GIT_NO_REPLACE_OBJECTS: "1" };
+    const said = await cases.ask(dir, ["diff", "--cached", "--raw", "--no-abbrev", "-z"], unreplaced);
+    expect(said?.toString()).toMatch(/ A\0f\0$/);
+    expect(cases.repository(dir, unreplaced).diffSync({ to: INDEX })?.toString()).toBe(said?.toString());
+  });
+
   it.runIf(gitIs(56))("answers nothing for a ref storage git does not know", async () => {
     const dir = cases.repo(FILES);
     for (const storage of ["", "FILES", "no-such", `files:${dir}/.git`]) {

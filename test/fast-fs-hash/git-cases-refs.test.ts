@@ -206,6 +206,32 @@ describe.each(FORMATS)("GitRepository's refs, %s", (_name, init) => {
   });
 });
 
+describe("GitRepository's refs where packed-refs is there but does not read", () => {
+  const makers: [kind: string, make: (path: string) => void][] = [["a folder", (path) => mkdirSync(path)]];
+  if (!isWindows && process.getuid?.() !== 0) {
+    makers.push(["unreadable", (path) => writeFileSync(path, "", { mode: 0 })]);
+  }
+  it.each(makers)("fails as git wherever a lookup reaches it, %s, and answers where none does", async (_kind, make) => {
+    const { dir, one } = twoCommits();
+    cases.git(dir, "pack-refs", "--all");
+    cases.git(dir, "update-ref", "refs/heads/loose", one);
+    rmSync(`${dir}/.git/packed-refs`);
+    make(`${dir}/.git/packed-refs`);
+    const repository = cases.repository(dir);
+    // HEAD leads to main, packed: git dies reading the file, where ours is only git's to tell
+    expect(await cases.ask(dir, ["rev-parse", "HEAD"])).toBeNull();
+    expect(cases.failure).toMatch(/couldn't read .*packed-refs/);
+    expect(repository.resolveSync(["HEAD", "main", "loose"])).toEqual([undefined, undefined, undefined]);
+    expect(await cases.refList(dir, "")).toBeNull();
+    expect(repository.refListSync()).toBeNull();
+    await cases.expectChanges(dir);
+    await cases.expectWorktrees(dir);
+    // The difference GitRepository's class JSDoc leaves: a full name found loose answers, where git reads on and dies
+    expect(await cases.ask(dir, ["rev-parse", "refs/heads/loose"])).toBeNull();
+    expect(repository.resolveSync(["refs/heads/loose"])).toEqual([one]);
+  });
+});
+
 describe.runIf(gitIs(45))("GitRepository's refs in a reftable", () => {
   it("read a table for each write, deletions over older ones, and files beside that are none", async () => {
     const { dir, one, two } = twoCommits("--ref-format=reftable");
