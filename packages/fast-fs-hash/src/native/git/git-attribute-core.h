@@ -123,15 +123,18 @@ namespace fast_fs_hash {
    * each folder's file from the path's folder up to the top, then `outer_` from its last to its first. */
   class GitAttributeValues : NonCopyable {
    public:
-    /** `top`: the work tree's as the paths asked spell it. */
+    /** `top`: the work tree's as the paths asked spell it; `tree`: false where there is none, whose folders' files git
+     *  then reads none of (`top` empty). */
     GitAttributeValues(
       GitRepository & repository,
       const GitSettings & settings,
       const std::string & top,
       GitInIndex inIndex,
-      std::vector<std::string_view> names
+      std::vector<std::string_view> names,
+      bool tree = true
     ) :
       top_(top),
+      tree_(tree),
       config_(settings.config),
       inIndex_(std::move(inIndex)),
       asked_(names.size()),
@@ -276,7 +279,7 @@ namespace fast_fs_hash {
       this->key_.assign(path, 0, len).append("/.gitattributes");
       const auto [it, added] = this->folders_.try_emplace(this->key_);
       std::string & text = it->second.text;
-      const bool read = added && git_read_file_(this->key_, text, true);
+      const bool read = added && this->tree_ && git_read_file_(this->key_, text, true);
       if (added && (!read || text.size() >= GIT_RULES_SIZE)) {
         const std::string name = this->key_.substr(this->top_.size() + 1);
         if (read) {
@@ -361,6 +364,7 @@ namespace fast_fs_hash {
 
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its query's stack only
     const std::string & top_;
+    bool tree_;  // folders' files are read
     const GitConfig & config_;
     GitInIndex inIndex_;
     size_t asked_;  // the first slots

@@ -343,10 +343,12 @@ namespace fast_fs_hash {
     }
     // git reads the index's copy of a .gitattributes where it reads the index; between two revisions it reads none.
     const bool indexed = options.side != GitDiffSide::REVISION;
-    if (!objects.settings->hasTree() || (indexed && !objects.readIndex(repository, options.indexFile))) {
+    const bool tree = objects.settings->hasTree();  // else git reads attributes of no folder (a bare repository)
+    if (indexed && (!tree || !objects.readIndex(repository, options.indexFile))) {
       return out;
     }
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL);
+    const std::shared_ptr<const GitSettings> settings =
+      repository.openWhole(GitConfigFiles::ALL, git_diff_command_(options));
     if (settings == nullptr) {
       return out;
     }
@@ -354,6 +356,7 @@ namespace fast_fs_hash {
     // the last one set of each
     struct Driver {
       Content binary = Content::AUTO;
+      bool told = false;  // binary is set: a system config read before cannot change it
       bool otherAlgorithm = false;
     };
     std::unordered_map<std::string_view, Driver> drivers;
@@ -368,18 +371,21 @@ namespace fast_fs_hash {
       const std::string text = value.value_or(std::string());
       if (name == "binary") {
         const std::optional<bool> truth = git_config_truth_(value);
-        drivers[rest.substr(0, dot)].binary = !truth ? Content::AUTO : *truth ? Content::BINARY : Content::TEXT;
+        Driver & driver = drivers[rest.substr(0, dot)];
+        driver.binary = !truth ? Content::AUTO : *truth ? Content::BINARY : Content::TEXT;
+        driver.told = true;
       } else if (name == "algorithm") {
         drivers[rest.substr(0, dot)].otherAlgorithm =
           !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
       }
     }
-    const std::string & top = settings->top;
+    const bool systemKnown = repository.systemKnown();
+    const std::string top = tree ? settings->top : std::string();
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
       return indexed ? copies.copy(objects.index.copyOf(name), name, text) : GitIndexCopy::NONE;
     };
-    GitAttributeValues values(repository, *settings, top, inIndex, {"diff"});
+    GitAttributeValues values(repository, *settings, top, inIndex, {"diff"}, tree);
     for (size_t i = 0; i < names.size(); ++i) {
       if (values.resolve(top + "/" + names[i])) {
         const std::string_view state = values.state(0);
@@ -390,12 +396,14 @@ namespace fast_fs_hash {
         const bool unset = is == GIT_ATTRIBUTE_UNSET.data();
         // a driver only for a value: set, unset and unspecified name none, whatever a driver of their text says
         const auto driver = is == nullptr || set || unset || unspecified ? drivers.end() : drivers.find(state);
-        out[i] = set                ? Content::TEXT
-          : unset                   ? Content::BINARY
-          : unspecified             ? Content::AUTO
-          : is == nullptr           ? Content::UNKNOWN
-          : driver == drivers.end() ? Content::AUTO  // a driver that does not say
-                                    : driver->second.binary;
+        out[i] = set      ? Content::TEXT
+          : unset         ? Content::BINARY
+          : unspecified   ? Content::AUTO
+          : is == nullptr ? Content::UNKNOWN
+          : driver == drivers.end() || !driver->second.told
+          ? (systemKnown ? Content::AUTO
+                         : Content::UNKNOWN)  // a driver that does not say, but where a system config may
+          : driver->second.binary;
         if (otherAlgorithm != nullptr) {
           (*otherAlgorithm)[i] =
             out[i] == Content::UNKNOWN || (driver != drivers.end() && driver->second.otherAlgorithm);

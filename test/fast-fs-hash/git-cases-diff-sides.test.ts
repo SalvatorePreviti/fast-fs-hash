@@ -1,4 +1,4 @@
-import { readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { GitDiffOptions } from "fast-fs-hash";
@@ -141,6 +141,48 @@ describe("GitRepository.diff against the work tree: a submodule's text", () => {
     expect((await every(dir, { to: INDEX }))[2]).toMatch(/\x001\t1\ts\0$/);
     cases.puts(dir, { "s/x": "1\n" });
     expect((await every(dir))[2]).toMatch(/\x001\t1\ts\0$/);
+  });
+});
+
+describe("GitRepository.diff: what it reads to judge content", () => {
+  it("reads attributes of no folder where there is no work tree: a bare repository, or one asked from inside its .git", async () => {
+    const dir = cases.repo({ "a.c": "1\n2\n", "t.txt": "1\n" });
+    cases.puts(dir, { "a.c": "1\n3\n", "t.txt": "2\n", ".gitattributes": "*.c -diff\n" });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-qm", "2");
+    const bare = `${dir}-bare`;
+    cases.git(cases.dir, "clone", "-q", "--bare", dir, bare);
+    for (const root of [bare, `${dir}/.git`]) {
+      expect((await every(root, { from: "HEAD~1", to: "HEAD" }))[2], root).toBe(
+        "1\t0\t.gitattributes\x001\t1\ta.c\x001\t1\tt.txt\0",
+      );
+      mkdirSync(`${root}/info`, { recursive: true });
+      writeFileSync(`${root}/info/attributes`, "*.txt -diff\n");
+      expect((await every(root, { from: "HEAD~1", to: "HEAD" }))[2], root).toBe(
+        "1\t0\t.gitattributes\x001\t1\ta.c\0-\t-\tt.txt\0",
+      );
+      await every(root, { from: "HEAD~1", to: "HEAD", renames: true });
+    }
+  });
+
+  it("has no answer where a driver an attribute names may be set in a system config it cannot tell", async () => {
+    const dir = cases.repo({
+      "a.x": "1\r\n2\r\n3\r\n4\r\n5\r\n",
+      "a.y": "1\r\n2\r\n3\r\n4\r\n5\r\n",
+      ".gitattributes": "*.x diff=foo\n*.y diff\n",
+    });
+    for (const name of ["a.x", "a.y"]) {
+      rmSync(join(dir, name));
+    }
+    cases.puts(dir, { "b.x": "1\r\n2\r\n3\r\n4\r\n6\r\n" });
+    cases.git(dir, "add", "-A");
+    const unknown = { ...cases.env, PATH: "", GIT_CONFIG_NOSYSTEM: undefined }; // no git there to tell its prefix
+    const told = (await every(dir, { renames: true }))[0];
+    expect(told).toMatch(/ R\d+\0a\.x\0b\.x\0/);
+    expect(cases.repository(dir, unknown).diffSync({ renames: true })).toBeNull();
+    cases.git(dir, "config", "diff.foo.binary", "false"); // a later file than the system's says
+    await every(dir, { renames: true });
+    expect(cases.repository(dir, unknown).diffSync({ renames: true })?.toString()).toBe(told);
   });
 });
 
