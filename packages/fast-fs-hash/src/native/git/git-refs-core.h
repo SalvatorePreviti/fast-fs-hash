@@ -585,42 +585,37 @@ namespace fast_fs_hash {
       for (std::vector<std::string> folders{directory}; !folders.empty();) {
         const std::string folder = std::move(folders.back());
         folders.pop_back();
-        this->list_(folder, folders, out);
-      }
-    }
-
-    /** walk_()'s refs of `directory` itself; the folders in it are added to `folders`. */
-    void list_(const std::string & directory, std::vector<std::string> & folders, std::vector<Own> & out) {
-      std::string path = git_ref_per_worktree_(directory) ? this->homes_.own : this->homes_.shared;
-      path.append("/").append(directory);
-      path.pop_back();
-      const bool top = this->linked_() && directory == "refs/";
-      const bool listed = git_each_entry_(path, [&](const std::string & entry, bool isFolder) {
-        if (entry.starts_with('.') || entry.ends_with(".lock")) {
-          return;
-        }
-        std::string name = entry;
-        if (!this->composer_.compose(name)) {
-          this->failed_ = true;
-        }
-        name.insert(0, directory);
-        if (isFolder) {
-          name += '/';
-          if (!(top && git_ref_per_worktree_(name))) {
-            folders.push_back(std::move(name));
+        std::string path = git_ref_per_worktree_(folder) ? this->homes_.own : this->homes_.shared;
+        path.append("/").append(folder);
+        path.pop_back();
+        const bool top = this->linked_() && folder == "refs/";
+        const bool listed = git_each_entry_(path, [&](const std::string & entry, bool isFolder) {
+          if (entry.starts_with('.') || entry.ends_with(".lock")) {
+            return;
           }
-          return;
+          std::string name = entry;
+          if (!this->composer_.compose(name)) {
+            this->failed_ = true;
+          }
+          name.insert(0, folder);
+          if (isFolder) {
+            name += '/';
+            if (!(top && git_ref_per_worktree_(name))) {
+              folders.push_back(std::move(name));
+            }
+            return;
+          }
+          bool elsewhere = false;
+          GitRefValue value = this->loose_(path + "/" + entry, elsewhere);
+          if (value.kind != GitRefValue::Kind::ABSENT) {
+            out.emplace_back(std::move(name), std::move(value));
+          }
+        });
+        if (top) {
+          folders.insert(folders.end(), {"refs/worktree/", "refs/bisect/", "refs/rewritten/"});
         }
-        bool elsewhere = false;
-        GitRefValue value = this->loose_(path + "/" + entry, elsewhere);
-        if (value.kind != GitRefValue::Kind::ABSENT) {
-          out.emplace_back(std::move(name), std::move(value));
-        }
-      });
-      if (top) {
-        folders.insert(folders.end(), {"refs/worktree/", "refs/bisect/", "refs/rewritten/"});
+        this->failed_ = this->failed_ || !listed;
       }
-      this->failed_ = this->failed_ || !listed;
     }
 
     /** Whether a loose ref found at or below `name` bears it: false where the disk matches a part of it in other
