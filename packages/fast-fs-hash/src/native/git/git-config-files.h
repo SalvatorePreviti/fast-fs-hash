@@ -1406,12 +1406,18 @@ namespace fast_fs_hash {
     return reads.followed(commonDir).empty();
   }
 
-  /** The git directory and common directory of the work tree `top`; `.git` is the first asked of `reads`. */
-  inline void git_top_dirs_(const std::string & top, GitReads & reads, std::string & gitDir, std::string & commonDir) {
+  /** The git directory and common directory of the work tree `top`; `.git` is the first asked of `reads`.
+   *  `oversized`: set where the .git file is too large for git, before the commondir is read. */
+  inline void git_top_dirs_(
+    const std::string & top, GitReads & reads, std::string & gitDir, std::string & commonDir, bool * oversized = nullptr
+  ) {
     gitDir = top + "/.git";
     // A folder nearly always, which a stat tells in a fraction of an open's time
     if (!reads.entry(gitDir).folder()) {
       gitDir = git_named_dir_(gitDir, reads);
+    }
+    if (oversized != nullptr) {
+      *oversized = reads.large();
     }
     commonDir = git_common_dir_(gitDir, reads);
   }
@@ -1428,16 +1434,17 @@ namespace fast_fs_hash {
     GitReads reads;
     std::string gitDir;
     std::string commonDir;
-    git_top_dirs_(folder, reads, gitDir, commonDir);
+    bool oversized = false;
+    git_top_dirs_(folder, reads, gitDir, commonDir, &oversized);
     std::string text;
-    if (git_stamp_(git, false).present && !reads.large() && !git_read_file_(git, text, false, nullptr)) {
+    if (git_stamp_(git, false).present && !oversized && !git_read_file_(git, text, false, nullptr)) {
       return GitNested::YES;  // git errs on this side, but not of one too large
     }
     std::string head;
     if (!git_is_head_(gitDir + "/HEAD", reads, head)) {
       return GitNested::NO;
     }
-    if (reads.large() && gitDir != git) {
+    if (reads.large() && !oversized) {
       return GitNested::FAILS;  // its commondir git cannot read
     }
     if (!git_has_stores_(commonDir + "/objects", commonDir + "/refs", reads)) {
