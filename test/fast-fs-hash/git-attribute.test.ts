@@ -566,6 +566,15 @@ describe("GitRepository.attribute", () => {
       ).toEqual(states);
       expect(ask(dir, paths, "x", env), named).toEqual(states);
     }
+    // a reflog too short for the name: git ends itself over it
+    const ended = {
+      ...envOf(dir),
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "attr.tree",
+      GIT_CONFIG_VALUE_0: "HEAD@{5}",
+    };
+    expect(askGitSync(dir, ["check-attr", "x", "--", "a"], { env: ended }).code).not.toBe(0);
+    expect(ask(dir, ["a"], "x", ended)).toEqual([null]);
     appendFileSync(join(dir, ".git", "config"), "[attr]\n\ttree\n");
     expect(askGitSync(dir, ["check-attr", "x", "--", "a"], { env: envOf(dir) }).code).not.toBe(0);
     expect(ask(dir, ["a"], "x")).toEqual([null]);

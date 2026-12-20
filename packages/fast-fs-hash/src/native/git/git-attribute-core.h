@@ -311,7 +311,8 @@ namespace fast_fs_hash {
     }
 
     /** Opens the tree attr.tree names, if any, which the folders' files are then read from (attr.c
-     *  compute_default_attr_source): one naming nothing is as none; false where only git can tell. */
+     *  compute_default_attr_source): one naming nothing is as none; false where git fails on the name or only git can
+     *  tell. */
     bool openTree_(GitRepository & repository, const GitSettings & settings) {
       if (!settings.config.attrTree) {
         return true;
@@ -328,7 +329,7 @@ namespace fast_fs_hash {
       if (found != GitFound::YES) {
         this->treeRevisions_.reset();
       }
-      return found != GitFound::UNTOLD;
+      return found != GitFound::UNTOLD && found != GitFound::ENDED;  // git ends itself over the name
     }
 
     /** The text of key_'s file in attr.tree's tree into `text`, as git reads a blob's (attr.c read_attr_from_blob):
