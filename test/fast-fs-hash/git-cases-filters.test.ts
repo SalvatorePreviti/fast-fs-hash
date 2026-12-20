@@ -646,6 +646,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   const noCommand = { "filter.x.clean": "", "filter.x.required": "true" };
   const gives = { "filter.x.process": processOf("abort") }; // up at b, upper case before
 
+  const FOUR = "ONE\nTWO\nTHREE\nFOUR\n";
   const TEN = Array.from({ length: 10 }, (_, i) => `LINE ${i}\n`).join("");
   const longer = `${TEN.toLowerCase()}more\n`; // renamed from it, once in upper case
 
@@ -754,6 +755,18 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       { a: ["X\n", "X\n", "x\nx\n"], b: ["B\n", "B\n", "b\nb\n"] },
       { ...gives, "diff.orderFile": ".git/order" },
       [[{ format: "numstat" }, "2\t1\tb\x001\t0\ta\0", "a b"]],
+    ],
+    [
+      "reads no file only its stat changed without the refresh, renamed before the program gives up, counted after",
+      { p: [FOUR, null], a: [null, FOUR, `${FOUR.toLowerCase()}five\n`], b: ["BEE\n", "BEE\n", "bee\nbee bee\n"] },
+      { ...gives, "diff.autoRefreshIndex": "false" },
+      [[{ format: "numstat", renames: true }, "1\t0\t\0p\0a\x002\t1\tb\0", "a b"]],
+    ],
+    [
+      "reads no file only its stat changed without the refresh, renamed and counted after the program gave up",
+      { p: [FOUR, null], c: [null, FOUR, `${FOUR.toLowerCase()}five\n`], b: ["BEE\n", "BEE\n", "bee\nbee bee\n"] },
+      { ...gives, "diff.autoRefreshIndex": "false" },
+      [[{ format: "numstat", renames: true }, "2\t1\tb\x005\t4\t\0p\0c\0", "c b"]],
     ],
     [
       "keeps the exact renames of a program that then gives up",

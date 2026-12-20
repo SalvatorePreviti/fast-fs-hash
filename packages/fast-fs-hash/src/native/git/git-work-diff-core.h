@@ -546,13 +546,31 @@ namespace fast_fs_hash {
     /** Whether the lines of `written`, changes in the order git writes them, can be counted, the files there read. */
     bool count_(std::span<const uint32_t> written) {
       std::vector<uint32_t> files;
+      this->counting_ = true;
+      this->asIs_.assign(this->changes_.list.size(), false);
       for (const uint32_t record : written) {
         const auto at = std::ranges::lower_bound(this->files_, record, {}, &File::record);
         if (at != this->files_.end() && at->record == record && !at->counted) {
           files.push_back(static_cast<uint32_t>(at - this->files_.begin()));
         }
+        const GitDiffRecord & held = this->changes_.list[record];
+        if (held.likened && held.disk && held.cleaned != 0) {
+          this->heldAnew_.push_back({.record = record, .before = static_cast<uint32_t>(files.size())});
+        }
       }
-      return this->readFiles_(Step::COUNT, std::move(files));
+      this->readAnew_(0);
+      const bool told = this->readFiles_(Step::COUNT, std::move(files));
+      this->readAnew_(UINT32_MAX);
+      return told;
+    }
+
+    /** Decides of heldAnew_ those git counts before the file of turn `turn` of the count's reads: read as they are,
+     *  where the program that filtered them gave up by then. */
+    void readAnew_(uint32_t turn) {
+      std::erase_if(this->heldAnew_, [this, turn](const HeldAnew & held) {
+        this->asIs_[held.record] = this->outlived_(this->changes_.list[held.record]);
+        return held.before <= turn;
+      });
     }
 
     /** `files`, of files_, read for `step` over the crew, but those a program must tell, by one thread in the order
@@ -573,6 +591,9 @@ namespace fast_fs_hash {
       GitEntryJudge & judge = this->work_.judge(0);
       judge.asks = true;
       const bool told = std::ranges::all_of(this->later_, [&](uint32_t i) {
+        if (this->step_ == Step::COUNT) {
+          this->readAnew_(i);  // git counts each file in turn, those before this one by what it had then
+        }
         return this->readSettled_(judge, this->files_[this->turns_[i]]);
       });
       judge.asks = false;
@@ -633,9 +654,10 @@ namespace fast_fs_hash {
             file, record
           );  // of no size, it is empty to git, which fails at what else it would read there
         }
-        if (st.other || !one || (!file.compared && !converts)) {
+        // Without the refresh git holds no pair against itself to drop a change of the stat alone: it reads none
+        if (st.other || !one || !this->refreshes_ || (!file.compared && !converts)) {
           record.status = git_diff_status_(record.fromMode, mode);
-          return st.other || !one || this->meet_(record, false, st.size);
+          return st.other || !one || !this->refreshes_ || this->meet_(record, false, st.size);
         }
         if (file.lost) {
           return false;
@@ -752,7 +774,11 @@ namespace fast_fs_hash {
       }
       // Read anew once git freed the text it read for its id, holding the file against others: as it is, where the
       // program that filtered it gave up since
-      if (anew && record.likened && this->outlived_(record)) {
+      if (
+        anew &&
+        (this->counting_ ? this->asIs_[&record - this->changes_.list.data()]
+                         : record.likened && this->outlived_(record))
+      ) {
         return this->readAsIs_(path, blob);
       }
       const auto size = static_cast<size_t>(record.size);
@@ -861,6 +887,14 @@ namespace fast_fs_hash {
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
     std::mutex readLock_;  // of later_ and cleanings_, while the crew runs
     std::mutex asIsLock_;  // of judge(0), for readAsIs_ from the threads that count
+    /** A file held for renames, git counting it after `before` of the count's reads. */
+    struct HeldAnew {
+      uint32_t record;
+      uint32_t before;
+    };
+    std::vector<HeldAnew> heldAnew_;  // of count_, not decided yet
+    std::vector<bool> asIs_;  // of count_, by record: git counts it as it is
+    bool counting_ = false;  // count_ ran: asIs_ tells
     Step step_ = Step::COMPARE;
     std::vector<uint32_t> turns_;  // of files_, those read for step_, in git's order
     std::vector<uint32_t> later_;  // of turns_, those a filter's program is to tell
