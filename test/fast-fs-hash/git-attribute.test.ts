@@ -580,7 +580,93 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, ["a"], "x")).toEqual([null]);
   });
 
-  it("follows the environment's own config, and answers null where GIT_ATTR_SOURCE names a tree", () => {
+  it("reads the folders' files from the tree GIT_ATTR_SOURCE names, over attr.tree, and is null where git fails on the name", () => {
+    const dir = tree({});
+    const git = (...args: string[]) => runGit(dir, args, { env: envOf(dir) }).toString();
+    const put = (files: Record<string, string>) => {
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(dir, name)), { recursive: true });
+        writeFileSync(join(dir, name), text);
+      }
+    };
+    const paths = ["a", "sub/s"];
+    put({ a: "1\n", "sub/s": "1\n", ".gitattributes": "a x=head\n", "sub/.gitattributes": "s x=sub\n" });
+    git("add", ".");
+    git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1");
+    put({ ".gitattributes": "a x=disk\n" });
+    put({ ".git/refs/heads/lost": `${"1".repeat(git("rev-parse", "HEAD").trim().length)}\n` });
+    const fromTree = ["head", "sub"];
+    const rows: readonly (readonly [source: string, states: readonly (string | null)[]])[] = [
+      ["HEAD", fromTree],
+      ["HEAD^{tree}", fromTree],
+      ["refs/heads/main", fromTree],
+      [":/c1", fromTree],
+      ["HEAD:sub", ["unspecified", "sub"]], // its own top's file
+      ["HEAD:a", ["unspecified", "unspecified"]], // a blob: no file read from it
+      ["lost", ["unspecified", "unspecified"]], // a commit not there: no file read from it
+      ["nosuch", [null, null]], // git fails, where attr.tree is ignored
+      ["", [null, null]],
+      ["HEAD~1", [null, null]],
+      ["HEAD:nosuch", [null, null]],
+      ["HEAD@{5}", [null, null]],
+    ];
+    for (const [source, states] of rows) {
+      // attr.tree naming nothing is ignored, and GIT_ATTR_SOURCE is read before it
+      for (const env of [
+        { ...envOf(dir), GIT_ATTR_SOURCE: source },
+        {
+          ...envOf(dir),
+          GIT_ATTR_SOURCE: source,
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "attr.tree",
+          GIT_CONFIG_VALUE_0: "nosuch",
+        },
+      ]) {
+        const said = askGitSync(dir, ["check-attr", "x", "--", ...paths], { env });
+        const told = said.out.toString().trimEnd().split("\n");
+        expect(
+          said.code === 0 ? told.map((line) => line.slice(line.lastIndexOf(": ") + 2)) : [null, null],
+          source,
+        ).toEqual(states);
+        expect(ask(dir, paths, "x", env), source).toEqual(states);
+      }
+    }
+  });
+
+  it("answers in a bare repository as git: each path from its git directory, no folder's file but from the tree named", () => {
+    const work = tree({ a: "1\n", "sub/s": "1\n", ".gitattributes": "a x=head\n", "sub/.gitattributes": "s x=sub\n" });
+    runGit(work, ["add", "."], { env: envOf(work) });
+    runGit(work, ["-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1"], { env: envOf(work) });
+    const dir = join(TMP_DIR, `r${dirSeq++}.git`);
+    runGit(TMP_DIR, ["clone", "-q", "--bare", work, dir], { env: envOf(work) });
+    writeFileSync(join(dir, ".gitattributes"), "a x=stray\n"); // in no work tree: never read
+    const paths = ["a", "sub/s"];
+    const bare = (env: Env) => {
+      const said = askGitSync(dir, ["check-attr", "x", "--", ...paths], { env });
+      const told = said.out.toString().trimEnd().split("\n");
+      return said.code === 0 ? told.map((line) => line.slice(line.lastIndexOf(": ") + 2)) : [null, null];
+    };
+    const rows: readonly (readonly [env: Env, states: readonly (string | null)[]])[] = [
+      [envOf(dir), ["unspecified", "unspecified"]],
+      [{ ...envOf(dir), GIT_ATTR_SOURCE: "HEAD" }, ["head", "sub"]],
+      [
+        { ...envOf(dir), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "attr.tree", GIT_CONFIG_VALUE_0: "HEAD" },
+        ["head", "sub"],
+      ],
+      [{ ...envOf(dir), GIT_ATTR_SOURCE: "nosuch" }, [null, null]],
+    ];
+    for (const [env, states] of rows) {
+      expect(bare(env), JSON.stringify(env.GIT_ATTR_SOURCE)).toEqual(states);
+      expect(ask(dir, paths, "x", env), JSON.stringify(env.GIT_ATTR_SOURCE)).toEqual(states);
+    }
+    writeFileSync(join(dir, "info", "attributes"), "a x=info\n");
+    expect(bare(envOf(dir))).toEqual(["info", "unspecified"]);
+    expect(ask(dir, paths, "x")).toEqual(["info", "unspecified"]);
+    expect(ask(dir, paths, "x", { ...envOf(dir), GIT_ATTR_SOURCE: "HEAD" })).toEqual(["info", "sub"]);
+    expect(ask(dir, [join("..", "a")], "x")).toEqual([null]); // outside the git directory
+  });
+
+  it("follows the environment's own config, and answers null where GIT_ATTR_SOURCE names nothing yet", () => {
     const dir = tree({ more: "*.txt x\n" });
     const set = (key: string, value: string) => ({
       ...envOf(dir),

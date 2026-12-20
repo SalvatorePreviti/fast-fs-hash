@@ -607,7 +607,6 @@ describe("GitRepository.changes: what only git can tell", () => {
     [{ GIT_CONFIG_COUNT: "x" }],
     [{ GIT_REFERENCE_BACKEND: "no-such" }],
     [{ GIT_REPLACE_REF_BASE: "refs/other" }],
-    [{ GIT_ATTR_SOURCE: "HEAD" }],
   ])("has no answer in the environment %j", (env) => {
     expect(changed(dir, { folders: ["a"] })).toEqual([""]);
     expect(changed(dir, { folders: ["a"] }, { ...ENV, ...env })).toBeNull();

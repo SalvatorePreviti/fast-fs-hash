@@ -684,6 +684,35 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(repository.diffSync()).toBeNull();
   });
 
+  it("reads the attributes from the tree GIT_ATTR_SOURCE names, and fails as git where it names nothing", async () => {
+    const dir = made({ a: "1\n2\n", b: "1\n", ".gitattributes": "a -diff\n" }, init);
+    cases.git(dir, "tag", "c1");
+    cases.git(dir, "rm", "-q", ".gitattributes");
+    cases.git(dir, "commit", "-q", "-m", "c2");
+    cases.puts(dir, { a: "1\n3\n", b: "2\n" }); // of the same size: git reads them
+    cases.git(dir, "add", "b");
+    const rows: readonly (readonly [source: string, numstat: string | null])[] = [
+      ["c1", "-\t-\ta\x001\t1\tb\0"], // a binary by c1's .gitattributes, on disk no more
+      ["c1^{tree}", "-\t-\ta\x001\t1\tb\0"],
+      ["HEAD", "1\t1\ta\x001\t1\tb\0"],
+      ["nosuch", null],
+      ["", null],
+    ];
+    for (const [source, numstat] of rows) {
+      const asked = { env: { ...cases.env, GIT_ATTR_SOURCE: source } };
+      expect(await cases.expectDiff(dir, { format: "numstat" }, asked), source).toBe(numstat);
+      await cases.expectDiff(dir, { to: INDEX, format: "numstat" }, asked);
+      await cases.expectDiff(dir, { from: "c1", to: "HEAD", format: "hunks" }, asked);
+      await cases.expectChanges(dir, undefined, asked);
+      if (numstat === null) {
+        // git reads a, whose stat is not its entry's, and so fails; b only where its stat is racy
+        expect(cases.repository(dir, asked.env).statusSync([`${dir}/a`])).toEqual(["unknown"]);
+      } else {
+        await cases.expectSame(dir, ["a", "b"], asked.env);
+      }
+    }
+  });
+
   it.skipIf(isWindows)("gives null where only git can tell", async () => {
     const dir = made({ ...texts("a", "b"), "s/c": "c\n" }, init);
     const ask = (env: Record<string, string> = {}, options?: GitDiffOptions) =>
@@ -692,7 +721,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
         .diffSync(options)
         ?.toString() ?? null;
     expect(ask()).toBe("");
-    for (const name of ["GIT_REFERENCE_BACKEND", "GIT_REPLACE_REF_BASE", "GIT_ATTR_SOURCE"]) {
+    for (const name of ["GIT_REFERENCE_BACKEND", "GIT_REPLACE_REF_BASE"]) {
       expect(ask({ [name]: "x" }), name).toBeNull();
     }
     const id = cases.git(dir, "rev-parse", "HEAD");

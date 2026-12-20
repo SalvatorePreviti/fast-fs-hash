@@ -310,11 +310,13 @@ namespace fast_fs_hash {
       return {it->second, added};
     }
 
-    /** Opens the tree attr.tree names, if any, which the folders' files are then read from (attr.c
-     *  compute_default_attr_source): one naming nothing is as none; false where git fails on the name or only git can
-     *  tell. */
+    /** Opens the tree GIT_ATTR_SOURCE, else attr.tree, names, if any, which the folders' files are then read from
+     *  (attr.c compute_default_attr_source): attr.tree naming nothing is as none, GIT_ATTR_SOURCE's is git's death;
+     *  false where git fails on the name or only git can tell. */
     bool openTree_(GitRepository & repository, const GitSettings & settings) {
-      if (!settings.config.attrTree) {
+      const std::optional<std::string> & source = repository.env.attrSource;
+      const std::optional<std::string> & named = source ? source : settings.config.attrTree;
+      if (!named) {
         return true;
       }
       this->treeObjects_ = std::make_unique<GitRepositoryObjects>();
@@ -325,14 +327,14 @@ namespace fast_fs_hash {
         return false;
       }
       this->treeRevisions_ = std::make_unique<GitRevisions>(repository, *this->treeObjects_);
-      const GitFound found = this->treeRevisions_->resolve(*settings.config.attrTree, this->treeOid_.data());
+      const GitFound found = this->treeRevisions_->resolve(*named, this->treeOid_.data());
       if (found != GitFound::YES) {
         this->treeRevisions_.reset();
       }
-      return found != GitFound::UNTOLD && found != GitFound::ENDED;  // git ends itself over the name
+      return found == GitFound::YES || (!source && found != GitFound::UNTOLD && found != GitFound::ENDED);
     }
 
-    /** The text of key_'s file in attr.tree's tree into `text`, as git reads a blob's (attr.c read_attr_from_blob):
+    /** The text of key_'s file in the attributes' tree into `text`, as git reads a blob's (attr.c read_attr_from_blob):
      *  none where that has none; false where only git can tell. */
     bool readFromTree_(std::string & text) {
       std::array<uint8_t, GIT_OID_MAX> oid = this->treeOid_;
@@ -673,7 +675,9 @@ namespace fast_fs_hash {
       return;
     }
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_LS_OTHERS);
-    if (settings == nullptr || !settings->hasTree()) {
+    // A bare repository's paths are git's as given in its git directory, whose folders' files it reads from no index
+    const bool bare = settings != nullptr && !settings->hasTree() && settings->bare();
+    if (settings == nullptr || !(settings->hasTree() || bare)) {
       return;
     }
     const std::string path = repository.indexFile(*settings);
@@ -685,18 +689,25 @@ namespace fast_fs_hash {
     if (path.empty() || !index.read(path, settings->place->gitDir, settings->oidSize(), keep)) {
       return;  // an index it cannot read
     }
-    const std::string & top = settings->spelled;
+    std::string composed = bare ? git_realpath_(settings->place->gitDir) : settings->composed;
+    std::string top = settings->spelled;
+    if (bare) {
+      const std::string real = composed;
+      GitNameComposer(settings->config.precomposeUnicode).compose(composed);
+      top = repository.spelled(real, composed, *settings);
+    }
     GitIndexObjects objects(repository, settings);
     GitAttributeValues values(
       repository,
       *settings,
       top,
       [&](const std::string & file, std::string & text) {
-        return objects.copy(index.copyOf(file), file, text);
+        return bare ? GitIndexCopy::NONE : objects.copy(index.copyOf(file), file, text);
       },
-      {name}
+      {name},
+      !bare
     );
-    GitAskedPaths asked = settings->askedPaths();
+    GitAskedPaths asked(composed, top, settings->config.ignoreCase == 1, settings->config.precomposeUnicode);
     for (size_t i = 0; i < paths.size(); ++i) {
       bool folder = git_cut_slash_(paths[i]);
       if (!asked.take(paths[i])) {

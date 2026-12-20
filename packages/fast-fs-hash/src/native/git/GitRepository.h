@@ -136,6 +136,12 @@ namespace fast_fs_hash {
     /** Whether there is a work tree to look into, by this config. `/` never is one, as for git_work_tree_tops. */
     bool hasTree() const noexcept { return this->top.size() > 1 && !this->gone && !this->apart; }
 
+    /** Whether git takes the repository for a bare one (is_bare_repository), by this config: it then reads no work
+     *  tree, and takes a path given as it is, from its git directory. */
+    bool bare() const noexcept {
+      return this->top.empty() && !this->place->named && this->entries.bare.value_or(this->place->treeless);
+    }
+
     /** The folder git is in once started: the work tree's top when that holds the one it is started in, else this one,
      *  which only a command on the work tree leaves. */
     const std::string & startedIn() const {
@@ -244,6 +250,12 @@ namespace fast_fs_hash {
     void unreplacing(const GitFileStamp & stamp) {
       const std::scoped_lock lock(this->unreplacingMutex_);
       this->unreplacing_ = stamp;
+    }
+
+    /** spell_ of `top` for one call, its reads its own. */
+    std::string spelled(const std::string & top, const std::string & composed, const GitSettings & settings) const {
+      GitReads reads;
+      return this->spell_(top, composed, settings, reads);
     }
 
    private:
@@ -363,7 +375,7 @@ namespace fast_fs_hash {
       if (files == GitConfigFiles::ALL) {
         settings->composed = settings->top;
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
-        settings->spelled = this->spell_(*settings);
+        settings->spelled = this->spell_(settings->top, settings->composed, *settings, settings->reads);
         settings->rules = std::make_shared<GitIgnoreRules>(
           settings->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
         );
@@ -689,16 +701,18 @@ namespace fast_fs_hash {
       return (!place.treeless || config.takesBare(folder)) && (own || config.names(folder, place.root));
     }
 
-    /** The top as the folder asked spells it, whose paths a caller gives, where git finds it on that one's way; else
-     * its own name. */
-    std::string spell_(GitSettings & settings) const {
-      const std::string & top = settings.top;
+    /** `top` (its links followed; `composed` as git compares paths to it) as the folder asked spells it, whose paths a
+     *  caller gives, where git finds it on that one's way; else its own name. */
+    std::string spell_(
+      const std::string & top, const std::string & composed, const GitSettings & settings, GitReads & reads
+    ) const {
       if (top.empty() || watch_root_covers(top, this->asked)) {
         return top;
       }
       std::string folder = this->asked;
-      folder.resize(settings.askedPaths().topOn(folder));
-      return !folder.empty() && settings.reads.folder(folder) == top ? folder : top;
+      const GitConfig & config = settings.config;
+      folder.resize(GitAskedPaths(composed, top, config.ignoreCase == 1, config.precomposeUnicode).topOn(folder));
+      return !folder.empty() && reads.folder(folder) == top ? folder : top;
     }
 
     std::once_flag systemOnce_;
@@ -729,7 +743,7 @@ namespace fast_fs_hash {
     out.top = settings->top;
     out.gitDir = git_realpath_(place.gitDir);
     out.commonDir = place.linked ? git_realpath_(place.commonDir) : out.gitDir;
-    out.bare = out.top.empty() && !place.named && settings->entries.bare.value_or(place.treeless);
+    out.bare = settings->bare();
     out.sha256 = settings->config.sha256;
     return true;
   }

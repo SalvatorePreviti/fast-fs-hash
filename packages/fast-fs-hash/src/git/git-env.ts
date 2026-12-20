@@ -83,14 +83,6 @@ export function programEnv(env: GitVariables): true | string[] {
   return variables;
 }
 
-/** What a repository's methods take from the environment. Where git would read what is not read here, or fail, a flag
- *  says so: the methods it touches have no answer. */
-export interface GitRepositoryEnv {
-  readonly native: NativeGitRepositoryEnv;
-  /** `GIT_ATTR_SOURCE`: a file's attributes are read from a tree. */
-  readonly attributesElsewhere: boolean;
-}
-
 function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
   const commonDir = env.GIT_COMMON_DIR;
   const configFile = env.GIT_CONFIG;
@@ -106,8 +98,10 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
   const noReplace = env.GIT_NO_REPLACE_OBJECTS;
   const replaceBase = noReplace === undefined ? env.GIT_REPLACE_REF_BASE : null;
   const pathspecs = pathspecsOf(env);
+  const attrSource = env.GIT_ATTR_SOURCE;
   const places = commonDir ?? configFile ?? refStorage ?? objects ?? alternates ?? graftFile ?? shallowFile;
-  const set = places ?? sameName ?? noReplace ?? replaceBase ?? pathspecs ?? dateNow ?? otherOwner ?? sudoUser;
+  const set =
+    places ?? sameName ?? noReplace ?? replaceBase ?? pathspecs ?? attrSource ?? dateNow ?? otherOwner ?? sudoUser;
   return set === undefined
     ? undefined
     : {
@@ -121,24 +115,23 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
         shallowFile,
         replaceBase,
         pathspecs,
+        attrSource,
         dateNow,
         otherOwner,
         sudoUser,
       };
 }
 
-export function gitRepositoryEnv(env: GitVariables): GitRepositoryEnv {
+/** What a repository's methods take from the environment. */
+export function gitRepositoryEnv(env: GitVariables): NativeGitRepositoryEnv {
   return {
-    native: {
-      ...gitEnv(env),
-      gitDir: env.GIT_DIR,
-      workTree: env.GIT_WORK_TREE,
-      pwd: env.PWD,
-      indexFile: env.GIT_INDEX_FILE,
-      timeZone: env.TZ,
-      characters: env.LC_ALL || env.LC_CTYPE || env.LANG || undefined,
-      rare: rareEnv(env),
-    },
-    attributesElsewhere: env.GIT_ATTR_SOURCE !== undefined,
+    ...gitEnv(env),
+    gitDir: env.GIT_DIR,
+    workTree: env.GIT_WORK_TREE,
+    pwd: env.PWD,
+    indexFile: env.GIT_INDEX_FILE,
+    timeZone: env.TZ,
+    characters: env.LC_ALL || env.LC_CTYPE || env.LANG || undefined,
+    rare: rareEnv(env),
   };
 }

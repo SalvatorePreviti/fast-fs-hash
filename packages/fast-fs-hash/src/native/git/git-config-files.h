@@ -115,6 +115,7 @@ namespace fast_fs_hash {
     std::optional<std::string> replaceBase = "refs/replace/";  // GIT_REPLACE_REF_BASE; none: nothing is replaced
     std::optional<std::string> graftFile;  // GIT_GRAFT_FILE
     std::optional<std::string> shallowFile;  // GIT_SHALLOW_FILE
+    std::optional<std::string> attrSource;  // GIT_ATTR_SOURCE: the tree the folders' attributes are read from
     std::string configSystemFile;  // GIT_CONFIG_SYSTEM, when hasConfigSystemFile
     bool hasConfigSystemFile = false;
     bool noSystem = false;  // GIT_CONFIG_NOSYSTEM

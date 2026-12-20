@@ -13,6 +13,7 @@ import type {
   NativeGitInfo,
   NativeGitLog,
   NativeGitRepository,
+  NativeGitRepositoryEnv,
   NativeGitShortIdArgs,
   NativeGitRevisions,
   NativeGitTrackedArgs,
@@ -21,7 +22,7 @@ import type {
 } from "../core/init-native";
 import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
-import type { GitRepositoryEnv, GitVariables } from "./git-env";
+import type { GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
 import { linesOf, refListOf, refsOf, worktreesOf } from "./git-records";
 import type {
@@ -401,7 +402,7 @@ export class GitRepository {
   readonly #variables: GitVariables | undefined;
   readonly #revalidate: boolean;
   readonly #filters: boolean;
-  #env: GitRepositoryEnv;
+  #env: NativeGitRepositoryEnv;
   #native: NativeGitRepository;
   /** Whether {@link #native} has the environment a filter's program gets. */
   #given = false;
@@ -427,7 +428,7 @@ export class GitRepository {
   }
 
   #create(): NativeGitRepository {
-    return gitRepositoryCreate(this.root, this.#env.native, this.#revalidate, this.#filters);
+    return gitRepositoryCreate(this.root, this.#env, this.#revalidate, this.#filters);
   }
 
   /** What `call` answers, asked again where a filter's program must tell a file: few repositories have one, so its
@@ -481,18 +482,12 @@ export class GitRepository {
    * follow. A filter's program that gives up (`status=abort`) does so for the path it was asked alone.
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
-    const names = paths.map(askedPath);
-    return this.#env.attributesElsewhere
-      ? names.map(() => "unknown")
-      : statusesOf(await this.#ask(gitStatus, names, options?.ignored ?? false));
+    return statusesOf(await this.#ask(gitStatus, paths.map(askedPath), options?.ignored ?? false));
   }
 
   /** {@link status} on the JS thread. */
   public statusSync(paths: readonly string[], options?: GitStatusOptions): GitFileStatus[] {
-    const names = paths.map(askedPath);
-    return this.#env.attributesElsewhere
-      ? names.map(() => "unknown")
-      : statusesOf(this.#askSync(gitStatusSync, names, options?.ignored ?? false));
+    return statusesOf(this.#askSync(gitStatusSync, paths.map(askedPath), options?.ignored ?? false));
   }
 
   /**
@@ -503,26 +498,24 @@ export class GitRepository {
    * (no `/` at its end) the index's entry there decides, a gitlink's or else a folder's, and with no entry, as for a
    * folder asked with its `/`, it is a gitlink where it is a repository with a commit.
    * `null` where only git can tell: a path outside the work tree, `builtin_objectmode` of a path git cannot stat (none
-   * there, the top), a `.gitattributes` read from the index that cannot be read there, `GIT_ATTR_SOURCE`
-   * (`builtin_objectmode` too), or a `core.attributesFile` git cannot expand. As git, it reads from
-   * the index a `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index holds as one
-   * entry the one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On Windows also where
-   * no line nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not
-   * looked for there. For every path where a config file cannot be read or parsed, or has an include only git can
-   * follow.
+   * there, the top), a `.gitattributes` read from the index that cannot be read there, a `GIT_ATTR_SOURCE` that names
+   * no tree-ish git resolves (git fails), or a `core.attributesFile` git cannot expand. As git, the folders' files are
+   * read from the tree `GIT_ATTR_SOURCE`, else `attr.tree`, names. In a bare repository a path is taken from its git
+   * directory, as git takes one given there, and no folder's file is read but from that tree; `builtin_objectmode` is
+   * `null` there. Else, as git, it reads from the index a `.gitattributes` that does not open: in a conflict our
+   * side's, in a folder a sparse index holds as one entry the one of its tree, as git 2.43 and later, where
+   * {@link tracked} can read such a tree. On Windows also where no line nearer than the system's attributes file
+   * decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every path where a config file
+   * cannot be read or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
-    const decides = this.#env.attributesElsewhere;
-    const states = await gitAttribute(this.#native, decides ? [] : paths.map(askedPath), name);
-    return decides ? paths.map(() => null) : states;
+    return gitAttribute(this.#native, paths.map(askedPath), name);
   }
 
   /** {@link attribute} on the JS thread. */
   public attributeSync(paths: readonly string[], name: string): (string | null)[] {
-    const decides = this.#env.attributesElsewhere;
-    const states = gitAttributeSync(this.#native, decides ? [] : paths.map(askedPath), name);
-    return decides ? paths.map(() => null) : states;
+    return gitAttributeSync(this.#native, paths.map(askedPath), name);
   }
 
   /**
@@ -622,7 +615,8 @@ export class GitRepository {
    *   index's blob of a changed file replaced under `core.sparseCheckout`, or, of a file with CRLF line ends, a
    *   `diff` attribute as for {@link diff};
    * - `HEAD`, its commit or a tree does not read;
-   * - the environment sets `GIT_ATTR_SOURCE` or, with `renames`, a `GIT_BASENAME_FACTOR` that is not 0 to 100;
+   * - an attribute is read where `GIT_ATTR_SOURCE` names no tree-ish git resolves, or with `renames` the environment
+   *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a
    *   `prefix:` that goes past its first wildcard or stands with `icase`, which are not covered;
    * - untracked files are asked for by a pathspec left with an empty part (`:(top)a//b`) and the folder before that
@@ -766,7 +760,8 @@ export class GitRepository {
    *   git's install folder; or the last names no file git reads, where a change is found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
    * - an object is missing (a partial clone) or damaged, or the list itself is over 512 MiB;
-   * - the environment sets `GIT_ATTR_SOURCE` or, with `renames`, a `GIT_BASENAME_FACTOR` that is not 0 to 100;
+   * - an attribute is read where `GIT_ATTR_SOURCE` names no tree-ish git resolves, or with `renames` the environment
+   *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - against the index or the work tree under `core.sparseCheckout`, lines are counted, or deleted files compared
    *   with added ones for `renames`, where the blob the index has of a changed file is replaced;
    * - a name in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, or is absolute in a
@@ -1018,7 +1013,7 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const [folders, pathspecs] = askedOf(options);
-    return this.#env.attributesElsewhere ? null : [untracked, folders, options?.renames ?? false, pathspecs];
+    return [untracked, folders, options?.renames ?? false, pathspecs];
   }
 
   #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
@@ -1035,7 +1030,7 @@ export class GitRepository {
     }
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
-    if (this.#env.attributesElsewhere || from === "") {
+    if (from === "") {
       return null;
     }
     const revision = typeof to === "string" ? to : undefined;
