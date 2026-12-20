@@ -44,7 +44,13 @@ namespace fast_fs_hash {
       }
       this->revisions_ = std::make_unique<GitRevisions>(repository, this->opened_);
       this->repository_ = &repository;
+      this->command_ = command;
       return true;
+    }
+
+    /** The whole config, null where git fails on it for the command opened. */
+    std::shared_ptr<const GitSettings> whole() const {
+      return this->repository_->openWhole(GitConfigFiles::ALL, this->command_);
     }
 
     GitRepository & repository() const noexcept { return *this->repository_; }
@@ -95,6 +101,7 @@ namespace fast_fs_hash {
     GitRepository * repository_ = nullptr;  // open()'s
     GitRepositoryObjects opened_;
     std::unique_ptr<GitRevisions> revisions_;
+    uint16_t command_ = 0;
   };
 
   /** A query on an open repository, its arguments its own: its answer into the string, false where only git can tell.
@@ -154,7 +161,7 @@ namespace fast_fs_hash {
 #ifdef __APPLE__
       // git for macOS composes the names by the whole config (precompose_argv_prefix)
       if (!folders.empty()) {
-        const std::shared_ptr<const GitSettings> settings = git.repository().openWhole(GitConfigFiles::ALL);
+        const std::shared_ptr<const GitSettings> settings = git.whole();
         if (settings == nullptr) {
           return false;
         }

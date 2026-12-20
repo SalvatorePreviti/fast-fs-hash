@@ -613,6 +613,25 @@ describe("a config value git refuses", () => {
     expect(cases.repository(dir).resolveSync(["@{u}", "HEAD"])).toEqual([undefined, id]);
   });
 
+  it("of the user's ends what reads the whole config anyway: named folders of a tree on macOS, work trees ordered by core.ignoreCase", async () => {
+    const [dir] = configured();
+    cases.git(dir, "worktree", "add", "-q", `${dir}-B`);
+    cases.git(dir, "worktree", "add", "-q", `${dir}-a`); // its name sorts before -B but by bytes
+    for (const text of ["[core\n", "[core]\nprecomposeUnicode = maybe\n", "[push]\ndefault = foo\n"]) {
+      writeFileSync(global, text);
+      const repository = cases.repository(dir);
+      expect(await cases.ask(dir, ["worktree", "list"]), text).toBeNull();
+      expect(repository.worktreesSync(), text).toBeNull();
+      expect(await cases.ask(dir, ["ls-tree", "HEAD", "a"]), text).toBeNull();
+      // git for macOS composes the names by the whole config; elsewhere the user's file is not read for it, a cost
+      // held for now
+      expect(repository.treeSync("HEAD", { folders: ["a"] }) === null, text).toBe(process.platform === "darwin");
+    }
+    rmSync(global);
+    expect(cases.repository(dir).worktreesSync()).toHaveLength(3);
+    expect(cases.repository(dir).treeSync("HEAD", { folders: ["a"] })).not.toBeNull();
+  });
+
   it("of a nested repository ends no answer about the paths in it", async () => {
     const [dir] = configured();
     cases.git(dir, "init", "-q", "nested");

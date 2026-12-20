@@ -200,8 +200,11 @@ namespace fast_fs_hash {
       return a.path < b.path;
     };
     if (!std::is_sorted(trees.begin() + 1, trees.end(), byBytes)) {  // the two orders differ: core.ignoreCase decides
-      const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL);
-      if (whole == nullptr || whole->config.ignoreCase != 1) {
+      const std::shared_ptr<const GitSettings> whole = repository.openWhole(GitConfigFiles::ALL, GIT_WORKTREE_LIST);
+      if (whole == nullptr) {
+        return std::nullopt;  // git fails on the config, or only git can tell
+      }
+      if (whole->config.ignoreCase != 1) {
         sort(false);
       }
     }
