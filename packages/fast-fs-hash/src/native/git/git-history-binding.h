@@ -298,7 +298,7 @@ namespace fast_fs_hash {
         GitObject object;
         git.commits().forget();  // each is asked of git apart
         GitFound found = git.revisions().resolve(name, oid);
-        if (found == GitFound::YES && !git.objects().read(oid, object)) {
+        if (found == GitFound::YES && !git.objects().readStreamed(oid, object)) {
           found = git.commits().missing(oid);
         }
         if (found == GitFound::YES) {

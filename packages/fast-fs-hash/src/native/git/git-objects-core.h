@@ -503,6 +503,9 @@ namespace fast_fs_hash {
     /** The object `oid` into `out`; false when it is missing or no copy of it reads. `own`: itself, replaced or not. */
     bool read(const uint8_t * oid, GitObject & out, bool own = false) { return this->find_(oid, out, false, own); }
 
+    /** As read, but as git streams a blob out (cat-file): a loose one with bytes after its stream reads. */
+    bool readStreamed(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false, false, true); }
+
     /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. */
     bool readSize(const uint8_t * oid, GitObject & out, bool own = false) { return this->find_(oid, out, true, own); }
 
@@ -724,8 +727,8 @@ namespace fast_fs_hash {
       return std::memcmp(oid, this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256, this->oidSize_) == 0;
     }
 
-    /** `sizeOnly`: as readSize. */
-    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool own) {
+    /** `sizeOnly`: as readSize; `streamed`: as readStreamed. */
+    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool own, bool streamed = false) {
       const uint8_t * const real = this->plain() || own ? oid : this->real(oid);
       if (real == nullptr) [[unlikely]] {
         return false;
@@ -739,12 +742,12 @@ namespace fast_fs_hash {
         return false;
       }
       if (!this->packsListed_) {
-        if (this->readLoose_(oid, out, sizeOnly)) {
+        if (this->readLoose_(oid, out, sizeOnly, streamed)) {
           return true;  // one open, where listing the packs opens each
         }
         this->listPacks_();
       }
-      if (this->readPacked_(oid, out, sizeOnly) || this->readLoose_(oid, out, sizeOnly)) {
+      if (this->readPacked_(oid, out, sizeOnly) || this->readLoose_(oid, out, sizeOnly, streamed)) {
         return true;
       }
       return this->relistPacks_() && this->readPacked_(oid, out, sizeOnly);
@@ -1089,10 +1092,10 @@ namespace fast_fs_hash {
       return true;
     }
 
-    bool readLoose_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
+    bool readLoose_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool streamed) {
       for (const Folder & folder : this->folders_) {
         const FileMap map(this->loosePath_(folder, oid));
-        if (map.size() != 0 && this->inflateLoose_(map, out, sizeOnly)) {
+        if (map.size() != 0 && this->inflateLoose_(map, out, sizeOnly, streamed)) {
           return true;
         }
       }
@@ -1100,7 +1103,7 @@ namespace fast_fs_hash {
     }
 
     /** A loose object's file: its type and size, a NUL, then its bytes, deflated as one. */
-    bool inflateLoose_(const FileMap & map, GitObject & out, bool sizeOnly) {
+    bool inflateLoose_(const FileMap & map, GitObject & out, bool sizeOnly, bool streamed) {
       // A guess, as most then inflate once; past what is cheap to have for nothing, its start, whose size tells the
       // room
       size_t room = std::max<size_t>(map.size() * 4, 1024);
@@ -1149,8 +1152,13 @@ namespace fast_fs_hash {
           if (got != at + size) [[unlikely]] {
             return false;
           }
-          if (read != map.size() && type + 1 != GIT_OBJECT_BLOB) [[unlikely]] {
-            return false;  // bytes after it, which git reads past for a blob alone
+          // Bytes after it: git streams a blob out past them and reads its size from the head, any other read fails
+          if (read != map.size() && (type + 1 != GIT_OBJECT_BLOB || !(sizeOnly || streamed))) [[unlikely]] {
+            return false;
+          }
+          if (read != map.size() && !streamed) [[unlikely]] {
+            out = GitObject{.size = size, .type = GIT_OBJECT_BLOB};
+            return true;
           }
           std::shared_ptr<const uint8_t> kept(bytes, bytes.get() + at);
           if (sizeOnly && room / 2 > size) {  // its callers keep it: in its size alone where that can be allocated

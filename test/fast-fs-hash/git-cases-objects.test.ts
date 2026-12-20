@@ -250,6 +250,33 @@ it.each([
   await expectObjects(dir, []);
 });
 
+it.each([
+  ["numstat", { format: "numstat" }],
+  ["hunks", { format: "hunks" }],
+  ["renames", { renames: true }],
+] as const)(
+  "a loose blob with bytes after its stream is read by cat-file alone: %s fails as git fails",
+  async (_, asked) => {
+    const dir = cases.repo({ a: "a\n", c: lines(0, 20) });
+    writeFileSync(`${dir}/a`, "a\nb\n");
+    rmSync(`${dir}/c`);
+    writeFileSync(`${dir}/d`, lines(0, 21));
+    cases.commit(dir);
+    for (const name of ["HEAD:a", "HEAD:d"]) {
+      const id = cases.git(dir, "rev-parse", name);
+      const path = `${objectsOf(dir)}/${id.slice(0, 2)}/${id.slice(2)}`;
+      const bytes = readFileSync(path);
+      rmSync(path);
+      writeFileSync(path, Buffer.concat([bytes, Buffer.from("xyz")]));
+    }
+    expect(cases.repository(dir).readSync(["HEAD:a"])?.[0]?.data.toString()).toBe("a\nb\n");
+    expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", ...asked })).toBeNull();
+    expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", format: "name-status" })).toBe(
+      "M\0a\0D\0c\0A\0d\0",
+    );
+  },
+);
+
 describe("a pack whose entry says more than it holds", () => {
   const GIB = 2 ** 30;
   const BASE = Buffer.from("0123456789");
