@@ -52,8 +52,8 @@ index, and into a file's working copy after the commit only when the whole file 
 
 ## Generated files
 
-Several files are generated and checked in; `npm run build` regenerates them and CI fails if they
-are out of date.
+Several files are generated; `npm run build` regenerates them, and CI fails when a committed one is
+out of date.
 
 - `packages/fast-fs-hash/README.md` is the authored source. The repo root `README.md` is a landing page
   and is copied nowhere.
