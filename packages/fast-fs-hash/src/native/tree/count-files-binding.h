@@ -27,9 +27,9 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
     const std::vector<std::string> dirs = arg_dirs_(info[0]);
-    const std::vector<std::string> globs = arg_string_array_(info[1]);
+    const std::vector<std::string> globs = count_globs_(arg_string_array_(info[1]));
     const std::vector<std::string> exts = arg_string_array_(info[2]);
-    const std::vector<std::string> exclude = arg_string_array_(info[7]);
+    const std::vector<std::string> exclude = count_globs_(arg_string_array_(info[7]));
     const CountFilesOptions opts{
       .globs = &globs,
       .exts = &exts,
@@ -39,6 +39,9 @@ namespace fast_fs_hash {
       .onlyFiles = arg_bool_(info, 5),
       .skipHidden = arg_bool_(info, 6),
     };
+    if (env.IsExceptionPending()) [[unlikely]] {
+      return env.Undefined();  // reading an argument threw
+    }
     CountFilesResult result;
     count_files_run(dirs, opts, result);
     return Napi::Number::New(env, static_cast<double>(result.count));
@@ -56,9 +59,9 @@ namespace fast_fs_hash {
       env,
       deferred,
       arg_dirs_(info[0]),
-      arg_string_array_(info[1]),
+      count_globs_(arg_string_array_(info[1])),
       arg_string_array_(info[2]),
-      arg_string_array_(info[7]),
+      count_globs_(arg_string_array_(info[7])),
       arg_max_(info[3]),
       arg_bool_(info, 4),
       arg_bool_(info, 5),
@@ -78,9 +81,9 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
     const std::vector<std::string> dirs = arg_dirs_(info[0]);
-    const std::vector<std::string> globs = arg_string_array_(info[1]);
+    const std::vector<std::string> globs = count_globs_(arg_string_array_(info[1]));
     const std::vector<std::string> exts = arg_string_array_(info[2]);
-    const std::vector<std::string> exclude = arg_string_array_(info[7]);
+    const std::vector<std::string> exclude = count_globs_(arg_string_array_(info[7]));
     const CountFilesOptions opts{
       .globs = &globs,
       .exts = &exts,
@@ -92,6 +95,9 @@ namespace fast_fs_hash {
       .bytes = arg_bool_(info, 8),
       .diskBytes = arg_bool_(info, 9),
     };
+    if (env.IsExceptionPending()) [[unlikely]] {
+      return env.Undefined();  // reading an argument threw
+    }
     DirStatsResult result;
     dir_stats_run(AddonData::get(env)->pool, dirs, opts, result);
     return dir_stats_object(env, result, opts.bytes);
@@ -110,9 +116,9 @@ namespace fast_fs_hash {
       env,
       deferred,
       arg_dirs_(info[0]),
-      arg_string_array_(info[1]),
+      count_globs_(arg_string_array_(info[1])),
       arg_string_array_(info[2]),
-      arg_string_array_(info[7]),
+      count_globs_(arg_string_array_(info[7])),
       arg_max_(info[3]),
       arg_bool_(info, 4),
       arg_bool_(info, 5),

@@ -158,6 +158,8 @@ export type NativeGitTrackedArgs = [
   folders: readonly string[] | undefined,
   stage: boolean,
   unchecked: boolean,
+  /** `undefined` = none: `folders` alone. */
+  pathspecs: readonly string[] | undefined,
 ];
 
 /** One gitUntracked call's, as gitTracked's. */
@@ -169,6 +171,8 @@ export type NativeGitUntrackedArgs = [
   directory: boolean,
   /** `undefined` = every folder. */
   folders: readonly string[] | undefined,
+  /** `undefined` = none: `folders` alone. */
+  pathspecs: readonly string[] | undefined,
 ];
 
 /** One gitChanges call's, as gitTracked's. */
@@ -598,15 +602,15 @@ export interface BindingExportNative {
     of: NativeGitConfigFiles,
   ): [key: string, value: string | null][] | null;
   /** A line per name: empty, or the ref as gitRefList's, its object id empty where its symbolic refs end nowhere. */
-  gitRefs(this: void, repository: NativeGitRepository, names: readonly string[]): Promise<string | null>;
-  gitRefsSync(this: void, repository: NativeGitRepository, names: readonly string[]): string | null;
+  gitRefs(this: void, repository: NativeGitRepository, names: readonly string[]): Promise<string | Buffer | null>;
+  gitRefsSync(this: void, repository: NativeGitRepository, names: readonly string[]): string | Buffer | null;
   /** A line per ref: its object id, its name and, of a symbolic one, the ref it ends at, parted by a space. */
-  gitRefList(this: void, repository: NativeGitRepository, prefix: string): Promise<string | null>;
-  gitRefListSync(this: void, repository: NativeGitRepository, prefix: string): string | null;
+  gitRefList(this: void, repository: NativeGitRepository, prefix: string): Promise<string | Buffer | null>;
+  gitRefListSync(this: void, repository: NativeGitRepository, prefix: string): string | Buffer | null;
   /** Per work tree its path, head, branch, marks (b: bare, d: detached, p: prunable, l: locked) and lock reason, each
    *  ended by NUL. */
-  gitWorktrees(this: void, repository: NativeGitRepository): Promise<string | null>;
-  gitWorktreesSync(this: void, repository: NativeGitRepository): string | null;
+  gitWorktrees(this: void, repository: NativeGitRepository): Promise<string | Buffer | null>;
+  gitWorktreesSync(this: void, repository: NativeGitRepository): string | Buffer | null;
   /** A line per revision: its id, empty for none, `?` where only git can tell. */
   gitResolve(this: void, ...args: NativeGitRevisions): Promise<Buffer | null>;
   gitResolveSync(this: void, ...args: NativeGitRevisions): Buffer | null;

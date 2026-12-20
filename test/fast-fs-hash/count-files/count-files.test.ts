@@ -86,6 +86,10 @@ describe("countFiles", () => {
     expect(await count(TMP_DIR, { match: "*.ts", skipHidden: true })).toBe(2);
     expect(await count(TMP_DIR, { match: ["*.ts", "*.tsx"] })).toBe(4);
     expect(await count(TMP_DIR, { match: "b.*" })).toBe(1);
+    // As git reads it, a ** within a name is a *: a.ts b.ts c.tsx .hidden.ts
+    expect(await count(TMP_DIR, { match: "**.ts*" })).toBe(4);
+    expect(await count(TMP_DIR, { match: "a**s", exclude: "x**" })).toBe(1);
+    expect(await count(TMP_DIR, { match: "*.ts", exclude: "b**" })).toBe(2);
   });
 
   it("exclude removes entries whatever the include filters say", async () => {

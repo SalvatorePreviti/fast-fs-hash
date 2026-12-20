@@ -37,6 +37,7 @@ namespace fast_fs_hash {
   inline constexpr std::string_view GIT_ATTRIBUTE_BLANK = " \t\r\n";
   inline constexpr std::string_view GIT_ATTRIBUTE_MACRO = "[attr]";
   inline constexpr std::string_view GIT_ATTRIBUTE_RESERVED = "builtin_";  // computed by git, set by no line
+  inline constexpr std::string_view GIT_ATTRIBUTE_OBJECTMODE = "builtin_objectmode";  // git_object_modes_run's
   inline constexpr std::string_view GIT_ATTRIBUTE_BUILTIN = "[attr]binary -diff -merge -text";
   inline constexpr size_t GIT_ATTRIBUTE_MAX_LINE = 2048;  // git ignores a line this long
 
@@ -279,14 +280,18 @@ namespace fast_fs_hash {
       this->key_.assign(path, 0, len).append("/.gitattributes");
       const auto [it, added] = this->folders_.try_emplace(this->key_);
       std::string & text = it->second.text;
-      const bool read = added && this->tree_ && git_read_file_(this->key_, text, true);
-      if (added && (!read || text.size() >= GIT_RULES_SIZE)) {
+      // Without a work tree no folder's file is read, but the index's copy
+      const GitFileRead got = !added ? GitFileRead::READ
+        : this->tree_                ? git_read_(this->key_, text, true)
+                                     : GitFileRead::ABSENT;
+      const bool large = got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE;
+      if (added && (got != GitFileRead::READ || large)) {
         const std::string name = this->key_.substr(this->top_.size() + 1);
-        if (read) {
-          text.clear();  // too large: to git as one that does not open
+        if (large) {
+          text.clear();  // to git as one that does not open
         }
         const GitIndexCopy copy =
-          read ? this->inIndex_(name, text) : git_index_copy_(this->key_, name, this->inIndex_, text);
+          large ? this->inIndex_(name, text) : git_index_copy_(this->key_, name, this->inIndex_, text);
         it->second.onlyGit = copy == GitIndexCopy::UNKNOWN;
         if (copy == GitIndexCopy::READ) {
           // To git this one ends at its first NUL, and a byte order mark is of its first line: one before it keeps it

@@ -142,7 +142,8 @@ namespace fast_fs_hash {
     GitRepository(std::string folder, GitEnv environment, bool checks) :
       asked(std::move(folder)), env(std::move(environment)), xdgGit(git_xdg_dir_(this->env)), revalidate(checks) {}
 
-    /** The settings as they are now, read for `files`; null where git finds no repository. A read that failed
+    /** The settings as they are now, read for `files`; null where git finds no repository, and where a
+     *  file that tells is too large (GitReads::large). A read that failed
      *  (GitConfigEntries::failed) is given too, and never kept. */
     std::shared_ptr<const GitSettings> open(GitConfigFiles files) {
       const std::shared_ptr<const GitPlace> place = this->current_(
@@ -154,10 +155,10 @@ namespace fast_fs_hash {
           return this->find_();
         }
       );
-      if (place == nullptr) {
+      if (place == nullptr || place->reads.large()) {
         return nullptr;
       }
-      return this->current_(
+      std::shared_ptr<const GitSettings> settings = this->current_(
         this->settings_[static_cast<size_t>(files)],
         [&place](const GitSettings & held) {
           return held.place == place || held.place->same(*place);
@@ -166,6 +167,7 @@ namespace fast_fs_hash {
           return this->read_(place, files);
         }
       );
+      return settings == nullptr || settings->reads.large() ? nullptr : settings;
     }
 
     /** open() for an answer git gives by the whole config or not at all: null too where git fails on it or only git can

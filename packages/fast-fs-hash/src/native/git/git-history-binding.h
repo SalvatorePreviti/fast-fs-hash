@@ -7,6 +7,7 @@
 #define _FAST_FS_HASH_GIT_HISTORY_BINDING_H
 
 #include "core/NonCopyable.h"
+#include "core/napi-args.h"
 #include "git/GitRepository.h"
 #include "git/git-config-core.h"
 #include "git/git-history-core.h"
@@ -45,6 +46,8 @@ namespace fast_fs_hash {
       this->repository_ = &repository;
       return true;
     }
+
+    GitRepository & repository() const noexcept { return *this->repository_; }
 
     /** The encoding git log shows messages in into `out`, none where the system's config, not known here, may name it,
      * and `text`, an argument of it, made what git takes it for; false where git fails on the config or only git can
@@ -89,7 +92,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    GitRepository * repository_ = nullptr;
+    GitRepository * repository_ = nullptr;  // open()'s
     GitRepositoryObjects opened_;
     std::unique_ptr<GitRevisions> revisions_;
   };
@@ -129,18 +132,19 @@ namespace fast_fs_hash {
 
   /** (…, revision, recursive, folders[] or undefined): git ls-tree's records. */
   static GitHistoryQuery git_tree_call_(const Napi::CallbackInfo & info) {
-    const Napi::Value names = info[GIT_HISTORY_ASKED + 2];
-    const bool recursive = info[GIT_HISTORY_ASKED + 1].ToBoolean();
-    bool everything = false;
-    std::vector<std::string> folders = git_only_folders_(names, everything);
-    // The top beside other names: git enters the folders on their way
-    const bool told = recursive || !everything || !names.IsArray() || names.As<Napi::Array>().Length() == 1;
-    return [name = git_text_(info[GIT_HISTORY_ASKED]), recursive, everything, told, folders = std::move(folders)](
+    const bool recursive = arg_true_(info[GIT_HISTORY_ASKED + 1]);
+    // Beside the top, not recursive, the other names have git enter the folders on their way
+    return [name = git_text_(info[GIT_HISTORY_ASKED]),
+            recursive,
+            names = git_folder_names_(info[GIT_HISTORY_ASKED + 2], !recursive)](
              const GitHistoryRepository & git, std::string & out
            ) {
+      std::vector<std::string> folders;
+      bool everything = false;
       uint8_t oid[GIT_OID_MAX];
       GitObject tree;
-      return told && git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
+      return names.place(git.repository(), folders, everything) &&
+        git.revisions().resolve(name, oid, GitRevisions::Means::TREE) == GitFound::YES &&
         git.revisions().peel(oid, GIT_OBJECT_TREE, tree) == GitFound::YES &&
         GitTreeList(git.objects(), recursive, everything, folders).run(std::move(tree), out);
     };
@@ -193,7 +197,7 @@ namespace fast_fs_hash {
     const Napi::Value message = info[GIT_HISTORY_ASKED + 4];
     return [from = git_texts_(info[GIT_HISTORY_ASKED]),
             without = git_texts_(info[GIT_HISTORY_ASKED + 1]),
-            firstParent = info[GIT_HISTORY_ASKED + 2].ToBoolean().Value(),
+            firstParent = arg_true_(info[GIT_HISTORY_ASKED + 2]),
             limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX,
             filtered = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {

@@ -21,7 +21,8 @@ namespace fast_fs_hash {
 
   class GitTreeList : NonCopyable {
    public:
-    /** `recursive`: ls-tree -r; `everything`, else the `names` alone, each from the top. */
+    /** `recursive`: ls-tree -r; `everything`, else the `names` alone, each from the top; without `recursive`, names
+     *  beside `everything` have git enter the folders on their way. */
     GitTreeList(GitObjectStore & objects, bool recursive, bool everything, const std::vector<std::string> & names) :
       objects_(objects), names_(names), recursive_(recursive), everything_(everything) {}
 
@@ -47,7 +48,9 @@ namespace fast_fs_hash {
         }
         this->path_.resize(folder.prefix);
         this->path_ += entry.name;
-        const Asked asked = folder.whole ? Asked{.itself = true} : this->asks_(entry.mode);
+        const Asked asked = folder.whole && (this->recursive_ || this->names_.empty())
+          ? Asked{.itself = true}
+          : this->asks_(entry.mode, folder.whole);
         if (entry.mode == GIT_MODE_FOLDER && (asked.below || (this->recursive_ && asked.itself))) {
           GitObject below;
           if (
@@ -57,7 +60,7 @@ namespace fast_fs_hash {
             return false;
           }
           this->path_ += '/';
-          this->enter_(std::move(below), this->recursive_ && asked.itself);
+          this->enter_(std::move(below), this->recursive_ ? asked.itself : folder.whole);
         } else if (asked.itself) {
           this->write_(entry, out);
         }
@@ -88,9 +91,9 @@ namespace fast_fs_hash {
       );
     }
 
-    /** What names_ ask of the entry at path_. */
-    Asked asks_(uint32_t mode) const {
-      Asked asked;
+    /** What names_ ask of the entry at path_, in a folder asked whole or not. */
+    Asked asks_(uint32_t mode, bool whole) const {
+      Asked asked{.itself = whole};
       const std::string_view path = this->path_;
       for (const std::string_view name : this->names_) {
         if (path.starts_with(name) && (path.size() == name.size() || name.ends_with('/') || path[name.size()] == '/')) {

@@ -714,6 +714,7 @@ describe("cloneTree exclude", () => {
 
     await cloneTree(from, join(dir, "one"), { exclude: "node_modules" });
     await cloneTree(from, join(dir, "two"), { exclude: ["node_modules", "*.log"] });
+    await cloneTree(from, join(dir, "three"), { exclude: ["node**s", "x**log"] }); // a ** in a name is a *
 
     const files = (root: string): string[] =>
       readdirSync(root, { recursive: true, withFileTypes: true })
@@ -722,6 +723,7 @@ describe("cloneTree exclude", () => {
         .sort();
     expect(files(join(dir, "one"))).toEqual(["a/keep", "a/x.log", "x.log.txt"]);
     expect(files(join(dir, "two"))).toEqual(["a/keep", "x.log.txt"]);
+    expect(files(join(dir, "three"))).toEqual(files(join(dir, "two")));
   });
 });
 

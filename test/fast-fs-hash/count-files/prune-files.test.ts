@@ -935,6 +935,15 @@ describe("pruneFiles", () => {
       await pruneFiles(dir, { match: "*.log", exclude: "b.*", maxAgeMs: 1_000, keepNewest: false });
       expect(readdirSync(dir).sort()).toEqual(["b.log"]);
     });
+
+    it("and match read a ** within a name as a *, as git does", async () => {
+      const dir = freshDir();
+      for (const name of ["a.log", "b.log", "c.txt"]) {
+        file(dir, name, 10, 1_000_000);
+      }
+      await pruneFiles(dir, { match: "**.log", exclude: "b**", maxAgeMs: 1_000, keepNewest: false });
+      expect(readdirSync(dir).sort()).toEqual(["b.log", "c.txt"]);
+    });
   });
 
   describe("keepNewest", () => {

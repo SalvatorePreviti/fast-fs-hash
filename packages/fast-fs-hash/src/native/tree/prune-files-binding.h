@@ -28,9 +28,9 @@ namespace fast_fs_hash {
   /** Arguments 1-23 as {@link PruneOptions}, in its field order. */
   static PruneOptions prune_read_options_(const Napi::CallbackInfo & info) {
     return PruneOptions{
-      .globs = arg_string_array_(info[1]),
+      .globs = count_globs_(arg_string_array_(info[1])),
       .exts = arg_string_array_(info[2]),
-      .excludeGlobs = arg_string_array_(info[3]),
+      .excludeGlobs = count_globs_(arg_string_array_(info[3])),
       .groupSuffixes = arg_string_array_(info[4]),
       .maxCount = arg_max_(info[5]),
       .olderThanMs = arg_max_(info[6]),
@@ -68,9 +68,13 @@ namespace fast_fs_hash {
         .ThrowAsJavaScriptException();
       return env.Undefined();
     }
+    const std::vector<std::string> dirs = arg_dirs_(info[0]);
     const PruneOptions opts = prune_read_options_(info);
+    if (env.IsExceptionPending()) {
+      return env.Undefined();  // a list read in part would keep less than asked
+    }
     PruneResult result;
-    prune_files_run(arg_dirs_(info[0]), opts, result);
+    prune_files_run(dirs, opts, result);
     if (result.error != nullptr) [[unlikely]] {
       Napi::Error::New(env, result.error).ThrowAsJavaScriptException();
       return env.Undefined();

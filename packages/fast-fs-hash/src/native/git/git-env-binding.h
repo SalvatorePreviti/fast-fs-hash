@@ -18,6 +18,7 @@
 extern char ** environ;
 #endif
 
+#include "core/napi-args.h"
 #include "git/git-config-files.h"
 
 namespace fast_fs_hash {
@@ -28,9 +29,7 @@ namespace fast_fs_hash {
     std::string all;
 #ifndef _WIN32
     if (value.IsArray()) {
-      const auto list = value.As<Napi::Array>();
-      for (uint32_t i = 0; i < list.Length(); ++i) {
-        const std::string each = list.Get(i).ToString().Utf8Value();
+      for (const std::string & each : arg_string_array_(value)) {
         all.append(each.c_str(), each.find('\0') == std::string::npos ? each.size() + 1 : 0);  // none holds a NUL
       }
     } else {

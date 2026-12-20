@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -1051,4 +1052,41 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
       cases.git(dir, "update-index", "--no-skip-worktree", `${other}/.gitignore`);
     }
   });
+});
+
+it.each(["2", "4"])(
+  "GitRepository lists a name of 4,095 bytes or more, whose flags hold 0xFFF, in an index of version %s",
+  (version) => {
+    const dir = cases.repo({ a: "1\n" });
+    const blob = cases.git(dir, "rev-parse", "HEAD:a");
+    for (const length of [4094, 4095, 4200]) {
+      const name = `l/${"n".repeat(200)}/`.repeat(25).slice(0, length - 1) + "z";
+      cases.git(dir, "update-index", "--add", "--cacheinfo", `100644,${blob},${name}`); // no file of it
+    }
+    cases.git(dir, "update-index", "--index-version", version);
+    const tracked = cases.repository(dir).trackedSync()?.toString();
+    // z sorts after what it replaces in the longer names
+    expect(tracked?.split("\0").map((name) => name.length)).toEqual([1, 4200, 4095, 4094, 0]);
+    expect(tracked).toBe(cases.git(dir, "ls-files", "-z"));
+  },
+);
+
+it.each([
+  ["2", ["update-index", "--index-version", "2"]],
+  ["4", ["update-index", "--index-version", "4"]],
+  ["2, shared", ["update-index", "--index-version", "2", "--split-index"]],
+])("GitRepository has no answer where a name in an index of version %s holds a NUL", async (_name, write) => {
+  const dir = cases.repo({ ab_cd: "1\n", z: "1\n" });
+  cases.git(dir, ...write);
+  const shared = readdirSync(`${dir}/.git`).find((name) => name.startsWith("sharedindex."));
+  const path = `${dir}/.git/${shared ?? "index"}`;
+  const bytes = readFileSync(path);
+  bytes[bytes.indexOf("ab_cd") + 2] = 0;
+  const body = bytes.subarray(0, -20);
+  writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+  const repository = cases.repository(dir);
+  expect(repository.trackedSync()).toBeNull();
+  expect(repository.changesSync()).toBeNull();
+  expect(repository.diffSync()).toBeNull();
+  expect(await repository.status([`${dir}/z`])).toEqual(["unknown"]);
 });

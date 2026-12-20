@@ -5,6 +5,7 @@ import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { hasHugeFiles, HUGE, writeSparse } from "../_sparse-file";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 
@@ -172,6 +173,23 @@ describe.each(WATCH_BACKENDS)("Watcher snapshot (%s)", (backend) => {
       garbage: ["update a.txt"],
       empty: ["update a.txt"],
     });
+  });
+
+  it.skipIf(!hasHugeFiles).each([
+    ["starts as a snapshot", "FSHW2", "cannot read the watch snapshot"],
+    ["is no snapshot, told by its first bytes alone", "", "not a watch snapshot, or written by another version"],
+  ])("starts as without a snapshot when its file, longer than memory holds, %s", async (_name, head, message) => {
+    const dir = freshDir();
+    const snapshot = join(TMP_DIR, "huge.snap");
+    writeSparse(snapshot, HUGE, head);
+    files(dir, { "a.txt": "1" });
+    const errors: string[] = [];
+    const onError = (e: Error & { code?: string }) => void errors.push(`${e.code} ${e.message.split(" /")[0]}`);
+    const { w, events } = await started(dir, { backend, paths: dir, snapshot, onError });
+    files(dir, { "a.txt": "22" });
+    await w.flush();
+
+    expect({ errors, events: events() }).toEqual({ errors: [`ESNAPSHOT ${message}`], events: ["update a.txt"] });
   });
 });
 

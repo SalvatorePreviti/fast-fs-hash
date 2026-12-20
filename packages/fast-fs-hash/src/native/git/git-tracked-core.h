@@ -11,6 +11,7 @@
 #include "git/git-files.h"
 #include "git/git-index-core.h"
 #include "git/git-index-entries.h"
+#include "git/git-pathspec-core.h"
 #include "git/git-repository-core.h"
 #include "git/git-untracked-core.h"
 
@@ -18,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -31,6 +33,7 @@ namespace fast_fs_hash {
     bool unchecked = false;  // only those git status compares with nothing on disk
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
+    std::vector<std::string> pathspecs;  // in place of `folders`
   };
 
   /** The folders asked for, as git's literal pathspecs match index entries. */
@@ -106,9 +109,12 @@ namespace fast_fs_hash {
   inline bool git_tracked_run(GitRepository & repository, const GitTrackedOptions & options, std::string & out) {
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_LS_FILES);
     GitTrackedFolders folders;
+    GitPathspecs specs;
+    const GitPathspecs * pathspecs = nullptr;
     if (
       settings == nullptr || (options.unchecked && !settings->hasTree()) ||
-      !folders.read(options.folders, settings->config.precomposeUnicode)
+      !folders.read(options.folders, settings->config.precomposeUnicode) ||
+      !git_pathspecs_(options.pathspecs, *settings, repository.env.pathspecs, specs, pathspecs)
     ) {
       return false;
     }
@@ -120,11 +126,16 @@ namespace fast_fs_hash {
     }
     GitIndexObjects objects(repository, settings);
     if (!objects.expand(index, [&](std::string_view folder) {
-          return options.everything || folders.reach(folder);
+          return pathspecs != nullptr ? pathspecs->below(std::string(folder)) != GitPathspecs::Share::NONE
+                                      : options.everything || folders.reach(folder);
         })) {
       return false;
     }
     GitUncheckedEntries unchecked(settings->top, settings->config);
+    std::optional<GitPathspecEntries> asked;
+    if (pathspecs != nullptr) {
+      asked.emplace(*pathspecs);
+    }
     std::string file;
     out.reserve(index.bytes());  // more than versions 2 and 3 list
     for (const GitIndexTable::Entry & entry : index.entries()) {
@@ -136,7 +147,8 @@ namespace fast_fs_hash {
       if ((entry.extended & ~0x6000U) != 0) [[unlikely]] {
         return false;  // flags no git so far writes
       }
-      if (!options.everything && !folders.hold(name, type == GIT_MODE_TYPE_GITLINK)) {
+      const bool gitlink = type == GIT_MODE_TYPE_GITLINK;
+      if (asked ? !asked->hold(name, gitlink) : !options.everything && !folders.hold(name, gitlink)) {
         continue;
       }
       if (options.unchecked && !unchecked.holds(file.assign(name), index.fields(entry))) {

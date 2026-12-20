@@ -156,7 +156,7 @@ namespace fast_fs_hash {
     if (!reader.str(key) || !reader.take(&nTree, sizeof(nTree))) {
       return false;
     }
-    auto tree = std::make_shared<std::vector<std::string>>(std::min<size_t>(nTree, len));
+    auto tree = std::make_shared<std::vector<std::string>>(std::min<size_t>(nTree, len / sizeof(uint32_t)));
     for (std::string & root : *tree) {
       if (!reader.str(root)) {
         return false;
