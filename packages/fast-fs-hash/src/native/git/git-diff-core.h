@@ -109,7 +109,7 @@ namespace fast_fs_hash {
   inline bool git_head_(const GitSettings & settings, std::string & oid) {
     GitRefStore refs(settings);
     GitResolvedRef head = refs.resolve("HEAD");
-    if (refs.failed() || (head.kind == GitRefValue::Kind::ABSENT && !settings.refs)) {
+    if (refs.failed() || (head.kind == GitRefValue::Kind::ABSENT && !settings.refs && !settings.reftable)) {
       return false;
     }
     oid = head.kind == GitRefValue::Kind::OID ? std::move(head.oid) : std::string();

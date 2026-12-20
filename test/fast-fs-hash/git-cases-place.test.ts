@@ -731,6 +731,30 @@ describe("GitRepository where the environment names another repository's parts",
     }
   });
 
+  it.runIf(gitIs(45))(
+    "answers as before the first commit where reftables are told and the refs are files",
+    async () => {
+      const own = pair().own;
+      cases.puts(own, { new: "1\n" });
+      cases.git(own, "add", "new");
+      const asks = async (how: string, env = cases.env) => {
+        expect(await cases.expectChanges(own, undefined, { env }), how).toContain("A  new");
+        // git diff --cached of no revision, as diff() of none asks
+        const said = await cases.ask(own, ["diff", "--cached", "--name-only", "-z"], env);
+        expect(said?.toString(), how).toContain("new");
+        expect(cases.repository(own, env).diffSync({ to: INDEX, format: "name-only" })?.toString(), how).toBe(
+          said?.toString(),
+        );
+      };
+      if (gitIs(56)) {
+        await asks("GIT_REFERENCE_BACKEND", { ...cases.env, GIT_REFERENCE_BACKEND: "reftable" });
+      }
+      cases.git(own, "config", "core.repositoryFormatVersion", "1");
+      cases.git(own, "config", "extensions.refStorage", "reftable");
+      await asks("extensions.refStorage");
+    },
+  );
+
   it("leaves a relative GIT_COMMON_DIR to git where a command goes to a work tree elsewhere", async () => {
     const own = pair().own;
     const above = dirname(own);
