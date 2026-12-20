@@ -122,7 +122,7 @@ namespace fast_fs_hash {
     static constexpr char COMPARED = 'c';  // a file modified as far as GitEntryJudge::compares goes
     static constexpr char INSIDE = 'm';  // a submodule at the index's commit, with changes of its own
     static constexpr char NESTED = 'r';  // a repository with a commit in a file's place
-    static constexpr char DENIED = 'x';  // git_submodule_letter_'s alone: the user may not look
+    static constexpr char DENIED = 'x';  // GitSubmoduleLook's alone: the user may not look
 
     /** What one thread does at a time. */
     struct Task {
@@ -280,15 +280,6 @@ namespace fast_fs_hash {
       this->crew_ = new Crew(this->pool_, *this);  // gone with its last thread
       this->crew_->run({Task{}});
       return !this->failed_.load(std::memory_order_relaxed) && this->filtered_();
-    }
-
-    /** The untracked files that waited. */
-    bool waiting_() {
-      if (!this->full_) {
-        return true;
-      }
-      this->full_->settle();
-      return this->walk_.list(&*this->full_, this->untracked_);
     }
 
     const GitSettings & settings_() const noexcept { return *this->objects_.settings; }
@@ -776,7 +767,10 @@ namespace fast_fs_hash {
         told = at != nullptr && at->ownEntries_();
         continue;
       }
-      told = told && at->waiting_();
+      if (told && at->full_) {  // the untracked files that waited
+        at->full_->settle();
+        told = at->walk_.list(&*at->full_, at->untracked_);
+      }
       if (looks.empty()) {
         return told;
       }
