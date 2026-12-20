@@ -561,6 +561,29 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     }
   });
 
+  it("takes an empty file the index recorded as empty, its blob not, as git diff does, which asks no filter of it; git status, which asks, fails", async () => {
+    const emptied = (rows: Parameters<GitCases["stage"]>[1]) => {
+      const root = filtered({ "filter.x.clean": "exit 1", "filter.x.required": "true" }, [
+        ["e", "x\n", "x\n"],
+        ...rows,
+      ]);
+      const id = cases.git(root, "rev-parse", ":e").trim();
+      cases.puts(root, { e: "" });
+      cases.git(root, "update-index", "--cacheinfo", `100644,${id},e`); // no stat recorded: size 0
+      return root;
+    };
+    const alone = emptied([]);
+    await cases.expectStates(alone, { e: "modified" }, { env });
+    expect(await cases.ask(alone, ["status", "--porcelain", "-z", "--", "e"], env)).toBeNull();
+    await cases.expectChanges(alone, undefined, { env });
+    expect(cases.repository(alone, env).changesSync()).toBeNull();
+    const root = emptied([["o", "o\n", "o\n"]]);
+    utimesSync(`${root}/o`, 1e9, 1e9); // touched, the same: git diff asks the filter of it, and fails on it alone
+    expect(cases.repository(root, env).statusSync([`${root}/e`, `${root}/o`])).toEqual(["modified", "unknown"]);
+    expect(await cases.ask(root, ["diff", "--name-status", "--", "e"], env)).toEqual(Buffer.from("M\te\n"));
+    expect(await cases.ask(root, ["diff", "--name-status", "--", "o"], env)).toBeNull();
+  });
+
   it("names an empty file staged empty by its id where git diff HEAD does, its stat the same but for nanoseconds", async () => {
     const root = filtered({ "filter.x.clean": "exit 1" }, [["f", "A\n", "A\n"]]);
     utimesSync(`${root}/f`, 1e9, 1e9);
