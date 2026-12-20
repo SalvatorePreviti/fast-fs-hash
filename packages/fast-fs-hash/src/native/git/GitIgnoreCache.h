@@ -234,15 +234,8 @@ namespace fast_fs_hash {
       const bool told = this->takeConfig_(from, config, state.config, reads);
       reads.addFiles(state.topFiles);
       this->readExcludesFile_(state);
-      const auto fails = [](const std::shared_ptr<const IgnoreRules> & rules, const std::string & path) {
-        if (rules != nullptr || path.empty()) {
-          return false;
-        }
-        const GitFileStamp stamp = git_stamp_(path, false, true);
-        return stamp.folder() || (stamp.present && stamp.size >= GIT_RULES_SIZE);
-      };
-      return told && !fails(state.exclude, commonDir + "/info/exclude") &&
-        !fails(state.excludesFile, state.config.excludesPath);
+      const auto excludes = this->excludesFiles_.find(state.config.excludesPath);
+      return told && !state.excludeRefused && (excludes == this->excludesFiles_.end() || !excludes->second.refused);
     }
 
     /** The frames judging the entries of `folder`, its own `.gitignore` included: its innermost work tree's only,
@@ -483,6 +476,7 @@ namespace fast_fs_hash {
       GitFileStamp gitignoreStamp;  // the `.gitignore` as read
       std::shared_ptr<const IgnoreRules> gitignore;  // null: none
       std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude; null: none
+      bool excludeRefused = false;  // readRules_'s of info/exclude
       std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile; null: none
       TopConfig config;  // a top's
       GitStampedFiles topFiles;  // the files a top's git directory gave: `.git`, commondir, info/exclude, config...
@@ -491,6 +485,7 @@ namespace fast_fs_hash {
     struct ExcludesFile {
       std::shared_ptr<const IgnoreRules> rules;
       GitFileStamp stamp;
+      bool refused = false;  // readRules_'s
     };
 
     /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
@@ -576,16 +571,23 @@ namespace fast_fs_hash {
       state.topRead = false;
       state.config = TopConfig();
       state.exclude = nullptr;
+      state.excludeRefused = false;
       state.excludesFile = nullptr;
       state.topFiles.clear();
     }
 
+    /** `file`'s rules; `refused`, where given: git, which names it for rules, fails on it: a folder, or as large as
+     *  GIT_RULES_SIZE. */
     static std::shared_ptr<const IgnoreRules> readRules_(
-      const std::string & file, bool noFollow, GitFileStamp & stamp, int folderFd = -1
+      const std::string & file, bool noFollow, GitFileStamp & stamp, int folderFd = -1, bool * refused = nullptr
     ) {
       std::string text;
-      const bool read = git_read_file_(file, text, noFollow, &stamp, folderFd) && text.size() < GIT_RULES_SIZE;
-      return read ? git_parse_rules_(text) : nullptr;
+      const GitFileRead got = git_read_(file, text, noFollow, &stamp, folderFd);
+      const bool large = got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE;
+      if (refused != nullptr) {
+        *refused = large || (got == GitFileRead::OTHER && git_stamp_(file, noFollow, true).folder());
+      }
+      return got == GitFileRead::READ && !large ? git_parse_rules_(text) : nullptr;
     }
 
     /** A top's frames, lowest first: core.excludesFile, then info/exclude (pushed even when empty: it marks the
@@ -632,7 +634,8 @@ namespace fast_fs_hash {
 
     static void readExclude_(const std::string & commonDir, Folder & state) {
       const std::string exclude = commonDir + "/info/exclude";
-      state.exclude = readRules_(exclude, false, state.topFiles.emplace_back(exclude, GitFileStamp()).second);
+      GitFileStamp & stamp = state.topFiles.emplace_back(exclude, GitFileStamp()).second;
+      state.exclude = readRules_(exclude, false, stamp, -1, &state.excludeRefused);
     }
 
     /** The excludes file a top's config names, read once for every top naming it. */
@@ -643,7 +646,7 @@ namespace fast_fs_hash {
       auto it = this->excludesFiles_.find(state.config.excludesPath);
       if (it == this->excludesFiles_.end()) {
         ExcludesFile read;
-        read.rules = readRules_(state.config.excludesPath, false, read.stamp);
+        read.rules = readRules_(state.config.excludesPath, false, read.stamp, -1, &read.refused);
         it = this->excludesFiles_.emplace(state.config.excludesPath, std::move(read)).first;
       }
       state.excludesFile = it->second.rules;
