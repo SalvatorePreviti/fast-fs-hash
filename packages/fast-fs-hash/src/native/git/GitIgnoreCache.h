@@ -221,7 +221,7 @@ namespace fast_fs_hash {
 
     /** Takes work tree `top`'s config as its caller read it, before any query under it, so that it is read once; false
      *  where only git resolves its core.excludesFile (no rule is then read from it), or git fails: that file or
-     *  info/exclude is a folder. `from`: the folder git reads a relative core.excludesFile from. */
+     *  info/exclude is a folder or too large. `from`: where git reads a relative core.excludesFile from. */
     bool takeTop(
       const std::string & top, const std::string & commonDir, const GitConfig & config, const std::string & from
     ) {
@@ -234,11 +234,15 @@ namespace fast_fs_hash {
       const bool told = this->takeConfig_(from, config, state.config, reads);
       reads.addFiles(state.topFiles);
       this->readExcludesFile_(state);
-      const auto isFolder = [](const std::shared_ptr<const IgnoreRules> & rules, const std::string & path) {
-        return rules == nullptr && !path.empty() && git_stamp_(path, false, true).folder();
+      const auto fails = [](const std::shared_ptr<const IgnoreRules> & rules, const std::string & path) {
+        if (rules != nullptr || path.empty()) {
+          return false;
+        }
+        const GitFileStamp stamp = git_stamp_(path, false, true);
+        return stamp.folder() || (stamp.present && stamp.size >= GIT_RULES_SIZE);
       };
-      return told && !isFolder(state.exclude, commonDir + "/info/exclude") &&
-        !isFolder(state.excludesFile, state.config.excludesPath);
+      return told && !fails(state.exclude, commonDir + "/info/exclude") &&
+        !fails(state.excludesFile, state.config.excludesPath);
     }
 
     /** The frames judging the entries of `folder`, its own `.gitignore` included: its innermost work tree's only,

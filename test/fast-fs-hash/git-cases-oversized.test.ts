@@ -308,4 +308,27 @@ describe("GitRepository over files of sizes rare or damaged", () => {
       expect(cases.git(dir, "check-attr", "x", "a")).toBe(`a: x: ${read ? "set" : "unspecified"}`);
     }
   });
+
+  it.each([["info/exclude"], ["core.excludesFile"]])(
+    "fails with git where %s reaches git's 100 MiB, listing nothing untracked",
+    async (which) => {
+      const dir = cases.repo({ a: "1\n" });
+      writeFileSync(`${dir}/b`, "2\n");
+      const file = which === "info/exclude" ? `${dir}/.git/info/exclude` : `${dir}/.git/excludes`;
+      if (which === "core.excludesFile") {
+        cases.git(dir, "config", "core.excludesFile", file);
+      }
+      const rules = 100 * 1024 * 1024;
+      for (const [size, read] of [
+        [rules - 1, true],
+        [rules, false],
+      ] as const) {
+        writeSparse(file, size, "b\n");
+        const untracked = await cases.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"]);
+        expect([size, untracked?.toString() ?? null]).toEqual([size, read ? "" : null]);
+        expect([size, open(dir).untrackedSync()?.toString() ?? null]).toEqual([size, read ? "" : null]);
+        expect([size, open(dir).changesSync()?.toString() ?? null]).toEqual([size, read ? "" : null]);
+      }
+    },
+  );
 });
