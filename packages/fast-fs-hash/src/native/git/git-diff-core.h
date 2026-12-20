@@ -602,8 +602,9 @@ namespace fast_fs_hash {
         return judged == Judged::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
       };
       const bool fromBinary = binary(fromJudged, fromContent, from);
+      const bool toJudgedToo = apart || !fromBinary;
       if (
-        (apart || !fromBinary) &&
+        toJudgedToo &&
         (toJudged == Judged::FAILS || (toJudged == Judged::READ && !this->read_(record, true, item.to, toLine, to)))
       ) {
         return false;
@@ -612,7 +613,7 @@ namespace fast_fs_hash {
       if (inside && record.disk) {
         return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
       }
-      const bool toBinary = (apart || !fromBinary) && binary(toJudged, toContent, to);
+      const bool toBinary = toJudgedToo && binary(toJudged, toContent, to);
       record.binary = fromBinary || toBinary;
       // the sides git -p heads no hunk of: binary, or a submodule whose commits it lists
       const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;
