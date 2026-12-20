@@ -177,6 +177,9 @@ namespace fast_fs_hash {
           break;
         }
       }
+      if (const size_t size = flags & 0xFFFU; name.size() != size && size != 0xFFF) [[unlikely]] {
+        return this->valid_ = false;  // it holds a NUL
+      }
       if (this->version_ != 4) {
         // NUL padding to a multiple of 8 bytes, the terminating NUL counted in it.
         const size_t length = head + (name.size() - suffixStart) + 1;

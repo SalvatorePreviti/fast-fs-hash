@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -1051,4 +1052,24 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
       cases.git(dir, "update-index", "--no-skip-worktree", `${other}/.gitignore`);
     }
   });
+});
+
+it.each([
+  ["2", ["update-index", "--index-version", "2"]],
+  ["4", ["update-index", "--index-version", "4"]],
+  ["2, shared", ["update-index", "--index-version", "2", "--split-index"]],
+])("GitRepository has no answer where a name in an index of version %s holds a NUL", async (_name, write) => {
+  const dir = cases.repo({ ab_cd: "1\n", z: "1\n" });
+  cases.git(dir, ...write);
+  const shared = readdirSync(`${dir}/.git`).find((name) => name.startsWith("sharedindex."));
+  const path = `${dir}/.git/${shared ?? "index"}`;
+  const bytes = readFileSync(path);
+  bytes[bytes.indexOf("ab_cd") + 2] = 0;
+  const body = bytes.subarray(0, -20);
+  writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+  const repository = cases.repository(dir);
+  expect(repository.trackedSync()).toBeNull();
+  expect(repository.changesSync()).toBeNull();
+  expect(repository.diffSync()).toBeNull();
+  expect(await repository.status([`${dir}/z`])).toEqual(["unknown"]);
 });

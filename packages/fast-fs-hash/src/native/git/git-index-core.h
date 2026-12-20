@@ -325,13 +325,9 @@ namespace fast_fs_hash {
         if (version == 4 && (!git_next_offset_(at, end, cut) || cut > above.size())) [[unlikely]] {
           return false;
         }
-        const size_t known = flags & 0xFFFU;
-        const uint8_t * nul = at + known;
-        if (version == 4 || known == 0xFFF || known >= static_cast<size_t>(end - at) || *nul != 0) {
-          nul = static_cast<const uint8_t *>(std::memchr(at, 0, static_cast<size_t>(end - at)));
-          if (nul == nullptr) [[unlikely]] {
-            return false;
-          }
+        const auto * const nul = static_cast<const uint8_t *>(std::memchr(at, 0, static_cast<size_t>(end - at)));
+        if (nul == nullptr) [[unlikely]] {
+          return false;
         }
         std::string_view name(reinterpret_cast<const char *>(at), static_cast<size_t>(nul - at));
         if (version == 4) {
@@ -345,6 +341,9 @@ namespace fast_fs_hash {
             return false;
           }
           at = start + taken;
+        }
+        if (const size_t size = flags & 0xFFFU; name.size() != size && size != 0xFFF) [[unlikely]] {
+          return false;  // it holds a NUL: git takes it whole here and its start there, and crashes on some
         }
         if (name.empty()) [[unlikely]] {
           if (link == nullptr || this->held_ != 0) {
