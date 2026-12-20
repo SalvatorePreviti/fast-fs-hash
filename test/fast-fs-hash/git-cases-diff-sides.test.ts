@@ -233,6 +233,9 @@ describe("GitRepository.diff: where git reads a side's content", () => {
     cases.git(dir, "commit", "-qam", "2");
     age(dir);
     cases.git(dir, "update-index", "--refresh");
+    for (const to of [undefined, INDEX]) {
+      expect((await every(dir, { from: "HEAD~1", to }))[2]).toMatch(/^1\t1\tb\.c\0/); // converted: the blob
+    }
     cases.puts(dir, { ".gitattributes": "*.c -text\n" }); // checked out as CRLF, stored as LF
     for (const to of [undefined, INDEX]) {
       const [, , numstat, , hunks] = await every(dir, { from: "HEAD~1", to });
