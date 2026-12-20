@@ -95,6 +95,31 @@ describe("GitRepository.diff against the work tree: what git lists", () => {
     expect((await every(quoted))[4]).toBe(`M\0a\0M\0${named}\0@@ -1 +1 @@\n`);
   });
 
+  it("reads no file to compare where diff.autoRefreshIndex is false, its conversion one only git can tell", async () => {
+    const dir = cases.repo({ f: "f\n", g: "g\n" });
+    age(dir);
+    cases.git(dir, "update-index", "-q", "--refresh");
+    utimesSync(join(dir, "f"), 1_600_000_100, 1_600_000_100);
+    rmSync(join(dir, "g"));
+    cases.puts(dir, { ".git/info/attributes": "f working-tree-encoding\n" }); // set with no name: git stops at it
+    cases.git(dir, "config", "diff.autoRefreshIndex", "false");
+    expect(await cases.expectDiff(dir, { format: "numstat", filter: "D" })).toBe("0\t1\tg\0");
+  });
+
+  it("takes a file past core.bigFileThreshold for binary unread where diff.autoRefreshIndex is false", async () => {
+    const lines = (line: string, count: number) => line.repeat(count);
+    const dir = cases.repo({ f: lines("a\n", 20), g: lines("a\n", 20) });
+    cases.git(dir, "config", "core.bigFileThreshold", "16");
+    cases.puts(dir, { f: lines("b\n", 20), g: lines("b\n", 21) }); // f of the same size
+    age(dir);
+    utimesSync(join(dir, "f"), 1_600_000_100, 1_600_000_100);
+    utimesSync(join(dir, "g"), 1_600_000_100, 1_600_000_100);
+    // both sides of one size: git compares them, and counts what it read
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("20\t20\tf\0-\t-\tg\0");
+    cases.git(dir, "config", "diff.autoRefreshIndex", "false");
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("-\t-\tf\0-\t-\tg\0");
+  });
+
   it("lists a file added with --intent-to-add then marked unchanged as the index has it, whatever is on disk", async () => {
     for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
       const dir = cases.repo({ a: "1\n", gone: "g\n" });

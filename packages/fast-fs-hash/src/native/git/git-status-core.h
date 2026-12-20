@@ -572,6 +572,7 @@ namespace fast_fs_hash {
       STATUS,  // git status: one of another size than the index recorded is modified, else its blob's id tells
       INDEX,  // the blob's id tells, whatever git diff then finds (`compares`)
       DIFF,  // git diff: its content tells, against what git reads for the index's blob
+      UNREFRESHED,  // INDEX, for git diff without diff.autoRefreshIndex: one its stat alone changed is modified, unread
     };
 
     /** `index`: its stamp, taken before it was read; `objects`: those `inIndex` reads; `programs`: the
@@ -752,6 +753,9 @@ namespace fast_fs_hash {
         this->touched = st.size == 0 && !st.link && git_is_empty_blob_(old, oidSize);
         return GIT_STATUS_MODIFIED;
       };
+      if (moves && this->as_ == As::UNREFRESHED) {
+        return modified(entry.oid);  // git reads a file only where its stat is racy (ie_match_stat)
+      }
       if (this->compares && moves && this->as_ == As::INDEX) {
         return GIT_STATUS_MODIFIED;
       }

@@ -78,6 +78,7 @@ namespace fast_fs_hash {
     bool run(std::string & out, const GitDiffConfig & config) {
       this->config_ = git_diff_counts_(this->options_.format) ? &config : nullptr;
       this->refreshes_ = config.refreshes;
+      this->work_.refreshes = config.refreshes;
       if (!this->work_.gather()) {
         return false;
       }
@@ -635,7 +636,7 @@ namespace fast_fs_hash {
       if (this->step_ == Step::COMPARE) {
         record.seen = st.other || st.link ? 0 : st.size;
         const bool one = record.fromMode == (file.stored ? record.toMode : mode);
-        if (one && this->config_ != nullptr && !st.other && !st.link) {
+        if (one && this->refreshes_ && this->config_ != nullptr && !st.other && !st.link) {
           const std::optional<bool> told = judge.converts(path, st);
           if (!told) {
             return false;

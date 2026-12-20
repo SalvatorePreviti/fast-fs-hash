@@ -179,6 +179,7 @@ namespace fast_fs_hash {
     /** All the answer is made from; false where only git can tell. Submodules lie in submodules to any depth, each
      * looked into by a list, as a pool thread's stack has no room for a call a level. */
     bool gather();
+    bool refreshes = true;  // for git diff, before gather(): diff.autoRefreshIndex
 
     /** HEAD's commit in hex, once run; empty before its first one. */
     const std::string & head() const noexcept { return this->diff_.from; }
@@ -319,7 +320,9 @@ namespace fast_fs_hash {
           },
           *this->programs_,
           *this->copies_,
-          this->forDiff_ ? GitEntryJudge::As::INDEX : GitEntryJudge::As::STATUS
+          !this->forDiff_     ? GitEntryJudge::As::STATUS
+            : this->refreshes ? GitEntryJudge::As::INDEX
+                              : GitEntryJudge::As::UNREFRESHED
         );
       }
       return *judge;
