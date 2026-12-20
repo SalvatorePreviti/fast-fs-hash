@@ -569,7 +569,8 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     git(dir, "update-index", "--add", "--cacheinfo", `100644,${blob},${"l/".repeat(2100)}z`); // no file of it
     const s = await started(dir, { backend, paths: dir, gitTracked: true });
     writeFileSync(join(dir, "gen", "t.ts"), "2");
-    expect(await s.events()).toEqual(["update gen/t.ts"]);
+    writeFileSync(join(dir, "x.log"), "2"); // the entry after the long name
+    expect(await s.events()).toEqual(["update gen/t.ts", "update x.log"]);
   });
 
   it("reports nothing new for a file the caller lists when git stops or starts tracking it, beside a forced add it creates", async () => {

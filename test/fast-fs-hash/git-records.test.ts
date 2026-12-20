@@ -1,5 +1,6 @@
-/** Native answers' texts as records, given as a string or, where no string holds them, as bytes that recordsOf cuts
- *  where a record ends, at most `most` bytes decoded at a time, a record longer than that whole. */
+/** Native answers' texts as records: refs and worktrees given as a string or, where no string holds them, as bytes that
+ *  recordsOf cuts where a record ends, at most `most` bytes decoded at a time, a record longer than that whole; lines
+ *  given as bytes alone. */
 
 import { describe, expect, it } from "vite-plus/test";
 
@@ -65,9 +66,9 @@ describe("recordsOf", () => {
   });
 });
 
-describe("native texts given as a string or as bytes", () => {
+describe("native texts of refs and worktrees given as a string or as bytes, lines as bytes", () => {
   const refs = `${"1".repeat(40)} refs/heads/é\n\n${"2".repeat(40)} refs/tags/t refs/heads/é\n link\n`;
-  const trees = `/a\0${"1".repeat(40)}\0refs/heads/é\0l\0why é\0/b\0\0\0bdp\0\0`;
+  const trees = `/a\0${"1".repeat(40)}\0refs/heads/é\0l\0why é\0/b\0\0\0b\0\0/c\0\0\0d\0\0/d\0\0\0p\0\0/e\0\0\0l\0\0`;
   const lines = "ab\n\xe9\n\n";
 
   it.each([
@@ -100,11 +101,14 @@ describe("native texts given as a string or as bytes", () => {
         locked: "why é",
         prunable: false,
       },
-      { path: "/b", head: null, branch: null, bare: true, detached: true, locked: null, prunable: true },
+      { path: "/b", head: null, branch: null, bare: true, detached: false, locked: null, prunable: false },
+      { path: "/c", head: null, branch: null, bare: false, detached: true, locked: null, prunable: false },
+      { path: "/d", head: null, branch: null, bare: false, detached: false, locked: null, prunable: true },
+      { path: "/e", head: null, branch: null, bare: false, detached: false, locked: "", prunable: false },
     ]);
   });
 
-  it("linesOf decodes latin1 lines, as recordsOf does past a string's length", () => {
+  it("linesOf decodes latin1 lines, as recordsOf decodes them window by window", () => {
     const bytes = Buffer.from(lines, "latin1");
     expect(linesOf(bytes)).toEqual(["ab", "\xe9", ""]);
     expect(recordsOf(bytes, "\n", "latin1", 1)).toEqual(linesOf(bytes));
