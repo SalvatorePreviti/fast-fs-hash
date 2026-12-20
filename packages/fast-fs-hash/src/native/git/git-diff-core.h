@@ -202,20 +202,22 @@ namespace fast_fs_hash {
   /** The work tree's file `name` below `top` into `out`, its bytes as they are, where git reads it in place of a
    *  blob, or (`sizeOnly`) its size alone; false where it does not read. */
   inline bool git_diff_read_own_(const std::string & top, std::string_view name, bool sizeOnly, GitObject & out) {
+    const std::string path = top + "/" + std::string(name);
+    const GitFileStamp stamp = git_stamp_(path, false);
     if (sizeOnly) {  // read when counted
-      const GitFileStamp stamp = git_stamp_(top + "/" + std::string(name), false);
       out.size = stamp.size;
       return stamp.present;
     }
-    auto text = std::make_shared<std::string>();
-    if (!git_read_file_(top + "/" + std::string(name), *text)) {
+    if (!stamp.present || stamp.size >= SIZE_MAX) {
       return false;
     }
-    out = {
-      .bytes = std::shared_ptr<const uint8_t>(text, reinterpret_cast<const uint8_t *>(text->data())),
-      .size = text->size(),
-      .type = GIT_OBJECT_BLOB
-    };
+    const auto size = static_cast<size_t>(stamp.size);
+    const std::shared_ptr<uint8_t> bytes = git_new_bytes_(size);  // one byte more: a longer file is told
+    FfshFile file = FfshFile::open_regular(path.c_str());
+    if (!bytes || !file || file.read_at_most(bytes.get(), size + 1) != static_cast<int64_t>(size)) {
+      return false;
+    }
+    out = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
     return true;
   }
 
