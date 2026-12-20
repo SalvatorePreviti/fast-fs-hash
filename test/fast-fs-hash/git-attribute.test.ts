@@ -437,11 +437,36 @@ describe("GitRepository.attribute", () => {
 
     gitAdd(dir, ".gitattributes");
     expect(ask(dir, ["a"], "y")).toEqual(["set"]);
+    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual(["100644"]);
+    // git reads the index for builtin_objectmode too, and dies where it cannot
+    const dies = () =>
+      askGitSync(dir, ["check-attr", "builtin_objectmode", "--", ".gitattributes"], { env: envOf(dir) }).code;
     addIndexExtension(join(dir, ".git", "index"), "zzzz");
     expect(ask(dir, ["a"], "y")).toEqual([null]);
+    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
+    expect(dies()).toBe(128);
 
     writeFileSync(join(dir, ".git", "index"), "DIRC, cut short");
     expect(ask(dir, ["a"], "y")).toEqual([null]);
+    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
+    expect(dies()).toBe(128);
+  });
+
+  it("computes builtin_objectmode of a folder in one a sparse index holds as one entry as git does, which expands it", () => {
+    const dir = tree({ "w/in/f": "1", "y/g": "1" });
+    const env = envOf(dir);
+    gitAdd(dir, "w", "y");
+    runGit(dir, ["-c", "user.name=a", "-c", "user.email=b", "commit", "-qm", "x"], { env });
+    runGit(dir, ["sparse-checkout", "init", "--cone", "--sparse-index"], { env });
+    runGit(dir, ["sparse-checkout", "set", "y"], { env });
+    expect(runGit(dir, ["ls-files", "--sparse"], { env }).toString()).toBe("w/\ny/g\n");
+    mkdirSync(join(dir, "w", "in"), { recursive: true });
+
+    expect(ask(dir, ["w/in", "w"], "builtin_objectmode")).toEqual(["040000", "040000"]);
+    for (const name of ["w/in", "w"]) {
+      const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", name], { env }); // expands the index
+      expect(said.out.toString(), name).toBe(`${name}: builtin_objectmode: 040000\n`);
+    }
   });
 
   it("answers null under attr.tree, where git reads a commit's attributes, and status() unknown", () => {

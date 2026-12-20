@@ -238,7 +238,7 @@ namespace fast_fs_hash {
     // git reads the index whatever is asked, and fails where it cannot
     GitIndexTable index;
     const auto keep = [&folders](std::string_view file, uint32_t mode) {
-      return mode == GIT_MODE_FOLDER || folders.contains(std::string(file));
+      return mode == GIT_MODE_FOLDER || (!folders.empty() && folders.contains(std::string(file)));
     };
     const std::string indexPath = repository.indexFile(*settings);
     if (indexPath.empty() || !index.read(indexPath, settings->place->gitDir, settings->oidSize(), keep)) {
@@ -257,12 +257,16 @@ namespace fast_fs_hash {
     for (size_t i = 0; i < paths.size(); ++i) {
       if (named[i]) {
         const std::string_view name = std::string_view(paths[i]).substr(top.size() + 1);
-        if (std::ranges::any_of(sparse, [&](std::string_view folder) {
-              return name.starts_with(folder);
-            })) {
-          continue;  // git expands the index to look in it
-        }
-        if (const auto at = held.find(name); at != held.end()) {
+        const bool hidden = std::ranges::any_of(sparse, [&](std::string_view folder) {
+          return name.starts_with(folder);
+        });
+        if (hidden) {
+          // git expands the index; a folder it holds as one entry has no gitlink, as git collapses none with one,
+          // but may have a file entry at this name, which git takes over a repository there
+          if (!git_nested_head_(repository.env, paths[i], head) || !head.empty()) {
+            continue;
+          }
+        } else if (const auto at = held.find(name); at != held.end()) {
           modes[i] = (at->second >> 12) == GIT_MODE_TYPE_GITLINK ? GIT_MODE_GITLINK : GIT_MODE_FOLDER;
         } else if (!git_nested_head_(repository.env, paths[i], head)) {
           continue;

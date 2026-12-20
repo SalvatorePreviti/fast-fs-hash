@@ -477,15 +477,16 @@ export class GitRepository {
    * The state of the attribute `name` for each of `paths` (relative: against the working directory; a path need not
    * exist, and is a folder's with a `/` at its end, or ending in `/.` or `/..`), as `git check-attr` prints it:
    * `"set"`, `"unset"`, `"unspecified"` or its value, macros expanded; the work tree's top as an empty path, which a
-   * `*` matches; `builtin_objectmode` as git computes it from what is on disk: its mode, a folder's a gitlink where the
-   * index has one at its name or it is a repository with a commit. `null` where only git can tell: a path outside the
-   * work tree, `builtin_objectmode` of a path git cannot stat (none there, the top), a `.gitattributes` read from the
-   * index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE` (`builtin_objectmode` but for the latter), or a
-   * `core.attributesFile` git cannot expand. As git, it reads from the index a `.gitattributes` that does not open: in
-   * a conflict our side's, in a folder a sparse index holds as one entry the one of its tree, as git 2.43 and later,
-   * where {@link tracked} can read such a tree. On Windows also where no line nearer than the system's attributes file
-   * decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every path where a config file
-   * cannot be read or parsed, or has an include only git can follow.
+   * `*` matches; `builtin_objectmode` as git computes it from what is on disk: its mode, a folder asked by its name (no
+   * `/` at its end) a gitlink where the index has one there, any folder one where it is a repository with a commit.
+   * `null` where only git can tell: a path outside the work tree, `builtin_objectmode` of a path git cannot stat (none
+   * there, the top), a `.gitattributes` read from the index that cannot be read there, `attr.tree` or `GIT_ATTR_SOURCE`
+   * (`builtin_objectmode` but for the latter), a `core.attributesFile` git cannot expand, or `builtin_objectmode` of a
+   * repository with a commit in a folder a sparse index holds as one entry. As git, it reads from the index a
+   * `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index holds as one entry the
+   * one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On Windows also where no line
+   * nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for
+   * there. For every path where a config file cannot be read or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
