@@ -134,13 +134,12 @@ namespace fast_fs_hash {
 
   /**
    * Compares two texts by lines. One object compares any number of pairs, one at a time, and keeps its memory between
-   * them: up to about LINE_ROOM bytes for each line from the first one that differs to the last.
+   * them: up to about 110 bytes for each line from the first one that differs to the last.
    */
   class GitLineDiff : NonCopyable {
    public:
     /** The largest text compared: git fails at a larger one (MAX_XDIFF_SIZE). */
     static constexpr size_t MAX_SIZE = size_t{1023} << 20;
-    static constexpr size_t LINE_ROOM = 110;
 
     uint32_t removed = 0;
     uint32_t added = 0;
@@ -159,7 +158,7 @@ namespace fast_fs_hash {
     /**
      * Counts the lines of `from` that `to` lacks into `removed`, those it adds into `added`: git diff --numstat's.
      * With `wanted`, the hunks too and the counts are those of git diff -U0, which compares less of the texts' equal
-     * ends and so differs from the first now and then. False past MAX_SIZE and for no memory.
+     * ends and so differs from the first now and then. False past MAX_SIZE.
      */
     bool run(std::string_view from, std::string_view to, bool wanted) {
       this->removed = 0;
@@ -187,9 +186,7 @@ namespace fast_fs_hash {
         }
         this->changeAll_();
       } else {
-        if (!this->number_()) [[unlikely]] {
-          return false;
-        }
+        this->number_();
         if (this->select_()) {
           this->search_();
           if (wanted) {
@@ -337,17 +334,12 @@ namespace fast_fs_hash {
       *out = side.end;
     }
 
-    /** Gives equal lines one id in both texts, and counts each in both; false for no memory. */
-    bool number_() {
+    /** Gives equal lines one id in both texts, and counts each in both. */
+    void number_() {
       uint32_t total = 0;
       for (Side & side : this->sides_) {
         side.lines = git_count_lines(side.data, side.begin, side.end);
         total += side.lines;
-      }
-      void * volatile room = std::malloc(size_t{total} * LINE_ROOM);  // asked for whole, where no vector may throw
-      std::free(room);
-      if (room == nullptr) [[unlikely]] {
-        return false;
       }
       const size_t slots = std::bit_ceil((size_t{total} * 3 / 2) + 1);
       this->slots_.assign(slots, Slot{});
@@ -381,7 +373,6 @@ namespace fast_fs_hash {
           after = s != 0 && line.side == 0 ? line.first + 1 : UINT32_MAX;
         }
       }
-      return true;
     }
 
     static FSH_FORCE_INLINE bool sameText_(const Side & side, uint32_t i, const char * at, uint32_t size) noexcept {

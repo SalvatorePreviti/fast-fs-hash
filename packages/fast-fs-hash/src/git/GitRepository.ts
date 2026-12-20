@@ -757,7 +757,7 @@ export class GitRepository {
    *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
    *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
    *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
-   *   1023 MiB, where git fails too, or there is no memory to count its lines (about 110 bytes each); for `"hunks"`,
+   *   1023 MiB, where git fails too; for `"hunks"`,
    *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
    *   `diff`;
    * - beside the index, counting lines or with `renames`, `core.bigFileThreshold` is a value git refuses: git fails
