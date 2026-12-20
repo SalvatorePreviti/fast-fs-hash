@@ -129,7 +129,6 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     expect({
       config: from(".git/config", `${text(".git/config")}#`, (git) => git.configSync()),
       configInfo: from(".git/config", `${text(".git/config")}#`, (git) => git.infoSync()),
-      head: from(".git/HEAD", text(".git/HEAD"), (git) => git.trackedSync()),
       commondir: from(`${record}/commondir`, "../..\n", (git) => git.infoSync(), linked),
       gitdir: from(`${record}/gitdir`, `${linked}/.git\n`, (git) => git.worktreesSync()),
       locked: from(`${record}/locked`, "why\n", (git) => git.worktreesSync()),
@@ -140,7 +139,6 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     }).toEqual({
       config: null,
       configInfo: null,
-      head: null,
       commondir: null,
       gitdir: null,
       locked: null,
@@ -154,17 +152,36 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     expect(open(dir).worktreesSync()).toHaveLength(2);
   });
 
-  it("finds no repository above one whose HEAD is past 512 MiB", () => {
+  it("takes a repository whose HEAD is past 512 MiB by its first bytes, as git, never the one above", () => {
+    const dir = cases.repo({ a: "1\n" });
+    const inner = `${dir}/inner`;
+    mkdirSync(inner);
+    cases.git(inner, "init", "-q", "-b", "main");
+    cases.git(inner, "commit", "-q", "--allow-empty", "-m", "c");
+    const answers = (git: GitRepository) => [git.infoSync()?.gitDir, git.logSync()];
+    const kept = open(inner);
+    const told = [cases.git(inner, "rev-parse", "--absolute-git-dir"), [cases.git(inner, "rev-parse", "HEAD")]];
+    expect(answers(kept)).toEqual(told);
+    writeSparse(`${inner}/.git/HEAD`, TOO_LONG, "ref: refs/heads/main"); // a ref read to its first NUL, as git
+    expect(cases.git(inner, "rev-parse", "--absolute-git-dir", "HEAD").split("\n")).toEqual(told.flat());
+    expect([answers(open(inner)), answers(kept)]).toEqual([told, told]);
+    rmSync(`${inner}/.git/HEAD`);
+  });
+
+  it.each([
+    ["spaces past its first 255 bytes", `ref:${" ".repeat(300)}refs/heads/main\n`],
+    ["more after a ref", `ref: refs/heads/main\n${"x".repeat(300)}`],
+    ["more after an id", `${"1".repeat(40)}${"x".repeat(300)}`],
+  ])("judges a HEAD by its first 255 bytes, as git: %s", (_name, head) => {
     const dir = cases.repo({ a: "1\n" });
     const inner = `${dir}/inner`;
     mkdirSync(inner);
     cases.git(inner, "init", "-q");
-    writeSparse(`${inner}/.git/HEAD`, TOO_LONG, "ref: refs/heads/main\n");
-    expect(open(inner).infoSync()).toBeNull();
-    rmSync(`${inner}/.git/HEAD`);
+    writeFileSync(`${inner}/.git/HEAD`, head);
+    expect(open(inner).infoSync()?.gitDir).toBe(cases.git(inner, "rev-parse", "--absolute-git-dir"));
   });
 
-  it.each(["d/e", "d"])("finds the repository above a HEAD past 512 MiB that is no repository's, from %s", (below) => {
+  it.each(["d/e", "d"])("judges a HEAD past 512 MiB by its first bytes, as git, from %s", (below) => {
     const dir = cases.repo({ a: "1\n", "d/e/f": "1\n" });
     const root = `${dir}/${below}`;
     const answers = (git: GitRepository) => [git.infoSync()?.top, git.trackedSync()?.toString(), git.logSync()?.length];
@@ -177,8 +194,13 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     expect(answers(kept)).toEqual(told);
     mkdirSync(`${dir}/d/objects`);
     expect(answers(open(root))).toEqual(told);
-    mkdirSync(`${dir}/d/refs`); // now it may be one, as its HEAD says
-    expect(open(root).infoSync()).toBeNull();
+    mkdirSync(`${dir}/d/refs`); // now it is one, by its HEAD's first bytes
+    const gitDir = cases.git(root, "rev-parse", "--absolute-git-dir");
+    expect(gitDir).toBe(`${dir}/d`);
+    expect([open(root).infoSync()?.gitDir, kept.infoSync()?.gitDir]).toEqual([gitDir, gitDir]);
+    writeSparse(`${dir}/d/HEAD`, TOO_LONG, "junk\n"); // no HEAD's first bytes: git goes on above
+    expect(cases.git(root, "rev-parse", "--show-toplevel")).toBe(dir);
+    expect([answers(open(root)), answers(kept)]).toEqual([told, told]);
     rmSync(`${dir}/d/HEAD`);
   });
 

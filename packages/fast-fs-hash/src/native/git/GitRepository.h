@@ -568,8 +568,7 @@ namespace fast_fs_hash {
       GitReads & reads = place.reads;
       GitDirs dirs;
       dirs.gitDir = std::move(gitDir);
-      const GitHead head = git_is_head_(dirs.gitDir + "/HEAD", reads, dirs.head);
-      if (head == GitHead::NONE) {
+      if (!git_is_head_(dirs.gitDir + "/HEAD", reads, dirs.head)) {
         return std::nullopt;
       }
       dirs.refs = git_common_dir_(dirs.gitDir, reads, &dirs.pointed);
@@ -579,14 +578,8 @@ namespace fast_fs_hash {
         dirs.commonDir = dirs.refs;
       }
       dirs.objects = this->env.objects ? inRoot_(place, *this->env.objects) : dirs.commonDir + "/objects";
-      if (!git_has_stores_(dirs.objects, dirs.commonDir + "/refs", reads)) {
-        return std::nullopt;
-      }
-      if (head == GitHead::LARGE) [[unlikely]] {
-        reads.setLarge();
-        return std::nullopt;
-      }
-      return dirs;
+      return git_has_stores_(dirs.objects, dirs.commonDir + "/refs", reads) ? std::optional(std::move(dirs))
+                                                                            : std::nullopt;
     }
 
     /** The innermost repository at or above the root, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). The
