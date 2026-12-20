@@ -820,4 +820,42 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     cases.git(dir, "update-ref", "-d", `refs/replace/${ids[1]}`);
     expect(await log("HEAD", "other")).toBeNull();
   });
+
+  it("fail at a commit whose parent git read first as another type", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const tree = `${ids[0]}^{tree}`;
+    const merge = cases.git(dir, "commit-tree", tree, "-p", ids[1]!, "-p", ids[0]!, "-m", "merge");
+    const top = cases.git(dir, "commit-tree", tree, "-p", merge, "-m", "top");
+    cases.git(dir, "update-ref", "refs/heads/top", top);
+    cases.git(dir, "update-ref", "refs/heads/a-blob", ids[1]!);
+    cases.git(dir, "update-ref", "refs/heads/z", ids[0]!);
+    cases.git(dir, "update-ref", "refs/heads/m", merge);
+    cases.git(dir, "tag", "-a", "-m", "t", "t-merge", merge);
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    const merged = async (revision: string) => {
+      const said = await cases.ask(dir, ["for-each-ref", "--format=%(refname)", `--merged=${revision}`, "refs/heads/"]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(
+        repository.mergedIntoSync(revision, { prefix: "refs/heads/" })?.map((ref) => ref.name) ?? null,
+        revision,
+      ).toEqual(git);
+      return git;
+    };
+    const log = async (from: string | readonly string[], not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", ...[from].flat(), `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${String(from)} ^${not}`).toEqual(git);
+      return git;
+    };
+    expect(await merged("top")).toEqual(["refs/heads/top"]);
+    expect(await merged(merge)).toEqual(["refs/heads/m", "refs/heads/z"]);
+    expect(await log("a-blob", merge)).toBeNull();
+    expect(await log(["a-blob^{blob}", "z"], "top")).toEqual([ids[0]]);
+    expect(await log("z", "top")).toEqual([]);
+    expect(await log(["a-blob", "z"], "t-merge")).toEqual([ids[0]]);
+    expect(await log(["a-blob", "z"], merge)).toBeNull();
+    expect(await log(merge, "a-blob")).toBeNull();
+  });
 });

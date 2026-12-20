@@ -275,6 +275,9 @@ namespace fast_fs_hash {
     /** Of one load() failed at: whether git finds no commit there, and goes on. It ends where a replacement is missing,
      *  but for one a broken ref names. */
     bool isNone(uint32_t commit) {
+      if (!this->inGraph(commit) && this->node_(commit).spoiled) {
+        return true;
+      }
       const uint8_t * const oid = this->id(commit);
       if (this->objects_.read(oid, this->object_)) {
         return this->object_.type != GIT_OBJECT_COMMIT;
@@ -322,12 +325,21 @@ namespace fast_fs_hash {
         if ((told != 0 && told != object.type) || (object.type != GIT_OBJECT_COMMIT && this->isParent(at))) {
           return GitFound::MISTAKEN;
         }
+        if (object.type != GIT_OBJECT_COMMIT && !this->objects_.plain()) {
+          // git keeps the type it reads an id as first: a commit naming it a parent then fails to parse. In a store
+          // that replaces nothing, an id's type is its object's
+          this->node_(this->number(at)).other = true;
+        }
         if (object.type == GIT_OBJECT_COMMIT) {
           if (!readable) {
             return GitFound::UNTOLD;
           }
           commit = this->number(at);
-          return this->inGraph(commit) || this->take_(commit, object.text()) ? GitFound::YES : GitFound::UNTOLD;
+          if (this->inGraph(commit) || this->take_(commit, object.text())) {
+            return GitFound::YES;
+          }
+          // git's parse_object gives none for a commit it fails to parse
+          return !this->node_(commit).spoiled ? GitFound::UNTOLD : depth != 0 ? GitFound::LOST : GitFound::MISTAKEN;
         }
         if (object.type != GIT_OBJECT_TAG) {
           return GitFound::OTHER;
@@ -355,6 +367,8 @@ namespace fast_fs_hash {
       uint32_t parentCount = 0;
       bool loaded = false;
       bool told = false;  // its parents come from a graft or the shallow file, whatever its object says
+      bool other = false;  // read as an object of another type before a commit named it a parent: see peel()
+      bool spoiled = false;  // a parent is other: git fails to parse it, and goes on as from no commit
     };
 
     bool openSources_() {
@@ -460,6 +474,13 @@ namespace fast_fs_hash {
       if (!told) {
         node.parents = start;
         node.parentCount = static_cast<uint32_t>(this->parents_.size()) - start;
+      }
+      const uint32_t * const parents = this->parents_.data() + node.parents;
+      node.spoiled = std::any_of(parents, parents + node.parentCount, [this](uint32_t parent) {
+        return !this->inGraph(parent) && this->node_(parent).other;
+      });
+      if (node.spoiled) [[unlikely]] {
+        return false;
       }
       node.time = git_commit_time_(text);
       node.loaded = true;
