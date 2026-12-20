@@ -468,10 +468,11 @@ namespace fast_fs_hash {
     return *type == "format" ? value.starts_with(':') : value.empty();
   }
 
-  /** Whether `value` is a commit format of its own, no name of one (pretty.c get_commit_format, git_pretty_formats_config):
-   *  empty, `format:`, `tformat:` or one holding a `%`. */
+  /** Whether `value` is a commit format of its own, no name of one (pretty.c get_commit_format,
+   * git_pretty_formats_config): empty, `format:`, `tformat:` or one holding a `%`. */
   inline bool git_is_own_pretty_(std::string_view value) {
-    return value.empty() || value.starts_with("format:") || value.starts_with("tformat:") || value.find('%') != value.npos;
+    return value.empty() || value.starts_with("format:") || value.starts_with("tformat:") ||
+      value.find('%') != value.npos;
   }
 
   /** A pretty.<name> of the config, as git takes it (pretty.c git_pretty_formats_config): `alias` holds the name of
