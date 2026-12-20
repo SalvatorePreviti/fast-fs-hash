@@ -741,8 +741,8 @@ namespace fast_fs_hash {
         }
         const uint8_t * const old = reads ? real : entry.oid;
         Blob blob;
-        // git hashes the file where it reads none for the entry (ce_compare_data): a racy one, and for git status one
-        // whose stat moved in whole seconds, as no build of git 2.56.1 sets USE_NSEC (ledger: USE_NSEC)
+        // git hashes a file it reads nothing for (ce_compare_data): a racy one; for status, one moved in whole seconds,
+        // as git 2.56.1's Makefile, meson.build, config.mak.uname, Git for Windows and distributions set no USE_NSEC
         const bool hashed = !reads && (racy || (moves && this->as_ == As::STATUS));
         if (
           (hashed && this->hashFails_(st, by)) || !this->blob_(path, st, by, reads || !replaced ? old : nullptr, blob)
