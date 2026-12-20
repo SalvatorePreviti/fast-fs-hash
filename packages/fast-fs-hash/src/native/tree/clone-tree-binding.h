@@ -8,7 +8,7 @@
 
 namespace fast_fs_hash {
 
-  /** The arguments into `options`; false with a TypeError thrown. */
+  /** The arguments into `options`; false with an exception pending: a TypeError, or what a getter threw. */
   static bool clone_read_options_(const Napi::CallbackInfo & info, CloneTreeOptions & options) {
     const auto env = info.Env();
     if (

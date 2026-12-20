@@ -250,8 +250,8 @@ namespace fast_fs_hash {
         .ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    // Every field and list element read before any is used: once a read throws, a later conversion (ToBoolean,
-    // Utf8Value) aborts the process.
+    // Every field and list element read before the watcher is made: a getter that throws leaves its exception pending,
+    // with which the call returns, nothing made.
     const auto cfg = info[0].As<Napi::Object>();
     const Napi::Value roots = cfg.Get("roots");
     const Napi::Value files = cfg.Get("files");
