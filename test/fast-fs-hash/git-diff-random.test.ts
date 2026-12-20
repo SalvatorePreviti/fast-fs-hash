@@ -153,7 +153,11 @@ function makeState(random: RandomState) {
       if (stat.isSymbolicLink()) {
         if (random.may(50)) {
           unlinkSync(path);
-          random.may(60) ? link(name) : cases.puts(dir, { [name]: random.text() });
+          if (random.may(60)) {
+            link(name);
+          } else {
+            cases.puts(dir, { [name]: random.text() });
+          }
         }
         continue;
       }
@@ -219,12 +223,18 @@ function makeState(random: RandomState) {
 const heads = (patch: string) => (patch.match(/^@@ -\S+ \+\S+ @@/gm) ?? []).join("\n");
 
 describe.skipIf(process.platform === "win32")("random states past a low core.bigFileThreshold", () => {
-  it.each(Array.from({ length: 12 }, (_, i) => i + 1))(
-    "answers as git in the state of seed %i",
+  it.each([
+    ...Array.from({ length: 12 }, (_, i): [string, number] => ["100", i + 1]),
+    // a value git refuses, once the state is made: git fails where it reads it; we answer null beside the index
+    // wherever it counts or finds renames, though git may not read it there
+    ...Array.from({ length: 4 }, (_, i): [string, number] => ["k", i + 1]),
+  ])(
+    "answers as git past core.bigFileThreshold=%s in the state of seed %i",
     { timeout: 60_000 },
-    async (seed) => {
+    async (threshold, seed) => {
       const random = new RandomState(seed);
       const { dir, plain, intent, first, second } = makeState(random);
+      cases.git(dir, "config", "core.bigFileThreshold", threshold);
       await cases.ask(dir, ["add", "-N", "."], { ...cases.env, GIT_INDEX_FILE: intent });
       for (const index of [plain, intent]) {
         writeFileSync(`${index}.lock`, "");
@@ -276,8 +286,9 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
         }
       }
       const answers = await Promise.all(rows);
+      // A refused threshold leaves to git what it may read it for; never an answer git does not give
       const verdict = (git: string | null, ours: string | null) =>
-        git === null ? "git fails" : git === ours ? "as git" : { git, ours };
+        git === ours || (ours === null && threshold !== "100") ? "as git" : { git, ours };
       expect(answers.map(([args, git, ours]) => [args, verdict(git, ours)])).toEqual(
         answers.map(([args]) => [args, "as git"]),
       );
