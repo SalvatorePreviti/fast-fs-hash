@@ -85,6 +85,25 @@ describe("a call whose options name the path", () => {
     expect(repository.changesSync(null)?.toString()).toBe(" M a\0");
   });
 
+  it("rejects with what the making of an answer throws, and settles the calls after it", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const repository = cases.repository(dir);
+    Object.defineProperty(Object.prototype, "gitDir", {
+      configurable: true,
+      set() {
+        throw new RangeError("no field");
+      },
+    });
+    try {
+      const [info, tracked] = await Promise.allSettled([repository.info(), repository.tracked()]);
+      expect(info).toEqual({ status: "rejected", reason: new RangeError("no field") });
+      expect(tracked.status).toBe("fulfilled");
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "gitDir");
+    }
+    expect((await repository.info())?.top).toBe(dir);
+  });
+
   it.each(["HEAD", null])("throws a TypeError for names that is %j, never finding nothing", async (names) => {
     const repository = new GitRepository();
     // @ts-expect-error deliberate wrong type

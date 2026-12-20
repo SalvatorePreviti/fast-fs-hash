@@ -86,13 +86,7 @@ namespace fast_fs_hash {
         } else {
           head->OnOK();
         }
-        // A pending exception (e.g. OOM in OnOK) silently no-ops every later
-        // Resolve/Reject, hanging those promises. Surface it as uncaughtException
-        // (which also clears it) so the rest of the batch still settles.
-        if (env.IsExceptionPending()) [[unlikely]] {
-          const Napi::Error pendingError = env.GetAndClearPendingException();
-          napi_fatal_exception(env, pendingError.Value());
-        }
+        fsh_reject_pending(env, head->deferred);
       }
       addonData->unref_pending();
       delete head;

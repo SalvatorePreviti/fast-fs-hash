@@ -32,6 +32,15 @@ static FSH_FORCE_INLINE bool fsh_require_string(napi_env env, napi_value value, 
   return false;
 }
 
+/** Where `deferred` was to be settled: rejects it with the exception that making its answer left pending, as no Resolve
+ *  nor Reject does anything while one is. */
+static FSH_FORCE_INLINE void fsh_reject_pending(const Napi::Env & env, const Napi::Promise::Deferred & deferred) {
+  if (env.IsExceptionPending()) [[unlikely]] {
+    const Napi::Error error = env.GetAndClearPendingException();
+    deferred.Reject(error.Value());
+  }
+}
+
 /** `d` as a u64: NaN and anything <= 0 give 0, anything past the range (Infinity too) UINT64_MAX, never a UB cast. */
 static FSH_FORCE_INLINE uint64_t fsh_u64_saturating(double value) noexcept {
   if (!(value > 0)) {

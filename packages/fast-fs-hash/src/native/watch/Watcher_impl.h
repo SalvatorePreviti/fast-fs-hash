@@ -277,6 +277,7 @@ namespace fast_fs_hash {
       } else {
         ask.deferred.Resolve(Napi::Buffer<char>::Copy(env, ask.bytes.data(), ask.bytes.size()));
       }
+      fsh_reject_pending(env, ask.deferred);
     }
   }
 
