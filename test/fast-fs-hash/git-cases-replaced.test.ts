@@ -738,3 +738,49 @@ describe.each(FORMATS)("GitRepository where other files tell a commit's parents,
     }
   });
 });
+
+describe.each(FORMATS)("GitRepository's walks past the commit where they are settled, %s", (_name, init) => {
+  /** Each pair's merge-base --all and --is-ancestor, git's and ours; null where git fails. */
+  const expectPairs = async (dir: string, pairs: readonly (readonly [string, string])[]) => {
+    const repository = cases.repository(dir);
+    const rows = await Promise.all(
+      pairs.map(async ([left, right]) => {
+        const bases = await cases.ask(dir, ["merge-base", "--all", left, right]);
+        const code = askGitSync(dir, ["merge-base", "--is-ancestor", left, right], { env: cases.env }).code;
+        return {
+          pair: `${left} ${right}`,
+          git: {
+            bases: bases?.toString().split("\n").filter(Boolean) ?? null,
+            is: code === 0 ? true : code === 1 ? false : null,
+          },
+          ours: { bases: repository.mergeBasesSync(left, right), is: repository.isAncestorSync(left, right) },
+        };
+      }),
+    );
+    for (const { pair, git, ours } of rows) {
+      expect(ours, pair).toEqual(git);
+    }
+    return rows.map((row) => row.git);
+  };
+
+  it("fail where git reads the parents of a common commit it has yet to take", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    expect(
+      await expectPairs(dir, [
+        ["HEAD", "v1"],
+        [ids[2]!, "HEAD"],
+        [ids[2]!, ids[2]!],
+        ["HEAD", "HEAD"],
+        ["v1", "other"],
+      ]),
+    ).toEqual([
+      { bases: null, is: null },
+      { bases: null, is: null },
+      { bases: [ids[2]], is: null },
+      { bases: [ids[3]], is: true },
+      { bases: null, is: null },
+    ]);
+  });
+});

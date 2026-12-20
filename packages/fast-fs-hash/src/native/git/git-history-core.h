@@ -244,6 +244,9 @@ namespace fast_fs_hash {
 
     bool inGraph(uint32_t commit) const noexcept { return commit < this->graph_.count(); }
 
+    /** Whether git walks by generations, as it does wherever it reads a commit-graph. */
+    bool graphed() const noexcept { return this->graph_.count() != 0; }
+
     /** Above that of each ancestor but for commits OUTSIDE, which no commit of the graph leads to. */
     uint64_t generation(uint32_t commit) const noexcept {
       return this->inGraph(commit) ? this->graph_.generation(commit) : OUTSIDE;
@@ -557,6 +560,7 @@ namespace fast_fs_hash {
       if (after == before) {
         return;
       }
+      this->fresh_ -= isFresh_(before);
       this->marks_[commit] = after | WAITS;
       const uint8_t side = after & BOTH;
       const uint8_t was = before & BOTH;
@@ -579,6 +583,7 @@ namespace fast_fs_hash {
       if (was == 0 && (before & WANTED) != 0) {
         --this->wanted_;
       }
+      this->fresh_ += isFresh_(this->marks_[commit]);
     }
 
     /** Takes the next commit and marks its parents; false at the end, or once failed(). */
@@ -587,6 +592,7 @@ namespace fast_fs_hash {
         return false;
       }
       const uint32_t commit = this->queue_.pop();
+      this->fresh_ -= isFresh_(this->marks_[commit]);
       const uint8_t held = this->marks_[commit] & ~WAITS;
       this->marks_[commit] = held;
       const uint8_t side = held & BOTH;
@@ -616,6 +622,16 @@ namespace fast_fs_hash {
     uint32_t held(uint8_t side) const noexcept { return this->held_[side]; }
     uint32_t waiting(uint8_t side) const noexcept { return this->waiting_[side]; }
 
+    /** Whether git's paint walk (paint_down_to_common) takes the next commit: while one waits with both marks and no
+     *  commit with both leads to it, or one with one mark, but for when the other mark waits on none and the next is of
+     *  the graph, as no commit after it can then get both. */
+    bool painting() const noexcept {
+      const uint32_t left = this->waiting_[LEFT];
+      const uint32_t right = this->waiting_[RIGHT];
+      return this->fresh_ != 0 ||
+        (left + right != 0 && ((left != 0 && right != 0) || this->next() == GitCommitTable::OUTSIDE));
+    }
+
     /** The generation of the next commit; 0: there is none. */
     uint64_t next() const noexcept { return this->queue_.empty() ? 0 : this->queue_.top().generation; }
 
@@ -633,6 +649,11 @@ namespace fast_fs_hash {
     static constexpr uint8_t WAITS = 8;
     static constexpr uint8_t WANTED = 16;
 
+    /** 1 for the marks of a commit painting() waits for that has both. */
+    static uint32_t isFresh_(uint8_t marks) noexcept {
+      return (marks & (BOTH | BELOW | WAITS)) == (BOTH | WAITS) ? 1 : 0;
+    }
+
     GitCommitTable & commits_;
     uint8_t passed_;  // the marks that go to every parent
     uint8_t lenient_;
@@ -642,12 +663,17 @@ namespace fast_fs_hash {
     uint32_t held_[4] = {};
     uint32_t waiting_[4] = {};
     uint32_t wanted_ = 0;
+    uint32_t fresh_ = 0;  // commits isFresh_() is 1 for
     bool failed_ = false;
   };
 
   /** The best common ancestors of two commits into `out`, the newest first; false where a commit cannot be read. */
   inline bool git_merge_bases_(GitCommitTable & commits, uint32_t left, uint32_t right, std::vector<uint32_t> & out) {
     GitCommitMarks marks(commits);
+    if (left == right) {
+      out.assign(1, left);  // git reads no parent
+      return true;
+    }
     marks.mark(left, GitCommitMarks::LEFT);
     marks.mark(right, GitCommitMarks::RIGHT);
     const auto best = [&] {
@@ -656,7 +682,7 @@ namespace fast_fs_hash {
         return !marks.below(commit);
       });
     };
-    while (marks.waiting(GitCommitMarks::LEFT) + marks.waiting(GitCommitMarks::RIGHT) != 0 && marks.step()) {
+    while (marks.painting() && marks.step()) {
     }
     best();
     if (out.size() > 1) {  // one alone is it: each best one is met before this
@@ -677,6 +703,15 @@ namespace fast_fs_hash {
   /** Whether `below` is `commit` or an ancestor of it, into `out`; false where a commit cannot be read. */
   inline bool git_is_ancestor_(GitCommitTable & commits, uint32_t below, uint32_t commit, bool & out) {
     out = below == commit;
+    if (!commits.graphed()) {  // git paints down from both as for their merge bases (repo_in_merge_bases_many)
+      GitCommitMarks marks(commits);
+      marks.mark(below, GitCommitMarks::LEFT);
+      marks.mark(commit, GitCommitMarks::RIGHT);
+      while (marks.painting() && marks.step()) {
+      }
+      out = marks.side(below) == GitCommitMarks::BOTH;
+      return !marks.failed();
+    }
     const uint64_t generation = commits.generation(below);
     if (out || (commits.inGraph(commit) && commits.generation(commit) <= generation)) {
       return true;
