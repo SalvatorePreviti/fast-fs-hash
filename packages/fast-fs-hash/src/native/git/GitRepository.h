@@ -59,13 +59,6 @@ namespace fast_fs_hash {
   };
 
   /** A repository as one read of its config gives it. */
-  /** Whether the packed-refs of a stamp lists its refs in order, kept while the settings are. */
-  struct GitPackedOrder {
-    std::mutex mutex;
-    GitFileStamp stamp;  // of the file judged; not present: none yet
-    bool ordered = false;
-  };
-
   struct GitSettings {
     std::shared_ptr<const GitPlace> place;
     GitConfig config;
@@ -84,7 +77,6 @@ namespace fast_fs_hash {
     std::string xdgGit;  // GitRepository's, as git opens it
     std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
     GitReads reads;
-    mutable GitPackedOrder packedOrder;  // GitRefStore's, for the calls this read serves
 
     /** Whether git opens the repository, and `command` (GIT_STATUS and the like) takes its config, as far as this read
      *  tells. */

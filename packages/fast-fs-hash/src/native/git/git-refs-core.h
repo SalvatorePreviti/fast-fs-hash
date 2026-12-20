@@ -111,8 +111,7 @@ namespace fast_fs_hash {
       hexSize_(settings.oidSize() * 2),
       reftable_(settings.reftable),
       foldsCase_(settings.config.ignoreCase != 0),
-      failed_(this->homes_.shared.empty()),
-      order_(&settings.packedOrder) {}
+      failed_(this->homes_.shared.empty()) {}
 
     /** Whether a file could not be read since renew(), or holds what git refuses or only a later one may know. */
     bool failed() const noexcept { return this->failed_; }
@@ -451,37 +450,14 @@ namespace fast_fs_hash {
       if (this->reftable_) {
         return;
       }
-      // packed-refs after the folders, as in read(); where it is in order, a search for the rule's folder tells what
-      // git's search finds of each name in it, else that search is each name's own
-      const bool ordered = this->packed_.refresh() && this->ordered_();
+      this->packed_.refresh();  // after the folders, as in read()
       for (size_t i = 1; i < this->rules_.size(); ++i) {
         Rule & rule = this->rules_[i];
         const Rule & last = this->rules_[i - 1];
-        rule.packs = rule.nests ? false
-          : rule.before == last.before && !last.nests
-          ? last.packs
-          : !ordered || this->packed_.mayHold(std::string(rule.before).append(FULL));
+        rule.packs = rule.nests                       ? false
+          : rule.before == last.before && !last.nests ? last.packs
+                                                      : this->packed_.mayHold(std::string(rule.before).append(FULL));
       }
-    }
-
-    /** Whether packed-refs, as refreshed, is in order: once for each stamp of the file while the settings are kept. */
-    bool ordered_() {
-      const GitFileStamp & stamp = this->packed_.stamp();
-      if (!stamp.present) {
-        return true;
-      }
-      GitPackedOrder & order = *this->order_;
-      {
-        const std::scoped_lock lock(order.mutex);
-        if (order.stamp == stamp && order.stamp.ctime == stamp.ctime) {
-          return order.ordered;
-        }
-      }
-      const bool ordered = this->packed_.inOrder();
-      const std::scoped_lock lock(order.mutex);
-      order.stamp = stamp;
-      order.ordered = ordered;
-      return ordered;
     }
 
     /** `name` into `logged` where that ref has a log, with no entry too: a file of its own, no link to one. False where
@@ -648,7 +624,6 @@ namespace fast_fs_hash {
     bool foldsCase_;  // core.ignoreCase is not false
     bool failed_ = false;
     bool nested_ = false;  // nest_() has answered
-    GitPackedOrder * order_;  // the settings'
     std::array<Rule, 6> rules_{
       // in the order git tries them
       {{""}, {"refs/"}, {"refs/tags/"}, {"refs/heads/"}, {"refs/remotes/"}, {"refs/remotes/", "/HEAD"}}
