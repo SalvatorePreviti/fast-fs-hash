@@ -4,6 +4,8 @@
  * @module
  */
 
+import { constants } from "node:buffer";
+
 import type {
   NativeGitChangesArgs,
   NativeGitConfigFiles,
@@ -21,6 +23,7 @@ import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitRepositoryEnv, GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
+import { recordsOf } from "./git-records";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -159,24 +162,28 @@ function refOf(line: string): GitRef {
   };
 }
 
-function refsOf(text: string | null): (GitRef | null)[] | null {
-  return (
-    text
-      ?.split("\n")
-      .slice(0, -1)
-      .map((line) => (line === "" ? null : refOf(line))) ?? null
-  );
-}
-
-function refListOf(text: string | null): GitRef[] | null {
-  return text?.split("\n").slice(0, -1).map(refOf) ?? null;
-}
-
-function worktreesOf(text: string | null): GitWorktree[] | null {
+/** Of a native text: a string, or bytes where no string holds it. A string calls no function of ours, as the first call
+ *  of one compiles it: one call's time on a cold start. */
+function refsOf(text: string | Buffer | null): (GitRef | null)[] | null {
   if (text === null) {
     return null;
   }
-  const fields = text.split("\0");
+  const lines = typeof text === "string" ? text.split("\n").slice(0, -1) : recordsOf(text, "\n", "utf8");
+  return lines.map((line) => (line === "" ? null : refOf(line)));
+}
+
+/** As refsOf. */
+function refListOf(text: string | Buffer | null): GitRef[] | null {
+  if (text === null) {
+    return null;
+  }
+  return (typeof text === "string" ? text.split("\n").slice(0, -1) : recordsOf(text, "\n", "utf8")).map(refOf);
+}
+function worktreesOf(text: string | Buffer | null): GitWorktree[] | null {
+  if (text === null) {
+    return null;
+  }
+  const fields = typeof text === "string" ? text.split("\0") : recordsOf(text, "\0", "utf8");
   const trees: GitWorktree[] = [];
   for (let i = 0; i + WORKTREE_FIELDS <= fields.length; i += WORKTREE_FIELDS) {
     const marks = fields[i + 3]!;
@@ -194,7 +201,12 @@ function worktreesOf(text: string | null): GitWorktree[] | null {
 }
 
 function linesOf(bytes: Buffer | null): string[] | null {
-  return bytes?.toString("latin1").split("\n").slice(0, -1) ?? null;
+  if (bytes === null) {
+    return null;
+  }
+  return bytes.length <= constants.MAX_STRING_LENGTH
+    ? bytes.toString("latin1").split("\n").slice(0, -1)
+    : recordsOf(bytes, "\n", "latin1");
 }
 
 /** Of a line of resolve() or read() without an object. */
@@ -932,13 +944,13 @@ export class GitRepository {
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
     const refs = await gitMergedInto(this.#native, prefixOf(options), revision);
-    return refListOf(refs && refs.toString());
+    return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
   /** {@link mergedInto} on the JS thread. */
   public mergedIntoSync(revision: string, options?: GitRefListOptions): GitRef[] | null {
     const refs = gitMergedIntoSync(this.#native, prefixOf(options), revision);
-    return refListOf(refs && refs.toString());
+    return refListOf(refs !== null && refs.length <= constants.MAX_STRING_LENGTH ? refs.toString() : refs);
   }
 
   #trackedArgs(options: GitTrackedOptions | undefined): NativeGitTrackedArgs {
