@@ -933,6 +933,27 @@ describe("GitRepository where the environment names another repository's parts",
     }
   });
 
+  it.runIf(gitIs(56))(
+    "lists the main tree's HEAD below a ref storage's worktrees/ where its git directory holds a commondir",
+    async () => {
+      const { own, other } = pair();
+      const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${other}/.git` };
+      const linked = `${own}-linked`;
+      expect((await cases.expectWorktrees(linked, env))[0]?.branch).toBe("refs/heads/side");
+      // git takes a ref store whose folder holds one for a linked tree's; asked from the main tree it crashes
+      for (const text of [".", ".\n", "../.git"]) {
+        writeFileSync(`${own}/.git/commondir`, text);
+        const [main] = await cases.expectWorktrees(linked, env);
+        expect([main?.head, main?.detached], text).toEqual([null, true]);
+      }
+      cases.puts(other, { ".git/worktrees/.git/HEAD": "ref: refs/heads/main\n" });
+      expect((await cases.expectWorktrees(linked, env))[0]?.branch).toBe("refs/heads/main");
+      writeFileSync(`${own}/.git/commondir`, "");
+      expect(await cases.ask(linked, ["worktree", "list"], env)).toBeNull();
+      expect(cases.repository(linked, env).worktreesSync()).toBeNull();
+    },
+  );
+
   it.runIf(gitIs(56))("reads an object for another by the refs of a ref storage", async () => {
     const { own, other } = pair();
     cases.git(own, "config", "--unset", "includeIf.onbranch:main.path");
