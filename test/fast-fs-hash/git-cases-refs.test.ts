@@ -406,4 +406,19 @@ describe("GitRepository's refs in files", () => {
     unlinkSync(`${dir}/.git/refs/heads/main`);
     expect((await cases.expectRefs(dir, ["t", "light", "main", "HEAD"])).map((ref) => ref.oid)).toContain(two);
   });
+
+  it.each([
+    ["refs/heads/z", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/a", "refs/heads/refs/heads/x"],
+    ["refs/remotes/o/m", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/refs/heads/x", "refs/heads/b"],
+    ["refs/heads/b", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/a", "refs/heads/z", "refs/remotes/o/m"],
+  ])(
+    "find a full name's ref in a packed-refs out of order that says it is sorted, as git's search does: %s, …",
+    async (...names) => {
+      const { dir, one } = twoCommits(...FILES);
+      const lines = names.map((name) => `${one} ${name}\n`).join("");
+      writeFileSync(`${dir}/.git/packed-refs`, `# pack-refs with: peeled fully-peeled sorted \n${lines}`);
+      await cases.expectRefs(dir, ["refs/heads/x", "refs/heads/a", "refs/heads/z", "refs/tags/t"], []);
+      expect(cases.repository(dir).refsSync(["refs/heads/x"])?.[0]?.oid).toBe(one); // git finds a ref of it below
+    },
+  );
 });

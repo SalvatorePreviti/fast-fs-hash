@@ -164,14 +164,6 @@ namespace fast_fs_hash {
       return text == nullptr ? std::string_view() : std::string_view(text, this->hexSize_);
     }
 
-    /** Whether it lists a ref whose name starts with `prefix`; true too where git fails on the one found. */
-    bool mayHold(std::string_view prefix) {
-      bool listed = false;
-      const uint64_t at = this->search_(prefix, listed);
-      Record record;
-      return !this->valid_ || (at < this->end_ && (!this->record_(at, record) || record.name.starts_with(prefix)));
-    }
-
     /** Each ref whose name starts with `prefix` as `each(name, oid)`, in their order, and the one after them, which git
      *  reads to know it is; false where git fails, as where `each` is false. */
     template <typename Each>
