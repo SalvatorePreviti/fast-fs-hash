@@ -585,19 +585,26 @@ namespace fast_fs_hash {
       const bool fromKnown = this->changes_.list[old].fromKnown;  // a source's content is known to all renamed from it
       const Judged fromJudged = this->judge_(record, false, fromContent, fromKnown, item.from.size);
       const Judged toJudged = this->judge_(record, true, toContent, record.toKnown, item.to.size);
-      if (fromJudged == Judged::FAILS || toJudged == Judged::FAILS) {
-        return false;
-      }
-      // git -U0 shows a file that became another kind deleted, and the new one added, each alone
-      const bool apart = this->hunks_ != nullptr && record.status == 'T';
-      const bool neither = !apart && (fromJudged == Judged::BINARY || toJudged == Judged::BINARY);
       std::string fromLine;
       std::string toLine;
       std::string_view from;
       std::string_view to;
       if (
-        (fromJudged == Judged::READ && !neither && !this->read_(record, false, item.from, fromLine, from)) ||
-        (toJudged == Judged::READ && !neither && !this->read_(record, true, item.to, toLine, to))
+        fromJudged == Judged::FAILS ||
+        (fromJudged == Judged::READ && !this->read_(record, false, item.from, fromLine, from))
+      ) {
+        return false;
+      }
+      // git -U0 shows a file that became another kind deleted, and the new one added, each alone; else it judges the
+      // new side only where the old one is not binary
+      const bool apart = this->hunks_ != nullptr && record.status == 'T';
+      const auto binary = [](Judged judged, Content content, std::string_view text) {
+        return judged == Judged::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
+      };
+      const bool fromBinary = binary(fromJudged, fromContent, from);
+      if (
+        (apart || !fromBinary) &&
+        (toJudged == Judged::FAILS || (toJudged == Judged::READ && !this->read_(record, true, item.to, toLine, to)))
       ) {
         return false;
       }
@@ -605,11 +612,7 @@ namespace fast_fs_hash {
       if (inside && record.disk) {
         return false;  // checked out at the old commit: git leaves it out, or counts a line for changes inside it
       }
-      const auto binary = [](Judged judged, Content content, std::string_view text) {
-        return judged == Judged::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
-      };
-      const bool fromBinary = binary(fromJudged, fromContent, from);
-      const bool toBinary = binary(toJudged, toContent, to);
+      const bool toBinary = (apart || !fromBinary) && binary(toJudged, toContent, to);
       record.binary = fromBinary || toBinary;
       // the sides git -p heads no hunk of: binary, or a submodule whose commits it lists
       const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;

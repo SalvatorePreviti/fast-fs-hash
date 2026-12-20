@@ -653,4 +653,19 @@ describe("a file past core.bigFileThreshold", () => {
     expect(said).toBe(expected);
     await cases.expectDiff(dir, { format: "hunks", to: INDEX });
   });
+
+  it("is not asked of the new side where the old one is binary by its attribute, as git's || stops there", async () => {
+    const dir = cases.repo({ ".gitattributes": "*.bin -diff\n", "a.bin": long(30), "c.bin": long(20) });
+    cases.git(dir, "mv", "a.bin", "b");
+    rmSync(join(dir, "c.bin"));
+    if (!isWindows) {
+      symlinkSync("b", join(dir, "c.bin"));
+    }
+    cases.commit(dir);
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    const two = { from: "HEAD~1", to: "HEAD", format: "numstat", renames: true } as const;
+    expect(await cases.expectDiff(dir, two)).toBe(`-\t-\t\0a.bin\0b\0-\t-\tc.bin\0`);
+    // git -U0 shows the link added alone, so judges it by its size
+    expect(await cases.expectDiff(dir, { ...two, format: "hunks" })).toBe(isWindows ? expect.any(String) : null);
+  });
 });
