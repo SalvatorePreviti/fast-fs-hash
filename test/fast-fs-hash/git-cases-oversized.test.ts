@@ -110,14 +110,19 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     const record = `.git/worktrees/${basename(linked)}`;
     const from = (file: string, head: string, ask: (repository: GitRepository) => unknown, root = dir) => {
       const path = `${dir}/${file}`;
-      const kept = existsSync(path) ? readFileSync(path) : undefined;
+      const held = existsSync(path) ? readFileSync(path) : undefined;
+      const kept = open(root);
+      const before = ask(kept);
       mkdirSync(dirname(path), { recursive: true });
       writeSparse(path, TOO_LONG, head);
       const answer = ask(open(root));
+      expect([file, before]).not.toEqual([file, answer]);
+      expect([file, ask(kept)]).toEqual([file, answer]);
       rmSync(path);
-      if (kept !== undefined) {
-        writeFileSync(path, kept);
+      if (held !== undefined) {
+        writeFileSync(path, held);
       }
+      expect([file, ask(kept)]).toEqual([file, before]);
       return answer;
     };
     const text = (file: string) => readFileSync(`${dir}/${file}`, "utf8");
