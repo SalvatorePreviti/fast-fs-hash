@@ -441,8 +441,19 @@ namespace fast_fs_hash {
       return true;  // "default-local"
     }
     static constexpr std::string_view TYPES[] = {
-      "relative", "iso8601-strict", "iso-strict", "iso8601", "iso", "rfc2822", "rfc", "short", "default", "human", "raw",
-      "unix", "format"
+      "relative",
+      "iso8601-strict",
+      "iso-strict",
+      "iso8601",
+      "iso",
+      "rfc2822",
+      "rfc",
+      "short",
+      "default",
+      "human",
+      "raw",
+      "unix",
+      "format"
     };
     const auto * const type = std::ranges::find_if(TYPES, [value](std::string_view name) {
       return value.starts_with(name);
@@ -469,7 +480,9 @@ namespace fast_fs_hash {
    *  order: the shortest of the names it starts in any letters wins, an alias followed, at most as deep as there are
    *  names. */
   inline bool git_is_pretty_(std::string_view value, const std::vector<GitPrettyFormat> & formats) {
-    if (value.empty() || value.starts_with("format:") || value.starts_with("tformat:") || value.find('%') != value.npos) {
+    if (
+      value.empty() || value.starts_with("format:") || value.starts_with("tformat:") || value.find('%') != value.npos
+    ) {
       return true;
     }
     if (std::ranges::any_of(formats, &GitPrettyFormat::bare)) {
@@ -485,7 +498,8 @@ namespace fast_fs_hash {
         const auto lower = [](char c) {
           return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
         };
-        return name.size() >= sought.size() && std::equal(sought.begin(), sought.end(), name.begin(), [&](char a, char b) {
+        return name.size() >= sought.size() &&
+          std::equal(sought.begin(), sought.end(), name.begin(), [&](char a, char b) {
                  return lower(a) == lower(b);
                });
       };
@@ -609,9 +623,14 @@ namespace fast_fs_hash {
 
     /** Whether git fails where `readers` read the config. */
     bool any(uint16_t readers) const noexcept {
-      return (this->every_ & readers) != 0 || std::ranges::any_of(this->last_, [readers](const GitRefusedKey * bad) {
-               return (bad->row->readers & readers) != 0;
-             }) || ((readers & GIT_READS_LOG) != 0 && this->logRefuses_());
+      return (this->every_ & readers) != 0 ||
+        std::ranges::any_of(
+               this->last_,
+               [readers](const GitRefusedKey * bad) {
+                 return (bad->row->readers & readers) != 0;
+               }
+        ) ||
+        ((readers & GIT_READS_LOG) != 0 && this->logRefuses_());
     }
 
    private:
@@ -626,8 +645,8 @@ namespace fast_fs_hash {
         held = this->formats_.insert(held, GitPrettyFormat{.name = std::string(name)});
       }
       held->bare = !value;
-      const bool own = value && (value->starts_with("format:") || value->starts_with("tformat:") ||
-                                 value->find('%') != std::string::npos);
+      const bool own = value &&
+        (value->starts_with("format:") || value->starts_with("tformat:") || value->find('%') != std::string::npos);
       held->alias = !value || own ? std::nullopt : value;
     }
 

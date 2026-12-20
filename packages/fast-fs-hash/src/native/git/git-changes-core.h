@@ -317,8 +317,15 @@ namespace fast_fs_hash {
     bool changed_() const {
       const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
       return (!this->staged_.empty() && !this->diff_.fromNothing) ||
-        std::ranges::any_of(this->letters_, [](char letter) { return letter != ' '; }) ||
-        std::ranges::any_of(this->asked_, [&entries](uint32_t i) { return entries[i].stage != 0; });
+        std::ranges::any_of(
+               this->letters_,
+               [](char letter) {
+                 return letter != ' ';
+               }
+        ) ||
+        std::ranges::any_of(this->asked_, [&entries](uint32_t i) {
+               return entries[i].stage != 0;
+             });
     }
 
     bool head_() {

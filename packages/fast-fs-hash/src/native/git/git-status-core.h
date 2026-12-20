@@ -1111,7 +1111,8 @@ namespace fast_fs_hash {
           bool holder = false;
           // git enters a nested repository whose folder the index has files of, by the rules of this one alone
           const auto enters = [&](const std::string & folder) {
-            return git_nested_(folder, gitDir) == GitNested::NO || holding.contains(std::string_view(folder).substr(top.size() + 1));
+            return git_nested_(folder, gitDir) == GitNested::NO ||
+              holding.contains(std::string_view(folder).substr(top.size() + 1));
           };
           // `rel` is composed as git composes what it is asked and what it reads from disk: an entry, or a rule, of
           // another normalization names another file to git as well
