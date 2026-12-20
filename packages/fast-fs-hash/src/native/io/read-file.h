@@ -23,16 +23,12 @@ namespace fast_fs_hash {
       return {};
     }
     if (const size_t head = std::min(magic.size(), static_cast<size_t>(size)); head != 0) {
-      std::string start(head, '\0');  // as long as the magic, not the file
-      if (file.pread_at_most(start.data(), head, 0) != static_cast<int64_t>(head)) {
+      OwnedBuf<> start = OwnedBuf<>::alloc(head);  // as long as the magic, not the file
+      if (!start || file.pread_at_most(start.ptr, head, 0) != static_cast<int64_t>(head)) {
         return {};
       }
-      if (std::memcmp(start.data(), magic.data(), head) != 0) {
-        OwnedBuf<> bytes = OwnedBuf<>::alloc(head);
-        if (bytes) {
-          std::memcpy(bytes.ptr, start.data(), head);
-        }
-        return bytes;
+      if (std::memcmp(start.ptr, magic.data(), head) != 0) {
+        return start;
       }
     }
     OwnedBuf<> bytes = OwnedBuf<>::alloc(static_cast<size_t>(size));
