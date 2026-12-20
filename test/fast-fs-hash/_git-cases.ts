@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type {
@@ -92,6 +92,18 @@ function trackedChanges(entries: readonly string[]): string[] {
 }
 
 const zeroEnded = (names: readonly string[]): string => names.map((name) => `${name}\0`).join("");
+
+/** A path git lists nowhere: "absent" where nothing is there (it or a folder on its way missing, or a file on its way),
+ *  else "unknown". A folder's `/` or `/.` at its end is cut, as GitRepository takes it. */
+export function onDisk(path: string): GitFileStatus {
+  try {
+    lstatSync(path.replace(/(\/\.?)+$/, ""));
+    return "unknown";
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unknown";
+  }
+}
 
 /**
  * The repositories of one test file, and the questions asked both of git and of GitRepository there, git's answer being
@@ -271,12 +283,13 @@ export class GitCases {
       if (unknown.has(name)) {
         return out.has(name) ? "ignored" : "untracked";
       }
-      return folders.has(name) ? "tracked" : "unknown";
+      return folders.has(name) ? "tracked" : onDisk(`${dir}/${name}`);
     });
   }
 
   /**
-   * Expects the state `expected` gives each name, git's and GitRepository's, `"unknown"` being one git lists nowhere.
+   * Expects the state `expected` gives each name, git's and GitRepository's, one git lists nowhere being `"absent"`
+   * or `"unknown"` as {@link onDisk} tells.
    * Those of `left`, git's answers too, are the ones GitRepository documents it leaves to git.
    */
   public async expectStates(
@@ -738,7 +751,8 @@ export class GitCases {
   }
 }
 
-/** The state of `path` by the entries git lists for it and their changes: its own, or "tracked" for a folder's. */
+/** The state of `path` by the entries git lists for it and their changes: its own, "tracked" for a folder's, or
+ *  {@link onDisk}'s where none. */
 function stateOf(path: string, entries: readonly string[], changes: readonly string[]): GitFileStatus {
   const lastOf = (name: string) =>
     name
@@ -754,7 +768,7 @@ function stateOf(path: string, entries: readonly string[], changes: readonly str
   if (change !== undefined) {
     return CHANGE_STATES[change.slice(0, 2)]!;
   }
-  return entries.length > 0 ? "clean" : "unknown";
+  return entries.length > 0 ? "clean" : onDisk(path);
 }
 
 function parents(name: string): string[] {
