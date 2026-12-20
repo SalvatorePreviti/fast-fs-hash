@@ -404,7 +404,11 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
         GIT_CONFIG_KEY_0: "core.warnAmbiguousRefs",
         GIT_CONFIG_VALUE_0: warn,
       };
-      return await expectRevisions(dir, ["@{u}", "@{u}@{0}"], env);
+      writeFileSync(`${dir}-user`, `[core]\nwarnAmbiguousRefs = ${warn}\n`);
+      const user = { ...cases.env, GIT_CONFIG_GLOBAL: `${dir}-user` };
+      const told = await expectRevisions(dir, ["@{u}", "@{u}@{0}"], env);
+      expect(await expectRevisions(dir, ["@{u}", "@{u}@{0}"], user), `the user's ${warn}`).toEqual(told);
+      return told;
     };
     expect(await upstream("refs/heads/one", "true")).toEqual([one, null]);
     expect(await upstream("refs/heads/two", "true")).toEqual([null, null]);
