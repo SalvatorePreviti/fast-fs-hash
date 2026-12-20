@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -176,16 +177,37 @@ namespace fast_fs_hash {
       std::optional<bool> listed;  // none: to ask
     };
 
+    /** `folder`, below the top: up to a folder read before, then down, as a path may hold more of them than a pool
+     *  thread's stack has room for. */
     Folder & of_(const std::string & folder) {
-      const auto [it, added] = this->folders_.try_emplace(folder);
-      Folder & known = it->second;  // stays in place while the folders above are added
-      if (added) {
-        known.answer = this->read(folder.substr(0, folder.rfind('/')));
-        if (known.answer == GIT_STATUS_CLEAN) {
-          readOne_(folder, known);
+      if (const auto known = this->folders_.find(folder); known != this->folders_.end()) {
+        return known->second;
+      }
+      const std::string_view text = this->texts_.emplace_back(folder);  // the keys added: views into it
+      Folder & asked = this->folders_[text];  // stays in place while the folders above are added
+      uint8_t answer = GIT_STATUS_CLEAN;
+      size_t end = folder.rfind('/');
+      for (; end > this->topLen_; end = folder.rfind('/', end - 1)) {
+        if (const auto above = this->folders_.find(text.substr(0, end)); above != this->folders_.end()) {
+          answer = above->second.answer;
+          break;
         }
       }
-      return known;
+      while ((end = folder.find('/', end + 1)) != std::string::npos) {
+        const std::string above = folder.substr(0, end);
+        answer = this->readBelow_(answer, above, this->folders_[text.substr(0, end)]);
+      }
+      this->readBelow_(answer, folder, asked);
+      return asked;
+    }
+
+    /** Reads `folder` into `known`, `above` being the answer of the one above it; its answer. */
+    uint8_t readBelow_(uint8_t above, const std::string & folder, Folder & known) const {
+      known.answer = above;
+      if (above == GIT_STATUS_CLEAN) {
+        this->readOne_(folder, known);
+      }
+      return known.answer;
     }
 
     static bool listed_([[maybe_unused]] const std::string & folder, [[maybe_unused]] Folder & known) {
@@ -213,7 +235,8 @@ namespace fast_fs_hash {
     size_t topLen_;
     uint32_t user_ = git_user_();
     Folder top_;
-    std::unordered_map<std::string, Folder> folders_;
+    std::deque<std::string> texts_;  // the bytes of folders_'s keys, each a path asked: memory linear in what is asked
+    std::unordered_map<std::string_view, Folder> folders_;
   };
 
   /** Untracked for a file or symlink git ls-files --others lists at `path`, else unknown. `enters(folder)`: false of a

@@ -186,7 +186,7 @@ namespace fast_fs_hash {
                                                                                                     // too
           self->handleOne_(eventPath, flags[i], !current, out, reconcileDirs, scratch);
           if (current && ((flags[i] & kFSEventStreamEventFlagItemRenamed) != 0U)) [[unlikely]] {
-            self->noteRootRenamed_(eventPath);
+            self->noteRootRenamed_(eventPath, reconcileDirs);
           }
         }
       }
@@ -384,45 +384,50 @@ namespace fast_fs_hash {
       this->buildStream_();
     }
 
-    /** A rename at a root's real path (its folder or file moved, or its name's case changed): the root is checked at
-     * the next root check (the link that keeps its path reaching it may come after this event). A folder above a root
-     *  renamed sends no event here: checked at each barrier. */
-    void noteRootRenamed_(const char * real) {
+    /** A rename at a root's real path (its folder or file moved, or its name's case changed), or above one: the root is
+     *  checked at the next root check (the link that keeps its path reaching it may come after this event). One below
+     * is rescanned too, as the folder renamed may be ignored or in no tree. Above every root: aboveRenamed_. */
+    void noteRootRenamed_(const char * real, std::vector<std::string> & reconcileDirs) {
       if (!this->roots_) {
         return;
       }
       const size_t len = ::strlen(real);
       for (size_t i = 0; i < this->rootReal_.size() && i < this->roots_->size(); ++i) {
         const std::string & rootReal = this->rootReal_[i];
-        if (rootReal.size() == len && std::memcmp(rootReal.data(), real, len) == 0) [[unlikely]] {
+        const bool below = rootReal.size() > len && rootReal[len] == '/';
+        if ((below || rootReal.size() == len) && std::memcmp(rootReal.data(), real, len) == 0) [[unlikely]] {
           const std::string & root = (*this->roots_)[i];
           if (std::ranges::find(this->renamedRoots_, root) == this->renamedRoots_.end()) {
             this->renamedRoots_.push_back(root);
           }
-          if (this->members_ && !std::ranges::binary_search(*this->treeRoots_, root)) {
+          if (below) {
+            reconcileDirs.push_back(root);
+          } else if (this->members_ && !std::ranges::binary_search(*this->treeRoots_, root)) {
             this->walkedRoots_.at[i] = identityAt_(rootReal);  // a listed file's folder: read next, by no walk
           }
         }
       }
     }
 
-    /** On the queue, with the roots' check (every root at a barrier or after a dropped batch, else those renamed): a
-     *  root whose real path moved is streamed anew, one replaced at the same real path is left to walkReplaced_; then
-     * the rule files no tree event reaches are checked, and each dangling link that resolves now is followed. */
+    /** On the queue, with the roots' check (the renamed roots, or every one): a root whose real path moved is streamed
+     *  anew, one replaced at the same real path is left to walkReplaced_; then the rule files no tree event reaches are
+     *  checked, and each dangling link that resolves now is followed. */
     void checkResolutions_(bool barrier) {
       if (this->stopped_) {
         return;  // queued by a block that ran beside close(): the core may be going
       }
-      const bool every = barrier || this->checkEveryRoot_;
+      const bool aboveRenamed = this->aboveRenamed_();
+      const bool every = barrier || this->checkEveryRoot_ || aboveRenamed;
       this->checkEveryRoot_ = false;
-      // Files listed: the presence check this one is part of walks every root for one it finds moved.
-      const bool walkNow = !this->members_ || !this->replacedRoots_.empty();
+      // Files listed: the presence check this one is part of walks every root for one it finds moved, not for one below
+      // a folder renamed.
+      const bool walkNow = !this->members_ || aboveRenamed || !this->replacedRoots_.empty();
       if (
         (every || !this->renamedRoots_.empty()) && this->roots_ && this->walkedRoots_.at.size() == this->roots_->size()
       ) {
         std::vector<std::string> moved;
         std::vector<std::string> pending;  // renamed roots not reached by their path yet: checked again next time
-        std::string listed;
+        std::string real;
         struct stat st;
         for (size_t i = 0; i < this->roots_->size(); ++i) {
           const std::string & root = (*this->roots_)[i];
@@ -434,9 +439,9 @@ namespace fast_fs_hash {
              // the device as stored: dev_t is signed on macOS, kept sign-extended in a uint64_t
              // NOLINTNEXTLINE(modernize-use-integer-sign-comparison)
              static_cast<uint64_t>(st.st_dev) != id.first || static_cast<uint64_t>(st.st_ino) != id.second ||
-             (renamed && !spelledOnDisk_(this->rootReal_[i], listed)))  // its name's case changed: its real path did
+             // moved with a link left above it, or a name's case changed
+             (renamed && !(watch_realpath(root.c_str(), real) && real == this->rootReal_[i])))
           ) [[unlikely]] {
-            std::string real;
             if (::stat(root.c_str(), &st) != 0) {
               if (renamed) {
                 pending.push_back(root);
@@ -471,13 +476,78 @@ namespace fast_fs_hash {
       }
     }
 
-    /** (dev, ino) at `real`, (0, 0) when nothing is there. */
+    /** (dev, ino) at `real`, (0, 0) when nothing is there, or a link: no real path ends in one, so the root moved. */
     static std::pair<uint64_t, uint64_t> identityAt_(const std::string & real) {
       struct stat st;
-      if (::lstat(real.c_str(), &st) != 0) {
+      if (::lstat(real.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) {
         return {0, 0};
       }
       return {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
+    }
+
+    /** A folder above the roots: renamed, only its ctime moves, while APFS sets its mtime too, to the same time, when
+     *  its entries change. Its mode, owner, flags, attributes or times set read as a rename too: one more walk. */
+    struct FolderAbove {
+      uint64_t ino = 0;  // 0: not there
+      struct timespec changed = {};
+      bool entriesLast = false;  // its last change was of its entries
+
+      explicit FolderAbove(const std::string & path) {
+        struct stat st;
+        if (::lstat(path.c_str(), &st) == 0) {
+          this->ino = st.st_ino;
+          this->changed = st.st_ctimespec;
+          this->entriesLast =
+            st.st_mtimespec.tv_sec == this->changed.tv_sec && st.st_mtimespec.tv_nsec == this->changed.tv_nsec;
+        }
+      }
+    };
+
+    /** The folders above the outermost roots, as one below a root has its rename in the stream: a nested root sorted
+     *  apart from its outer one adds it too, and is then walked twice. One known keeps what was last seen of it. */
+    void noteFoldersAbove_() {
+      std::unordered_map<std::string, FolderAbove> known = std::exchange(this->foldersAbove_, {});
+      const std::string * outer = nullptr;
+      for (const std::string & root : this->rootReal_) {
+        if (root.empty() || (outer != nullptr && watch_root_covers(*outer, root))) {
+          continue;
+        }
+        outer = &root;
+        for (size_t up = root.rfind('/'); up != std::string::npos && up != 0; up = root.rfind('/', up - 1)) {
+          std::string folder(root, 0, up);
+          if (this->foldersAbove_.contains(folder)) {
+            break;  // and those above it
+          }
+          const auto was = known.find(folder);
+          const FolderAbove now = was == known.end() ? FolderAbove(folder) : was->second;
+          this->foldersAbove_.emplace(std::move(folder), now);
+        }
+      }
+    }
+
+    /** Whether a folder above the roots was renamed since the last check, which no event says: each root below it loses
+     *  the identity last walked, so that walkReplaced_ walks it. One away is compared once it is back. */
+    bool aboveRenamed_() {
+      bool any = false;
+      for (auto & [folder, was] : this->foldersAbove_) {
+        const FolderAbove now(folder);
+        if (now.ino == 0) {
+          continue;
+        }
+        const bool changed = now.changed.tv_sec != was.changed.tv_sec || now.changed.tv_nsec != was.changed.tv_nsec;
+        const bool renamed = now.ino != was.ino || (changed && !now.entriesLast);
+        was = now;
+        if (!renamed) [[likely]] {
+          continue;
+        }
+        any = true;
+        for (size_t i = 0; i < this->rootReal_.size(); ++i) {
+          if (watch_root_covers(folder, this->rootReal_[i])) {
+            this->walkedRoots_.at[i] = {};
+          }
+        }
+      }
+      return any;
     }
 
     void noteReplaced_(const std::string & root) {
@@ -659,6 +729,7 @@ namespace fast_fs_hash {
         }
         this->walkedRoots_.at.push_back(identityAt_(real));
       }
+      this->noteFoldersAbove_();
       this->buildRemap_();
       this->deriveCuts_();
     }
@@ -1167,7 +1238,8 @@ namespace fast_fs_hash {
 
     /** The physical folders fseventsd drops (at most 8, existing first): what absolute `ignore` paths and final rules
      *  ignore as file and folder under every root reaching it, holding no streamed path (a listed file's folder is a
-     *  root). None with followSymlinks: a followed link may spell a path there otherwise. */
+     *  root). One that is a link, or behind one, is left out, as fseventsd resolves each path when the stream is made
+     * and never again. None with followSymlinks: a followed link may spell a path there otherwise. */
     std::vector<std::string> wantedExclusions_() const {
       std::vector<std::string> wanted;
       const IgnoreSet * ign = this->ignore_.get();
@@ -1213,7 +1285,7 @@ namespace fast_fs_hash {
           );
       };
       std::vector<std::string> absent;
-      struct stat st;
+      std::string physical;
       for (const std::string & excluded : candidates) {
         bool safe = std::ranges::find(wanted, excluded) == wanted.end() &&
           std::ranges::find(absent, excluded) == absent.end() &&
@@ -1233,8 +1305,10 @@ namespace fast_fs_hash {
             safe = fixedIgnored(root.substr(0, rootLen) + excluded.substr(realLen));
           }
         }
-        if (safe) {
-          (::lstat(excluded.c_str(), &st) == 0 ? wanted : absent).push_back(excluded);
+        if (safe && !watch_realpath(excluded.c_str(), physical)) {
+          absent.push_back(excluded);
+        } else if (safe && physical == excluded) {
+          wanted.push_back(excluded);
         }
       }
       for (std::string & excluded : absent) {
@@ -1260,6 +1334,7 @@ namespace fast_fs_hash {
     std::vector<std::string> excluded_;  // the current stream's exclusion paths (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root
     WatchWalkedIds walkedRoots_;  // each root's identity as last walked, else its rootReal_'s lstat at the resolve
+    std::unordered_map<std::string, FolderAbove> foldersAbove_;  // by real path, as of the last root check (queue)
     std::vector<std::string> replacedRoots_;  // replaced at their real path, for walkReplaced_ (queue)
     std::vector<std::string> renamedRoots_;  // roots a stream saw renamed at their real path, case included (queue)
     bool checkEveryRoot_ = false;  // a dropped batch may have held a root's rename: the next check takes all (queue)

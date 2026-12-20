@@ -50,145 +50,86 @@ extern "C" {
 
 #define check_flag(flags, opts) ((flags) & (opts))
 
-/* match()'s answers beside WM_MATCH and WM_NOMATCH: the last star reached tried
- * every place left to it, so a star before it need not start again further on. */
-#define NO_LATER_NAME 2 /* A star within one name: so for those within one. */
-#define NO_LATER_PATH 3 /* A ** between slashes: so for every star. */
-
-static int match(const char *, const char *, int);
 static int rangematch(const char *, char, int, const char **);
 
+/* A loop, as the stack may be small and the stars many. One star and one "**" + "/"
+ * to go back to do: a later one could take all that an earlier one still may. */
 int wildmatch(const char *pattern, const char *string, int flags)
 {
-    return match(pattern, string, flags) == WM_MATCH ? WM_MATCH : WM_NOMATCH;
-}
-
-static int match(const char *pattern, const char *string, int flags)
-{
-    const char *stringstart;
-    const char *patternstart;
+    const char *const start = pattern;
+    const char *star = NULL; /* What follows the star, last tried at: */
+    const char *starat = NULL;
+    const char *deep = NULL; /* What follows the "**" + "/", last tried at: */
+    const char *deepat = NULL;
     const char *newp;
-    const char *slash;
-    char c, test;
-    char match_slash = 0;
-    int wild = 0;
-    int rest;
+    char c;
+    int bounded;
+    int wild;
 
     /* WM_WILDSTAR implies WM_PATHNAME. */
     if (check_flag(flags, WM_WILDSTAR)) {
         flags |= WM_PATHNAME;
     }
 
-    for (stringstart = string, patternstart = pattern;;) {
+    for (;;) {
         switch (c = *pattern++) {
         case EOS:
-            if (check_flag(flags, WM_LEADING_DIR) && *string == '/')
+            if (*string == EOS)
                 return WM_MATCH;
-            return (*string == EOS) ? WM_MATCH : WM_NOMATCH;
-        case '?':
-            if (*string == EOS)
-                return WM_NOMATCH;
-            if (*string == '/' && check_flag(flags, WM_PATHNAME))
-                return WM_NOMATCH;
-            if (*string == '.' && check_flag(flags, WM_PERIOD) &&
-                (string == stringstart ||
-                (check_flag(flags, WM_PATHNAME) && *(string - 1) == '/')))
-                return WM_NOMATCH;
-            ++string;
             break;
+        case '?':
+            if (*string == EOS || (*string == '/' && check_flag(flags, WM_PATHNAME)))
+                break;
+            ++string;
+            continue;
         case '*':
-            c = *pattern;
-            wild = check_flag(flags, WM_WILDSTAR) && c == '*';
+            wild = check_flag(flags, WM_WILDSTAR) && *pattern == '*';
+            bounded = pattern - 1 == start || pattern[-2] == '/';
+            while (*pattern == '*') {
+                ++pattern;
+            }
             if (wild) {
-                match_slash = ((pattern - 2) >= patternstart) ? (pattern[-2] == '/') : 1;
-                /* Collapse multiple stars and slash-** patterns,
-                 * e.g. "** / *** / **** / **" (without spaces)
-                 * is treated as a single ** wildstar.
-                 */
-                while (c == '*') {
-                    c = *++pattern;
-                }
-
-                while (c == '/' && pattern[1] == '*' && pattern[2] == '*') {
-                    match_slash = 1;
-                    c = *++pattern;
-                    while (c == '*') {
-                        c = *++pattern;
+                /* Collapse slash-** patterns: several in a row are one. */
+                while (*pattern == '/' && pattern[1] == '*' && pattern[2] == '*') {
+                    bounded = 1;
+                    ++pattern;
+                    while (*pattern == '*') {
+                        ++pattern;
                     }
                 }
-                if (c == '/') {
-                    rest = match(pattern+1, string, flags);
-                    if (rest == WM_MATCH || rest == NO_LATER_PATH) {
-                        return rest;
-                    }
-                } else if (c == 0) {
-                    /* ** at the end matches everything */
-                    return WM_MATCH;
-                }
-            } else {
-                /* Collapse multiple stars. */
-                while (c == '*') {
-                    c = *++pattern;
-                }
-            }
-
-            if (!wild && *string == '.' && check_flag(flags, WM_PERIOD) &&
-                (string == stringstart ||
-                (check_flag(flags, WM_PATHNAME) && *(string - 1) == '/'))) {
-                return WM_NOMATCH;
-            }
-            /* Optimize for pattern with * or ** at end or before /. */
-            if (c == EOS) {
-                if (wild && match_slash) {
-                    return WM_MATCH;
-                }
-                if (check_flag(flags, WM_PATHNAME)) {
-                    return (check_flag(flags, WM_LEADING_DIR) ||
-                        strchr(string, '/') == NULL ?  WM_MATCH : NO_LATER_NAME);
-                } else {
-                    return WM_MATCH;
-                }
-            } else if (c == '/') {
-                if (wild) {
-                    slash = strchr(string, '/');
-                    while (slash) {
-                        rest = match(pattern+1, slash+1, flags);
-                        if (rest == WM_MATCH || rest == NO_LATER_PATH) {
-                            return rest;
-                        }
-                        slash = strchr(slash+1, '/');
-                    }
-                    return match_slash ? NO_LATER_PATH : WM_NOMATCH;
-                } else {
-                    if (check_flag(flags, WM_PATHNAME)) {
-                        if ((string = strchr(string, '/')) == NULL) {
-                            return NO_LATER_NAME;
-                        }
-                    }
-                }
-            } else if (wild) {
-                return WM_NOMATCH;
-            }
-            /* General case, use recursion. */
-            while ((test = *string) != EOS) {
-                rest = match(pattern, string, flags & ~WM_PERIOD);
-                if (rest != WM_NOMATCH)
-                    return rest;
-                if (test == '/' && check_flag(flags, WM_PATHNAME))
+                if (*pattern == EOS) {
+                    if (bounded || strchr(string, '/') == NULL)
+                        return WM_MATCH;
                     break;
-                ++string;
+                }
+                if (*pattern != '/')
+                    break;
+                ++pattern;
+                if (bounded) {
+                    deep = pattern;
+                    deepat = string;
+                    star = NULL;
+                }
+                continue;
             }
-            return NO_LATER_NAME;
+            if (*pattern == EOS && (!check_flag(flags, WM_PATHNAME) || strchr(string, '/') == NULL))
+                return WM_MATCH;
+            star = NULL;
+            if (*pattern == EOS)
+                break;
+            if (*pattern == '/' && check_flag(flags, WM_PATHNAME)) {
+                if ((string = strchr(string, '/')) == NULL)
+                    break;
+            } else if (*string == EOS) {
+                break;
+            } else {
+                star = pattern;
+                starat = string;
+            }
+            continue;
         case '[':
-            if (*string == EOS)
-                return WM_NOMATCH;
-            if (*string == '/' && check_flag(flags, WM_PATHNAME))
-                return WM_NOMATCH;
-            if (*string == '.' && check_flag(flags, WM_PERIOD) &&
-                    (string == stringstart ||
-                     (check_flag(flags, WM_PATHNAME) && *(string - 1) == '/')))
-                return WM_NOMATCH;
-
+            if (*string == EOS || (*string == '/' && check_flag(flags, WM_PATHNAME)))
+                break;
             switch (rangematch(pattern, *string, flags, &newp)) {
             case RANGE_ERROR:
                 /* not a good range, treat as normal text */
@@ -196,21 +137,17 @@ static int match(const char *pattern, const char *string, int flags)
                 goto normal;
             case RANGE_MATCH:
                 pattern = newp;
+                ++string;
+                continue;
+            default:
                 break;
-            case RANGE_NOMATCH:
-                return (WM_NOMATCH);
             }
-            ++string;
             break;
         case '\\':
             if (!check_flag(flags, WM_NOESCAPE)) {
-                if ((c = *pattern++) == EOS) {
-                    c = '\\';
-                    --pattern;
-                    if (*(string) == EOS || *(string+1) == EOS) {
-                        return WM_NOMATCH;
-                    }
-                }
+                if ((c = *pattern) == EOS)
+                    break;
+                ++pattern;
             }
             /* FALLTHROUGH */
         default:
@@ -218,11 +155,22 @@ static int match(const char *pattern, const char *string, int flags)
             if (c != *string && !(check_flag(flags, WM_CASEFOLD) &&
                  (tolower((unsigned char)c) ==
                  tolower((unsigned char)*string))))
-                return WM_NOMATCH;
+                break;
             ++string;
-            break;
+            continue;
         }
-    /* NOTREACHED */
+        /* No match from here: the star takes one more, else the "**" one more name. */
+        if (star != NULL &&
+            !(*starat == '/' && check_flag(flags, WM_PATHNAME)) && *++starat != EOS) {
+            pattern = star;
+            string = starat;
+        } else if (deep != NULL && (deepat = strchr(deepat, '/')) != NULL) {
+            star = NULL;
+            pattern = deep;
+            string = ++deepat;
+        } else {
+            return WM_NOMATCH;
+        }
     }
 }
 

@@ -48,10 +48,7 @@ extern "C" {
 
 #define WM_NOESCAPE 0x01 /* Disable backslash escaping. */
 #define WM_PATHNAME 0x02 /* Slash must be matched by slash. */
-#define WM_PERIOD 0x04 /* Period must be matched by period. */
-#define WM_LEADING_DIR 0x08 /* Ignore /<tail> after Imatch. */
 #define WM_CASEFOLD 0x10 /* Case insensitive search. */
-#define WM_PREFIX_DIRS 0x20 /* Unused */
 #define WM_WILDSTAR 0x40 /* Double-asterisks ** matches slash too. */
 
 #define WM_IGNORECASE WM_CASEFOLD
@@ -65,7 +62,7 @@ extern "C" {
  *
  * wildmatch is fnmatch-compatible by default.  Its new features are enabled
  * by passing WM_WILDSTAR in flags, which makes ** match across path
- * boundaries.  WM_WILDSTAR implies WM_PATHNAME and WM_PERIOD.
+ * boundaries.  WM_WILDSTAR implies WM_PATHNAME.
  *
  * The WM_ flags are the named the same as their FNM_ fnmatch counterparts
  * and are compatible in behavior to fnmatch(3) in the absence of WM_WILDSTAR.
