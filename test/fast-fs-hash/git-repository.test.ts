@@ -1223,6 +1223,15 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
       ask(kept);
     }
     expect(mapped(files)).toEqual([1, 1, 1, 1, 1, 1]);
+    // Kept packs are read as mapped, not listed again, while their folder's stamp holds: a pack replaced under its
+    // name by zeros, the folder's mtime put back, still reads
+    const moved = `${dir}/moved.pack`;
+    renameSync(`${packFolder}/${later}`, moved);
+    writeFileSync(`${packFolder}/${later}`, Buffer.alloc(statSync(moved).size));
+    listedBefore(1e9);
+    ask(kept);
+    renameSync(moved, `${packFolder}/${later}`);
+    listedBefore(1e9);
     // A pack folder changed in the second before the one it is listed in may change again under that mtime (a file's
     // clock lags by a tick): its packs are not kept. Asked early in a second, so the calls end in it.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000 - (Date.now() % 1000));
@@ -1231,5 +1240,38 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
       ask(kept);
     }
     expect(mapped(files)).toEqual([1, 1, 0, 0, 0, 0]);
+  });
+
+  it("keeps the packs of an alternate with no multi-pack-index, and reads none of it once the alternates drop it", () => {
+    const other = realpathSync(mkdirSync(`${TMP_DIR}/alternate`, { recursive: true }) ?? `${TMP_DIR}/alternate`);
+    git(other, "init", "-q");
+    writeFileSync(`${other}/b`, "b\n");
+    git(other, "add", "b");
+    git(other, "commit", "-qm", "b");
+    git(other, "repack", "-adq");
+    const dir = realpathSync(mkdirSync(`${TMP_DIR}/alternated`, { recursive: true }) ?? `${TMP_DIR}/alternated`);
+    git(dir, "init", "-q");
+    writeFileSync(`${dir}/a`, "a\n");
+    git(dir, "add", "a");
+    git(dir, "commit", "-qm", "a");
+    git(dir, "repack", "-adq");
+    const alternates = `${dir}/.git/objects/info/alternates`;
+    writeFileSync(alternates, `${other}/.git/objects\n`);
+    const otherPacks = `${other}/.git/objects/pack`;
+    const pack = readdirSync(otherPacks).find((file) => file.endsWith(".pack"))!;
+    for (const folder of [`${dir}/.git/objects/pack`, otherPacks]) {
+      utimesSync(folder, 1e9, 1e9);
+    }
+    const blob = git(other, "rev-parse", "HEAD:b");
+    const read = (repository: GitRepository) =>
+      repository.readSync([blob])?.map((object) => object && object.data.toString());
+    const kept = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      expect(read(kept)).toEqual(["b\n"]);
+    }
+    expect(mapped([`${otherPacks}/${pack}`, `${otherPacks}/${pack.replace(/pack$/, "idx")}`])).toEqual([1, 1]);
+    unlinkSync(alternates);
+    expect(askGitSync(dir, ["cat-file", "-e", blob], { env: ENV }).code).not.toBe(0);
+    expect(read(kept)).toEqual([null]);
   });
 });

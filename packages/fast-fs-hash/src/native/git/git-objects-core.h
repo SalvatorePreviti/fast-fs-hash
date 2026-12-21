@@ -558,7 +558,7 @@ namespace fast_fs_hash {
       }
       for (size_t f = 0; f < folders.size(); ++f) {
         const std::string in = folders[f] + "/pack";
-        struct stat st;
+        struct stat st{};
         const GitFileStamp listed = ::stat(in.c_str(), &st) == 0 ? git_stamp_of_(st, true) : GitFileStamp();
         if (
           listed != this->folders_[f].listed || git_stamp_(in + "/multi-pack-index", false) != this->folders_[f].midx
