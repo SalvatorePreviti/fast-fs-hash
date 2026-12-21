@@ -695,28 +695,32 @@ export class GitCases {
   }
 
   /** The id git rev-parse gives each of `revisions`, null where it fails: one git answers for all up to the first it
-   *  fails at, the next for those after it, and a revision {@link ALONE} is asked by itself. */
+   *  fails at, two at once for the halves of those after it, and a revision {@link ALONE} is asked by itself. */
   async #resolved(root: string, revisions: readonly string[], env: Env): Promise<(string | null)[]> {
     const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
     const ids = new Map<string, string | null>();
-    const together = new Set(revisions.filter((revision) => !ALONE.test(revision)));
     const alone = async (revision: string) => {
       const said = await this.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
       ids.set(revision, said?.toString().match(/^[0-9a-f]{40,64}$/m)?.[0] ?? null);
     };
-    const asks = revisions.filter((revision) => ALONE.test(revision)).map(alone);
-    for (let left = [...together]; left.length > 0; left = left.filter((revision) => !ids.has(revision))) {
-      const { code, out } = await askGit(root, ["rev-parse", "-q", ...left, "--"], { env: own });
+    const together = async (asked: readonly string[]): Promise<void> => {
+      if (asked.length === 0) {
+        return;
+      }
+      const { code, out } = await askGit(root, ["rev-parse", "-q", ...asked, "--"], { env: own });
       const lines = out.toString().split("\n").slice(0, -1);
-      const told = code === 0 ? left.length : lines.length;
-      for (const [i, revision] of left.slice(0, told).entries()) {
+      const told = code === 0 ? asked.length : lines.length;
+      for (const [i, revision] of asked.slice(0, told).entries()) {
         ids.set(revision, lines[i]!);
       }
       if (code !== 0) {
-        ids.set(left[told]!, null);
+        ids.set(asked[told]!, null);
+        const half = (told + 1 + asked.length) >> 1;
+        await Promise.all([together(asked.slice(told + 1, half)), together(asked.slice(half))]);
       }
-    }
-    await Promise.all(asks);
+    };
+    const joint = new Set(revisions.filter((revision) => !ALONE.test(revision)));
+    await Promise.all([together([...joint]), ...revisions.filter((revision) => ALONE.test(revision)).map(alone)]);
     return revisions.map((revision) => ids.get(revision)!);
   }
 

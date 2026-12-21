@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { configDefaults, defineConfig } from "vite-plus";
 
+import { shareRows } from "./test/_share-rows.js";
 import style from "./vite.style.js";
 
 const root = import.meta.dirname;
@@ -36,10 +37,12 @@ export default defineConfig({
     watch: false,
     projects: [
       {
+        plugins: [shareRows()],
         resolve: { alias: fastFsHashAlias },
         test: {
           name: "fast-fs-hash",
           globalSetup,
+          runner: path.resolve(root, "test/_rows-runner.ts"),
           include: [`${FFH}/**/*.test.ts`],
           exclude: [...configDefaults.exclude, ...smokeTests],
           // A process per file, not a thread: the lease registry is deliberately process-global
