@@ -15,6 +15,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
@@ -842,6 +843,56 @@ describe("GitRepository: what it keeps", () => {
     expect(named.infoSync()).toEqual(await gitInfo(main, { ...ENV, GIT_COMMON_DIR: `${other}/.git` }));
   });
 
+  it.each(["GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"] as const)(
+    "reads the objects of the repository %s's link names now, though it kept the packs of the one it named before",
+    (variable) => {
+      const packed = (text: string) => {
+        const dir = repo();
+        put(`${dir}/b`, text);
+        git(dir, "add", "b");
+        git(dir, "commit", "-qm", "b");
+        git(dir, "repack", "-adq");
+        utimesSync(`${dir}/.git/objects/pack`, 1e9, 1e9); // listed long after: kept
+        return [dir, git(dir, "rev-parse", "HEAD:b")] as const;
+      };
+      const [one, idOne] = packed("of the first\n");
+      const [two, idTwo] = packed("of the second\n");
+      const named = (dir: string) => (variable === "GIT_OBJECT_DIRECTORY" ? `${dir}/.git/objects` : `${dir}/.git`);
+      const link = `${one}-link`;
+      symlinkSync(named(one), link, "junction");
+      const repository = new GitRepository({ root: one, env: { ...ENV, [variable]: link } });
+      const read = () => repository.readSync([idOne, idTwo])?.map((object) => object && object.data.toString());
+      for (let i = 0; i < 3; ++i) {
+        expect(read()).toEqual(["of the first\n", null]);
+      }
+      rmSync(link);
+      symlinkSync(named(two), link, "junction");
+      expect(read()).toEqual([null, "of the second\n"]);
+    },
+  );
+
+  it("reads the objects its GIT_OBJECT_DIRECTORY's link names, after their folder moved and the link turned to it", () => {
+    const store = repo();
+    put(`${store}/b`, "packed\n");
+    git(store, "add", "b");
+    git(store, "commit", "-qm", "b");
+    git(store, "repack", "-adq");
+    utimesSync(`${store}/.git/objects/pack`, 1e9, 1e9); // listed long after: kept
+    const id = git(store, "rev-parse", "HEAD:b");
+    const link = `${store}-link`;
+    symlinkSync(`${store}/.git/objects`, link, "junction");
+    const repository = new GitRepository({ root: repo(), env: { ...ENV, GIT_OBJECT_DIRECTORY: link } });
+    const read = () => repository.readSync([id])?.map((object) => object && object.data.toString());
+    for (let i = 0; i < 3; ++i) {
+      expect(read()).toEqual(["packed\n"]);
+    }
+    renameSync(store, `${store}-moved`);
+    rmSync(link);
+    symlinkSync(`${store}-moved/.git/objects`, link, "junction");
+    expect(read()).toEqual(["packed\n"]);
+    expect(read()).toEqual(["packed\n"]);
+  });
+
   it("reads a file that stays once, and again after clear()", async () => {
     const dir = repo();
     put(`${dir}/.git/config`, `[x]\na = 1\n${"# a line no answer holds\n".repeat(400_000)}`);
@@ -1252,7 +1303,9 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
       expect(read).toEqual(["2\n", "1\n", ...absent.map(() => null)]);
     };
     for (let i = 0; i < 50; ++i) {
-      ask(new GitRepository({ root: dir, env: ENV }), ["1".repeat(40)]);
+      const once = new GitRepository({ root: dir, env: ENV }); // let go, so the objects it read are no other's
+      ask(once, ["1".repeat(40)]);
+      once.dispose();
     }
     expect(mapped(files)).toEqual([0, 0, 0, 0, 0, 0]);
     const kept = new GitRepository({ root: dir, env: ENV });
@@ -1312,6 +1365,108 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
     expect(read(kept)).toEqual([null]);
   });
 });
+
+describe.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "the objects GitRepository objects share: one store per objects folder, alternates included, in the process",
+  () => {
+    /** A repository with a pack, its index and multi-pack-index, and a commit-graph, the pack folder listed long ago
+     *  (keepable); `ask` reads its objects, each of those files mapped where the store keeps them. */
+    function objects(name: string) {
+      const dir = realpathSync(mkdirSync(`${TMP_DIR}/${name}`, { recursive: true }) ?? `${TMP_DIR}/${name}`);
+      git(dir, "init", "-q");
+      writeFileSync(`${dir}/a`, "1\n");
+      git(dir, "add", "a");
+      git(dir, "commit", "-qm", "one");
+      git(dir, "repack", "-adq");
+      git(dir, "multi-pack-index", "write");
+      git(dir, "commit-graph", "write", "--reachable");
+      const packFolder = `${dir}/.git/objects/pack`;
+      const pack = readdirSync(packFolder).find((file) => file.endsWith(".pack"))!; // its .idx: the midx's, not mapped
+      utimesSync(packFolder, 1e9, 1e9);
+      const files = [
+        `${dir}/.git/objects/info/commit-graph`,
+        `${packFolder}/multi-pack-index`,
+        `${packFolder}/${pack}`,
+      ];
+      const blob = git(dir, "rev-parse", "HEAD:a");
+      const ask = (repository: GitRepository) => {
+        expect(repository.logSync({ limit: 1 })).toHaveLength(1);
+        expect(repository.readSync([blob])?.map((object) => object && object.data.toString())).toEqual(["1\n"]);
+      };
+      return { dir, files, blob, ask, each: (count: number) => files.map(() => count) };
+    }
+
+    it("is one for two objects on one path, and goes with the last of them", () => {
+      const { dir, files, ask, each } = objects("objects-one-path");
+      const first = new GitRepository({ root: dir, env: ENV });
+      const second = new GitRepository({ root: dir, env: ENV });
+      for (let i = 0; i < 3; ++i) {
+        ask(first);
+        ask(second);
+      }
+      expect(mapped(files)).toEqual(each(1));
+      first.dispose();
+      ask(second);
+      expect(mapped(files)).toEqual(each(1));
+      second.dispose();
+      expect(mapped(files)).toEqual(each(0));
+      ask(new GitRepository({ root: dir, env: ENV })); // a store new again: a call alone keeps nothing
+      expect(mapped(files)).toEqual(each(0));
+    });
+
+    it("is one for a path spelled through a link, a folder below and a linked work tree", () => {
+      const { dir, files, ask, each } = objects("objects-spellings");
+      const link = `${TMP_DIR}/objects-spellings-link`;
+      symlinkSync(dir, link);
+      mkdirSync(`${dir}/below`);
+      const tree = `${TMP_DIR}/objects-spellings-tree`;
+      git(dir, "worktree", "add", "-q", "--detach", tree);
+      const repositories = [dir, link, `${dir}/below`, tree].map((root) => new GitRepository({ root, env: ENV }));
+      for (let i = 0; i < 3; ++i) {
+        repositories.forEach(ask);
+      }
+      expect(mapped(files)).toEqual(each(1));
+    });
+
+    it("is emptied by clear() for every object on it", async () => {
+      const { dir, files, ask, each } = objects("objects-clear");
+      const first = new GitRepository({ root: dir, env: ENV });
+      const second = new GitRepository({ root: dir, env: ENV });
+      for (let i = 0; i < 3; ++i) {
+        ask(first);
+        ask(second);
+      }
+      first.clear();
+      expect(mapped(files)).toEqual(each(0));
+      for (let i = 0; i < 3; ++i) {
+        ask(second);
+      }
+      expect(mapped(files)).toEqual(each(1));
+      // A call of the other asked across clear() answers, and keeps nothing for any after
+      ask(first);
+      const pending = second.log({ limit: 1 });
+      first.clear();
+      expect(await pending).toHaveLength(1);
+      expect(mapped(files)).toEqual(each(0));
+    });
+
+    it("is one for a worker thread and the main thread, and outlives the worker", async () => {
+      const { dir, files, blob, ask, each } = objects("objects-worker");
+      const main = new GitRepository({ root: dir, env: ENV });
+      for (let i = 0; i < 3; ++i) {
+        ask(main);
+      }
+      const workerData = { mode: "git-objects", root: dir, env: ENV, blob };
+      const worker = new Worker(new URL("./_worker-thread-helper.mjs", import.meta.url), { workerData });
+      onTestFinished(() => void worker.terminate());
+      expect(await once(worker, "message")).toEqual([["1\n"]]);
+      expect(mapped(files)).toEqual(each(1));
+      expect(await worker.terminate()).toBe(1);
+      ask(main);
+      expect(mapped(files)).toEqual(each(1));
+    });
+  },
+);
 
 describe("GitRepository.dispose", () => {
   const DISPOSED = /^GitRepository is disposed$/;
@@ -1472,6 +1627,90 @@ describe("GitRepository: the memory it tells the GC of", () => {
     near(binding.externalMemoryForTests(), kept, "held by the call right after dispose()");
     await call;
     near(binding.externalMemoryForTests(), before, "given back as the call ends");
+  });
+
+  /** The commits of the branch many in a repository's one pack, `walk`ed: what its objects store keeps of them. */
+  const COMMITS = 3_000;
+  function many(): string {
+    const dir = repo();
+    const commits = Array.from(
+      { length: COMMITS },
+      (_, i) => `commit refs/heads/many\ncommitter a <a@b.c> ${1e9 + i} +0000\ndata 0\n\n`,
+    );
+    runGit(dir, ["fast-import", "--quiet"], { env: ENV, input: commits.join("") });
+    git(dir, "repack", "-adq");
+    utimesSync(`${dir}/.git/objects/pack`, 1e9, 1e9); // listed long after: keepable
+    return dir;
+  }
+  const walk = (repository: GitRepository) => expect(repository.logSync({ from: "many" })).toHaveLength(COMMITS);
+
+  it("tells of the objects two objects on one path share once, and gives them back with the last", async () => {
+    const dir = many();
+    const before = await external();
+    const first = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      walk(first);
+    }
+    const one = await external();
+    // A commit's record holds its id and its parent's place: 24 bytes at least
+    expect(one - before, "told when kept").toBeGreaterThanOrEqual(COMMITS * 24);
+    const second = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      walk(second);
+    }
+    near(await external(), one, "told once for both");
+    first.dispose();
+    near(await external(), one, "held by the second");
+    second.dispose();
+    near(await external(), before, "given back with the last");
+  });
+
+  it("gives back at clear() of one of two objects the objects they share, at once", async () => {
+    const dir = many();
+    const before = await external();
+    const first = new GitRepository({ root: dir, env: ENV });
+    const second = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      walk(first);
+      walk(second);
+    }
+    expect((await external()) - before, "told when kept").toBeGreaterThanOrEqual(COMMITS * 24);
+    first.clear();
+    near(await external(), before, "given back at clear()");
+  });
+
+  it("gives back the objects of a store it reads no more, as its alternates change", async () => {
+    const dir = many();
+    const other = repo();
+    const before = await external();
+    const repository = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      walk(repository);
+    }
+    expect((await external()) - before, "told when kept").toBeGreaterThanOrEqual(COMMITS * 24);
+    put(`${dir}/.git/objects/info/alternates`, `${other}/.git/objects\n`);
+    walk(repository); // another store, of which one call alone keeps nothing
+    near(await external(), before, "the store read before given back");
+  });
+
+  it("is told of once in a worker thread too, though the main thread kept it", async () => {
+    const dir = many();
+    const before = await external();
+    const main = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      walk(main);
+    }
+    const told = (await external()) - before;
+    expect(told, "told when kept").toBeGreaterThanOrEqual(COMMITS * 24);
+    // The addon this thread loaded, a Debug build too
+    const node = Object.keys(createRequire(import.meta.url).cache).find((id) => basename(id) === "fast_fs_hash.node");
+    expect(node, "the addon this thread loaded").toMatch(/[/\\]fast_fs_hash\.node$/);
+    const workerData = { mode: "git-told", root: dir, env: ENV, from: "many", node };
+    const worker = new Worker(new URL("./_worker-thread-helper.mjs", import.meta.url), { workerData });
+    onTestFinished(() => void worker.terminate());
+    const [[walked, inWorker]] = await once(worker, "message");
+    expect(walked).toBe(COMMITS);
+    near(inWorker, told, "told by the worker's one call, of what the main thread kept"); // alone, a call keeps none
   });
 
   it("gives back at dispose() at once, and once only when the finalizer then lets go", async () => {

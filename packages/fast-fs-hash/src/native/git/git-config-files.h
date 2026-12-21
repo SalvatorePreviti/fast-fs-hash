@@ -60,17 +60,11 @@ namespace fast_fs_hash {
    *  it is the whole environment. */
   class GitProgramEnv : NonCopyable {
    public:
-    /** Each `NAME=value` and a NUL; null where not given yet, which misses() counts. */
+    /** Each `NAME=value` and a NUL; null where not given yet: the call that met a file a program must tell reports it
+     *  (git_lacked_program_env_). */
     std::shared_ptr<const std::string> get() {
       const std::scoped_lock lock(this->lock_);
-      this->misses_ += this->all_ == nullptr ? 1 : 0;
       return this->all_;
-    }
-
-    /** How many times a call met a file a program must tell with none given: a call that saw it move lacked it. */
-    uint64_t misses() {
-      const std::scoped_lock lock(this->lock_);
-      return this->misses_;
     }
 
     /** Whether none was given yet. */
@@ -86,7 +80,6 @@ namespace fast_fs_hash {
 
    private:
     std::mutex lock_;
-    uint64_t misses_ = 0;
     std::shared_ptr<const std::string> all_;
   };
 
@@ -1065,7 +1058,9 @@ namespace fast_fs_hash {
         }
         // An extension's section may have a subsection, as any: none git knows does.
         this->listed_ = this->prefix_.starts_with("extensions.");
-        this->section_ = this->section_ == Section::EXTENSIONS ? this->section_ : Section::OTHER;
+        // A remote's URL still counts for an environment's hasconfig: include, as git reads them all (take())
+        const bool kept = this->section_ == Section::EXTENSIONS || this->section_ == Section::REMOTE;
+        this->section_ = kept ? this->section_ : Section::OTHER;
       }
     }
 
@@ -1576,18 +1571,21 @@ namespace fast_fs_hash {
         }
       }
       if (!env.config.refused && !env.config.entries.empty()) {  // not listed, but git fails where one does
-        GitConfig unused;
         GitConfigEntries unlisted;
-        GitConfigScope apart{.env = env, .gitDir = gitDir, .commonDir = commonDir, .start = scope.start};
+        GitConfigScope apart{
+          .env = env,
+          .gitDir = gitDir,
+          .commonDir = commonDir,
+          .start = scope.start,
+          .remoteUrls = scope.remoteUrls,
+          .collectUrls = scope.collectUrls,
+        };
         apart.entries = &unlisted;
         unlisted.refusals = std::move(entries.refusals);
-        git_read_env_(env, unused, reads, apart);
+        git_read_env_(env, config, reads, apart);  // its values are git's over the files' (core.maxTreeDepth)
         entries.refusals = std::move(unlisted.refusals);
-        if (apart.wantsUrls) {  // as git_read_configs_: every remote URL first, each hasconfig: condition taken as true
-          std::vector<std::string> urls;
-          apart.collectUrls = &urls;
-          git_read_env_(env, unused, reads, apart);
-        }
+        // git_read_configs_ reads every URL, the files' and these, then all again
+        scope.wantsUrls = scope.wantsUrls || apart.wantsUrls;
         entries.failed = entries.failed || unlisted.failed;
         entries.entersApart = entries.entersApart || unlisted.entersApart;
         entries.asksBranch = entries.asksBranch || unlisted.asksBranch;

@@ -62,6 +62,13 @@ namespace fast_fs_hash {
 
     /** Opens the objects of `repository` by `opened`, its settings or null; false where only git can read it. */
     bool open(GitRepository & repository, std::shared_ptr<const GitSettings> opened) {
+      const int maxTreeDepth = opened == nullptr ? 0 : opened->config.maxTreeDepth;
+      return this->open(repository, std::move(opened), maxTreeDepth);
+    }
+
+    /** open, trees walked as deep as `maxTreeDepth` allows: core.maxTreeDepth of the whole config, where the call
+     *  reads one beside `opened`. */
+    bool open(GitRepository & repository, std::shared_ptr<const GitSettings> opened, int maxTreeDepth) {
       const GitEnv & env = repository.env;
       this->settings = std::move(opened);
       if (this->settings == nullptr || !this->settings->opens() || this->settings->refsFolder().empty()) {
@@ -83,7 +90,7 @@ namespace fast_fs_hash {
         [&repository](const std::vector<std::string> & folders, size_t oidSize, bool relist) {
           return repository.packs(folders, oidSize, relist);
         },
-        this->settings->config.maxTreeDepth,
+        maxTreeDepth,
         [&repository] {  // every config file's, as promisor-remote.c reads them, whatever the call read
           const std::shared_ptr<const GitSettings> whole =
             repository.openWhole(GitConfigFiles::ALL, GIT_READS_DEFAULT | GIT_READS_SETTINGS | GIT_READS_PROMISORS);

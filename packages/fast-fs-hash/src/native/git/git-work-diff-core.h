@@ -1043,7 +1043,7 @@ namespace fast_fs_hash {
     GitDiffOptions named = options;
     GitPathspecs pathspecs;
     if (
-      !objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) ||
+      !objects.open(repository, repository.open(GitConfigFiles::WORKTREE), config->maxTreeDepth) ||
       !git_pathspecs_(options.pathspecs, *objects.settings, repository.env.pathspecs, pathspecs, named.asked, true) ||
       !git_diff_resolve_(repository, objects, named)
     ) {

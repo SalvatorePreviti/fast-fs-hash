@@ -393,14 +393,16 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's: there a value
  *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository
- *   (all but `config`) die, is unseen and they answer, as judging it would read those files on every call;
- *   {@link config} with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git
- *   reads it: for `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or
- *   not. A `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where
- *   git hashes a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see
- *   there. A `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change;
- *   for `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
- *   (`:(optional)` through a file) counts for every tracked path.
+ *   (all but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
+ *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
+ *   {@link config} with `local` judges included ones, and not the user's, though git config fails where it does not
+ *   parse. A
+ *   `filter.*` git refuses counts where git reads it: for `status`, `changes` and `diff`, at the first file whose
+ *   content must tell, under that filter or not. A `core.bigFileThreshold` git refuses counts where git reads it: for
+ *   `status`, `changes` and `diff`, where git hashes a file of the work tree (one racy, or whose stat changed for
+ *   `status` and `changes`); for `diff`, see there. A `diff.orderFile` git cannot read counts where something
+ *   changed: for `status`, at a path with a change; for `changes`, at any change but an untracked file, a submodule's
+ *   own counting in it. One whose entry git fails at (`:(optional)` through a file) counts for every tracked path.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
@@ -459,14 +461,15 @@ export class GitRepository {
     this.#native = this.#create();
   }
 
-  /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
-   *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and
-   *  `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what
-   *  they have; the memory of what was read comes back when the last of them ends, at once where none is under way.
+  /** Forgets all that was read, and what every GitRepository reading the same objects keeps of them. No call sees by
+   *  itself a change of the environment, of the `git` on its `PATH` and that one's system files, of a link in
+   *  `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and `root`, or the owner of a folder (but,
+   *  on macOS and Linux, of `root` and a `.git`). Calls under way end on what they have; the memory of what was read
+   *  comes back when the last of them ends, at once where none is under way.
    *  @throws Error "GitRepository is disposed" after {@link dispose}. */
   public clear(): void {
     const env = gitRepositoryEnv(this.#variables ?? process.env);
-    if (!gitRepositoryDispose(this.#native)) {
+    if (!gitRepositoryDispose(this.#native, true)) {
       throw new Error("GitRepository is disposed");
     }
     this.#env = env;

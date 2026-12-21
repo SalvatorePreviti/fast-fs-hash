@@ -689,6 +689,11 @@ and ends with its answer, the memory coming back when the last call under way en
 `Error("GitRepository is disposed")` (an async one rejects), the same kind of error a closed `Watcher` throws;
 disposing again does nothing. `clear()` lets go the same way.
 
+The packs and the commit-graph of an objects store, and the commits read from them, are kept once for the process:
+every `GitRepository` reading the same objects folders (alternates included), in any thread, shares them, by whatever
+path it was asked, from a linked work tree too. They are kept while one of those objects or a call holds them, told
+to the GC once in each thread, and `clear()` on any of those objects forgets them for all.
+
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment:
 
 ```ts
@@ -736,9 +741,11 @@ There is no answer where
 
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
 environment's entries alone, so what is wrong with the user's goes unseen there: a value git refuses in the user's, the
-system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository (all but `config`) die, gets an
-answer from them, as judging it would read those files on every call; `config({ local: true })` reads what those
-files include too. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
+system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the
+repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
+them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
+`config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
+where git config fails on a line there that does not parse. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
 nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
 replaced.
 

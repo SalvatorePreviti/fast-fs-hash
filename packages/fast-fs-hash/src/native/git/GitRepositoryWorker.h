@@ -11,15 +11,61 @@
 #include "git/GitRepository.h"
 #include "git/git-damage.h"
 
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <utility>
 
 namespace fast_fs_hash {
 
-  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange); `last`: as its
-   *  last reference goes. */
+  /** What an environment told V8 of an objects store several of its repositories read (GitKeptObjects::held). */
+  struct GitSharedTold {
+    std::shared_ptr<std::atomic<int64_t>> held;  // kept alive while told, so its address names it alone
+    size_t holders = 0;
+    int64_t told = 0;
+  };
+
+  /** By environment and store: each environment's own on its JS thread, past the end of its AddonData, as the last
+   *  finalizers of its repositories run at its teardown. */
+  inline std::map<std::pair<napi_env, const std::atomic<int64_t> *>, GitSharedTold> & git_shared_told_() {
+    thread_local std::map<std::pair<napi_env, const std::atomic<int64_t> *>, GitSharedTold> told;
+    return told;
+  }
+
+  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange) and in what its
+   *  objects store keeps, told once for every repository of the environment reading it; `last`: as its last
+   *  reference goes. */
   inline void git_report_held_(Napi::Env env, GitRepository & repository, bool last = false) {
-    if (const int64_t change = repository.heldChange(last); change != 0) {
+    int64_t change = repository.heldChange(last);
+    std::shared_ptr<std::atomic<int64_t>> now = last ? nullptr : repository.objectsHeld();
+    std::shared_ptr<std::atomic<int64_t>> & told = repository.toldObjects;
+    auto & table = git_shared_told_();
+    // The store's count as now, whoever leaves it: a clear() empties it for its other holders too
+    const auto settle = [&](GitSharedTold & entry) {
+      const int64_t held = entry.held->load(std::memory_order_relaxed);
+      change += held - std::exchange(entry.told, held);
+    };
+    if (told != nullptr) {
+      settle(table.find({env, told.get()})->second);
+    }
+    if (told != now) {
+      if (told != nullptr) {
+        const auto it = table.find({env, told.get()});
+        if (--it->second.holders == 0) {
+          change -= it->second.told;
+          table.erase(it);
+        }
+      }
+      told = std::move(now);
+      if (told != nullptr) {
+        GitSharedTold & entry = table.try_emplace({env, told.get()}, GitSharedTold{.held = told}).first->second;
+        ++entry.holders;
+        settle(entry);
+      }
+    }
+    if (change != 0) {
       int64_t total = 0;
       napi_adjust_external_memory(env, change, &total);
     }
@@ -52,21 +98,17 @@ namespace fast_fs_hash {
   template <typename Call>
   inline constexpr bool git_retries_ = requires { Call::RETRIES; };
 
-  /** How many times calls on `repository` met a filter's program with no environment given (GitProgramEnv::misses):
-   *  read on the JS thread before a call and at its end, a call that saw it move asks again. */
-  inline uint64_t git_program_misses_(const GitRepository & repository) {
-    return repository.env.programs != nullptr ? repository.env.programs->misses() : 0;
-  }
-
-  /** The GitRepositoryDamagedError of `damage`: (path, object or null). A plain Error before the class is given. */
-  inline Napi::Value git_damage_error_(Napi::Env env, const GitDamage & damage) {
+  /** The GitRepositoryDamagedError of `damage`: (path, as the folders the call asked spell it, object or null). A
+   *  plain Error before the class is given. */
+  inline Napi::Value git_damage_error_(Napi::Env env, GitDamage & damage) {
+    const std::string path = damage.askedPath();
     const AddonData * const addon = AddonData::get(env);
     napi_value made = nullptr;
     if (addon != nullptr && addon->gitDamagedError != nullptr) {
       napi_value type = nullptr;
       napi_get_reference_value(env, addon->gitDamagedError, &type);
       const napi_value args[] = {
-        Napi::String::New(env, damage.path()),
+        Napi::String::New(env, path),
         damage.object().empty() ? env.Null() : Napi::String::New(env, damage.object()),
       };
       if (type != nullptr && napi_new_instance(env, type, 2, args, &made) == napi_ok) {
@@ -76,7 +118,7 @@ namespace fast_fs_hash {
         return env.GetAndClearPendingException().Value();
       }
     }
-    return Napi::Error::New(env, "git repository damaged: " + damage.path()).Value();
+    return Napi::Error::New(env, "git repository damaged: " + path).Value();
   }
 
   /** `Call`: `run(repository, pool)` on the thread, then `result(env)` for JS; `Call::walks(call)`: it may wait for
@@ -87,10 +129,7 @@ namespace fast_fs_hash {
     GitRepositoryWorker(
       Napi::Env env, Napi::Promise::Deferred deferred, std::shared_ptr<GitRepository> repository, Call call
     ) :
-      AddonWorker(env, deferred, Call::walks(call)),
-      repository_(std::move(repository)),
-      misses_(git_program_misses_(*this->repository_)),
-      call_(std::move(call)) {}
+      AddonWorker(env, deferred, Call::walks(call)), repository_(std::move(repository)), call_(std::move(call)) {}
 
    protected:
     void Execute() override {
@@ -106,7 +145,7 @@ namespace fast_fs_hash {
       Napi::Value answer;
       if (this->damage_.found()) [[unlikely]] {
         answer = git_damage_error_(env, this->damage_);
-      } else if (git_retries_<Call> && git_program_misses_(*this->repository_) != this->misses_) {
+      } else if (git_retries_<Call> && this->damage_.lacked()) {
         answer = git_handle_of_(env, this->repository_);
       } else {
         answer = this->call_.result(env);
@@ -121,7 +160,6 @@ namespace fast_fs_hash {
 
    private:
     GitRepositoryHandle repository_;  // the call's own reference, let go at OnOK: never on the pool
-    uint64_t misses_;  // git_program_misses_ as the call began
     Call call_;
     GitDamage damage_;
   };

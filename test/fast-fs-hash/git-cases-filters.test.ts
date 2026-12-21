@@ -1169,6 +1169,21 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     }
   });
 
+  it("starts a call's program once, though another call met the filter with no environment while it ran", async () => {
+    const big = "x".repeat(1 << 20);
+    const root = filtered({ "filter.x.process": processOf("ok") }, [
+      ...Array.from({ length: 200 }, (_, i): [string, string, string] => [`racy/${i}`, big, big]),
+      ["z", "ABC\n", "abc\n"],
+    ]);
+    cases.puts(root, { ".git/info/attributes": "z filter=x\n" });
+    const repository = cases.repository(root, env);
+    // z, last, is met long after the call between asked for the environment: given it, its own call never lacked it
+    const slow = repository.status([...Array.from({ length: 200 }, (_, i) => `${root}/racy/${i}`), `${root}/z`]);
+    expect(repository.statusSync([`${root}/z`]), "the call between").toEqual(["clean"]);
+    expect((await slow).at(-1), "the call under way").toBe("clean");
+    expect(startsOf(logged())).toBe(2);
+  });
+
   it("answers calls at once, each with its own program, which ends with it", async () => {
     const rows = ["abc\n", "abd\n"].flatMap((text, i) =>
       ["a", "b", "c"].map((name): [string, string, string] => [`${name}${i}`, "ABC\n", text]),
