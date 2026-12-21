@@ -184,6 +184,8 @@ describe("GitRepository.worktrees over records written by hand", () => {
       ["written by git", "../..\n", "ours"],
       ["no line end", "../..", "ours"],
       ["a trailing slash", "../../", "ours"],
+      ["CRLF", "../..\r\n", "ours"],
+      ["a blank after it", "../.. \n", "none"],
       ["absent", null, "none"],
       ["the record itself", ".", "none"],
       ["a missing folder", "/none-385", "none"],
@@ -241,12 +243,15 @@ describe("GitRepository.worktrees over records written by hand", () => {
     expect(await repository.worktrees()).toEqual(await cases.expectWorktrees(dir));
   });
 
-  it.skipIf(isWindows)("reads the HEAD of a record reached by a link by where the link leads, as git", async () => {
+  it.skipIf(isWindows).each([
+    ["the record's folder", "worktrees/in"],
+    ["the folder of the records", "worktrees"],
+  ])("reads the HEAD of a record reached by a link (%s) by where the link leads, as git", async (_what, linked) => {
     const top = parent();
     cases.git(`${top}/m`, "worktree", "add", "-q", "-b", "in", "../in");
     mkdirSync(`${top}/moved/deep`, { recursive: true });
-    renameSync(`${top}/m/.git/worktrees/in`, `${top}/moved/deep/in`);
-    symlinkSync(`${top}/moved/deep/in`, `${top}/m/.git/worktrees/in`);
+    renameSync(`${top}/m/.git/${linked}`, `${top}/moved/deep/${basename(linked)}`);
+    symlinkSync(`${top}/moved/deep/${basename(linked)}`, `${top}/m/.git/${linked}`);
     const trees = await cases.expectWorktrees(`${top}/m`);
     expect(trees.map((tree) => [basename(tree.path), tree.head === null, tree.branch])).toEqual([
       ["m", false, "refs/heads/main"],

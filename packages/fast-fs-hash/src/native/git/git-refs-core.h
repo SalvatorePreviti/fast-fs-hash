@@ -68,14 +68,24 @@ namespace fast_fs_hash {
         continue;
       }
       bool isFolder = entry->d_type == DT_DIR;
+      bool link = entry->d_type == DT_LNK;
       if (entry->d_type != DT_DIR && entry->d_type != DT_REG) {
+        const std::string path = folder + "/" + entry->d_name;
         struct stat st;
-        if (::stat((folder + "/" + entry->d_name).c_str(), &st) != 0 || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
+        bool found = true;
+        if (entry->d_type == DT_UNKNOWN) {  // a file system that does not tell: what a link alone needs stat for
+          found = ::lstat(path.c_str(), &st) == 0;
+          link = found && S_ISLNK(st.st_mode);
+        }
+        if (found && (entry->d_type != DT_UNKNOWN || link)) {
+          found = ::stat(path.c_str(), &st) == 0;
+        }
+        if (!found || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
           continue;
         }
         isFolder = S_ISDIR(st.st_mode);
       }
-      each(std::string(entry->d_name), isFolder, entry->d_type != DT_DIR && entry->d_type != DT_REG);
+      each(std::string(entry->d_name), isFolder, link);
     }
     const bool whole = errno == 0;
     ::closedir(dir);

@@ -196,10 +196,11 @@ namespace fast_fs_hash {
       git_worktree_head_(store, std::move(homes), main);
     }
     const std::string records = "/worktrees";
-    std::vector<std::pair<std::string, bool>> names;  // each with whether its folder is no link
+    std::vector<std::pair<std::string, bool>> names;  // each with whether no link leads to its folder
+    const bool linked = git_entry_kind_(commonDir + records) != GitEntryKind::FOLDER;
     if (!git_each_entry_(commonDir + records, [&](std::string name, bool isFolder, bool link) {
           if (isFolder) {
-            names.emplace_back(std::move(name), !link);
+            names.emplace_back(std::move(name), !linked && !link);
           }
         })) {
       return std::nullopt;

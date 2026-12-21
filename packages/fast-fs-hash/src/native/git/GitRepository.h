@@ -186,33 +186,32 @@ namespace fast_fs_hash {
   };
 
   /** One for any number of calls, at once too: each works on the settings it was given, which never change. */
-  /** A file's text as read, by the stamp of what was opened. */
+  /** A file's text as read, with the read, which tells whether it still holds (GitReads::hold). */
   struct GitKeptText {
-    GitFileStamp stamp;
+    GitReads reads;
+    GitFileRead got;
     std::string text;
   };
   using GitKeptTexts = std::unordered_map<std::string, GitKeptText>;  // by path
 
-  /** git_read_ of `path`, taken from `kept` where it holds the file at the stamp a stat gives now (`revalidate` false:
-   *  as held); what it read is put in `keep`, for the next call. */
+  /** git_read_ of `path`, taken from `kept` where its read holds now (`revalidate` false: as held); a text read or
+   *  found absent is put in `keep`, for the next call. */
   inline GitFileRead git_read_kept_(
     const std::string & path, std::string & text, const GitKeptTexts * kept, GitKeptTexts & keep, bool revalidate
   ) {
     const auto held = kept == nullptr ? GitKeptTexts::const_iterator() : kept->find(path);
-    if (kept != nullptr && held != kept->end()) {
-      const GitFileStamp now = revalidate ? git_stat_stamp_(path, true) : held->second.stamp;
-      if (now == held->second.stamp && now.ctime == held->second.stamp.ctime) {
-        text = held->second.text;
-        keep.emplace(path, held->second);
-        return GitFileRead::READ;
-      }
+    if (kept != nullptr && held != kept->end() && (!revalidate || held->second.reads.hold())) {
+      text = held->second.text;
+      keep.emplace(path, held->second);
+      return held->second.got;
     }
-    GitFileStamp stamp;
-    const GitFileRead got = git_read_(path, text, false, &stamp);
-    if (got == GitFileRead::READ) {
-      keep.emplace(path, GitKeptText{.stamp = stamp, .text = text});
+    GitKeptText read;
+    read.got = read.reads.read(path, text);
+    if (read.got == GitFileRead::READ || read.got == GitFileRead::ABSENT) {
+      read.text = text;
+      keep.emplace(path, std::move(read));
     }
-    return got;
+    return read.got;
   }
 
   class GitRepository : NonCopyable {
