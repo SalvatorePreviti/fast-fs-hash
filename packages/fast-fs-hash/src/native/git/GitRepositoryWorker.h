@@ -98,10 +98,10 @@ namespace fast_fs_hash {
   template <typename Call>
   inline constexpr bool git_retries_ = requires { Call::RETRIES; };
 
-  /** The GitRepositoryDamagedError of `damage`: (path, as `repository`'s folders asked spell it, object or null). A
+  /** The GitRepositoryDamagedError of `damage`: (path, as the folders the call asked spell it, object or null). A
    *  plain Error before the class is given. */
-  inline Napi::Value git_damage_error_(Napi::Env env, const GitDamage & damage, GitRepository & repository) {
-    const std::string path = repository.askedPathOf(damage.path());
+  inline Napi::Value git_damage_error_(Napi::Env env, GitDamage & damage) {
+    const std::string path = damage.askedPath();
     const AddonData * const addon = AddonData::get(env);
     napi_value made = nullptr;
     if (addon != nullptr && addon->gitDamagedError != nullptr) {
@@ -144,7 +144,7 @@ namespace fast_fs_hash {
       const Napi::Env env(this->env);
       Napi::Value answer;
       if (this->damage_.found()) [[unlikely]] {
-        answer = git_damage_error_(env, this->damage_, *this->repository_);
+        answer = git_damage_error_(env, this->damage_);
       } else if (git_retries_<Call> && this->damage_.lacked()) {
         answer = git_handle_of_(env, this->repository_);
       } else {

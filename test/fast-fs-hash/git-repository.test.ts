@@ -15,6 +15,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
@@ -870,6 +871,28 @@ describe("GitRepository: what it keeps", () => {
     },
   );
 
+  it("reads the objects its GIT_OBJECT_DIRECTORY's link names, after their folder moved and the link turned to it", () => {
+    const store = repo();
+    put(`${store}/b`, "packed\n");
+    git(store, "add", "b");
+    git(store, "commit", "-qm", "b");
+    git(store, "repack", "-adq");
+    utimesSync(`${store}/.git/objects/pack`, 1e9, 1e9); // listed long after: kept
+    const id = git(store, "rev-parse", "HEAD:b");
+    const link = `${store}-link`;
+    symlinkSync(`${store}/.git/objects`, link, "junction");
+    const repository = new GitRepository({ root: repo(), env: { ...ENV, GIT_OBJECT_DIRECTORY: link } });
+    const read = () => repository.readSync([id])?.map((object) => object && object.data.toString());
+    for (let i = 0; i < 3; ++i) {
+      expect(read()).toEqual(["packed\n"]);
+    }
+    renameSync(store, `${store}-moved`);
+    rmSync(link);
+    symlinkSync(`${store}-moved/.git/objects`, link, "junction");
+    expect(read()).toEqual(["packed\n"]);
+    expect(read()).toEqual(["packed\n"]);
+  });
+
   it("reads a file that stays once, and again after clear()", async () => {
     const dir = repo();
     put(`${dir}/.git/config`, `[x]\na = 1\n${"# a line no answer holds\n".repeat(400_000)}`);
@@ -1419,7 +1442,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         ask(second);
       }
       expect(mapped(files)).toEqual(each(1));
-      // A call under way across clear() reads on through what it took, kept for no one after
+      // A call of the other asked across clear() answers, and keeps nothing for any after
       ask(first);
       const pending = second.log({ limit: 1 });
       first.clear();
@@ -1679,7 +1702,9 @@ describe("GitRepository: the memory it tells the GC of", () => {
     }
     const told = (await external()) - before;
     expect(told, "told when kept").toBeGreaterThanOrEqual(COMMITS * 24);
-    const node = resolve(import.meta.dirname, "../../packages/fast-fs-hash/build/Release/fast_fs_hash.node");
+    // The addon this thread loaded, a Debug build too
+    const node = Object.keys(createRequire(import.meta.url).cache).find((id) => basename(id) === "fast_fs_hash.node");
+    expect(node, "the addon this thread loaded").toMatch(/[/\\]fast_fs_hash\.node$/);
     const workerData = { mode: "git-told", root: dir, env: ENV, from: "many", node };
     const worker = new Worker(new URL("./_worker-thread-helper.mjs", import.meta.url), { workerData });
     onTestFinished(() => void worker.terminate());

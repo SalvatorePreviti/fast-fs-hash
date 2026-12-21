@@ -13,6 +13,7 @@
 #include "git/git-index-core.h"
 #include "git/git-kept-objects.h"
 #include "git/git-config-files.h"
+#include "git/git-damage.h"
 #include "git/git-owner.h"
 #include "git/git-files.h"
 
@@ -339,19 +340,6 @@ namespace fast_fs_hash {
       return this->objects_ != nullptr ? this->objects_->held : nullptr;
     }
 
-    /** `path`, a file of the objects store it reads, by the real paths of its folders, as the folders asked spell it:
-     *  what a damage report names, as git does. */
-    std::string askedPathOf(const std::string & path) {
-      const std::scoped_lock lock(this->objectsMutex_);
-      for (size_t i = 0; this->objects_ != nullptr && i < this->objects_->folders.size(); ++i) {
-        const std::string & real = this->objects_->folders[i];
-        if (path.starts_with(real) && (path.size() == real.size() || path[real.size()] == '/')) {
-          return this->objectsAsked_[i] + path.substr(real.size());
-        }
-      }
-      return path;
-    }
-
     /** Has the objects store it reads forget what it keeps, for every repository reading it. */
     void clearObjects() {
       std::shared_ptr<GitKeptObjects> objects;
@@ -476,37 +464,58 @@ namespace fast_fs_hash {
       return part;
     }
 
-    /** The store of the objects `folders`, as `oidSize` reads them: the one it holds while asked the same and each
-     *  folder asked is the one it named then (a stat of each, as a listing of the packs pays), else the process's for
-     *  their real paths now. */
+    /** The store of the objects `folders`, as `oidSize` reads them: the one held while each folder asked, and its real
+     *  path, are the folder they were (a stat each, as a listing of packs pays), else the process's for their real
+     * paths now. The call is told the spelling, for its damage report. */
     std::shared_ptr<GitKeptObjects> objectsOf_(const std::vector<std::string> & folders, size_t oidSize) {
       std::vector<GitFileStamp> stamps;  // what each names now: a link turned names another folder
       stamps.reserve(folders.size());
       for (const std::string & folder : folders) {
         stamps.push_back(git_stamp_(folder, false, true));
       }
+      std::shared_ptr<GitKeptObjects> objects;
+      std::shared_ptr<const GitSpelling> spelling;
       {
         const std::scoped_lock lock(this->objectsMutex_);
         if (
-          this->objects_ != nullptr && this->objects_->oidSize == oidSize && this->objectsAsked_ == folders &&
+          this->objects_ != nullptr && this->objects_->oidSize == oidSize && this->objectsSpelled_->asked == folders &&
           this->objectsNamed_ == stamps
         ) {
-          return this->objects_;
+          objects = this->objects_;
+          spelling = this->objectsSpelled_;
         }
       }
-      std::vector<std::string> real;
-      real.reserve(folders.size());
+      if (objects != nullptr && stillReal_(*spelling, stamps)) {
+        git_spelled_(spelling);
+        return objects;
+      }
+      auto made = std::make_shared<GitSpelling>();
+      made->asked = folders;
+      made->real.reserve(folders.size());
       for (const std::string & folder : folders) {
         std::string path = git_real_folder_(folder);
-        real.push_back(path.empty() ? folder : std::move(path));
+        made->real.push_back(path.empty() ? folder : std::move(path));
       }
-      std::shared_ptr<GitKeptObjects> objects = GitKeptObjects::of(std::move(real), oidSize);
+      objects = GitKeptObjects::of(made->real, oidSize);
+      spelling = std::move(made);
+      git_spelled_(spelling);
       std::shared_ptr<GitKeptObjects> dropped;  // released past the lock
       const std::scoped_lock lock(this->objectsMutex_);
-      this->objectsAsked_ = folders;
+      this->objectsSpelled_ = spelling;
       this->objectsNamed_ = std::move(stamps);
       dropped = std::exchange(this->objects_, objects);
       return objects;
+    }
+
+    /** Whether each real path of `spelling` is still the folder its asked one names (`stamps`): a folder moved, and
+     *  the link asked turned to its new place, names the same folder by another path. */
+    static bool stillReal_(const GitSpelling & spelling, const std::vector<GitFileStamp> & stamps) {
+      for (size_t i = 0; i < spelling.asked.size(); ++i) {
+        if (spelling.asked[i] != spelling.real[i] && !(git_stamp_(spelling.real[i], false, true) == stamps[i])) {
+          return false;
+        }
+      }
+      return true;
     }
 
     static bool kept_(const std::shared_ptr<const GitPlace> & place) noexcept { return place != nullptr; }
@@ -1009,9 +1018,9 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitIndexFile> index_;
     uint64_t indexSeen_ = 0;  // git_stamp_key_ of the last bytes read
     std::mutex objectsMutex_;  // the two below
-    std::shared_ptr<GitKeptObjects> objects_;  // the store of objectsAsked_, as the last call asked them
-    std::vector<std::string> objectsAsked_;  // by objects_->folders, their real paths then
-    std::vector<GitFileStamp> objectsNamed_;  // the folder each of objectsAsked_ named then
+    std::shared_ptr<GitKeptObjects> objects_;  // the store of the folders the last call asked
+    std::shared_ptr<const GitSpelling> objectsSpelled_;  // those folders, and objects_->folders, their real paths then
+    std::vector<GitFileStamp> objectsNamed_;  // the folder each asked named then
     // About the heap bytes of every part kept but its objects store's: the slots', the index parse's, the ignore
     // records'
     std::shared_ptr<std::atomic<int64_t>> held_ = std::make_shared<std::atomic<int64_t>>(0);

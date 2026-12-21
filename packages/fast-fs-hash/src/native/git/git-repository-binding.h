@@ -498,7 +498,7 @@ namespace fast_fs_hash {
     }
     Napi::Value answer;
     if (damage.found()) [[unlikely]] {
-      answer = git_damage_error_(env, damage, *held);
+      answer = git_damage_error_(env, damage);
     } else if (git_retries_<Call> && damage.lacked()) {
       answer = git_handle_of_(env, held);
     } else {
