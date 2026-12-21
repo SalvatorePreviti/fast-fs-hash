@@ -1892,7 +1892,7 @@ namespace fast_fs_hash {
           this->starved_ = true;
           return false;
         }
-        std::memset(bytes.get(), 0, 32);
+        std::memset(bytes.get(), 0, LOOSE_HEAD_MAX);
         size_t read = 0;
         size_t got = 0;
         const auto result =

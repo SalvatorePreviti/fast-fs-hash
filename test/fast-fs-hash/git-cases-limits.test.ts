@@ -47,7 +47,7 @@ const digest = (bytes: Buffer | string | null) =>
   bytes === null ? null : { hash: createHash("sha256").update(bytes).digest("hex"), bytes: Buffer.byteLength(bytes) };
 
 it("ships the limits git-limits.h names", () => {
-  expect(SHIPPED).toEqual([64 * MiB, 64 * MiB, 512 * MiB, 2 ** 28 - 16, 32 * MiB, 1023 * MiB, 4 * MiB]);
+  expect(SHIPPED).toEqual([64 * MiB, 64 * MiB, 512 * MiB, 2 ** 28 - 16, 32 * MiB, 1023 * MiB, 16 * MiB]);
 });
 
 describe("an answer past the bytes copied into a Buffer", () => {
@@ -241,9 +241,12 @@ describe("a blob past the size whose start is read alone", () => {
   limited(START, LIMIT);
   // Past the limit, and past the 64 KiB a file's start is held against: a difference after them is told by the hash
   const SIZE = 160 * KiB;
-  /** SIZE bytes of lines, the last one cut short, `put` written at `at`. */
-  const text = (at = -1, put = "b") => {
-    const bytes = Buffer.alloc(SIZE, "a line\n");
+  // Past the limit, within the rooms its start is read in (64 KiB, and 8000 bytes to judge it binary, and the 65 KiB of
+  // a block deflate stores): read whole
+  const SMALL = 40 * KiB;
+  /** `size` bytes of lines, the last one cut short, `put` written at `at`. */
+  const text = (at = -1, put = "b", size = SIZE) => {
+    const bytes = Buffer.alloc(size, "a line\n");
     if (at >= 0) {
       bytes.write(put, at);
     }
@@ -257,6 +260,24 @@ describe("a blob past the size whose start is read alone", () => {
       bytes.write("b", at);
     }
     return bytes;
+  };
+  /** SIZE bytes no deflate shrinks: kept in blocks stored as they are, up to 65535 bytes each. */
+  const noise = () => {
+    const bytes = Buffer.alloc(SIZE);
+    let x = 2463534242;
+    for (let i = 0; i < SIZE; i++) {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      bytes[i] = x & 255;
+    }
+    return bytes;
+  };
+  /** `bytes` with the byte at `at` changed. */
+  const changed = (bytes: Buffer, at: number) => {
+    const copy = Buffer.from(bytes);
+    copy[at] = copy[at]! ^ 1;
+    return copy;
   };
 
   // git diff holds the work file against the old blob and stops at the first byte that differs; git status hashes it:
@@ -288,6 +309,28 @@ describe("a blob past the size whose start is read alone", () => {
       );
       await cases.expectDiff(dir, { format: "hunks" });
     });
+
+    // Deflated at level 0, a blob is blocks stored as they are, up to 65535 bytes each, which inflating refuses whole
+    // where one does not fit; an incompressible one too at any level. A small one's start is the whole blob
+    for (const [kind, made, numstat] of [
+      ["an incompressible", noise, "-\t-\tlate\x00-\t-\tstart\0"],
+      ["a small", () => text(-1, "", SMALL), "1\t1\tlate\x001\t1\tstart\0"],
+    ] as const) {
+      it(`tells ${kind} file changed in its start, past it or not at all as git, ${packed ? "packed" : "loose"}`, async () => {
+        const bytes = made();
+        const dir = cases.init();
+        cases.git(dir, "config", "core.compression", "0");
+        cases.puts(dir, { start: bytes, late: bytes, same: bytes });
+        cases.commit(dir);
+        if (packed) {
+          cases.git(dir, "repack", "-a", "-d", "-q");
+        }
+        cases.puts(dir, { start: changed(bytes, 0), late: changed(bytes, bytes.length - 3), same: bytes });
+        await cases.expectStates(dir, { start: "modified", late: "modified", same: "clean" });
+        expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("M\0late\0M\0start\0");
+        expect(await cases.expectDiff(dir, { format: "numstat" })).toBe(numstat);
+      });
+    }
   }
 
   // git takes a side for binary by its first 8000 bytes: of one read by its start alone, a NUL there, past it or none
@@ -296,15 +339,34 @@ describe("a blob past the size whose start is read alone", () => {
     const from = cases.commit(dir);
     cases.puts(dir, { text: text(9, "c"), bin: text(9, "c"), late: text(9000, NUL), tobin: text(5, NUL) });
     const to = cases.commit(dir);
-    expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(
-      `-\t-\tbin\x001\t1\tlate\x001\t1\ttext\x00-\t-\ttobin\0`,
-    );
-    cases.git(dir, "repack", "-a", "-d", "-f", "-q"); // the older of each as a delta of the newer, read whole
-    expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(
-      `-\t-\tbin\x001\t1\tlate\x001\t1\ttext\x00-\t-\ttobin\0`,
-    );
-    expect(await cases.expectDiff(dir, { from: to, to: from, format: "numstat" })).toBe(
-      `-\t-\tbin\x001\t1\tlate\x001\t1\ttext\x00-\t-\ttobin\0`,
-    );
+    const counted = `-\t-\tbin\x001\t1\tlate\x001\t1\ttext\x00-\t-\ttobin\0`;
+    expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(counted);
+    // The older of each a delta of the newer, read whole, no start of it read alone; but bin's, a base kept whole
+    cases.git(dir, "repack", "-a", "-d", "-f", "-q");
+    const olds = ["text", "bin", "late", "tobin"].map((name) => cases.git(dir, "rev-parse", `${from}:${name}`));
+    const bases = cases.gitIn(dir, `${olds.join("\n")}\n`, "cat-file", "--batch-check=%(deltabase)");
+    expect(bases.split("\n").map((base) => /^[0-9a-f]+$/.test(base) && !/^0+$/.test(base))).toEqual([
+      true,
+      false,
+      true,
+      true,
+    ]);
+    expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(counted);
+    expect(await cases.expectDiff(dir, { from: to, to: from, format: "numstat" })).toBe(counted);
+  });
+
+  // git status hashes a file against the id its index names; git diff reads a blob through its replacement
+  it("holds a file against its index's id, and reads a side through its replacement, as git", async () => {
+    const dir = cases.repo({ same: text(), side: text(1, "s") });
+    const from = cases.commit(dir);
+    const id = cases.git(dir, "rev-parse", `${from}:same`);
+    cases.git(dir, "replace", id, cases.blob(dir, text(0)));
+    cases.puts(dir, { same: text() });
+    await cases.expectStates(dir, { same: "clean" });
+    await cases.expectDiff(dir, { format: "name-status" });
+    cases.puts(dir, { side: text(9, "c") });
+    const to = cases.commit(dir);
+    cases.git(dir, "replace", cases.git(dir, "rev-parse", `${from}:side`), cases.blob(dir, text(5, NUL)));
+    expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(`-\t-\tside\0`);
   });
 });
