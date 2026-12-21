@@ -438,14 +438,14 @@ namespace fast_fs_hash {
       const std::scoped_lock lock(this->keptMutex_);
       return {.texts = this->recordCommonDirs_.part, .look = this->order_.look()};
     }
-    /** Publishes `texts`, read since `source` was taken, unless a newer read was; those of a call that took `source`'s
-     *  unchecked (`revalidate` false) only while `source` is still the one published. */
+    /** Publishes `texts`, read since `source` was taken: checked on disk (`revalidate`), unless a newer checked read
+     * was; taken unchecked, only while `source` is still the one published, and never as a newer read. */
     void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts, const GitKeptTextsLook & source, bool revalidate) {
       std::shared_ptr<const GitKeptTexts> dropped;  // released past the lock
       const std::scoped_lock lock(this->keptMutex_);
       if (
-        (revalidate || source.texts == this->recordCommonDirs_.part) &&
-        GitReadOrder::publishes(this->recordCommonDirs_.ticket, source.look)
+        revalidate ? GitReadOrder::publishes(this->recordCommonDirs_.ticket, source.look)
+                   : source.texts == this->recordCommonDirs_.part
       ) {
         dropped = std::exchange(this->recordCommonDirs_.part, std::move(texts));
       }
@@ -1109,7 +1109,7 @@ namespace fast_fs_hash {
 
     GitReadOrder order_;  // of the reads published in the slots below
     std::mutex mutex_;  // the three below, what they point at, and their reads
-    Slot<GitSystemFiles> system_;  // part and ticket only
+    Slot<GitSystemFiles> system_;  // part, the first read since clear(), and clear()'s ticket alone
     Slot<GitPlace> place_;
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
     std::mutex keptMutex_;  // the two below

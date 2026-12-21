@@ -1691,6 +1691,44 @@ describe("GitRepository objects on one path and environment: one state in the pr
     expect([first.configSync(), other.configSync()]).toEqual([null, null]);
   });
 
+  it("has no answer that the system's config may change where the git on PATH does not tell where that is", () => {
+    const dir = repo();
+    // git scores a text's CRLF as LF, another content's as it is
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}\r\n`).join("");
+    put(`${dir}/.gitattributes`, "*.x diff=one\n*.y filter=two\n");
+    put(`${dir}/a.x`, lines);
+    put(`${dir}/f.y`, "one\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "a");
+    git(dir, "mv", "a.x", "b.x");
+    put(`${dir}/b.x`, `${lines}more\n`);
+    git(dir, "commit", "-q", "-a", "-m", "b");
+    const branch = git(dir, "symbolic-ref", "--short", "HEAD");
+    git(dir, "config", `branch.${branch}.remote`, ".");
+    git(dir, "config", `branch.${branch}.merge`, `refs/heads/${branch}`);
+    put(`${dir}/f.y`, "two\n");
+    const bin = `${dir}-bin`;
+    put(`${bin}/git`, '#!/bin/sh\nset -e\nexec /usr/bin/git "$@"\n');
+    chmodSync(`${bin}/git`, 0o755);
+    const answers = (system: Env) => {
+      const env = { ...ENV, GIT_CONFIG_NOSYSTEM: undefined, PATH: `${bin}:/usr/bin:/bin`, ...system };
+      const repository = new GitRepository({ root: dir, env });
+      return {
+        shortId: repository.shortIdSync("HEAD"),
+        upstream: repository.resolveSync(["@{upstream}"]),
+        renamed: repository.diffSync({ from: "HEAD~", to: "HEAD", renames: true })?.includes("b.x") ?? null,
+        filtered: repository.statusSync([`${dir}/f.y`]),
+      };
+    };
+    expect(answers({ GIT_CONFIG_NOSYSTEM: "1" })).toEqual({
+      shortId: git(dir, "rev-parse", "--short", "HEAD"),
+      upstream: [git(dir, "rev-parse", "HEAD")],
+      renamed: true,
+      filtered: ["modified"],
+    });
+    expect(answers({})).toEqual({ shortId: null, upstream: [undefined], renamed: null, filtered: ["unknown"] });
+  });
+
   it("forgets at clear() of one object for every object on its path and environment, revalidate:false ones too", () => {
     const dir = repo();
     const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
