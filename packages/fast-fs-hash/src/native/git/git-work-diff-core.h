@@ -551,9 +551,11 @@ namespace fast_fs_hash {
     bool count_(std::span<const uint32_t> written) {
       std::vector<uint32_t> files;
       this->asIs_.assign(this->changes_.list.size(), false);
+      // git hashes each file it counts (diff_fill_oid_info), read before or not: there it fails on a refused threshold
+      const bool hashed = this->config_ != nullptr && !this->config_->bigFile;
       for (const uint32_t record : written) {
         const auto at = std::ranges::lower_bound(this->files_, record, {}, &File::record);
-        if (at != this->files_.end() && at->record == record && !at->counted) {
+        if (at != this->files_.end() && at->record == record && (!at->counted || (hashed && !at->stored))) {
           files.push_back(static_cast<uint32_t>(at - this->files_.begin()));
         }
         const GitDiffRecord & held = this->changes_.list[record];
@@ -673,6 +675,9 @@ namespace fast_fs_hash {
       }
       if (this->step_ == Step::COUNT && judge.hashFails(path, st)) {
         return false;  // git hashes the file to count it (diff_fill_oid_info)
+      }
+      if (this->step_ == Step::COUNT && file.counted) {
+        return true;  // read before: only git's hash of it was asked
       }
       GitEntryJudge::Blob blob;
       if (st.size == 0) {
