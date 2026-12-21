@@ -48,7 +48,7 @@ namespace fast_fs_hash {
       repository_(repository),
       opened_(opened),
       objects_(*opened.store),
-      refs_(*opened.settings),
+      refs_(*opened.settings, repository.revalidate),
       commits_(
         *opened.store,
         {.grafts = opened.grafts,
@@ -531,10 +531,10 @@ namespace fast_fs_hash {
 
     /** The whole config into config_, once; false where git fails on it or only git can tell. */
     bool readConfig_() {
-      if (this->config_ == nullptr && this->repository_.systemKnown()) {
+      if (this->config_ == nullptr) {
         this->config_ = this->repository_.openWhole(GitConfigFiles::ALL, GIT_REV_PARSE);
       }
-      return this->config_ != nullptr;
+      return this->config_ != nullptr && this->config_->systemKnown;
     }
 
     /** `means` as core.disambiguate has it where nothing else says which object a short id is. */

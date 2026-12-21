@@ -72,7 +72,7 @@ namespace fast_fs_hash {
           made = value.value_or(std::string());
         }
       }
-      out = shown || !this->repository_->systemKnown() ? std::move(shown) : std::move(made);
+      out = shown || !settings->systemKnown ? std::move(shown) : std::move(made);
       return GitNameComposer(settings->config.precomposeUnicode).compose(text);
     }
 

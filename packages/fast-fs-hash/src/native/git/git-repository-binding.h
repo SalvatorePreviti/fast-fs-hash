@@ -402,20 +402,23 @@ namespace fast_fs_hash {
       Napi::TypeError::New(env, "GitRepository: root must be a string and env an object").ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    GitEnv environment = git_env_from_js(info[1].As<Napi::Object>());
+    std::shared_ptr<GitProgramEnv> programs;
 #ifndef _WIN32
     if (arg_true_(info[3])) {
-      environment.programs = std::make_shared<GitProgramEnv>();
+      programs = std::make_shared<GitProgramEnv>();
     }
 #endif
     return git_handle_of_(
-      env, std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), arg_true_(info[2]))
+      env,
+      std::make_shared<GitRepository>(
+        git_text_(info[0]), git_env_from_js(info[1].As<Napi::Object>()), arg_true_(info[2]), std::move(programs)
+      )
     );
   }
 
   /** gitRepositoryDispose(handle, forget) → whether it held a reference, let go: every call after refused; what it
-   * keeps given back to JS with its last reference, a call under way's at its end. `forget` (clear()): its objects
-   * store and work tree forget first what they keep, for every repository reading them. */
+   * keeps given back to JS with its last reference, a call under way's at its end. `forget` (clear()): its state, its
+   * objects store and work tree forget first what they keep, in place, for every repository holding them. */
   static Napi::Value bindGitRepositoryDispose(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     GitRepositoryHandle * const handle =
@@ -423,7 +426,7 @@ namespace fast_fs_hash {
     const bool held = handle != nullptr && *handle != nullptr;
     if (held) {
       if (arg_true_(info[1])) {
-        (*handle)->clearShared();
+        (*handle)->clear();
       }
       git_release_(env, *handle);
     }
@@ -453,10 +456,10 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
     GitRepositoryHandle held = *info[0].As<Napi::External<GitRepositoryHandle>>().Data();  // null once disposed
-    if (held != nullptr && held->env.programs != nullptr && held->env.programs->lacked()) {
+    if (held != nullptr && held->programs != nullptr && held->programs->lacked()) {
       const Napi::Value read = info[1].As<Napi::Function>().Call({});
       if (!env.IsExceptionPending()) {  // else nothing is kept: the next call reads it again
-        held->env.programs->give(git_programs_from_js(read));
+        held->programs->give(git_programs_from_js(read));
       }
     }
     git_release_(env, held);

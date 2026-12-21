@@ -204,7 +204,8 @@ namespace fast_fs_hash {
       asked_(names.size()),
       onlyGit_(!repository.env.attrNoSystem) {
       this->onlyGit_ = this->onlyGit_ || !this->source_.open(repository, settings);
-      for (const std::string & file : repository.system().attributes) {
+      this->system_ = settings.system != nullptr ? settings.system : repository.system();
+      for (const std::string & file : this->system_->attributes) {
         this->addOuter_(file);
       }
       GitReads reads;  // of this call alone
@@ -324,6 +325,9 @@ namespace fast_fs_hash {
      *  sets it. */
     std::string_view state(size_t i) const noexcept { return this->slots_[i].state; }
 
+    /** Whether a system attributes file git reads may not be among those read: GitSystemFiles::attributesUnknown. */
+    bool attributesUnknown() const noexcept { return this->system_->attributesUnknown; }
+
    private:
     /** An attribute asked (the first ones), or a macro that may set one. */
     struct Slot {
@@ -438,6 +442,7 @@ namespace fast_fs_hash {
       }
     }
 
+    std::shared_ptr<const GitSystemFiles> system_;  // taken once: a clear() under way leaves this call's as it was
     std::string top_;  // its own, so no caller's string has to outlive these values
     bool tree_;  // folders' files are read
     const GitConfig & config_;
@@ -520,10 +525,11 @@ namespace fast_fs_hash {
         {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"}
       ),
       repository_(repository),
+      systemKnown_(settings.systemKnown),
       entries_(settings.entries),
       unsaid_(settings.config.autocrlf == 1 ? GitLineEnds::AUTO : GitLineEnds::KEPT) {
 #ifdef _WIN32
-      if (settings.config.autocrlf < 0 && !repository.systemKnown()) {
+      if (settings.config.autocrlf < 0 && !settings.systemKnown) {
         this->unsaid_ = GitLineEnds::MAYBE;  // Git for Windows' system config sets it
       }
 #endif
@@ -592,7 +598,7 @@ namespace fast_fs_hash {
     }
 
     Filter readFilter_(std::string_view name) {
-      if (!this->repository_.systemKnown()) {
+      if (!this->systemKnown_) {
         return {};
       }
       const std::string section = "filter." + std::string(name) + ".";
@@ -625,7 +631,7 @@ namespace fast_fs_hash {
         (driver.process ? command == "git-lfs filter-process" || command == "git-lfs filter-process --skip"
                         : command == "git-lfs clean -- %f" || command == "git-lfs clean %f") &&
         this->installed_();
-      if (const auto & programs = this->repository_.env.programs; programs != nullptr) {
+      if (const auto & programs = this->repository_.programs; programs != nullptr) {
         if (programs->get() != nullptr) {
           filter.program = {.command = command, .process = driver.process.has_value(), .required = driver.required};
         } else {
@@ -676,6 +682,7 @@ namespace fast_fs_hash {
 
     GitAttributeValues values_;
     GitRepository & repository_;
+    const bool systemKnown_;  // GitSettings::systemKnown
     const GitConfigEntries & entries_;
     GitLineEnds unsaid_;  // what core.autocrlf makes of a path no attribute says it of
     std::unordered_map<std::string, Filter> filters_;  // by name
@@ -744,7 +751,7 @@ namespace fast_fs_hash {
       }
       if (const std::string_view state = values.state(0); state.data() != nullptr) {
         out[i] = state;
-      } else if (!repository.system().attributesUnknown) {
+      } else if (!values.attributesUnknown()) {
         out[i] = GIT_ATTRIBUTE_UNSPECIFIED;
       }
     }

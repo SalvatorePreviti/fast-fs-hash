@@ -303,7 +303,7 @@ namespace fast_fs_hash {
       const std::string & folder, bool hasGit, bool hasGitignore, std::vector<GitFrame> & frames, bool root = false
     ) {
       const std::scoped_lock lk(this->mu_);
-      ++this->call_;
+      ++this->call_.number;
       Folder & state = this->folders_[folder];
       if (state.isTop < 0 && hasGit) [[unlikely]] {
         this->noteFound_(folder);  // a walk notes no folder listed before without `.git` too
@@ -330,7 +330,7 @@ namespace fast_fs_hash {
      * each missing: for good, or against the listing at every walk. */
     void readFolderAt(const std::string & folder, int fd) {
       const std::scoped_lock lk(this->mu_);
-      ++this->call_;
+      ++this->call_.number;
       Folder & state = this->folders_[folder];
       if (state.isTop != 0) {
         struct stat st;
@@ -352,7 +352,7 @@ namespace fast_fs_hash {
     void folderFrames(const std::string & path, size_t len, size_t rootLen, std::vector<GitFrame> & out) {
       out.clear();
       const std::scoped_lock lk(this->mu_);
-      ++this->call_;
+      ++this->call_.number;
       this->chainLocked_(path.c_str(), len, rootLen, out);
     }
 
@@ -372,7 +372,7 @@ namespace fast_fs_hash {
       out.clear();
       std::string folder;
       const std::scoped_lock lk(this->mu_);
-      ++this->call_;
+      ++this->call_.number;
       const size_t start = fromLen != 0 ? fromLen : 1;  // POSIX `/`'s names start at 1 (watch_below_len)
       WatchTop * top = this->chainLocked_(path, start, start, out);  // the frames judging the start's entries
       for (size_t i = fromLen + 1; i <= len; ++i) {
@@ -588,7 +588,7 @@ namespace fast_fs_hash {
 
       WatchTop(std::string at, GitWatchTrees & trees) :
         top(std::move(at)),
-        rules(trees.xdgGit_, this->top, this->commonDir, this->config, false, nullptr, {}, true, &trees.shared_) {
+        rules(trees.xdgGit_, this->top, this->commonDir, this->config, nullptr, {}, true, &trees.shared_) {
         trees.readConfig_(this->top, this->commonDir, this->config, this->configFiles);
       }
     };
@@ -815,7 +815,7 @@ namespace fast_fs_hash {
     const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_: the stores refer to it
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     std::mutex mu_;
-    uint64_t call_ = 0;  // under mu_: the stores' call, one per lookup, by which they read again what failed
+    GitIgnoreCall call_;  // under mu_: the stores' call, one per lookup, by which they read again what failed
     GitSharedRules shared_;  // under mu_: the excludes files several tops name, read once; the stores refer to it
     std::unordered_map<std::string, Folder, PathHash, std::equal_to<>> folders_;
     std::set<std::string, std::less<>>

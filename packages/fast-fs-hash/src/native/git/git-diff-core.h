@@ -120,9 +120,10 @@ namespace fast_fs_hash {
     return status || side == GitDiffSide::WORK_TREE ? settings.top : settings.startedIn();
   }
 
-  /** HEAD's commit in hex into `oid`, empty before the first one; false where only git can tell. */
-  inline bool git_head_(const GitSettings & settings, std::string & oid) {
-    GitRefStore refs(settings);
+  /** HEAD's commit in hex into `oid`, empty before the first one, for a call that `revalidate`s or not; false where
+   *  only git can tell. */
+  inline bool git_head_(const GitSettings & settings, bool revalidate, std::string & oid) {
+    GitRefStore refs(settings, revalidate);
     GitResolvedRef head = refs.resolve("HEAD");
     if (refs.failed() || (head.kind == GitRefValue::Kind::ABSENT && !settings.refs && !settings.reftable)) {
       return false;
@@ -138,7 +139,7 @@ namespace fast_fs_hash {
     const bool named = !options.from.empty();
     const bool two = options.side == GitDiffSide::REVISION;
     if (!named) {
-      if (!git_head_(*objects.settings, options.from)) {
+      if (!git_head_(*objects.settings, repository.revalidate, options.from)) {
         return false;
       }
       options.fromNothing = options.side == GitDiffSide::INDEX && !options.mergeBase;  // git fails on a merge base
@@ -177,7 +178,7 @@ namespace fast_fs_hash {
       return true;
     }
     std::string other = options.to;
-    if (!two && !git_head_(settings, other)) {
+    if (!two && !git_head_(settings, repository.revalidate, other)) {
       return false;
     }
     uint32_t left = 0;
@@ -413,7 +414,6 @@ namespace fast_fs_hash {
           !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
       }
     }
-    const bool systemKnown = repository.systemKnown();
     const std::string top = tree ? git_diff_folder_(*settings, options.side, options.status) : std::string();
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
@@ -425,7 +425,7 @@ namespace fast_fs_hash {
         const std::string_view state = values.state(0);
         const auto * const is = state.data();  // the address: `diff=set` names a driver git's config describes
         const bool unspecified =
-          is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !repository.system().attributesUnknown);
+          is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !values.attributesUnknown());
         const bool set = is == GIT_ATTRIBUTE_SET.data();
         const bool unset = is == GIT_ATTRIBUTE_UNSET.data();
         // a driver only for a value: set, unset and unspecified name none, whatever a driver of their text says
@@ -435,8 +435,8 @@ namespace fast_fs_hash {
           : unspecified   ? Content::AUTO
           : is == nullptr ? Content::UNKNOWN
           : driver == drivers.end() || !driver->second.told
-          ? (systemKnown ? Content::AUTO
-                         : Content::UNKNOWN)  // a driver that does not say, but where a system config may
+          ? (settings->systemKnown ? Content::AUTO
+                                   : Content::UNKNOWN)  // a driver that does not say, but where a system config may
           : driver->second.binary;
         if (otherAlgorithm != nullptr) {
           (*otherAlgorithm)[i] =
@@ -877,7 +877,7 @@ namespace fast_fs_hash {
       // between revisions it converts none
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
-    config.countsDefault = repository.systemKnown() && myers;
+    config.countsDefault = settings->systemKnown && myers;
     if (order.path) {
       git_diff_order_(*order.path, config);
     }
