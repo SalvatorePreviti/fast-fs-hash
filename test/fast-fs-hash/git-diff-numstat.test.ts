@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { diffArgs, FORMATS, GitCases, INDEX } from "./_git-cases";
 
 const cases = new GitCases("git-diff-numstat");
 const isWindows = process.platform === "win32";
@@ -638,6 +638,45 @@ describe("a file past core.bigFileThreshold", () => {
     // git diff reads it to find whether more than its stat changed, which asks no threshold, and hashes it to count it
     expect(await cases.expectDiff(dir, { format: "raw" })).toMatch(/ M\0a\0$/);
     expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull();
+  });
+
+  it("gives no answer where git, its list written, refreshes the index past a threshold it cannot read", async () => {
+    const dir = cases.repo({ a: "hello\n", b: "x\n", c: "z\n", ".gitattributes": "c filter=x\n" });
+    cases.git(dir, "config", "filter.x.clean", "cat");
+    age(dir);
+    cases.git(dir, "update-index", "--refresh");
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    utimesSync(join(dir, "a"), 1_600_000_000, 1_600_000_000); // its stat alone: git drops the pair, then refreshes
+    const raw = diffArgs({ format: "raw" });
+    // Each asked before git, whose refresh may write the index; git on the index itself, unlocked
+    const unlocked = cases.repository(dir).diffSync({ format: "raw" });
+    expect([unlocked, await cases.ask(dir, raw)]).toEqual([null, null]);
+    // the index locked, git refreshes nothing
+    cases.puts(dir, { ".git/index.lock": "" });
+    const locked = cases.repository(dir).diffSync({ format: "raw" })?.toString();
+    expect([locked, String(await cases.ask(dir, raw))]).toEqual(["", ""]);
+    rmSync(join(dir, ".git/index.lock"));
+    if (!isWindows && process.getuid?.() !== 0) {
+      chmodSync(join(dir, ".git"), 0o555); // nor where it may not make the lock
+      try {
+        const kept = cases.repository(dir).diffSync({ format: "raw" })?.toString();
+        expect([kept, String(await cases.ask(dir, raw))]).toEqual(["", ""]);
+      } finally {
+        chmodSync(join(dir, ".git"), 0o755);
+      }
+    }
+    // one a filter's program reads, alike once converted
+    utimesSync(join(dir, "a"), 1_700_000_000, 1_700_000_000);
+    utimesSync(join(dir, "c"), 1_600_000_000, 1_600_000_000);
+    const filtered = cases.repository(dir).diffSync({ format: "raw" });
+    expect([filtered, await cases.ask(dir, raw)]).toEqual([null, null]);
+    utimesSync(join(dir, "c"), 1_700_000_000, 1_700_000_000);
+    // a file whose stat is the index's, or no pair dropped: git refreshes nothing it hashes
+    utimesSync(join(dir, "a"), 1_700_000_000, 1_700_000_000);
+    cases.puts(dir, { b: "y\n" });
+    const changed = cases.repository(dir).diffSync({ format: "name-only" })?.toString();
+    expect([changed, String(await cases.ask(dir, diffArgs({ format: "name-only" })))]).toEqual(["b\0", "b\0"]);
   });
 
   it.each<[string, string | null]>([
