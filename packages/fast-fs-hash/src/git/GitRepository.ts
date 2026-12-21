@@ -544,9 +544,10 @@ export class GitRepository {
   /**
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name; a folder a sparse index holds as one
-   * entry, by the files of its tree, as git expands it. `null` also where the index cannot be read or holds what this
-   * library does not know; such a tree is to be read and a partial clone lacks it or it does not read whole (of one
-   * missing otherwise, what git lists is given), or a path lies in more than 2048 folders; a config file cannot be read
+   * entry, by the files of its tree, as git expands it: git reads all of that tree, and a tree in it that is missing
+   * (not of a partial clone), no tree or deeper than `core.maxTreeDepth` ends the entry there, for a name asked past
+   * it too. `null` also where the index cannot be read or holds what this library does not know; such a tree is to
+   * be read and a partial clone lacks it or it does not read whole; a config file cannot be read
    * or parsed, or has an include only git can follow; a name in `folders` is empty, or leads out of the work tree by
    * `..` or as an absolute name; or a pathspec is one git refuses (empty, out of the work tree, of an unknown magic),
    * or asks by a `prefix:` that goes past its first wildcard or stands with `icase`, or by `attr:` of a built-in

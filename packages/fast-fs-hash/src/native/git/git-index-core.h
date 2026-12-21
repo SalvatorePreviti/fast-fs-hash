@@ -125,10 +125,9 @@ namespace fast_fs_hash {
     /** Whether it holds a folder as one entry. */
     bool sparse() const noexcept { return this->sparse_; }
 
-    /** Puts in place of each folder held as one entry that `wants(name)`, `/` at its end, what `keep` takes of its
-     *  tree, skip-worktree as git marks it; `storeOf()`: the objects or null. False when a tree does not read: its
-     *  folder stays one entry; past git's depth, every folder. `asLsFiles`: a tree missing, no tree or past git's
-     *  depth ends the entry it is in, as ensure_full_index does (read_tree_at fails unheeded): what was read stays. */
+    /** Puts in place of each folder held as one entry that `wants(name)` what `keep` takes in the folders `wants`;
+     *  false where a tree does not read (its folder kept), past git's depth all. `asLsFiles`: reads all, as
+     *  ensure_full_index, and a tree missing, no tree or too deep ends the entry (read_tree_at fails unheeded). */
     template <typename StoreOf, typename Wants, typename Keep = GitIndexAll>
     bool expand(const StoreOf & storeOf, const Wants & wants, const Keep & keep = {}, bool asLsFiles = false) {
       struct Open {
@@ -138,13 +137,14 @@ namespace fast_fs_hash {
         const uint8_t * oid;
         size_t prefix;
         size_t first;  // of its entries, in `expanded`
+        bool wanted;  // whether `wants` takes it: else read only to end the entry where git does
       };
       std::vector<Entry> expanded;
       expanded.reserve(this->entries_.size());
       std::vector<Open> open;
       std::string name;
       enum class Entered : uint8_t { YES, LOST, NO };  // LOST: no store holds it, or it is no tree
-      const auto enter = [&](const uint8_t * oid) {
+      const auto enter = [&](const uint8_t * oid, bool wanted) {
         GitObjectStore * const objects = storeOf();
         GitObject tree;
         if (objects == nullptr) {
@@ -159,7 +159,13 @@ namespace fast_fs_hash {
         const uint8_t * const at = tree.bytes.get();
         const uint8_t * const end = at + tree.size;
         open.push_back(
-          {.tree = std::move(tree), .at = at, .end = end, .oid = oid, .prefix = name.size(), .first = expanded.size()}
+          {.tree = std::move(tree),
+           .at = at,
+           .end = end,
+           .oid = oid,
+           .prefix = name.size(),
+           .first = expanded.size(),
+           .wanted = wanted}
         );
         return Entered::YES;
       };
@@ -170,7 +176,7 @@ namespace fast_fs_hash {
           continue;
         }
         name = entry.text();
-        if (const Entered entered = enter(entry.oid); entered != Entered::YES) {
+        if (const Entered entered = enter(entry.oid, true); entered != Entered::YES) {
           if (entered == Entered::NO) {
             expanded.push_back(entry);
             told = false;
@@ -187,22 +193,26 @@ namespace fast_fs_hash {
           GitTreeEntry file;
           if (!git_next_tree_entry_(folder.at, folder.end, this->oidSize_, file)) {
             expanded.erase(expanded.begin() + static_cast<ptrdiff_t>(folder.first), expanded.end());
-            file.mode = GIT_MODE_FOLDER;
-            file.oid = folder.oid;
-            static_cast<void>(keep(std::string_view(name), file.mode));
-            expanded.push_back(this->unchecked_(name, file));
+            if (folder.wanted) {
+              file.mode = GIT_MODE_FOLDER;
+              file.oid = folder.oid;
+              static_cast<void>(keep(std::string_view(name), file.mode));
+              expanded.push_back(this->unchecked_(name, file));
+            }
             open.pop_back();
             told = false;
             continue;
           }
           name += file.name;
           name.append(file.mode == GIT_MODE_FOLDER ? 1 : 0, '/');
-          const bool opens = file.mode == GIT_MODE_FOLDER && wants(std::string_view(name));
+          const bool inWanted = folder.wanted;
+          const bool wanted = inWanted && file.mode == GIT_MODE_FOLDER && wants(std::string_view(name));
+          const bool opens = wanted || (asLsFiles && file.mode == GIT_MODE_FOLDER);
           const bool deep = opens && open.size() > GIT_TREE_DEPTH_MAX;
           if (deep && !asLsFiles) [[unlikely]] {
             return false;  // all at once: each folder on the way may hold itself more than once
           }
-          const Entered entered = deep ? Entered::LOST : opens ? enter(file.oid) : Entered::NO;
+          const Entered entered = deep ? Entered::LOST : opens ? enter(file.oid, wanted) : Entered::NO;
           if (entered == Entered::YES) {
             continue;
           }
@@ -211,7 +221,7 @@ namespace fast_fs_hash {
             continue;
           }
           told = told && !opens;
-          if (keep(std::string_view(name), file.mode) || opens) {
+          if (inWanted && (keep(std::string_view(name), file.mode) || opens)) {
             expanded.push_back(this->unchecked_(name, file));
           }
         }

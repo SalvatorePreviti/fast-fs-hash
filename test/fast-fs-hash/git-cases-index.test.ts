@@ -312,6 +312,13 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
       expect(repository.statusSync(paths)).toEqual(["clean", "unknown", "clean", "clean", "unknown", "tracked"]);
       // git ends the folder held as one entry at a tree that is not there, and fails at one damaged
       expect(await cases.expectTracked(dir)).toEqual(kind === "gone" ? ["far/a/1", "in/x"] : []);
+      // git reads the whole folder held as one entry, so it ends before a name asked past the tree, and a name
+      // before it stays
+      expect(await cases.expectTracked(dir, { pathspecs: ["far/z"] })).toEqual([]);
+      expect(await cases.expectTracked(dir, { folders: ["far/z"] })).toEqual([]);
+      expect(await cases.expectTracked(dir, { pathspecs: ["far/a", "in"] })).toEqual(
+        kind === "gone" ? ["far/a/1", "in/x"] : [],
+      );
     },
   );
 });
