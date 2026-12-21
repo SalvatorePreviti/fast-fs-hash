@@ -49,8 +49,7 @@ namespace fast_fs_hash {
           continue;
         }
         GitTreeEntry entry;
-        if (!git_next_tree_entry_(folder.at, folder.end, this->objects_.oidSize(), entry) || out.size() > GIT_LIST_MAX)
-          [[unlikely]] {
+        if (!git_next_tree_entry_(folder.at, folder.end, this->objects_.oidSize(), entry)) [[unlikely]] {
           return false;
         }
         this->path_.resize(folder.prefix);

@@ -1,6 +1,7 @@
 /** How the tests start git. */
 
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
@@ -165,6 +166,35 @@ function started(
         failed(killed(cwd, args, signal));
       } else {
         done({ code, out: Buffer.concat(out), said: Buffer.concat(said).toString().trimEnd() });
+      }
+    });
+  });
+}
+
+/** The sha256 of what `git args` prints in `cwd` and its length, never held whole: of an answer too large for a test to
+ *  keep twice. Throws where git fails, and where a signal ends it. */
+export function hashGit(
+  cwd: string,
+  args: readonly string[],
+  env: Env = process.env,
+): Promise<{ hash: string; bytes: number }> {
+  return new Promise((done, failed) => {
+    const hash = createHash("sha256");
+    let bytes = 0;
+    const git = spawn(gitOf(env), args, { argv0: "git", cwd, env: { ...env, LC_ALL: "C" }, stdio: "pipe" });
+    git.stdout.on("data", (chunk: Buffer) => {
+      hash.update(chunk);
+      bytes += chunk.length;
+    });
+    git.stderr.resume();
+    git.on("error", (error) => failed(failure(cwd, args, error.message)));
+    git.on("close", (code, signal) => {
+      if (code === null) {
+        failed(killed(cwd, args, signal));
+      } else if (code === 0) {
+        done({ hash: hash.digest("hex"), bytes });
+      } else {
+        failed(failure(cwd, args, `exit ${code}`));
       }
     });
   });

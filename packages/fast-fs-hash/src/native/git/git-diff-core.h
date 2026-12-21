@@ -347,16 +347,13 @@ namespace fast_fs_hash {
       }
     }
 
-    /** To call after the last one; false for more than a Buffer is to hold. Two trees stream their changes here, so
-     *  only now is it known whether a `*` filter listed one (writesAny tells it ahead for collected ones). */
-    bool close() {
+    /** To call after the last one. Two trees stream their changes here, so only now is it known whether a `*` filter
+     *  listed one (writesAny tells it ahead for collected ones). */
+    void close() {
       if (!this->listed_ && this->options_.filter.find('*') != std::string::npos) {
         this->out_.clear();
       }
-      return this->out_.size() <= GIT_LIST_MAX;
     }
-
-    size_t size() const noexcept { return this->out_.size(); }
 
    private:
     const GitDiffOptions & options_;
@@ -1066,7 +1063,8 @@ namespace fast_fs_hash {
     } else {
       pass(options.format);
     }
-    return writer.close();
+    writer.close();
+    return true;
   }
 
   class GitTreeDiff : NonCopyable {
@@ -1092,7 +1090,11 @@ namespace fast_fs_hash {
       }
       GitDiffWriter writer(this->options_, this->store_->oidSize(), out);
       this->writer_ = &writer;
-      return this->compare_() && writer.close();
+      if (!this->compare_()) {
+        return false;
+      }
+      writer.close();
+      return true;
     }
 
     /** Every change into `changes`, whatever the filter; false where only git can tell. */
@@ -1411,9 +1413,7 @@ namespace fast_fs_hash {
           ) {
             continue;
           }
-          if (!this->take_(from, to)) {
-            return false;
-          }
+          this->take_(from, to);
           continue;
         }
         if (frames.size() > GIT_TREE_DEPTH_MAX) [[unlikely]] {
@@ -1433,7 +1433,7 @@ namespace fast_fs_hash {
     }
 
     /** A file changed, its path in path_. */
-    bool take_(const Item & from, const Item & to) {
+    void take_(const Item & from, const Item & to) {
       GitDiffRecord alone;
       GitDiffRecord & record = this->changes_ == nullptr ? alone : this->changes_->add(this->path_);
       record.fromMode = from.mode;
@@ -1445,11 +1445,9 @@ namespace fast_fs_hash {
         std::memcpy(record.to, to.oid, this->store_->oidSize());
       }
       record.status = to.unmerged ? 'U' : git_diff_status_(from.mode, to.mode);
-      if (this->changes_ != nullptr) {
-        return this->changes_->names.size() <= GIT_LIST_MAX;
+      if (this->changes_ == nullptr) {
+        this->writer_->write(record, this->path_, {}, this->options_.format);
       }
-      this->writer_->write(record, this->path_, {}, this->options_.format);
-      return this->writer_->size() <= GIT_LIST_MAX;
     }
 
     const GitDiffOptions & options_;

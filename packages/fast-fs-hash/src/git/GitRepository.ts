@@ -760,7 +760,7 @@ export class GitRepository {
    * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or
    *   git's install folder; or the last names no file git reads, where a change is found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
-   * - an object is missing (a partial clone) or damaged, or the list itself is over 512 MiB;
+   * - an object is missing (a partial clone) or damaged;
    * - an attribute is read where `GIT_ATTR_SOURCE` names no tree-ish git resolves, or with `renames` the environment
    *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - against the index or the work tree under `core.sparseCheckout`, lines are counted, or deleted files compared
@@ -893,8 +893,8 @@ export class GitRepository {
   /**
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
-   * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
-   * in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come beside it.
+   * tree, an object is missing or damaged, a path lies in more than 2048 folders, or a name in `folders` is empty, or
+   * leads out of the work tree by `..` or as an absolute name, whatever names come beside it.
    * @throws TypeError when `revision` is no string, or `folders` no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
