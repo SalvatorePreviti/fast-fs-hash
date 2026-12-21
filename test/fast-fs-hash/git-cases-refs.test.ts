@@ -208,8 +208,11 @@ describe.each(FORMATS)("GitRepository's refs, %s", (_name, init) => {
 
 describe("GitRepository's refs where packed-refs is there but does not read", () => {
   const makers: [kind: string, make: (path: string) => void][] = [["a folder", (path) => mkdirSync(path)]];
+  if (!isWindows) {
+    makers.push(["a link to itself", (path) => symlinkSync("packed-refs", path)]);
+  }
   if (!isWindows && process.getuid?.() !== 0) {
-    makers.push(["unreadable", (path) => writeFileSync(path, "", { mode: 0 })]);
+    makers.push(["unreadable (a pin: it failed so before)", (path) => writeFileSync(path, "", { mode: 0 })]);
   }
   it.each(makers)("fails as git wherever a lookup reaches it, %s, and answers where none does", async (_kind, make) => {
     const { dir, one } = twoCommits();
