@@ -286,7 +286,7 @@ namespace fast_fs_hash {
       return GIT_STATUS_UNKNOWN;  // a folder, or a FIFO or socket: git lists neither as untracked
     }
 #endif
-    for (size_t start = top.size() + 1;;) {
+    for (size_t start = watch_below_len(top);;) {
       const size_t slash = path.find('/', start);
       const size_t end = slash == std::string::npos ? path.size() : slash;
       if (GitStatusNameEqual{fold}(std::string_view(path).substr(start, end - start), ".git")) {
@@ -300,7 +300,8 @@ namespace fast_fs_hash {
       }
       start = slash + 1;
     }
-    return path.rfind('/') != top.size() || folders.listed(top) ? GIT_STATUS_UNTRACKED : GIT_STATUS_UNKNOWN;
+    return path.rfind('/') + 1 != watch_below_len(top) || folders.listed(top) ? GIT_STATUS_UNTRACKED
+                                                                              : GIT_STATUS_UNKNOWN;
   }
 
   /** A tracked file's answer where a folder is now: its files are untracked, but git compares a repository's commit. */
@@ -308,7 +309,7 @@ namespace fast_fs_hash {
     if (!git_exists_(path + "/.git")) {
       return GIT_STATUS_DELETED;
     }
-    const uint8_t above = folders.read(path.substr(0, path.rfind('/')));
+    const uint8_t above = folders.read(path.substr(0, watch_parent_folder_len(path)));
     return above == GIT_STATUS_CLEAN ? GIT_STATUS_NESTED : above;
   }
 
@@ -385,7 +386,7 @@ namespace fast_fs_hash {
     if (!st.link && (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
       return git_status_folder_(path, folders);  // a junction too: git reads it as a folder
     }
-    if (const uint8_t above = folders.read(path.substr(0, path.rfind('/'))); above != GIT_STATUS_CLEAN) {
+    if (const uint8_t above = folders.read(path.substr(0, watch_parent_folder_len(path))); above != GIT_STATUS_CLEAN) {
       return above;
     }
     st.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
@@ -421,7 +422,9 @@ namespace fast_fs_hash {
       return git_status_folder_(path, folders);
     }
     if (ask) {
-      if (const uint8_t above = folders.read(path.substr(0, path.rfind('/'))); above != GIT_STATUS_CLEAN) {
+      if (
+        const uint8_t above = folders.read(path.substr(0, watch_parent_folder_len(path))); above != GIT_STATUS_CLEAN
+      ) {
         return above;
       }
     }
@@ -535,7 +538,8 @@ namespace fast_fs_hash {
     }
 
     bool there_(const std::string & name, size_t length) {
-      this->path_.assign(this->top_).append(1, '/').append(name, 0, length);
+      this->path_.assign(this->top_).resize(watch_below_len(this->top_), '/');
+      this->path_.append(name, 0, length);
 #ifdef _WIN32
       std::wstring w;
       return git_wide_(this->path_, w) && ::GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -672,7 +676,7 @@ namespace fast_fs_hash {
      * or made so before), and nothing to convert; none where only git can tell. */
     std::optional<bool> stands(const std::string & name, const GitIndexEntry & entry, bool refreshed) {
       const GitConfig & config = this->settings_.config;
-      const std::string path = this->top_ + "/" + name;
+      const std::string path = watch_child_path(this->top_, name);
       GitWorkStat st;
       if (this->unchecked.holds(name, entry)) {
         return false;
@@ -865,7 +869,7 @@ namespace fast_fs_hash {
       }
       const auto cleans = [&](GitCleaner && cleaner, const GitConversion & how, uint64_t bytes) {
         const auto inIndex = [&](std::string & text) {
-          return this->inIndex_(path.substr(this->top_.size() + 1), text);
+          return this->inIndex_(path.substr(watch_below_len(this->top_)), text);
         };
         const bool told = cleaner.id(how, bytes, sha256, entry, inIndex, out.oid, out.size);
         out.how = cleaner.how;
@@ -877,7 +881,7 @@ namespace fast_fs_hash {
       if (by.pointer && cleans(GitCleaner(path), by, st.size)) {
         return true;
       }
-      const std::string name = this->named != nullptr ? *this->named : path.substr(this->top_.size() + 1);
+      const std::string name = this->named != nullptr ? *this->named : path.substr(watch_below_len(this->top_));
       if (!this->asks && !this->programs_.knows(*by.filter, name, st)) {
         this->deferred = true;
         return false;
@@ -1014,7 +1018,7 @@ namespace fast_fs_hash {
         continue;
       }
       std::string & rel = rels[i];
-      rel.assign(path, top.size() + 1);
+      rel.assign(path, watch_below_len(top));
       wanted.emplace(rel);
       // From the deepest folder up: a folder already expanded has every folder above it expanded too.
       for (size_t slash = rel.rfind('/'); slash != std::string::npos && slash != 0; slash = rel.rfind('/', slash - 1)) {
@@ -1151,7 +1155,7 @@ namespace fast_fs_hash {
       // git enters a nested repository whose folder the index has files of, by the rules of this one alone
       const auto enters = [&](const std::string & folder) {
         return git_nested_(folder, gitDir) == GitNested::NO ||
-          holding.contains(std::string_view(folder).substr(top.size() + 1));
+          holding.contains(std::string_view(folder).substr(watch_below_len(top)));
       };
       // `rel` is composed as git composes what it is asked and what it reads from disk: an entry, or a rule, of
       // another normalization names another file to git as well

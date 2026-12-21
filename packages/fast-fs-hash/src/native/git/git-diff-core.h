@@ -210,7 +210,7 @@ namespace fast_fs_hash {
   inline GitOwnRead git_diff_read_own_(
     const std::string & top, const GitDiffRecords & changes, std::string_view name, bool sizeOnly, GitObject & out
   ) {
-    const std::string path = top + "/" + std::string(name);
+    const std::string path = watch_child_path(top, name);
     const GitFileStamp stamp = git_stamp_(path, false);
     const auto stood = changes.stood.find(std::string(name));
     if (stood == changes.stood.end() || stamp != stood->second) {
@@ -406,7 +406,7 @@ namespace fast_fs_hash {
     };
     GitAttributeValues values(repository, *settings, top, inIndex, {"diff"}, tree);
     for (size_t i = 0; i < names.size(); ++i) {
-      if (values.resolve(top + "/" + names[i])) {
+      if (values.resolve(watch_child_path(top, names[i]))) {
         const std::string_view state = values.state(0);
         const auto * const is = state.data();  // the address: `diff=set` names a driver git's config describes
         const bool unspecified =
@@ -887,7 +887,7 @@ namespace fast_fs_hash {
         if (stands) {
           own = *stands;
           if (own) {
-            changes.stood.try_emplace(std::string(name), git_stamp_(whole->top + "/" + std::string(name), false));
+            changes.stood.try_emplace(std::string(name), git_stamp_(watch_child_path(whole->top, name), false));
           }
           return true;
         }
@@ -896,7 +896,7 @@ namespace fast_fs_hash {
         if (objects.store->real(oid) != oid) {
           return false;
         }
-        const std::string path = whole->top + "/" + std::string(name);
+        const std::string path = watch_child_path(whole->top, name);
         const GitFileStamp stamp = git_stamp_(path, false);
         uint8_t id[GIT_OID_MAX];
         return stamp.present &&

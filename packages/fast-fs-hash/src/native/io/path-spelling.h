@@ -62,6 +62,11 @@ namespace fast_fs_hash {
     return Napi::String::New(env, path);
   }
 
+  /** How much of a path below `folder` comes before its first name: `folder` and its `/`, POSIX `/` alone. */
+  FSH_FORCE_INLINE size_t watch_below_len(std::string_view folder) noexcept {
+    return folder.size() + (!folder.empty() && folder.back() == '/' ? 0 : 1);
+  }
+
   /** What every path below `folder` starts with: `folder + '/'`, or POSIX `/` itself (its children are `/name`). */
   inline std::string watch_below_prefix(const std::string & folder) {
     return !folder.empty() && folder.back() == '/' ? folder : folder + '/';
@@ -81,7 +86,7 @@ namespace fast_fs_hash {
 
   /** The length of the folder holding `path` (absolute, `/`-separated; `/` keeps its slash); 0 for `/` or `X:`.
    *  Asked only of paths below a root: a share root `//srv/share` would give `//srv`. */
-  inline size_t watch_parent_folder_len(const std::string & path) noexcept {
+  inline size_t watch_parent_folder_len(std::string_view path) noexcept {
     const size_t slash = path.rfind('/');
     if (slash == std::string::npos || slash + 1 == path.size()) [[unlikely]] {
       return 0;

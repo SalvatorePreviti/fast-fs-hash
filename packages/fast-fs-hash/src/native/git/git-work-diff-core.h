@@ -247,7 +247,7 @@ namespace fast_fs_hash {
     /** The file of `entry`, the `i`th asked for, where it is on disk; `there`: M where it is, D where it is gone, a
      *  blank where the user may not look, which git passes over. */
     bool addPairable_(const GitIndexTable::Entry & entry, uint32_t i, char & there) {
-      const std::string path = this->settings_().top + "/" + std::string(entry.text());
+      const std::string path = watch_child_path(this->settings_().top, entry.text());
       GitWorkStat st;
       const uint8_t code = git_status_lstat_(path, this->work_.judge(0).folders, st, nullptr);
       std::string head;
@@ -277,7 +277,7 @@ namespace fast_fs_hash {
     }
 
     std::string pathOf_(const GitDiffRecord & record) {
-      return this->settings_().top + "/" + std::string(this->changes_.nameOf(record));
+      return watch_child_path(this->settings_().top, this->changes_.nameOf(record));
     }
 
     /** A change of `name`, its old side that of `staged`, or (null) of `entry`, or (null) nothing. */

@@ -207,7 +207,8 @@ namespace fast_fs_hash {
         top,
         reads
       );
-      GitAttributeFile & first = this->folder_(top, top.size()).first;
+      const std::string below = watch_below_prefix(top);
+      GitAttributeFile & first = this->folder_(below, below.size()).first;
       this->onlyGit_ = this->onlyGit_ || !file || first.onlyGit;  // the top's may define a macro any line sets
       if (this->onlyGit_) {
         return;
@@ -284,28 +285,28 @@ namespace fast_fs_hash {
         slot.state = {};
       }
       this->undecided_ = this->asked_;
-      const size_t top = this->top_.size();
+      const size_t top = watch_below_len(this->top_);
       const size_t name = path.rfind('/') + 1;
-      if (this->decide_(this->info_, path, top + 1, name)) {
+      if (this->decide_(this->info_, path, top, name)) {
         return true;
       }
-      for (size_t slash = name - 1;; slash = path.rfind('/', slash - 1)) {
-        const auto [file, added] = this->folder_(path, slash);
+      for (size_t base = name;; base = path.rfind('/', base - 2) + 1) {
+        const auto [file, added] = this->folder_(path, base);
         if (file.onlyGit) {
           return false;
         }
         if (added) {
           this->parse_(file);
         }
-        if (this->decide_(file, path, slash + 1, name)) {
+        if (this->decide_(file, path, base, name)) {
           return true;
         }
-        if (slash == top) {
+        if (base == top) {
           break;
         }
       }
       for (size_t i = this->outer_.size(); i-- > 0;) {
-        if (this->decide_(this->outer_[i], path, top + 1, name)) {
+        if (this->decide_(this->outer_[i], path, top, name)) {
           return true;
         }
       }
@@ -332,13 +333,15 @@ namespace fast_fs_hash {
 
     void addOuter_(const std::string & path) { read_(path, this->outer_.emplace_back().text); }
 
-    /** The file of the folder named by `path`'s first `len` bytes; second: read by this call. */
-    std::pair<GitAttributeFile &, bool> folder_(const std::string & path, size_t len) {
-      this->key_.assign(path, 0, len).append("/.gitattributes");
+    /** The file of the folder whose names start at `path[base]`, `path[0, base)` with its `/`; second: read by this
+     * call. */
+    std::pair<GitAttributeFile &, bool> folder_(const std::string & path, size_t base) {
+      this->key_.assign(path, 0, base).append(".gitattributes");
       const auto [it, added] = this->folders_.try_emplace(this->key_);
       std::string & text = it->second.text;
       if (added && this->source_.named()) [[unlikely]] {
-        it->second.onlyGit = !this->source_.read(std::string_view(this->key_).substr(this->top_.size() + 1), text);
+        it->second.onlyGit =
+          !this->source_.read(std::string_view(this->key_).substr(watch_below_len(this->top_)), text);
         return {it->second, added};
       }
       // Without a work tree no folder's file is read, but the index's copy
@@ -347,7 +350,7 @@ namespace fast_fs_hash {
                                      : GitFileRead::ABSENT;
       const bool large = got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE;
       if (added && (got != GitFileRead::READ || large)) {
-        const std::string name = this->key_.substr(this->top_.size() + 1);
+        const std::string name = this->key_.substr(watch_below_len(this->top_));
         if (large) {
           text.clear();  // to git as one that does not open
         }
@@ -721,7 +724,7 @@ namespace fast_fs_hash {
         continue;
       }
       if (paths[i].size() == top.size()) {
-        paths[i] += '/';  // git judges the top as an empty path, no folder's
+        paths[i].resize(watch_below_len(top), '/');  // git judges the top as an empty path, no folder's
         folder = false;
       }
       if (!values.resolve(paths[i], folder)) {

@@ -8,6 +8,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -18,6 +19,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases, INDEX } from "./_git-cases";
 import { gitIs } from "./_git-version";
+import { runGit } from "./_run-git";
 
 type Env = NodeJS.ProcessEnv;
 
@@ -114,6 +116,32 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
     cases.git(git, "config", "core.worktree", `${top}-l`);
     expect(await expectTree(dir, top, git)).toEqual(CHANGES);
     expect(await expectTree(dir, `${top}-l`, git)).toEqual(CHANGES);
+  });
+
+  it.skipIf(isWindows)("takes no path beside the top that starts with its name, asked by either spelling", async () => {
+    const dir = cases.repo(FILES);
+    alter(dir);
+    cases.puts(`${dir}2`, { f: "", "z.log": "" });
+    cases.puts(cases.dir, { [`${basename(dir)}X`]: "" });
+    symlinkSync(dir, `${dir}-l`);
+    const beside = [`${dir}2/f`, `${dir}2/z.log`, `${dir}X`];
+    const below = [`${dir}/z.log`, `${dir}/d/x`];
+    for (const root of [dir, `${dir}-l`]) {
+      // git refuses each one outside: "is outside repository"
+      for (const path of beside) {
+        expect(await cases.ask(root, ["check-ignore", "--", path]), path).toBeNull();
+        expect(await cases.ask(root, ["check-attr", "k", "--", path]), path).toBeNull();
+      }
+      expect(String(await cases.ask(root, ["check-ignore", "--", ...below]))).toBe(`${below[0]}\n`);
+      expect(String(await cases.ask(root, ["check-attr", "k", "--", ...below]))).toBe(
+        `${below[0]}: k: unspecified\n${below[1]}: k: v\n`,
+      );
+      const repository = cases.repository(root);
+      const paths = [...beside, ...below];
+      expect(repository.isIgnoredSync(paths), root).toEqual([null, null, null, true, false]);
+      expect(repository.attributeSync(paths, "k"), root).toEqual([null, null, null, "unspecified", "v"]);
+      expect(repository.statusSync(paths), root).toEqual(["unknown", "unknown", "unknown", "untracked", "modified"]);
+    }
   });
 
   it("answers for a work tree above the .git's folder, and below it", async () => {
@@ -240,6 +268,101 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
       );
     }
   });
+
+  it.skipIf(isWindows)("answers as git for a work tree at /, asked of the repository's own files", async () => {
+    // A system's configuration kept in a repository; nothing here lists the whole of /
+    const dir = cases.init();
+    const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: "/" };
+    cases.puts(dir, FILES);
+    runGit("/", ["add", "--", dir], { env });
+    runGit("/", ["commit", "-q", "-m", "c"], { env });
+    alter(dir);
+    const repository = cases.repository(dir, env);
+    const git = async (...args: string[]) => String(await cases.ask("/", args, env));
+    const zeroEnded = (lines: readonly string[]) => lines.map((line) => `${line}\0`).join("");
+    const name = dir.slice(1);
+    const changes = CHANGES.map((line) => `${line.slice(0, 3)}${name}/${line.slice(3)}`);
+    const told = changes.slice(0, 2); // " M", " D"
+    const others = [`${name}/d/new`, `${name}/new`];
+    const diff = zeroEnded(["M", `${name}/d/x`, "D", `${name}/gone`]);
+    expect([
+      await git("status", "--porcelain", "-z", "-uno"),
+      await git("status", "--porcelain", "-z", "--", `${dir}/`),
+      await git("ls-files", "-z", "--others", "--exclude-standard", "--", `${dir}/`),
+      await git("diff", "--name-status", "-z"),
+      await git("check-attr", "k", "--", `${dir}/d/x`, `${dir}/f`),
+      await git("check-ignore", "--", `${dir}/z.log`, `${dir}/f`),
+    ]).toEqual([
+      zeroEnded(told),
+      zeroEnded(changes),
+      zeroEnded(others),
+      diff,
+      `${dir}/d/x: k: v\n${dir}/f: k: unspecified\n`,
+      `${dir}/z.log\n`,
+    ]);
+    expect([
+      String(repository.changesSync({ untracked: "no" })),
+      String(repository.changesSync({ folders: [name] })),
+      String(repository.untrackedSync({ folders: [name] })),
+      String(repository.diffSync({ format: "name-status" })),
+    ]).toEqual([zeroEnded(told), zeroEnded(changes), zeroEnded(others), diff]);
+    const paths = ["d/x", "f", "new", "z.log", "gone"].map((each) => `${dir}/${each}`);
+    expect(repository.statusSync(paths, { ignored: true })).toEqual([
+      "modified",
+      "clean",
+      "untracked",
+      "ignored",
+      "deleted",
+    ]);
+    expect(repository.attributeSync(paths.slice(0, 2), "k")).toEqual(["v", "unspecified"]);
+    expect(repository.isIgnoredSync([paths[3], paths[1]])).toEqual([true, false]);
+  });
+
+  it.skipIf(isWindows)(
+    "answers as git at / for pathspecs, object modes, a revision from a folder, numstat and a filter's GIT_PREFIX",
+    async () => {
+      const dir = cases.init();
+      const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: "/" };
+      cases.puts(dir, { ...FILES, ".gitattributes": "d/* k=v\np filter=x\n", p: "" });
+      runGit(dir, ["config", "filter.x.clean", 'printf %s "$GIT_PREFIX"; cat >/dev/null'], { env });
+      runGit("/", ["add", "--", dir], { env });
+      utimesSync(`${dir}/p`, 1_000_000_000, 1_000_000_000); // older than the index: not racily clean
+      runGit(`${dir}/d`, ["add", "--", `${dir}/p`], { env }); // its blob: the prefix of d, cleaned again
+      runGit("/", ["commit", "-q", "-m", "c"], { env });
+      alter(dir);
+      const name = dir.slice(1);
+      const ask = async (cwd: string, ...args: string[]) => String(await cases.ask(cwd, args, env));
+      const zeroEnded = (lines: readonly string[]) => lines.map((line) => `${line}\0`).join("");
+      const repository = cases.repository(dir, env);
+      const below = cases.repository(`${dir}/d`, env);
+
+      const inD = zeroEnded([` M ${name}/d/x`, `?? ${name}/d/new`]);
+      const numstat = zeroEnded([`1\t1\t${name}/d/x`, `0\t1\t${name}/gone`]);
+      const modes = `${dir}/d/x: builtin_objectmode: 100644\n${dir}/d: builtin_objectmode: 040000\n`;
+      const x = (await ask("/", "rev-parse", `HEAD:${name}/d/x`)).trim();
+      expect([
+        await ask("/", "status", "--porcelain", "-z", "--", `${dir}/d`),
+        await ask("/", "diff", "--numstat", "-z", "--", `${dir}/d`, `${dir}/gone`), // p: the filter's own row below
+        await ask("/", "check-attr", "builtin_objectmode", "--", `${dir}/d/x`, `${dir}/d`),
+        (await ask(`${dir}/d`, "rev-parse", "HEAD:./x")).trim(),
+      ]).toEqual([inD, numstat, modes, x]);
+      expect([
+        String(repository.changesSync({ pathspecs: [`${dir}/d`] })),
+        String(repository.diffSync({ format: "numstat", pathspecs: [`${dir}/d`, `${dir}/gone`] })),
+      ]).toEqual([inD, numstat]);
+      expect(repository.attributeSync([`${dir}/d/x`, `${dir}/d`], "builtin_objectmode")).toEqual(["100644", "040000"]);
+      expect(below.resolveSync(["HEAD:./x"])).toEqual([x]);
+
+      // Its stamp moved, git cleans p again: with the prefix of where it is started
+      utimesSync(`${dir}/p`, 2_000_000_000, 2_000_000_000);
+      expect([
+        await ask(`${dir}/d`, "status", "--porcelain", "-z", "--", `${dir}/p`),
+        await ask(dir, "status", "--porcelain", "-z", "--", `${dir}/p`),
+      ]).toEqual(["", zeroEnded([` M ${name}/p`])]);
+      const of = (asked: GitRepository) => String(asked.changesSync({ untracked: "no", pathspecs: [`${dir}/p`] }));
+      expect([of(below), of(repository)]).toEqual(["", zeroEnded([` M ${name}/p`])]);
+    },
+  );
 });
 
 const valuesOf = (entries: readonly GitConfigEntry[] | null, name: string): (string | null)[] =>

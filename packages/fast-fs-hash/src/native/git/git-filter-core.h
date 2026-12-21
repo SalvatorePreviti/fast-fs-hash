@@ -196,16 +196,15 @@ namespace fast_fs_hash {
     }
     out.push_back("PATH=" + path);
     const std::string & top = settings.top;
-    const bool below =
-      place.root.size() > top.size() && place.root.starts_with(top) && (top == "/" || place.root[top.size()] == '/');
-    const size_t base = top.size() + (top == "/" ? 0 : 1);
-    out.push_back("GIT_PREFIX=" + (below ? place.root.substr(base) + "/" : std::string()));
+    const bool below = place.root.size() > top.size() && watch_root_covers(top, place.root);
+    out.push_back("GIT_PREFIX=" + (below ? place.root.substr(watch_below_len(top)) + "/" : std::string()));
     if (env.workTree) {
       out.emplace_back("GIT_WORK_TREE=.");
     }
-    if (env.gitDir || env.workTree || settings.config.worktree || place.gitDir != top + "/.git") {
+    if (env.gitDir || env.workTree || settings.config.worktree || place.gitDir != watch_child_path(top, ".git")) {
       const std::string dir = env.gitDir.value_or(".git");  // as git was told of it, or looks for it
-      const bool there = place.root == top && place.gitDir == (git_absolute_(dir) ? dir : place.root + "/" + dir);
+      const bool there =
+        place.root == top && place.gitDir == (git_absolute_(dir) ? dir : watch_child_path(place.root, dir));
       out.push_back("GIT_DIR=" + (there ? dir : git_realpath_(place.gitDir)));
     }
     return out;
@@ -699,9 +698,7 @@ namespace fast_fs_hash {
       return {};
     }
 
-    std::string fromTop_(const std::string & path) const {
-      return git_absolute_(path) ? path : this->settings_.top + "/" + path;
-    }
+    std::string fromTop_(const std::string & path) const { return git_path_from_(this->settings_.top, path); }
 
     /** `text` at the end of `out` as one word of the shell, as git quotes it. */
     static void quote_(std::string_view text, std::string & out) {

@@ -257,7 +257,7 @@ namespace fast_fs_hash {
   inline std::string watch_root_rel_base(const std::vector<std::string> & roots, const std::string & path) {
     for (const auto & root : roots) {
       if (path.size() > root.size() && watch_root_covers(root, path)) {
-        return path.substr(root.back() == '/' ? root.size() : root.size() + 1);
+        return path.substr(watch_below_len(root));
       }
     }
     return {};

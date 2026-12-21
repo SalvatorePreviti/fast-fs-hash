@@ -133,8 +133,8 @@ namespace fast_fs_hash {
       };
     }
 
-    /** Whether there is a work tree to look into, by this config. `/` never is one, as for git_work_tree_tops. */
-    bool hasTree() const noexcept { return this->top.size() > 1 && !this->gone && !this->apart; }
+    /** Whether there is a work tree to look into, by this config. */
+    bool hasTree() const noexcept { return !this->top.empty() && !this->gone && !this->apart; }
 
     /** Whether git takes the repository for a bare one (is_bare_repository), by this config: it then reads no work
      *  tree, and takes a path given as it is, from its git directory. */

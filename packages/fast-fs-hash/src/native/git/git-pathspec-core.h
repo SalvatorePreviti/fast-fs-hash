@@ -47,12 +47,11 @@ namespace fast_fs_hash {
     const bool folder = rest.ends_with('/');
     rest.resize(rest.size() - (folder ? 1 : 0));
     name.replace(root, std::string::npos, rest);
-    top.resize(top.size() - (top.ends_with('/') ? 1 : 0));  // a root's
     GitNameComposer(settings.config.precomposeUnicode).compose(top);
     if (!GitAskedPaths(top, top, settings.config.ignoreCase == 1, settings.config.precomposeUnicode).take(name)) {
       return false;
     }
-    name.erase(0, top.size() + 1);
+    name.erase(0, watch_below_len(top));
     name += folder && !name.empty() ? "/" : "";
     return true;
   }
