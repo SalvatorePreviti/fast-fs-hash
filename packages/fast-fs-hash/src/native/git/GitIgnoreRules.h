@@ -13,6 +13,7 @@
 #include "io/path-spelling.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -21,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -130,15 +132,16 @@ namespace fast_fs_hash {
       uint64_t filesAsked = 0;  // the call files were last read or found to hold for
     };
 
-    /** `top`: the work tree's, as the paths asked spell it; `config`: one git check-ignore takes; `inIndex`: each
-     * .gitignore git reads there when none opens, for rules of one call only; `serialized`: its owner makes every call
-     * under a lock of its own. */
+    /** `top`: the work tree's, as the paths asked spell it; `config`: one git check-ignore takes; `held`: the owner's
+     * byte count folders_ adds to (null: none); `inIndex`: each .gitignore git reads there when none opens, for one
+     * call's rules; `serialized`: its owner makes every call under a lock of its own. */
     GitIgnoreRules(
       const std::string & xdgGit,
       const std::string & top,
       const std::string & commonDir,
       const GitConfig & config,
       bool revalidate,
+      std::shared_ptr<std::atomic<int64_t>> held,
       GitInIndex inIndex = {},
       bool serialized = false,
       GitSharedRules * shared = nullptr
@@ -150,7 +153,10 @@ namespace fast_fs_hash {
       revalidate_(revalidate),
       serialized_(serialized),
       shared_(shared),
-      inIndex_(std::move(inIndex)) {}
+      inIndex_(std::move(inIndex)),
+      held_(std::move(held)) {}
+
+    ~GitIgnoreRules() { this->count_(-this->bytes_); }
 
     /** A new call's number, by which of() knows what was asked of the disk since. Past KEPT_MAX folders it forgets
      * them, unless they are to stay as read. */
@@ -159,6 +165,7 @@ namespace fast_fs_hash {
       if (this->revalidate_ && this->folders_.size() > KEPT_MAX) [[unlikely]] {
         this->folders_.clear();
         this->texts_.clear();
+        this->count_(-this->bytes_);
       }
       return ++this->calls_;
     }
@@ -204,7 +211,10 @@ namespace fast_fs_hash {
         files = this->read_(this->top_, true, false, false, *from);  // not kept: of this start alone
       } else {
         const auto lock = this->lock_();
-        files = this->files_(this->entry_(this->top_)->second, this->top_, true, false, false, false, call);
+        Held & held = this->entry_(this->top_)->second;
+        files = this->changing_(held, [&] {
+          return this->files_(held, this->top_, true, false, false, false, call);
+        });
       }
       framesOf_(*files, top, frames);  // where only git can tell, what was read: a watcher has no other answer
       return files->told;
@@ -221,7 +231,10 @@ namespace fast_fs_hash {
     ) {
       const std::string key = watch_child_path(this->top_, std::string_view(folder).substr(below));
       const auto lock = this->lock_();
-      return this->ownFrames_(this->entry_(key)->second, key, folder, call, listed, frames);
+      Held & held = this->entry_(key)->second;
+      return this->changing_(held, [&] {
+        return this->ownFrames_(held, key, folder, call, listed, frames);
+      });
     }
 
     /** As folderFrames of `folder`, spelled as the top is, its record `held` kept by the caller with its own;
@@ -290,8 +303,11 @@ namespace fast_fs_hash {
 
    private:
     static constexpr size_t KEPT_MAX = size_t{1} << 15;  // some 20 MB
+    // A key's text in texts_, and an entry of folders_ with its node and bucket, but what they point at
+    static constexpr int64_t TEXT_BYTES = sizeof(std::string);
 
     using Entry = std::unordered_map<std::string_view, Held>::value_type;  // stays in place while others are added
+    static constexpr int64_t ENTRY_BYTES = sizeof(Entry) + (3 * sizeof(void *));
 
     /** The lock of a call, none where the owner serializes every call. */
     std::unique_lock<std::mutex> lock_() {
@@ -349,7 +365,9 @@ namespace fast_fs_hash {
         }
         if (text == nullptr) {
           text = &this->texts_.emplace_back(folder);
+          this->count_(TEXT_BYTES + static_cast<int64_t>(text->capacity()));
         }
+        this->count_(ENTRY_BYTES);
         return &*this->folders_.try_emplace(std::string_view(*text).substr(0, length)).first;
       };
       Entry * entry = at(folder.size());
@@ -364,7 +382,9 @@ namespace fast_fs_hash {
       for (; !this->way_.empty(); this->way_.pop_back()) {
         Entry & step = *this->way_.back();
         this->path_.assign(step.first);  // ended by a NUL, as the disk asks
-        this->renew_(step.second, above, this->path_, call);
+        this->changing_(step.second, [&] {
+          this->renew_(step.second, above, this->path_, call);
+        });
         step.second.asked = call;
         above = step.second.rules.get();
       }
@@ -376,7 +396,50 @@ namespace fast_fs_hash {
       if (const auto it = this->folders_.find(std::string_view(folder)); it != this->folders_.end()) {
         return &*it;
       }
-      return &*this->folders_.try_emplace(std::string_view(this->texts_.emplace_back(folder))).first;
+      const std::string & text = this->texts_.emplace_back(folder);
+      this->count_(TEXT_BYTES + ENTRY_BYTES + static_cast<int64_t>(text.capacity()));
+      return &*this->folders_.try_emplace(std::string_view(text)).first;
+    }
+
+    /** What `change` returns, the bytes `held` keeps counted before and after it. */
+    template <typename Change>
+    auto changing_(const Held & held, const Change & change) -> decltype(change()) {
+      const int64_t before = bytesOf_(held);
+      if constexpr (std::is_void_v<decltype(change())>) {
+        change();
+        this->count_(bytesOf_(held) - before);
+      } else {
+        decltype(auto) changed = change();
+        this->count_(bytesOf_(held) - before);
+        return changed;
+      }
+    }
+
+    /** About what `held` keeps on the heap but its key: a .gitignore's patterns by their number, their text mostly
+     *  held in each. */
+    static int64_t bytesOf_(const Held & held) noexcept {
+      size_t bytes = 0;
+      // A folder with nothing to say shares git_folder_none_(), counted by none
+      if (
+        const GitFolderFiles * const files = held.files.get(); files != nullptr && files != git_folder_none_().get()
+      ) {
+        bytes += sizeof(GitFolderFiles);
+        for (const IgnoreRules * const rules :
+             {files->gitignore.get(), files->exclude.get(), files->excludesFile.get()}) {
+          bytes += rules == nullptr ? 0 : sizeof(IgnoreRules) + (rules->patterns.capacity() * sizeof(IgnorePattern));
+        }
+      }
+      if (held.rules != nullptr) {
+        bytes += sizeof(GitFolderRules) + (held.rules->frames.capacity() * sizeof(GitFrame));
+      }
+      return static_cast<int64_t>(bytes);
+    }
+
+    void count_(int64_t change) noexcept {
+      this->bytes_ += change;
+      if (change != 0 && this->held_ != nullptr) {
+        this->held_->fetch_add(change, std::memory_order_relaxed);
+      }
     }
 
     /** `held`'s files, `folder`'s, as they are or were since `call` began, read again where they may not hold:
@@ -601,6 +664,8 @@ namespace fast_fs_hash {
     std::string path_;  // folder_'s alone: the folder it renews
     std::deque<std::string> texts_;  // the bytes of folders_'s keys, each a path asked: memory linear in what is asked
     std::unordered_map<std::string_view, Held> folders_;
+    std::shared_ptr<std::atomic<int64_t>> held_;  // the owner's count, of which bytes_ are this one's
+    int64_t bytes_ = 0;
   };
 
 }  // namespace fast_fs_hash

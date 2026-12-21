@@ -51,6 +51,7 @@ import type {
 const {
   gitRepositoryCreate,
   gitRepositoryDamagedError,
+  gitRepositoryDispose,
   gitRepositoryPrograms,
   gitAheadBehind,
   gitAheadBehindSync,
@@ -110,7 +111,10 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "absent",
 ];
 
-const UNKNOWN = String.fromCharCode(GIT_STATUS_NAMES.indexOf("unknown"));
+/** Whether a call's answer is a handle to ask again on (GitRepository's #ask), not the answer itself. */
+function isHandle(answer: string | Buffer | null | NativeGitRepository): answer is NativeGitRepository {
+  return answer !== null && typeof answer === "object" && !Buffer.isBuffer(answer);
+}
 
 /** GitDiffFormat by the native format code. */
 const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
@@ -444,8 +448,6 @@ export class GitRepository {
   readonly #filters: boolean;
   #env: NativeGitRepositoryEnv;
   #native: NativeGitRepository;
-  /** Whether {@link #native} has the environment a filter's program gets. */
-  #given = false;
 
   /** @throws TypeError when a path is given in place of the options. */
   public constructor(options?: GitRepositoryOptions) {
@@ -460,11 +462,29 @@ export class GitRepository {
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
    *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and
    *  `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what
-   *  they have. */
+   *  they have; the memory of what was read comes back when the last of them ends, at once where none is under way.
+   *  @throws Error "GitRepository is disposed" after {@link dispose}. */
   public clear(): void {
-    this.#env = gitRepositoryEnv(this.#variables ?? process.env);
+    const env = gitRepositoryEnv(this.#variables ?? process.env);
+    if (!gitRepositoryDispose(this.#native)) {
+      throw new Error("GitRepository is disposed");
+    }
+    this.#env = env;
     this.#native = this.#create();
-    this.#given = false;
+  }
+
+  /**
+   * Lets go of all that was read: its memory comes back at once rather than when the object is collected, or, where
+   * calls are under way, when the last of them ends with its answer. Every call after throws (an async one rejects)
+   * `Error("GitRepository is disposed")`. Calling it again does nothing.
+   */
+  public dispose(): void {
+    gitRepositoryDispose(this.#native);
+  }
+
+  /** {@link dispose}, for `using`. */
+  public [Symbol.dispose](): void {
+    this.dispose();
   }
 
   #create(): NativeGitRepository {
@@ -472,36 +492,46 @@ export class GitRepository {
   }
 
   /** What `call` answers, asked again where a filter's program must tell a file: few repositories have one, so its
-   *  environment, the whole one, is read at the first need. */
+   *  environment, the whole one, is read at the first need. A call that met one with none given answers a handle of
+   *  its own on the repository it asked, which the call asked again holds, whatever this object lets go meanwhile. */
   async #ask<A extends unknown[], T extends string | Buffer | null>(
-    call: (native: NativeGitRepository, ...args: A) => Promise<T>,
+    call: (native: NativeGitRepository, ...args: A) => Promise<T | NativeGitRepository>,
     ...args: A
   ): Promise<T> {
-    const native = this.#native;
-    const given = this.#given;
-    const answer = await call(native, ...args);
-    return this.#lacked(answer, native, given) ? call(native, ...args) : answer;
+    let answer = await call(this.#native, ...args);
+    while (isHandle(answer)) {
+      const held = answer;
+      try {
+        this.#give(held);
+        answer = await call(held, ...args);
+      } finally {
+        gitRepositoryDispose(held);
+      }
+    }
+    return answer;
   }
 
   /** {@link #ask} on the JS thread. */
   #askSync<A extends unknown[], T extends string | Buffer | null>(
-    call: (native: NativeGitRepository, ...args: A) => T,
+    call: (native: NativeGitRepository, ...args: A) => T | NativeGitRepository,
     ...args: A
   ): T {
-    const native = this.#native;
-    const given = this.#given;
-    const answer = call(native, ...args);
-    return this.#lacked(answer, native, given) ? call(native, ...args) : answer;
+    let answer = call(this.#native, ...args);
+    while (isHandle(answer)) {
+      const held = answer;
+      try {
+        this.#give(held);
+        answer = call(held, ...args);
+      } finally {
+        gitRepositoryDispose(held);
+      }
+    }
+    return answer;
   }
 
-  /** Whether `answer` lacks what a filter's program tells, as `native` had no environment for it: it has now. */
-  #lacked(answer: string | Buffer | null, native: NativeGitRepository, given: boolean): boolean {
-    if (given || !(answer === null || (typeof answer === "string" && answer.includes(UNKNOWN)))) {
-      return false;
-    }
-    const lacked = gitRepositoryPrograms(native, () => programEnv(this.#variables ?? process.env));
-    this.#given ||= lacked && native === this.#native;
-    return lacked;
+  /** Gives `held`'s repository the environment of a filter's program. */
+  #give(held: NativeGitRepository): void {
+    gitRepositoryPrograms(held, () => programEnv(this.#variables ?? process.env));
   }
 
   /** Where the repository is and what it is, as `git rev-parse` tells. */
@@ -867,14 +897,12 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
-    const args = this.#diffArgs(options);
-    return args && this.#ask(gitDiff, ...args);
+    return this.#ask(gitDiff, ...this.#diffArgs(options));
   }
 
   /** {@link diff} on the JS thread. */
   public diffSync(options?: GitDiffOptions): Buffer | null {
-    const args = this.#diffArgs(options);
-    return args && this.#askSync(gitDiffSync, ...args);
+    return this.#askSync(gitDiffSync, ...this.#diffArgs(options));
   }
 
   /**
@@ -1096,7 +1124,7 @@ export class GitRepository {
     return [untracked, folders, options?.renames ?? false, pathspecs];
   }
 
-  #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
+  #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs {
     const [folders, pathspecs] = askedOf(options);
     const from = options?.from;
     const to = options?.to;
@@ -1110,9 +1138,6 @@ export class GitRepository {
     }
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
-    if (from === "") {
-      return null;
-    }
     const revision = typeof to === "string" ? to : undefined;
     const untracked = options?.untracked ?? false;
     const renames = options?.renames ?? false;

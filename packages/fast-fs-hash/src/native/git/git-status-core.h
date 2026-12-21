@@ -1383,6 +1383,7 @@ namespace fast_fs_hash {
         settings->place->commonDir,
         config,
         false,
+        nullptr,
         [&](const std::string & name, std::string & text) {
           const auto found = range(name);
           const auto at = std::ranges::find(found, name, &GitStatusEntry::name);

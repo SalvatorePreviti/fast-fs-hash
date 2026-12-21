@@ -60,16 +60,23 @@ namespace fast_fs_hash {
    *  it is the whole environment. */
   class GitProgramEnv : NonCopyable {
    public:
-    /** Each `NAME=value` and a NUL; null where not given yet, which is noted for wanted(). */
+    /** Each `NAME=value` and a NUL; null where not given yet, which misses() counts. */
     std::shared_ptr<const std::string> get() {
       const std::scoped_lock lock(this->lock_);
-      this->wanted_ = this->wanted_ || this->all_ == nullptr;
+      this->misses_ += this->all_ == nullptr ? 1 : 0;
       return this->all_;
     }
 
-    bool wanted() {
+    /** How many times a call met a file a program must tell with none given: a call that saw it move lacked it. */
+    uint64_t misses() {
       const std::scoped_lock lock(this->lock_);
-      return this->wanted_;
+      return this->misses_;
+    }
+
+    /** Whether none was given yet. */
+    bool lacked() {
+      const std::scoped_lock lock(this->lock_);
+      return this->all_ == nullptr;
     }
 
     void give(std::string && all) {
@@ -79,7 +86,7 @@ namespace fast_fs_hash {
 
    private:
     std::mutex lock_;
-    bool wanted_ = false;
+    uint64_t misses_ = 0;
     std::shared_ptr<const std::string> all_;
   };
 

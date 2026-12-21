@@ -588,7 +588,7 @@ namespace fast_fs_hash {
 
       WatchTop(std::string at, GitWatchTrees & trees) :
         top(std::move(at)),
-        rules(trees.xdgGit_, this->top, this->commonDir, this->config, false, {}, true, &trees.shared_) {
+        rules(trees.xdgGit_, this->top, this->commonDir, this->config, false, nullptr, {}, true, &trees.shared_) {
         trees.readConfig_(this->top, this->commonDir, this->config, this->configFiles);
       }
     };

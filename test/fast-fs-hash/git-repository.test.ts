@@ -17,12 +17,15 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 
 import type { GitConfigEntry, GitRepositoryInfo } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
+import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
 import { gitIs } from "./_git-version";
 import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
@@ -1307,5 +1310,179 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
     unlinkSync(alternates);
     expect(askGitSync(dir, ["cat-file", "-e", blob], { env: ENV }).code).not.toBe(0);
     expect(read(kept)).toEqual([null]);
+  });
+});
+
+describe("GitRepository.dispose", () => {
+  const DISPOSED = /^GitRepository is disposed$/;
+
+  it("lets go once, again doing nothing, and every call after throws, an async one rejecting", async () => {
+    const dir = repo();
+    const repository = new GitRepository({ root: dir, env: ENV });
+    expect(repository.statusSync([`${dir}/f.txt`])).toEqual(["modified"]);
+    repository.dispose();
+    repository.dispose();
+    repository[Symbol.dispose]();
+    expect(() => repository.statusSync([`${dir}/f.txt`])).toThrow(DISPOSED);
+    expect(() => repository.infoSync()).toThrow(DISPOSED);
+    expect(() => repository.isIgnoredSync([`${dir}/x`])).toThrow(DISPOSED);
+    expect(() => repository.logSync()).toThrow(DISPOSED);
+    expect(() => repository.clear()).toThrow(DISPOSED);
+    await expect(repository.status([`${dir}/f.txt`])).rejects.toThrow(DISPOSED);
+    await expect(repository.refs(["HEAD"])).rejects.toThrow(DISPOSED);
+    await expect(repository.read(["HEAD"])).rejects.toThrow(DISPOSED);
+    expect(() => repository.diffSync({ from: "" })).toThrow(DISPOSED);
+    await expect(repository.diff({ from: "" })).rejects.toThrow(DISPOSED);
+  });
+
+  it("ends a call under way with its answer", async () => {
+    const dir = repo();
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const status = repository.status([`${dir}/f.txt`]);
+    const tracked = repository.tracked();
+    repository.dispose();
+    expect(await status).toEqual(["modified"]);
+    expect(await tracked).toEqual(new GitRepository({ root: dir, env: ENV }).trackedSync());
+  });
+});
+
+describe("GitRepository: the memory it tells the GC of", () => {
+  // What V8 was told, read with the garbage collected and its deferred finalizers run, so a Buffer swept between two
+  // readings moves neither; the process total, as only it shows a report made after dispose() or by the finalizer.
+  setFlagsFromString("--expose-gc");
+  const collect: () => void = runInNewContext("gc");
+  const external = async (): Promise<number> => {
+    for (let i = 0; i < 3; ++i) {
+      collect();
+      await pause(1);
+    }
+    return binding.externalMemoryForTests();
+  };
+  /** Readings that are the same but for what the test itself still holds. */
+  const SLACK = 16 * 1024;
+  const near = (value: number, expected: number, what: string) =>
+    expect(Math.abs(value - expected), `${what}: ${value} against ${expected}`).toBeLessThanOrEqual(SLACK);
+
+  /** What `ask` makes the repository keep, told when kept (at least `least` bytes) and all given back at clear() and
+   *  dispose(). */
+  async function told(dir: string, ask: (repository: GitRepository) => unknown, least: number): Promise<void> {
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const before = await external();
+    for (let i = 0; i < 3; ++i) {
+      ask(repository); // kept once read the same twice
+    }
+    const kept = await external();
+    expect(kept - before, "told when kept").toBeGreaterThanOrEqual(least);
+    repository.clear();
+    near(await external(), before, "given back at clear()");
+    for (let i = 0; i < 3; ++i) {
+      ask(repository);
+    }
+    near(await external(), kept, "told again after clear()");
+    repository.dispose();
+    near(await external(), before, "given back at dispose()");
+  }
+
+  /** A path in each of the 2000 folders of folders(). */
+  const folderPaths = (dir: string) => Array.from({ length: 2_000 }, (_, i) => `${dir}/d${i}/x.log`);
+
+  /** A repository with 2000 folders, each with a .gitignore, and a path in each. */
+  function folders(): [dir: string, paths: string[]] {
+    const dir = repo();
+    for (let i = 0; i < 2_000; ++i) {
+      put(`${dir}/d${i}/.gitignore`, "*.log\n");
+    }
+    return [dir, folderPaths(dir)];
+  }
+
+  it("tells of the index's parse it keeps", async () => {
+    const dir = repo();
+    const blob = git(dir, "hash-object", "-w", "f.txt");
+    const COUNT = 20_000;
+    const lines = Array.from({ length: COUNT }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
+    runGit(dir, ["update-index", "--index-info"], { env: ENV, input: lines });
+    // An entry's record holds a pointer to its name, another to its id and their sizes: 24 bytes at least
+    await told(dir, (repository) => repository.statusSync([`${dir}/f.txt`]), COUNT * 24);
+  });
+
+  it("tells of the ignore rules it keeps of each folder", async () => {
+    const [dir, paths] = folders();
+    // A folder's record holds its path's name at least
+    await told(dir, (repository) => repository.isIgnoredSync(paths), paths.length * `${dir}/d0`.length);
+  });
+
+  const COUNT = 2_000;
+  /** A config of COUNT entries whose values are 100 `letter`s. */
+  const configOf = (dir: string, letter: string) =>
+    `[core]\nrepositoryformatversion = 0\n[many]\n${Array.from({ length: COUNT }, (_, i) => `k${i} = ${letter.repeat(100)}\n`).join("")}`;
+
+  it("tells of the config it keeps", async () => {
+    const dir = repo();
+    put(`${dir}/.git/config`, configOf(dir, "v"));
+    await told(dir, (repository) => repository.configSync(), COUNT * 100);
+  });
+
+  it("tells of one copy of a config read again as it is rewritten", async () => {
+    const dir = repo();
+    put(`${dir}/.git/config`, configOf(dir, "v"));
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const before = await external();
+    repository.configSync();
+    const one = await external();
+    expect(one - before, "one copy").toBeGreaterThanOrEqual(COUNT * 100);
+    for (let i = 1; i <= 4; ++i) {
+      put(`${dir}/.git/config`, configOf(dir, "vw"[i % 2]!));
+      utimesSync(`${dir}/.git/config`, 1e9 + i, 1e9 + i);
+      expect(repository.configSync()?.at(-1)?.[1], `read again ${i}`).toBe("vw"[i % 2]!.repeat(100));
+      near(await external(), one, `one copy after rewrite ${i}`);
+    }
+    repository.dispose();
+    near(await external(), before, "given back at dispose()");
+  });
+
+  it("gives back what a call under way across dispose() read, once, as it ends", async () => {
+    const [dir, paths] = folders();
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const before = await external();
+    const pending = repository.isIgnored(paths);
+    repository.dispose();
+    expect(await pending).toEqual(paths.map(() => true));
+    near(await external(), before, "after the call");
+  });
+
+  it.each([
+    ["status", (repository: GitRepository, dir: string) => repository.statusSync([`${dir}/f.txt`]), 20_000 * 24],
+    ["isIgnored", (repository: GitRepository, dir: string) => repository.isIgnoredSync(folderPaths(dir)), 2_000 * 8],
+  ] as const)("keeps what a %s() under way across dispose() holds told until it ends", async (name, keep, least) => {
+    const [dir] = folders();
+    const blob = git(dir, "hash-object", "-w", "f.txt");
+    runGit(dir, ["update-index", "--index-info"], {
+      env: ENV,
+      input: Array.from({ length: 20_000 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join(""),
+    });
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const before = await external();
+    for (let i = 0; i < 3; ++i) {
+      keep(repository, dir);
+    }
+    const kept = binding.externalMemoryForTests();
+    expect(kept - before, "told when kept").toBeGreaterThanOrEqual(least);
+    const call = name === "status" ? repository.status([`${dir}/f.txt`]) : repository.isIgnored(folderPaths(dir));
+    repository.dispose();
+    near(binding.externalMemoryForTests(), kept, "held by the call right after dispose()");
+    await call;
+    near(binding.externalMemoryForTests(), before, "given back as the call ends");
+  });
+
+  it("gives back at dispose() at once, and once only when the finalizer then lets go", async () => {
+    const [dir, paths] = folders();
+    const before = await external();
+    (() => {
+      const repository = new GitRepository({ root: dir, env: ENV });
+      repository.isIgnoredSync(paths);
+      repository.dispose();
+      near(binding.externalMemoryForTests(), before, "at dispose(), the object still held");
+    })();
+    near(await external(), before, "after both");
   });
 });
