@@ -132,14 +132,15 @@ describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
   });
 
   it.each([
-    ["a byte too long", (bytes: Buffer) => Buffer.concat([bytes, Buffer.alloc(1)])],
-    ["a byte too short", (bytes: Buffer) => bytes.subarray(0, -1)],
-    ["cut in its first table", (bytes: Buffer) => bytes.subarray(0, 1000)],
+    ["a byte too long", (bytes: Buffer) => Buffer.concat([bytes, Buffer.alloc(1)]), true],
+    ["a byte too short", (bytes: Buffer) => bytes.subarray(0, -1), true],
+    ["cut in its first table", (bytes: Buffer) => bytes.subarray(0, 1000), true],
     [
       "of a later version's start",
       (bytes: Buffer) => Buffer.concat([Buffer.from([0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 3]), bytes]),
+      false,
     ],
-  ])("is none of its pack's %s", async (_name, broken) => {
+  ])("is none of its pack's %s: damaged where git wrote none so", async (_name, broken, damaged) => {
     const dir = commits(...init);
     repack(dir, 1, "-a");
     const [index] = indexes(dir);
@@ -147,8 +148,14 @@ describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
     rmSync(index!);
     writeFileSync(index!, broken(bytes));
     expect(await cases.ask(dir, ["cat-file", "blob", "HEAD:a"])).toBeNull();
-    expect(cases.repository(dir).readSync(["HEAD:a"])?.[0] ?? undefined).toBeUndefined();
-    expect(cases.repository(dir).logSync()).toBeNull();
+    const repository = cases.repository(dir);
+    if (damaged) {
+      expect(() => repository.readSync(["HEAD:a"])).toThrow(GitRepositoryDamagedError);
+      expect(() => repository.logSync()).toThrow(GitRepositoryDamagedError);
+    } else {
+      expect(repository.readSync(["HEAD:a"])?.[0] ?? undefined).toBeUndefined();
+      expect(repository.logSync()).toBeNull();
+    }
   });
 });
 
@@ -199,12 +206,20 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
     const kept = cases.repository(dir);
     const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
     const root = (await said(["rev-list", "--max-parents=0", "HEAD"]))!;
-    const step = async () => {
+    /** `gone`: the commit git fails at, gone from the store: each call throws GitRepositoryDamagedError for it. */
+    const step = async (gone?: string) => {
       const log = await said(["log", "--format=%H", root, "HEAD"]);
       for (let i = 0; i < 3; ++i) {
         // the third call reads what the second kept with the packs; the root, packed, first: the packs are listed
         // before any loose commit is read
-        expect(kept.logSync({ from: [root, "HEAD"] })).toEqual(log?.split("\n") ?? null);
+        if (gone === undefined) {
+          expect(kept.logSync({ from: [root, "HEAD"] })).toEqual(log!.split("\n"));
+        } else {
+          expect(log).toBeNull();
+          expect(() => kept.logSync({ from: [root, "HEAD"] })).toThrow(
+            expect.objectContaining({ code: "EDAMAGED", object: gone }),
+          );
+        }
       }
     };
     await step();
@@ -220,8 +235,7 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
     cases.commit(dir);
     await step();
     rmSync(`${objectsOf(dir)}/${parent.slice(0, 2)}/${parent.slice(2)}`); // no pack holds it
-    expect(await said(["log", "--format=%H", root, "HEAD"])).toBeNull();
-    await step();
+    await step(parent);
   });
 
   it("answers several history calls together as git while they build what the packs keep", async () => {
@@ -291,11 +305,13 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
     );
     utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
     const kept = cases.repository(dir);
-    const log = await said(["log", "--format=%H", head, child]);
+    expect(await said(["log", "--format=%H", head, child])).toBeNull();
     for (let i = 0; i < 3; ++i) {
       // the third call reads the broken commit from what the second kept, a record that ends at the line git stops
-      // at; HEAD, packed, first: the packs are listed before the loose child is read
-      expect(kept.logSync({ from: [head, child] })).toEqual(log?.split("\n") ?? null);
+      // at; HEAD, packed, first: the packs are listed before the loose child is read. Each throws for it, damaged
+      expect(() => kept.logSync({ from: [head, child] })).toThrow(
+        expect.objectContaining({ code: "EDAMAGED", object: broken.trim() }),
+      );
     }
   });
 

@@ -726,7 +726,12 @@ namespace fast_fs_hash {
       const std::scoped_lock lock(this->readLock_);
       GitObject from;
       GitObject to;
-      if (!store.readSize(record.from, from) || (!record.disk && !store.readSize(record.to, to))) {
+      if (!store.readSize(record.from, from)) [[unlikely]] {
+        store.lost(record.from, false);
+        return false;
+      }
+      if (!record.disk && !store.readSize(record.to, to)) [[unlikely]] {
+        store.lost(record.to, false);
         return false;
       }
       record.fromKnown = from.size == (record.disk ? size : to.size);

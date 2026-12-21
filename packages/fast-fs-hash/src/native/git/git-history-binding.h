@@ -82,7 +82,7 @@ namespace fast_fs_hash {
     GitRevisions & revisions() const noexcept { return *this->revisions_; }
 
     /** The commit each of `names` means into `out`; false where git fails on one. A log passes over those that lead
-     *  to another object, and in NOT a tag of an object that is gone. */
+     *  to another object, and in NOT a tag of a commit git fails to parse. */
     bool commitsOf(const std::vector<std::string> & names, std::vector<uint32_t> & out, GitRevisions::For what) const {
       const bool log = what == GitRevisions::For::FROM || what == GitRevisions::For::NOT;
       for (const std::string & name : names) {
@@ -153,7 +153,7 @@ namespace fast_fs_hash {
       if (
         !names.place(git.repository(), folders, everything) ||
         git.revisions().resolve(name, oid, GitRevisions::Means::TREE) != GitFound::YES ||
-        git.revisions().peel(oid, GIT_OBJECT_TREE, tree) != GitFound::YES
+        git.revisions().peel(oid, GIT_OBJECT_TREE, tree, false, false) != GitFound::YES
       ) {
         return false;
       }
@@ -169,7 +169,7 @@ namespace fast_fs_hash {
       }
 #endif
       return GitTreeList(git.objects(), recursive, everything, std::move(folders), precompose)
-        .run(std::move(tree), out);
+        .run(std::move(tree), oid, out);
     };
   }
 

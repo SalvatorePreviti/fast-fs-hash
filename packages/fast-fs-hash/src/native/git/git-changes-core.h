@@ -653,7 +653,7 @@ namespace fast_fs_hash {
       if (entry == nullptr && !this->diff_.from.empty()) {  // one git cannot load hides HEAD's too
         uint8_t oid[GIT_OID_MAX];
         GitObject tree;
-        if (!this->objects_.id(this->diff_.from, oid) || !this->objects_.store->readTree(oid, tree, oid)) {
+        if (!this->objects_.id(this->diff_.from, oid) || !this->objects_.store->readTree(oid, tree, oid, true, false)) {
           return false;
         }
         GitIndexTable::Entry top{};  // as a sparse index holds a folder

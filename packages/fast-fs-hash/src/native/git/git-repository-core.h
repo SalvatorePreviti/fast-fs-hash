@@ -83,7 +83,12 @@ namespace fast_fs_hash {
         [&repository](const std::vector<std::string> & folders, size_t oidSize, bool relist) {
           return repository.packs(folders, oidSize, relist);
         },
-        this->settings->config.maxTreeDepth
+        this->settings->config.maxTreeDepth,
+        [&repository] {  // every config file's, as promisor-remote.c reads them, whatever the call read
+          const std::shared_ptr<const GitSettings> whole =
+            repository.openWhole(GitConfigFiles::ALL, GIT_READS_DEFAULT | GIT_READS_SETTINGS | GIT_READS_PROMISORS);
+          return whole == nullptr || whole->config.promisor;
+        }
       );
       return true;
     }
@@ -166,11 +171,10 @@ namespace fast_fs_hash {
         return GitIndexCopy::READ;  // git holds it without a file
       }
       GitObject blob;
-      if (!store->read(oid, blob)) {
-        return GitIndexCopy::UNKNOWN;
-      }
-      if (blob.type != GIT_OBJECT_BLOB) {
-        return GitIndexCopy::NONE;  // as git has it of a blob replaced by another object
+      const bool read = store->read(oid, blob);
+      if (!read || blob.type != GIT_OBJECT_BLOB) [[unlikely]] {
+        store->lost(oid, read);
+        return read ? GitIndexCopy::NONE : GitIndexCopy::UNKNOWN;  // NONE: as git has it of one replaced by another
       }
       text.assign(reinterpret_cast<const char *>(blob.bytes.get()), blob.size);
       return GitIndexCopy::READ;
@@ -203,7 +207,8 @@ namespace fast_fs_hash {
     static GitIndexCopy find_(GitObjectStore & store, std::string_view path, uint8_t * oid) {
       GitObject tree;
       for (;;) {
-        if (!store.read(oid, tree) || tree.type != GIT_OBJECT_TREE) {
+        if (const bool read = store.read(oid, tree); !read || tree.type != GIT_OBJECT_TREE) [[unlikely]] {
+          store.lost(oid, read);
           return GitIndexCopy::UNKNOWN;
         }
         const std::string_view part = path.substr(0, path.find('/'));
@@ -214,7 +219,8 @@ namespace fast_fs_hash {
           if (at == end) {
             return GitIndexCopy::NONE;
           }
-          if (!git_next_tree_entry_(at, end, store.oidSize(), entry)) {
+          if (!git_next_tree_entry_(at, end, store.oidSize(), entry)) [[unlikely]] {
+            store.unparsed(oid);
             return GitIndexCopy::UNKNOWN;
           }
         } while (entry.name != part);

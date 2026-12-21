@@ -66,6 +66,7 @@ namespace fast_fs_hash {
     GitIndexBytes bytes;
     GitFileStamp stamp;  // of the descriptor its bytes were read from
     bool none = false;  // no bytes, as git takes a missing index: one with nothing in it
+    bool empty = false;  // a file of no bytes, which git never writes
     mutable std::once_flag parsing;  // of parsed
     mutable std::shared_ptr<const GitIndexTable> parsed;  // GitIndexTable::read's of the whole, once kept
 
@@ -81,12 +82,14 @@ namespace fast_fs_hash {
 #ifdef _WIN32
       this->bytes = GitIndexBytes(this->path, this->stamp);
       this->none = this->bytes.size() == 0 && !git_exists_(this->path);
+      this->empty = this->stamp.present && this->stamp.size == 0;
 #else
       struct stat st{};
       this->bytes = GitIndexBytes(this->path, &st);
       this->stamp = git_stamp_of_(st);
       // none yet: nothing is in it; git fails where it cannot look
       this->none = this->bytes.size() == 0 && !git_exists_(this->path) && errno == ENOENT;
+      this->empty = S_ISREG(st.st_mode) && st.st_size == 0;
 #endif
     }
 
@@ -141,6 +144,9 @@ namespace fast_fs_hash {
       this->oidSize_ = oidSize;
       this->file_ = std::move(file);
       if (this->file_->bytes.size() == 0) {
+        if (this->file_->empty) [[unlikely]] {
+          git_damaged_(this->file_->path);
+        }
         return this->file_->none;
       }
       constexpr bool whole = std::is_same_v<Keep, GitIndexAll>;
@@ -200,9 +206,9 @@ namespace fast_fs_hash {
     bool sparse() const noexcept { return this->sparse_; }
 
     /** Puts in place of each folder held as one entry that `wants(name)`, `/` at its end, what `keep` takes of its
-     *  tree, skip-worktree as git marks it; `storeOf()`: the objects or null. False when a tree does not read: its
-     *  folder stays one entry; past git's depth, every folder. `asLsFiles`: a tree missing, no tree or past git's
-     *  depth ends the entry it is in, as ensure_full_index does (read_tree_at fails unheeded): what was read stays. */
+     *  tree, skip-worktree as git marks it; `storeOf()`: the objects or null. False where a tree does not read (damage
+     *  failed the call, or only git can tell): its folder stays one entry, but `asLsFiles` ends it past git's depth or
+     *  where a replacement leads to no tree, as ensure_full_index's read_tree_at fails unheeded. */
     template <typename StoreOf, typename Wants, typename Keep = GitIndexAll>
     bool expand(const StoreOf & storeOf, const Wants & wants, const Keep & keep = {}, bool asLsFiles = false) {
       struct Open {
@@ -211,33 +217,30 @@ namespace fast_fs_hash {
         const uint8_t * end;
         const uint8_t * oid;
         size_t prefix;
-        size_t first;  // of its entries, in `expanded`
       };
       std::vector<Entry> expanded;
       expanded.reserve(this->entries_.size());
       std::vector<Open> open;
       std::string name;
-      enum class Entered : uint8_t { YES, LOST, NO, DEEP };  // LOST: no store holds it, no tree or too deep
+      enum class Entered : uint8_t { YES, NO, ENDS, DEEP };  // ENDS: one asLsFiles ends
+      GitObjectStore * objects = nullptr;
       const auto enter = [&](const uint8_t * oid) {
-        GitObjectStore * const objects = storeOf();
+        objects = storeOf();
         GitObject tree;
         if (objects == nullptr) {
           return Entered::NO;
         }
         if (objects->deeper(open.size())) [[unlikely]] {
-          return asLsFiles ? Entered::LOST : Entered::DEEP;
+          return Entered::DEEP;
         }
         if (!objects->readParsed(oid, tree)) {
-          return asLsFiles && objects->absent(oid) ? Entered::LOST : Entered::NO;
-        }
-        if (tree.type != GIT_OBJECT_TREE) {
-          return asLsFiles ? Entered::LOST : Entered::NO;
+          // what replaces it is no tree, or none: ensure_full_index's read_tree_at fails unheeded
+          const uint8_t * const real = objects->real(oid);
+          return asLsFiles && real != oid && real != nullptr ? Entered::ENDS : Entered::NO;
         }
         const uint8_t * const at = tree.bytes.get();
         const uint8_t * const end = at + tree.size;
-        open.push_back(
-          {.tree = std::move(tree), .at = at, .end = end, .oid = oid, .prefix = name.size(), .first = expanded.size()}
-        );
+        open.push_back({.tree = std::move(tree), .at = at, .end = end, .oid = oid, .prefix = name.size()});
         return Entered::YES;
       };
       bool told = true;
@@ -248,7 +251,7 @@ namespace fast_fs_hash {
         }
         name = entry.text();
         if (const Entered entered = enter(entry.oid); entered != Entered::YES) {
-          if (entered == Entered::DEEP) [[unlikely]] {
+          if (entered == Entered::DEEP && !asLsFiles) [[unlikely]] {
             return false;
           }
           if (entered == Entered::NO) {
@@ -265,15 +268,9 @@ namespace fast_fs_hash {
             continue;
           }
           GitTreeEntry file;
-          if (!git_next_tree_entry_(folder.at, folder.end, this->oidSize_, file)) {
-            expanded.erase(expanded.begin() + static_cast<ptrdiff_t>(folder.first), expanded.end());
-            file.mode = GIT_MODE_FOLDER;
-            file.oid = folder.oid;
-            static_cast<void>(keep(std::string_view(name), file.mode));
-            expanded.push_back(this->unchecked_(name, file));
-            open.pop_back();
-            told = false;
-            continue;
+          if (!git_next_tree_entry_(folder.at, folder.end, this->oidSize_, file)) [[unlikely]] {
+            objects->unparsed(folder.oid);
+            return false;
           }
           name += file.name;
           name.append(file.mode == GIT_MODE_FOLDER ? 1 : 0, '/');
@@ -282,10 +279,10 @@ namespace fast_fs_hash {
           if (entered == Entered::YES) {
             continue;
           }
-          if (entered == Entered::DEEP) [[unlikely]] {
+          if (entered == Entered::DEEP && !asLsFiles) [[unlikely]] {
             return false;  // all at once: each folder on the way may hold itself more than once
           }
-          if (entered == Entered::LOST) {
+          if (entered != Entered::NO) [[unlikely]] {
             open.clear();
             continue;
           }

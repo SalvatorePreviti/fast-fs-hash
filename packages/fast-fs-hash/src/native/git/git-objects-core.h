@@ -397,35 +397,48 @@ namespace fast_fs_hash {
     /** `stem`: the pack's path but for its `.pack`. */
     GitPack(std::string stem, size_t oidSize) : stem_(std::move(stem)), oidSize_(oidSize) {}
 
-    /** The pack's bytes, its trailing checksum left out; empty when it cannot be read as a pack. */
+    /** The pack's bytes, its trailing checksum left out; empty when it cannot be read as a pack: damaged() tells
+     *  whether git wrote it otherwise. */
     std::string_view data() {
       std::call_once(this->dataOnce_, [this] {
-        FileMap map = this->map_(this->stem_ + ".pack");
+        bool there = false;
+        FileMap map = this->map_(this->stem_ + ".pack", there);
         const uint8_t * const bytes = map.data();
+        const bool whole = map.size() >= 12 + this->oidSize_ && std::memcmp(bytes, "PACK", 4) == 0;
+        if (whole && git_load32_(bytes + 4) != 2 && git_load32_(bytes + 4) != 3) {
+          return;  // of a version git does not write: only git can tell what it holds
+        }
         if (
-          map.size() >= 12 + this->oidSize_ && std::memcmp(bytes, "PACK", 4) == 0 &&
-          (git_load32_(bytes + 4) == 2 || git_load32_(bytes + 4) == 3) &&
-          (!this->indexed_.load(std::memory_order_acquire) ||  // the .idx names the pack it was made for
+          !whole ||
+          (this->indexed_.load(std::memory_order_acquire) &&  // the .idx names the pack it was made for
            std::memcmp(
              bytes + map.size() - this->oidSize_,
              this->index_.data() + this->index_.size() - (2 * this->oidSize_),
              this->oidSize_
-           ) == 0)
-        ) {
-          this->data_ = std::move(map);
+           ) != 0)
+        ) [[unlikely]] {
+          this->damaged_.store(there && !this->failed(), std::memory_order_release);  // cut short, or another's
+          return;
         }
+        this->data_ = std::move(map);
       });
       const size_t size = this->data_.size();
       return {reinterpret_cast<const char *>(this->data_.data()), size == 0 ? 0 : size - this->oidSize_};
     }
 
-    /** Whether the .idx reads as one (gitformat-pack(5), version 2, or 1: each id after its offset). */
+    /** Whether the .idx reads as one (gitformat-pack(5), version 2, or 1: each id after its offset); where not,
+     *  damaged() tells whether git wrote it otherwise. */
     bool hasIndex() {
       std::call_once(this->indexOnce_, [this] {
-        FileMap map = this->map_(this->stem_ + ".idx");
+        bool there = false;
+        FileMap map = this->map_(this->stem_ + ".idx", there);
         static constexpr uint8_t START[8] = {0xFF, 't', 'O', 'c', 0, 0, 0, 2};
         const size_t ends = 2 * this->oidSize_;
-        if (map.size() < FANOUT + ends) {
+        if (map.size() >= 8 && std::memcmp(map.data(), START, 4) == 0 && git_load32_(map.data() + 4) != 2) {
+          return;  // of a version git does not write: only git can tell what it holds
+        }
+        if (map.size() < FANOUT + ends) [[unlikely]] {
+          this->indexDamaged_.store(there && !this->failed(), std::memory_order_release);
           return;
         }
         const bool first = std::memcmp(map.data(), START, 4) != 0;
@@ -441,10 +454,18 @@ namespace fast_fs_hash {
           this->offsets_ = first ? nullptr : this->name(count) + (static_cast<size_t>(count) * 4);
           this->large_ = (this->index_.size() - fixed) / 8;
           this->indexed_.store(true, std::memory_order_release);
+        } else [[unlikely]] {
+          this->indexDamaged_.store(true, std::memory_order_release);
         }
       });
       return this->index_.size() != 0;
     }
+
+    /** After data() came out empty: whether the pack is there, opened, and not as git writes one. */
+    bool damaged() const noexcept { return this->damaged_.load(std::memory_order_acquire); }
+
+    /** After hasIndex() was false: whether the .idx is there, opened, and not as git writes one. */
+    bool indexDamaged() const noexcept { return this->indexDamaged_.load(std::memory_order_acquire); }
 
     /** hasIndex()'s answer needed: the objects it lists. */
     uint32_t count() const noexcept { return this->count_; }
@@ -478,20 +499,28 @@ namespace fast_fs_hash {
 
     std::string path() const { return this->stem_ + ".pack"; }
 
+    std::string indexPath() const { return this->stem_ + ".idx"; }
+
    private:
     static constexpr size_t FANOUT = size_t{256} * 4;
 
-    FileMap map_(const std::string & path) {
+    /** `there`: whether the file is there, one that does not map now included. */
+    FileMap map_(const std::string & path, bool & there) {
 #ifdef _WIN32
-      return FileMap(path);
+      int opened = 0;
+      FileMap map(path, &opened);
+      there = opened != 0;
+      const bool failed = opened < 0;
 #else
-      struct stat st;
+      struct stat st{};
       FileMap map(path, &st);
-      if (git_map_failed_(map, st, errno)) {
+      there = st.st_mode != 0 || errno != ENOENT;
+      const bool failed = git_map_failed_(map, st, errno);
+#endif
+      if (failed) [[unlikely]] {
         this->failed_.store(true, std::memory_order_release);
       }
       return map;
-#endif
     }
 
     std::string stem_;
@@ -508,6 +537,8 @@ namespace fast_fs_hash {
     std::once_flag indexOnce_;
     std::atomic<bool> indexed_{false};  // index_ holds the .idx: data() checks the pack against it
     std::atomic<bool> failed_{false};
+    std::atomic<bool> damaged_{false};
+    std::atomic<bool> indexDamaged_{false};
   };
 
   /** An objects folder's multi-pack-index (gitformat-pack(5), version 1, of one layer): the packs' own .idx files say
@@ -832,11 +863,30 @@ namespace fast_fs_hash {
     std::vector<Row> rows_;
   };
 
+  /** A chain of objects git follows to the one a reader wants (a tag to its object, a commit to its tree), judged as
+   *  one by GitObjectStore::misled. */
+  struct GitChain {
+    std::array<uint8_t, GIT_OID_MAX> entry{};  // the tree's or the index's entry it starts from, where `entered`
+    bool entered = false;  // it starts from an entry, not from a name the caller gave
+    bool replaced = false;  // a replacement led on: what comes after is git's to judge
+  };
+
+  /** What a chain came to where it fails a reader. */
+  enum class GitChainFault : uint8_t {
+    GONE,  // an object of it is not there
+    MISTYPED,  // an object of another type than the one before it says
+    ENDS,  // an end the reader takes nothing from, as a blob where it wants a tree
+  };
+
   /** A repository's objects by id, each what git reads for it. One thread's. */
   class GitObjectStore : NonCopyable {
    public:
     /** Gives what is replaced; false where git fails on that. */
     using ReadReplacements = std::function<bool(GitReplacements &)>;
+
+    /** Whether the config names a promisor remote, so git may fetch an object it misses; true too where it cannot
+     *  tell. */
+    using ReadPromisor = std::function<bool()>;
 
     /** Gives the packs of the objects folders, listed anew where `relist` (GitRepository::packs). */
     using OpenPacks =
@@ -847,7 +897,7 @@ namespace fast_fs_hash {
 
     /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES, a relative one from
      *  `start`; `replacements` is asked at the first object read; `packs` at the first not loose; `treeDepthMax`:
-     *  core.maxTreeDepth. */
+     *  core.maxTreeDepth; `promisor` at the first miss of a store that has every folder. */
     GitObjectStore(
       const std::string & objects,
       const std::string & alternates,
@@ -855,11 +905,13 @@ namespace fast_fs_hash {
       size_t oidSize,
       ReadReplacements replacements,
       OpenPacks packs,
-      int treeDepthMax
+      int treeDepthMax,
+      ReadPromisor promisor
     ) :
       oidSize_(oidSize),
       treeDepthMax_(treeDepthMax),
       readReplacements_(std::move(replacements)),
+      readPromisor_(std::move(promisor)),
       openPacks_(std::move(packs)),
       inflater_(::libdeflate_alloc_decompressor()) {
       this->folders_.emplace_back().path = objects;
@@ -885,8 +937,9 @@ namespace fast_fs_hash {
     /** The object `oid` into `out`; false when it is missing or no copy of it reads. */
     bool read(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false); }
 
-    /** As read, where git parses a tree (parse_tree): a tree is kept for the store's life, as git keeps its bytes on
-     *  the object, so one named again is not read again. */
+    /** As read, of a tree an object read or the index names, where git parses it (parse_tree): false for one that is no
+     *  tree (lost()). A tree is kept for the store's life, as git keeps its bytes on the object, so one named again is
+     *  not read again. */
     bool readParsed(const uint8_t * oid, GitObject & out) {
       uint64_t head;
       std::memcpy(&head, oid, sizeof(head));  // an id's bytes are spread evenly
@@ -904,19 +957,19 @@ namespace fast_fs_hash {
           }
         }
       }
-      if (!this->find_(oid, out, false)) {
+      const bool read = this->find_(oid, out, false);
+      if (!read || out.type != GIT_OBJECT_TREE) [[unlikely]] {
+        this->lost(oid, read);  // parse_tree reads no tag or commit on to a tree
         return false;
       }
-      if (out.type == GIT_OBJECT_TREE) {
-        if ((this->parsed_.size() + 1) * 2 > this->parsedSlots_.size()) {
-          this->growParsed_();
-          at = this->parsedAt_(head);
-        }
-        Parsed & kept = this->parsed_.emplace_back();
-        std::memcpy(kept.oid.data(), oid, this->oidSize_);
-        kept.object = out;
-        this->parsedSlots_[at] = ParsedSlot{.head = head, .kept = this->parsed_.size()};
+      if ((this->parsed_.size() + 1) * 2 > this->parsedSlots_.size()) {
+        this->growParsed_();
+        at = this->parsedAt_(head);
       }
+      Parsed & kept = this->parsed_.emplace_back();
+      std::memcpy(kept.oid.data(), oid, this->oidSize_);
+      kept.object = out;
+      this->parsedSlots_[at] = ParsedSlot{.head = head, .kept = this->parsed_.size()};
       return true;
     }
 
@@ -927,22 +980,92 @@ namespace fast_fs_hash {
     bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
 
     /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. `parsed`: where git parses
-     * the tree, so takes none that is replaced by another kind of object; else it follows that too. */
-    bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed = true) {
+     *  the tree, so takes none replaced by another kind of object; else it follows that too. `entry`: `oid` is a
+     *  tree's entry (misled()). */
+    bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed, bool entry) {
+      GitChain chain = this->chain(oid, entry);
       std::memmove(tree, oid, this->oidSize_);
-      uint8_t type = 0;
-      for (size_t depth = 0; depth < GIT_CHAIN_MAX && this->read(tree, out); ++depth) {
-        if (type != 0 && out.type != type && (parsed || type != GIT_OBJECT_TREE)) {
+      uint8_t type = entry ? GIT_OBJECT_TREE : 0;  // a folder entry's mode says tree, as an object before would
+      for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
+        const bool read = this->read(tree, out);
+        this->hop(chain, tree);
+        if (!read) {
+          this->misled(chain, tree, depth, GitChainFault::GONE);
           return false;
         }
-        if (out.type == GIT_OBJECT_TREE) {
-          return !out.mistaken || (!parsed && type != 0);
+        if (type != 0 && out.type != type) {
+          this->misled(chain, tree, depth, GitChainFault::MISTYPED);
+          // Past a replacement git reads on what it is told is a tree (read_object_with_reference), but parsing it
+          if (parsed || type != GIT_OBJECT_TREE || !chain.replaced) {
+            return false;
+          }
         }
-        if (out.type == GIT_OBJECT_BLOB || !git_led_to_(out, this->oidSize_, tree, type)) {
+        if (out.type == GIT_OBJECT_TREE) {
+          return !out.mistaken || (!parsed && depth != 0);
+        }
+        if (out.type == GIT_OBJECT_BLOB) {
+          const bool mistyped = type != 0 && type != GIT_OBJECT_BLOB;  // a commit's tree, a tag that says tree
+          this->misled(chain, tree, depth, mistyped ? GitChainFault::MISTYPED : GitChainFault::ENDS);
+          return false;
+        }
+        if (!git_led_to_(out, this->oidSize_, tree, type)) {
+          this->unparsed(tree);
           return false;
         }
       }
       return false;
+    }
+
+    /** A chain from `oid`: a tree's or the index's entry where `entry`, else a name the caller gave. */
+    GitChain chain(const uint8_t * oid, bool entry) const noexcept {
+      GitChain chain{.entered = entry};
+      std::memcpy(chain.entry.data(), oid, this->oidSize_);
+      return chain;
+    }
+
+    /** `chain` came to `at`, read or not: notes whether a replacement led there. */
+    void hop(GitChain & chain, const uint8_t * at) const noexcept {
+      chain.replaced = chain.replaced || this->real(at) != at;
+    }
+
+    /** README's rule of damage, of `chain` failing a reader at `at`, `depth` objects on: none past a replacement; else
+     *  where `at` is gone (git finds it nowhere) but as the caller's own name, of another type than the object before
+     *  says, or an end the reader takes nothing from after an entry. It names the one gone, else the entry, else `at`.
+     */
+    void misled(const GitChain & chain, const uint8_t * at, size_t depth, GitChainFault fault) {
+      if (chain.replaced) {
+        return;
+      }
+      const uint8_t * const blamed = chain.entered ? chain.entry.data() : at;
+      switch (fault) {
+        case GitChainFault::GONE:
+          if ((depth != 0 || chain.entered) && this->gone_(at)) [[unlikely]] {
+            git_damaged_(this->folders_[0].path, at, this->oidSize_);
+          }
+          return;
+        case GitChainFault::MISTYPED: git_damaged_(this->homeOf_(blamed), blamed, this->oidSize_); return;
+        case GitChainFault::ENDS:
+          if (chain.entered) {
+            git_damaged_(this->homeOf_(blamed), blamed, this->oidSize_);
+          }
+          return;
+      }
+    }
+
+    /** `oid`, an entry of a tree read or of the index, did not read (`read` false), or read as no object of the type
+     *  the entry says: misled() of a chain of it alone. */
+    void lost(const uint8_t * oid, bool read) {
+      GitChain chain = this->chain(oid, true);
+      this->hop(chain, oid);
+      this->misled(chain, oid, 0, read ? GitChainFault::MISTYPED : GitChainFault::GONE);
+    }
+
+    /** `oid` read, but its bytes are not as git writes them (a tree's entries, a commit's or a tag's head): the call
+     *  fails as damaged, naming the object read for it. */
+    void unparsed(const uint8_t * oid) {
+      const uint8_t * const real = this->real(oid);
+      const uint8_t * const blamed = real != nullptr ? real : oid;
+      git_damaged_(this->homeOf_(blamed), blamed, this->oidSize_);
     }
 
     /** Whether git reads the empty tree as one: false where it fails on what replaces objects, or one replaces it. */
@@ -973,11 +1096,19 @@ namespace fast_fs_hash {
 
     /** Asked after a miss: whether every object git would find is found here too, as each folder it reads is read and
      * no other repository has promised any. */
-    bool complete() const noexcept { return this->packs_ != nullptr && this->whole_ && !this->promised_; }
+    bool complete() {
+      if (this->packs_ == nullptr || !this->whole_ || this->promised_) {
+        return false;
+      }
+      if (this->readPromisor_) [[unlikely]] {
+        this->promised_ = std::exchange(this->readPromisor_, nullptr)();
+      }
+      return !this->promised_;
+    }
 
     /** Asked of `oid` after it did not read: whether git finds it nowhere either. A copy that is there but does not
      *  read failed the call (git_damaged_); one that missed memory may be there. */
-    bool absent(const uint8_t * oid) const { return !this->starved_ && this->real(oid) != nullptr && this->complete(); }
+    bool absent(const uint8_t * oid) { return !this->starved_ && this->real(oid) != nullptr && this->complete(); }
 
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
@@ -1026,7 +1157,7 @@ namespace fast_fs_hash {
             packed(folder.index);
           }
           for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
-            if (!folder.packs[i]->hasIndex()) {
+            if (!this->indexed_(*folder.packs[i])) {
               return false;
             }
             packed(*folder.packs[i]);
@@ -1086,7 +1217,7 @@ namespace fast_fs_hash {
           neighbours(folder.index);
         }
         for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
-          if (!folder.packs[i]->hasIndex()) {
+          if (!this->indexed_(*folder.packs[i])) {
             return 0;
           }
           neighbours(*folder.packs[i]);
@@ -1220,10 +1351,41 @@ namespace fast_fs_hash {
         out.packed = true;
         return true;
       }
+      if (unread.empty()) {
+        unread = this->unindexed_();
+      }
       if (!unread.empty() && !this->starved_) [[unlikely]] {
         git_damaged_(unread, oid, this->oidSize_);
       }
       return false;
+    }
+
+    /** GitPack::hasIndex, where every object listed is needed: a damaged .idx fails the call. */
+    static bool indexed_(GitPack & pack) {
+      if (pack.hasIndex()) [[likely]] {
+        return true;
+      }
+      if (pack.indexDamaged()) {
+        git_damaged_(pack.indexPath());
+      }
+      return false;
+    }
+
+    /** After a miss, of the .idx files looked in: the first that is there but not as git writes one, else empty; one
+     *  that does not read for another reason (of another version, not mapped now) leaves only git to tell. */
+    std::string unindexed_() {
+      for (const GitPackSet::Folder & folder : this->packs_->folders()) {
+        for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
+          GitPack & pack = *folder.packs[i];
+          if (!pack.hasIndex()) [[unlikely]] {
+            if (pack.indexDamaged()) {
+              return pack.indexPath();
+            }
+            this->whole_ = false;
+          }
+        }
+      }
+      return {};
     }
 
     void addFolder_(const std::string & path, size_t depth) {
@@ -1268,6 +1430,63 @@ namespace fast_fs_hash {
           this->addFolder_(path, depth);
         }
       }
+    }
+
+    /** Of `oid`, gone: whether it is there once the packs are listed again, where their folders changed since the
+     *  last listing (a repack racing the call), as git lists them again at each miss. */
+    bool repacked_(const uint8_t * oid) {
+#ifdef _WIN32
+      // GitRepository::packs lists them at each call there: once for the store
+      if (this->packs_ == nullptr || std::exchange(this->relistedAtMiss_, true)) {
+        return false;
+      }
+#else
+      if (this->packs_ == nullptr || this->packs_->same(this->folders(), this->oidSize_)) {
+        return false;
+      }
+#endif
+      this->listPacks_(true);
+      GitObject found;
+      return this->find_(oid, found, true);
+    }
+
+    /** Of `oid`, which did not read: whether git finds it nowhere either, the packs listed again where a repack may
+     *  have moved it since; not once the call failed as damaged, which then reads no further. */
+    bool gone_(const uint8_t * oid) {
+      return this->absent(oid) && (git_damage_ == nullptr || !git_damage_->found()) && !this->repacked_(oid) &&
+        this->absent(oid);
+    }
+
+    /** The objects folder a copy of `oid` is in, the repository's where none is: what a damage report names. */
+    const std::string & homeOf_(const uint8_t * oid) {
+      for (const Folder & folder : this->folders_) {
+        const std::string path = this->loosePath_(folder, oid);
+#ifdef _WIN32
+        int opened = 0;
+        const FileMap map(path, &opened);
+        const bool there = opened != 0;
+#else
+        struct stat st{};
+        const FileMap map(path, &st);
+        const bool there = st.st_mode != 0;
+#endif
+        if (there) {
+          return folder.path;
+        }
+      }
+      if (this->packs_ != nullptr) {
+        const std::vector<GitPackSet::Folder> & packed = this->packs_->folders();
+        for (size_t f = 0; f < packed.size() && f < this->folders_.size(); ++f) {
+          const GitPackSet::Folder & folder = packed[f];
+          const bool inMulti = folder.multi && folder.index.offsetOf(oid).second != GitPack::NOT_HERE;
+          if (inMulti || std::ranges::any_of(folder.packs, [oid](const std::unique_ptr<GitPack> & pack) {
+                return pack->hasIndex() && pack->offsetOf(oid) != GitPack::NOT_HERE;
+              })) {
+            return this->folders_[f].path;
+          }
+        }
+      }
+      return this->folders_[0].path;
     }
 
     void needPacks_() {
@@ -1330,7 +1549,7 @@ namespace fast_fs_hash {
       if (this->readAt_(pack, offset, out, sizeOnly)) {
         return true;
       }
-      if (pack.data().empty()) [[unlikely]] {
+      if (pack.data().empty() && !pack.damaged()) [[unlikely]] {
         this->whole_ = false;  // another git's pack, or one that does not map now: only git can tell what it holds
       } else if (unread.empty()) [[unlikely]] {
         unread = pack.path();
@@ -1687,9 +1906,13 @@ namespace fast_fs_hash {
     std::vector<Folder> folders_;
     bool whole_ = true;  // every objects folder git reads is in folders_ and was listed
     bool promised_ = false;  // a partial clone: git fetches an object it misses
+    ReadPromisor readPromisor_;  // asked once, at the first miss promised_ does not settle
     OpenPacks openPacks_;
     std::shared_ptr<const GitPackSet> packs_;  // null until listed
     bool packsRelisted_ = false;
+#ifdef _WIN32
+    bool relistedAtMiss_ = false;  // repacked_() listed the packs again
+#endif
     std::vector<Known> known_;
     size_t knownBytes_ = 0;
     size_t knownNext_ = 0;

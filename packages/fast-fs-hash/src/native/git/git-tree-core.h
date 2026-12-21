@@ -33,8 +33,8 @@ namespace fast_fs_hash {
       everything_(everything),
       precompose_(precompose) {}
 
-    /** The entries of `tree`, an object read, into `out`; false where only git can tell. */
-    bool run(GitObject tree, std::string & out) {
+    /** The entries of `tree`, the object `oid` read, into `out`; false where only git can tell. */
+    bool run(GitObject tree, const uint8_t * oid, std::string & out) {
       GitNameComposer composer(this->precompose_);
       if (
         !std::ranges::all_of(
@@ -47,7 +47,7 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      this->enter_(std::move(tree), this->everything_);
+      this->enter_(std::move(tree), oid, this->everything_);
       while (!this->folders_.empty()) {
         Folder & folder = this->folders_.back();
         if (folder.at == folder.end) {
@@ -56,6 +56,7 @@ namespace fast_fs_hash {
         }
         GitTreeEntry entry;
         if (!git_next_tree_entry_(folder.at, folder.end, this->objects_.oidSize(), entry)) [[unlikely]] {
+          this->objects_.unparsed(folder.oid);
           return false;
         }
         this->path_.resize(folder.prefix);
@@ -65,14 +66,12 @@ namespace fast_fs_hash {
           : this->asks_(entry.mode, folder.whole);
         if (entry.mode == GIT_MODE_FOLDER && (asked.below || (this->recursive_ && asked.itself))) {
           GitObject below;
-          if (
-            this->objects_.deeper(this->folders_.size()) || !this->objects_.readParsed(entry.oid, below) ||
-            below.type != GIT_OBJECT_TREE
-          ) [[unlikely]] {
+          if (this->objects_.deeper(this->folders_.size()) || !this->objects_.readParsed(entry.oid, below))
+            [[unlikely]] {
             return false;
           }
           this->path_ += '/';
-          this->enter_(std::move(below), this->recursive_ ? asked.itself : folder.whole);
+          this->enter_(std::move(below), entry.oid, this->recursive_ ? asked.itself : folder.whole);
         } else if (asked.itself) {
           this->write_(entry, out);
         }
@@ -83,6 +82,7 @@ namespace fast_fs_hash {
    private:
     struct Folder {
       GitObject object;
+      const uint8_t * oid;  // its id, in the bytes of the folder above or the caller's
       const uint8_t * at;
       const uint8_t * end;
       size_t prefix;  // path_'s bytes that lead into it
@@ -94,12 +94,12 @@ namespace fast_fs_hash {
       bool below = false;  // what is in it, by name
     };
 
-    /** Puts the folder path_ leads into on the stack. */
-    void enter_(GitObject object, bool whole) {
+    /** Puts the folder path_ leads into, `object` read for `oid`, on the stack. */
+    void enter_(GitObject object, const uint8_t * oid, bool whole) {
       const uint8_t * const at = object.bytes.get();
       const uint8_t * const end = at + object.size;
       this->folders_.push_back(
-        {.object = std::move(object), .at = at, .end = end, .prefix = this->path_.size(), .whole = whole}
+        {.object = std::move(object), .oid = oid, .at = at, .end = end, .prefix = this->path_.size(), .whole = whole}
       );
     }
 

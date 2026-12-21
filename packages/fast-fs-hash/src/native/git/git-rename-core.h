@@ -437,10 +437,19 @@ namespace fast_fs_hash {
       if (!file.sized) [[unlikely]] {
         file.sized = file.own
           ? this->own_(this->changes_.nameOf(this->records_[file.record]), file.oid, true, file.blob)
-          : this->store_.readSize(file.oid, file.blob);
+          : this->readStored_(file.oid, file.blob, true);
         file.size = file.blob.size;
       }
       return file.sized;
+    }
+
+    /** The blob `oid` a side names, or its size alone; a miss is damage where git finds it nowhere either. */
+    bool readStored_(const uint8_t * oid, GitObject & blob, bool sizeOnly) {
+      if (sizeOnly ? this->store_.readSize(oid, blob) : this->store_.read(oid, blob)) [[likely]] {
+        return true;
+      }
+      this->store_.lost(oid, false);
+      return false;
     }
 
     /** The file's spans. */
@@ -455,7 +464,7 @@ namespace fast_fs_hash {
         !blob.bytes &&
         !(disk         ? this->disk_(record, file.dropped, blob)
             : file.own ? this->own_(this->changes_.nameOf(record), file.oid, false, blob)
-                       : this->store_.read(file.oid, blob))
+                       : this->readStored_(file.oid, blob, false))
       ) {
         return false;
       }

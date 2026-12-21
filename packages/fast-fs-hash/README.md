@@ -749,11 +749,26 @@ they do not find a ref named outside `refs/` that a `packed-refs` claiming to be
 than first or last.
 
 A damaged repository gets no answer: where a method reads a file the repository reads (an alternate's too) that is not
-as git wrote it (an object whose file or pack entry is there but does not read, an index that does not parse, a split
-index whose shared file is gone or does not parse), it throws `GitRepositoryDamagedError` (the async one rejects), its
+as git wrote it (an object whose file or pack entry is there but does not read, a pack or its `.idx` that does not
+parse, a commit-graph whose commit has a parent outside it, an index that is empty or does not parse, a split index
+whose shared file is gone or does not parse), it throws `GitRepositoryDamagedError` (the async one rejects), its
 `code` `"EDAMAGED"`, with the `path` of that file, which may lie outside the repository (an alternate's), and the
-`object` id where one is to blame. Repair the repository with git (`git fsck` tells what is wrong) and ask again. An
-object that is missing is no damage: the method answers `null`, as it does where a file cannot be opened now.
+`object` id where one is to blame. So it does for an object a tree, commit, tag or the index names, along the chain git
+follows from that name (a tag to its object, a commit to its tree), nothing on it replaced:
+
+- an object of it gone from a store holding every object git finds (`object` the one gone, `path` the repository's
+  objects folder);
+- an object of another type than the one before it says (a commit's tree that is a blob, a tag that says commit of a
+  tree), or a folder's entry naming anything but a tree (its mode says tree, as an object before would: a commit or a
+  tag there is damage too, as `git fsck` finds) (`object` the entry's, where the chain starts at a tree's or the
+  index's entry, else the one mistyped; `path` the objects folder holding it);
+- a tree, commit or tag whose bytes do not parse.
+
+Repair the repository with git (`git fsck` tells what is wrong) and ask again. An object named by its id or a ref that
+is missing, or that leads to an object of no type the method takes (a tag of a blob asked for a tree), is no damage: the
+method answers `null`, as it does where a file cannot be opened now, where a partial clone may fetch the object (a
+`.promisor` pack, or a promisor remote configured: `remote.<name>.promisor`, `remote.<name>.partialCloneFilter` or
+`extensions.partialClone`), or where replace refs lead on.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.

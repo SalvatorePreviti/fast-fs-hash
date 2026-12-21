@@ -308,11 +308,17 @@ function diffFilter(filter: string): string {
 
 /**
  * Thrown by a method of {@link GitRepository} (its promise rejected, for the async one) where a file the repository
- * reads (an alternate's too) is not as git wrote it: an object whose file or pack entry is there but does not read, an
- * index that does not parse, or a split index whose shared file is gone or does not parse. Such a repository is
- * damaged; this library gives no answer for it, where git fails or answers in part. Repair it with git (`git fsck`
- * tells what is wrong) and ask again. An object that is missing is no damage: the method answers `null` as its doc
- * says, and so does a file that cannot be opened now (a permission, too many open files).
+ * reads (an alternate's too) is not as git wrote it: an object whose file or pack entry is there but does not read, a
+ * pack or its `.idx` that does not parse (an object looked for and not found then names the `.idx`), a commit-graph
+ * whose commit has a parent outside it, an index that is empty or does not parse, or a split index whose shared file is
+ * gone or does not parse; or where, along the chain git follows from what a tree, commit, tag or the index names
+ * (nothing on it replaced), an object is gone from a store that holds every object git finds, is of another type than
+ * the one before it says (a folder's entry says tree), or is a tree, commit or tag whose bytes do not parse (the
+ * package README spells out the rule). Such a repository is damaged; this library gives no answer for it, where
+ * git fails or answers in part. Repair it with git (`git fsck` tells what is wrong) and ask again. An object named by
+ * its id or a ref that is missing is no damage: the method answers `null` as its doc says, and so does a file that
+ * cannot be opened now (a permission, too many open files), an object a partial clone may fetch (a `.promisor` pack,
+ * or a promisor remote configured), or one replace refs lead to.
  */
 export class GitRepositoryDamagedError extends Error {
   /** `"EDAMAGED"`. */
@@ -545,7 +551,7 @@ export class GitRepository {
    * One given with a `/` at its end, or ending in `/.` or `/..`, is a folder: never a file's state. Every path is
    * `"unknown"`, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
    * follow. A filter's program that gives up (`status=abort`) does so for the path it was asked alone.
-   * @throws GitRepositoryDamagedError where the index does not parse or a split index's shared file is gone.
+   * @throws GitRepositoryDamagedError where the index is damaged (as {@link GitRepositoryDamagedError} lists).
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
     return statusesOf(await this.#ask(gitStatus, paths.map(askedPath), options?.ignored ?? false));
@@ -574,8 +580,8 @@ export class GitRepository {
    * nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for
    * there. For every path where a config file cannot be read or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read, the index does not
-   *  parse or a split index's shared file is gone.
+   * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
     return gitAttribute(this.#native, paths.map(askedPath), name);
@@ -632,8 +638,8 @@ export class GitRepository {
    * const sources = await repository.tracked({ pathspecs: ["src/*.ts", ":(exclude)*.test.ts"] });
    * ```
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read, the index does not
-   *  parse or a split index's shared file is gone.
+   * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async tracked(options?: GitTrackedOptions): Promise<Buffer | null> {
     return gitTracked(this.#native, ...this.#trackedArgs(options));
@@ -664,7 +670,7 @@ export class GitRepository {
    * one git dies on (empty, unreadable, or a path below a missing folder) is listed whole (`in/`), where git dies
    * looking into it: judging it would ask each folder listed whole for a `.git`.
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
-   * @throws GitRepositoryDamagedError where the index does not parse or a split index's shared file is gone.
+   * @throws GitRepositoryDamagedError where the index is damaged (as {@link GitRepositoryDamagedError} lists).
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
     return gitUntracked(this.#native, ...this.#untrackedArgs(options));
@@ -713,8 +719,8 @@ export class GitRepository {
    * ```
    * @throws TypeError when `untracked` is none of git's, `folders` or `pathspecs` is no array of strings, or both are
    *  given.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read, the index does not
-   *  parse or a split index's shared file is gone.
+   * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
     const args = this.#changesArgs(options);
@@ -888,8 +894,8 @@ export class GitRepository {
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
    *  `{ index: true }` nor null, `folders` or `pathspecs` no array of strings, or both are given.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read, the index does not
-   *  parse or a split index's shared file is gone.
+   * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
     return this.#ask(gitDiff, ...this.#diffArgs(options));
@@ -945,7 +951,8 @@ export class GitRepository {
    * const [head, fork] = (await repository.resolve(["HEAD", "main~3"])) ?? [];
    * ```
    * @throws TypeError when `revisions` is no array.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async resolve(revisions: readonly string[]): Promise<(string | null | undefined)[] | null> {
     return idsOf(await gitResolve(...this.#revisionsArgs(revisions)));
@@ -961,7 +968,8 @@ export class GitRepository {
    * {@link resolve}, the second also for one there is no memory for, whose file cannot be opened now or whose pack is
    * of a version this library does not read; `null` for one that is no string, itself alone.
    * @throws TypeError when `revisions` is no array.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async read(revisions: readonly string[]): Promise<(GitObject | null | undefined)[] | null> {
     return objectsOf(await gitRead(...this.#revisionsArgs(revisions)));
@@ -980,7 +988,8 @@ export class GitRepository {
    * name in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come
    * beside it.
    * @throws TypeError when `revision` is no string, or `folders` no array of strings.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
     return gitTree(...this.#treeArgs(revision, options));
@@ -996,7 +1005,8 @@ export class GitRepository {
    * where the two share no history. `null` as {@link resolve}, and where one leads to no commit or a commit on the way
    * is missing.
    * @throws TypeError when `left` or `right` is no string.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async mergeBases(left: string, right: string): Promise<string[] | null> {
     return linesOf(await gitMergeBases(this.#native, left, right));
@@ -1011,7 +1021,8 @@ export class GitRepository {
    * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells. `null` as
    * {@link mergeBases}.
    * @throws TypeError when `ancestor` or `commit` is no string.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async isAncestor(ancestor: string, commit: string): Promise<boolean | null> {
     return isOf(await gitIsAncestor(this.#native, ancestor, commit));
@@ -1027,7 +1038,8 @@ export class GitRepository {
    * them, exact too where a commit is dated before its parents. Without a commit-graph the whole history is read.
    * `null` as {@link mergeBases}.
    * @throws TypeError when `left` or `right` is no string.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async aheadBehind(left: string, right: string): Promise<GitAheadBehind | null> {
     return aheadBehindOf(await gitAheadBehind(this.#native, left, right));
@@ -1049,7 +1061,8 @@ export class GitRepository {
    * read or git refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and
    * on Windows for one to convert otherwise than from ISO-8859-1 to UTF-8.
    * @throws TypeError when `from` or `not` is neither a string nor an array of strings.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
     return linesOf(await gitLog(...this.#logArgs(options)));
@@ -1064,7 +1077,8 @@ export class GitRepository {
    * The refs of {@link refList} whose commit is in the history of `revision`, as `git for-each-ref --merged` lists
    * them. `null` as {@link mergeBases}, and where a listed ref's commit is missing.
    * @throws TypeError when `revision` or `prefix` is no string.
-   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
     const refs = await gitMergedInto(this.#native, prefixOf(options), revision);

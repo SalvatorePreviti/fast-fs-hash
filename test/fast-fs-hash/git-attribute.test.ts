@@ -496,30 +496,12 @@ describe("GitRepository.attribute", () => {
       expect(said.out.toString(), name).toBe(`${name}: builtin_objectmode: ${mode}\n`);
     }
 
-    // a tree that does not read: git drops its folder from the index it expands, and answers from the disk
+    // a tree the index names that is gone is damage, where git drops its folder from the index it expands
     const oid = runGit(dir, ["rev-parse", "HEAD:w"], { env }).toString().trim();
     rmSync(join(dir, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
-    mkdirSync(join(dir, "dir"));
-    const lost: [string, string][] = [
-      ["dir", "040000"],
-      ["w/in", "040000"],
-      ["w/x", "160000"],
-    ];
-    expect(
-      ask(
-        dir,
-        lost.map(([name]) => name),
-        "builtin_objectmode",
-      ),
-    ).toEqual(lost.map(([, mode]) => mode));
-    const said = askGitSync(dir, ["check-attr", "builtin_objectmode", "--", ...lost.map(([name]) => name)], { env });
-    expect(said.code).toBe(0);
-    expect(said.out.toString().match(/^.*: builtin_objectmode: .*$/gm)).toEqual(
-      lost.map(([name, mode]) => `${name}: builtin_objectmode: ${mode}`),
-    );
-    for (const [name, mode] of lost) {
-      expect(ask(dir, [name], "builtin_objectmode"), name).toEqual([mode]);
-    }
+    const damaged = expect.objectContaining({ code: "EDAMAGED", object: oid });
+    expect(() => ask(dir, ["w/in"], "builtin_objectmode")).toThrow(damaged);
+    expect(ask(dir, ["y/g"], "builtin_objectmode")).toEqual(["100644"]); // a folder held whole is not read
   });
 
   it("reads the folders' files from attr.tree's tree, as git: none where that names no tree, as without it where nothing", () => {
@@ -579,6 +561,23 @@ describe("GitRepository.attribute", () => {
     appendFileSync(join(dir, ".git", "config"), "[attr]\n\ttree\n");
     expect(askGitSync(dir, ["check-attr", "x", "--", "a"], { env: envOf(dir) }).code).not.toBe(0);
     expect(ask(dir, ["a"], "x")).toEqual([null]);
+  });
+
+  it("throws GitRepositoryDamagedError where a folder's file of attr.tree's tree is gone, but a submodule's", () => {
+    const dir = tree({});
+    const env = envOf(dir);
+    const git = (...args: string[]) => runGit(dir, args, { env }).toString().trim();
+    mkdirSync(join(dir, "d"), { recursive: true });
+    writeFileSync(join(dir, "d", ".gitattributes"), "x x=d\n");
+    writeFileSync(join(dir, "d", "x"), "1\n");
+    git("add", ".");
+    git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},e/.gitattributes`);
+    git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1");
+    const blob = git("rev-parse", "HEAD:d/.gitattributes");
+    rmSync(join(dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const from = { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "attr.tree", GIT_CONFIG_VALUE_0: "HEAD" };
+    expect(() => ask(dir, ["d/x"], "x", from)).toThrow(expect.objectContaining({ code: "EDAMAGED", object: blob }));
+    expect(ask(dir, ["e/y"], "x", from)).toEqual([null]); // a submodule's commit, none of this store's: git's to tell
   });
 
   it("reads the folders' files from the tree GIT_ATTR_SOURCE names, over attr.tree, and is null where git fails on the name", () => {
