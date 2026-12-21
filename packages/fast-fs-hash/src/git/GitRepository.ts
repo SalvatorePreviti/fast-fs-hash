@@ -781,7 +781,9 @@ export class GitRepository {
    *   tree (git fails where it hashes a racy file, too often to tell) and between revisions where git judges a side
    *   by its size: one counted whose `diff` attribute does not say, or a link's whatever it says;
    *   the new side only where the old one is not binary, but for `"hunks"` both sides of a file that changed kind;
-   *   and where git hashes a file of the work tree: a racy one, or one it counts.
+   *   and where git hashes a file of the work tree: a racy one, or one it counts; and in any format against the work
+   *   tree where git drops a change of the stat alone, then refreshes the index it can lock and hashes a file whose
+   *   stat changed there.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where

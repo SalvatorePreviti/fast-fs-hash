@@ -375,20 +375,6 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** Whether git takes the lock of `file` (lockfile.c): no `.lock` beside it, in a folder it may write. */
-  inline bool git_lockable_(const std::string & file) {
-    if (git_exists_(file + ".lock")) {
-      return false;
-    }
-#ifdef _WIN32
-    return true;  // a folder's read-only attribute keeps no file from being made in it
-#else
-    const size_t slash = file.rfind('/');
-    const std::string folder = slash == std::string::npos ? "." : slash == 0 ? "/" : file.substr(0, slash);
-    return ::faccessat(AT_FDCWD, folder.c_str(), W_OK | X_OK, AT_EACCESS) == 0;
-#endif
-  }
-
   /** Whether a read of `path` that came to `got` found nothing there. */
   inline bool git_is_absent_(GitFileRead got, [[maybe_unused]] const std::string & path) {
 #ifdef _WIN32
@@ -759,6 +745,25 @@ namespace fast_fs_hash {
       return std::string();
     }
     return out.empty() ? "/" : out;
+  }
+
+  /** Whether git takes the lock of `file` (lockfile.c, links followed as resolve_symlink does): no `.lock` beside the
+   *  file the links lead to, in a folder it may write. */
+  inline bool git_lockable_(const std::string & file) {
+    std::string target = git_follow_links_(file, true);
+    if (target.empty()) {
+      target = file;
+    }
+    if (git_exists_(target + ".lock")) {
+      return false;
+    }
+#ifdef _WIN32
+    return true;  // a folder's read-only attribute keeps no file from being made in it
+#else
+    const size_t slash = target.rfind('/');
+    const std::string folder = slash == std::string::npos ? "." : slash == 0 ? "/" : target.substr(0, slash);
+    return ::faccessat(AT_FDCWD, folder.c_str(), W_OK | X_OK, AT_EACCESS) == 0;
+#endif
   }
 
   /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */

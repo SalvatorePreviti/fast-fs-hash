@@ -103,10 +103,7 @@ namespace fast_fs_hash {
         &this->pool_,
         out
       );
-      // Its list written, git refreshes the index where it dropped a pair and takes the lock: it dies at a hash
-      return told &&
-        !(this->refreshFails_.load(std::memory_order_relaxed) &&
-          git_lockable_(this->repository_.indexFile(this->settings_())));
+      return told && !(this->dropped_.load(std::memory_order_relaxed) && this->refreshFails_());
     }
 
     /** Whether run() failed at a file that was another than when it was first asked: a new run may tell. */
@@ -397,13 +394,8 @@ namespace fast_fs_hash {
         letter == GitChanges::TOUCHED && !this->replaced_(entry.oid) &&
         (staged == nullptr || !this->replaced_(staged->from))
       ) {
-        if (staged == nullptr && this->refreshes_ && !this->settings_().config.bigFileThreshold) [[unlikely]] {
-          GitEntryJudge & judge = this->work_.judge(0);
-          const std::string path = watch_child_path(this->settings_().top, name);
-          GitWorkStat st;
-          if (git_status_lstat_(path, judge.folders, st, nullptr) == GIT_STATUS_CLEAN) {
-            this->dropped_(judge, path, st);
-          }
+        if (staged == nullptr && this->refreshes_) {
+          this->dropped_.store(true, std::memory_order_relaxed);  // git drops the pair: its stat alone changed
         }
         if (staged != nullptr || !this->refreshes_) {
           this->addUnnamed_(name, staged, old, entry.mode, entry.oid);
@@ -697,9 +689,6 @@ namespace fast_fs_hash {
         this->step_ == Step::COMPARE &&
         std::memcmp(blob.oid, this->work_.objects().store->real(record.from), oidSize) == 0
       ) {
-        if (this->refreshes_) {
-          this->dropped_(judge, path, st);
-        }
         return this->alike_(file, record);
       }
       std::memcpy(record.to, blob.oid, oidSize);
@@ -734,23 +723,47 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Of a pair git drops, its stat alone changed: once its list is written, git refreshes the index (diff.c's
-     *  refresh_index_quietly), which hashes `path` again. */
-    void dropped_(GitEntryJudge & judge, const std::string & path, const GitWorkStat & st) {
-      if (!this->settings_().config.bigFileThreshold && judge.hashFails(path, st)) {
-        this->refreshFails_.store(true, std::memory_order_relaxed);
+    /** Whether git, its list written after it dropped a pair, dies refreshing the index (builtin/diff.c's
+     *  refresh_index_quietly, where it takes the lock): refresh_index hashes every stat-dirty entry of the whole index,
+     *  on a core.bigFileThreshold it cannot read. */
+    bool refreshFails_() {
+      const GitSettings & settings = this->settings_();
+      if (settings.config.bigFileThreshold || !git_lockable_(this->repository_.indexFile(settings))) {
+        return false;
       }
+      GitEntryJudge & judge = this->work_.judge(0);
+      const GitIndexTable & index = this->work_.objects().index;
+      std::string path = watch_below_prefix(settings.top);
+      const size_t base = path.size();
+      std::string name;
+      for (const GitIndexTable::Entry & entry : index.entries()) {
+        if (entry.stage != 0 || (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK) {
+          continue;  // refresh_index passes over these
+        }
+        name = entry.text();
+        const GitIndexEntry fields = index.fields(entry);
+        if (judge.unchecked.holds(name, fields)) {
+          continue;
+        }
+        path.replace(base, std::string::npos, name);
+        if (judge.refreshFails(path, fields)) {
+          return true;
+        }
+      }
+      return false;
     }
 
     /** readFile_'s answer for a file whose content is the old side's: no change, but where git keeps a pair its stat
      *  alone changed (diff.autoRefreshIndex false), one of the old side's content that git shows no id of. */
     bool alike_(File & file, GitDiffRecord & record) {
-      if (!this->refreshes_) {
-        record.status = git_diff_status_(record.fromMode, record.toMode);
-        std::memcpy(record.to, record.from, GIT_OID_MAX);
-        record.disk = false;
-        file.counted = true;
+      if (this->refreshes_) {
+        this->dropped_.store(true, std::memory_order_relaxed);
+        return true;
       }
+      record.status = git_diff_status_(record.fromMode, record.toMode);
+      std::memcpy(record.to, record.from, GIT_OID_MAX);
+      record.disk = false;
+      file.counted = true;
       return true;
     }
 
@@ -939,7 +952,7 @@ namespace fast_fs_hash {
     bool deletes_ = false;  // or has what copies are made of
     std::atomic<bool> failed_{false};
     std::atomic<bool> moved_{false};
-    std::atomic<bool> refreshFails_{false};  // dropped_'s: git's refresh after its list dies
+    std::atomic<bool> dropped_{false};  // git drops a pair, its stat alone changed: it refreshes the index after
   };
 
   /** `run(moved)`'s answer, asked again while it fails with `moved` set, by a file that was another at each look: of

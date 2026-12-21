@@ -1,4 +1,14 @@
-import { appendFileSync, chmodSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  lutimesSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import type { GitDiffOptions } from "fast-fs-hash";
@@ -642,6 +652,10 @@ describe("a file past core.bigFileThreshold", () => {
 
   it("gives no answer where git, its list written, refreshes the index past a threshold it cannot read", async () => {
     const dir = cases.repo({ a: "hello\n", b: "x\n", c: "z\n", ".gitattributes": "c filter=x\n" });
+    if (!isWindows) {
+      symlinkSync("a", join(dir, "l"));
+      cases.commit(dir);
+    }
     cases.git(dir, "config", "filter.x.clean", "cat");
     age(dir);
     cases.git(dir, "update-index", "--refresh");
@@ -677,6 +691,28 @@ describe("a file past core.bigFileThreshold", () => {
     cases.puts(dir, { b: "y\n" });
     const changed = cases.repository(dir).diffSync({ format: "name-only" })?.toString();
     expect([changed, String(await cases.ask(dir, diffArgs({ format: "name-only" })))]).toEqual(["b\0", "b\0"]);
+    if (!isWindows) {
+      // a link's pair dropped, which git hashes nothing for: its refresh hashes b, another of its size, and fails
+      lutimesSync(join(dir, "l"), 1_600_000_000, 1_600_000_000);
+      const both = cases.repository(dir).diffSync({ format: "name-only" });
+      expect([both, await cases.ask(dir, diffArgs({ format: "name-only" }))]).toEqual([null, null]);
+      // b left out of the paths asked: the refresh reads the whole index
+      const one = { format: "name-only", pathspecs: ["l"] } as const;
+      expect([cases.repository(dir).diffSync(one), await cases.ask(dir, diffArgs(one))]).toEqual([null, null]);
+      if (process.getuid?.() !== 0) {
+        // the index a link into a folder git may write: it takes the lock beside the file the link leads to
+        mkdirSync(`${dir}-index`);
+        renameSync(join(dir, ".git/index"), `${dir}-index/index`);
+        symlinkSync(`${dir}-index/index`, join(dir, ".git/index"));
+        chmodSync(join(dir, ".git"), 0o555);
+        try {
+          const linked = cases.repository(dir).diffSync({ format: "raw" });
+          expect([linked, await cases.ask(dir, raw)]).toEqual([null, null]);
+        } finally {
+          chmodSync(join(dir, ".git"), 0o755);
+        }
+      }
+    }
   });
 
   it.each<[string, string | null]>([

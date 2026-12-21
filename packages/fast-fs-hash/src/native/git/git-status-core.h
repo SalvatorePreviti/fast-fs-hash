@@ -663,6 +663,25 @@ namespace fast_fs_hash {
       return this->hashFails_(st, this->conversion_(path, st));
     }
 
+    /** Whether git's refresh_index fails at the file `path` of `entry` (stage 0, no submodule's, checked): it hashes
+     *  a regular file whose stat moved but for its size, or is racy (ie_modified, ce_compare_data), on a
+     *  core.bigFileThreshold it cannot read. */
+    bool refreshFails(const std::string & path, const GitIndexEntry & entry) {
+      const GitConfig & config = this->settings_.config;
+      const uint32_t type = entry.mode() >> 12;
+      GitWorkStat st;
+      if (
+        git_status_lstat_(path, this->folders, st, nullptr) != GIT_STATUS_CLEAN || st.other || st.link ||
+        (entry.extended & 0x2000) != 0 ||
+        (type != GIT_MODE_TYPE_FILE && !(type == GIT_MODE_TYPE_LINK && !config.symlinks)) ||
+        (type == GIT_MODE_TYPE_FILE && config.fileMode && ((entry.mode() & 0100) != 0) != st.exec)
+      ) {
+        return false;  // gone, of another type or mode, or added with --intent-to-add: git hashes nothing
+      }
+      const Seen seen = this->seen_(entry, st);
+      return (seen.moves || seen.racy) && !seen.otherSize() && this->hashFails_(st, this->conversion_(path, st));
+    }
+
     /** Whether git may change what it reads of a regular file (would_convert_to_git); none where only git can tell. */
     std::optional<bool> converts(const std::string & path, const GitWorkStat & st) {
       const GitConversion by = this->conversion_(path, st);
@@ -744,27 +763,19 @@ namespace fast_fs_hash {
         changed = changed || (config.trustCtime && (entry.field(0) != st.ctimeSec || entry.field(1) != st.ctimeNsec)) ||
           entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
       }
-      const uint32_t indexedSize = entry.field(9);
-      const auto low = static_cast<uint32_t>(st.size);
-      const bool resized = indexedSize != (low == 0 && st.size != 0 ? 0x80000000U : low);  // git's: 0 says racy
-      // Size 0 of a blob not empty: git saw the file as new as its index, and has its content compared.
-      const bool untrusted = indexedSize == 0 && !git_is_empty_blob_(entry.oid, oidSize);
-      if (!changed && !resized && !untrusted && this->indexSec_ > entry.field(2)) {
+      const Seen seen = this->seen_(entry, st);
+      if (!changed && !seen.resized && !seen.untrusted && this->indexSec_ > entry.field(2)) {
         return GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
       }
-      const bool otherSize = resized && indexedSize != 0;  // 0: git smudged a racily clean entry
+      const bool otherSize = seen.otherSize();
       if (otherSize && this->as_ == As::STATUS) {
         return GIT_STATUS_MODIFIED;
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
       const GitConversion by = this->conversion_(path, st);
       this->compares = by.filter != nullptr;
-      // The stat as git compares it, in whole seconds
-      const bool moves = resized || untrusted || entry.field(2) != st.mtimeSec ||
-        (!config.checkStatMinimal &&
-         ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
-          entry.field(7) != st.uid || entry.field(8) != st.gid));
-      const bool racy = !moves && this->indexSec_ <= entry.field(2);
+      const bool moves = seen.moves;
+      const bool racy = seen.racy;
       this->restatted = moves;
       if (this->compares && !by.pointer && !moves && !racy) {
         return GIT_STATUS_CLEAN;  // no program is started where git starts none, for a rewrite in the same second too
@@ -822,6 +833,31 @@ namespace fast_fs_hash {
       }
       this->touched = moves;
       return GIT_STATUS_CLEAN;
+    }
+
+    /** A stat against an entry's, as git's ie_match_stat compares them without USE_NSEC. */
+    struct Seen {
+      bool resized;  // of another size than the entry recorded, or the entry recorded 0
+      uint32_t indexedSize;
+      bool untrusted;  // size 0 of a blob not empty: git saw the file as new as its index, and compares its content
+      bool moves;  // the stat as git compares it, in whole seconds
+      bool racy;  // it does not move, but is as new as the index
+      bool otherSize() const noexcept { return this->resized && this->indexedSize != 0; }  // 0: a smudged racy entry
+    };
+
+    Seen seen_(const GitIndexEntry & entry, const GitWorkStat & st) const noexcept {
+      const GitConfig & config = this->settings_.config;
+      Seen seen{};
+      seen.indexedSize = entry.field(9);
+      const auto low = static_cast<uint32_t>(st.size);
+      seen.resized = seen.indexedSize != (low == 0 && st.size != 0 ? 0x80000000U : low);  // git's: 0 says racy
+      seen.untrusted = seen.indexedSize == 0 && !git_is_empty_blob_(entry.oid, this->settings_.oidSize());
+      seen.moves = seen.resized || seen.untrusted || entry.field(2) != st.mtimeSec ||
+        (!config.checkStatMinimal &&
+         ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
+          entry.field(7) != st.uid || entry.field(8) != st.gid));
+      seen.racy = !seen.moves && this->indexSec_ <= entry.field(2);
+      return seen;
     }
 
     /** hashFails(), `by` the file's conversion: index_fd asks the threshold of a file no required filter reads
