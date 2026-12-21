@@ -10,6 +10,7 @@
 #include "core/glob.h"
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
+#include "git/git-damage.h"
 #include "git/git-files.h"
 #include "git/git-filter-core.h"
 #include "git/git-index-core.h"
@@ -624,8 +625,12 @@ namespace fast_fs_hash {
         (driver.process ? command == "git-lfs filter-process" || command == "git-lfs filter-process --skip"
                         : command == "git-lfs clean -- %f" || command == "git-lfs clean %f") &&
         this->installed_();
-      if (const auto & programs = this->repository_.env.programs; programs != nullptr && programs->get() != nullptr) {
-        filter.program = {.command = command, .process = driver.process.has_value(), .required = driver.required};
+      if (const auto & programs = this->repository_.env.programs; programs != nullptr) {
+        if (programs->get() != nullptr) {
+          filter.program = {.command = command, .process = driver.process.has_value(), .required = driver.required};
+        } else {
+          git_lacked_program_env_();
+        }
       }
       filter.told = filter.pointer || filter.program;
       return filter;

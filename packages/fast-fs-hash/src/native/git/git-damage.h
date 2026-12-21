@@ -1,6 +1,7 @@
 /**
- * git-damage.h — a call's report of a damaged repository: a reader that meets bytes git wrote otherwise records where,
- * and the call fails with GitRepositoryDamagedError in place of its answer, asking to repair the repository with git.
+ * git-damage.h — a call's report from any of its threads: of a damaged repository, where a reader that meets bytes git
+ * wrote otherwise records where, and the call fails with GitRepositoryDamagedError in place of its answer, asking to
+ * repair the repository with git; and of a filter's program it met with no environment given, so it is asked again.
  */
 
 #ifndef _FAST_FS_HASH_GIT_DAMAGE_H
@@ -32,12 +33,19 @@ namespace fast_fs_hash {
     }
 
     bool found() const noexcept { return this->found_.load(std::memory_order_acquire); }
+
+    /** For any thread of the call: it met a filter's program with no environment given (GitProgramEnv::get). */
+    void lack() noexcept { this->lacked_.store(true, std::memory_order_relaxed); }
+
+    /** Whether the call lacked the environment of a filter's program: asked again once JS gave it. */
+    bool lacked() const noexcept { return this->lacked_.load(std::memory_order_relaxed); }
     const std::string & path() const noexcept { return this->path_; }
     const std::string & object() const noexcept { return this->object_; }
 
    private:
     std::mutex mutex_;
     std::atomic<bool> found_{false};
+    std::atomic<bool> lacked_{false};
     std::string path_;
     std::string object_;
   };
@@ -54,6 +62,13 @@ namespace fast_fs_hash {
    private:
     GitDamage * outer_;
   };
+
+  /** Records that the call met a filter's program with no environment given. */
+  inline void git_lacked_program_env_() noexcept {
+    if (git_damage_ != nullptr) {
+      git_damage_->lack();
+    }
+  }
 
   /** Records that `path` does not read as git wrote it, or, with `oid`, that object in it: the call fails. */
   inline void git_damaged_(std::string_view path, const uint8_t * oid = nullptr, size_t oidSize = 0) {

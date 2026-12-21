@@ -491,7 +491,6 @@ namespace fast_fs_hash {
       git_release_(env, held);
       return env.Undefined();  // reading an argument threw
     }
-    const uint64_t misses = git_program_misses_(*held);
     GitDamage damage;
     {
       const GitDamageScope scope(&damage);
@@ -500,7 +499,7 @@ namespace fast_fs_hash {
     Napi::Value answer;
     if (damage.found()) [[unlikely]] {
       answer = git_damage_error_(env, damage);
-    } else if (git_retries_<Call> && git_program_misses_(*held) != misses) {
+    } else if (git_retries_<Call> && damage.lacked()) {
       answer = git_handle_of_(env, held);
     } else {
       answer = call.result(env);
