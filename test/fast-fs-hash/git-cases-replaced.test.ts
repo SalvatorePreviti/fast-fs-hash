@@ -812,6 +812,17 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
       expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
       return git;
     };
+    // ids[0] <- p <- x <- c <- d <- b, and x <- a, all of one date: git takes a before c knows x uninteresting
+    const child = (parent: string, message: string) =>
+      cases.git(dir, "commit-tree", `${ids[0]}^{tree}`, "-p", parent, "-m", message);
+    const p = child(ids[0]!, "p");
+    const x = child(p, "x");
+    const c = child(x, "c");
+    const b = child(child(c, "d"), "b");
+    const a = child(x, "a");
+    replace(repo, p, cases.blob(dir, "no commit\n"));
+    expect(await log(a, b)).toBeNull();
+    expect(await log(a, c)).toEqual([a]);
     replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
     expect(await log(ids[2]!, "HEAD")).toEqual([]);
     expect(await log("HEAD", ids[2]!)).toEqual([ids[3]]);
