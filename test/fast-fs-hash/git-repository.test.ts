@@ -1886,6 +1886,44 @@ describe("GitRepository: the memory it tells the GC of", () => {
     near(await external(), before, "given back with the last");
   });
 
+  it("tells once the ignore records git diff of a work tree elsewhere reads where isIgnored() read them", async () => {
+    const dir = repo();
+    const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
+    for (const folder of folders) {
+      put(`${dir}/${folder}/.gitignore`, Array.from({ length: 20 }, (_, i) => `*.${folder}-${i}\n`).join(""));
+    }
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "ignoring");
+    for (const folder of folders) {
+      put(`${dir}/${folder}/new`, "x");
+    }
+    // Asked from its git directory, with a HOME that git reads again from the top: diff reads the top's settings apart
+    const gitDir = `${dir}-git`;
+    renameSync(`${dir}/.git`, gitDir);
+    git(gitDir, "config", "core.worktree", dir);
+    mkdirSync(`${gitDir}/h`);
+    const added = folders
+      .map((folder) => `${folder}/new\0`)
+      .sort()
+      .join("");
+    const before = await external();
+    const repository = new GitRepository({ root: gitDir, env: { ...ENV, HOME: "h" } });
+    for (let i = 0; i < 3; ++i) {
+      expect(repository.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
+        folders.map(() => true),
+      );
+    }
+    const ignored = await external();
+    expect(ignored - before, "told when kept").toBeGreaterThanOrEqual(folders.length * 20 * 32);
+    for (let i = 0; i < 3; ++i) {
+      expect(repository.diffSync({ untracked: true, format: "name-only" })?.toString()).toBe(added);
+    }
+    // The diff's own frames and keys, a fraction of the records it takes from the work tree
+    expect((await external()) - ignored, "the diff's own").toBeLessThan((ignored - before) / 2);
+    repository.dispose();
+    near(await external(), before, "given back");
+  });
+
   it("gives back at clear() of one of two objects their work tree's index at once, its ignore rules as the other lets them go", async () => {
     const dir = repo();
     const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
