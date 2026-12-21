@@ -44,7 +44,7 @@ namespace fast_fs_hash {
   /** Whether git, started in `root`, goes into the work tree `top` it found there or above (git_safe_repository_). */
   inline bool git_takes_found_top_(const GitEnv & env, const std::string & top, const std::string & root) {
     const std::string dotGit = watch_child_path(top, ".git");
-    const GitFileStamp entry = git_stamp_(dotGit, true, true);
+    const GitFileStamp entry = git_entry_stamp_(dotGit);  // GitReads::entry's: a link's own owner
     GitReads reads;
     std::string gitDir;
     std::string commonDir;
