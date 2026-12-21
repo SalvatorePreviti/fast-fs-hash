@@ -48,6 +48,9 @@ namespace fast_fs_hash {
     std::vector<std::string> folders;  // names from the top
     std::vector<std::string> pathspecs;  // as GitDiffOptions'
     bool renames = false;  // those git status finds by the config, else none
+    /** A submodule's look where git looks inside only at the index's commit, in hex: at another, its HEAD alone is
+     *  read. */
+    std::string onlyAt;
   };
 
   /** What git status takes from the config. */
@@ -186,7 +189,6 @@ namespace fast_fs_hash {
 
     /** HEAD's commit in hex, once run; empty before its first one. */
     const std::string & head() const noexcept { return this->diff_.from; }
-
     // Once gathered.
     GitRepositoryObjects & objects() noexcept { return this->objects_; }
     /** The index's entries asked for, and the letter of each. */
@@ -295,6 +297,9 @@ namespace fast_fs_hash {
       if (!this->read_()) {
         return false;
       }
+      if (this->elsewhere_) {
+        return true;
+      }
       this->crew_ = new Crew(this->pool_, *this);  // gone with its last thread
       this->crew_->run({Task{}});
       return !this->failed_.load(std::memory_order_relaxed) && this->filtered_();
@@ -361,6 +366,11 @@ namespace fast_fs_hash {
       if (settings == nullptr || !settings->hasTree()) {
         return false;
       }
+      const bool headRead = !this->options_.onlyAt.empty() && git_head_(*settings, this->diff_.from);
+      if (headRead && !this->diff_.from.empty() && this->diff_.from != this->options_.onlyAt) {
+        this->elsewhere_ = true;
+        return true;
+      }
       if (!this->forDiff_) {  // git diff reads no status.*
         this->config_ = GitStatusConfig(*settings);
       }
@@ -404,7 +414,7 @@ namespace fast_fs_hash {
         this->pathspecs_.judge(*this->values_, settings->top, this->repository_.system().attributesUnknown);
       }
       if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
-                           : git_head_(*settings, this->diff_.from))) {
+                           : headRead || git_head_(*settings, this->diff_.from))) {
         return false;
       }
       this->programs_.emplace(this->repository_, *settings, false);
@@ -680,6 +690,7 @@ namespace fast_fs_hash {
     std::optional<GitAttributeValues> values_;  // what pathspecs_' `attr:` words ask, of copies_ too
     GitUntrackedWalk walk_;
     std::optional<GitFullFolders> full_;  // where the volume tells which folders the walk may pass over
+    bool elsewhere_ = false;  // HEAD is another commit than GitChangesOptions::onlyAt: nothing else read
     std::vector<uint32_t> asked_;  // of the index's entries
     std::vector<char> letters_;  // each of asked_'s, against the work tree
     std::vector<uint32_t> links_;  // the submodules, in asked_
@@ -752,6 +763,11 @@ namespace fast_fs_hash {
       }
       GitRepository & repository = this->repository_.emplace(real, git_submodule_env_(this->env_), true);
       this->options_.untracked = GIT_UNTRACKED_NO;
+      // git diff looks inside only at the index's commit (match_stat_with_submodule), and resolve_gitlink_ref reads
+      // HEAD without GIT_REFERENCE_BACKEND, which the status it starts there takes
+      if (!this->ask_.always && !this->env_.refStorage) {
+        this->options_.onlyAt = this->commit_;
+      }
       if (this->ask_.ignore == GitSubmoduleIgnore::NONE) {
         const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_STATUS);
         if (settings == nullptr) {

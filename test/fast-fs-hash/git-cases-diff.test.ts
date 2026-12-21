@@ -1,3 +1,5 @@
+import { cpSync, existsSync, rmSync, utimesSync } from "node:fs";
+
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
@@ -235,3 +237,25 @@ describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
     expect(below).toBe(await cases.expectDiff(dir, { from, to, folders }));
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "starts nothing in a submodule at another commit than the index's, which git diff does not look into",
+  async () => {
+    const marker = `${cases.init()}/started`;
+    const module = cases.repo({ ".gitattributes": "f filter=mark\n", f: "1\n" });
+    cases.git(module, "config", "filter.mark.clean", `touch '${marker}'; cat`);
+    const dir = cases.repo({ top: "1\n" });
+    cpSync(module, `${dir}/s`, { recursive: true });
+    cases.commit(dir);
+    cases.git(`${dir}/s`, "commit", "-q", "--allow-empty", "-m", "moved");
+    utimesSync(`${dir}/s/f`, 1, 1); // its stat no longer the index's: a look inside would clean it
+    rmSync(marker, { force: true }); // git commit cleaned it there
+    const asked = { format: "name-status" } as const;
+    expect(await cases.expectDiff(dir, asked)).toBe("M\0s\0");
+    expect(cases.repository(dir).statusSync([`${dir}/s`])).toEqual(["modified"]);
+    expect(existsSync(marker)).toBe(false);
+    // where git diff looks inside, it runs the filter there
+    await cases.expectDiff(dir, { format: "hunks" });
+    expect(existsSync(marker)).toBe(true);
+  },
+);

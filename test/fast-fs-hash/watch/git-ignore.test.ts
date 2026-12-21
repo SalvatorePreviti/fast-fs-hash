@@ -1,10 +1,20 @@
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { askGitSync } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
@@ -786,40 +796,6 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     }
   });
 
-  it.each(WATCH_BACKENDS)(
-    "judges an entry below a ceiling inside the work tree by the root's work tree, as git (%s)",
-    async (backend) => {
-      const dir = tree({ ".gitignore": "*.log\n", "a/b/": "" });
-      const env = {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: "",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CEILING_DIRECTORIES: join(dir, "a"),
-      };
-      askGitSync(dir, ["init", "-q"], { env });
-      const batches: WatchBatch[] = [];
-      const w = new Watcher({ paths: dir, backend, env, debounceMs: 0, onChange: (b) => batches.push(b) });
-      const first = new Map<string, string>();
-      try {
-        await w.start().flush();
-        writeFileSync(join(dir, "a/b/x.log"), "");
-        writeFileSync(join(dir, "a/b/y.txt"), "");
-        await w.flush();
-        for (const e of batches.flatMap((b) => b.events)) {
-          const rel = relative(dir, e.path).replaceAll("\\", "/");
-          if (!first.has(rel)) {
-            first.set(rel, e.type);
-          }
-        }
-      } finally {
-        await w.close();
-      }
-
-      expect(askGitSync(dir, ["check-ignore", "a/b/x.log"], { env }).code).toBe(0);
-      expect(Object.fromEntries(first)).toEqual({ "a/b/y.txt": "create" });
-    },
-  );
-
   it("resolves a relative root and path against the working directory", () => {
     const dir = tree({ ".git/": "", ".gitignore": "*.log\n" });
     const rules = new Watcher({ paths: relative(process.cwd(), dir) });
@@ -827,6 +803,109 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     expect(rules.isIgnored(relative(process.cwd(), join(dir, "a.log")))).toBe(true);
     expect(rules.isIgnored(relative(process.cwd(), join(dir, "a.txt")))).toBe(false);
   });
+});
+
+// Discovery bounds (a ceiling, a volume's edge) stop git only on its way up from the root. A mount: a disk image on
+// macOS, a tmpfs on Linux as root (the container given FFH_TEST_AT_ROOT=1, run --privileged).
+const MOUNTS =
+  process.platform === "darwin" ||
+  (process.platform === "linux" && process.env["FFH_TEST_AT_ROOT"] === "1" && process.getuid?.() === 0);
+
+describe("a discovery bound below a watched root", () => {
+  const IMAGES = tmpRoot("git-ignore-volume");
+  const IMAGE = join(IMAGES, "v.dmg");
+
+  beforeAll(() => {
+    if (MOUNTS && process.platform === "darwin") {
+      rmSync(IMAGES, { recursive: true, force: true });
+      mkdirSync(IMAGES, { recursive: true });
+      execFileSync("hdiutil", ["create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "ffh", IMAGE]);
+    }
+  });
+
+  afterAll(() => {
+    rmSync(IMAGES, { recursive: true, force: true });
+  });
+
+  /** An empty volume mounted on the folder `at`; the unmount it returns. */
+  function mount(at: string): () => void {
+    const darwin = process.platform === "darwin";
+    if (darwin) {
+      execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", at, IMAGE]);
+    } else {
+      execFileSync("mount", ["-t", "tmpfs", "tmpfs", at]);
+    }
+    const unmount = () => {
+      execFileSync(darwin ? "hdiutil" : "umount", darwin ? ["detach", "-quiet", "-force", at] : [at]);
+    };
+    try {
+      for (const name of readdirSync(at)) {
+        rmSync(join(at, name), { recursive: true, force: true }); // the image's files from the row before
+      }
+    } catch (error) {
+      unmount();
+      throw error;
+    }
+    return unmount;
+  }
+
+  const BOUNDS = MOUNTS ? (["ceiling", "volume"] as const) : (["ceiling"] as const);
+
+  it.each(BOUNDS.flatMap((bound) => WATCH_BACKENDS.map((backend) => [bound, backend] as const)))(
+    "judges the files below a %s inside the work tree by the root's rules, as git started at the root (%s)",
+    async (bound, backend) => {
+      const dir = tree({ ".gitignore": "*.log\n", "sub/": "" });
+      const sub = join(dir, "sub");
+      const env = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "",
+        GIT_CONFIG_NOSYSTEM: "1",
+        ...(bound === "ceiling" ? { GIT_CEILING_DIRECTORIES: sub } : {}),
+      };
+      askGitSync(dir, ["init", "-q"], { env });
+      const unmount = bound === "volume" ? mount(sub) : () => {};
+      const batches: WatchBatch[] = [];
+      let w: Watcher | undefined;
+      try {
+        writeFileSync(join(sub, "a.log"), "");
+        writeFileSync(join(sub, "a.txt"), "");
+        const git = [
+          askGitSync(dir, ["check-ignore", "sub/a.log", "sub/a.txt"], { env }).out.toString().trim(),
+          askGitSync(dir, ["status", "--porcelain", "-uall", "--ignored", "--", "sub"], { env })
+            .out.toString()
+            .trim()
+            .split("\n")
+            .sort(),
+        ];
+        w = new Watcher({ paths: dir, backend, env, debounceMs: 0, onChange: (b) => batches.push(b) });
+        const unstarted = [w.isIgnored(join(sub, "a.log"), false), w.isIgnored(join(sub, "a.txt"), false)];
+        await w.start().flush();
+        const started = [w.isIgnored(join(sub, "a.log"), false), w.isIgnored(join(sub, "a.txt"), false)];
+        writeFileSync(join(sub, "a.log"), "x");
+        writeFileSync(join(sub, "a.txt"), "x");
+        writeFileSync(join(sub, "n.log"), "");
+        writeFileSync(join(sub, "n.txt"), "");
+        await w.flush();
+        const first = new Map<string, string>(); // each path's first event: an inotify create may come with an update
+        for (const e of batches.flatMap((b) => b.events)) {
+          const rel = relative(dir, e.path).replaceAll("\\", "/");
+          if (!first.has(rel)) {
+            first.set(rel, e.type);
+          }
+        }
+
+        expect([git, unstarted, started, Object.fromEntries(first)]).toEqual([
+          ["sub/a.log", ["!! sub/a.log", "?? sub/a.txt"]],
+          [true, false],
+          [true, false],
+          { "sub/a.txt": "update", "sub/n.txt": "create" },
+        ]);
+      } finally {
+        await w?.close();
+        unmount();
+      }
+    },
+  );
 });
 
 // A work tree at / needs a /.git, which only root can make, and which every git run on the machine would then find:
