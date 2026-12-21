@@ -356,7 +356,7 @@ namespace fast_fs_hash {
     bool read_() {
       // git status goes to the top before it reads the config; git diff after
       const std::shared_ptr<const GitSettings> settings = this->forDiff_
-        ? this->repository_.openWhole(GitConfigFiles::ALL, 0)
+        ? this->repository_.openDiffTree(0)
         : this->repository_.openTree(GitConfigFiles::ALL, GIT_STATUS);
       if (settings == nullptr || !settings->hasTree()) {
         return false;

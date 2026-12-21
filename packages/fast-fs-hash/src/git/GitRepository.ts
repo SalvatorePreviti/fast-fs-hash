@@ -367,10 +367,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
- * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository;
- * but outside it they give no answer where git, once it goes there, reads another config: the environment names the
- * user's files by a relative path, or a `gitdir:` include matches by one spelling of the folder. Nor do they where
- * `GIT_COMMON_DIR` is relative and leads from there to another folder.
+ * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository.
+ * Asked outside it, they read what a relative path names (the user's files, `GIT_COMMON_DIR`) and how a `gitdir:`
+ * include spells the folder as git does, which goes to the top first: the config read there too, but for `untracked`
+ * and `diff`, which read it where they start.
  *
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through

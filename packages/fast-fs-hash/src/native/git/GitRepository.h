@@ -73,6 +73,9 @@ namespace fast_fs_hash {
     bool misplaced = false;  // core.worktree leads nowhere: git fails
     bool apart = false;  // a command that goes to top, from outside it, reads other settings than these
     std::shared_ptr<const GitSettings> entered;  // with apart, of the whole config alone: those
+    /** With entered: git diff's of the work tree, which reads the config where it starts, then the files from the top
+     *  (entered's place and xdgGit). */
+    std::shared_ptr<const GitSettings> diffed;
     bool reftable = false;  // the refs are in reftables
     std::optional<std::string> refs;  // a ref storage's folder with the work tree's refs, HEAD too; empty: git fails
     std::optional<std::string> listed;  // the folder that names, as git worktree takes it for every tree; empty too
@@ -217,11 +220,13 @@ namespace fast_fs_hash {
     /** openWhole() for a command that goes to the work tree's top first, from outside it: the settings git reads there
      *  (GitSettings::entered), where they are others; it may answer where the others fail. */
     std::shared_ptr<const GitSettings> openTree(GitConfigFiles files, uint16_t command) {
-      std::shared_ptr<const GitSettings> settings = this->open(files);
-      if (settings != nullptr && settings->entered != nullptr) {
-        settings = settings->entered;
-      }
-      return settings != nullptr && settings->opens(command) ? settings : nullptr;
+      return this->openAs_(files, command, &GitSettings::entered);
+    }
+
+    /** openWhole() for git diff with the work tree as a side: from outside it, the config read where git starts and the
+     *  files read from the top (GitSettings::diffed). */
+    std::shared_ptr<const GitSettings> openDiffTree(uint16_t command) {
+      return this->openAs_(GitConfigFiles::ALL, command, &GitSettings::diffed);
     }
 
     /** Whether git opens the repository and `command` takes its config, by `settings`, open()'s: where they leave a
@@ -276,6 +281,17 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** openWhole() of the settings `other` gives where it gives some. */
+    std::shared_ptr<const GitSettings> openAs_(
+      GitConfigFiles files, uint16_t command, std::shared_ptr<const GitSettings> GitSettings::* other
+    ) {
+      std::shared_ptr<const GitSettings> settings = this->open(files);
+      if (settings != nullptr && settings.get()->*other != nullptr) {
+        settings = settings.get()->*other;
+      }
+      return settings != nullptr && settings->opens(command) ? settings : nullptr;
+    }
+
     /** Whether one of the user's files is named from the folder git is in as it reads the config. */
     bool filesMove_() const {
       const auto moves = [](const std::string & path) {
@@ -416,8 +432,25 @@ namespace fast_fs_hash {
         settings->rules = std::make_shared<GitIgnoreRules>(
           settings->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
         );
+        if (settings->entered != nullptr) [[unlikely]] {
+          settings->diffed = this->diffed_(*settings);
+        }
       }
       return settings;
+    }
+
+    /** `settings`, with entered, as git diff of the work tree reads them: their config, read where git starts, and
+     *  entered's files, read once it went to the top. */
+    std::shared_ptr<const GitSettings> diffed_(const GitSettings & settings) const {
+      auto diffed = std::make_shared<GitSettings>(settings);
+      diffed->place = settings.entered->place;
+      diffed->xdgGit = settings.entered->xdgGit;
+      diffed->apart = false;
+      diffed->entered = nullptr;
+      diffed->rules = std::make_shared<GitIgnoreRules>(
+        diffed->xdgGit, diffed->spelled, diffed->place->commonDir, diffed->config, this->revalidate
+      );
+      return diffed;
     }
 
     /** Where core.worktree (`named`) puts the work tree, its links followed; empty where git fails: it goes there from

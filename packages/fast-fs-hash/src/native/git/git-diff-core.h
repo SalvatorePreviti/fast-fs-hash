@@ -105,6 +105,15 @@ namespace fast_fs_hash {
     return options.status ? GIT_STATUS : git_diff_command_(options.side);
   }
 
+  /** The settings of the whole config git diff of `side` reads, `command` git_diff_command_'s: with the work tree
+   *  as a side, from outside it, the config read where git starts and the files read from the top. */
+  inline std::shared_ptr<const GitSettings> git_diff_settings_(
+    GitRepository & repository, GitDiffSide side, uint16_t command
+  ) {
+    return side == GitDiffSide::WORK_TREE ? repository.openDiffTree(command)
+                                          : repository.openWhole(GitConfigFiles::ALL, command);
+  }
+
   /** HEAD's commit in hex into `oid`, empty before the first one; false where only git can tell. */
   inline bool git_head_(const GitSettings & settings, std::string & oid) {
     GitRefStore refs(settings);
@@ -360,15 +369,15 @@ namespace fast_fs_hash {
     if (otherAlgorithm != nullptr) {
       otherAlgorithm->assign(names.size(), true);
     }
-    // git reads the index's copy of a .gitattributes where it reads the index; between two revisions it reads none.
-    const bool indexed = options.side != GitDiffSide::REVISION;
-    const bool tree = objects.settings->hasTree();  // else git reads attributes of no folder (a bare repository)
-    if (indexed && (!tree || !objects.readIndex(repository, options.indexFile))) {
+    const std::shared_ptr<const GitSettings> settings =
+      git_diff_settings_(repository, options.side, git_diff_command_(options));
+    if (settings == nullptr) {
       return out;
     }
-    const std::shared_ptr<const GitSettings> settings =
-      repository.openWhole(GitConfigFiles::ALL, git_diff_command_(options));
-    if (settings == nullptr) {
+    // git reads the index's copy of a .gitattributes where it reads the index; between two revisions it reads none.
+    const bool indexed = options.side != GitDiffSide::REVISION;
+    const bool tree = settings->seesTree();  // else git reads attributes of no folder (a bare repository)
+    if (indexed && (!tree || !objects.readIndex(repository, options.indexFile))) {
       return out;
     }
     // A driver's diff.<name>.binary (true, false or auto: the content tells, as unset) and diff.<name>.algorithm,
@@ -773,8 +782,7 @@ namespace fast_fs_hash {
   /** The config git diff of `side` reads; nullopt where git fails at an entry (a value it refuses, an `:(optional)`
    *  path whose stat fails) or only git can tell (`~`, `%(prefix)/`). */
   inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository, GitDiffSide side) {
-    const std::shared_ptr<const GitSettings> settings =
-      repository.openWhole(GitConfigFiles::ALL, git_diff_command_(side));
+    const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, side, git_diff_command_(side));
     if (settings == nullptr) {
       return std::nullopt;
     }
@@ -867,7 +875,7 @@ namespace fast_fs_hash {
           return true;
         }
         if (!judge) {  // made for the first side that may stand
-          whole = repository.openWhole(GitConfigFiles::ALL, git_diff_command_(options));
+          whole = git_diff_settings_(repository, options.side, git_diff_command_(options));
           if (whole == nullptr) {
             return false;
           }

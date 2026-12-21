@@ -480,6 +480,36 @@ describe("GitRepository where the environment names the user's files by relative
     });
   });
 
+  it("diffs the work tree from outside it by the config read where git starts, and the files read from the top", async () => {
+    const { dir, git, top } = split();
+    cases.git(git, "config", "core.worktree", top);
+    const attributes = "h/.config/git/attributes";
+    cases.puts(dir, {
+      "h/.gitconfig": "[diff]\norderFile = order-1\n",
+      [attributes]: "d/x -diff\n",
+      "order-1": "f\ngone\nd/x\n",
+      "order-2": "gone\nd/x\nf\n",
+    });
+    cases.puts(top, {
+      f: "y\n",
+      "h/.gitconfig": "[diff]\norderFile = order-2\n",
+      [attributes]: "f -diff\n",
+      "order-1": "gone\nf\nd/x\n",
+      "order-2": "f\nd/x\ngone\n",
+    });
+    const asked = { root: dir, env: { ...cases.env, HOME: "h", XDG_CONFIG_HOME: undefined } };
+    const forms = [{ format: "name-only" }, { format: "numstat" }] as const;
+    // git diff reads the config before it goes to the top, and the files the config names once there
+    const [names, counts] = await cases.expectForms(git, {}, forms, asked);
+    expect(names).toBe("gone\0f\0d/x\0");
+    expect(counts).toBe("0\t1\tgone\0-\t-\tf\0" + "1\t1\td/x\0");
+    // git diff --cached goes to no top: all from where it starts
+    cases.git(dir, "add", "-u");
+    const [staged, stagedCounts] = await cases.expectForms(git, { to: INDEX }, forms, asked);
+    expect(staged).toBe("f\0gone\0d/x\0");
+    expect(stagedCounts).toBe("1\t1\tf\0" + "0\t1\tgone\0-\t-\td/x\0");
+  });
+
   it("takes a relative index from where it is asked to list it, from the top to look at the tree", async () => {
     const { dir, git, top } = split();
     cases.git(git, "config", "core.worktree", top);
@@ -579,6 +609,24 @@ describe("GitRepository where an include hangs on how git names the git director
       expect(says.map(String)).toEqual(["?? other\0", "?? new\0?? other\0"]); // there git takes no include
       const ours = [here, elsewhere].map((env) => cases.repository(link, env).changesSync());
       expect(ours.map(String)).toEqual(says.map(String));
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "takes the include of PWD's name for git diff of a work tree elsewhere, as it starts",
+    async () => {
+      const dir = cases.repo(FILES);
+      const top = `${dir}-top`;
+      const link = `${dir}-l`;
+      symlinkSync(dir, link);
+      cases.puts(top, FILES);
+      alter(top);
+      cases.puts(dir, { ".git/name": `[diff]\n\torderFile = ${dir}/.git/order\n`, ".git/order": "gone\nd/x\n" });
+      cases.git(dir, "config", `includeIf.gitdir:${link}/.path`, "name");
+      const asked = { root: link, env: { ...cases.env, PWD: link, GIT_WORK_TREE: top } };
+      // git status takes no include there, git diff reads its config before it goes
+      const [names] = await cases.expectForms(link, {}, [{ format: "name-only" }, { format: "numstat" }], asked);
+      expect(names).toBe("gone\0d/x\0");
     },
   );
 
@@ -937,6 +985,38 @@ describe("GitRepository where the environment names another repository's parts",
     }
   });
 
+  it("diffs the work tree a relative GIT_COMMON_DIR leaves by its config where git starts, the rest from the top", async () => {
+    const { own, other } = pair();
+    const above = dirname(own);
+    cases.puts(own, { f: "y\n", ".git/info/attributes": "d/x -diff\n", "order-1": "gone\nf\nd/x\n" });
+    cases.puts(other, { ".git/info/attributes": "f -diff\n", "order-2": "d/x\ngone\nf\n" });
+    cases.puts(above, { "order-1": "f\nd/x\ngone\n", "order-2": "gone\nf\nd/x\n" });
+    cases.git(own, "config", "diff.orderFile", "order-1");
+    cases.git(other, "config", "diff.orderFile", "order-2");
+    const env = {
+      ...cases.env,
+      GIT_DIR: `${own}/.git`,
+      GIT_WORK_TREE: own,
+      GIT_COMMON_DIR: `${basename(own)}/.git`,
+    };
+    const asked = { root: above, env };
+    const forms = [{ format: "name-only" }, { format: "numstat" }] as const;
+    // the config of the folder asked, the order file and info/attributes from the top, where there is none
+    const [names, counts] = await cases.expectForms(own, {}, forms, asked);
+    expect(names).toBe("gone\0f\0d/x\0");
+    expect(counts).toBe("0\t1\tgone\0" + "1\t1\tf\0" + "1\t1\td/x\0");
+    if (!isWindows) {
+      symlinkSync(other, `${own}/${basename(own)}`); // from the top: the other repository's
+      const [, moved] = await cases.expectForms(own, {}, forms, asked);
+      expect(moved).toBe("0\t1\tgone\0-\t-\tf\0" + "1\t1\td/x\0");
+    }
+    // git diff --cached goes to no top: all from the folder asked
+    cases.git(own, "add", "-u");
+    const [staged, stagedCounts] = await cases.expectForms(own, { to: INDEX }, forms, asked);
+    expect(staged).toBe("f\0d/x\0gone\0");
+    expect(stagedCounts).toBe("1\t1\tf\0-\t-\td/x\0" + "0\t1\tgone\0");
+  });
+
   it.runIf(gitIs(56)).each(["files", "reftable"])(
     "reads each work tree's own refs where git has them, whatever a ref storage of %s names",
     async (format) => {
@@ -1223,6 +1303,9 @@ describe("GitRepository where the environment names another repository's parts",
           expectNone(root, asked);
         }
       }
+      // git diff reads its config where it starts, where git crashes: only ours is asked
+      const from = cases.git(own, "rev-parse", "HEAD");
+      expect(cases.repository(root, { ...env, GIT_WORK_TREE: apart }).diffSync({ from })).toBeNull();
       // gone to a work tree elsewhere, git status has the directory's path: only it is asked of git there
       expect(await cases.expectChanges(root, undefined, { env: { ...env, GIT_WORK_TREE: apart } })).not.toEqual([]);
       // gone to a work tree above, git has the directory's whole path
