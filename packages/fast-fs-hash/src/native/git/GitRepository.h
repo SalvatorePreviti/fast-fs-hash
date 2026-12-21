@@ -530,10 +530,7 @@ namespace fast_fs_hash {
     /** The work tree of `gitDir` and `top` by their real paths, as a settings read finds them; the one JS is told of
      *  from then. */
     std::shared_ptr<GitWorkTree> workTreeOf_(const std::string & gitDir, const std::string & top) {
-      std::string realDir = git_real_folder_(gitDir);
-      std::string realTop = git_real_folder_(top);
-      std::shared_ptr<GitWorkTree> work =
-        GitWorkTree::of(realDir.empty() ? gitDir : std::move(realDir), realTop.empty() ? top : std::move(realTop));
+      std::shared_ptr<GitWorkTree> work = GitWorkTree::of(gitDir, top);
       std::shared_ptr<GitWorkTree> dropped;  // released past the lock
       const std::scoped_lock lock(this->objectsMutex_);
       dropped = std::exchange(this->work_, work);
@@ -720,8 +717,6 @@ namespace fast_fs_hash {
           config,
           this->held_,
           GitInIndex{},
-          false,
-          nullptr,
           settings->work != nullptr ? settings->work->folders(settings->work) : nullptr
         );
         if (settings->entered != nullptr) [[unlikely]] {
@@ -746,8 +741,6 @@ namespace fast_fs_hash {
         diffed->config,
         this->held_,
         GitInIndex{},
-        false,
-        nullptr,
         diffed->work != nullptr ? diffed->work->folders(diffed->work) : nullptr
       );
       return diffed;

@@ -247,6 +247,11 @@ namespace fast_fs_hash {
       this->backend_->onPresenceChanged(moved, false);  // the files the roots took or brought
     }
     this->checkTracked_(this->checkGitState_());
+    if (this->treesOwner_) {
+      if (KeptBytes kept = this->treesOwner_->keptBytes(); !kept.empty()) [[likely]] {  // else at the next check
+        this->tellKept_(std::move(kept));
+      }
+    }
   }
 
   inline void Watcher::takeSnapshots_(uint64_t seq, IWatchBackend * backend) {

@@ -1,0 +1,271 @@
+import { once } from "node:events";
+import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { Worker } from "node:worker_threads";
+
+import type { Watcher, WatchOptions } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
+import { describe, expect, it, onTestFinished } from "vite-plus/test";
+
+import { binding } from "../../../packages/fast-fs-hash/src/core/init-native";
+import { WATCH_BACKENDS } from "./_backends";
+import { buildRepo, git, GIT_ENV } from "./_git-repo";
+import { collect, FAST, freshDir, sleep, useWatchFolders, WINDOWS } from "./_watcher-kit";
+
+useWatchFolders();
+
+const OPTIONS = { ...FAST, gitignore: true, env: GIT_ENV } as const;
+
+function put(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+}
+
+/** A work tree with one commit, by its real path. */
+function repo(): string {
+  const dir = realpathSync(freshDir());
+  buildRepo(dir);
+  return dir;
+}
+
+/** A repository that takes what it read as it stays. */
+function keeping(root: string): GitRepository {
+  const repository = new GitRepository({ root, env: GIT_ENV, revalidate: false });
+  onTestFinished(() => repository.dispose());
+  return repository;
+}
+
+/** A watcher started, its baseline taken. */
+async function watching(options: WatchOptions): Promise<Watcher> {
+  const watcher = collect({ ...OPTIONS, ...options }).w;
+  await watcher.start().flush();
+  return watcher;
+}
+
+describe("a Watcher and the GitRepository objects on its work trees keep one set of ignore records", () => {
+  it.each(WATCH_BACKENDS)(
+    "has a revalidate: false repository read again the .gitignore an event told of: a folder's, the top's, a new one (%s)",
+    async (backend) => {
+      const dir = repo();
+      put(`${dir}/sub/.gitignore`, "*.one\n");
+      put(`${dir}/sub/deep/f.txt`, "f");
+      put(`${dir}/bare/f.txt`, "f");
+      const repository = keeping(dir);
+      await repository.untracked(); // lists bare/ with no .gitignore
+      const asked = ["sub/deep/x.one", "sub/deep/x.two", "bare/x.two", "x.top"].map((name) => join(dir, name));
+      const answers = () => repository.isIgnoredSync(asked);
+      expect(answers()).toEqual([true, false, false, false]);
+      const w = await watching({ backend, paths: [dir] });
+      put(`${dir}/sub/.gitignore`, "*.two\n# changed\n");
+      await w.flush();
+      expect(answers(), "a folder's").toEqual([false, true, false, false]);
+      put(`${dir}/bare/.gitignore`, "*.two\n");
+      await w.flush();
+      expect(answers(), "a new one").toEqual([false, true, true, false]);
+      put(`${dir}/.gitignore`, "*.top\n");
+      await w.flush();
+      expect(answers(), "the top's").toEqual([false, true, true, true]);
+      rmSync(`${dir}/sub/.gitignore`);
+      await w.flush();
+      expect(answers(), "one removed").toEqual([false, false, true, true]);
+    },
+  );
+
+  it("has it read again after more .gitignore changes than are listed one by one", async () => {
+    const dir = repo();
+    const count = 200;
+    for (let i = 0; i < count; ++i) {
+      put(`${dir}/d${i}/.gitignore`, "*.one\n");
+    }
+    const repository = keeping(dir);
+    const asked = Array.from({ length: count }, (_, i) => join(dir, `d${i}`, "x.two"));
+    expect(repository.isIgnoredSync(asked)).toEqual(asked.map(() => false));
+    const w = await watching({ paths: [dir] });
+    for (let i = 0; i < count; ++i) {
+      put(`${dir}/d${i}/.gitignore`, "*.two\n# changed\n");
+    }
+    await w.flush();
+    expect(repository.isIgnoredSync(asked)).toEqual(asked.map(() => true));
+  });
+
+  it("has it read again a .gitignore above the watched root, which the watcher's root check finds changed", async () => {
+    const dir = repo();
+    put(`${dir}/.gitignore`, "*.one\n");
+    put(`${dir}/sub/f.txt`, "f");
+    const repository = keeping(dir);
+    const asked = [`${dir}/sub/x.one`, `${dir}/sub/x.two`];
+    expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
+    await watching({ paths: [`${dir}/sub`] });
+    put(`${dir}/.gitignore`, "*.two\n# changed\n");
+    await expect.poll(() => repository.isIgnoredSync(asked)).toEqual([false, true]);
+  });
+
+  it("tells the nested repository's and the submodule's of a .gitignore in theirs", async () => {
+    const dir = repo();
+    const from = repo();
+    git(dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from, "module");
+    mkdirSync(`${dir}/nested`);
+    buildRepo(`${dir}/nested`);
+    const w = await watching({ paths: [dir] });
+    for (const name of ["module", "nested"]) {
+      const repository = keeping(join(dir, name));
+      const asked = [join(dir, name, "in/x.two")];
+      expect(repository.isIgnoredSync(asked), name).toEqual([false]);
+      put(join(dir, name, "in/.gitignore"), "*.two\n");
+      await w.flush();
+      expect(repository.isIgnoredSync(asked), name).toEqual([true]);
+    }
+  });
+
+  it.skipIf(WINDOWS)(
+    "shares them where the watcher's root is spelled through a link, and follows the link turned",
+    async () => {
+      const one = repo();
+      const two = repo();
+      put(`${one}/sub/.gitignore`, "*.one\n");
+      put(`${two}/sub/.gitignore`, "*.two\n");
+      const link = `${dirname(one)}/link`;
+      symlinkSync(one, link);
+      const [first, second] = [keeping(one), keeping(two)];
+      const asked = (dir: string) => [`${dir}/sub/x.one`, `${dir}/sub/x.two`, `${dir}/sub/x.new`];
+      expect(first.isIgnoredSync(asked(one))).toEqual([true, false, false]);
+      expect(second.isIgnoredSync(asked(two))).toEqual([false, true, false]);
+      const w = await watching({ paths: [link] });
+      const judged = () => asked(link).map((path) => w.isIgnored(path));
+      expect(judged()).toEqual([true, false, false]);
+      put(`${one}/sub/.gitignore`, "*.new\n# changed\n");
+      await w.flush();
+      expect(judged()).toEqual([false, false, true]);
+      expect(first.isIgnoredSync(asked(one))).toEqual([false, false, true]);
+      symlinkSync(two, `${link}-next`);
+      renameSync(`${link}-next`, link);
+      await expect.poll(judged).toEqual([false, true, false]);
+      put(`${two}/sub/.gitignore`, "*.one\n# changed\n");
+      await expect.poll(judged).toEqual([true, false, false]);
+      expect(second.isIgnoredSync(asked(two))).toEqual([true, false, false]);
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "has the repository ask still whether a folder the watcher listed is one: git goes past no link",
+    async () => {
+      const dir = repo();
+      put(`${dir}/sub/.gitignore`, "*.one\n");
+      await sleep(100); // its stamp tells it unchanged from the first read on
+      await watching({ paths: [dir] });
+      const repository = new GitRepository({ root: dir, env: GIT_ENV });
+      onTestFinished(() => repository.dispose());
+      expect(repository.isIgnoredSync([`${dir}/sub/x.one`])).toEqual([true]);
+      renameSync(`${dir}/sub`, `${dir}/moved`);
+      symlinkSync("moved", `${dir}/sub`);
+      expect(repository.isIgnoredSync([`${dir}/sub/x.one`])).toEqual([null]);
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "judges by the .gitignore of a linked folder it follows, where a repository goes past no link",
+    async () => {
+      const dir = repo();
+      put(`${dir}/sub/.gitignore`, "*.one\n");
+      symlinkSync("sub", `${dir}/link`);
+      await sleep(100);
+      const repository = keeping(dir);
+      const asked = `${dir}/link/x.one`;
+      expect(repository.isIgnoredSync([asked])).toEqual([null]);
+      const watcher = await watching({ paths: [dir], followSymlinks: true });
+      expect(watcher.isIgnored(asked)).toBe(true);
+      expect(repository.isIgnoredSync([asked])).toEqual([null]);
+    },
+  );
+
+  it("tells the repository of a worker thread, whose exit leaves the watcher's answers", async () => {
+    const dir = repo();
+    put(`${dir}/sub/.gitignore`, "*.one\n");
+    const w = await watching({ paths: [dir] });
+    const asked = [`${dir}/sub/x.one`, `${dir}/sub/x.two`];
+    const workerData = { mode: "git-ignored-kept", root: dir, env: { ...GIT_ENV }, asked };
+    const worker = new Worker(new URL("../_worker-thread-helper.mjs", import.meta.url), { workerData });
+    onTestFinished(() => void worker.terminate());
+    expect(await once(worker, "message")).toEqual([[true, false]]);
+    put(`${dir}/sub/.gitignore`, "*.two\n# changed\n");
+    await w.flush();
+    worker.postMessage("again");
+    expect(await once(worker, "message")).toEqual([[false, true]]);
+    await worker.terminate();
+    expect(asked.map((path) => w.isIgnored(path))).toEqual([false, true]);
+    put(`${dir}/sub/.gitignore`, "*.one\n");
+    await w.flush();
+    expect(asked.map((path) => w.isIgnored(path))).toEqual([true, false]);
+  });
+
+  it("stays right on each side when the other lets go or forgets; a closed watcher tells of nothing", async () => {
+    const dir = repo();
+    put(`${dir}/sub/.gitignore`, "*.one\n");
+    const asked = [`${dir}/sub/x.one`, `${dir}/sub/x.two`];
+    const w = await watching({ paths: [dir] });
+    const judged = () => asked.map((path) => w.isIgnored(path));
+    const gone = new GitRepository({ root: dir, env: GIT_ENV });
+    expect(gone.isIgnoredSync(asked)).toEqual([true, false]);
+    gone.clear();
+    expect(judged(), "after clear()").toEqual([true, false]);
+    gone.dispose();
+    put(`${dir}/sub/.gitignore`, "*.two\n# changed\n");
+    await w.flush();
+    expect(judged(), "after dispose()").toEqual([false, true]);
+    const repository = keeping(dir);
+    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+    await w.close();
+    put(`${dir}/sub/.gitignore`, "*.one\n");
+    expect(repository.isIgnoredSync(asked), "as read").toEqual([false, true]);
+    repository.clear();
+    expect(repository.isIgnoredSync(asked), "read again").toEqual([true, false]);
+  });
+
+  it("answers by a config changed under the watcher while a revalidate: false repository keeps the one it read", async () => {
+    const dir = repo();
+    put(`${dir}/ign`, "*.one\n");
+    const w = await watching({ paths: [dir] });
+    const repository = keeping(dir);
+    expect(repository.isIgnoredSync([`${dir}/x.one`])).toEqual([false]);
+    git(dir, "config", "core.excludesFile", `${dir}/ign`);
+    await expect.poll(() => w.isIgnored(`${dir}/x.one`)).toBe(true);
+    expect(repository.isIgnoredSync([`${dir}/x.one`])).toEqual([false]);
+  });
+});
+
+describe("the memory a Watcher tells JS of", () => {
+  setFlagsFromString("--expose-gc");
+  const collectGarbage: () => void = runInNewContext("gc");
+  const external = async () => {
+    for (let i = 0; i < 3; ++i) {
+      collectGarbage();
+      await sleep(1);
+    }
+    return binding.externalMemoryForTests();
+  };
+  const LINES = 20_000;
+  const near = (got: number, wanted: number, what: string) =>
+    expect(Math.abs(got - wanted), what).toBeLessThan(LINES * 20);
+
+  it("is its ignore records, once with a repository on the tree, given back at close", async () => {
+    const dir = repo();
+    put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    await sleep(100); // older than its first read by more than a tick, so that its stamp tells it unchanged
+    const before = await external();
+    const w = await watching({ paths: [dir] });
+    const one = await external();
+    expect(one - before, "told").toBeGreaterThan(LINES * 40);
+    const repository = new GitRepository({ root: dir, env: GIT_ENV });
+    expect(repository.isIgnoredSync([`${dir}/sub/name7`])).toEqual([true]);
+    near(await external(), one, "one copy with the repository's");
+    const second = await watching({ paths: [dir] });
+    near(await external(), one, "one copy with another watcher's");
+    await second.close();
+    await w.close();
+    near(await external(), one, "the repository holds them");
+    repository.dispose();
+    near(await external(), before, "given back with the last");
+  });
+});
