@@ -10,7 +10,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 
 const ROOT_DIR = resolve(import.meta.dirname, "..");
 
@@ -19,6 +20,8 @@ if (!process.stdout.isTTY) {
   process.env.NO_COLOR = "1";
 }
 
-const vitest = resolve(ROOT_DIR, "node_modules/vitest/vitest.mjs");
+// vitest's own command, as its package.json names it
+const manifest = createRequire(import.meta.url).resolve("vitest/package.json");
+const vitest = resolve(dirname(manifest), createRequire(import.meta.url)(manifest).bin.vitest);
 const run = spawnSync(process.execPath, [vitest, "run", ...process.argv.slice(2)], { cwd: ROOT_DIR, stdio: "inherit" });
 process.exit(run.status ?? 1);
