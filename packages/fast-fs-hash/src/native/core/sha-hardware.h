@@ -11,7 +11,9 @@
 
 #include <utility>
 
-#if defined(__aarch64__) || defined(_M_ARM64)
+// clang before 16 declares the ARM intrinsics only where the whole build targets them.
+#if (defined(__aarch64__) || defined(_M_ARM64)) && \
+  (defined(__ARM_FEATURE_SHA2) || !defined(__clang__) || __clang_major__ >= 16)
 #  define FSH_SHA_ARM 1
 #  include <arm_neon.h>
 #  if !defined(__ARM_FEATURE_SHA2) && (defined(__linux__) || defined(__FreeBSD__))
@@ -250,11 +252,6 @@ namespace fast_fs_hash {
       sha1_blocks_(state, data, count, std::make_index_sequence<20>{});
     }
   }
-
-#else
-
-  constexpr bool sha_hardware() noexcept { return false; }
-  inline void sha_hardware_blocks(bool, uint32_t *, const uint8_t *, size_t) noexcept {}
 
 #endif
 

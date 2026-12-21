@@ -68,9 +68,11 @@ namespace fast_fs_hash {
         this->blocks_(this->block_, 1);
         this->filled_ = 0;
       }
-      this->blocks_(bytes, length / 64);
-      bytes += length & ~size_t{63};
-      length &= 63;
+      if (length >= 64) {
+        this->blocks_(bytes, length / 64);
+        bytes += length & ~size_t{63};
+        length &= 63;
+      }
       std::memcpy(this->block_, bytes, length);
       this->filled_ = length;
     }
@@ -92,10 +94,12 @@ namespace fast_fs_hash {
    private:
     // NOLINTBEGIN(readability-identifier-length): FIPS 180-4's names for the words and working variables
     void blocks_(const uint8_t * data, size_t count) noexcept {
+#if defined(FSH_SHA_ARM) || defined(FSH_SHA_X86)
       if (sha_hardware()) [[likely]] {
         sha_hardware_blocks(this->sha256_, this->state_, data, count);
         return;
       }
+#endif
       for (; count != 0; --count, data += 64) {
         if (this->sha256_) {
           this->compress256_(data);
