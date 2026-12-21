@@ -71,8 +71,8 @@ namespace fast_fs_hash {
     std::string composed;  // top as git compares it to a path asked; this and the next of every entry's read
     std::string spelled;  // top as the folder asked spells it, or itself
     bool misplaced = false;  // core.worktree leads nowhere: git fails
-    std::shared_ptr<const GitSettings>
-      entered;  // the settings a command that goes to top from outside reads, if others
+    bool apart = false;  // a command that goes to top, from outside it, reads other settings than these
+    std::shared_ptr<const GitSettings> entered;  // with apart, of the whole config alone: those
     bool reftable = false;  // the refs are in reftables
     std::optional<std::string> refs;  // a ref storage's folder with the work tree's refs, HEAD too; empty: git fails
     std::optional<std::string> listed;  // the folder that names, as git worktree takes it for every tree; empty too
@@ -138,7 +138,7 @@ namespace fast_fs_hash {
     }
 
     /** Whether there is a work tree to look into, by this config. */
-    bool hasTree() const noexcept { return this->seesTree() && this->entered == nullptr; }
+    bool hasTree() const noexcept { return this->seesTree() && !this->apart; }
 
     /** Whether there is a work tree, for git ls-files, which reads the config and the excludes before it goes there. */
     bool seesTree() const noexcept { return !this->top.empty() && !this->gone; }
@@ -403,8 +403,11 @@ namespace fast_fs_hash {
         (settings->entries.entersApart || settings->nameless || this->movesIn_(place, settings->top, settings->reads))
       ) [[unlikely]] {
         // A command that goes there reads all again, each relative path from there
-        settings->entered = this->read_(this->enter_(place, settings->top, settings->reads), files, known, true);
-        settings->reads.add(settings->entered->reads);
+        settings->apart = true;
+        if (files == GitConfigFiles::ALL) {  // the one openTree asks for
+          settings->entered = this->read_(this->enter_(place, settings->top, settings->reads), files, known, true);
+          settings->reads.add(settings->entered->reads);
+        }
       }
       if (files == GitConfigFiles::ALL) {
         settings->composed = settings->top;

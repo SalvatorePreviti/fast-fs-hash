@@ -471,6 +471,9 @@ describe("GitRepository where the environment names the user's files by relative
     expect(changes).toContain("?? by-start");
     expect(changes).not.toContain("?? by-top");
     expect(repository.statusSync([`${top}/f`])).toEqual(["clean"]);
+    const modes = await cases.attributes(dir, [`${top}/f`], "builtin_objectmode", env);
+    expect(modes).toEqual(["100644"]);
+    expect(repository.attributeSync([`${top}/f`], "builtin_objectmode")).toEqual(modes);
     expect(await cases.expectPlaced(dir, [`${top}/by-top`, `${top}/f`], env)).toEqual({
       [`${top}/by-top`]: [true, "unspecified", "ignored"],
       [`${top}/f`]: [false, "top", "clean"],
