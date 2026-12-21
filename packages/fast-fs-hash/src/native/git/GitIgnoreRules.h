@@ -300,22 +300,17 @@ namespace fast_fs_hash {
       }
     }
 
-    /** The lines of `path`: none of a file not there or that may not be read, as git, which fails on a folder named
-     *  for rules, but not on a .gitignore (`noFollow`) that is one; `told` cleared where a read fails. */
+    /** The rules of `path` (git_rules_file_), `told` cleared where git dies on it or only git can tell. */
     static std::shared_ptr<const IgnoreRules> rules_(
       GitFolderFiles & files, const std::string & path, bool noFollow, bool & told
     ) {
       std::string text;
-      const GitFileRead got = files.reads.read(path, text, noFollow);
-      if (got == GitFileRead::OTHER && git_stamp_(path, noFollow, !noFollow).present) [[unlikely]] {
-        files.failed = true;
-        told = false;
-      }
-      if (got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE) [[unlikely]] {
-        told = told && noFollow;  // one that is no .gitignore ends git
-        return nullptr;
-      }
-      return got == GitFileRead::READ ? git_parse_rules_(text) : nullptr;
+      GitFileStamp stamp;
+      const GitFileRead got = files.reads.read(path, text, noFollow, &stamp);
+      GitRulesFile read = git_rules_file_(got, text, stamp, path, noFollow);
+      files.failed = files.failed || read.failed;
+      told = told && !read.failed && !read.refused;
+      return std::move(read.rules);
     }
 
     // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members): the repository's and its settings', which own
