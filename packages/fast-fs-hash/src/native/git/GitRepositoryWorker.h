@@ -16,11 +16,13 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <array>
 #include <utility>
 
 namespace fast_fs_hash {
 
-  /** What an environment told V8 of an objects store several of its repositories read (GitKeptObjects::held). */
+  /** What an environment told V8 of a state several of its repositories read (GitKeptObjects::held, GitWorkTree::held).
+   */
   struct GitSharedTold {
     std::shared_ptr<std::atomic<int64_t>> held;  // kept alive while told, so its address names it alone
     size_t holders = 0;
@@ -34,23 +36,27 @@ namespace fast_fs_hash {
     return told;
   }
 
-  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange) and in what its
-   *  objects store keeps, told once for every repository of the environment reading it; `last`: as its last
-   *  reference goes. */
+  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange) and in what the
+   *  objects store and the work tree it reads keep, each told once for every repository of the environment reading
+   *  it; `last`: as its last reference goes. */
   inline void git_report_held_(Napi::Env env, GitRepository & repository, bool last = false) {
     int64_t change = repository.heldChange(last);
-    std::shared_ptr<std::atomic<int64_t>> now = last ? nullptr : repository.objectsHeld();
-    std::shared_ptr<std::atomic<int64_t>> & told = repository.toldObjects;
+    const std::array<std::shared_ptr<std::atomic<int64_t>>, 2> now =
+      last ? std::array<std::shared_ptr<std::atomic<int64_t>>, 2>{} : repository.sharedHeld();
     auto & table = git_shared_told_();
-    // The store's count as now, whoever leaves it: a clear() empties it for its other holders too
+    // The state's count as now, whoever leaves it: a clear() empties it for its other holders too
     const auto settle = [&](GitSharedTold & entry) {
       const int64_t held = entry.held->load(std::memory_order_relaxed);
       change += held - std::exchange(entry.told, held);
     };
-    if (told != nullptr) {
-      settle(table.find({env, told.get()})->second);
-    }
-    if (told != now) {
+    for (size_t i = 0; i < now.size(); ++i) {
+      std::shared_ptr<std::atomic<int64_t>> & told = repository.toldShared[i];
+      if (told != nullptr) {
+        settle(table.find({env, told.get()})->second);
+      }
+      if (told == now[i]) {
+        continue;
+      }
       if (told != nullptr) {
         const auto it = table.find({env, told.get()});
         if (--it->second.holders == 0) {
@@ -58,7 +64,7 @@ namespace fast_fs_hash {
           table.erase(it);
         }
       }
-      told = std::move(now);
+      told = now[i];
       if (told != nullptr) {
         GitSharedTold & entry = table.try_emplace({env, told.get()}, GitSharedTold{.held = told}).first->second;
         ++entry.holders;

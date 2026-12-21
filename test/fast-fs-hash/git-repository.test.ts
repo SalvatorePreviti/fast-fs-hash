@@ -1104,8 +1104,11 @@ describe("GitRepository: the ignore rules it keeps", () => {
           const status = theirs ? "ignored" : "untracked";
           expect(checking.statusSync([asked], { ignored: true }), String(text)).toEqual([status]);
         }
-        for (const [keeping, path] of keepers) {
+        // A clear() of one forgets for every object on the work tree: both, then each reads
+        for (const [keeping] of keepers) {
           keeping.clear();
+        }
+        for (const [keeping, path] of keepers) {
           expect(keeping.isIgnoredSync([path]), String(text)).toEqual([theirs]);
         }
       }
@@ -1468,6 +1471,144 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
   },
 );
 
+describe.runIf(process.platform === "darwin" || process.platform === "linux")(
+  "the work tree GitRepository objects share: one index and ignore records per work tree, in the process",
+  () => {
+    /** A work tree whose index is kept once read unchanged twice; `ask` reads it and its ignore rules, the index mapped
+     *  where its work tree keeps it. */
+    function tree(name: string) {
+      const dir = realpathSync(mkdirSync(`${TMP_DIR}/${name}`, { recursive: true }) ?? `${TMP_DIR}/${name}`);
+      git(dir, "init", "-q");
+      writeFileSync(`${dir}/a`, "1\n");
+      mkdirSync(`${dir}/sub`);
+      writeFileSync(`${dir}/sub/.gitignore`, "*.log\n");
+      git(dir, "add", ".");
+      git(dir, "commit", "-qm", "one");
+      const index = `${dir}/.git/index`;
+      const ask = (repository: GitRepository) => {
+        expect(repository.statusSync([`${dir}/a`])).toEqual(["clean"]);
+        expect(repository.isIgnoredSync([`${dir}/sub/x.log`, `${dir}/sub/x.txt`])).toEqual([true, false]);
+      };
+      return { dir, index, ask };
+    }
+
+    it("is one for two objects on one path, and goes with the last of them", () => {
+      const { dir, index, ask } = tree("work-one-path");
+      const first = new GitRepository({ root: dir, env: ENV });
+      const second = new GitRepository({ root: dir, env: ENV });
+      for (let i = 0; i < 3; ++i) {
+        ask(first);
+        ask(second);
+      }
+      expect(mapped([index])).toEqual([1]);
+      first.dispose();
+      ask(second);
+      expect(mapped([index])).toEqual([1]);
+      second.dispose();
+      expect(mapped([index])).toEqual([0]);
+    });
+
+    it("is one for a path spelled through a link, a folder below and another HOME; a linked work tree's is its own", () => {
+      const { dir, index, ask } = tree("work-spellings");
+      const link = `${TMP_DIR}/work-spellings-link`;
+      symlinkSync(dir, link);
+      const linked = `${TMP_DIR}/work-spellings-tree`;
+      git(dir, "worktree", "add", "-q", "--detach", linked);
+      const roots = [
+        { root: dir, env: ENV },
+        { root: link, env: ENV },
+        { root: `${dir}/sub`, env: ENV },
+        { root: dir, env: { ...ENV, HOME: `${dir}/sub` } },
+      ];
+      const repositories = roots.map((options) => new GitRepository(options));
+      const other = new GitRepository({ root: linked, env: ENV });
+      const linkedIndex = `${dir}/.git/worktrees/work-spellings-tree/index`;
+      for (let i = 0; i < 3; ++i) {
+        repositories.forEach(ask);
+        expect(other.statusSync([`${linked}/a`])).toEqual(["clean"]);
+      }
+      expect(mapped([index, linkedIndex])).toEqual([1, 1]);
+    });
+
+    it("is emptied by clear() for every object on it", () => {
+      const { dir, index, ask } = tree("work-clear");
+      const first = new GitRepository({ root: dir, env: ENV });
+      const second = new GitRepository({ root: dir, env: ENV });
+      for (let i = 0; i < 3; ++i) {
+        ask(first);
+        ask(second);
+      }
+      first.clear();
+      expect(mapped([index])).toEqual([0]);
+      for (let i = 0; i < 3; ++i) {
+        ask(second);
+      }
+      expect(mapped([index])).toEqual([1]);
+    });
+
+    it("is one for a worker thread and the main thread, and outlives the worker", async () => {
+      const { dir, index, ask } = tree("work-worker");
+      const main = new GitRepository({ root: dir, env: ENV });
+      for (let i = 0; i < 3; ++i) {
+        ask(main);
+      }
+      const workerData = { mode: "git-work-tree", root: dir, env: ENV };
+      const worker = new Worker(new URL("./_worker-thread-helper.mjs", import.meta.url), { workerData });
+      onTestFinished(() => void worker.terminate());
+      expect(await once(worker, "message")).toEqual([[["clean"], [true, false]]]);
+      expect(mapped([index])).toEqual([1]);
+      expect(await worker.terminate()).toBe(1);
+      ask(main);
+      expect(mapped([index])).toEqual([1]);
+    });
+
+    it("answers by the work tree the link asked names now: turned to another, or to its tree moved", () => {
+      const named = (name: string, rule: string) => {
+        const dir = tree(name).dir;
+        writeFileSync(`${dir}/sub/.gitignore`, rule);
+        return dir;
+      };
+      const one = named("work-turned-one", "*.log\n");
+      const two = named("work-turned-two", "*.txt\n");
+      const link = `${TMP_DIR}/work-turned-link`;
+      symlinkSync(one, link, "junction");
+      const repository = new GitRepository({ root: link, env: ENV });
+      const ignored = () => repository.isIgnoredSync([`${link}/sub/x.log`, `${link}/sub/x.txt`]);
+      for (let i = 0; i < 3; ++i) {
+        expect(ignored()).toEqual([true, false]);
+      }
+      rmSync(link);
+      symlinkSync(two, link, "junction");
+      expect(ignored()).toEqual([false, true]);
+      // The tree moved, its link following it, another tree made where it was
+      renameSync(two, `${two}-moved`);
+      rmSync(link);
+      symlinkSync(`${two}-moved`, link, "junction");
+      named("work-turned-two", "*.log\n");
+      expect(ignored()).toEqual([false, true]);
+    });
+
+    it("has each revalidating object read an edit of a .gitignore the other read, one kept as read at clear()", () => {
+      const dir = tree("work-edit").dir;
+      const first = new GitRepository({ root: dir, env: ENV });
+      const second = new GitRepository({ root: dir, env: ENV });
+      const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
+      const ignored = (repository: GitRepository) => repository.isIgnoredSync([`${dir}/sub/x.log`, `${dir}/sub/x.txt`]);
+      for (let i = 0; i < 3; ++i) {
+        for (const repository of [first, second, kept]) {
+          expect(ignored(repository)).toEqual([true, false]);
+        }
+      }
+      writeFileSync(`${dir}/sub/.gitignore`, "*.txt\n");
+      expect(ignored(first)).toEqual([false, true]);
+      expect(ignored(second)).toEqual([false, true]);
+      expect(ignored(kept), "as read").toEqual([true, false]);
+      first.clear(); // forgets for every object on the work tree
+      expect(ignored(kept), "at another's clear()").toEqual([false, true]);
+    });
+  },
+);
+
 describe("GitRepository.dispose", () => {
   const DISPOSED = /^GitRepository is disposed$/;
 
@@ -1661,6 +1802,40 @@ describe("GitRepository: the memory it tells the GC of", () => {
     near(await external(), one, "told once for both");
     first.dispose();
     near(await external(), one, "held by the second");
+    second.dispose();
+    near(await external(), before, "given back with the last");
+  });
+
+  it("tells of the index and ignore records two objects on one work tree share once, gives them back with the last", async () => {
+    const dir = repo();
+    const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
+    for (const folder of folders) {
+      put(`${dir}/${folder}/.gitignore`, Array.from({ length: 20 }, (_, i) => `*.${folder}-${i}\n`).join(""));
+    }
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "ignoring");
+    const ask = (repository: GitRepository) => {
+      expect(repository.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
+        folders.map(() => true),
+      );
+      expect(repository.statusSync([`${dir}/${folders[0]}/.gitignore`])).toEqual(["clean"]);
+    };
+    const before = await external();
+    const first = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      ask(first);
+    }
+    const one = await external();
+    // A folder's record holds its 20 patterns: 20 IgnorePattern at least
+    expect(one - before, "told when kept").toBeGreaterThanOrEqual(folders.length * 20 * 32);
+    const second = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      ask(second);
+    }
+    const two = await external();
+    // Each object's own: its folders' frames and keys, a fraction of the records they share
+    expect(two - one, "the second's own").toBeLessThan((one - before) / 2);
+    first.dispose();
     second.dispose();
     near(await external(), before, "given back with the last");
   });

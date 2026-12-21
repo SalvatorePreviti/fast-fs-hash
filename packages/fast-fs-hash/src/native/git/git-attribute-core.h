@@ -706,7 +706,9 @@ namespace fast_fs_hash {
     const auto keep = [](std::string_view file, uint32_t mode) {
       return mode == GIT_MODE_FOLDER || file.ends_with(".gitattributes");
     };
-    if (path.empty() || !index.read(repository.index(path), settings->place->gitDir, settings->oidSize(), keep)) {
+    if (
+      path.empty() || !index.read(repository.index(*settings, path), settings->place->gitDir, settings->oidSize(), keep)
+    ) {
       return;  // an index it cannot read
     }
     std::string composed = bare ? git_realpath_(settings->place->gitDir) : settings->composed;

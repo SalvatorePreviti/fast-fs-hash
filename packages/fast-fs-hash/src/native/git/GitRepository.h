@@ -15,6 +15,7 @@
 #include "git/git-config-files.h"
 #include "git/git-damage.h"
 #include "git/git-owner.h"
+#include "git/git-work-tree.h"
 #include "git/git-files.h"
 
 #include <algorithm>
@@ -90,6 +91,7 @@ namespace fast_fs_hash {
     std::string tree;  // with refs: what git calls a linked work tree's git directory there
     std::string xdgGit;  // GitRepository's, as git opens it
     std::shared_ptr<GitIgnoreRules> rules;  // of every entry's read with a work tree
+    std::shared_ptr<GitWorkTree> work;  // with a work tree: what every repository on it keeps of it
     GitReads reads;
 
     /** Whether git opens the repository, and `command` (GIT_STATUS and the like) takes its config, as far as this read
@@ -333,27 +335,34 @@ namespace fast_fs_hash {
       return this->objectsOf_(folders, oidSize)->packs(relist);
     }
 
-    /** The count of the bytes kept by the objects store it reads, which JS is told of once per environment; null before
-     *  a call read one. */
-    std::shared_ptr<std::atomic<int64_t>> objectsHeld() {
+    /** The counts of the bytes kept by the objects store and the work tree it reads, which JS is told of once per
+     *  environment; null before a call read one. */
+    std::array<std::shared_ptr<std::atomic<int64_t>>, 2> sharedHeld() {
       const std::scoped_lock lock(this->objectsMutex_);
-      return this->objects_ != nullptr ? this->objects_->held : nullptr;
+      return {
+        this->objects_ != nullptr ? this->objects_->held : nullptr, this->work_ != nullptr ? this->work_->held : nullptr
+      };
     }
 
-    /** Has the objects store it reads forget what it keeps, for every repository reading it. */
-    void clearObjects() {
+    /** Has the objects store and the work tree it reads forget what they keep, for every repository reading them. */
+    void clearShared() {
       std::shared_ptr<GitKeptObjects> objects;
+      std::shared_ptr<GitWorkTree> work;
       {
         const std::scoped_lock lock(this->objectsMutex_);
         objects = this->objects_;
+        work = this->work_;
       }
       if (objects != nullptr) {
         objects->clear();
       }
+      if (work != nullptr) {
+        work->clear();
+      }
     }
 
-    // JS's thread alone: the objectsHeld() it was last told of as a holder (git_report_held_)
-    std::shared_ptr<std::atomic<int64_t>> toldObjects;
+    // JS's thread alone: the sharedHeld() it was last told of as a holder (git_report_held_)
+    std::array<std::shared_ptr<std::atomic<int64_t>>, 2> toldShared;
 
     /** The change in the bytes kept (held_) since the last time it was asked, which JS is told of; JS's thread alone
      *  asks. `last`: none after, as the handle is disposed or gone, and all it told given back. */
@@ -367,31 +376,22 @@ namespace fast_fs_hash {
       return change;
     }
 
-    /** The index at `path`, indexFile()'s, read at each call (`revalidate` or not): its bytes are taken again while the
-     *  file has their stamp. Kept as commitGraph() keeps one, once seen unchanged from one call to the next; Windows
-     *  reads one per call (GitIndexBytes). */
-    std::shared_ptr<const GitIndexFile> index(const std::string & path) {
-#ifdef _WIN32
-      return std::make_shared<const GitIndexFile>(path);
-#else
-      std::shared_ptr<const GitIndexFile> kept;
-      {
-        const std::scoped_lock lock(this->indexMutex_);
-        kept = this->index_;
+    /** The index at `path`, indexFile()'s for `settings`, read at each call (`revalidate` or not), kept by
+     * GitKeptIndex's rule: the work tree's, shared, where `path` is its git directory's own, else this repository's. */
+    std::shared_ptr<const GitIndexFile> index(const GitSettings & settings, const std::string & path) {
+      const std::string & gitDir = settings.place->gitDir;
+      if (
+        settings.work == nullptr || path.size() != gitDir.size() + 6 || !path.starts_with(gitDir) ||
+        !path.ends_with("/index")
+      ) {
+        return this->index_.get(path, this->held_);
       }
-      if (kept != nullptr && kept->path == path && git_stamp_(path, false) == kept->stamp) {
-        return kept;
-      }
-      auto file = std::make_shared<const GitIndexFile>(path);
-      std::shared_ptr<const GitIndexFile> dropped;  // released past the lock
-      const std::scoped_lock lock(this->indexMutex_);
-      const uint64_t seen = std::exchange(this->indexSeen_, git_stamp_key_(0, file->stamp));
-      dropped = std::exchange(this->index_, seen == this->indexSeen_ && file->bytes.size() != 0 ? file : nullptr);
-      if (this->index_ == file) {
-        file->keep(this->held_);
+      std::shared_ptr<const GitIndexFile> file = settings.work->index(path);
+      if (file->path != path) [[unlikely]] {
+        // Read by another repository naming it otherwise: a damage report names it as this one does
+        git_spelled_(std::make_shared<const GitSpelling>(GitSpelling{.asked = {path}, .real = {file->path}}));
       }
       return file;
-#endif
     }
 
     /** The commondir texts of the linked work trees' records, as the last worktrees() read them. */
@@ -462,6 +462,19 @@ namespace fast_fs_hash {
       const int64_t bytes = slot.part == nullptr ? 0 : bytesOf_(*slot.part);
       this->held_->fetch_add(bytes - std::exchange(slot.bytes, bytes), std::memory_order_relaxed);
       return part;
+    }
+
+    /** The work tree of `gitDir` and `top` by their real paths, as a settings read finds them; the one JS is told of
+     *  from then. */
+    std::shared_ptr<GitWorkTree> workTreeOf_(const std::string & gitDir, const std::string & top) {
+      std::string realDir = git_real_folder_(gitDir);
+      std::string realTop = git_real_folder_(top);
+      std::shared_ptr<GitWorkTree> work =
+        GitWorkTree::of(realDir.empty() ? gitDir : std::move(realDir), realTop.empty() ? top : std::move(realTop));
+      std::shared_ptr<GitWorkTree> dropped;  // released past the lock
+      const std::scoped_lock lock(this->objectsMutex_);
+      dropped = std::exchange(this->work_, work);
+      return work;
     }
 
     /** The store of the objects `folders`, as `oidSize` reads them: the one held while each folder asked, and its real
@@ -631,8 +644,20 @@ namespace fast_fs_hash {
         settings->composed = settings->top;
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
         settings->spelled = this->spell_(settings->top, settings->composed, *settings, settings->reads);
+        if (!settings->top.empty()) {
+          settings->work = this->workTreeOf_(place.gitDir, settings->top);
+        }
         settings->rules = std::make_shared<GitIgnoreRules>(
-          settings->xdgGit, settings->spelled, place.commonDir, config, this->revalidate, this->held_
+          settings->xdgGit,
+          settings->spelled,
+          place.commonDir,
+          config,
+          this->revalidate,
+          this->held_,
+          GitInIndex{},
+          false,
+          nullptr,
+          settings->work != nullptr ? settings->work->folders(settings->work) : nullptr
         );
         if (settings->entered != nullptr) [[unlikely]] {
           settings->diffed = this->diffed_(*settings);
@@ -650,7 +675,16 @@ namespace fast_fs_hash {
       diffed->apart = false;
       diffed->entered = nullptr;
       diffed->rules = std::make_shared<GitIgnoreRules>(
-        diffed->xdgGit, diffed->spelled, diffed->place->commonDir, diffed->config, this->revalidate, this->held_
+        diffed->xdgGit,
+        diffed->spelled,
+        diffed->place->commonDir,
+        diffed->config,
+        this->revalidate,
+        this->held_,
+        GitInIndex{},
+        false,
+        nullptr,
+        diffed->work != nullptr ? diffed->work->folders(diffed->work) : nullptr
       );
       return diffed;
     }
@@ -1014,10 +1048,9 @@ namespace fast_fs_hash {
     std::mutex keptMutex_;  // the two below
     GitFileStamp unreplacing_;
     std::shared_ptr<const GitKeptTexts> recordCommonDirs_ = std::make_shared<const GitKeptTexts>();
-    std::mutex indexMutex_;  // the two below
-    std::shared_ptr<const GitIndexFile> index_;
-    uint64_t indexSeen_ = 0;  // git_stamp_key_ of the last bytes read
-    std::mutex objectsMutex_;  // the two below
+    GitKeptIndex index_;  // of an index file not its work tree's own (GIT_INDEX_FILE)
+    std::mutex objectsMutex_;  // the four below
+    std::shared_ptr<GitWorkTree> work_;  // the work tree of the last settings read with one: the one JS is told of
     std::shared_ptr<GitKeptObjects> objects_;  // the store of the folders the last call asked
     std::shared_ptr<const GitSpelling> objectsSpelled_;  // those folders, and objects_->folders, their real paths then
     std::vector<GitFileStamp> objectsNamed_;  // the folder each asked named then

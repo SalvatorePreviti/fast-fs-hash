@@ -423,7 +423,7 @@ namespace fast_fs_hash {
     const bool held = handle != nullptr && *handle != nullptr;
     if (held) {
       if (arg_true_(info[1])) {
-        (*handle)->clearObjects();
+        (*handle)->clearShared();
       }
       git_release_(env, *handle);
     }

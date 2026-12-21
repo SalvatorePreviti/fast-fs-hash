@@ -692,9 +692,12 @@ disposing again does nothing. `clear()` lets go the same way.
 The packs and the commit-graph of an objects store, and the commits read from them, are kept once for the process:
 every `GitRepository` reading the same objects folders (alternates included), in any thread, shares them, by whatever
 path it was asked, from a linked work tree too. They are kept while one of those objects or a call holds them, told
-to the GC once in each thread, and `clear()` on any of those objects forgets them for all.
+to the GC once in each thread, and `clear()` on any of those objects forgets them for all. The same holds for a work
+tree's index and the ignore rules of its folders below the top: every `GitRepository` on that work tree (by its git
+directory and top), from any folder in it or any environment, shares them.
 
-With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment:
+With `revalidate: false` nothing kept is checked until `clear()` (its own, or another object's on the same work tree),
+for many questions on one moment:
 
 ```ts
 const moment = new GitRepository({ root: "/repo", revalidate: false });

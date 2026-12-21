@@ -43,6 +43,18 @@ if (!isMainThread && parentPort && workerData) {
     }
     parentPort.postMessage(read);
     setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "git-work-tree") {
+    // Reads the work tree of a repository the parent keeps too, then holds it until terminated.
+    const repository = new GitRepository({ root: workerData.root, env: workerData.env });
+    let read = null;
+    for (let i = 0; i < 3; ++i) {
+      read = [
+        repository.statusSync([`${workerData.root}/a`]),
+        repository.isIgnoredSync([`${workerData.root}/sub/x.log`, `${workerData.root}/sub/x.txt`]),
+      ];
+    }
+    parentPort.postMessage(read);
+    setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "git-told") {
     // What this thread's V8 is told of one walk of a repository: what its objects store keeps, kept by another thread
     // Read with the garbage collected, as the answer's own buffer is told of too
