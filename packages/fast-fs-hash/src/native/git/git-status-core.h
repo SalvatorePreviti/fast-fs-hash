@@ -790,6 +790,12 @@ namespace fast_fs_hash {
       if (this->compares && !by.pointer && !moves && !racy) {
         return GIT_STATUS_CLEAN;  // no program is started where git starts none, for a rewrite in the same second too
       }
+      // git status refreshes the index first: it hashes a file whose stat moved but for its size (ie_modified,
+      // ce_compare_data), and fails there on a core.bigFileThreshold it cannot read, once it opened it
+      if (this->as_ == As::DIFF && moves && !otherSize && this->hashFails_(st, by) && !this->unopens_(path, st)) {
+        this->unhashable = true;
+        return GIT_STATUS_UNKNOWN;
+      }
       const auto modified = [&](const uint8_t * old) {  // empty to git diff, whatever the filter makes of it
         this->touched = st.size == 0 && !st.link && git_is_empty_blob_(old, oidSize);
         return GIT_STATUS_MODIFIED;
