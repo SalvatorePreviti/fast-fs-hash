@@ -73,6 +73,57 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     },
   );
 
+  it("has it read again what lies in a folder made since it was asked about: none there then, or a link", async () => {
+    const dir = repo();
+    const names = WINDOWS ? ["none"] : ["none", "link"]; // git for Windows takes a link to nothing for none
+    if (!WINDOWS) {
+      symlinkSync("nowhere", `${dir}/link`);
+    }
+    const repository = keeping(dir);
+    const asked = names.flatMap((name) => [join(dir, name, "in/x.two"), join(dir, name, "other/x.two")]);
+    expect(repository.isIgnoredSync(asked)).not.toContain(true);
+    const w = await watching({ paths: [dir] });
+    rmSync(`${dir}/link`, { force: true });
+    for (const name of names) {
+      put(`${dir}/${name}/other/f.txt`, "f");
+      put(`${dir}/${name}/in/.gitignore`, "*.two\n");
+    }
+    await w.flush();
+    expect(repository.isIgnoredSync(asked)).toEqual(names.flatMap(() => [true, false]));
+  });
+
+  it.runIf(process.platform === "darwin")("tells of a folder whose name the disk holds decomposed", async () => {
+    const dir = repo();
+    const folder = `${dir}/${"é".normalize("NFD")}`;
+    put(`${folder}/.gitignore`, "*.one\n");
+    const repository = keeping(dir);
+    const asked = [`${folder}/x.one`, `${folder}/x.two`];
+    expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
+    const w = await watching({ paths: [dir] });
+    put(`${folder}/.gitignore`, "*.two\n# changed\n");
+    await w.flush();
+    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+  });
+
+  it.each([
+    ["the file core.excludesFile names", "ign"],
+    ["info/exclude", ".git/info/exclude"],
+    ["a .gitignore the rules ignore", "sub/.gitignore"],
+  ])("has it read again %s, which the watcher's root check finds changed", async (_, name) => {
+    const dir = repo();
+    git(dir, "config", "core.excludesFile", `${dir}/ign`);
+    put(`${dir}/.gitignore`, "/sub/.gitignore\n");
+    put(join(dir, name), "*.one\n");
+    put(`${dir}/sub/f.txt`, "f");
+    const repository = keeping(dir);
+    const asked = [`${dir}/sub/x.one`, `${dir}/sub/x.two`];
+    expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
+    const w = await watching({ paths: [dir] });
+    put(join(dir, name), "*.two\n# changed\n");
+    await expect.poll(() => asked.map((path) => w.isIgnored(path))).toEqual([false, true]);
+    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+  });
+
   it("has it read again after more .gitignore changes than are listed one by one", async () => {
     const dir = repo();
     const count = 200;
@@ -180,6 +231,32 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     },
   );
 
+  it.skipIf(WINDOWS)("tells the tree a link leads to once it took the place of the top's own folder", async () => {
+    const dir = repo();
+    const moved = `${dir}-moved`;
+    mkdirSync(`${dir}/nested`);
+    buildRepo(`${dir}/nested`);
+    const names = ["sub", "nested/in"];
+    for (const name of names) {
+      put(join(dir, name, ".gitignore"), "*.one\n");
+    }
+    const w = await watching({ paths: [dir], backend: "poll" });
+    renameSync(dir, moved);
+    symlinkSync(moved, dir);
+    const answers = names.map((name) => {
+      const repository = keeping(dirname(join(moved, name)));
+      const asked = [join(moved, name, "x.one"), join(moved, name, "x.two")];
+      return () => repository.isIgnoredSync(asked);
+    });
+    expect(answers.map((ask) => ask())).toEqual(names.map(() => [true, false]));
+    await sleep(700); // past a root check
+    for (const name of names) {
+      put(join(dir, name, ".gitignore"), "*.two\n# changed\n");
+    }
+    await w.flush();
+    expect(answers.map((ask) => ask())).toEqual(names.map(() => [false, true]));
+  });
+
   it("tells the repository of a worker thread, whose exit leaves the watcher's answers", async () => {
     const dir = repo();
     put(`${dir}/sub/.gitignore`, "*.one\n");
@@ -216,8 +293,11 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     expect(judged(), "after dispose()").toEqual([false, true]);
     const repository = keeping(dir);
     expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+    const other = await watching({ paths: [repo()] });
     await w.close();
     put(`${dir}/sub/.gitignore`, "*.one\n");
+    await sleep(700); // past the next root check of a watcher left open
+    await other.flush();
     expect(repository.isIgnoredSync(asked), "as read").toEqual([false, true]);
     repository.clear();
     expect(repository.isIgnoredSync(asked), "read again").toEqual([true, false]);
@@ -268,4 +348,39 @@ describe("the memory a Watcher tells JS of", () => {
     repository.dispose();
     near(await external(), before, "given back with the last");
   });
+
+  it("is one copy of a core.excludesFile the work trees below one root share", async () => {
+    const dir = repo();
+    const trees = ["one", "two", "three", "four"].map((name) => join(dir, name));
+    put(`${dir}/ign`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    for (const tree of trees) {
+      mkdirSync(tree);
+      buildRepo(tree);
+      git(tree, "config", "core.excludesFile", `${dir}/ign`);
+    }
+    const before = await external();
+    const first = await watching({ paths: trees.slice(0, 1) });
+    const one = (await external()) - before;
+    expect(one, "told").toBeGreaterThan(LINES * 40);
+    await first.close();
+    await watching({ paths: trees });
+    near((await external()) - before, one, "the four's");
+  });
+
+  it.skipIf(WINDOWS)(
+    "is one copy again once the root check finds a link in the place of the top's folder",
+    async () => {
+      const dir = repo();
+      const moved = `${dir}-moved`;
+      put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+      await sleep(100); // as above
+      await watching({ paths: [dir], backend: "poll" });
+      const one = await external();
+      renameSync(dir, moved);
+      symlinkSync(moved, dir);
+      expect(keeping(moved).isIgnoredSync([`${moved}/sub/name7`])).toEqual([true]);
+      expect((await external()) - one, "a copy of each tree's").toBeGreaterThan(LINES * 40);
+      await expect.poll(async () => Math.abs((await external()) - one)).toBeLessThan(LINES * 20);
+    },
+  );
 });

@@ -38,7 +38,7 @@ namespace fast_fs_hash {
     std::atomic<uint64_t> looks_{0};  // taken under the lock of the slot looked at: in its order there
   };
 
-  /** States of `T` by `Key`, each held while a repository or a call holds it, then freed with its entry: no sweep.
+  /** States of `T` by `Key`, each kept while anything holds it, then freed with its entry: no sweep.
    *  One per process, never freed, as a state may go after the last thread's teardown. */
   template <typename T, typename Key>
   class GitSharedRegistry : NonCopyable {

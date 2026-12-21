@@ -170,9 +170,8 @@ namespace fast_fs_hash {
   };
 
   /** A watcher's work trees: per folder whether it is a top and what it says, kept as read until an event or
-   *  checkRuleFiles tells a change; per top its config and the GitWorkTree its repositories share, whose folder records
-   *  it reads and tells of each change. One mutex guards every access: walk threads, the FSEvents queue and the loop
-   *  thread share it. */
+   *  checkRuleFiles tells a change; per top its config and the GitWorkTree it shares with the repositories there, told
+   *  of each change. One mutex guards all: walk threads, the FSEvents queue and the loop thread share it. */
   class GitWatchTrees : NonCopyable {
    public:
     /** A watcher's: kept while the folders move. */
@@ -406,9 +405,8 @@ namespace fast_fs_hash {
     }
 
     /** What no tree event reaches, checked on disk: each root's parents up to its top, ignored `.gitignore` files,
-     *  each top's files and config files, where a link its path goes through leads, the shared excludes files, each
-     *  root's work tree (GitRootTrees::moved). What changed is read again when next needed, the folders it judged to
-     *  `governed`. Whether any changed. */
+     *  each top's files, config files and real path, the shared excludes files, each root's work tree. What changed is
+     *  read again when next needed, the folders it judged to `governed`. Whether any changed. */
     bool checkRuleFiles(const std::vector<std::string> & treeRoots, std::vector<std::string> & governed) {
       enum class Kind : uint8_t { GIT, FILES, CONFIG, EXCLUDES, REAL };
       struct Check {
@@ -468,9 +466,7 @@ namespace fast_fs_hash {
           if (state.top == nullptr) {
             continue;
           }
-          if (state.top->linked()) [[unlikely]] {
-            checks.push_back(Check{.path = state.top->work->top(), .folder = path, .kind = Kind::REAL});
-          }
+          checks.push_back(Check{.path = state.top->work->top(), .folder = path, .kind = Kind::REAL});
           for (const auto & file : state.top->configFiles) {
             checks.push_back(Check{.path = file.first, .folder = path, .was = file.second, .kind = Kind::CONFIG});
           }
@@ -511,7 +507,7 @@ namespace fast_fs_hash {
         } else if (check.kind == Kind::EXCLUDES) {
           same = git_stamp_(check.path, false) == check.was;
         } else if (check.kind == Kind::REAL) {
-          same = GitWorkTree::realOf(check.folder) == check.path;
+          same = leadsTo_(check.folder, check.path);
         } else {
           same = (check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path) : git_stamp_(check.path, false)) ==
             check.was;
@@ -542,6 +538,7 @@ namespace fast_fs_hash {
             const auto found = this->folders_.find(top);
             if (found != this->folders_.end() && found->second.isTop == 1) {
               found->second.held.files = nullptr;
+              this->tellChanged_(top);
               governed.push_back(top);
             }
           }
@@ -560,7 +557,7 @@ namespace fast_fs_hash {
           if (it == this->folders_.end() || it->second.top == nullptr || it->second.top->work->top() != check->path) {
             continue;
           }
-          this->dropTree_(check->folder, it->second);
+          this->dropTree_(check->folder);
         } else {
           const auto it = this->folders_.find(check->folder);
           WatchTop * const top = it == this->folders_.end() ? nullptr : it->second.top.get();
@@ -634,9 +631,6 @@ namespace fast_fs_hash {
           this->config.hasExcludesFile == other.config.hasExcludesFile &&
           this->config.excludesFile == other.config.excludesFile;
       }
-
-      /** Whether the top's path goes through a link, which may lead elsewhere later. */
-      bool linked() const { return this->work->top() != this->top; }
     };
 
     /** folders_' hash, a path's view asked too. */
@@ -663,7 +657,13 @@ namespace fast_fs_hash {
       return it->second;
     }
 
-    /** Tells the repositories on `folder`'s work tree that its .gitignore changed. */
+    /** Whether the top `path` leads to `real`, as when read: at once where it held no link and is a folder still. */
+    static bool leadsTo_(const std::string & path, const std::string & real) {
+      return (path == real && git_entry_kind_(path) == GitEntryKind::FOLDER) || GitWorkTree::realOf(path) == real;
+    }
+
+    /** Tells the repositories on `folder`'s work tree that an ignore file of its changed, by its name as they compose
+     *  it. */
     void tellChanged_(const std::string & folder) {
       for (size_t length = folder.size(); length != 0; length = watch_parent_folder_len({folder.data(), length})) {
         const auto it = this->folders_.find(std::string_view(folder).substr(0, length));
@@ -671,20 +671,22 @@ namespace fast_fs_hash {
           continue;
         }
         WatchTop * top = this->topOf_(it->first, it->second);
-        if (top->linked() && GitWorkTree::realOf(top->top) != top->work->top()) [[unlikely]] {
-          this->dropTree_(it->first, it->second);
+        if (!leadsTo_(top->top, top->work->top())) [[unlikely]] {
+          this->dropTree_(it->first);
           top = this->topOf_(it->first, it->second);
         }
-        top->work->folders(top->work)->changed(std::string_view(folder).substr(length));
+        std::string below(folder, length);
+        GitNameComposer(top->config.precomposeUnicode).compose(below);
+        top->work->folders(top->work)->changed(below);
         return;
       }
     }
 
-    /** Forgets what the top `path` (`state`) and the folders below it say: a link its path goes through was turned. */
-    void dropTree_(const std::string & path, Folder & state) {
-      state.top = nullptr;
+    /** Forgets what the top `path` and the folders below it say, tops too: it leads elsewhere now. */
+    void dropTree_(const std::string & path) {
       for (auto & [folder, below] : this->folders_) {
         if (watch_root_covers(path, folder)) {
+          below.top = nullptr;
           below.held.files = nullptr;
         }
       }

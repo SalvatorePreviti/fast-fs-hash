@@ -25,6 +25,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -73,22 +74,7 @@ namespace fast_fs_hash {
     return file;
   }
 
-  /** A rules file several work trees name (a global core.excludesFile), read once for them all. */
-  struct GitSharedRulesFile {
-    GitRulesFile read;
-    GitFileStamp stamp;  // as read: its owner checks it, the readers' own reads leave it out
-    std::vector<std::string> tops;  // the work trees that read it, forgotten with it
-  };
-
-  /** The shared rules files by path, their owner's, which forgets one that changed. */
-  using GitSharedRules = std::unordered_map<std::string, GitSharedRulesFile>;
-
-  // A path's answer.
-  inline constexpr uint8_t GIT_IGNORED_NO = 0;
-  inline constexpr uint8_t GIT_IGNORED_YES = 1;
-  inline constexpr uint8_t GIT_IGNORED_UNKNOWN = 2;
-
-  /** Bytes counted in a count while their owner lives (git_counted_files_). */
+  /** Bytes counted in a count while their owner lives. */
   struct GitCountedBytes {
     std::shared_ptr<std::atomic<int64_t>> held;  // null: none counted
     int64_t bytes = 0;
@@ -101,7 +87,39 @@ namespace fast_fs_hash {
         this->held->fetch_sub(this->bytes, std::memory_order_relaxed);
       }
     }
+
+    /** Counts `size` in `in` (null: nowhere), once. */
+    void count(const std::shared_ptr<std::atomic<int64_t>> & in, int64_t size) {
+      if (in != nullptr) [[likely]] {
+        in->fetch_add(size, std::memory_order_relaxed);
+        this->bytes = size;
+        this->held = in;
+      }
+    }
   };
+
+  /** About the heap bytes of `rules`, by the number of its patterns, their text mostly held in each. */
+  inline int64_t git_rules_bytes_(const IgnoreRules * rules) noexcept {
+    return rules == nullptr
+      ? 0
+      : static_cast<int64_t>(sizeof(IgnoreRules) + (rules->patterns.capacity() * sizeof(IgnorePattern)));
+  }
+
+  /** A rules file several work trees name (a global core.excludesFile), read once for them all. */
+  struct GitSharedRulesFile {
+    GitRulesFile read;
+    GitFileStamp stamp;  // as read: its owner checks it, the readers' own reads leave it out
+    std::vector<std::string> tops;  // the work trees that read it, forgotten with it
+    GitCountedBytes counted;  // its rules', which no reader's record counts
+  };
+
+  /** The shared rules files by path, their owner's, which forgets one that changed. */
+  using GitSharedRules = std::unordered_map<std::string, GitSharedRulesFile>;
+
+  // A path's answer.
+  inline constexpr uint8_t GIT_IGNORED_NO = 0;
+  inline constexpr uint8_t GIT_IGNORED_YES = 1;
+  inline constexpr uint8_t GIT_IGNORED_UNKNOWN = 2;
 
   /** What a folder itself says of its entries. */
   struct GitFolderFiles {
@@ -118,6 +136,7 @@ namespace fast_fs_hash {
     std::shared_ptr<const IgnoreRules> gitignore;
     std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude
     std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile
+    bool excludesShared = false;  // it is a GitSharedRulesFile's, counted there
     GitCountedBytes counted;  // its own, while a reader holds it
   };
 
@@ -127,24 +146,17 @@ namespace fast_fs_hash {
     return none;
   }
 
-  /** About the heap bytes of `files`: its rules by the number of their patterns, their text mostly held in each. */
+  /** About the heap bytes of `files` and the rules it alone holds. */
   inline int64_t git_folder_files_bytes_(const GitFolderFiles & files) noexcept {
-    size_t bytes = sizeof(GitFolderFiles);
-    for (const IgnoreRules * const rules : {files.gitignore.get(), files.exclude.get(), files.excludesFile.get()}) {
-      bytes += rules == nullptr ? 0 : sizeof(IgnoreRules) + (rules->patterns.capacity() * sizeof(IgnorePattern));
-    }
-    return static_cast<int64_t>(bytes);
+    return static_cast<int64_t>(sizeof(GitFolderFiles)) + git_rules_bytes_(files.gitignore.get()) +
+      git_rules_bytes_(files.exclude.get()) + (files.excludesShared ? 0 : git_rules_bytes_(files.excludesFile.get()));
   }
 
   /** `files`, read now, counted in `held` (null: nowhere) until the last reader holding it lets it go. */
   inline std::shared_ptr<const GitFolderFiles> git_counted_files_(
     std::shared_ptr<GitFolderFiles> files, const std::shared_ptr<std::atomic<int64_t>> & held
   ) {
-    if (held != nullptr) [[likely]] {
-      files->counted.bytes = git_folder_files_bytes_(*files);
-      files->counted.held = held;
-      held->fetch_add(files->counted.bytes, std::memory_order_relaxed);
-    }
+    files->counted.count(held, git_folder_files_bytes_(*files));
     return files;
   }
 
@@ -497,27 +509,43 @@ namespace fast_fs_hash {
       this->count_(-this->bytes_);
     }
 
-    /** Forgets what tree_ tells changed since the last call: each folder's own say, and the rules made of it, its own
-     *  and those of the folders below. */
+    /** Forgets what tree_ tells changed since the last call: each folder's own say, that of one above it kept as not
+     *  there or no folder, and the rules made of them, theirs and those of the folders below. */
     void forgetChanged_() {
       const std::optional<std::vector<std::string>> changed = this->tree_->changes(this->changes_);
       if (!changed) {
         this->forget_();
         return;
       }
+      std::unordered_set<std::string_view> told;  // views into folders_' keys, those not kept left out
+      size_t shortest = SIZE_MAX;
       for (const std::string & below : *changed) {
         const std::string folder = this->top_ + below;
-        for (auto & [key, held] : this->folders_) {
-          const bool own = key == folder;
-          if (!own && (!key.starts_with(folder) || (key[folder.size()] != '/' && folder.back() != '/'))) [[likely]] {
+        for (size_t length = folder.size(); length >= this->top_.size() && length != 0;
+             length = watch_parent_folder_len({folder.data(), length})) {
+          const auto it = this->folders_.find(std::string_view(folder).substr(0, length));
+          if (it == this->folders_.end()) {
+            continue;
+          }
+          const GitFolderFiles * const files = it->second.files.get();
+          if (length == folder.size() || (files != nullptr && !files->entered && files != git_folder_none_().get())) {
+            told.insert(it->first);
+            shortest = std::min(shortest, length);
+          }
+        }
+      }
+      for (auto & [key, held] : this->folders_) {
+        for (size_t length = key.size(); length >= shortest; length = watch_parent_folder_len({key.data(), length})) {
+          if (!told.contains(key.substr(0, length))) [[likely]] {
             continue;
           }
           this->changing_(held, [&held] {
             held.rules = nullptr;
           });
-          if (own) {
+          if (length == key.size()) {
             held.files = nullptr;
           }
+          break;
         }
       }
     }
@@ -854,10 +882,12 @@ namespace fast_fs_hash {
         std::string text;
         GitFileStamp stamp;
         const GitFileRead got = git_read_(path, text, false, &stamp);
-        it = this->shared_->emplace(
-                            path, GitSharedRulesFile{git_rules_file_(got, text, stamp, path, false), stamp, {}}
-        ).first;
+        it = this->shared_->try_emplace(path).first;
+        it->second.read = git_rules_file_(got, text, stamp, path, false);
+        it->second.stamp = stamp;
+        it->second.counted.count(this->held_, git_rules_bytes_(it->second.read.rules.get()));
       }
+      files.excludesShared = true;
       const GitRulesFile read = it->second.read;
       if (std::ranges::find(it->second.tops, this->top_) == it->second.tops.end()) {
         it->second.tops.push_back(this->top_);
