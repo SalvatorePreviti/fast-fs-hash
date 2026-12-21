@@ -1172,6 +1172,19 @@ describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => 
   });
 });
 
+it("answers names below folders that share their start with folders nothing is asked of", async () => {
+  const dir = cases.repo({ "a/x": "1\n", "a.b/y": "2\n", "ab/c": "3\n", "ab/d/e": "4\n", abc: "5\n", "b/ab/c": "6\n" });
+  cases.puts(dir, { "ab/d/e": "changed\n", "ab/new": "7\n", "b/ab/c": "changed\n" });
+  await cases.expectStates(dir, {
+    "ab/c": "clean",
+    "ab/d/e": "modified",
+    "ab/new": "untracked",
+    abc: "clean",
+    "b/ab/c": "modified",
+    "a.b/y": "clean",
+  });
+});
+
 // Windows: renaming over an index a read holds open is refused there.
 it.skipIf(isWindows)("judges each index read by its own time while it is replaced between two versions", async () => {
   const dir = cases.repo({ f: "bbbb\n", g: "g\n" });

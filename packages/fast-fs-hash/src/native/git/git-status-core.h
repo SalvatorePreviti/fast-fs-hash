@@ -1293,21 +1293,34 @@ namespace fast_fs_hash {
     );
     std::string last;  // the last entry's folder, `/` at its end
     size_t lastHash = hash.of(last);
+    size_t unwanted = std::string::npos;  // the `/` after the first folder above `last` (or itself) `wanted` lacks
     bool inside = true;  // a name asked for may be in it
     const auto asked = [&](std::string_view name, uint32_t mode) {
+      if (unwanted != std::string::npos && name.starts_with(std::string_view(last).substr(0, unwanted + 1))) {
+        return false;  // below a folder `wanted` lacks: nothing in it is asked for
+      }
       if (!name.starts_with(last) || name.find('/', last.size()) != std::string_view::npos) {
         const size_t base = name.rfind('/') + 1;
         const std::string_view folder = name.substr(0, base);
         const auto same = static_cast<size_t>(std::ranges::mismatch(folder, last).in1 - folder.begin());
-        for (size_t slash = folder.find('/', same); slash != std::string_view::npos;
-             slash = folder.find('/', slash + 1)) {
-          if (const auto it = wanted.find(folder.substr(0, slash)); it != wanted.end()) {
+        // `wanted` holds the folders above each of its names: below one it lacks, it holds none, nor `expanded`
+        if (unwanted == std::string::npos || unwanted >= same) {
+          unwanted = std::string::npos;
+          for (size_t slash = folder.find('/', same); slash != std::string_view::npos;
+               slash = folder.find('/', slash + 1)) {
+            const auto it = wanted.find(folder.substr(0, slash));
+            if (it == wanted.end()) {
+              unwanted = slash;
+              break;
+            }
             holding.insert(*it);
           }
         }
-        inside = base == 0 || expanded.contains(folder.substr(0, base - 1));
+        inside = base == 0 || (unwanted == std::string::npos && expanded.contains(folder.substr(0, base - 1)));
         last = folder;
-        lastHash = hash.of(last);
+        if (inside) {
+          lastHash = hash.of(last);
+        }
       }
       if (!inside || mode == GIT_MODE_FOLDER) {
         return inside;
