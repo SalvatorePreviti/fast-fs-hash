@@ -1268,7 +1268,7 @@ namespace fast_fs_hash {
 
   /** How far up git looks for a repository from `root` (setup.c setup_git_directory_gently_1): no higher than a
    *  volume's root, nor to a ceiling GIT_CEILING_DIRECTORIES sets (git_ceiling_), nor, without
-   *  GIT_DISCOVERY_ACROSS_FILESYSTEM, onto another volume than `root`'s. The volumes are stat'ed as asked. */
+   *  GIT_DISCOVERY_ACROSS_FILESYSTEM, onto another volume than `root`'s (none while it is missing). */
   class GitDiscoveryBound {
    public:
     GitDiscoveryBound(const std::string & root, const std::string & ceilings, bool acrossFilesystem) :
@@ -1282,10 +1282,13 @@ namespace fast_fs_hash {
       }
 #ifndef _WIN32
       if (!this->acrossFilesystem_) {
-        if (this->volume_ == 0) {
-          this->volume_ = volumeOf_(this->root_);
+        if (!this->volume_) {
+          const GitFileStamp root = git_stamp_(this->root_, false, true);
+          this->volume_ = root.present ? root.mtime : NO_VOLUME;  // a folder's mtime holds its volume
         }
-        if (volumeOf_(this->root_.substr(0, parent)) != this->volume_) {
+        if (
+          *this->volume_ != NO_VOLUME && git_stamp_(this->root_.substr(0, parent), false, true).mtime != *this->volume_
+        ) {
           return 0;
         }
       }
@@ -1294,15 +1297,13 @@ namespace fast_fs_hash {
     }
 
    private:
-    static uint64_t volumeOf_(const std::string & folder) {
-      return git_stamp_(folder, false, true).mtime;  // a folder's
-    }
+    static constexpr uint64_t NO_VOLUME = ~uint64_t{0};  // a root not there yet: no volume compared, as git would not
 
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its caller's stack only
     const std::string & root_;
     size_t ceiling_;
     bool acrossFilesystem_;
-    uint64_t volume_ = 0;  // root_'s, once asked
+    std::optional<uint64_t> volume_;  // root_'s, once asked
   };
 
   /** What a ref file or HEAD holds, its line end dropped. */
