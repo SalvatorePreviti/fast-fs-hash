@@ -308,7 +308,7 @@ namespace fast_fs_hash {
 
     void count_(int64_t change) noexcept {
       this->bytes_ += change;
-      if (this->held_ != nullptr) {
+      if (change != 0 && this->held_ != nullptr) {
         this->held_->fetch_add(change, std::memory_order_relaxed);
       }
     }

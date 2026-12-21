@@ -39,7 +39,7 @@ namespace fast_fs_hash {
 
   using GitRepositoryHandle = std::shared_ptr<GitRepository>;  // null once disposed
 
-  /** What a call on a disposed GitRepository throws, as a closed Watcher's. */
+  /** What a call on a disposed GitRepository throws: a plain Error, the kind a closed Watcher throws. */
   inline constexpr const char * GIT_DISPOSED = "GitRepository is disposed";
 
   static constexpr const char * GIT_REVISION_REFUSAL = "git: a revision must be a string";
@@ -314,6 +314,7 @@ namespace fast_fs_hash {
   /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options, GitFolderNames & names) {
     options.from = git_text_(info[1]);
+    options.fromEmpty = info[1].IsString() && options.from.empty();
     options.side = static_cast<GitDiffSide>(git_number_(info[2]));
     options.to = git_text_(info[3]);
     options.mergeBase = arg_true_(info[4]);

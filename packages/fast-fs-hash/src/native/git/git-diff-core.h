@@ -75,6 +75,7 @@ namespace fast_fs_hash {
 
   struct GitDiffOptions {
     std::string from;  // empty: HEAD, or nothing where git diff --cached compares with that, before the first commit
+    bool fromEmpty = false;  // `from` given as an empty name, which git refuses: no answer
     std::string to;  // of a REVISION
     bool fromNothing = false;  // in place of `from`: a HEAD with no commit yet
     GitDiffSide side = GitDiffSide::WORK_TREE;

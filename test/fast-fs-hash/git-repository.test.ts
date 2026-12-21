@@ -17,6 +17,8 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 
 import type { GitConfigEntry, GitRepositoryInfo } from "fast-fs-hash";
@@ -1329,6 +1331,8 @@ describe("GitRepository.dispose", () => {
     await expect(repository.status([`${dir}/f.txt`])).rejects.toThrow(DISPOSED);
     await expect(repository.refs(["HEAD"])).rejects.toThrow(DISPOSED);
     await expect(repository.read(["HEAD"])).rejects.toThrow(DISPOSED);
+    expect(() => repository.diffSync({ from: "" })).toThrow(DISPOSED);
+    await expect(repository.diff({ from: "" })).rejects.toThrow(DISPOSED);
   });
 
   it("ends a call under way with its answer", async () => {
@@ -1343,57 +1347,116 @@ describe("GitRepository.dispose", () => {
 });
 
 describe("GitRepository: the memory it tells the GC of", () => {
-  const external = () => binding.externalMemoryForTests();
+  // What V8 was told, read with the garbage collected and its deferred finalizers run, so a Buffer swept between two
+  // readings moves neither; the process total, as only it shows a report made after dispose() or by the finalizer.
+  setFlagsFromString("--expose-gc");
+  const collect: () => void = runInNewContext("gc");
+  const external = async (): Promise<number> => {
+    for (let i = 0; i < 3; ++i) {
+      collect();
+      await pause(1);
+    }
+    return binding.externalMemoryForTests();
+  };
+  /** Readings that are the same but for what the test itself still holds. */
+  const SLACK = 16 * 1024;
+  const near = (value: number, expected: number, what: string) =>
+    expect(Math.abs(value - expected), `${what}: ${value} against ${expected}`).toBeLessThanOrEqual(SLACK);
 
-  /** What `ask` makes the repository keep, told when kept and given back at clear() and dispose(): at least `least`
-   *  bytes. */
-  function told(dir: string, ask: (repository: GitRepository) => unknown, least: number): void {
+  /** What `ask` makes the repository keep, told when kept (at least `least` bytes) and all given back at clear() and
+   *  dispose(). */
+  async function told(dir: string, ask: (repository: GitRepository) => unknown, least: number): Promise<void> {
     const repository = new GitRepository({ root: dir, env: ENV });
-    const before = external();
+    const before = await external();
     for (let i = 0; i < 3; ++i) {
       ask(repository); // kept once read the same twice
     }
-    const kept = external();
+    const kept = await external();
     expect(kept - before, "told when kept").toBeGreaterThanOrEqual(least);
     repository.clear();
-    expect(kept - external(), "given back at clear()").toBeGreaterThanOrEqual(least);
+    near(await external(), before, "given back at clear()");
     for (let i = 0; i < 3; ++i) {
       ask(repository);
     }
-    const again = external();
+    near(await external(), kept, "told again after clear()");
     repository.dispose();
-    expect(again - external(), "given back at dispose()").toBeGreaterThanOrEqual(least);
+    near(await external(), before, "given back at dispose()");
   }
 
-  it("tells of the index's parse it keeps", () => {
+  /** A repository with 2000 folders, each with a .gitignore, and a path in each. */
+  function folders(): [dir: string, paths: string[]] {
+    const dir = repo();
+    const paths: string[] = [];
+    for (let i = 0; i < 2_000; ++i) {
+      put(`${dir}/d${i}/.gitignore`, "*.log\n");
+      paths.push(`${dir}/d${i}/x.log`);
+    }
+    return [dir, paths];
+  }
+
+  it("tells of the index's parse it keeps", async () => {
     const dir = repo();
     const blob = git(dir, "hash-object", "-w", "f.txt");
     const COUNT = 20_000;
     const lines = Array.from({ length: COUNT }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
     runGit(dir, ["update-index", "--index-info"], { env: ENV, input: lines });
     // An entry's record holds a pointer to its name, another to its id and their sizes: 24 bytes at least
-    told(dir, (repository) => repository.statusSync([`${dir}/f.txt`]), COUNT * 24);
+    await told(dir, (repository) => repository.statusSync([`${dir}/f.txt`]), COUNT * 24);
   });
 
-  it("tells of the ignore rules it keeps of each folder", () => {
-    const dir = repo();
-    const COUNT = 2_000;
-    for (let i = 0; i < COUNT; ++i) {
-      put(`${dir}/d${i}/.gitignore`, "*.log\n");
-    }
-    const paths = Array.from({ length: COUNT }, (_, i) => `${dir}/d${i}/x.log`);
+  it("tells of the ignore rules it keeps of each folder", async () => {
+    const [dir, paths] = folders();
     // A folder's record holds its path's name at least
-    told(dir, (repository) => repository.isIgnoredSync(paths), COUNT * `${dir}/d0`.length);
+    await told(dir, (repository) => repository.isIgnoredSync(paths), paths.length * `${dir}/d0`.length);
   });
 
-  it("tells of the config it keeps", () => {
+  const COUNT = 2_000;
+  /** A config of COUNT entries whose values are 100 `letter`s. */
+  const configOf = (dir: string, letter: string) =>
+    `[core]\nrepositoryformatversion = 0\n[many]\n${Array.from({ length: COUNT }, (_, i) => `k${i} = ${letter.repeat(100)}\n`).join("")}`;
+
+  it("tells of the config it keeps", async () => {
     const dir = repo();
-    const COUNT = 2_000;
-    const value = "v".repeat(100);
-    put(
-      `${dir}/.git/config`,
-      `${readFileSync(`${dir}/.git/config`, "utf8")}[many]\n${Array.from({ length: COUNT }, (_, i) => `k${i} = ${value}\n`).join("")}`,
-    );
-    told(dir, (repository) => repository.configSync(), COUNT * value.length);
+    put(`${dir}/.git/config`, configOf(dir, "v"));
+    await told(dir, (repository) => repository.configSync(), COUNT * 100);
+  });
+
+  it("tells of one copy of a config read again as it is rewritten", async () => {
+    const dir = repo();
+    put(`${dir}/.git/config`, configOf(dir, "v"));
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const before = await external();
+    repository.configSync();
+    const one = await external();
+    expect(one - before, "one copy").toBeGreaterThanOrEqual(COUNT * 100);
+    for (let i = 1; i <= 4; ++i) {
+      put(`${dir}/.git/config`, configOf(dir, "vw"[i % 2]!));
+      utimesSync(`${dir}/.git/config`, 1e9 + i, 1e9 + i);
+      expect(repository.configSync()?.at(-1)?.[1], `read again ${i}`).toBe("vw"[i % 2]!.repeat(100));
+      near(await external(), one, `one copy after rewrite ${i}`);
+    }
+    repository.dispose();
+    near(await external(), before, "given back at dispose()");
+  });
+
+  it("gives back what a call under way across dispose() read, once, as it ends", async () => {
+    const [dir, paths] = folders();
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const before = await external();
+    const pending = repository.isIgnored(paths);
+    repository.dispose();
+    expect(await pending).toEqual(paths.map(() => true));
+    near(await external(), before, "after the call");
+  });
+
+  it("gives back once when dispose() and then the finalizer let go", async () => {
+    const [dir, paths] = folders();
+    const before = await external();
+    (() => {
+      const repository = new GitRepository({ root: dir, env: ENV });
+      repository.isIgnoredSync(paths);
+      repository.dispose();
+    })();
+    near(await external(), before, "after both");
   });
 });

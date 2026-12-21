@@ -431,6 +431,17 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * const [head] = (await repository.refs(["HEAD"])) ?? [];
  * ```
  */
+let disposed: NativeGitRepository | undefined;
+
+/** The handle of every disposed GitRepository: one let go, which each call refuses. */
+function disposedRepository(): NativeGitRepository {
+  if (disposed === undefined) {
+    disposed = gitRepositoryCreate("/", gitRepositoryEnv({}), true, false);
+    gitRepositoryDispose(disposed);
+  }
+  return disposed;
+}
+
 export class GitRepository {
   /** The folder asked, absolute, `/`-separated. */
   public readonly root: string;
@@ -439,6 +450,8 @@ export class GitRepository {
   readonly #filters: boolean;
   #env: NativeGitRepositoryEnv;
   #native: NativeGitRepository;
+  /** The {@link #ask} calls under way on {@link #native}, which keep it until they end, as one may ask it again. */
+  #asked = { calls: 0, dropped: false };
   /** Whether {@link #native} has the environment a filter's program gets. */
   #given = false;
 
@@ -455,25 +468,38 @@ export class GitRepository {
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
    *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and
    *  `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what
-   *  they have; the memory of what was read is given back at once.
+   *  they have; the memory of what was read is given back as they end, at once where none is under way.
    *  @throws Error "GitRepository is disposed" after {@link dispose}. */
   public clear(): void {
-    const env = gitRepositoryEnv(this.#variables ?? process.env);
-    if (!gitRepositoryDispose(this.#native)) {
+    if (this.#native === disposedRepository()) {
       throw new Error("GitRepository is disposed");
     }
-    this.#env = env;
+    this.#env = gitRepositoryEnv(this.#variables ?? process.env);
+    this.#drop();
     this.#native = this.#create();
     this.#given = false;
   }
 
   /**
-   * Lets go of all that was read, the memory it holds given back at once rather than when the object is collected.
-   * Calls under way end with their answers; every call after throws (an async one rejects) `Error("GitRepository is
-   * disposed")`. Calling it again does nothing.
+   * Lets go of all that was read, the memory it holds given back at once rather than when the object is collected (or,
+   * where calls are under way, as the last of them ends with its answer). Every call after throws (an async one
+   * rejects) `Error("GitRepository is disposed")`. Calling it again does nothing.
    */
   public dispose(): void {
-    gitRepositoryDispose(this.#native);
+    if (this.#native !== disposedRepository()) {
+      this.#drop();
+      this.#native = disposedRepository();
+    }
+  }
+
+  /** Lets {@link #native} go, at once or as the last call asking it ends. */
+  #drop(): void {
+    const asked = this.#asked;
+    asked.dropped = true;
+    if (asked.calls === 0) {
+      gitRepositoryDispose(this.#native);
+    }
+    this.#asked = { calls: 0, dropped: false };
   }
 
   /** {@link dispose}, for `using`. */
@@ -492,9 +518,17 @@ export class GitRepository {
     ...args: A
   ): Promise<T> {
     const native = this.#native;
+    const asked = this.#asked;
     const given = this.#given;
-    const answer = await call(native, ...args);
-    return this.#lacked(answer, native, given) ? call(native, ...args) : answer;
+    ++asked.calls;
+    try {
+      const answer = await call(native, ...args);
+      return this.#lacked(answer, native, given) ? await call(native, ...args) : answer;
+    } finally {
+      if (--asked.calls === 0 && asked.dropped) {
+        gitRepositoryDispose(native);
+      }
+    }
   }
 
   /** {@link #ask} on the JS thread. */
@@ -881,14 +915,12 @@ export class GitRepository {
    *  parse or a split index's shared file is gone.
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
-    const args = this.#diffArgs(options);
-    return args && this.#ask(gitDiff, ...args);
+    return this.#ask(gitDiff, ...this.#diffArgs(options));
   }
 
   /** {@link diff} on the JS thread. */
   public diffSync(options?: GitDiffOptions): Buffer | null {
-    const args = this.#diffArgs(options);
-    return args && this.#askSync(gitDiffSync, ...args);
+    return this.#askSync(gitDiffSync, ...this.#diffArgs(options));
   }
 
   /**
@@ -1102,7 +1134,7 @@ export class GitRepository {
     return [untracked, folders, options?.renames ?? false, pathspecs];
   }
 
-  #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs | null {
+  #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs {
     const [folders, pathspecs] = askedOf(options);
     const from = options?.from;
     const to = options?.to;
@@ -1116,9 +1148,6 @@ export class GitRepository {
     }
     const side = diffSide(to);
     const filter = diffFilter(options?.filter ?? "");
-    if (from === "") {
-      return null;
-    }
     const revision = typeof to === "string" ? to : undefined;
     const untracked = options?.untracked ?? false;
     const renames = options?.renames ?? false;

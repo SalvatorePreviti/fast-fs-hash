@@ -547,6 +547,14 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await cases.states(root, ["f"], false, env)).toEqual(["clean"]);
   });
 
+  it.each(["clear", "dispose"] as const)("gives a call under way across %s() the filter's answer", async (how) => {
+    const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, [["f", "ABC\n", "abc\n"]]);
+    const repository = cases.repository(root, env);
+    const pending = repository.status([`${root}/f`]);
+    repository[how]();
+    expect(await pending).toEqual(["clean"]);
+  });
+
   it("takes an empty file for an empty one, whatever its filter makes of it, where git diff does", async () => {
     const text = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
     const root = filtered({ "filter.x.clean": 'cat; i=0; while [ $i -lt 20 ]; do echo "line $i"; i=$((i+1)); done' }, [

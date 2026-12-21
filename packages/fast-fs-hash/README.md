@@ -678,14 +678,15 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 
 Make one object per repository and keep it: the first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()`, `status()` and `untracked()` read; the index, the refs, the objects and the attributes files are read at each call. Any number of
+`isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
+unchanged; the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets everything, the environment and the `git` found on its `PATH` too.
 
 What an object keeps (the config, the parsed index, the ignore rules of each folder asked about, the commits read) is
 counted in the memory V8 is told of, so the GC sees its weight. `dispose()` (or `using`, through `Symbol.dispose`)
-gives it back at once rather than when the object is collected: calls under way end with their answers, and every call
-after throws `Error("GitRepository is disposed")` (an async one rejects), as a closed `Watcher` does; disposing again
-does nothing.
+gives it back at once rather than when the object is collected (where calls are under way, as the last of them ends
+with its answer), and every call after throws `Error("GitRepository is disposed")` (an async one rejects), the same kind of error a closed `Watcher`
+throws; disposing again does nothing.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment:
 
