@@ -713,6 +713,21 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     }
   });
 
+  it("reads the attributes from the tree attr.tree names, in a bare repository too", async () => {
+    const dir = cases.repo({ "t.txt": "1\n" });
+    cases.puts(dir, { ".gitattributes": "*.c binary\n", "a.c": "x\n", "t.txt": "2\n" });
+    cases.commit(dir);
+    const bare = `${dir}.git`;
+    cases.git(cases.dir, "clone", "-q", "--bare", dir, bare);
+    cases.git(bare, "config", "attr.tree", "HEAD");
+    const two = { from: "HEAD~1", to: "HEAD", format: "numstat" } as const;
+    expect(await cases.expectDiff(bare, two)).toBe("1\t0\t.gitattributes\0-\t-\ta.c\x001\t1\tt.txt\0");
+    cases.git(dir, "config", "attr.tree", "HEAD~1"); // no .gitattributes there: a.c is text
+    cases.puts(dir, { "a.c": "y\n" });
+    expect(await cases.expectDiff(dir, two)).toBe("1\t0\t.gitattributes\x001\t0\ta.c\x001\t1\tt.txt\0");
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\ta.c\0");
+  });
+
   it.skipIf(isWindows)("gives null where only git can tell", async () => {
     const dir = made({ ...texts("a", "b"), "s/c": "c\n" }, init);
     const ask = (env: Record<string, string> = {}, options?: GitDiffOptions) =>
