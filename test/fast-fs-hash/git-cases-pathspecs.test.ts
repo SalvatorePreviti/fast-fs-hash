@@ -351,7 +351,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       d: "",
       e: "",
       "z.m": "",
-      "sub/.gitattributes": "c x=two\n",
+      "sub/.gitattributes": "c x=Two_2,-\n",
       "sub/c": "",
       "sub/d.ts": "",
       "gone/.gitattributes": "idx -x\n",
@@ -369,8 +369,9 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       [[":(attr:x=1)"], ["c.ts", "sub/d.ts"]],
       [[":(attr:-x)"], ["b.ts", "gone/idx"]],
       [[":(attr:x=set)"], ["e"]],
-      [[":(attr:x=two)"], ["sub/c"]],
-      [[":(attr:x=two)sub/"], ["sub/c"]],
+      [[":(attr:x=two)"], []], // the top's idx rule is gone/'s to override
+      [[":(attr:x=Two_2\\,-)"], ["sub/c"]], // a value of each byte git allows, an escaped comma too
+      [[":(attr:x=Two_2\\,-)sub/"], ["sub/c"]],
       [[":(attr:y)"], ["z.m"]],
       [[":(attr:x  y)"], []],
       // of spaces alone: asks nothing of attributes

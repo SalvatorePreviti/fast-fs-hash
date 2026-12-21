@@ -924,6 +924,7 @@ describe("a file past core.bigFileThreshold", () => {
       [true, "/*\n", NAMES],
       [true, "/in/\n", ["a", "in/a", "in/deep/a"]],
       [true, "/*\n!/*/\n/i\\n/\n", ["a", "in/a", "in/deep/a"]], // an escape dropped
+      [true, "/in\\*/\n", ["a"]], // an escaped wildcard is a name, the pattern still of cone mode
       [true, "/*\n!/*/\n/in/*\n", ["a", "in/a", "in/deep/a"]], // no cone pattern: all read as gitignore lines
       [true, "!/*/\n/in/\n/in/\n!/in/*/\n", ["a", "in/a", "in/deep/a"]], // one of two `/in/` left whole
       [true, "/in/\n\r\n", ["in/a", "in/deep/a"]], // an empty one ends cone mode, where a top file is in
