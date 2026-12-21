@@ -1,7 +1,7 @@
 /**
- * The pre-commit hook (lefthook.yml): checks the staged files and writes nothing. vp check and clang-format read a
- * copy of the index under .git, so no unstaged edit is seen; the legal copies must be staged as their root file. A
- * failure stops the commit, naming the tool or the stale copies and the command that fixes them.
+ * The pre-commit hook (.githooks/pre-commit): checks the staged files and writes nothing. vp check and clang-format
+ * read a copy of the index under .git, so no unstaged edit is seen; the legal copies must be staged as their root file.
+ * A failure stops the commit, naming the tool or the stale copies and the command that fixes them.
  */
 
 import { spawnSync } from "node:child_process";

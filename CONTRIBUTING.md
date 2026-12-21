@@ -47,7 +47,7 @@ npm run lint:fix
 npm run typecheck  # all three tsconfig projects, in parallel
 ```
 
-The pre-commit hook (lefthook) checks the staged files, as staged, and writes nothing. When vp check or
+The pre-commit hook (`.githooks/pre-commit`, which `npm install` sets as git's `core.hooksPath`) checks the staged files, as staged, and writes nothing. When vp check or
 clang-format fails, run `npm run lint:fix`, stage the fixed lines (`git add -p` for a partly staged file) and
 commit again. A staged `LICENSE` or `NOTICES.md` needs its package copies staged with it: run
 `node scripts/build-readme.js` and stage them.

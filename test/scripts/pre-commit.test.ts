@@ -64,6 +64,9 @@ const commitAll = (files: Record<string, string>) => {
 /** The index and the bytes of every listed working file. */
 const state = (...files: string[]) => ({ index: git("ls-files", "-s"), files: files.map((f) => read(f)) });
 const commit = (...args: string[]) => run(["commit", "-m", "row", ...args]);
+/** npm's prepare script as copied into dir: node dir/scripts/prepare.js. */
+const prepare = (dir: string) =>
+  spawnSync(process.execPath, [path.join(dir, "scripts/prepare.js")], { cwd: dir, encoding: "utf8", env: hookEnv() });
 
 beforeEach(() => {
   repo = fs.mkdtempSync(path.join(os.tmpdir(), "ffh-pre-commit-"));
@@ -71,7 +74,7 @@ beforeEach(() => {
   git("init", "-q");
   git("config", "user.email", "t@t");
   git("config", "user.name", "t");
-  for (const f of ["scripts/pre-commit.js", "scripts/lib/utils.js"]) {
+  for (const f of ["scripts/pre-commit.js", "scripts/lib/utils.js", "scripts/prepare.js", ".githooks/pre-commit"]) {
     write(f, fs.readFileSync(path.join(ROOT, f), "utf8"));
   }
   write(".gitignore", "node_modules\n");
@@ -83,12 +86,10 @@ beforeEach(() => {
     write(c, "old\n");
   }
   fs.writeFileSync(path.join(bin, "clang-format"), STUB_CLANG, { mode: 0o755 });
-  const hooks = path.join(bin, "hooks");
-  fs.mkdirSync(hooks);
-  fs.writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\nexec node scripts/pre-commit.js\n", { mode: 0o755 });
+  fs.chmodSync(path.join(repo, ".githooks/pre-commit"), 0o755);
   git("add", ".");
   git("commit", "-qm", "scripts");
-  git("config", "core.hooksPath", hooks);
+  expect(prepare(repo).status).toBe(0);
 });
 
 afterEach(() => {
@@ -249,5 +250,44 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
     await exited;
     spawnSync("pkill", ["-KILL", "-f", path.join(repo, "node_modules/vite-plus/bin/vp")]);
     expect(state("a.ts", "other.txt")).toEqual(before);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("prepare", () => {
+  it("sets core.hooksPath to the relative .githooks, so each worktree runs its own hook", () => {
+    expect(git("config", "core.hooksPath")).toBe(".githooks\n");
+    const wt = `${repo}-wt`;
+    git("worktree", "add", "-q", wt);
+    try {
+      fs.writeFileSync(path.join(wt, ".githooks/pre-commit"), "#!/bin/sh\nexit 1\n");
+      fs.writeFileSync(path.join(wt, "b.txt"), "b\n");
+      expect(spawnSync("git", ["-C", wt, "add", "b.txt"], { env: hookEnv() }).status).toBe(0);
+      expect(spawnSync("git", ["-C", wt, "commit", "-qm", "wt"], { env: hookEnv() }).status).not.toBe(0);
+      write("b.txt", "b\n");
+      git("add", "b.txt");
+      expect(commit().status).toBe(0);
+    } finally {
+      fs.rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves the repository's config alone in a folder below its top", () => {
+    git("config", "--unset", "core.hooksPath");
+    write("sub/scripts/prepare.js", read("scripts/prepare.js"));
+    expect(prepare(path.join(repo, "sub")).status).toBe(0);
+    expect(run(["config", "core.hooksPath"]).stdout).toBe("");
+  });
+
+  it("does nothing and succeeds outside a git repository", () => {
+    const dir = path.join(bin, "pkg");
+    fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
+    fs.copyFileSync(path.join(repo, "scripts/prepare.js"), path.join(dir, "scripts/prepare.js"));
+    const r = spawnSync(process.execPath, [path.join(dir, "scripts/prepare.js")], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...hookEnv(), GIT_CEILING_DIRECTORIES: bin },
+    });
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(path.join(dir, ".git"))).toBe(false);
   });
 });

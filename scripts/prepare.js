@@ -1,17 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
 
-// prepare.mjs — runs as npm "prepare" lifecycle hook.
-// Installs lefthook git hooks for local development.
-// Silently skips in CI or when git/lefthook are unavailable (e.g. Docker builds).
+// npm "prepare": at the top of a git work tree, points git at the committed .githooks (relative: each worktree runs its
+// own); elsewhere (a tarball, a Docker copy, CI without .git, a folder inside another repository) does nothing.
 
-if (process.env.CI !== "true") {
-  try {
-    execFileSync("lefthook", ["install"], {
-      stdio: "inherit",
-      shell: process.platform === "win32",
-    });
-  } catch {
-    // Not an error — lefthook install is optional.
-    // Can fail if git isn't installed, repo isn't a git checkout, etc.
-  }
+const ROOT = path.resolve(import.meta.dirname, "..");
+const prefix = spawnSync("git", ["rev-parse", "--show-prefix"], { cwd: ROOT, encoding: "utf8" });
+if (prefix.status === 0 && prefix.stdout.trim() === "") {
+  const r = spawnSync("git", ["config", "core.hooksPath", ".githooks"], { cwd: ROOT, stdio: "inherit" });
+  process.exitCode = r.status ?? 1;
 }
