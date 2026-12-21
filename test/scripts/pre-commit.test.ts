@@ -64,9 +64,14 @@ const commitAll = (files: Record<string, string>) => {
 /** The index and the bytes of every listed working file. */
 const state = (...files: string[]) => ({ index: git("ls-files", "-s"), files: files.map((f) => read(f)) });
 const commit = (...args: string[]) => run(["commit", "-m", "row", ...args]);
-/** npm's prepare script as copied into dir: node dir/scripts/prepare.js. */
-const prepare = (dir: string) =>
-  spawnSync(process.execPath, [path.join(dir, "scripts/prepare.js")], { cwd: dir, encoding: "utf8", env: hookEnv() });
+/** npm's prepare script as copied into dir: node dir/scripts/prepare.js, env added to the hook's. */
+const prepare = (dir: string, env: Record<string, string> = {}) =>
+  spawnSync(process.execPath, [path.join(dir, "scripts/prepare.js")], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...hookEnv(), ...env },
+  });
+const hooksPath = () => run(["config", "core.hooksPath"]).stdout;
 
 beforeEach(() => {
   repo = fs.mkdtempSync(path.join(os.tmpdir(), "ffh-pre-commit-"));
@@ -76,6 +81,7 @@ beforeEach(() => {
   git("config", "user.name", "t");
   for (const f of ["scripts/pre-commit.js", "scripts/lib/utils.js", "scripts/prepare.js", ".githooks/pre-commit"]) {
     write(f, fs.readFileSync(path.join(ROOT, f), "utf8"));
+    fs.chmodSync(path.join(repo, f), fs.statSync(path.join(ROOT, f)).mode);
   }
   write(".gitignore", "node_modules\n");
   write("node_modules/vite-plus/package.json", '{ "type": "commonjs" }\n');
@@ -86,7 +92,6 @@ beforeEach(() => {
     write(c, "old\n");
   }
   fs.writeFileSync(path.join(bin, "clang-format"), STUB_CLANG, { mode: 0o755 });
-  fs.chmodSync(path.join(repo, ".githooks/pre-commit"), 0o755);
   git("add", ".");
   git("commit", "-qm", "scripts");
   expect(prepare(repo).status).toBe(0);
@@ -253,29 +258,82 @@ describe.skipIf(process.platform === "win32")("pre-commit", () => {
   });
 });
 
-describe.skipIf(process.platform === "win32")("prepare", () => {
-  it("sets core.hooksPath to the relative .githooks, so each worktree runs its own hook", () => {
-    expect(git("config", "core.hooksPath")).toBe(".githooks\n");
-    const wt = `${repo}-wt`;
-    git("worktree", "add", "-q", wt);
-    try {
-      fs.writeFileSync(path.join(wt, ".githooks/pre-commit"), "#!/bin/sh\nexit 1\n");
-      fs.writeFileSync(path.join(wt, "b.txt"), "b\n");
-      expect(spawnSync("git", ["-C", wt, "add", "b.txt"], { env: hookEnv() }).status).toBe(0);
-      expect(spawnSync("git", ["-C", wt, "commit", "-qm", "wt"], { env: hookEnv() }).status).not.toBe(0);
-      write("b.txt", "b\n");
-      git("add", "b.txt");
-      expect(commit().status).toBe(0);
-    } finally {
-      fs.rmSync(wt, { recursive: true, force: true });
-    }
+describe("prepare", () => {
+  it("the hook is committed executable", () => {
+    const r = spawnSync("git", ["-C", ROOT, "ls-files", "-s", ".githooks/pre-commit"], { encoding: "utf8", env: ENV });
+    expect(r.stdout).toMatch(/^100755 /);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "sets core.hooksPath to the relative .githooks, so each worktree runs its own hook",
+    () => {
+      expect(git("config", "core.hooksPath")).toBe(".githooks\n");
+      const wt = `${repo}-wt`;
+      git("worktree", "add", "-q", wt);
+      try {
+        fs.writeFileSync(path.join(wt, ".githooks/pre-commit"), "#!/bin/sh\necho WT-HOOK >&2\nexit 1\n");
+        fs.writeFileSync(path.join(wt, "b.txt"), "b\n");
+        expect(spawnSync("git", ["-C", wt, "add", "b.txt"], { env: hookEnv() }).status).toBe(0);
+        const r = spawnSync("git", ["-C", wt, "commit", "-qm", "wt"], { encoding: "utf8", env: hookEnv() });
+        expect(r.status).not.toBe(0);
+        expect(r.stderr).toContain("WT-HOOK");
+        write("b.txt", "b\n");
+        git("add", "b.txt");
+        expect(commit().status).toBe(0);
+      } finally {
+        fs.rmSync(wt, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("an install already set up succeeds without writing the config, even while another process locks it", () => {
+    fs.writeFileSync(path.join(repo, ".git/config.lock"), "");
+    expect(prepare(repo).status).toBe(0);
+    expect(hooksPath()).toBe(".githooks\n");
+  });
+
+  it("a config it cannot write is said in one line and fails no install", () => {
+    git("config", "--unset", "core.hooksPath");
+    fs.writeFileSync(path.join(repo, ".git/config.lock"), "");
+    const r = prepare(repo);
+    expect(r.status).toBe(0);
+    expect(r.stderr.trim().split("\n")).toHaveLength(1);
+    expect(r.stderr).toContain("git config core.hooksPath .githooks");
+    fs.rmSync(path.join(repo, ".git/config.lock"));
+    expect(hooksPath()).toBe("");
+  });
+
+  it("leaves a local hooksPath set elsewhere, naming .githooks and how to use it", () => {
+    git("config", "core.hooksPath", "my-hooks");
+    const r = prepare(repo);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain("git config core.hooksPath .githooks");
+    expect(hooksPath()).toBe("my-hooks\n");
+  });
+
+  it("leaves a global hooksPath in force: no local one written", () => {
+    git("config", "--unset", "core.hooksPath");
+    const global = path.join(bin, "gitconfig");
+    fs.writeFileSync(global, "[core]\n\thooksPath = /team/hooks\n");
+    const r = prepare(repo, { GIT_CONFIG_GLOBAL: global });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain("git config core.hooksPath .githooks");
+    expect(run(["config", "--local", "core.hooksPath"]).stdout).toBe("");
+  });
+
+  it("succeeds writing nothing where git is not on PATH", () => {
+    git("config", "--unset", "core.hooksPath");
+    const empty = path.join(bin, "empty");
+    fs.mkdirSync(empty);
+    expect(prepare(repo, { PATH: empty }).status).toBe(0);
+    expect(hooksPath()).toBe("");
   });
 
   it("leaves the repository's config alone in a folder below its top", () => {
     git("config", "--unset", "core.hooksPath");
     write("sub/scripts/prepare.js", read("scripts/prepare.js"));
     expect(prepare(path.join(repo, "sub")).status).toBe(0);
-    expect(run(["config", "core.hooksPath"]).stdout).toBe("");
+    expect(hooksPath()).toBe("");
   });
 
   it("does nothing and succeeds outside a git repository", () => {
