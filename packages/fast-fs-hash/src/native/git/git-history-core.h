@@ -151,7 +151,7 @@ namespace fast_fs_hash {
   };
 
   /** Calls `take` with each id of the shallow file `path`, empty for none, and sets `there` where git reads one; false
-   * at a line git fails on, and for a file past GIT_READ_MAX. */
+   * at a line git fails on, and for a file past GIT_LIMIT_READ. */
   template <typename Take>
   bool git_read_shallow_(const std::string & path, size_t oidSize, bool & there, const Take & take) {
     static constexpr size_t LINE_MAX_SIZE = 1023;  // git reads no more at once
@@ -396,7 +396,7 @@ namespace fast_fs_hash {
     }
 
     /** Each line a commit's id and its parents', one space character between; git passes over any other line. False for
-     * a file past GIT_READ_MAX. */
+     * a file past GIT_LIMIT_READ. */
     bool readGrafts_() {
       std::string text;
       const GitFileRead got =

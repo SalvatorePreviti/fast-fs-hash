@@ -369,7 +369,7 @@ namespace fast_fs_hash {
       const GitFiltered filtered = this->run_(filter, name, path, st.size, text);
       if (filtered == GitFiltered::TEXT || filtered == GitFiltered::FAILED) {
         const size_t size = text == nullptr ? 0 : text->view().size();
-        const bool keeps = !this->alone_ && size <= KEPT_MAX - this->kept_;
+        const bool keeps = !this->alone_ && size <= git_size_limit_(GIT_LIMIT_FILTER_KEPT) - this->kept_;
         this->kept_ += keeps ? size : 0;
         this->answers_[name] = {
           .filter = &filter, .st = st, .text = keeps ? text : nullptr, .failed = filtered == GitFiltered::FAILED
@@ -403,8 +403,6 @@ namespace fast_fs_hash {
     }
 
    private:
-    static constexpr size_t KEPT_MAX = size_t{64} << 20;  // of texts: past it a file is asked again at each read
-
     struct Answer {
       const GitFilter * filter = nullptr;
       GitWorkStat st;

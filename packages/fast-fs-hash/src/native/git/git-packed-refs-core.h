@@ -374,7 +374,7 @@ namespace fast_fs_hash {
       if (this->end_ == 0) {
         return true;
       }
-      if (this->end_ <= GIT_READ_MAX && this->end_ / LOOKUP_BYTES < this->names_) {
+      if (this->end_ <= git_limit_(GIT_LIMIT_READ) && this->end_ / LOOKUP_BYTES < this->names_) {
         this->text_(0, this->end_, this->end_);
       }
       bool sorted = false;

@@ -545,6 +545,9 @@ export interface BindingExportNative {
     to: Uint8Array,
     hunks: boolean,
   ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
+  /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
+   *  filter kept, read, text string, diff held, lines) to a positive integer; the limits in force, in that order. */
+  gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. `programs`: whether the
    *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. */
   gitRepositoryCreate(

@@ -678,7 +678,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 
 Make one object per repository and keep it: the first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()` and `status()` read; the index, the refs, the objects and the attributes files are read at each call. Any number of
+`isIgnored()`, `status()` and `untracked()` read; the index, the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets everything, the environment and the `git` found on its `PATH` too.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment:
