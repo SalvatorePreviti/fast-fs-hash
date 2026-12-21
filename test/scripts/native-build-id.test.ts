@@ -1,13 +1,16 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { expect, it } from "vite-plus/test";
 
-// The native build id hashes each source's compilerText: a change the compiler cannot see keeps the id, so a build
-// stays current after npm run lint:fix; any other change moves it.
+// The native build id hashes each native source's compilerText: a change the compiler cannot see keeps the id (npm
+// run lint:fix); a change to the tokens moves it, but for the pairs compilerText's JSDoc names.
 const lib = pathToFileURL(path.resolve(import.meta.dirname, "../../scripts/lib/native-build-id.js")).href;
 const buildIdLib = await import(lib);
 const compilerText: (source: string) => string = buildIdLib.compilerText;
+const nativeBuildId: (root: string) => string = buildIdLib.nativeBuildId;
 
 const same = (a: string, b: string) => compilerText(a) === compilerText(b);
 
@@ -41,6 +44,13 @@ it("tells apart sources whose tokens differ", () => {
     literalPrefix: same('u8 "x";', 'u8"x";'),
     directiveEnd: same("#define X\n1;\n", "#define X 1;\n"),
     commentInDirective: same("#define X /*\n*/ 1\n", "#define X\n1\n"),
+    rawSpaces: same('s = R"(" a  b ")";', 's = R"(" a b ")";'),
+    rawNewline: same('s = R"(a\n  b)";', 's = R"(a b)";'),
+    rawComment: same('s = R"(a // x\n)";', 's = R"(a \n)";'),
+    rawSplice: same('s = R"(a\\\nb)";', 's = R"(ab)";'),
+    includeSlashes: same("#include <a//b.h>\n", "#include <a//c.h>\n"),
+    unicodeName: same("int café x;", "int caféx;"),
+    spliceWithBlanks: same("// c \\  \nint x;\n", "// c\nint x;\n"),
   }).toEqual({
     stringSpaces: false,
     commentMarkersInString: false,
@@ -50,5 +60,48 @@ it("tells apart sources whose tokens differ", () => {
     literalPrefix: false,
     directiveEnd: false,
     commentInDirective: false,
+    rawSpaces: false,
+    rawNewline: false,
+    rawComment: false,
+    rawSplice: false,
+    includeSlashes: false,
+    unicodeName: false,
+    spliceWithBlanks: false,
   });
+});
+
+it("moves with the vendored C sources and CMakeLists.txt, whatever their line endings", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ffh-build-id-"));
+  try {
+    const put = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    };
+    put("packages/fast-fs-hash/src/native/a.h", "int a;\n");
+    put("deps/lz/lz.c", "int b;\n");
+    put("deps/lz/COPYING", "terms\n");
+    put("CMakeLists.txt", "add_definitions(-DX=1)\n");
+    const base = nativeBuildId(root);
+    const after = (rel: string, text: string, original: string) => {
+      put(rel, text);
+      const id = nativeBuildId(root);
+      put(rel, original);
+      return id === base;
+    };
+    expect({
+      nativeLayout: after("packages/fast-fs-hash/src/native/a.h", "int  a; // a\n", "int a;\n"),
+      depsSource: after("deps/lz/lz.c", "int c;\n", "int b;\n"),
+      depsLineEndings: after("deps/lz/lz.c", "int b;\r\n", "int b;\n"),
+      depsOtherFile: after("deps/lz/COPYING", "other terms\n", "terms\n"),
+      cmakeDefine: after("CMakeLists.txt", "add_definitions(-DX=2)\n", "add_definitions(-DX=1)\n"),
+    }).toEqual({
+      nativeLayout: true,
+      depsSource: false,
+      depsLineEndings: true,
+      depsOtherFile: true,
+      cmakeDefine: false,
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
