@@ -126,11 +126,11 @@ namespace fast_fs_hash {
     bool sparse() const noexcept { return this->sparse_; }
 
     /** Puts in place of each folder held as one entry that `wants(name)`, `/` at its end, what `keep` takes of its
-     *  tree, marked skip-worktree as git does. `storeOf()`: the objects, or null, asked once one is wanted. False when
-     * a tree does not read: its folder stays one entry, whatever `keep` answers of it; past git's depth, every folder.
-     */
+     *  tree, skip-worktree as git marks it; `storeOf()`: the objects or null. False when a tree does not read: its
+     *  folder stays one entry; past git's depth, every folder. `asLsFiles`: a tree missing, no tree or past git's
+     *  depth ends the entry it is in, as ensure_full_index does (read_tree_at fails unheeded): what was read stays. */
     template <typename StoreOf, typename Wants, typename Keep = GitIndexAll>
-    bool expand(const StoreOf & storeOf, const Wants & wants, const Keep & keep = {}) {
+    bool expand(const StoreOf & storeOf, const Wants & wants, const Keep & keep = {}, bool asLsFiles = false) {
       struct Open {
         GitObject tree;
         const uint8_t * at;
@@ -143,18 +143,28 @@ namespace fast_fs_hash {
       expanded.reserve(this->entries_.size());
       std::vector<Open> open;
       std::string name;
+      enum class Entered : uint8_t { YES, LOST, NO, DEEP };  // LOST: no store holds it, no tree or too deep
       const auto enter = [&](const uint8_t * oid) {
         GitObjectStore * const objects = storeOf();
         GitObject tree;
-        if (objects == nullptr || !objects->read(oid, tree) || tree.type != GIT_OBJECT_TREE) {
-          return false;
+        if (objects == nullptr) {
+          return Entered::NO;
+        }
+        if (objects->deeper(open.size())) [[unlikely]] {
+          return asLsFiles ? Entered::LOST : Entered::DEEP;
+        }
+        if (!objects->read(oid, tree)) {
+          return asLsFiles && objects->absent(oid) ? Entered::LOST : Entered::NO;
+        }
+        if (tree.type != GIT_OBJECT_TREE) {
+          return asLsFiles ? Entered::LOST : Entered::NO;
         }
         const uint8_t * const at = tree.bytes.get();
         const uint8_t * const end = at + tree.size;
         open.push_back(
           {.tree = std::move(tree), .at = at, .end = end, .oid = oid, .prefix = name.size(), .first = expanded.size()}
         );
-        return true;
+        return Entered::YES;
       };
       bool told = true;
       for (const Entry & entry : this->entries_) {
@@ -163,9 +173,14 @@ namespace fast_fs_hash {
           continue;
         }
         name = entry.text();
-        if (!enter(entry.oid)) {
-          expanded.push_back(entry);
-          told = false;
+        if (const Entered entered = enter(entry.oid); entered != Entered::YES) {
+          if (entered == Entered::DEEP) [[unlikely]] {
+            return false;
+          }
+          if (entered == Entered::NO) {
+            expanded.push_back(entry);
+            told = false;
+          }
           continue;
         }
         while (!open.empty()) {
@@ -189,10 +204,15 @@ namespace fast_fs_hash {
           name += file.name;
           name.append(file.mode == GIT_MODE_FOLDER ? 1 : 0, '/');
           const bool opens = file.mode == GIT_MODE_FOLDER && wants(std::string_view(name));
-          if (opens && open.size() > GIT_TREE_DEPTH_MAX) [[unlikely]] {
+          const Entered entered = opens ? enter(file.oid) : Entered::NO;
+          if (entered == Entered::YES) {
+            continue;
+          }
+          if (entered == Entered::DEEP) [[unlikely]] {
             return false;  // all at once: each folder on the way may hold itself more than once
           }
-          if (opens && enter(file.oid)) {
+          if (entered == Entered::LOST) {
+            open.clear();
             continue;
           }
           told = told && !opens;

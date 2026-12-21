@@ -114,7 +114,9 @@ namespace fast_fs_hash {
     if (
       settings == nullptr || (options.unchecked && !settings->seesTree()) ||
       !folders.read(options.folders, settings->config.precomposeUnicode) ||
-      !git_pathspecs_(options.pathspecs, *settings, repository.env.pathspecs, specs, pathspecs)
+      !git_pathspecs_(options.pathspecs, *settings, repository.env.pathspecs, specs, pathspecs, true) ||
+      // A bare repository's attributes git reads from none of its folders; one apart from its work tree is not covered
+      (!specs.attributes().empty() && !(settings->hasTree() || settings->bare()))
     ) {
       return false;
     }
@@ -125,13 +127,34 @@ namespace fast_fs_hash {
       return false;
     }
     GitIndexObjects objects(repository, settings);
-    if (!objects.expand(index, [&](std::string_view folder) {
-          return pathspecs != nullptr ? pathspecs->below(std::string(folder)) != GitPathspecs::Share::NONE
-                                      : options.everything || folders.reach(folder);
-        })) {
+    if (!objects.expand(
+          index,
+          [&](std::string_view folder) {
+            return pathspecs != nullptr ? pathspecs->below(std::string(folder)) != GitPathspecs::Share::NONE
+                                        : options.everything || folders.reach(folder);
+          },
+          {},
+          true
+        )) {
       return false;
     }
     GitUncheckedEntries unchecked(settings->top, settings->config);
+    const bool tree = settings->hasTree();
+    const std::string top = tree ? settings->spelled : std::string();
+    std::optional<GitAttributeValues> values;  // of the work tree, then the index, as git ls-files reads them
+    if (!specs.attributes().empty()) {
+      values.emplace(
+        repository,
+        *settings,
+        top,
+        [&](const std::string & file, std::string & text) {
+          return tree ? objects.copy(index.copyOf(file), file, text) : GitIndexCopy::NONE;
+        },
+        std::vector<std::string_view>(specs.attributes().begin(), specs.attributes().end()),
+        tree
+      );
+      specs.judge(*values, top, repository.system().attributesUnknown);
+    }
     std::optional<GitPathspecEntries> asked;
     if (pathspecs != nullptr) {
       asked.emplace(*pathspecs);
@@ -159,7 +182,7 @@ namespace fast_fs_hash {
       }
       out.append(name).append(1, '\0');
     }
-    return true;
+    return specs.told();
   }
 
 }  // namespace fast_fs_hash

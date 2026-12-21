@@ -250,7 +250,8 @@ namespace fast_fs_hash {
     READ,
     ABSENT,  // told apart on POSIX alone, as DENIED
     DENIED,
-    OTHER,  // a folder, a device, with `noFollow` a symlink, or a failure
+    FOLDER,  // a folder the open reached, a link followed unless `noFollow`
+    OTHER,  // a device, with `noFollow` a symlink, or a failure
     LARGE,  // past GIT_READ_MAX: left unread
   };
 
@@ -288,9 +289,12 @@ namespace fast_fs_hash {
   ) {
     out.clear();
 #ifdef _WIN32
-    const GitFileStamp s = git_stamp_(path, noFollow);
+    const GitFileStamp s = git_stamp_(path, noFollow, !noFollow);
     if (stamp) {
-      *stamp = s;
+      *stamp = s.folder() ? GitFileStamp() : s;  // a regular file's alone, as git_stamp_ gives one
+    }
+    if (s.folder()) {
+      return GitFileRead::FOLDER;
     }
     std::wstring w;
     if (!s.present || !git_wide_(path, w)) {
@@ -328,9 +332,14 @@ namespace fast_fs_hash {
       }
       return failed;
     }
-    const GitFileStamp fileStamp = ::fstat(fd, &st) == 0 ? git_stamp_of_(st) : GitFileStamp();
+    const bool fstated = ::fstat(fd, &st) == 0;
+    const GitFileStamp fileStamp = fstated ? git_stamp_of_(st) : GitFileStamp();
     if (stamp != nullptr) {
       *stamp = fileStamp;
+    }
+    if (fstated && S_ISDIR(st.st_mode)) {
+      ::close(fd);
+      return GitFileRead::FOLDER;
     }
     if (fileStamp.present && fileStamp.size > GIT_READ_MAX) [[unlikely]] {
       ::close(fd);
@@ -998,15 +1007,23 @@ namespace fast_fs_hash {
   class GitReads {
    public:
     /** git_read_'s; one too large makes large(). */
-    GitFileRead read(const std::string & path, std::string & out, bool noFollow = false) {
-      const GitFileRead got = this->tryRead(path, out, noFollow);
+    GitFileRead read(
+      const std::string & path, std::string & out, bool noFollow = false, GitFileStamp * stamp = nullptr
+    ) {
+      const GitFileRead got = this->tryRead(path, out, noFollow, stamp);
       this->large_ = this->large_ || got == GitFileRead::LARGE;
       return got;
     }
 
-    /** As read(), but one too large leaves large() as it was: a HEAD, which its first bytes judge (git_is_head_). */
-    GitFileRead tryRead(const std::string & path, std::string & out, bool noFollow) {
-      return git_read_(path, out, noFollow, &this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp);
+    /** As read(), but one too large leaves large() as it was: a HEAD, which its first bytes judge (git_is_head_).
+     *  `stamp`, where given: git_read_'s. */
+    GitFileRead tryRead(const std::string & path, std::string & out, bool noFollow, GitFileStamp * stamp = nullptr) {
+      GitFileStamp & asked = this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp;
+      const GitFileRead got = git_read_(path, out, noFollow, &asked);
+      if (stamp != nullptr) {
+        *stamp = asked;
+      }
+      return got;
     }
 
     /** Whether a file read was too large, so that only git can tell what rests on these. */

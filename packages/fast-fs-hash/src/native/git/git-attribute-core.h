@@ -431,8 +431,7 @@ namespace fast_fs_hash {
       }
     }
 
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its query's stack only
-    const std::string & top_;
+    std::string top_;  // its own, so no caller's string has to outlive these values
     bool tree_;  // folders' files are read
     const GitConfig & config_;
     GitInIndex inIndex_;

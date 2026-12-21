@@ -556,6 +556,166 @@ namespace fast_fs_hash {
     std::string found_;  // the last one found there
   };
 
+  /** The files a sparse checkout takes, as git's path_in_sparse_checkout reads info/sparse-checkout: under
+   *  core.sparseCheckoutCone by the folders its patterns name (add_pattern_to_hashsets) while each is a cone pattern,
+   *  else as gitignore patterns, the last one matching deciding and a path none decides taking its folder's answer. */
+  class GitSparseCheckout : NonCopyable {
+   public:
+    /** Reads the patterns of the work tree whose git directory is `gitDir`. */
+    GitSparseCheckout(const std::string & gitDir, const GitConfig & config) :
+      fold_(config.ignoreCase == 1), cone_(config.sparseCheckoutCone) {
+      const std::string path = gitDir + "/info/sparse-checkout";
+      std::string text;
+      const GitFileRead got = git_read_(path, text);
+      if (got == GitFileRead::FOLDER || (got == GitFileRead::OTHER && git_entry_kind_(path) != GitEntryKind::GONE)) {
+        this->told_ = false;  // a folder or a device: what git reads of it is its size's to tell
+      } else if (got != GitFileRead::READ || text.size() >= GIT_RULES_SIZE) {
+        this->all_ = true;  // add_patterns fails, or ignores a file so large: git takes every path
+      } else {
+        this->parse_(text);
+      }
+    }
+
+    /** Whether git takes the file `name`, from the top; none where only git can tell. */
+    std::optional<bool> holds(std::string_view name) const {
+      if (this->all_ || !this->told_) {
+        return this->all_ ? std::optional(true) : std::nullopt;
+      }
+      std::string path(name);
+      if (this->cone_) {
+        path.insert(0, 1, '/');
+        size_t slash = path.rfind('/');  // 0: a file at the top, always in
+        if (
+          this->full_ || slash == 0 || this->has_(this->recursive_, path) ||
+          this->has_(this->parents_, path.substr(0, slash))
+        ) {
+          return true;
+        }
+        for (; slash != 0; slash = path.rfind('/', slash - 1)) {
+          if (this->has_(this->recursive_, path.substr(0, slash))) {
+            return true;
+          }
+        }
+        return false;
+      }
+      bool folder = false;
+      for (size_t end = path.size(); end != 0; folder = true) {
+        path.resize(end);
+        if (const int verdict = this->rules_.verdict(path.c_str(), folder, this->fold_); verdict != 0) {
+          return verdict > 0;
+        }
+        end = path.find_last_of('/') == std::string::npos ? 0 : path.find_last_of('/');
+      }
+      return false;
+    }
+
+   private:
+    /** As add_patterns_from_buffer: each line but an empty one or a comment, cut at its CR or a NUL, its trailing
+     *  spaces as trim_trailing_spaces cuts them (none after an escape, nor in a line ending in one). */
+    void parse_(std::string_view text) {
+      text.remove_prefix(text.starts_with("\xEF\xBB\xBF") ? 3 : 0);
+      for (size_t start = 0; start < text.size();) {
+        const size_t end = std::min(text.find('\n', start), text.size());
+        std::string_view line = text.substr(start, end - start);
+        start = end + 1;
+        if (line.empty() || line[0] == '#') {
+          continue;
+        }
+        line.remove_suffix(line.back() == '\r' ? 1 : 0);
+        line = line.substr(0, line.find('\0'));
+        size_t cut = std::string_view::npos;
+        for (size_t i = 0; i < line.size(); ++i) {
+          if (line[i] == ' ') {
+            cut = std::min(cut, i);
+            continue;
+          }
+          if (line[i] == '\\' && ++i == line.size()) {
+            cut = std::string_view::npos;
+            break;
+          }
+          cut = std::string_view::npos;
+        }
+        const std::string pattern(line.substr(0, cut));
+        this->rules_.add(pattern);
+        if (this->cone_ && !this->addCone_(pattern)) {
+          this->cone_ = false;  // "disabling cone pattern matching"
+          this->recursive_.clear();
+          this->parents_.clear();
+        }
+      }
+    }
+
+    /** add_pattern_to_hashsets: false where `line` is no cone pattern. */
+    bool addCone_(std::string_view line) {
+      const bool negative = line.starts_with('!');
+      line.remove_prefix(negative ? 1 : 0);
+      const bool folder = line.ends_with('/');
+      line.remove_suffix(folder ? 1 : 0);
+      if (line == "/*" && negative == folder) {
+        this->full_ = !negative;
+        return true;
+      }
+      if (line.size() < 2 || line[0] != '/' || line.find("**") != std::string_view::npos || (!folder && line != "/*")) {
+        return false;
+      }
+      const auto glob = [](char c) noexcept {
+        return c == '*' || c == '?' || c == '[' || c == '\\';
+      };
+      for (size_t i = 1; i < line.size(); ++i) {
+        const char next = i + 1 < line.size() ? line[i + 1] : '\0';
+        if (
+          glob(line[i]) && line[i - 1] != '\\' && !(line[i] == '\\' && glob(next)) &&
+          !(line[i - 1] == '/' && line[i] == '*' && next == '\0')
+        ) {
+          return false;
+        }
+      }
+      // As dup_and_filter_pattern: each escape dropped, then a `/*` at the end
+      std::string name;
+      for (size_t i = 0; i < line.size(); ++i) {
+        i += line[i] == '\\' ? 1 : 0;
+        if (i < line.size()) {
+          name += this->fold_ ? lower_(line[i]) : line[i];
+        }
+      }
+      if (name.size() > 2 && name.ends_with("/*")) {
+        name.resize(name.size() - 2);
+      }
+      if (line.size() > 2 && line.ends_with("/*")) {
+        // `!/a/*/`: of the folder `/a/` named before, its own files alone
+        const auto named = this->recursive_.find(name);
+        if (!negative || named == this->recursive_.end()) {
+          return false;
+        }
+        this->recursive_.erase(named);
+        this->parents_.insert(std::move(name));
+        return true;
+      }
+      const bool repeated = this->parents_.contains(name);
+      this->recursive_.insert(std::move(name));
+      return !negative && !repeated;
+    }
+
+    static char lower_(char c) noexcept { return c >= 'A' && c <= 'Z' ? static_cast<char>(c | 0x20) : c; }
+
+    template <typename Set>
+    bool has_(const Set & set, std::string key) const {
+      if (this->fold_) {
+        std::ranges::transform(key, key.begin(), lower_);
+      }
+      return set.contains(key);
+    }
+
+    bool fold_;  // core.ignoreCase: names compared as fspathcmp does
+    bool cone_;  // still in cone mode
+    bool all_ = false;  // no patterns read: every path is in
+    bool told_ = true;
+    bool full_ = false;  // a `/*` last, no `!/*/` after it
+    std::unordered_multiset<std::string> recursive_;  // the folders all below which is in, `/` first, none at the end
+    std::unordered_set<std::string> parents_;  // the folders whose own files alone are in
+    IgnoreRules rules_;  // every pattern, for when no cone holds
+  };
+
   /** What became of the files of index entries in the work tree at `top`, each asked by its path as `top` is spelled.
    * For one thread: it keeps what it reads of folders and attributes. */
   class GitEntryJudge : NonCopyable {
@@ -727,8 +887,13 @@ namespace fast_fs_hash {
       if (!converts || *converts) {
         return converts ? std::optional(false) : std::nullopt;
       }
-      return config.sparseCheckout ? std::nullopt
-                                   : std::optional(true);  // the patterns tell too (path_in_sparse_checkout)
+      if (!config.sparseCheckout) {
+        return true;
+      }
+      if (!this->sparse_) {
+        this->sparse_.emplace(this->settings_.place->gitDir, config);
+      }
+      return this->sparse_->holds(name);  // path_in_sparse_checkout: else git reads the blob
     }
 
    private:
@@ -1004,6 +1169,7 @@ namespace fast_fs_hash {
     const As as_;
     const uint64_t indexSec_;
     std::optional<GitConversions> conversions_;  // once a file's content must tell
+    std::optional<GitSparseCheckout> sparse_;  // once stands() asks in a sparse checkout
   };
 
   /** diff.orderFile as git diff and git status take it (diff.c git_diff_ui_config), which read its file once they list

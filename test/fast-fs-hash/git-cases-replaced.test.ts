@@ -386,7 +386,7 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     expect(await cases.expectChanges(dir)).toEqual(["MD .gitmodules", " M sub"]);
   });
 
-  it("counts the file on disk for a replaced blob where git reads it: not one left unchecked, null in a sparse checkout", async () => {
+  it("counts the file on disk for a replaced blob where git reads it: not one left unchecked, in a sparse checkout too", async () => {
     const repo = made(init);
     const dir = repo.dir;
     replace(repo, cases.git(dir, "rev-parse", "HEAD:a"), cases.blob(dir, "1\n2\n3\n"));
@@ -398,7 +398,8 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
       cases.git(dir, "update-index", `--no-${mark}`, "a");
     }
     cases.git(dir, "config", "core.sparseCheckout", "true");
-    expect(cases.repository(dir).diffSync(staged)).toBeNull(); // by the patterns too, git reads the file
+    // with no patterns git takes every path, and reads the replaced blob of a file whose stat differs
+    expect(await cases.expectDiff(dir, staged)).toBe("1\t1\ta\0");
     expect(await cases.expectDiff(dir, { ...staged, format: "raw", renames: true })).not.toBe(""); // nothing to pair
     expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", format: "numstat" })).toBe("3\t1\ta\0");
   });
@@ -782,9 +783,33 @@ describe.each(FORMATS)("GitRepository where other files tell a commit's parents,
       expect([log, read], JSON.stringify(text)).toEqual([count, ["blob a3\n"]]);
     }
   });
+
+  // Ours alone, git near a crash here. git looks each id up as a commit before the first object named, but where
+  // objects are replaced or core.commitGraph is off, at the first parse, after its tree (commit_graph_compatible)
+  it("holds each id of the shallow file a commit from where git reads the file", () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const logs = (shallow: string) => {
+      writeFileSync(`${dir}/.git/shallow`, `${cases.git(dir, "rev-parse", shallow)}\n`);
+      return cases.repository(dir).logSync()?.length ?? null;
+    };
+    expect([logs("HEAD^{tree}"), logs(`${ids[1]}^{tree}`)]).toEqual([null, null]);
+    cases.git(dir, "config", "core.commitGraph", "false");
+    expect([logs("HEAD^{tree}"), logs(`${ids[1]}^{tree}`)]).toEqual([4, null]);
+    cases.git(dir, "config", "core.commitGraph", "true");
+    replace(repo, cases.blob(dir, "x\n"), cases.blob(dir, "y\n"));
+    expect([logs("HEAD^{tree}"), logs(`${ids[1]}^{tree}`)]).toEqual([4, null]);
+  });
 });
 
 describe.each(FORMATS)("GitRepository's walks past the commit where they are settled, %s", (_name, init) => {
+  /** A commit of `tree` and `parent`, whatever objects they are. */
+  const literal = (dir: string, tree: string, parent: string, message: string) => {
+    const who = "a <a@a> 1700000000 +0000";
+    const text = `tree ${tree}\nparent ${parent}\nauthor ${who}\ncommitter ${who}\n\n${message}\n`;
+    return cases.gitIn(dir, text, "hash-object", "-t", "commit", "--literally", "-w", "--stdin");
+  };
+
   /** Each pair's merge-base --all and --is-ancestor, git's and ours; null where git fails. */
   const expectPairs = async (dir: string, pairs: readonly (readonly [string, string])[]) => {
     const repository = cases.repository(dir);
@@ -932,5 +957,180 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     const c = cases.gitIn(dir, text, "hash-object", "-t", "commit", "--literally", "-w", "--stdin");
     expect(await log(ids[1]!, c)).toEqual([ids[1], ids[0]]);
     expect(await log([blob, ids[1]!], c)).toBeNull();
+  });
+  it("read the parents of the first commit git's walk takes, and of the uninteresting ones of its date", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string, not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", from, `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
+      return git;
+    };
+    replace(repo, ids[0]!, ids[0]!);
+    // the history's commits share one date: git takes HEAD~1, HEAD and ids[1], whose parent dies on the loop
+    expect(await log("HEAD~1", "HEAD")).toBeNull();
+    expect(await log("HEAD", "HEAD")).toBeNull();
+    const said = await cases.ask(dir, ["rev-list", "--left-right", "--count", "HEAD...HEAD"]);
+    expect(said).toBeNull();
+    expect(repository.aheadBehindSync("HEAD", "HEAD")).toBeNull();
+  });
+
+  it("read no further than five uninteresting commits past the last interesting one git's walk takes", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string, not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", from, `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
+      return git;
+    };
+    const counts = async (left: string, right: string) => {
+      const said = await cases.ask(dir, ["rev-list", "--left-right", "--count", `${left}...${right}`]);
+      const [ahead, behind] = said?.toString().trim().split("\t").map(Number) ?? [];
+      const git = said && { ahead, behind };
+      expect(repository.aheadBehindSync(left, right), `${left}...${right}`).toEqual(git);
+      return git;
+    };
+    // ids[3] <- c[0] <- ... <- c[7], each a second newer than its parent
+    const tree = cases.git(dir, "rev-parse", `${ids[0]}^{tree}`);
+    const c: string[] = [];
+    for (let i = 0; i < 8; ++i) {
+      const who = `a <a@a> ${1_700_000_100 + i} +0000`;
+      const text = `tree ${tree}\nparent ${c[i - 1] ?? ids[3]}\nauthor ${who}\ncommitter ${who}\n\nc${i}\n`;
+      c.push(cases.gitIn(dir, text, "hash-object", "-t", "commit", "-w", "--stdin"));
+    }
+    replace(repo, ids[0]!, ids[0]!);
+    // git takes c[7], then c[6] to c[2], and reads no further than c[1]
+    expect(await log(c[7]!, c[6]!)).toEqual([c[7]]);
+    expect(await counts(c[7]!, c[6]!)).toEqual({ ahead: 1, behind: 0 });
+    expect(await counts(c[6]!, c[7]!)).toEqual({ ahead: 0, behind: 1 });
+    // five past c[1]: ids[3] to ids[1], whose parent dies
+    expect(await log(c[7]!, c[0]!)).toBeNull();
+    expect(await counts(c[7]!, c[0]!)).toBeNull();
+  });
+  it("fail at a commit whose tree git read first as a commit", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: readonly string[], not: readonly string[] = []) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", ...from, ...not.map((one) => `^${one}`)]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from.join()} ^${not.join()}`).toEqual(git);
+      return git;
+    };
+    const tree = cases.git(dir, "rev-parse", `${ids[1]}^{tree}`);
+    replace(repo, tree, ids[0]!);
+    expect(await log(["HEAD"])).toEqual([...ids].reverse());
+    expect(await log([tree])).toEqual([tree]);
+    expect(await log(["HEAD"], [tree])).toBeNull();
+    expect(await log([tree, "HEAD"])).toBeNull();
+    expect(await log(["HEAD", tree])).toBeNull();
+  });
+
+  it("fail at a commit whose tree git holds as a commit, another having named it a parent", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string, not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", from, `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
+      return git;
+    };
+    const commit = (tree: string, parent: string, message: string) => literal(dir, tree, parent, message);
+    const t0 = cases.git(dir, "rev-parse", `${ids[0]}^{tree}`);
+    const t = cases.git(dir, "rev-parse", `${ids[1]}^{tree}`);
+    // x has tree t; y names t a parent, read before x
+    const x = commit(t, ids[0]!, "x");
+    const x2 = commit(t0, x, "x2");
+    const y = commit(t0, t, "y");
+    expect(await log(x2, y)).toBeNull();
+    expect(await log(ids[0]!, y)).toEqual([ids[0]]);
+  });
+
+  it("take a commit whose tree is a graph commit git has yet to look up", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    cases.git(dir, "commit-graph", "write", "--reachable");
+    const log = async (from: readonly string[]) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", ...from]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from }), from.join()).toEqual(git);
+      return git;
+    };
+    const head = literal(dir, ids[3]!, ids[2]!, "tree head");
+    const middle = literal(dir, ids[1]!, ids[0]!, "tree middle");
+    expect(await log([head])).toEqual([head, ids[2], ids[1], ids[0]]);
+    expect(await log([middle])).toEqual([middle, ids[0]]);
+    const second = literal(dir, ids[2]!, ids[0]!, "tree second");
+    expect(await log([second])).toEqual([second, ids[0]]);
+  });
+
+  it("fail a diff of a commit whose parent git read first as a tree, on either side, replacing or not", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const tree = cases.git(dir, "rev-parse", `${ids[1]}^{tree}`);
+    const t0 = cases.git(dir, "rev-parse", `${ids[0]}^{tree}`);
+    cases.git(dir, "update-ref", "refs/heads/c", literal(dir, t0, tree, "c"));
+    const diffs = async () =>
+      Promise.all(
+        [
+          { from: `${tree}^{tree}`, to: "c" },
+          { from: "c", to: `${tree}^{tree}` },
+          { from: `${ids[1]}^{tree}`, to: "c" },
+          { from: `${tree}^{object}`, to: "c" },
+          { from: tree, to: "c" },
+        ].map((options) => cases.expectDiff(dir, options)),
+      );
+    expect(await diffs()).toEqual([null, null, null, null, null]);
+    replace(repo, cases.blob(dir, "x\n"), cases.blob(dir, "y\n"));
+    expect(await diffs()).toEqual([null, null, null, null, null]);
+  });
+
+  it("walk on from a commit git fails to parse to the parents before the bad one, where mergedInto does", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const tree = `${ids[0]}^{tree}`;
+    const merge = cases.git(dir, "commit-tree", tree, "-p", ids[0]!, "-p", ids[1]!, "-m", "merge");
+    const top = cases.git(dir, "commit-tree", tree, "-p", merge, "-m", "top");
+    cases.git(dir, "update-ref", "refs/heads/top", top);
+    cases.git(dir, "update-ref", "refs/heads/a-blob", ids[1]!);
+    cases.git(dir, "update-ref", "refs/heads/z", ids[0]!);
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    const said = await cases.ask(dir, ["for-each-ref", "--format=%(refname)", "--merged=top", "refs/heads/"]);
+    expect(said?.toString().trimEnd().split("\n")).toEqual(["refs/heads/top", "refs/heads/z"]);
+    expect(repository.mergedIntoSync("top", { prefix: "refs/heads/" })?.map((ref) => ref.name)).toEqual([
+      "refs/heads/top",
+      "refs/heads/z",
+    ]);
+  });
+
+  it("fail again at a grafted commit git failed to parse, each time it is read", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const blob = cases.blob(dir, "no commit\n");
+    cases.git(dir, "update-ref", "refs/x/a-blob", blob);
+    cases.git(dir, "update-ref", "refs/x/c1", ids[2]!);
+    cases.git(dir, "update-ref", "refs/x/c2", ids[2]!);
+    cases.git(dir, "update-ref", "refs/x/y", ids[1]!);
+    cases.git(dir, "update-ref", "refs/x/z", ids[0]!);
+    mkdirSync(`${dir}/.git/info`, { recursive: true });
+    const merged = async (graft: string) => {
+      writeFileSync(`${dir}/.git/info/grafts`, `${graft}\n`);
+      const said = await cases.ask(dir, ["for-each-ref", "--format=%(refname)", "--merged=HEAD", "refs/x/"]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.mergedIntoSync("HEAD", { prefix: "refs/x/" })?.map((ref) => ref.name) ?? null, graft).toEqual(
+        git,
+      );
+      return git;
+    };
+    expect(await merged(`${ids[2]} ${blob} ${ids[0]}`)).toEqual([]);
+    expect(await merged(`${ids[2]} ${ids[1]} ${blob}`)).toEqual(["refs/x/y", "refs/x/z"]);
   });
 });

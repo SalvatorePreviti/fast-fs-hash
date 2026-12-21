@@ -79,7 +79,8 @@ namespace fast_fs_hash {
         this->oidSize,
         [&repository, settings = this->settings](GitReplacements & out) {
           return git_replacements_(repository, *settings, out);
-        }
+        },
+        this->settings->config.maxTreeDepth
       );
       return true;
     }
@@ -126,14 +127,15 @@ namespace fast_fs_hash {
 
     /** GitIndexTable::expand; false too where only git can read the objects. */
     template <typename Wants, typename Keep = GitIndexAll>
-    bool expand(GitIndexTable & index, const Wants & wants, const Keep & keep = {}) {
+    bool expand(GitIndexTable & index, const Wants & wants, const Keep & keep = {}, bool asLsFiles = false) {
       return !index.sparse() ||
         index.expand(
           [this] {
             return this->opened_();
           },
           wants,
-          keep
+          keep,
+          asLsFiles
         );
     }
 

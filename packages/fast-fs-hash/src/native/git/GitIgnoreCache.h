@@ -41,6 +41,40 @@ namespace fast_fs_hash {
     return rules->empty() ? nullptr : rules;
   }
 
+  /** What git makes of a rules file it names (dir.c add_patterns), by git_read_'s answer: `got`, `text` and `stamp`. */
+  struct GitRulesFile {
+    std::shared_ptr<const IgnoreRules> rules;  // none of one git does not read
+    bool failed = false;  // a regular file there this process failed to read (out of descriptors): only git can tell
+    bool refused = false;  // git dies on it (add_patterns_from_file_1)
+  };
+
+  /** Whether git, opening the folder `path` as a rules file, reads it as empty (add_patterns: size 0, as a folder on
+   *  btrfs) rather than failing on it. Git for Windows' open fails on every folder. */
+  inline bool git_rules_folder_empty_([[maybe_unused]] const std::string & path) {
+#ifdef _WIN32
+    return false;
+#else
+    struct stat st;
+    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_size == 0;
+#endif
+  }
+
+  /** GitRulesFile of `path`; `noFollow`: a .gitignore, which git leaves out where it dies on another rules file: a
+   *  folder the open reached (a link to one followed), or one as large as GIT_RULES_SIZE. A FIFO or another device
+   *  gives no rules: git's open waits for a writer there, and a read of ours never blocks. */
+  inline GitRulesFile git_rules_file_(
+    GitFileRead got, const std::string & text, const GitFileStamp & stamp, const std::string & path, bool noFollow
+  ) {
+    GitRulesFile file;
+    const bool large = got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE;
+    file.failed = got == GitFileRead::OTHER && stamp.present;
+    file.refused = !noFollow && (large || (got == GitFileRead::FOLDER && !git_rules_folder_empty_(path)));
+    if (got == GitFileRead::READ && !large) {
+      file.rules = git_parse_rules_(text);
+    }
+    return file;
+  }
+
   /** Whether git, started in `root`, goes into the work tree `top` it found there or above (git_safe_repository_). */
   inline bool git_takes_found_top_(const GitEnv & env, const std::string & top, const std::string & root) {
     const std::string dotGit = watch_child_path(top, ".git");
@@ -740,18 +774,20 @@ namespace fast_fs_hash {
       state.topFiles.clear();
     }
 
-    /** `file`'s rules; `refused`, where given: git, which names it for rules, fails on it: a folder, or as large as
-     *  GIT_RULES_SIZE. */
+    /** `file`'s rules (git_rules_file_); `refused`, where given: git dies on it, or only git can tell (no rule is
+     *  then taken from it). */
     static std::shared_ptr<const IgnoreRules> readRules_(
       const std::string & file, bool noFollow, GitFileStamp & stamp, int folderFd = -1, bool * refused = nullptr
     ) {
       std::string text;
       const GitFileRead got = git_read_(file, text, noFollow, &stamp, folderFd);
-      const bool large = got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE;
+      GitRulesFile read = git_rules_file_(got, text, stamp, file, noFollow);
       if (refused != nullptr) {
-        *refused = large || (got == GitFileRead::OTHER && git_stamp_(file, noFollow, true).folder());
+        // failed: no POSIX row makes it (EACCES reads DENIED, not OTHER; out of descriptors, untracked's own listing
+        // fails first); a share-locked file on Windows does
+        *refused = read.refused || read.failed;
       }
-      return got == GitFileRead::READ && !large ? git_parse_rules_(text) : nullptr;
+      return std::move(read.rules);
     }
 
     /** A top's frames, lowest first: core.excludesFile, then info/exclude (pushed even when empty: it marks the

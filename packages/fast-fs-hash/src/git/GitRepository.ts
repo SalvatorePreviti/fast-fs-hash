@@ -358,8 +358,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   git hashes a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see
  *   there. A `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change;
  *   for `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
- *   (`:(optional)` through a file) counts for every tracked path. Not judged: how deep a tree `core.maxTreeDepth`
- *   allows.
+ *   (`:(optional)` through a file) counts for every tracked path.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
@@ -546,12 +545,18 @@ export class GitRepository {
   /**
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name; a folder a sparse index holds as one
-   * entry, by the files of its tree, as git expands it. `null` also where the index cannot be read or holds what this
-   * library does not know; such a tree is to be read and an object is missing (a partial clone), or a path lies in
-   * more than 2048 folders; a config file cannot be read or parsed, or has an include only git can follow; a name in
-   * `folders` is empty, or leads out of the work tree by `..` or as an absolute name; or a pathspec is one git refuses
-   * (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a `prefix:` that goes past its first
-   * wildcard or stands with `icase`, which are not covered.
+   * entry, by the files of its tree, as git expands it. Unlike git, only the trees a name asked for may lie in are
+   * read: git reads all of the entry, so in a folder not asked for a tree that is missing, no tree or deeper than
+   * `core.maxTreeDepth` ends the entry for git, a name asked past it too, and a damaged one fails git, where this
+   * lists what is asked. `null` also where the index cannot be read or holds what this library does not know; such a
+   * tree is to be read and a partial clone lacks it or it does not read whole (of one missing otherwise, what git
+   * lists is given); a config file cannot be read
+   * or parsed, or has an include only git can follow; a name in `folders` is empty, or leads out of the work tree by
+   * `..` or as an absolute name; or a pathspec is one git refuses (empty, out of the work tree, of an unknown magic),
+   * or asks by a `prefix:` that goes past its first wildcard or stands with `icase`, or by `attr:` of a built-in
+   * attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with
+   * a work tree, which are not covered. A bare repository's attributes come from `info/attributes`, the user's and
+   * system's files and `attr.tree`, as git reads them.
    * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
    * read as git has them, never `folders`.
    *
@@ -622,8 +627,8 @@ export class GitRepository {
    * - `HEAD`, its commit or a tree does not read;
    * - an attribute is read where `GIT_ATTR_SOURCE` names no tree-ish git resolves, or with `renames` the environment
    *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
-   * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a
-   *   `prefix:` that goes past its first wildcard or stands with `icase`, which are not covered;
+   * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by a `prefix:` that
+   *   goes past its first wildcard or stands with `icase`, or by `attr:` as {@link tracked} does not cover;
    * - untracked files are asked for by a pathspec left with an empty part (`:(top)a//b`) and the folder before that
    *   part is there: git status fails of it, or lists nothing.
    *
@@ -897,8 +902,9 @@ export class GitRepository {
   /**
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
-   * tree, an object is missing or damaged, a path lies in more than 2048 folders, or a name in `folders` is empty, or
-   * leads out of the work tree by `..` or as an absolute name, whatever names come beside it.
+   * tree, an object is missing or damaged, a tree lies deeper than `core.maxTreeDepth` (2048 by default) allows, or a
+   * name in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come
+   * beside it.
    * @throws TypeError when `revision` is no string, or `folders` no array of strings.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {

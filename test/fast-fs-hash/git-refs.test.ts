@@ -621,6 +621,41 @@ describe("GitRepository.refs, refList and worktrees", () => {
     }
   });
 
+  it("read packed-refs gone between the stat and the open as git: no ref packed, never null", async () => {
+    const { dir, git: gitDir } = repo();
+    for (let at = 0; at < 50; at++) {
+      git(dir, "update-ref", `refs/heads/b${at}`, "HEAD");
+    }
+    git(dir, "pack-refs", "--all");
+    const packed = join(gitDir, "packed-refs");
+    const names = (): string[] => git(dir, "for-each-ref", "--format=%(refname)").split("\n").filter(Boolean).sort();
+    const withPacked = names();
+    renameSync(packed, `${packed}.away`);
+    const withoutPacked = names();
+    renameSync(`${packed}.away`, packed);
+    expect(withoutPacked).not.toEqual(withPacked);
+    // one renamed away and back as fast as it goes: some calls stat it there and open it gone
+    const loop = `const fs = require("fs"); const p = ${JSON.stringify(packed)}; const end = Date.now() + 1500;
+      while (Date.now() < end) { fs.renameSync(p, p + ".away"); fs.renameSync(p + ".away", p); }`;
+    const child = spawn(process.execPath, ["-e", loop], { stdio: "ignore" });
+    const ended = new Promise((resolve) => {
+      child.on("close", resolve);
+    });
+    const seen = new Set<string>();
+    let calls = 0;
+    while (child.exitCode === null) {
+      const listed = new GitRepository({ root: dir, env: ENV }).refListSync();
+      seen.add(listed === null ? "null" : JSON.stringify(listed.map((ref) => ref.name).sort()));
+      if (++calls % 200 === 0) {
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+    }
+    expect(await ended).toBe(0);
+    expect([...seen].sort()).toEqual([JSON.stringify(withPacked), JSON.stringify(withoutPacked)].sort());
+  });
+
   it("answer null for a repository's format git refuses, and as git for one it reads", () => {
     const { dir, git: gitDir, oid } = repo();
     const says = (config: string | null): void => {

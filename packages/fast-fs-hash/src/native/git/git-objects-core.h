@@ -32,8 +32,6 @@
 namespace fast_fs_hash {
 
   inline constexpr size_t GIT_OID_MAX = 32;
-  inline constexpr size_t GIT_TREE_DEPTH_MAX =
-    2048;  // core.maxTreeDepth's default: git fails on a path in more folders
   inline constexpr size_t GIT_CHAIN_MAX = 10000;  // a delta or tag chain past this is a cycle: pack.depth ends at 4095
   inline constexpr size_t GIT_ALTERNATES_DEPTH = 6;  // the stores in a row git follows from the first one named
 
@@ -478,15 +476,19 @@ namespace fast_fs_hash {
     static constexpr size_t KEPT_MAX = size_t{4} << 20;
 
     /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES, a relative one from
-     *  `start`; `replacements` is asked at the first object read. */
+     *  `start`; `replacements` is asked at the first object read; `treeDepthMax`: core.maxTreeDepth. */
     GitObjectStore(
       const std::string & objects,
       const std::string & alternates,
       const std::string & start,
       size_t oidSize,
-      ReadReplacements replacements
+      ReadReplacements replacements,
+      int treeDepthMax
     ) :
-      oidSize_(oidSize), readReplacements_(std::move(replacements)), inflater_(::libdeflate_alloc_decompressor()) {
+      oidSize_(oidSize),
+      treeDepthMax_(treeDepthMax),
+      readReplacements_(std::move(replacements)),
+      inflater_(::libdeflate_alloc_decompressor()) {
       this->folders_.emplace_back().path = objects;
 #ifdef _WIN32
       static constexpr char SEPARATOR = ';';
@@ -501,6 +503,11 @@ namespace fast_fs_hash {
     ~GitObjectStore() { ::libdeflate_free_decompressor(this->inflater_); }
 
     size_t oidSize() const noexcept { return this->oidSize_; }
+
+    /** Whether git fails on a tree `depth` trees below the one it starts from, as core.maxTreeDepth has it. */
+    bool deeper(size_t depth) const noexcept {
+      return this->treeDepthMax_ < 0 || depth > static_cast<size_t>(this->treeDepthMax_);
+    }
 
     /** The object `oid` into `out`; false when it is missing or no copy of it reads. */
     bool read(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false); }
@@ -1232,6 +1239,7 @@ namespace fast_fs_hash {
     }
 
     size_t oidSize_;
+    int treeDepthMax_;
     bool plain_ = false;  // nothing is replaced, known once readReplacements_ was asked
     bool unreadable_ = false;  // git fails on what is
     GitReplacements replacements_;

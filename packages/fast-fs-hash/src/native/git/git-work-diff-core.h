@@ -1035,9 +1035,41 @@ namespace fast_fs_hash {
     GitRepositoryObjects objects;
     GitDiffOptions named = options;
     GitPathspecs pathspecs;
-    return objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) &&
-      git_pathspecs_(options.pathspecs, *objects.settings, repository.env.pathspecs, pathspecs, named.asked) &&
-      git_diff_resolve_(repository, objects, named) && GitTreeDiff(repository, objects, named).run(out, pool, *config);
+    if (
+      !objects.open(repository, repository.open(GitConfigFiles::WORKTREE)) ||
+      !git_pathspecs_(options.pathspecs, *objects.settings, repository.env.pathspecs, pathspecs, named.asked, true) ||
+      !git_diff_resolve_(repository, objects, named)
+    ) {
+      return false;
+    }
+    // Outlive values, whose index reader takes the first two by reference
+    const GitSettings & settings = *objects.settings;
+    const bool indexed = options.side != GitDiffSide::REVISION;
+    const bool tree = settings.hasTree();
+    const std::string top = tree ? settings.top : std::string();
+    std::optional<GitIndexObjects> copies;
+    std::optional<GitAttributeValues> values;  // as tracked reads them; between two revisions git reads no index
+    if (!pathspecs.attributes().empty()) {
+      // A git directory apart from its work tree git reads the index's .gitattributes for: not covered. A bare one it
+      // reads none of the index's for, so that is read only where a work tree is.
+      if (!(tree || settings.bare()) || (indexed && tree && !objects.readIndex(repository, options.indexFile))) {
+        return false;
+      }
+      copies.emplace(objects);
+      const std::vector<std::string> & names = pathspecs.attributes();
+      values.emplace(
+        repository,
+        settings,
+        top,
+        [&](const std::string & file, std::string & text) {
+          return indexed && tree ? copies->copy(objects.index.copyOf(file), file, text) : GitIndexCopy::NONE;
+        },
+        std::vector<std::string_view>(names.begin(), names.end()),
+        tree
+      );
+      pathspecs.judge(*values, top, repository.system().attributesUnknown);
+    }
+    return GitTreeDiff(repository, objects, named).run(out, pool, *config) && pathspecs.told();
   }
 
 }  // namespace fast_fs_hash

@@ -256,7 +256,11 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
 
     const loose = `${dir}/.git/objects/${out.slice(0, 2)}/${out.slice(2)}`;
     rmSync(loose, { force: true });
-    expect(all()).toEqual([null, "unknown", "clean"]);
+    // git lists the rest, its error on stderr alone
+    const rest = names.slice("far/z\0".length);
+    expect(await cases.expectTracked(dir)).toEqual(rest.split("\0").slice(0, -1));
+    expect(await cases.expectTracked(dir, { folders: ["far", "top"] })).toEqual(["top"]);
+    expect(all()).toEqual([rest, "unknown", "clean"]);
     expect(await cases.expectTracked(dir, { folders: ["p"] })).toEqual(["p/a/1", "p/a/b/2", "p/f", "p/in/x", "p/z/3"]);
     const paths = ["far/z", "p/a/1", "p/a/b/2"].map((name) => `${dir}/${name}`);
     expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "clean", "clean"]);
@@ -269,10 +273,11 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     cases.git(dir, "update-ref", `refs/replace/${far}`, twice);
     // git lists the rest and says so on stderr alone. A process of its own: a walk without an end takes all memory too
     const code = `const { GitRepository } = require(${JSON.stringify(PACKAGE)});
-      console.log(new GitRepository({ root: process.argv[1] }).trackedSync());`;
+      console.log(JSON.stringify(new GitRepository({ root: process.argv[1] }).trackedSync()?.toString()));`;
     const child = { env: cases.env, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" } as const;
-    expect(spawnSync(process.execPath, ["-e", code, dir], child).stdout).toBe("null\n");
-    expect(await cases.repository(dir).tracked()).toBeNull();
+    const rest = "p/a/1\0p/a/b/2\0p/f\0p/in/x\0p/z/3\0top\0";
+    expect(spawnSync(process.execPath, ["-e", code, dir], child).stdout).toBe(`${JSON.stringify(rest)}\n`);
+    expect(await cases.expectTracked(dir)).toEqual(rest.split("\0").slice(0, -1));
   });
 
   it("answers under replaced objects, opening a folder held as one entry or not", async () => {
@@ -288,9 +293,36 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     expect(await cases.expectTracked(dir, { folders: ["p/a"] })).toEqual(["p/a/1", "p/a/b/2"]);
   });
 
+  it.each([
+    [-1, ["in/x", "top"]],
+    [0, ["a/1", "in/x", "top", "z/1"]],
+    [2, ["a/1", "a/b/2", "a/b/c/3", "in/x", "top", "z/1"]],
+    [3, ["a/1", "a/b/2", "a/b/c/3", "in/x", "top", "z/1"]],
+  ])("reads trees as deep as core.maxTreeDepth %i has git read them", async (depth, listed) => {
+    const names = ["top", "in/x", "a/1", "a/b/2", "a/b/c/3", "z/1"];
+    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+    const plain = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+    cases.puts(plain, { "a/b/c/3": "changed\n" });
+    cases.git(plain, "add", "a/b/c/3");
+    for (const root of [dir, plain]) {
+      cases.git(root, "config", "core.maxTreeDepth", String(depth));
+    }
+    // ls-files ends a folder held as one entry at a tree too deep; diff and ls-tree fail, a/b/c being 3 below the top
+    expect(await cases.expectTracked(dir)).toEqual(listed);
+    expect(await cases.expectDiff(plain, { from: "HEAD", to: { index: true } })).toEqual(
+      depth < 3 ? null : expect.any(String),
+    );
+    const said = await cases.ask(plain, ["ls-tree", "-r", "-z", "HEAD"]);
+    // ls-tree says so by an exit code of 1
+    expect(cases.repository(plain).treeSync("HEAD", { recursive: true })?.toString()).toBe(
+      depth < 3 ? undefined : said?.toString(),
+    );
+  });
+
   it.each(["gone", "damaged", "damaged at its start"])(
     "tells a folder whose tree is %s, and those beside it",
-    (kind) => {
+    async (kind) => {
       const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
       const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
       cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
@@ -305,7 +337,17 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
       const repository = cases.repository(dir);
       const paths = [...names, "far/b/1", "far/b"].map((name) => `${dir}/${name}`);
       expect(repository.statusSync(paths)).toEqual(["clean", "unknown", "clean", "clean", "unknown", "tracked"]);
-      expect(repository.trackedSync()).toBeNull();
+      // git ends the folder held as one entry at a tree that is not there, and fails at one damaged
+      expect(await cases.expectTracked(dir)).toEqual(kind === "gone" ? ["far/a/1", "in/x"] : []);
+      // Unlike git (named on tracked), which reads all of far and ends it at far/b or fails, we read only the
+      // trees on the way to a name asked
+      const ends = kind === "gone" ? "" : null;
+      expect((await cases.ask(dir, ["ls-files", "-z", "--", "far/z"]))?.toString() ?? null).toBe(ends);
+      expect(repository.trackedSync({ pathspecs: ["far/z"] })?.toString()).toBe("far/z\0");
+      expect(repository.trackedSync({ folders: ["far/z"] })?.toString()).toBe("far/z\0");
+      const before = (await cases.ask(dir, ["ls-files", "-z", "--", "far/a", "in"]))?.toString() ?? null;
+      expect(before).toBe(kind === "gone" ? "far/a/1\0in/x\0" : null);
+      expect(repository.trackedSync({ pathspecs: ["far/a", "in"] })?.toString()).toBe("far/a/1\0in/x\0");
     },
   );
 });

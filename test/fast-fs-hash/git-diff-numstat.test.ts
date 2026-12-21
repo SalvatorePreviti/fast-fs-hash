@@ -860,7 +860,7 @@ describe("a file past core.bigFileThreshold", () => {
       expect(await cases.expectDiff(converted, options)).toMatch(/^R0\d\d\0a\0b\0$/);
     });
 
-    it("fails where git may read a racy file in place of its blob, as a sparse checkout leaves only git to tell", async () => {
+    it("fails where git may read a racy file in place of its blob, as the sparse checkout takes it", async () => {
       const sparse = (dir: string) => {
         cases.git(dir, "config", "core.sparseCheckout", "true");
         cases.puts(dir, { [join(dir, ".git/info/sparse-checkout")]: "/*\n" });
@@ -879,6 +879,85 @@ describe("a file past core.bigFileThreshold", () => {
         }),
       );
       expect(await cases.expectDiff(moved, { to: INDEX, renames: true, format: "name-status" })).toBeNull();
+    });
+  });
+
+  describe("beside the index in a sparse checkout, where git reads a file in place of its blob on its patterns alone", () => {
+    const NAMES = ["a", "in/a", "in/deep/a", "in2/a", "out/a"];
+
+    /** A repository whose files `NAMES` hold "1\n" at HEAD and "2\n2\n" staged, then of the same size on disk
+     *  but other bytes with the stat staged: git counts the bytes on disk (1 1) where it reads them, else the blob's
+     *  (2 1). */
+    function staged(cone: boolean, patterns: string | null): string {
+      const dir = cases.repo(Object.fromEntries(NAMES.map((name) => [name, "1\n"])));
+      cases.git(dir, "config", "core.trustctime", "false");
+      cases.puts(dir, Object.fromEntries(NAMES.map((name) => [name, "2\n2\n"])));
+      age(dir);
+      cases.git(dir, "add", "-A");
+      cases.puts(dir, Object.fromEntries(NAMES.map((name) => [name, "3333"])));
+      age(dir);
+      cases.git(dir, "config", "core.sparseCheckout", "true");
+      cases.git(dir, "config", "core.sparseCheckoutCone", String(cone));
+      if (patterns !== null) {
+        cases.puts(dir, { ".git/info/sparse-checkout": patterns });
+      }
+      return dir;
+    }
+
+    /** git's numstat, each file of `taken` counted from disk and the others from their blob. */
+    const counted = (taken: readonly string[]) =>
+      NAMES.map((name) => `${taken.includes(name) ? "1\t1" : "2\t1"}\t${name}\0`).join("");
+
+    it.each([
+      [false, null, NAMES], // no file: no patterns, every path in
+      [false, "", []], // no pattern: none matches
+      [false, "/*\n", NAMES],
+      [false, "/*\n!/in/\n", ["a", "in2/a", "out/a"]],
+      [false, "in/\n!deep/\n", ["in/a"]],
+      [false, "a\n!/in/\n", NAMES], // a file's own match decides before its folder's
+      [false, "/a\n!/in/\nin/deep/\n", ["a", "in/deep/a"]], // a folder's verdict stands for what nothing in it decides
+      [false, "# c\n\n  \n/a  \n", ["a"]],
+      [true, "/*\n!/*/\n/in/\n", ["a", "in/a", "in/deep/a"]],
+      [true, "/*\n!/*/\n/in/\n!/in/*/\n/in/deep/\n", ["a", "in/a", "in/deep/a"]],
+      [true, "/*\n!/*/\n/in/\n!/in/*/\n", ["a", "in/a"]],
+      [true, "", ["a"]], // the files at the top are always in
+      [true, "/*\n", NAMES],
+      [true, "/in/\n", ["a", "in/a", "in/deep/a"]],
+      [true, "/*\n!/*/\n/i\\n/\n", ["a", "in/a", "in/deep/a"]], // an escape dropped
+      [true, "/in\\*/\n", ["a"]], // an escaped wildcard is a name, the pattern still of cone mode
+      [true, "/*\n!/*/\n/in/*\n", ["a", "in/a", "in/deep/a"]], // no cone pattern: all read as gitignore lines
+      [true, "!/*/\n/in/\n/in/\n!/in/*/\n", ["a", "in/a", "in/deep/a"]], // one of two `/in/` left whole
+      [true, "/in/\n\r\n", ["in/a", "in/deep/a"]], // an empty one ends cone mode, where a top file is in
+    ] as const)("takes the files of patterns %j %j as git does", async (cone, patterns, taken) => {
+      const dir = staged(cone, patterns);
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe(counted(taken));
+    });
+
+    it("compares the folders named in cone mode as core.ignoreCase does", async () => {
+      const dir = staged(true, "/*\n!/*/\n/IN/\n");
+      for (const [fold, taken] of [
+        ["true", ["a", "in/a", "in/deep/a"]],
+        ["false", ["a"]],
+      ] as const) {
+        cases.git(dir, "config", "core.ignoreCase", fold);
+        expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" }), fold).toBe(counted(taken));
+      }
+    });
+
+    it("reads the patterns of the work tree asked, a linked one's of its own", async () => {
+      const dir = staged(false, "/*\n");
+      cases.git(dir, "worktree", "add", "-q", "--detach", "wt");
+      const linked = `${dir}/wt`;
+      cases.puts(linked, Object.fromEntries(NAMES.map((name) => [name, "2\n2\n"])));
+      age(linked);
+      cases.git(linked, "add", "-A");
+      cases.puts(linked, Object.fromEntries(NAMES.map((name) => [name, "3333"])));
+      age(linked);
+      cases.puts(linked, {
+        [join(cases.git(linked, "rev-parse", "--absolute-git-dir"), "info/sparse-checkout")]: "/in/\n",
+      });
+      expect(await cases.expectDiff(linked, { to: INDEX, format: "numstat" })).toBe(counted(["in/a", "in/deep/a"]));
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe(counted(NAMES));
     });
   });
 
