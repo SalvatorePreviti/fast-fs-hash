@@ -1,4 +1,13 @@
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 
 import type { GitRepository } from "fast-fs-hash";
 import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
@@ -141,6 +150,20 @@ describe("a repository of another owner", () => {
     const dir = cases.repo({ a: "a" });
     configured("");
     await expectOpened(dir, { ...cases.env, SUDO_UID: "1" }, true);
+  });
+
+  it.skipIf(isWindows)("is the user's through as many links to its git directory as git follows", async () => {
+    const dir = realpathSync.native(cases.repo({ a: "a" }));
+    renameSync(`${dir}/.git`, `${dir}-git`);
+    mkdirSync(`${dir}-links`);
+    for (let i = 1; i <= 34; ++i) {
+      symlinkSync(i === 1 ? `${dir}-git` : String(i - 1), `${dir}-links/${i}`);
+    }
+    for (const count of [33, 34]) {
+      writeFileSync(`${dir}/.git`, `gitdir: ${dir}-links/${count}\n`);
+      // git opens the path as written first: macOS follows 32 links there
+      await expectOpened(dir, cases.env, count === 33 && process.platform !== "darwin", `${count} links`);
+    }
   });
 
   it("is named by the top of its work tree, by its folder where it has none", async () => {

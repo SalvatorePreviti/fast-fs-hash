@@ -250,6 +250,27 @@ describe("GitRepository.untracked", () => {
     }
   });
 
+  it.skipIf(isWindows)("follows as many links to a folder's .git as git does, and fails past them as git dies", () => {
+    const top = copy("commit");
+    const links = join(TMP_DIR, `w${seq++}`);
+    mkdirSync(links);
+    for (let i = 1; i <= 33; ++i) {
+      symlinkSync(i === 1 ? join(top, ".git") : String(i - 1), join(links, String(i)));
+    }
+    mkdirSync(join(top, "b", "own"));
+    writeFileSync(join(top, "b", "own", "f"), "");
+    const answers: (string[] | null)[] = [];
+    for (const count of [32, 33]) {
+      rmSync(join(top, "b", "own", ".git"), { force: true });
+      symlinkSync(join(links, String(count)), join(top, "b", "own", ".git")); // one link more
+      const says = askGitSync(top, ["ls-files", "-z", "--others", "--exclude-standard"], { env: ENV });
+      const ours = new GitRepository({ root: top, env: ENV }).untrackedSync();
+      expect(ours && split(ours), `${count + 1} links`).toEqual(says.code === 0 ? split(says.out) : null);
+      answers.push(ours && split(ours));
+    }
+    expect(answers[0]).toContain("b/own/f");
+  });
+
   it("answers for the work tree holding root, a linked one by its own index", () => {
     const top = copy("commit");
     const linked = join(TMP_DIR, `w${seq++}`);
