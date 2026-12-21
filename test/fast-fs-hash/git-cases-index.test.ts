@@ -256,7 +256,11 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
 
     const loose = `${dir}/.git/objects/${out.slice(0, 2)}/${out.slice(2)}`;
     rmSync(loose, { force: true });
-    expect(all()).toEqual([null, "unknown", "clean"]);
+    // git lists the rest, its error on stderr alone
+    const rest = names.slice("far/z\0".length);
+    expect(await cases.expectTracked(dir)).toEqual(rest.split("\0").slice(0, -1));
+    expect(await cases.expectTracked(dir, { folders: ["far", "top"] })).toEqual(["top"]);
+    expect(all()).toEqual([rest, "unknown", "clean"]);
     expect(await cases.expectTracked(dir, { folders: ["p"] })).toEqual(["p/a/1", "p/a/b/2", "p/f", "p/in/x", "p/z/3"]);
     const paths = ["far/z", "p/a/1", "p/a/b/2"].map((name) => `${dir}/${name}`);
     expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "clean", "clean"]);
@@ -269,10 +273,11 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     cases.git(dir, "update-ref", `refs/replace/${far}`, twice);
     // git lists the rest and says so on stderr alone. A process of its own: a walk without an end takes all memory too
     const code = `const { GitRepository } = require(${JSON.stringify(PACKAGE)});
-      console.log(new GitRepository({ root: process.argv[1] }).trackedSync());`;
+      console.log(JSON.stringify(new GitRepository({ root: process.argv[1] }).trackedSync()?.toString()));`;
     const child = { env: cases.env, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" } as const;
-    expect(spawnSync(process.execPath, ["-e", code, dir], child).stdout).toBe("null\n");
-    expect(await cases.repository(dir).tracked()).toBeNull();
+    const rest = "p/a/1\0p/a/b/2\0p/f\0p/in/x\0p/z/3\0top\0";
+    expect(spawnSync(process.execPath, ["-e", code, dir], child).stdout).toBe(`${JSON.stringify(rest)}\n`);
+    expect(await cases.expectTracked(dir)).toEqual(rest.split("\0").slice(0, -1));
   });
 
   it("answers under replaced objects, opening a folder held as one entry or not", async () => {
@@ -290,7 +295,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
 
   it.each(["gone", "damaged", "damaged at its start"])(
     "tells a folder whose tree is %s, and those beside it",
-    (kind) => {
+    async (kind) => {
       const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
       const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
       cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
@@ -305,7 +310,8 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
       const repository = cases.repository(dir);
       const paths = [...names, "far/b/1", "far/b"].map((name) => `${dir}/${name}`);
       expect(repository.statusSync(paths)).toEqual(["clean", "unknown", "clean", "clean", "unknown", "tracked"]);
-      expect(repository.trackedSync()).toBeNull();
+      // git ends the folder held as one entry at a tree that is not there, and fails at one damaged
+      expect(await cases.expectTracked(dir)).toEqual(kind === "gone" ? ["far/a/1", "in/x"] : []);
     },
   );
 });

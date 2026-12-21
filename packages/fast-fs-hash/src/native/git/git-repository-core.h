@@ -126,14 +126,15 @@ namespace fast_fs_hash {
 
     /** GitIndexTable::expand; false too where only git can read the objects. */
     template <typename Wants, typename Keep = GitIndexAll>
-    bool expand(GitIndexTable & index, const Wants & wants, const Keep & keep = {}) {
+    bool expand(GitIndexTable & index, const Wants & wants, const Keep & keep = {}, bool asLsFiles = false) {
       return !index.sparse() ||
         index.expand(
           [this] {
             return this->opened_();
           },
           wants,
-          keep
+          keep,
+          asLsFiles
         );
     }
 

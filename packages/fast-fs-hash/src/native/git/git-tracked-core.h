@@ -125,10 +125,15 @@ namespace fast_fs_hash {
       return false;
     }
     GitIndexObjects objects(repository, settings);
-    if (!objects.expand(index, [&](std::string_view folder) {
-          return pathspecs != nullptr ? pathspecs->below(std::string(folder)) != GitPathspecs::Share::NONE
-                                      : options.everything || folders.reach(folder);
-        })) {
+    if (!objects.expand(
+          index,
+          [&](std::string_view folder) {
+            return pathspecs != nullptr ? pathspecs->below(std::string(folder)) != GitPathspecs::Share::NONE
+                                        : options.everything || folders.reach(folder);
+          },
+          {},
+          true
+        )) {
       return false;
     }
     GitUncheckedEntries unchecked(settings->top, settings->config);

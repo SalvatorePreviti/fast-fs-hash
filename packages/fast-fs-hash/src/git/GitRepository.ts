@@ -545,10 +545,11 @@ export class GitRepository {
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name; a folder a sparse index holds as one
    * entry, by the files of its tree, as git expands it. `null` also where the index cannot be read or holds what this
-   * library does not know; such a tree is to be read and an object is missing (a partial clone), or a path lies in
-   * more than 2048 folders; a config file cannot be read or parsed, or has an include only git can follow; a name in
-   * `folders` is empty, or leads out of the work tree by `..` or as an absolute name; or a pathspec is one git refuses
-   * (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a `prefix:` that goes past its first
+   * library does not know; such a tree is to be read and a partial clone lacks it or it does not read whole (of one
+   * missing otherwise, what git lists is given), or a path lies in more than 2048 folders; a config file cannot be read
+   * or parsed, or has an include only git can follow; a name in `folders` is empty, or leads out of the work tree by
+   * `..` or as an absolute name; or a pathspec is one git refuses (empty, out of the work tree, of an unknown magic),
+   * or asks by `attr:` or by a `prefix:` that goes past its first
    * wildcard or stands with `icase`, which are not covered.
    * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
    * read as git has them, never `folders`.
