@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -720,6 +720,28 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
           askGitSync(root, ["check-ignore", "y.tmp"], { env }).code,
           await events(),
         ]).toEqual([1, 0, ["create r/x.log"]]);
+      } finally {
+        await w.close();
+      }
+    },
+  );
+
+  it.each(WATCH_BACKENDS)(
+    "judges the entries of a folder moved into a repository nested below the root by its rules (%s)",
+    async (backend) => {
+      const dir = tree({ "n/.gitignore": "*.log\n", "staged/x.log": "", "staged/y.txt": "" });
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+      askGitSync(dir, ["init", "-q"], { env });
+      askGitSync(join(dir, "n"), ["init", "-q"], { env });
+      const { w, events } = await watching(dir, { paths: dir, backend, env, ignore: ["staged"] });
+      try {
+        await events();
+        renameSync(join(dir, "staged"), join(dir, "n/sub"));
+
+        expect([askGitSync(join(dir, "n"), ["check-ignore", "sub/x.log"], { env }).code, await events()]).toEqual([
+          0,
+          ["create n/sub/y.txt"],
+        ]);
       } finally {
         await w.close();
       }
