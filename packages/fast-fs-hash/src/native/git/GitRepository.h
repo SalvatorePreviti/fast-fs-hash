@@ -84,6 +84,7 @@ namespace fast_fs_hash {
      *  (entered's place and xdgGit). */
     std::shared_ptr<const GitSettings> diffed;
     bool reftable = false;  // the refs are in reftables
+    bool refsFold = false;  // the refs folder's file system finds a name in other letters (or a REFS is there too)
     std::optional<std::string> refs;  // a ref storage's folder with the work tree's refs, HEAD too; empty: git fails
     std::optional<std::string> listed;  // the folder that names, as git worktree takes it for every tree; empty too
     bool nameless = false;  // the asked linked git directory is named without a path
@@ -608,6 +609,9 @@ namespace fast_fs_hash {
       );
       Stand last = standBy_(place, config, settings->reads);
       settings->entries.failed = !this->placeRefs_(*settings, last, inTop) || settings->entries.failed;
+      // git's refs backend asks the file system, never core.ignoreCase: one stat, kept with these settings
+      settings->refsFold =
+        !settings->reftable && !settings->refsFolder().empty() && git_exists_(settings->refsFolder() + "/REFS");
       const bool unforeseen = settings->refs || settings->reftable != settings->entries.branchInTables ||
         (config.sha256 && !settings->reftable);
       if (settings->entries.asksBranch && unforeseen && !start.refs) [[unlikely]] {

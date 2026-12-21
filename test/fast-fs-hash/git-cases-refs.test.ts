@@ -556,3 +556,38 @@ describe("GitRepository's refs in files", () => {
     }
   });
 });
+
+describe("ref names in other letters", () => {
+  it("are listed and resolved by what the refs folder's file system finds, whatever core.ignoreCase says", async () => {
+    const dir = cases.init();
+    cases.commit(dir);
+    cases.git(dir, "branch", "sub/x");
+    const own = readFileSync(`${dir}/.git/config`, "utf8");
+    const sources: Readonly<Record<string, () => GitCases["env"]>> = {
+      unset: () => cases.env,
+      "file true": () => (writeFileSync(`${dir}/.git/config`, `${own}[core]\nignoreCase = true\n`), cases.env),
+      "file false": () => (writeFileSync(`${dir}/.git/config`, `${own}[core]\nignoreCase = false\n`), cases.env),
+      "-c true": () => ({ ...cases.env, GIT_CONFIG_PARAMETERS: "'core.ignorecase'='true'" }),
+      "-c false": () => ({ ...cases.env, GIT_CONFIG_PARAMETERS: "'core.ignorecase'='false'" }),
+      "GIT_CONFIG_COUNT false": () => ({
+        ...cases.env,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.ignoreCase",
+        GIT_CONFIG_VALUE_0: "false",
+      }),
+    };
+    for (const [name, set] of Object.entries(sources)) {
+      writeFileSync(`${dir}/.git/config`, own);
+      const env = set();
+      const repository = cases.repository(dir, env);
+      for (const prefix of ["refs/heads/Sub/", "refs/heads/MAIN", "refs/heads/sub/", "refs/heads/main"]) {
+        expect(repository.refListSync({ prefix }), `${name}: ${prefix}`).toEqual(await cases.refList(dir, prefix, env));
+      }
+      for (const asked of ["refs/heads/MAIN", "Sub/x", "sub/x"]) {
+        const said = await cases.ask(dir, ["rev-parse", "-q", "--verify", asked], env);
+        expect(repository.resolveSync([asked]), `${name}: ${asked}`).toEqual([said?.toString().trim() || undefined]);
+      }
+    }
+    writeFileSync(`${dir}/.git/config`, own);
+  });
+});
