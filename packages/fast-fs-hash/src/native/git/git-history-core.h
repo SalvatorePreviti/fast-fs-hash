@@ -205,7 +205,8 @@ namespace fast_fs_hash {
       return this->readable_;
     }
 
-    /** Where objects are replaced, forgets the commits met, as another run of git has: see isParent(). */
+    /** Where objects are replaced, forgets the commits met and the types git's object table holds, as another run of
+     * git has. */
     void forget() {
       if (this->opened_ && !this->objects_.plain()) {
         this->opened_ = false;
@@ -266,15 +267,10 @@ namespace fast_fs_hash {
         this->take_(commit, this->object_.text());
     }
 
-    /** Whether a commit loaded names `oid` its parent: git then takes nothing else for it. */
-    bool isParent(const uint8_t * oid) noexcept {
-      const uint32_t slot = this->slots_.empty() ? EMPTY : this->slotOf_(oid);
-      return slot != EMPTY && std::ranges::any_of(this->nodes_, [&](const Node & node) {
-               const uint32_t * const parents = this->parents_.data() + node.parents;
-               return node.loaded &&
-                 std::find(parents, parents + node.parentCount, this->graph_.count() + slot) !=
-                 parents + node.parentCount;
-             });
+    /** The type git's object table holds for `oid`, from a read or a lookup of it; 0: none yet. */
+    uint8_t held(const uint8_t * oid) noexcept {
+      const uint32_t at = this->find_(oid);
+      return at == EMPTY ? uint8_t{0} : this->inGraph(at) ? GIT_OBJECT_COMMIT : this->node_(at).type;
     }
 
     /** Of one load() failed at: whether git finds no commit there, and goes on. It ends where a replacement is missing,
@@ -310,7 +306,7 @@ namespace fast_fs_hash {
         return this->graph_.eachParent(commit, each);
       }
       const Node & node = this->nodes_[commit - this->graph_.count()];
-      for (uint32_t at = node.parents, end = at + node.parentCount; at < end; ++at) {
+      for (uint32_t at = node.parents, end = at + (node.spoiled ? node.kept : node.parentCount); at < end; ++at) {
         each(this->parents_[at]);
       }
       return true;
@@ -332,13 +328,8 @@ namespace fast_fs_hash {
         if (!this->objects_.read(at, object)) {
           return this->missing(at, depth != 0);
         }
-        if ((told != 0 && told != object.type) || (object.type != GIT_OBJECT_COMMIT && this->isParent(at))) {
+        if ((told != 0 && told != object.type) || !this->typed_(this->number(at), object.type)) {
           return GitFound::MISTAKEN;
-        }
-        if (object.type != GIT_OBJECT_COMMIT && this->node_(this->number(at)).other == 0) {
-          // git keeps the type it reads an id as first: a commit naming it a parent, or its tree if no tree, then fails
-          // to parse
-          this->node_(this->number(at)).other = object.type;
         }
         if (object.type == GIT_OBJECT_COMMIT) {
           if (!readable) {
@@ -375,10 +366,11 @@ namespace fast_fs_hash {
       uint64_t time = 0;
       uint32_t parents = 0;  // where they start in parents_
       uint32_t parentCount = 0;
+      uint32_t kept = 0;  // of those, where spoiled: the ones before the bad one
       bool loaded = false;
       bool told = false;  // its parents come from a graft or the shallow file, whatever its object says
-      uint8_t other = 0;  // the type, not a commit, it was read as before a commit named it: see peel()
-      bool spoiled = false;  // git fails to parse it, and goes on as from no commit: parents holds what it kept
+      bool spoiled = false;  // git fails to parse it, and goes on as from no commit
+      uint8_t type = 0;  // the one git's object table holds for the id, from the first read or lookup of it; 0: none
     };
 
     bool openSources_() {
@@ -455,17 +447,41 @@ namespace fast_fs_hash {
 
     Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_.count()]; }
 
-    /** Whether git has `oid` as an object that is no tree: one read as a commit, or as a blob or a tag. */
-    bool isNoTree_(const uint8_t * oid) noexcept {
-      const uint32_t slot = this->slots_.empty() ? EMPTY : this->slotOf_(oid);
-      if (slot == EMPTY) {
-        return false;
+    /** The number of `oid` where it has one, else EMPTY. */
+    uint32_t find_(const uint8_t * oid) noexcept {
+      uint32_t at = 0;
+      if (this->graph_.find(oid, at)) {
+        return at;
       }
-      const Node & node = this->nodes_[slot];
-      return node.loaded || node.spoiled || (node.other != 0 && node.other != GIT_OBJECT_TREE);
+      const uint32_t slot = this->slots_.empty() ? EMPTY : this->slotOf_(oid);
+      return slot == EMPTY ? EMPTY : this->graph_.count() + slot;
     }
 
-    /** Fills the node from its object's text. */
+    /** Has git's object table hold `id` as of `type` where it holds none yet, as its lookups do; false where it holds
+     *  another. */
+    bool typed_(uint32_t id, uint8_t type) noexcept {
+      if (this->inGraph(id)) {
+        return type == GIT_OBJECT_COMMIT;
+      }
+      uint8_t & held = this->node_(id).type;
+      held = held == 0 ? type : held;
+      return held == type;
+    }
+
+    /** Fails the parse of `commit` as git's does, the first `kept` of its parents from `start` kept. */
+    bool spoil_(uint32_t commit, uint32_t start, uint32_t kept) noexcept {
+      Node & node = this->node_(commit);
+      if (!node.told) {
+        node.parents = start;
+        node.parentCount = kept;
+      }
+      node.kept = kept;
+      node.spoiled = true;
+      return false;
+    }
+
+    /** Fills the node from its object's text, typing its tree and parents in git's object table as parse_commit_buffer
+     *  does: it fails at the first of them held as another type. */
     bool take_(uint32_t commit, std::string_view text) {
       const size_t hexSize = this->oidSize_ * 2;
       const size_t treeSize = 5 + hexSize + 1;
@@ -477,15 +493,15 @@ namespace fast_fs_hash {
         return false;
       }
       text.remove_prefix(treeSize);
-      if (this->isNoTree_(oid)) [[unlikely]] {  // git: "bad tree pointer", before any parent is kept
-        Node & node = this->node_(commit);
-        node.parentCount = 0;
-        node.spoiled = true;
-        return false;
+      const auto start = static_cast<uint32_t>(this->parents_.size());
+      // an id with no node yet is not entered as a tree, as that would cost every walk a lookup and a node per commit:
+      // one named a parent after this is not known to git's table as a tree
+      const uint32_t tree = this->find_(oid);
+      if (tree != EMPTY && !this->typed_(tree, GIT_OBJECT_TREE)) [[unlikely]] {
+        return this->spoil_(commit, start, 0);  // "bad tree pointer"
       }
       constexpr std::string_view KEY = "parent ";
       const size_t parentSize = KEY.size() + hexSize + 1;
-      const auto start = static_cast<uint32_t>(this->parents_.size());
       const bool told = this->node_(commit).told;
       for (; text.size() > parentSize && text.starts_with(KEY); text.remove_prefix(parentSize)) {
         if (text[parentSize - 1] != '\n' || !git_parse_oid_(text.substr(KEY.size(), hexSize), this->oidSize_, oid))
@@ -493,23 +509,23 @@ namespace fast_fs_hash {
           return false;
         }
         if (!told) {
-          this->parents_.push_back(this->number(oid));
+          const uint32_t parent = this->number(oid);
+          if (!this->typed_(parent, GIT_OBJECT_COMMIT)) [[unlikely]] {
+            return this->spoil_(commit, start, static_cast<uint32_t>(this->parents_.size()) - start);  // "bad parent"
+          }
+          this->parents_.push_back(parent);
         }
       }
       Node & node = this->node_(commit);
       if (!told) {
         node.parents = start;
         node.parentCount = static_cast<uint32_t>(this->parents_.size()) - start;
-      }
-      const uint32_t * const parents = this->parents_.data() + node.parents;
-      const uint32_t * const bad = std::find_if(parents, parents + node.parentCount, [this](uint32_t parent) {
-        return !this->inGraph(parent) && this->node_(parent).other != 0;
-      });
-      if (bad != parents + node.parentCount) [[unlikely]] {
-        // git: "bad parent", the parents before it kept
-        node.parentCount = static_cast<uint32_t>(bad - parents);
-        node.spoiled = true;
-        return false;
+      } else {
+        for (uint32_t at = 0; at < node.parentCount; ++at) {
+          if (!this->typed_(this->parents_[node.parents + at], GIT_OBJECT_COMMIT)) [[unlikely]] {
+            return this->spoil_(commit, start, at);  // "bad graft parent"
+          }
+        }
       }
       node.time = git_commit_time_(text);
       node.loaded = true;
@@ -744,9 +760,8 @@ namespace fast_fs_hash {
       } else {
         this->marks_[commit] = after | UNREAD;
         this->unread_(commit, marks);
-        // git keeps the parents a failed parse read before the bad one, and mergedInto's walk goes on to them;
-        // elsewhere the marks were given before that parse (process_parents), so mark_parents_uninteresting passes none
-        // on
+        // mergedInto's walk goes on to the parents a failed parse kept; elsewhere git marked the commit before that
+        // parse (process_parents), and mark_parents_uninteresting stops at a commit marked
         spreads = false;
         if (lenient && this->keptRead_ && !this->failed_ && this->commits_.kept(commit)) {
           this->marks_[commit] = (after & ~UNREAD) | WAITS;

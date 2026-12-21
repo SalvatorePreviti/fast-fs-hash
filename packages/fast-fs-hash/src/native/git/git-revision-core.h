@@ -99,7 +99,8 @@ namespace fast_fs_hash {
           return this->commits_.missing(oid, depth != 0);
         }
         const bool isCommit = object.type == GIT_OBJECT_COMMIT;
-        if (!inPath && ((told != 0 && told != object.type) || (!isCommit && this->commits_.isParent(oid)))) {
+        const uint8_t held = this->commits_.held(oid);
+        if (!inPath && ((told != 0 && told != object.type) || (held != 0 && held != object.type))) {
           return GitFound::MISTAKEN;
         }
         if (!inPath && object.mistaken) {

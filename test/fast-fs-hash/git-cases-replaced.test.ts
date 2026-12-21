@@ -1005,6 +1005,31 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     expect(await log(["HEAD", tree])).toBeNull();
   });
 
+  it("fail at a commit whose tree git holds as a commit, another having named it a parent", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string, not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", from, `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
+      return git;
+    };
+    const commit = (tree: string, parent: string, message: string) => {
+      const who = "a <a@a> 1700000000 +0000";
+      const text = `tree ${tree}\nparent ${parent}\nauthor ${who}\ncommitter ${who}\n\n${message}\n`;
+      return cases.gitIn(dir, text, "hash-object", "-t", "commit", "--literally", "-w", "--stdin");
+    };
+    const t0 = cases.git(dir, "rev-parse", `${ids[0]}^{tree}`);
+    const t = cases.git(dir, "rev-parse", `${ids[1]}^{tree}`);
+    // x has tree t; y names t a parent, read before x
+    const x = commit(t, ids[0]!, "x");
+    const x2 = commit(t0, x, "x2");
+    const y = commit(t0, t, "y");
+    expect(await log(x2, y)).toBeNull();
+    expect(await log(ids[0]!, y)).toEqual([ids[0]]);
+  });
+
   it("walk on from a commit git fails to parse to the parents before the bad one, where mergedInto does", async () => {
     const repo = made(init);
     const { dir, ids } = repo;
@@ -1022,5 +1047,29 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
       "refs/heads/top",
       "refs/heads/z",
     ]);
+  });
+
+  it("fail again at a grafted commit git failed to parse, each time it is read", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const blob = cases.blob(dir, "no commit\n");
+    cases.git(dir, "update-ref", "refs/x/a-blob", blob);
+    cases.git(dir, "update-ref", "refs/x/c1", ids[2]!);
+    cases.git(dir, "update-ref", "refs/x/c2", ids[2]!);
+    cases.git(dir, "update-ref", "refs/x/y", ids[1]!);
+    cases.git(dir, "update-ref", "refs/x/z", ids[0]!);
+    mkdirSync(`${dir}/.git/info`, { recursive: true });
+    const merged = async (graft: string) => {
+      writeFileSync(`${dir}/.git/info/grafts`, `${graft}\n`);
+      const said = await cases.ask(dir, ["for-each-ref", "--format=%(refname)", "--merged=HEAD", "refs/x/"]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.mergedIntoSync("HEAD", { prefix: "refs/x/" })?.map((ref) => ref.name) ?? null, graft).toEqual(
+        git,
+      );
+      return git;
+    };
+    expect(await merged(`${ids[2]} ${blob} ${ids[0]}`)).toEqual([]);
+    expect(await merged(`${ids[2]} ${ids[1]} ${blob}`)).toEqual(["refs/x/y", "refs/x/z"]);
   });
 });

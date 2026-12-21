@@ -149,7 +149,7 @@ namespace fast_fs_hash {
       uint32_t commit = 0;
       if (
         revisions.resolve(revision, oid) != GitFound::YES ||
-        (!objects.store->plain() && commits.isParent(oid) &&
+        (!objects.store->plain() && commits.held(oid) == GIT_OBJECT_COMMIT &&
          commits.peel(oid, GitGraphWord::ALL, commit) != GitFound::YES)
       ) {
         return false;
