@@ -104,13 +104,17 @@ namespace fast_fs_hash {
     tree.branch = std::move(head.target);
   }
 
-  /** The linked work tree recorded at `record`, below `commonDir`, the real one; none where git leaves it out, `told`
-   *  false where only git can tell. */
+  /** The linked work tree recorded at `record` below the real `commonDir` (`plain`, `readCommonDir`: listedHomes'),
+   *  `store` holding the refs of `shared`; none where git leaves it out, `told` false where only git can tell. */
+  template <typename Read>
   inline std::optional<GitWorktree> git_linked_worktree_(
     const GitSettings & settings,
     GitRefStore & store,
+    const std::string & shared,
     const std::string & commonDir,
     const std::string & record,
+    bool plain,
+    const Read & readCommonDir,
     bool & told
   ) {
     std::string text;
@@ -141,10 +145,16 @@ namespace fast_fs_hash {
       dotGit.resize(dotGit.size() - suffix.size());
     }
     tree.path = std::move(dotGit);
-    std::optional<GitRefHomes> homes = settings.listedHomes(commonDir, record);
+    std::optional<GitRefHomes> homes = settings.listedHomes(commonDir, record, plain, readCommonDir);
     if (!homes) {
       told = false;  // git dies on it
       return std::nullopt;
+    }
+    if (homes->shared != shared && homes->shared != commonDir) [[unlikely]] {  // its commondir leads elsewhere
+      GitRefStore own(settings, *homes);
+      git_worktree_head_(own, std::move(*homes), tree);
+      told = told && !own.failed();
+      return tree;
     }
     git_worktree_head_(store, std::move(*homes), tree);
     return tree;
@@ -159,11 +169,17 @@ namespace fast_fs_hash {
       return std::nullopt;
     }
     const std::string commonDir = git_realpath_(settings->place->commonDir);
-    std::optional<GitRefHomes> listedMain = settings->listedHomes(commonDir, std::string());
+    const std::shared_ptr<const GitKeptTexts> kept = repository.recordCommonDirs();
+    auto keep = std::make_shared<GitKeptTexts>();
+    const auto read = [&](const std::string & path, std::string & text) {
+      return git_read_kept_(path, text, *kept, *keep, repository.revalidate);
+    };
+    std::optional<GitRefHomes> listedMain = settings->listedHomes(commonDir, std::string(), true, read);
     if (!listedMain) {
       return std::nullopt;  // git dies on its commondir
     }
     GitRefHomes homes = std::move(*listedMain);
+    const std::string shared = homes.shared;
     GitRefStore store(*settings, homes);
     std::vector<GitWorktree> trees(1);
     GitWorktree & main = trees.front();
@@ -180,22 +196,25 @@ namespace fast_fs_hash {
       git_worktree_head_(store, std::move(homes), main);
     }
     const std::string records = "/worktrees";
-    std::vector<std::string> names;
-    if (!git_each_entry_(commonDir + records, [&](std::string name, bool isFolder) {
+    std::vector<std::pair<std::string, bool>> names;  // each with whether no link leads to its folder
+    const bool linked = git_entry_kind_(commonDir + records) != GitEntryKind::FOLDER;
+    if (!git_each_entry_(commonDir + records, [&](std::string name, bool isFolder, bool link) {
           if (isFolder) {
-            names.push_back(std::move(name));
+            names.emplace_back(std::move(name), !linked && !link);
           }
         })) {
       return std::nullopt;
     }
     bool told = true;
-    for (const std::string & name : names) {
+    for (const auto & [name, plain] : names) {
       if (
-        std::optional<GitWorktree> tree = git_linked_worktree_(*settings, store, commonDir, records + "/" + name, told)
+        std::optional<GitWorktree> tree =
+          git_linked_worktree_(*settings, store, shared, commonDir, records + "/" + name, plain, read, told)
       ) {
         trees.push_back(std::move(*tree));
       }
     }
+    repository.recordCommonDirs(std::move(keep));
     if (!told) [[unlikely]] {
       return std::nullopt;
     }

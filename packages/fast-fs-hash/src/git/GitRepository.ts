@@ -349,13 +349,15 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   a last `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for
  *   `log`, `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
- *   own files and the environment's entries alone, not the user's, the system's nor an included file's; {@link config}
- *   with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
- *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. A
- *   `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where git hashes
- *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. A
- *   `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change; for
- *   `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
+ *   own files and the environment's entries alone, not the user's, the system's nor an included file's: there a value
+ *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository
+ *   (all but `config`) die, is unseen and they answer, as judging it would read those files on every call;
+ *   {@link config} with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git
+ *   reads it: for `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or
+ *   not. A `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where
+ *   git hashes a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see
+ *   there. A `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change;
+ *   for `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
  *   (`:(optional)` through a file) counts for every tracked path.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
@@ -543,10 +545,12 @@ export class GitRepository {
   /**
    * The files in the index, byte for byte as `git ls-files -z` prints them at the top: names from there in byte order,
    * each ended by a NUL, an unmerged one once per stage, a submodule as one name; a folder a sparse index holds as one
-   * entry, by the files of its tree, as git expands it: git reads all of that tree, and a tree in it that is missing
-   * (not of a partial clone), no tree or deeper than `core.maxTreeDepth` ends the entry there, for a name asked past
-   * it too. `null` also where the index cannot be read or holds what this library does not know; such a tree is to
-   * be read and a partial clone lacks it or it does not read whole; a config file cannot be read
+   * entry, by the files of its tree, as git expands it. Unlike git, only the trees a name asked for may lie in are
+   * read: git reads all of the entry, so in a folder not asked for a tree that is missing, no tree or deeper than
+   * `core.maxTreeDepth` ends the entry for git, a name asked past it too, and a damaged one fails git, where this
+   * lists what is asked. `null` also where the index cannot be read or holds what this library does not know; such a
+   * tree is to be read and a partial clone lacks it or it does not read whole (of one missing otherwise, what git
+   * lists is given); a config file cannot be read
    * or parsed, or has an include only git can follow; a name in `folders` is empty, or leads out of the work tree by
    * `..` or as an absolute name; or a pathspec is one git refuses (empty, out of the work tree, of an unknown magic),
    * or asks by a `prefix:` that goes past its first wildcard or stands with `icase`, or by `attr:` of a built-in
@@ -588,7 +592,9 @@ export class GitRepository {
    * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
    * of `folders` lie in. With `ignored`, as git does, an ignored folder (with `directory`) or repository is listed
    * though `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name
-   * as that.
+   * as that. Unlike git, with `directory` an untracked folder holding a linked work tree whose record's `commondir` is
+   * one git dies on (empty, unreadable, or a path below a missing folder) is listed whole (`in/`), where git dies
+   * looking into it: judging it would ask each folder listed whole for a `.git`.
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {

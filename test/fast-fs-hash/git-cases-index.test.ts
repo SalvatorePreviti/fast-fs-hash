@@ -351,13 +351,15 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
       expect(repository.statusSync(paths)).toEqual(["clean", "unknown", "clean", "clean", "unknown", "tracked"]);
       // git ends the folder held as one entry at a tree that is not there, and fails at one damaged
       expect(await cases.expectTracked(dir)).toEqual(kind === "gone" ? ["far/a/1", "in/x"] : []);
-      // git reads the whole folder held as one entry, so it ends before a name asked past the tree, and a name
-      // before it stays
-      expect(await cases.expectTracked(dir, { pathspecs: ["far/z"] })).toEqual([]);
-      expect(await cases.expectTracked(dir, { folders: ["far/z"] })).toEqual([]);
-      expect(await cases.expectTracked(dir, { pathspecs: ["far/a", "in"] })).toEqual(
-        kind === "gone" ? ["far/a/1", "in/x"] : [],
-      );
+      // Unlike git (named on tracked), which reads all of far and ends it at far/b or fails, we read only the
+      // trees on the way to a name asked
+      const ends = kind === "gone" ? "" : null;
+      expect((await cases.ask(dir, ["ls-files", "-z", "--", "far/z"]))?.toString() ?? null).toBe(ends);
+      expect(repository.trackedSync({ pathspecs: ["far/z"] })?.toString()).toBe("far/z\0");
+      expect(repository.trackedSync({ folders: ["far/z"] })?.toString()).toBe("far/z\0");
+      const before = (await cases.ask(dir, ["ls-files", "-z", "--", "far/a", "in"]))?.toString() ?? null;
+      expect(before).toBe(kind === "gone" ? "far/a/1\0in/x\0" : null);
+      expect(repository.trackedSync({ pathspecs: ["far/a", "in"] })?.toString()).toBe("far/a/1\0in/x\0");
     },
   );
 });

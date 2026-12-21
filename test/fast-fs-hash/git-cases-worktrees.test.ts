@@ -1,7 +1,7 @@
-import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 
-import type { GitWorktree } from "fast-fs-hash";
+import { GitRepository, type GitWorktree } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
@@ -155,7 +155,7 @@ describe("GitRepository.worktrees over records written by hand", () => {
   });
 
   it("fails where git dies on the common directory a record names: empty, or below a missing folder", async () => {
-    for (const text of ["", "/none-385/deep"]) {
+    for (const text of ["", "/none-385/deep", " ../.."]) {
       const dir = cases.repo({ a: "1\n" });
       cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
       writeFileSync(`${dir}/.git/info/exclude`, "");
@@ -174,6 +174,121 @@ describe("GitRepository.worktrees over records written by hand", () => {
       const common = await cases.ask(`${dir}/in`, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
       expect(kept.infoSync()?.commonDir, `${text}, the record fixed`).toBe(common?.toString().trim());
     }
+  });
+
+  it("reads each one's HEAD by the common directory its own record names, as git: no commit where that holds no refs", async () => {
+    const other = cases.repo({ a: "2\n" });
+    cases.git(other, "branch", "in");
+    const theirs = cases.git(other, "rev-parse", "HEAD").trim();
+    const states: [string, string | null, "none" | "ours" | "theirs" | "dies"][] = [
+      ["written by git", "../..\n", "ours"],
+      ["no line end", "../..", "ours"],
+      ["a trailing slash", "../../", "ours"],
+      ["CRLF", "../..\r\n", "ours"],
+      ["a blank after it", "../.. \n", "none"],
+      ["absent", null, "none"],
+      ["the record itself", ".", "none"],
+      ["a missing folder", "/none-385", "none"],
+      ["a missing folder, relative", "../../none", "none"],
+      ["a file", "../../HEAD", "none"],
+      ["a folder of no refs", "../../refs", "none"],
+      ["another repository's", `${other}/.git`, "theirs"],
+      ["empty", "", "dies"],
+      ["below a missing folder", "/none-385/deep", "dies"],
+      ["a blank before it", " ../..", "dies"],
+    ];
+    for (const [what, text, head] of states) {
+      const dir = cases.repo({ a: "1\n" });
+      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+      const ours = cases.git(dir, "rev-parse", "HEAD").trim();
+      const record = `${dir}/.git/worktrees/in/commondir`;
+      if (text === null) {
+        unlinkSync(record);
+      } else {
+        writeFileSync(record, text);
+      }
+      const trees = await cases.expectWorktrees(dir);
+      const expected = head === "ours" ? ours : head === "theirs" ? theirs : null;
+      expect(head === "dies" ? trees : trees.map((tree) => [tree.head, tree.branch]), what).toEqual(
+        head === "dies"
+          ? []
+          : [
+              [ours, "refs/heads/main"],
+              [expected, "refs/heads/in"],
+            ],
+      );
+      await cases.expectWorktrees(`${dir}/in`);
+    }
+  });
+
+  it("answers again as git once a record's commondir is changed, removed or written back", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+    const record = `${dir}/.git/worktrees/in/commondir`;
+    const repository = cases.repository(dir);
+    const heads = () => {
+      const trees = repository.worktreesSync();
+      return trees && trees.map((tree) => tree.head);
+    };
+    const ours = cases.git(dir, "rev-parse", "HEAD").trim();
+    expect(heads()).toEqual([ours, ours]);
+    writeFileSync(record, "../.x\n"); // as long as git's, so only the text tells
+    expect(heads()).toEqual([ours, null]);
+    unlinkSync(record);
+    expect(heads()).toEqual([ours, null]);
+    writeFileSync(record, "");
+    expect(heads()).toBeNull();
+    writeFileSync(record, "../..\n");
+    expect(heads()).toEqual([ours, ours]);
+    expect(await repository.worktrees()).toEqual(await cases.expectWorktrees(dir));
+  });
+
+  it.skipIf(isWindows || process.getuid?.() === 0)(
+    "reads a record's commondir again once it can be read, a repository not revalidated too",
+    async () => {
+      const dir = cases.repo({ a: "1\n" });
+      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+      const record = `${dir}/.git/worktrees/in/commondir`;
+      const repository = new GitRepository({ root: dir, env: cases.env, revalidate: false });
+      chmodSync(record, 0o000);
+      try {
+        expect(await cases.ask(dir, ["worktree", "list", "--porcelain", "-z"])).toBeNull();
+        expect(repository.worktreesSync()).toBeNull();
+      } finally {
+        chmodSync(record, 0o644);
+      }
+      expect(repository.worktreesSync()).toEqual(await cases.expectWorktrees(dir));
+    },
+  );
+
+  it.skipIf(isWindows).each([
+    ["the record's folder", "worktrees/in"],
+    ["the folder of the records", "worktrees"],
+  ])("reads the HEAD of a record reached by a link (%s) by where the link leads, as git", async (_what, linked) => {
+    const top = parent();
+    cases.git(`${top}/m`, "worktree", "add", "-q", "-b", "in", "../in");
+    mkdirSync(`${top}/moved/deep`, { recursive: true });
+    renameSync(`${top}/m/.git/${linked}`, `${top}/moved/deep/${basename(linked)}`);
+    symlinkSync(`${top}/moved/deep/${basename(linked)}`, `${top}/m/.git/${linked}`);
+    const trees = await cases.expectWorktrees(`${top}/m`);
+    expect(trees.map((tree) => [basename(tree.path), tree.head === null, tree.branch])).toEqual([
+      ["m", false, "refs/heads/main"],
+      ["in", true, "refs/heads/in"],
+    ]);
+  });
+
+  it("reads the linked ones from one of them where the main one's commondir is '.' and the refs are named elsewhere", async () => {
+    const other = cases.repo({ a: "2\n" });
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+    writeFileSync(`${dir}/.git/commondir`, ".");
+    // asked from the main tree, git 2.56.1 crashes here (BUG in refs.c): asked from the linked one only
+    const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${other}/.git` };
+    const trees = await cases.expectWorktrees(`${dir}/in`, env);
+    expect(trees.map((tree) => [tree.head, tree.branch, tree.detached])).toEqual([
+      [null, null, true],
+      [null, null, true],
+    ]);
   });
 
   it("fails where git dies on the common directory of a tracked file's place or of a nested .git folder", async () => {

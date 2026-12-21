@@ -49,8 +49,8 @@ namespace fast_fs_hash {
     return name.find('\0') == std::string_view::npos;
   }
 
-  /** Each entry of `folder` as `each(name, isFolder)`, a link being what it leads to; false when the folder is there
-   * and cannot be read. */
+  /** Each entry of `folder` as `each(name, isFolder, link)`, a link being what it leads to (`link`: it may be one);
+   * false when the folder is there and cannot be read. */
   template <typename Each>
   bool git_each_entry_(const std::string & folder, const Each & each) {
 #ifndef _WIN32
@@ -68,14 +68,24 @@ namespace fast_fs_hash {
         continue;
       }
       bool isFolder = entry->d_type == DT_DIR;
+      bool link = entry->d_type == DT_LNK;
       if (entry->d_type != DT_DIR && entry->d_type != DT_REG) {
+        const std::string path = folder + "/" + entry->d_name;
         struct stat st;
-        if (::stat((folder + "/" + entry->d_name).c_str(), &st) != 0 || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
+        bool found = true;
+        if (entry->d_type == DT_UNKNOWN) {  // a file system that does not tell: what a link alone needs stat for
+          found = ::lstat(path.c_str(), &st) == 0;
+          link = found && S_ISLNK(st.st_mode);
+        }
+        if (found && (entry->d_type != DT_UNKNOWN || link)) {
+          found = ::stat(path.c_str(), &st) == 0;
+        }
+        if (!found || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
           continue;
         }
         isFolder = S_ISDIR(st.st_mode);
       }
-      each(std::string(entry->d_name), isFolder);
+      each(std::string(entry->d_name), isFolder, link);
     }
     const bool whole = errno == 0;
     ::closedir(dir);
@@ -90,7 +100,11 @@ namespace fast_fs_hash {
       return !git_exists_(folder);
     }
     for (PollDirEntry & entry : entries) {
-      each(std::move(entry.name), (entry.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+      each(
+        std::move(entry.name),
+        (entry.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0,
+        (entry.attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+      );
     }
     return whole;
 #endif
@@ -612,7 +626,7 @@ namespace fast_fs_hash {
         path.append("/").append(folder);
         path.pop_back();
         const bool top = this->linked_() && folder == "refs/";
-        const bool listed = git_each_entry_(path, [&](const std::string & entry, bool isFolder) {
+        const bool listed = git_each_entry_(path, [&](const std::string & entry, bool isFolder, bool) {
           if (entry.starts_with('.') || entry.ends_with(".lock")) {
             return;
           }
@@ -659,7 +673,7 @@ namespace fast_fs_hash {
           return true;
         }
         bool found = false;
-        const bool listed = git_each_entry_(path + name.substr(0, slash), [&](std::string entry, bool) {
+        const bool listed = git_each_entry_(path + name.substr(0, slash), [&](std::string entry, bool, bool) {
           this->composer_.compose(entry);
           found = found || name.compare(slash + 1, end - slash - 1, entry) == 0;
         });

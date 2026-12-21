@@ -24,6 +24,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace fast_fs_hash {
@@ -108,30 +109,43 @@ namespace fast_fs_hash {
       };
     }
 
-    /** refHomes() of the work tree recorded at `record`, below `commonDir`, the real one (empty: the main one), for git
-     *  worktree, which does not know the one asked by a git directory that has no path (`nameless`); none where git
-     *  dies on it. */
-    std::optional<GitRefHomes> listedHomes(const std::string & commonDir, const std::string & record) const {
+    /** refHomes() of the work tree recorded at `record` (empty: the main one) below the real `commonDir`, as git
+     *  worktree opens it, by the commondir `read` (git_read_'s) finds there, `plain`: its folder is no link; blind to
+     *  a git directory asked with no path (`nameless`); none where git dies on it. */
+    template <typename Read>
+    std::optional<GitRefHomes> listedHomes(
+      const std::string & commonDir, const std::string & record, bool plain, const Read & read
+    ) const {
       const std::string gitDir = commonDir + record;
       if (!this->nameless && gitDir == this->place->gitDir) {
         return this->refHomes();
       }
-      if (!this->listed) {
-        return GitRefHomes{.own = gitDir, .shared = commonDir, .trees = commonDir};
+      if (!this->listed && record.empty()) {
+        return GitRefHomes{.own = gitDir, .shared = commonDir, .trees = commonDir};  // the repository's own
       }
-      // Below a named storage, git takes a git directory that holds a commondir for a linked tree's, its own refs below
-      // the storage's worktrees/, and dies where it does on that file (refs.c refs_compute_filesystem_location)
       std::string text;
       const std::string file = gitDir + "/commondir";
-      const GitFileRead got = git_read_(file, text);
+      const GitFileRead got = read(file, text);
       const GitCommonDir common = git_common_dir_from_(gitDir, got, text, [&file] {
         return git_exists_(file);
       });
+      if (common == GitCommonDir::DIES) {  // one too large for us too, as it is read empty
+        return std::nullopt;
+      }
       GitReads reads;
-      if (
-        got == GitFileRead::LARGE || common == GitCommonDir::DIES ||
-        (common == GitCommonDir::NAMED && git_common_dir_dies_(text, reads))
-      ) {
+      if (!this->listed) {
+        // Its shared refs where that common directory leads, git's realpath dying where a name before the last leads
+        // nowhere; what git writes there, "../..", leads from a folder that is no link to the repository's own
+        const bool own = plain && (common == GitCommonDir::NONE || text == gitDir + "/../..");
+        std::string shared = !own ? reads.followed(text) : common == GitCommonDir::NONE ? gitDir : commonDir;
+        if (shared.empty()) {
+          return std::nullopt;
+        }
+        return GitRefHomes{.own = gitDir, .shared = shared, .trees = shared};
+      }
+      // Below a named storage, git takes a git directory that holds a commondir for a linked tree's, its own refs below
+      // the storage's worktrees/
+      if (common == GitCommonDir::NAMED && git_common_dir_dies_(text, reads)) {
         return std::nullopt;
       }
       const std::string & shared = *this->listed;
@@ -174,6 +188,35 @@ namespace fast_fs_hash {
   };
 
   /** One for any number of calls, at once too: each works on the settings it was given, which never change. */
+  /** A file's text as read, with the read, which tells whether it still holds (GitReads::hold). */
+  struct GitKeptText {
+    GitReads reads;
+    GitFileRead got;
+    std::string text;
+  };
+  using GitKeptTexts = std::unordered_map<std::string, GitKeptText>;  // by path
+
+  /** git_read_ of `path`, taken from `kept` where its read holds now (`revalidate` false: as held); a text read or
+   *  found absent is put in `keep`, for the next call: a failure is asked again. */
+  inline GitFileRead git_read_kept_(
+    const std::string & path, std::string & text, const GitKeptTexts & kept, GitKeptTexts & keep, bool revalidate
+  ) {
+    const auto held = kept.find(path);
+    if (held != kept.end() && (!revalidate || held->second.reads.hold())) {
+      text = held->second.text;
+      keep.emplace(path, held->second);
+      return held->second.got;
+    }
+    GitKeptText read;
+    const GitFileRead got = read.reads.read(path, text);
+    if (got == GitFileRead::READ || got == GitFileRead::ABSENT) {
+      read.got = got;
+      read.text = text;
+      keep.emplace(path, std::move(read));
+    }
+    return got;
+  }
+
   class GitRepository : NonCopyable {
    public:
     const std::string asked;  // absolute, `/`-separated
@@ -268,11 +311,11 @@ namespace fast_fs_hash {
     /** The stamp of the packed-refs last found to replace no object: one to open for each question costs more than the
      *  rest of most. */
     GitFileStamp unreplacing() {
-      const std::scoped_lock lock(this->unreplacingMutex_);
+      const std::scoped_lock lock(this->keptMutex_);
       return this->unreplacing_;
     }
     void unreplacing(const GitFileStamp & stamp) {
-      const std::scoped_lock lock(this->unreplacingMutex_);
+      const std::scoped_lock lock(this->keptMutex_);
       this->unreplacing_ = stamp;
     }
 
@@ -358,6 +401,16 @@ namespace fast_fs_hash {
       dropped = std::exchange(this->index_, seen == this->indexSeen_ && file->bytes.size() != 0 ? file : nullptr);
       return file;
 #endif
+    }
+
+    /** The commondir texts of the linked work trees' records, as the last worktrees() read them. */
+    std::shared_ptr<const GitKeptTexts> recordCommonDirs() {
+      const std::scoped_lock lock(this->keptMutex_);
+      return this->recordCommonDirs_;
+    }
+    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts) {
+      const std::scoped_lock lock(this->keptMutex_);
+      this->recordCommonDirs_ = std::move(texts);
     }
 
     /** spell_ of `top` for one call, its reads its own. */
@@ -895,8 +948,9 @@ namespace fast_fs_hash {
     std::mutex mutex_;  // what the two below point at, and their reads
     Slot<GitPlace> place_;
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
-    std::mutex unreplacingMutex_;
+    std::mutex keptMutex_;  // the two below
     GitFileStamp unreplacing_;
+    std::shared_ptr<const GitKeptTexts> recordCommonDirs_ = std::make_shared<const GitKeptTexts>();
     std::mutex commitGraphMutex_;  // the two below
     std::shared_ptr<const GitCommitGraph> commitGraph_;
     uint64_t commitGraphSeen_ = 0;  // filesKey() of the last one opened: kept where the next is read as it was
