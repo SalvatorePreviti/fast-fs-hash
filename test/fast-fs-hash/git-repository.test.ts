@@ -1028,6 +1028,13 @@ describe("GitRepository: the ignore rules it keeps", () => {
         const theirs = await gitIgnores(dir, env, asked);
         expect(checking.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
         expect(keeping.isIgnoredSync([asked]), String(text)).toEqual([seen.at(-1) ?? theirs]);
+        if (!nested) {
+          const lists = (repository: GitRepository) =>
+            repository.untrackedSync()?.toString().split("\0").includes("in/deep/a.log");
+          const others = runGit(dir, ["ls-files", "-z", "-o", "--exclude-standard"], { env }).toString();
+          expect(checking.untrackedSync()?.toString(), String(text)).toBe(others);
+          expect(lists(keeping), String(text)).toBe(!(seen.at(-1) ?? theirs));
+        }
         seen.push(theirs);
         if (!nested) {
           const status = theirs ? "ignored" : "untracked";

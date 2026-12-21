@@ -122,6 +122,46 @@ namespace fast_fs_hash {
       return ignored ? GIT_IGNORED_YES : GIT_IGNORED_NO;
     }
 
+    /** Adds to `frames` the work tree's own: core.excludesFile, info/exclude, the top's .gitignore, lowest first, as
+     *  `top` spells the top; `from`: where git started reads a relative core.excludesFile from (null: the top), the
+     *  files then read for this call alone. False where only git can tell them. */
+    bool topFrames(const std::string & top, uint64_t call, const std::string * from, std::vector<GitFrame> & frames) {
+      std::shared_ptr<const GitFolderFiles> files;
+      if (from != nullptr && *from != this->top_) [[unlikely]] {
+        files = this->read_(this->top_, true, false, false, *from);  // not kept: of this start alone
+      } else {
+        const std::scoped_lock lock(this->mutex_);
+        files = this->files_(this->entry_(this->top_)->second, this->top_, true, false, false, false, call);
+      }
+      if (!files->told) {
+        return false;
+      }
+      framesOf_(*files, top, frames);
+      return true;
+    }
+
+    /** Whether each call asks the disk whether what is kept holds. */
+    bool revalidates() const noexcept { return this->revalidate_; }
+
+    /** Adds to `frames` (the folder above's) `folder`'s own .gitignore rules, a folder below the top, not ignored;
+     *  `listed`: the caller's listing shows one (none is asked otherwise unless !revalidates(): kept ones stand, or
+     *  the listing is kept). False where only git can tell. */
+    bool folderFrames(const std::string & folder, uint64_t call, bool listed, std::vector<GitFrame> & frames) {
+      const std::scoped_lock lock(this->mutex_);
+      Held & held = this->entry_(folder)->second;
+      if (!listed && held.files == nullptr) {
+        held.files = std::make_shared<GitFolderFiles>();  // none, as the listing showed
+        held.filesAsked = call;
+        return true;
+      }
+      const GitFolderFiles & files = *this->files_(held, folder, false, false, false, true, call);
+      if (!files.told) {
+        return false;
+      }
+      framesOf_(files, folder, frames);
+      return true;
+    }
+
     /** GIT_IGNORED_* for the top itself, which git judges as an empty path. */
     uint8_t ofTop(uint64_t call) {
       const std::scoped_lock lock(this->mutex_);
@@ -140,8 +180,10 @@ namespace fast_fs_hash {
     static constexpr size_t KEPT_MAX = size_t{1} << 15;  // some 20 MB
 
     struct Held {
-      std::shared_ptr<const GitFolderRules> rules;
+      std::shared_ptr<const GitFolderFiles> files;  // what the folder itself says: the one copy kept
+      std::shared_ptr<const GitFolderRules> rules;  // made of files and those above: rules->files is files
       uint64_t asked = 0;  // the call the disk was asked for, the folders above asked for it or a later one
+      uint64_t filesAsked = 0;  // the call files were last read or found to hold for
     };
 
     using Entry = std::unordered_map<std::string_view, Held>::value_type;  // stays in place while others are added
@@ -190,27 +232,67 @@ namespace fast_fs_hash {
       for (; !this->way_.empty(); this->way_.pop_back()) {
         Entry & step = *this->way_.back();
         this->path_.assign(step.first);  // ended by a NUL, as the disk asks
-        this->renew_(step.second, above, this->path_);
+        this->renew_(step.second, above, this->path_, call);
         step.second.asked = call;
         above = step.second.rules.get();
       }
       return *above;
     }
 
-    /** Asks the disk for the rules of `folder`, `above` those of the folder above it as they are now. */
-    void renew_(Held & held, const GitFolderRules * above, const std::string & folder) {
-      const bool moved = held.rules == nullptr || held.rules->above != (above == nullptr ? 0 : above->number);
-      std::shared_ptr<const GitFolderFiles> files = held.rules == nullptr ? nullptr : held.rules->files;
-      const bool pruned = !moved
-        ? files->pruned
-        : above != nullptr && above->told && (above->ignored || this->judged_(*above, nullptr, folder, true));
-      if (
-        files == nullptr || files->pruned != pruned || files->failed || (moved && files->gone) || !files->reads.hold()
-      ) {
-        files = this->read_(folder, above, pruned);
+    /** `folder`'s entry, added empty when new. */
+    Entry * entry_(const std::string & folder) {
+      if (const auto it = this->folders_.find(std::string_view(folder)); it != this->folders_.end()) {
+        return &*it;
       }
+      return &*this->folders_.try_emplace(std::string_view(this->texts_.emplace_back(folder))).first;
+    }
+
+    /** `held`'s files, `folder`'s, as they are or were since `call` began, read again where they may not hold:
+     *  `top`, the top's; else a folder below, `pruned` or not, `gone` where the folder above is not there, `moved`
+     *  where the folders above changed since they were read or are not known. */
+    const std::shared_ptr<const GitFolderFiles> & files_(
+      Held & held, const std::string & folder, bool top, bool pruned, bool gone, bool moved, uint64_t call
+    ) {
+      const GitFolderFiles * kept = held.files.get();
+      if (
+        kept == nullptr || kept->pruned != pruned || kept->failed || (moved && kept->gone) ||
+        (this->revalidate_ && held.filesAsked < call && !kept->reads.hold())
+      ) {
+        held.files = this->read_(folder, top, gone, pruned, this->top_);
+      }
+      held.filesAsked = call;
+      return held.files;
+    }
+
+    /** Asks the disk for the rules of `folder`, `above` those of the folder above it as they are now. */
+    void renew_(Held & held, const GitFolderRules * above, const std::string & folder, uint64_t call) {
+      const bool moved = held.rules == nullptr || held.rules->above != (above == nullptr ? 0 : above->number);
+      const bool pruned = !moved
+        ? held.rules->files->pruned
+        : above != nullptr && above->told && (above->ignored || this->judged_(*above, nullptr, folder, true));
+      const bool gone = above != nullptr && above->files->gone;
+      const std::shared_ptr<const GitFolderFiles> & files =
+        this->files_(held, folder, above == nullptr, pruned, gone, moved, call);
       if (moved || files != held.rules->files) {
         held.rules = this->joined_(above, files, folder);
+      }
+    }
+
+    /** Adds `files`' frames, `folder`'s, to `frames`, those of the folders above it (none for the top). */
+    static void framesOf_(const GitFolderFiles & files, std::string_view folder, std::vector<GitFrame> & frames) {
+      const auto base = static_cast<uint32_t>(watch_below_len(folder));
+      if (files.top) {
+        // The lowest first; info/exclude's stands for the work tree where it holds no line
+        const auto top = static_cast<uint32_t>(folder.size());
+        if (files.excludesFile) {
+          frames.push_back(GitFrame{.rules = files.excludesFile, .base = base, .top = top, .fold = files.fold});
+        }
+        frames.push_back(GitFrame{.rules = files.exclude, .base = base, .top = top, .fold = files.fold});
+      }
+      if (files.gitignore && !frames.empty()) {
+        frames.push_back(
+          GitFrame{.rules = files.gitignore, .base = base, .top = frames.back().top, .fold = frames.back().fold}
+        );
       }
     }
 
@@ -225,41 +307,30 @@ namespace fast_fs_hash {
       if (!rules->told) {
         return rules;
       }
-      const auto base = static_cast<uint32_t>(watch_below_len(folder));
-      const auto add = [&](const std::shared_ptr<const IgnoreRules> & from, uint32_t top, bool fold) {
-        rules->frames.push_back(GitFrame{.rules = from, .base = base, .top = top, .fold = fold});
-      };
-      if (files->top) {
-        // The lowest first; info/exclude's stands for the work tree where it holds no line
-        if (files->excludesFile) {
-          add(files->excludesFile, static_cast<uint32_t>(folder.size()), files->fold);
-        }
-        add(files->exclude, static_cast<uint32_t>(folder.size()), files->fold);
-      } else {
+      if (!files->top) {
         rules->frames = above->frames;
         rules->ignored = files->pruned;
       }
-      if (files->gitignore) {
-        add(files->gitignore, rules->frames.back().top, rules->frames.back().fold);
-      }
+      framesOf_(*files, folder, rules->frames);
       rules->dirOnly = std::ranges::any_of(rules->frames, [](const GitFrame & frame) {
         return frame.rules && frame.rules->hasDirOnly;
       });
       return rules;
     }
 
+    /** `folder`'s files read; `from`: where git started, a relative core.excludesFile read from there. */
     std::shared_ptr<const GitFolderFiles> read_(
-      const std::string & folder, const GitFolderRules * above, bool pruned
+      const std::string & folder, bool top, bool gone, bool pruned, const std::string & from
     ) const {
       auto files = std::make_shared<GitFolderFiles>();
       files->pruned = pruned;
-      if (above != nullptr && above->files->gone) {  // not asked: its path may be too long for the disk to tell
+      if (gone) {  // not asked: its path may be too long for the disk to tell
         files->gone = true;
         return files;
       }
       GitReads & reads = files->reads;
-      if (above == nullptr) {
-        this->readTop_(*files);
+      if (top) {
+        this->readTop_(*files, from);
       } else if (
         const GitEntryKind kind = reads.kind(folder); kind != GitEntryKind::FOLDER && kind != GitEntryKind::JUNCTION
       ) {
@@ -284,14 +355,14 @@ namespace fast_fs_hash {
       return files;
     }
 
-    void readTop_(GitFolderFiles & files) const {
+    void readTop_(GitFolderFiles & files, const std::string & from) const {
       files.top = true;
       files.fold = this->config_.ignoreCase == 1;
       files.exclude = rules_(files, this->commonDir_ + "/info/exclude", false, files.told);
       const std::optional<std::string> file = git_core_file_(
         this->config_.hasExcludesFile ? &this->config_.excludesFile : nullptr,
         this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore",
-        this->top_,
+        from,
         files.reads
       );
       files.told = files.told && file;
