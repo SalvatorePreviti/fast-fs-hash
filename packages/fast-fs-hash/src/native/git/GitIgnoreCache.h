@@ -57,7 +57,8 @@ namespace fast_fs_hash {
   }
 
   /** The work tree git started in each root finds (GitDiscoveryBound, then git_takes_found_top_ with that root): its
-   *  top, "" for none. Held per root until `check` finds it moved; its owner's lock guards it. */
+   *  top, "" for none. Held per current root (hold) until moved() finds it otherwise and forget() drops it, or a
+   *  `.git` at or above it comes or goes (dropBelow); its owner's lock guards it. */
   class GitRootTrees {
    public:
     explicit GitRootTrees(GitEnv env = GitEnv()) : env_(std::move(env)) {}
@@ -88,15 +89,24 @@ namespace fast_fs_hash {
 
     using Held = std::vector<std::pair<std::string, std::string>>;  // (root, top)
 
-    /** The answers held, to find again (moved): every one, or `roots`' alone. */
-    Held held(const std::vector<std::string> * roots = nullptr) const {
+    /** `roots`' answers held, to find again (moved). */
+    Held held(const std::vector<std::string> & roots) const {
       Held held;
-      for (const auto & answer : this->tops_) {
-        if ((roots == nullptr) || std::ranges::find(*roots, answer.first) != roots->end()) {
-          held.push_back(answer);
+      for (const std::string & root : roots) {
+        const auto it = this->tops_.find(root);
+        if (it != this->tops_.end()) {
+          held.push_back(*it);
         }
       }
       return held;
+    }
+
+    /** The answers held for `roots`, the current ones, to find again (moved); the others are dropped. */
+    Held hold(const std::vector<std::string> & roots) {
+      std::erase_if(this->tops_, [&](const auto & kv) {
+        return std::ranges::find(roots, kv.first) == roots.end();
+      });
+      return {this->tops_.begin(), this->tops_.end()};
     }
 
     /** Of `held`, those the disk now answers otherwise, found again whole (the ceilings' links, the volumes, the
@@ -182,16 +192,18 @@ namespace fast_fs_hash {
       xdgGit_(std::move(xdgGit)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
-    /** The work trees git finds holding `roots`, sorted, one per work tree (GitRootTrees, kept by checkRuleFiles). */
+    /** The work trees git finds holding `roots`, sorted, one per work tree (GitRootTrees). */
     std::vector<std::string> workTreeTops(const std::vector<std::string> & roots) {
       GitRootTrees::Held held;
       {
         const std::scoped_lock lk(this->mu_);
-        held = this->rootTops_.held(&roots);
+        held = this->rootTops_.held(roots);
       }
-      const GitRootTrees::Held moved = this->rootTops_.moved(held);  // asked whenever read: no event reports them
+      // Found again as read, as checkRuleFiles does at each root check: a reader (gitState) may come before the
+      // backends' events tell a `.git` gone, and a watcher reading none needs the root check's.
+      const GitRootTrees::Held moved = this->rootTops_.moved(held);
       const std::scoped_lock lk(this->mu_);
-      if (this->applyMovedLocked_(moved, this->movedRoots_)) [[unlikely]] {
+      if (this->applyMovedLocked_(moved)) [[unlikely]] {
         this->id_.store(nextId_(), std::memory_order_release);
       }
       return this->rootTops_.tops(roots);
@@ -462,7 +474,7 @@ namespace fast_fs_hash {
       GitRootTrees::Held held;
       {
         const std::scoped_lock lk(this->mu_);
-        held = this->rootTops_.held();
+        held = this->rootTops_.hold(treeRoots);
         // Every root's, a nested one's too: its parents in an outer tree may be ignored there, unwatched.
         std::unordered_set<std::string> seen;
         for (const std::string & root : treeRoots) {
@@ -537,19 +549,12 @@ namespace fast_fs_hash {
           changed.push_back(&check);
         }
       }
-      const std::scoped_lock lk(this->mu_);
-      if (!this->movedRoots_.empty()) [[unlikely]] {  // found by workTreeTops: judged again here
-        governed.insert(governed.end(), this->movedRoots_.begin(), this->movedRoots_.end());
-        this->movedRoots_.clear();
-        if (changed.empty() && moved.empty()) {
-          return true;
-        }
-      }
       if (changed.empty() && moved.empty()) [[likely]] {
         return false;
       }
+      const std::scoped_lock lk(this->mu_);
       // Each change is applied only if what it compared is still what the cache holds: a read meanwhile is newer.
-      bool any = this->applyMovedLocked_(moved, governed);
+      bool any = this->applyMovedLocked_(moved);
       for (const Check * check : changed) {
         if (check->kind == Kind::EXCLUDES) {
           const auto it = this->excludesFiles_.find(check->path);
@@ -663,6 +668,9 @@ namespace fast_fs_hash {
         this->tops_.erase(folder);
       }
       if (was < 0) {
+        if (top) {
+          this->rootTops_.dropBelow(folder);  // an answer found before any backend saw this `.git`
+        }
         return false;  // a first sighting: listed tells a walk's (noteFound_); a lookup's cannot tell its age
       }
       resetTop_(state);
@@ -874,14 +882,13 @@ namespace fast_fs_hash {
     /** The top of the work tree git started in `root` finds, "" for none. */
     const std::string & rootTopLocked_(const std::string & root) { return this->rootTops_.topOf(root); }
 
-    /** Forget each of `moved` still held as it was, noted as a `.git` flip (its files changed work tree) and its root
-     *  to `governed`, to judge again. Whether any was. */
-    bool applyMovedLocked_(const GitRootTrees::Held & moved, std::vector<std::string> & governed) {
+    /** Forget each of `moved` still held as it was, noted as a `.git` flip: its files changed work tree, judged again
+     *  (takeMovedTops). Whether any was. */
+    bool applyMovedLocked_(const GitRootTrees::Held & moved) {
       bool any = false;
       for (const auto & [root, top] : moved) {
         if (this->rootTops_.forget(root, top)) {
           this->noteMoved_(root);
-          governed.push_back(root);
           any = true;
         }
       }
@@ -901,7 +908,7 @@ namespace fast_fs_hash {
         if (this->kept_ && end <= stopLen && topLen == std::string::npos) {
           topLen = this->rootTopLocked_(end == stopLen ? folder : std::string(path, stopLen)).size();
         }
-        if (end < topLen && topLen != std::string::npos) {
+        if (topLen != std::string::npos && (topLen == 0 || end < topLen)) {
           return;  // no work tree holds the root (or the walk's start is its top): only those nested below it frame
         }
         ends.push_back(end);
@@ -922,7 +929,8 @@ namespace fast_fs_hash {
       for (size_t k = ends.size(); k-- > 0;) {
         folder.assign(path, ends[k]);
         Folder & state = this->folders_[folder];
-        if (state.isTop == 1) {
+        // At or above the root, rootTops_' answer alone is a top: a stale one between is not git's.
+        if (topLen != std::string::npos && ends[k] <= stopLen ? ends[k] == topLen : state.isTop == 1) {
           this->pushTop_(folder, state, out);
           inTree = true;
         } else if (!inTree) {
@@ -949,7 +957,6 @@ namespace fast_fs_hash {
     std::atomic<uint64_t> id_{nextId_()};
     const bool kept_;
     GitRootTrees rootTops_;  // the work tree git finds for each root, under mu_
-    std::vector<std::string> movedRoots_;  // under mu_: roots whose work tree workTreeTops saw move, to judge again
     const GitEnv env_;
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     std::mutex mu_;

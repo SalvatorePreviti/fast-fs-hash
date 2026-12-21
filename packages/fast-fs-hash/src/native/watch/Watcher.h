@@ -1198,14 +1198,14 @@ namespace fast_fs_hash {
       this->deliver_(out);
     }
 
-    /** The work trees git finds holding `roots`: the gitignore cache's, which its root checks keep (checkRuleFiles),
-     *  else this watcher's own, found again here as no root check reads them. */
+    /** The work trees git finds holding `roots`, found again as read: the gitignore cache's (its root checks find
+     *  them again too), else this watcher's own. */
     std::vector<std::string> workTreeTops_(const std::vector<std::string> & roots) {
       if (this->treesOwner_) {
         return this->treesOwner_->workTreeTops(roots);
       }
       const std::scoped_lock lk(this->rootTreesMu_);
-      for (const auto & [root, top] : this->rootTrees_.moved(this->rootTrees_.held())) {
+      for (const auto & [root, top] : this->rootTrees_.moved(this->rootTrees_.hold(roots))) {
         this->rootTrees_.forget(root, top);
       }
       return this->rootTrees_.tops(roots);

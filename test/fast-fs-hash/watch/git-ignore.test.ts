@@ -665,6 +665,67 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     },
   );
 
+  it.each(WATCH_BACKENDS)(
+    "reports nothing when the work tree of a root no longer watched moves, setPaths to a root below it (%s)",
+    async (backend) => {
+      const dir = tree({ ".gitignore": "*.log\n", "b/x.txt": "" });
+      const global = join(TMP_DIR, `g${seq++}`);
+      writeFileSync(global, "[safe]\n\tdirectory = .\n");
+      const env = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: global,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+      };
+      askGitSync(dir, ["init", "-q"], { env });
+      const inner = join(dir, "b");
+      const { w, events } = await watching(dir, { paths: dir, backend, env });
+      try {
+        await w.setPaths(inner);
+        await events();
+        const before = [
+          askGitSync(dir, ["status", "-s"], { env }).code,
+          askGitSync(inner, ["status", "-s"], { env }).code,
+        ];
+        writeFileSync(global, "");
+        const after = [
+          askGitSync(dir, ["status", "-s"], { env }).code,
+          askGitSync(inner, ["status", "-s"], { env }).code,
+        ];
+
+        expect([before, after, await events()]).toEqual([[0, 128], [128, 128], []]);
+      } finally {
+        await w.close();
+      }
+    },
+  );
+
+  it.each(WATCH_BACKENDS)(
+    "judges a root by the repository git init makes there on a running watcher, with waitForGit (%s)",
+    async (backend) => {
+      const dir = tree({ ".gitignore": "*.log\n", "r/.gitignore": "*.tmp\n" });
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+      askGitSync(dir, ["init", "-q"], { env });
+      const root = join(dir, "r");
+      const { w, events } = await watching(dir, { paths: root, backend, env, waitForGit: true });
+      try {
+        await events();
+        askGitSync(root, ["init", "-q"], { env });
+        await events();
+        writeFileSync(join(root, "x.log"), "");
+        writeFileSync(join(root, "y.tmp"), "");
+
+        expect([
+          askGitSync(root, ["check-ignore", "x.log"], { env }).code,
+          askGitSync(root, ["check-ignore", "y.tmp"], { env }).code,
+          await events(),
+        ]).toEqual([1, 0, ["create r/x.log"]]);
+      } finally {
+        await w.close();
+      }
+    },
+  );
+
   it("judges two roots in one work tree by what git started in each finds: safe.directory = . names the outer alone", async () => {
     const dir = tree({ ".gitignore": "*.log\n", "x.log": "", "in/x.log": "" });
     const env = {
