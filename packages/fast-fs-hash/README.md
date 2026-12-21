@@ -598,11 +598,11 @@ was given; another condition never holds). An included file is checked as the ot
 `HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
 repository's rules. A file git tracks is not ignored by git, though its rules match it: with `gitTracked: true`
 each work tree's index is read and such a file is watched as `files` are (see below); without, it is not watched. `HOME`,
-`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT` with the keys and values it counts, `GIT_CONFIG_PARAMETERS`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` are read from the `env` option when the watcher is made or the snapshot
+`XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT` with the keys and values it counts, `GIT_CONFIG_PARAMETERS`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR`, and the discovery variables `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM`, `SUDO_UID` and `GIT_TEST_ASSUME_DIFFERENT_OWNER` (which also decide the work trees of `waitForGit`, `gitState` and `gitTracked`, `gitignore` on or off), are read from the `env` option when the watcher is made or the snapshot
 function called; it replaces `process.env` whole (a variable it lacks is unset), so a service can apply each client's
 git config. Unset, they are the calling thread's `process.env` (a worker's own). Each file is read as the watcher
 first needs it. A `.gitignore` in a watched tree is read again when it changes: what it now ignores is reported
-deleted, what it no longer ignores created and watched. A `.git` made or removed in a watched folder starts or ends a work tree there, reported the same way, and each file of the trees under it that stays watched is reported `update`: its work tree changed, though it did not (a nested repository's `.git` removed hands its files to the outer work tree, which `GitRepository.status` then answers for; a repository deeper inside keeps its own). One made or removed while no root reached the folder (before `start()`, or
+deleted, what it no longer ignores created and watched. A `.git` made or removed in a watched folder starts or ends a work tree there, reported the same way, and each file of the trees under it that stays watched is reported `update`: its work tree changed, though it did not; so too when the work tree git finds for a root moves with no `.git` made or removed (a ceiling, an owner, `safe.directory`) (a nested repository's `.git` removed hands its files to the outer work tree, which `GitRepository.status` then answers for; a repository deeper inside keeps its own). One made or removed while no root reached the folder (before `start()`, or
 before `setPaths()` adds its root) reports nothing, as a root added reports none of its files; one above roots
 already watched reports their files `update`, none of those the added root brings. The files no
 event of the trees reaches (a `.gitignore` a rule ignores, which git still reads; a `.gitignore` or `.git` in a root's
@@ -1033,7 +1033,7 @@ cache.closeWatcher(); // when done
 | `ignore`         | `string[]`                            | —             | Paths and globs not to watch, like @parcel/watcher.                                                                                           |
 | `ignoreRules`    | `string[]`                            | —             | gitignore lines; a tree also skips `.git`, and `node_modules` outside a repo.                                                                 |
 | `gitignore`      | `boolean`                             | `true`        | Read git's ignore files and config (`core.excludesFile`, `core.ignoreCase`).                                                                  |
-| `env`            | `Record<string, string \| undefined>` | `process.env` | The environment git's config is found by (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `PATH`...: see below).                              |
+| `env`            | `Record<string, string \| undefined>` | `process.env` | Where git's config and work trees are found, for `gitignore`, `waitForGit`, `gitState`, `gitTracked` (`HOME`, `GIT_CEILING_DIRECTORIES`...).  |
 | `depth`          | `number`                              | —             | Levels of folders below each root to watch (`0`: the root's own entries).                                                                     |
 | `filter`         | `(path, isDir) => boolean`            | —             | Delivers events it returns true for (still walked, watched); a throw keeps its event, the batch's first to `onError`.                         |
 | `debounceMs`     | `number`                              | `30`          | Debounce window before a batch is delivered.                                                                                                  |
@@ -1100,7 +1100,7 @@ clock = next;
 With `waitForGit: true`, nothing is delivered while git holds the index of the work tree holding a root or listed file
 (its `index.lock` exists, as during `git checkout`): what changed meanwhile arrives as one batch once git releases it,
 at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on changes never sees a half-switched
-branch. The work tree is the innermost folder holding `.git` at or above each root, where git finds it under `env` (no higher than
+branch. The work tree is the innermost folder holding `.git` at or above each root, where git finds it under `env`, `gitignore` on or off (no higher than
 `GIT_CEILING_DIRECTORIES`, nor onto another volume without `GIT_DISCOVERY_ACROSS_FILESYSTEM`, and none another user owns
 unless `safe.directory` names it), found at `start()` and at each
 change of the roots (with `gitState` or `gitTracked`, every half second as well, and a change made before `start()` ends at its end); a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
