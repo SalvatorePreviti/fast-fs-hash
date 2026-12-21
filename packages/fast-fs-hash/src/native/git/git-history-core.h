@@ -389,8 +389,7 @@ namespace fast_fs_hash {
         });
       // git uses no commit-graph beside any of these
       if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph) {
-        this->graphHeld_ = this->sources_.openGraph(this->objects_.folders(), this->oidSize_);
-        this->graph_ = this->graphHeld_.get();
+        this->graph_ = this->sources_.openGraph(this->objects_.folders(), this->oidSize_);
       }
       return good;
     }
@@ -518,9 +517,13 @@ namespace fast_fs_hash {
     Sources sources_;
     bool opened_ = false;
     bool readable_ = false;
-    GitCommitGraph none_;  // graph_ until one is read
-    const GitCommitGraph * graph_ = &this->none_;  // graphHeld_'s, once read
-    std::shared_ptr<const GitCommitGraph> graphHeld_;
+    std::shared_ptr<const GitCommitGraph> graph_ = noGraph_();  // until one is read
+
+    /** An empty commit-graph, owned by none. */
+    static std::shared_ptr<const GitCommitGraph> noGraph_() {
+      static const GitCommitGraph none;
+      return {std::shared_ptr<void>(), &none};
+    }
     std::vector<Node> nodes_;  // of the commits after the graph's
     std::vector<uint8_t> ids_;  // theirs
     std::vector<uint32_t> parents_;

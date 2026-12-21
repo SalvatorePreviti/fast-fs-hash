@@ -883,6 +883,24 @@ describe("GitRepository's revisions by a message", () => {
     expect(cases.repository(dir).resolveSync([":/first"])).toEqual([undefined]);
   });
 
+  it.runIf(isSystems).each([
+    ["one file", []],
+    ["a chain", ["--split"]],
+  ])("reads the commit-graph, %s, written after a kept repository's calls", async (_, split) => {
+    const { dir, ids } = spoken();
+    const kept = cases.repository(dir);
+    for (let i = 0; i < 2; ++i) {
+      expect(kept.resolveSync([":/first"])).toEqual([ids.root]); // asked again: it keeps what it found, no graph
+    }
+    cases.git(dir, "commit-graph", "write", "--reachable", ...split);
+    for (const name of ["right", "side"]) {
+      rmSync(join(dir, ".git", "objects", ids[name]!.slice(0, 2), ids[name]!.slice(2)));
+    }
+    const revisions = [":/Add", ":/first", ":/merge"];
+    expect(await expectRevisions(dir, revisions)).toEqual([null, null, ids.merge]);
+    expect(kept.resolveSync(revisions)).toEqual(cases.repository(dir).resolveSync(revisions));
+  });
+
   it.skipIf(isSystems)("has no answer for a special character where git brings its own engine", () => {
     const dir = spoken().dir;
     const repository = cases.repository(dir);
