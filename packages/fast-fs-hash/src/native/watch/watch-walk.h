@@ -141,21 +141,21 @@ namespace fast_fs_hash {
       if (scope.start.isRoot || (scope.roots == nullptr)) {
         first.bases.push_back(static_cast<uint32_t>(start.size() + (start.back() == '/' ? 0 : 1)));
       }
+      this->git = ign.git.get();
       if (
         (scope.roots != nullptr) && scope.roots->size() > 1 &&
-        ((scope.reached != nullptr) || (scope.walked != nullptr) || ign.rootsMoveVerdicts())
+        ((scope.reached != nullptr) || (scope.walked != nullptr) || ign.rootsMoveVerdicts() || this->git != nullptr)
       ) [[unlikely]] {
         const std::vector<std::string> & all = *scope.roots;
         const std::string below = watch_below_prefix(start);
         const auto first = std::ranges::lower_bound(all, below);
         if (first != all.end() && first->starts_with(below)) {
           this->roots = scope.roots;
-          this->stack = ign.rootsMoveVerdicts();
+          this->stack = ign.rootsMoveVerdicts() || this->git != nullptr;  // git starts anew in a root
           this->reached = scope.reached;
           this->walked = scope.walked;
         }
       }
-      this->git = ign.git.get();
       if (this->git != nullptr) {
         this->git->checkTopsFrom(start);
       }
@@ -186,8 +186,16 @@ namespace fast_fs_hash {
       if (!this->stack) {
         return parent;
       }
-      Set next = this->sets[parent];
+      Set next;
+      next.bases = this->sets[parent].bases;
       next.bases.push_back(static_cast<uint32_t>(child.size() + 1));
+      if (this->git != nullptr) {
+        // The frames above it of the work tree git started in it finds, as its events and isIgnored judge by; its
+        // own files come with its listing.
+        this->git->folderFrames(child, watch_parent_folder_len(child), child.size(), next.git);
+      } else {
+        next.git = this->sets[parent].git;
+      }
       this->sets.push_back(std::move(next));
       return static_cast<uint32_t>(this->sets.size() - 1);
     }

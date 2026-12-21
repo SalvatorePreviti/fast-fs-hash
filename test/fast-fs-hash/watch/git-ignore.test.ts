@@ -637,6 +637,34 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     },
   );
 
+  it.each(WATCH_BACKENDS)(
+    "judges a nested root's walk by the work tree git finds from it, as its events and isIgnored do (%s)",
+    async (backend) => {
+      const dir = tree({ ".gitignore": "*.log\n", "a/b/x.log": "" });
+      const env = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CEILING_DIRECTORIES: join(dir, "a"),
+      };
+      askGitSync(dir, ["init", "-q"], { env });
+      const { w, events } = await watching(dir, { paths: [dir, join(dir, "a/b")], backend, env });
+      try {
+        await events();
+        writeFileSync(join(dir, "a/b/x.log"), "x");
+        writeFileSync(join(dir, "a/b/y.log"), "");
+
+        expect([
+          askGitSync(join(dir, "a/b"), ["check-ignore", "x.log"], { env }).code,
+          w.isIgnored(join(dir, "a/b/x.log"), false),
+          await events(),
+        ]).toEqual([128, false, ["create a/b/y.log", "update a/b/x.log"]]);
+      } finally {
+        await w.close();
+      }
+    },
+  );
+
   it("judges two roots in one work tree by what git started in each finds: safe.directory = . names the outer alone", async () => {
     const dir = tree({ ".gitignore": "*.log\n", "x.log": "", "in/x.log": "" });
     const env = {
