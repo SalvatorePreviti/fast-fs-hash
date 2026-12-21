@@ -1168,12 +1168,12 @@ describe("GitRepository: what it takes as read, not to be revalidated", () => {
   });
 });
 
-/** How many mappings of each of `paths` this process holds (macOS: vmmap; Linux: /proc/self/maps). */
+/** How many mappings of each of `paths` this process holds (macOS: vmmap, uncoalesced; Linux: /proc/self/maps). */
 function mapped(paths: readonly string[]): number[] {
   const maps =
     process.platform === "linux"
       ? readFileSync("/proc/self/maps", "utf8")
-      : execFileSync("vmmap", [String(process.pid)], { encoding: "utf8", maxBuffer: 1 << 28 });
+      : execFileSync("vmmap", ["-noCoalesce", String(process.pid)], { encoding: "utf8", maxBuffer: 1 << 28 });
   const lines = maps.split("\n");
   return paths.map((path) => lines.filter((line) => line.includes(path)).length);
 }
