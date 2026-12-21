@@ -41,6 +41,15 @@ namespace fast_fs_hash {
       return oidSize == this->oidSize_ && folders == this->folders_;
     }
 
+    /** A digest of the stamps of the files it looked at: equal where they are as another's were, unequal mostly. */
+    uint64_t filesKey() const noexcept {
+      uint64_t key = this->files_.size();
+      for (const auto & [path, stamp] : this->files_) {
+        key = git_stamp_key_(key, stamp);
+      }
+      return key;
+    }
+
     /** Whether it is what open(`folders`, `oidSize`) gives now: opened so, and each file it looked at as it was then.
      */
     bool same(const std::vector<std::string> & folders, size_t oidSize) const {

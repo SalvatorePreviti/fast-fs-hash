@@ -1,8 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
   copyFileSync,
   mkdirSync,
+  readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -1162,5 +1165,40 @@ describe("GitRepository: what it takes as read, not to be revalidated", () => {
     for (const key of ["status", "tracked", "head", "mark", "folder"] as const) {
       expect(after[key], key).not.toEqual(before[key]);
     }
+  });
+});
+
+/** How many mappings of each of `paths` this process holds (macOS: vmmap; Linux: /proc/self/maps). */
+function mapped(paths: readonly string[]): number[] {
+  const maps =
+    process.platform === "linux"
+      ? readFileSync("/proc/self/maps", "utf8")
+      : execFileSync("vmmap", [String(process.pid)], { encoding: "utf8", maxBuffer: 1 << 28 });
+  const lines = maps.split("\n");
+  return paths.map((path) => lines.filter((line) => line.includes(path)).length);
+}
+
+describe.runIf(process.platform === "darwin" || process.platform === "linux")("GitRepository's mappings", () => {
+  it("holds none after a call of an instance asked once, one per file for one asked again", () => {
+    const dir = realpathSync(mkdirSync(`${TMP_DIR}/mappings`, { recursive: true }) ?? `${TMP_DIR}/mappings`);
+    git(dir, "init", "-q");
+    writeFileSync(`${dir}/a`, "1\n");
+    git(dir, "add", "a");
+    git(dir, "commit", "-qm", "one");
+    git(dir, "commit-graph", "write", "--reachable");
+    const files = [`${dir}/.git/index`, `${dir}/.git/objects/info/commit-graph`];
+    const ask = (repository: GitRepository) => {
+      expect(repository.statusSync([`${dir}/a`])).toEqual(["clean"]);
+      expect(repository.logSync({ limit: 1 })).toHaveLength(1);
+    };
+    for (let i = 0; i < 50; ++i) {
+      ask(new GitRepository({ root: dir, env: ENV }));
+    }
+    expect(mapped(files)).toEqual([0, 0]);
+    const kept = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      ask(kept);
+    }
+    expect(mapped(files)).toEqual([1, 1]);
   });
 });

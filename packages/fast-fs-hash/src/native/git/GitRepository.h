@@ -276,9 +276,9 @@ namespace fast_fs_hash {
       this->unreplacing_ = stamp;
     }
 
-    /** The commit-graph of the objects `folders` (GitCommitGraph::open), kept for the calls after: taken again while
-     *  each file it looked at is as it was, whatever `revalidate` says, as the objects are read at each call. On
-     * Windows each call maps its own, as a file mapped there cannot be replaced or deleted, and git replaces them. */
+    /** The commit-graph of `folders`, taken again while each file it looked at is as it was (`revalidate` or not); kept
+     *  once its files are seen unchanged from one call to the next, so files git keeps replacing hold no map whose
+     *  release a call pays. Windows maps one per call: git cannot replace a file mapped there. */
     std::shared_ptr<const GitCommitGraph> commitGraph(const std::vector<std::string> & folders, size_t oidSize) {
 #ifndef _WIN32
       std::shared_ptr<const GitCommitGraph> kept;
@@ -293,16 +293,21 @@ namespace fast_fs_hash {
       auto graph = std::make_shared<GitCommitGraph>();
       graph->open(folders, oidSize);
 #ifndef _WIN32
+      std::shared_ptr<const GitCommitGraph> dropped;  // released past the lock
       const std::scoped_lock lock(this->commitGraphMutex_);
-      this->commitGraph_ = graph;
+      const uint64_t seen = std::exchange(this->commitGraphSeen_, graph->filesKey());
+      dropped = std::exchange(this->commitGraph_, seen == this->commitGraphSeen_ ? graph : nullptr);
 #endif
       return graph;
     }
 
-    /** The index at `path`, indexFile()'s, kept for the calls after while the file is as it was, whatever `revalidate`
-     *  says, as the index is read at each call. On Windows each call reads its own (GitIndexBytes). */
+    /** The index at `path`, indexFile()'s, read at each call (`revalidate` or not): its bytes are taken again while the
+     *  file has their stamp. Kept as commitGraph() keeps one, once seen unchanged from one call to the next; Windows
+     *  reads one per call (GitIndexBytes). */
     std::shared_ptr<const GitIndexFile> index(const std::string & path) {
-#ifndef _WIN32
+#ifdef _WIN32
+      return std::make_shared<const GitIndexFile>(path);
+#else
       std::shared_ptr<const GitIndexFile> kept;
       {
         const std::scoped_lock lock(this->indexMutex_);
@@ -311,15 +316,13 @@ namespace fast_fs_hash {
       if (kept != nullptr && kept->path == path && git_stamp_(path, false) == kept->stamp) {
         return kept;
       }
-#endif
       auto file = std::make_shared<const GitIndexFile>(path);
-#ifndef _WIN32
-      if (file->bytes.size() != 0) {
-        const std::scoped_lock lock(this->indexMutex_);
-        this->index_ = file;
-      }
-#endif
+      std::shared_ptr<const GitIndexFile> dropped;  // released past the lock
+      const std::scoped_lock lock(this->indexMutex_);
+      const uint64_t seen = std::exchange(this->indexSeen_, git_stamp_key_(0, file->stamp));
+      dropped = std::exchange(this->index_, seen == this->indexSeen_ && file->bytes.size() != 0 ? file : nullptr);
       return file;
+#endif
     }
 
     /** spell_ of `top` for one call, its reads its own. */
@@ -859,10 +862,12 @@ namespace fast_fs_hash {
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
     std::mutex unreplacingMutex_;
     GitFileStamp unreplacing_;
-    std::mutex commitGraphMutex_;  // commitGraph_
+    std::mutex commitGraphMutex_;  // the two below
     std::shared_ptr<const GitCommitGraph> commitGraph_;
-    std::mutex indexMutex_;  // index_
+    uint64_t commitGraphSeen_ = 0;  // filesKey() of the last one opened: kept where the next is read as it was
+    std::mutex indexMutex_;  // the two below
     std::shared_ptr<const GitIndexFile> index_;
+    uint64_t indexSeen_ = 0;  // git_stamp_key_ of the last bytes read
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */

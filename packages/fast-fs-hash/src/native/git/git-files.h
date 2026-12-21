@@ -120,6 +120,15 @@ namespace fast_fs_hash {
     bool operator!=(const GitFileStamp & other) const noexcept { return !(*this == other); }
   };
 
+  /** `key` mixed with `stamp`'s fields that GitFileStamp's == compares: a digest no copy of a stamp list needs. */
+  inline uint64_t git_stamp_key_(uint64_t key, const GitFileStamp & stamp) noexcept {
+    for (const uint64_t field : {stamp.mtime, stamp.size, stamp.ino, uint64_t{stamp.present}}) {
+      key = (key ^ field) * 0x100000001b3ULL;
+      key ^= key >> 29;
+    }
+    return key;
+  }
+
 #ifndef _WIN32
   inline GitFileStamp git_folder_stamp_(uint64_t volume, uint64_t ino, uint64_t owner) noexcept {
     GitFileStamp stamp;
