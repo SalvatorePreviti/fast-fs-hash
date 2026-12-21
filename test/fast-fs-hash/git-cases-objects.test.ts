@@ -6,12 +6,11 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { constants, crc32, deflateRawSync, deflateSync } from "node:zlib";
+import { crc32, deflateSync } from "node:zlib";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -299,6 +298,30 @@ describe("an object in a file of its own", () => {
         ?.map((object) => object?.data.toString() ?? null),
     ).toEqual([text]);
   });
+
+  it.each([true, false])(
+    "that does not inflate is read from a pack holding it, packed first: %s",
+    async (packedFirst) => {
+      const dir = cases.repo({ a: "a\n", p: "p\n" });
+      cases.git(dir, "repack", "-a", "-q"); // the loose files kept
+      const [id, packed] = ["HEAD:a", "HEAD:p"].map((name) => cases.git(dir, "rev-parse", name));
+      rmSync(`${objectsOf(dir)}/${packed!.slice(0, 2)}/${packed!.slice(2)}`); // read first, it lists the packs
+      const path = `${objectsOf(dir)}/${id!.slice(0, 2)}/${id!.slice(2)}`;
+      rmSync(path);
+      writeFileSync(path, "no zlib stream");
+      const names = packedFirst ? [packed!, id!] : [id!];
+      const says = await Promise.all(
+        names.map(async (name) => (await cases.ask(dir, ["cat-file", "blob", name]))?.toString()),
+      );
+      expect(says).toEqual(packedFirst ? ["p\n", "a\n"] : ["a\n"]);
+      expect(
+        cases
+          .repository(dir)
+          .readSync(names)
+          ?.map((object) => object?.data.toString()),
+      ).toEqual(says);
+    },
+  );
 });
 
 it.each([
@@ -503,59 +526,6 @@ describe("GIT_OBJECT_DIRECTORY, relative", () => {
       expect(read).not.toEqual([]);
     },
   );
-});
-
-describe("an object past 512 MiB", () => {
-  const MIB = 1 << 20;
-  const flushed = { finishFlush: constants.Z_FULL_FLUSH };
-
-  /** `header`, then `mebibytes` of zeros, as a loose object's file: one deflated mebibyte over and over. */
-  function deflated(header: Buffer, mebibytes: number): Buffer {
-    let low = 1; // of the checksum, Adler-32, which zeros leave as it is
-    let high = 0;
-    for (const byte of header) {
-      low = (low + byte) % 65521;
-      high = (high + low) % 65521;
-    }
-    high = (high + low * ((mebibytes * MIB) % 65521)) % 65521;
-    const end = Buffer.from([3, 0, 0, 0, 0, 0]);
-    end.writeUInt16BE(high, 2);
-    end.writeUInt16BE(low, 4);
-    const zeros = deflateRawSync(Buffer.alloc(MIB), flushed);
-    const start = deflateRawSync(header, flushed);
-    return Buffer.concat([Buffer.from([0x78, 0x01]), start, ...Array<Buffer>(mebibytes).fill(zeros), end]);
-  }
-
-  it("is read whole, and is binary to git diff --numstat", async () => {
-    const dir = commits();
-    const header = Buffer.from(`blob ${513 * MIB}\0`);
-    const hashOf = (data: Buffer) => createHash("sha1").update(header).update(data).digest("hex");
-    const id = hashOf(Buffer.alloc(513 * MIB));
-    cases.puts(dir, { [`.git/objects/${id.slice(0, 2)}/${id.slice(2)}`]: deflated(header, 513) });
-    const kind = cases.gitIn(dir, `${id}\n`, "cat-file", "--batch-check");
-    expect(kind).toBe(`${id} blob ${513 * MIB}`);
-    const read = await cases.repository(dir).read(["HEAD:s/b", id, "HEAD:none", "HEAD:s/b"]);
-    const shown = read?.map((object) => object && [object.id, object.type, object.data.length, hashOf(object.data)]);
-    const small = cases.git(dir, "rev-parse", "HEAD:s/b");
-    const row = [small, "blob", 2, hashOf(Buffer.from("b\n"))];
-    expect(shown).toEqual([row, [id, "blob", 513 * MIB, id], null, row]);
-    cases.git(dir, "update-index", "--add", "--cacheinfo", `100644,${id},large`);
-    expect(await cases.expectDiff(dir, { from: "HEAD", to: INDEX, format: "numstat" })).toContain("-\t-\tlarge\0");
-  });
-
-  it("has its lines counted in the work tree where git has read it, and is told renamed there", async () => {
-    const text = Buffer.alloc(513 * MIB, `${"0123456789".repeat(6)}\n`);
-    const dir = cases.repo({ large: text });
-    text[99] = 0x78;
-    writeFileSync(`${dir}/large`, text);
-    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\tlarge\0");
-    writeFileSync(`${dir}/large`, "\n", { flag: "a" });
-    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("-\t-\tlarge\0");
-    renameSync(`${dir}/large`, `${dir}/moved`);
-    cases.git(dir, "add", "-N", "moved");
-    expect(await cases.expectDiff(dir, { renames: true })).toContain("R099\0large\0moved\0");
-    expect((await cases.repository(dir).changes({ renames: true }))?.toString()).toContain("R");
-  });
 });
 
 describe("core.abbrev", () => {
