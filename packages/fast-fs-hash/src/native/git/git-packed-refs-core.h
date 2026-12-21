@@ -342,12 +342,14 @@ namespace fast_fs_hash {
       this->start_ = this->end_ = 0;
       this->valid_ = true;
       this->outside_ = false;
+      if (this->stamp_.present && !this->view_.open(this->path_)) {
+        // Gone since its stat, it is as git's open finds it; one that fails otherwise is opened again next time
+        const GitFileStamp now = git_stat_stamp_(this->path_, true);
+        this->stamp_ = now.present ? GitFileStamp() : now;
+      }
       if (!this->stamp_.present) {
         // Only one that is not there holds no ref: git dies on any other it cannot open and read (load_contents)
         return this->stamp_.size == GitFileStamp::STAT && this->stamp_.ino == static_cast<uint64_t>(GitStat::MISSING);
-      }
-      if (!this->view_.open(this->path_)) {
-        return false;
       }
       this->stamp_ = this->view_.stamp();
       this->end_ = this->view_.size();
