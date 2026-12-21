@@ -274,7 +274,8 @@ namespace fast_fs_hash {
         },
         [&] {
           return this->read_(place, files);
-        }
+        },
+        place.get()
       );
       return settings == nullptr || settings->reads.large() ? nullptr : settings;
     }
@@ -438,11 +439,15 @@ namespace fast_fs_hash {
       const std::scoped_lock lock(this->keptMutex_);
       return {.texts = this->recordCommonDirs_.part, .look = this->order_.look()};
     }
-    /** Publishes `texts`, read since `look`, unless a newer read was. */
-    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts, uint64_t look) {
+    /** Publishes `texts`, read since `look` from the texts `source`, unless a newer read was, or `source` is no longer
+     *  the one published. */
+    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts, const GitKeptTextsLook & source) {
       std::shared_ptr<const GitKeptTexts> dropped;  // released past the lock
       const std::scoped_lock lock(this->keptMutex_);
-      if (GitReadOrder::publishes(this->recordCommonDirs_.ticket, look)) {
+      if (
+        GitReadOrder::derives(source.texts.get(), this->recordCommonDirs_.part.get()) &&
+        GitReadOrder::publishes(this->recordCommonDirs_.ticket, source.look)
+      ) {
         dropped = std::exchange(this->recordCommonDirs_.part, std::move(texts));
       }
     }
@@ -489,9 +494,11 @@ namespace fast_fs_hash {
 
     /** What `slot` holds, for a call that `revalidate`s while it `fits` and the disk answers as when it was read, for
      *  one that does not once anything was read; else what `read` gives off the lock, published by GitReadOrder's rule,
-     *  or the newer read found then where this call takes it. */
+     *  or the newer read found then where this call takes it; `source`: the place it is read from, if any. */
     template <typename Part, typename Fits, typename Read>
-    std::shared_ptr<const Part> current_(Slot<Part> & slot, bool revalidate, const Fits & fits, const Read & read) {
+    std::shared_ptr<const Part> current_(
+      Slot<Part> & slot, bool revalidate, const Fits & fits, const Read & read, const GitPlace * source = nullptr
+    ) {
       Slot<Part> seen;
       uint64_t look = 0;
       {
@@ -506,6 +513,9 @@ namespace fast_fs_hash {
       const bool kept = part != nullptr && kept_(part);
       std::shared_ptr<const Part> dropped;  // released past the lock
       const std::scoped_lock lock(this->mutex_);
+      if (source != nullptr && !GitReadOrder::derives(source, this->place_.part.get())) {
+        return part;  // read from a place no longer published
+      }
       if (!GitReadOrder::publishes(slot.ticket, look)) {  // a newer read, or a clear(), since this call looked
         return slot.read && (!revalidate || (slot.kept && fits(*slot.part))) ? slot.part : part;
       }
@@ -1170,8 +1180,8 @@ namespace fast_fs_hash {
       return this->state_->index(settings, path);
     }
     GitKeptTextsLook recordCommonDirs() { return this->state_->recordCommonDirs(); }
-    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts, uint64_t look) {
-      this->state_->recordCommonDirs(std::move(texts), look);
+    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts, const GitKeptTextsLook & source) {
+      this->state_->recordCommonDirs(std::move(texts), source);
     }
     std::string spelled(const std::string & top, const std::string & composed, const GitSettings & settings) const {
       return this->state_->spelled(top, composed, settings);

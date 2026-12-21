@@ -204,8 +204,8 @@ namespace fast_fs_hash {
       asked_(names.size()),
       onlyGit_(!repository.env.attrNoSystem) {
       this->onlyGit_ = this->onlyGit_ || !this->source_.open(repository, settings);
-      const std::shared_ptr<const GitSystemFiles> system = repository.system();
-      for (const std::string & file : system->attributes) {
+      this->system_ = repository.system();
+      for (const std::string & file : this->system_->attributes) {
         this->addOuter_(file);
       }
       GitReads reads;  // of this call alone
@@ -325,6 +325,9 @@ namespace fast_fs_hash {
      *  sets it. */
     std::string_view state(size_t i) const noexcept { return this->slots_[i].state; }
 
+    /** Whether a system attributes file git reads may not be among those read: GitSystemFiles::attributesUnknown. */
+    bool attributesUnknown() const noexcept { return this->system_->attributesUnknown; }
+
    private:
     /** An attribute asked (the first ones), or a macro that may set one. */
     struct Slot {
@@ -439,6 +442,7 @@ namespace fast_fs_hash {
       }
     }
 
+    std::shared_ptr<const GitSystemFiles> system_;  // taken once: a clear() under way leaves this call's as it was
     std::string top_;  // its own, so no caller's string has to outlive these values
     bool tree_;  // folders' files are read
     const GitConfig & config_;
@@ -745,7 +749,7 @@ namespace fast_fs_hash {
       }
       if (const std::string_view state = values.state(0); state.data() != nullptr) {
         out[i] = state;
-      } else if (!repository.system()->attributesUnknown) {
+      } else if (!values.attributesUnknown()) {
         out[i] = GIT_ATTRIBUTE_UNSPECIFIED;
       }
     }

@@ -1074,7 +1074,7 @@ namespace fast_fs_hash {
         std::vector<std::string_view>(names.begin(), names.end()),
         tree
       );
-      pathspecs.judge(*values, top, repository.system()->attributesUnknown);
+      pathspecs.judge(*values, top);
     }
     return GitTreeDiff(repository, objects, named).run(out, pool, *config) && pathspecs.told();
   }

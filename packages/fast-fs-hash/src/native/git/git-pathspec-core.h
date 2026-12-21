@@ -150,11 +150,10 @@ namespace fast_fs_hash {
     const std::vector<std::string> & attributes() const noexcept { return this->attributes_; }
 
     /** Has `attr:` words match a path by the attributes() `values` resolve, of the work tree at `top`; told()
-     *  false once one only git can tell was asked (`unspecifiedUnknown`: one no line sets, the system's unread). */
-    void judge(GitAttributeValues & values, const std::string & top, bool unspecifiedUnknown) {
+     *  false once one only git can tell was asked (one no line sets, the system's unread: attributesUnknown()). */
+    void judge(GitAttributeValues & values, const std::string & top) {
       this->values_ = &values;
       this->top_ = top;
-      this->unspecifiedUnknown_ = unspecifiedUnknown;
     }
 
     bool told() const noexcept { return this->told_; }
@@ -549,7 +548,7 @@ namespace fast_fs_hash {
                const std::string_view state = this->values_->state(wanted.slot);
                const char * const at = state.data();
                const bool unspecified = at == nullptr || at == GIT_ATTRIBUTE_UNSPECIFIED.data();
-               if (unspecified && this->unspecifiedUnknown_) {
+               if (unspecified && this->values_->attributesUnknown()) {
                  this->told_ = false;
                }
                switch (wanted.mode) {
@@ -633,7 +632,6 @@ namespace fast_fs_hash {
     std::vector<std::string> attributes_;
     GitAttributeValues * values_ = nullptr;  // judge()'s, which these alone resolve
     std::string top_;
-    bool unspecifiedUnknown_ = false;
     mutable bool told_ = true;
     mutable std::mutex lock_;  // of values_ and the three below
     mutable std::string resolved_;  // the last name values_ resolved

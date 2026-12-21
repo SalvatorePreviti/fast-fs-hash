@@ -413,7 +413,7 @@ namespace fast_fs_hash {
           },
           std::vector<std::string_view>(names.begin(), names.end())
         );
-        this->pathspecs_.judge(*this->values_, settings->top, this->repository_.system()->attributesUnknown);
+        this->pathspecs_.judge(*this->values_, settings->top);
       }
       if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
                            : headRead || git_head_(*settings, this->repository_.revalidate, this->diff_.from))) {

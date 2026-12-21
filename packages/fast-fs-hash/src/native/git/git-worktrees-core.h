@@ -217,7 +217,7 @@ namespace fast_fs_hash {
         trees.push_back(std::move(*tree));
       }
     }
-    repository.recordCommonDirs(std::move(keep), kept.look);
+    repository.recordCommonDirs(std::move(keep), kept);
     if (!told) [[unlikely]] {
       return std::nullopt;
     }

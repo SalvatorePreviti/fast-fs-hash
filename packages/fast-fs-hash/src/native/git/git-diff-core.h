@@ -426,7 +426,7 @@ namespace fast_fs_hash {
         const std::string_view state = values.state(0);
         const auto * const is = state.data();  // the address: `diff=set` names a driver git's config describes
         const bool unspecified =
-          is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !repository.system()->attributesUnknown);
+          is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !values.attributesUnknown());
         const bool set = is == GIT_ATTRIBUTE_SET.data();
         const bool unset = is == GIT_ATTRIBUTE_UNSET.data();
         // a driver only for a value: set, unset and unspecified name none, whatever a driver of their text says
