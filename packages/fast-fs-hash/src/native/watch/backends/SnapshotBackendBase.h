@@ -1260,7 +1260,7 @@ namespace fast_fs_hash {
     void noteIgnoredEntry_(const std::string & child) {
       static constexpr size_t NAME = sizeof("/.gitignore") - 1;
       GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
-      if ((git != nullptr) && child.size() > NAME && child.compare(child.size() - NAME, NAME, "/.gitignore") == 0)
+      if ((git != nullptr) && child.size() >= NAME && child.compare(child.size() - NAME, NAME, "/.gitignore") == 0)
         [[unlikely]] {
         git->noteGitignoreUnwatched(child.substr(0, watch_parent_folder_len(child)));  // `/` keeps its slash
       }
