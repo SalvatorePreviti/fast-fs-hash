@@ -351,8 +351,10 @@ namespace fast_fs_hash {
         const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
         const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
         // git's parse_object reads a commit once, then finds it parsed, where a tag does not say it is another type
-        const bool parsed = (told == 0 || told == GIT_OBJECT_COMMIT) && this->read_(commit);
-        if (this->known_(at, commit) && (enough || !this->inGraph(commit) || parsed)) {
+        if (
+          this->known_(at, commit) &&
+          (enough || !this->inGraph(commit) || ((told == 0 || told == GIT_OBJECT_COMMIT) && this->read_(commit)))
+        ) {
           return GitFound::YES;
         }
         if (!this->objects_.read(at, object)) {
