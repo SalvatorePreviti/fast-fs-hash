@@ -386,7 +386,7 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     expect(await cases.expectChanges(dir)).toEqual(["MD .gitmodules", " M sub"]);
   });
 
-  it("counts the file on disk for a replaced blob where git reads it: not one left unchecked, null in a sparse checkout", async () => {
+  it("counts the file on disk for a replaced blob where git reads it: not one left unchecked, in a sparse checkout too", async () => {
     const repo = made(init);
     const dir = repo.dir;
     replace(repo, cases.git(dir, "rev-parse", "HEAD:a"), cases.blob(dir, "1\n2\n3\n"));
@@ -398,7 +398,8 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
       cases.git(dir, "update-index", `--no-${mark}`, "a");
     }
     cases.git(dir, "config", "core.sparseCheckout", "true");
-    expect(cases.repository(dir).diffSync(staged)).toBeNull(); // by the patterns too, git reads the file
+    // with no patterns git takes every path, and reads the replaced blob of a file whose stat differs
+    expect(await cases.expectDiff(dir, staged)).toBe("1\t1\ta\0");
     expect(await cases.expectDiff(dir, { ...staged, format: "raw", renames: true })).not.toBe(""); // nothing to pair
     expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", format: "numstat" })).toBe("3\t1\ta\0");
   });
