@@ -301,15 +301,10 @@ namespace fast_fs_hash {
       return this->inGraph(commit) ? this->graph_.time(commit) : this->nodes_[commit - this->graph_.count()].time;
     }
 
-    /** Calls `each` with every parent's number, in order; false where the graph is damaged or git dies at a parent.
-     *  A graph commit filled in is kept once one outside the graph, which has a tree pointer, is met: a call names its
-     *  commits before it walks. `named`: kept anyway, for a walk among the names. */
+    /** Calls `each` with every parent's number, in order; false when the graph is damaged. */
     template <typename Each>
-    bool eachParent(uint32_t commit, const Each & each, bool named = false) {
+    bool eachParent(uint32_t commit, const Each & each) const {
       if (this->inGraph(commit)) {
-        if ((named || !this->nodes_.empty()) && !this->fillIn_(commit)) [[unlikely]] {
-          return false;
-        }
         return this->graph_.eachParent(commit, each);
       }
       const Node & node = this->nodes_[commit - this->graph_.count()];
@@ -330,7 +325,7 @@ namespace fast_fs_hash {
         const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
         const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
         if (this->known_(at, commit) && (enough || !this->inGraph(commit))) {
-          return this->inGraph(commit) && !this->filled_(commit) ? GitFound::MISTAKEN : GitFound::YES;
+          return GitFound::YES;
         }
         if (!this->objects_.read(at, object)) {
           return this->missing(at, depth != 0);
@@ -343,7 +338,7 @@ namespace fast_fs_hash {
             return GitFound::UNTOLD;
           }
           commit = this->number(at);
-          if (this->inGraph(commit) ? this->filled_(commit) : this->take_(commit, object.text())) {
+          if (this->inGraph(commit) || this->take_(commit, object.text())) {
             return GitFound::YES;
           }
           // git's parse_object gives none for a commit it fails to parse
@@ -368,7 +363,6 @@ namespace fast_fs_hash {
 
    private:
     static constexpr uint32_t EMPTY = UINT32_MAX;
-    static constexpr uint16_t PARSED = 0x100;
 
     struct Node {
       uint64_t time = 0;
@@ -406,8 +400,6 @@ namespace fast_fs_hash {
       if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph && this->sources_.mapped) {
         this->graph_.open(this->objects_.folders(), this->oidSize_);
       }
-      this->graphTypes_.assign(this->graph_.count(), 0);
-      this->graphTrees_ = false;
       return good;
     }
 
@@ -482,45 +474,11 @@ namespace fast_fs_hash {
      *  another. */
     bool typed_(uint32_t id, uint8_t type) noexcept {
       if (this->inGraph(id)) {
-        uint16_t & held = this->graphTypes_[id];
-        if ((held & ~PARSED) == 0) {
-          held |= type != GIT_OBJECT_COMMIT && this->isGraphParent_(id) ? GIT_OBJECT_COMMIT : type;
-          this->graphTrees_ = this->graphTrees_ || (held & ~PARSED) != GIT_OBJECT_COMMIT;
-        }
-        return (held & ~PARSED) == type;
+        return type == GIT_OBJECT_COMMIT;
       }
       uint8_t & held = this->node_(id).type;
       held = held == 0 ? type : held;
       return held == type;
-    }
-
-    /** Of a graph commit git names: whether it holds it as a commit, and fills it in. */
-    bool filled_(uint32_t commit) noexcept { return this->typed_(commit, GIT_OBJECT_COMMIT) && this->fillIn_(commit); }
-
-    /** Keeps that git filled graph commit `commit` in, its parents looked up; false where it holds one as no commit, at
-     *  which git dies. Apart, as the walks inline eachParent(). */
-    FSH_NO_INLINE bool fillIn_(uint32_t commit) noexcept {
-      this->graphTypes_[commit] |= PARSED;
-      bool commits = true;
-      if (this->graphTrees_) [[unlikely]] {
-        this->graph_.eachParent(commit, [&](uint32_t parent) {
-          commits = this->typed_(parent, GIT_OBJECT_COMMIT) && commits;
-        });
-      }
-      return commits;
-    }
-
-    /** Whether git looked `id` up as a parent of a graph commit it filled in. Rare: a scan of the graph. */
-    bool isGraphParent_(uint32_t id) const {
-      bool found = false;
-      for (uint32_t at = 0; at < this->graph_.count() && !found; ++at) {
-        if ((this->graphTypes_[at] & PARSED) != 0) {
-          this->graph_.eachParent(at, [&](uint32_t parent) {
-            found = found || parent == id;
-          });
-        }
-      }
-      return found;
     }
 
     /** Fails the parse of `commit` as git's does, the first `kept` of its parents from `start` kept. */
@@ -549,10 +507,10 @@ namespace fast_fs_hash {
       }
       text.remove_prefix(treeSize);
       const auto start = static_cast<uint32_t>(this->parents_.size());
-      // an id with no node yet is not entered as a tree, as that would cost every walk a lookup and a node per commit:
-      // one named a parent after this is not known to git's table as a tree
+      // an id with no node yet, or of the graph, is not entered as a tree, as that would cost every walk a lookup: one
+      // named a parent after this is not known to git's table as a tree, nor a graph commit git looked up before it
       const uint32_t tree = this->find_(oid);
-      if (tree != EMPTY && !this->typed_(tree, GIT_OBJECT_TREE)) [[unlikely]] {
+      if (tree != EMPTY && !this->inGraph(tree) && !this->typed_(tree, GIT_OBJECT_TREE)) [[unlikely]] {
         return this->spoil_(commit, start, 0);  // "bad tree pointer"
       }
       if (!this->shallowIds_.empty()) [[unlikely]] {
@@ -618,9 +576,6 @@ namespace fast_fs_hash {
     bool opened_ = false;
     bool readable_ = false;
     GitCommitGraph graph_;
-    // per graph commit: the type git's object table holds, 0 before it looks the id up, and PARSED once it filled it in
-    std::vector<uint16_t> graphTypes_;  // of no char type, as a store to one makes the compiler read all again
-    bool graphTrees_ = false;  // git holds a graph id as no commit
     std::vector<uint32_t> shallowIds_;  // of the shallow file, until the first parse looks them up
     std::vector<Node> nodes_;  // of the commits after the graph's
     std::vector<uint8_t> ids_;  // theirs

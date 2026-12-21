@@ -637,13 +637,9 @@ namespace fast_fs_hash {
       }
       uint64_t at = 0;
       uint32_t parent = commit;
-      const bool read = this->commits_.eachParent(
-        commit,
-        [&](uint32_t one) {
-          parent = ++at == number ? one : parent;
-        },
-        true
-      );
+      const bool read = this->commits_.eachParent(commit, [&](uint32_t one) {
+        parent = ++at == number ? one : parent;
+      });
       commit = parent;
       return !read ? GitFound::UNTOLD : at < number ? GitFound::NONE : GitFound::YES;
     }
@@ -804,7 +800,7 @@ namespace fast_fs_hash {
         std::ranges::pop_heap(heap, later);
         const uint32_t commit = heap.back().commit;
         heap.pop_back();
-        if (!this->commits_.eachParent(commit, meet, true) || !told) {
+        if (!this->commits_.eachParent(commit, meet) || !told) {
           return GitFound::UNTOLD;
         }
         if (!this->objects_.read(this->commits_.id(commit), object)) {
