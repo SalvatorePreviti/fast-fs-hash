@@ -726,7 +726,7 @@ namespace fast_fs_hash {
       this->unchecked_.emplace(this->settings_->top, this->settings_->config);
       if (
         (this->options_.ignored && !this->options_.excludeStandard) ||  // git refuses it
-        !this->settings_->hasTree()
+        !(this->lsFiles_ ? this->settings_->seesTree() : this->settings_->hasTree())
       ) {
         return false;
       }

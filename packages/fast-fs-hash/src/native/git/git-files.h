@@ -1045,6 +1045,13 @@ namespace fast_fs_hash {
     /** Forgets what was asked after the first `size`. */
     void cut(size_t size) { this->asked_.resize(size); }
 
+    /** Takes `other`'s questions too, as asked when the first of the two began. */
+    void add(const GitReads & other) {
+      this->asked_.insert(this->asked_.end(), other.asked_.begin(), other.asked_.end());
+      this->begun_ = std::min(this->begun_, other.begun_);
+      this->large_ = this->large_ || other.large_;
+    }
+
     /** Whether every question has the same answer now. Never after a file as young as its read, which a write may
      *  follow within the file system's tick: its stamp would not tell. */
     bool hold() const {

@@ -441,18 +441,40 @@ describe("GitRepository where the environment names the user's files by relative
     }
   });
 
-  it("reads them where git is started when that is outside the work tree, and leaves to git what goes there", async () => {
+  it("reads them where git is started when that is outside the work tree, from the top where git goes", async () => {
     const { dir, git, top } = split();
     cases.git(git, "config", "core.worktree", top);
-    cases.puts(dir, { "h/.gitconfig": "[by]\nstart = 1\n[core]\nabbrev = 11\n" });
-    cases.puts(top, { "h/.gitconfig": "[by]\ntop = 1\n[core]\nabbrev = 12\n" });
-    const env = { ...cases.env, HOME: "h" };
+    const attributes = "h/.config/git/attributes";
+    cases.puts(dir, {
+      "h/.gitconfig": "[by]\nstart = 1\n[core]\nabbrev = 11\nexcludesFile = ex\n",
+      ex: "by-start\n",
+      [attributes]: "f k=start\n",
+    });
+    cases.puts(top, {
+      "h/.gitconfig": "[by]\ntop = 1\n[core]\nabbrev = 12\nexcludesFile = ex\n",
+      ex: "by-top\n",
+      [attributes]: "f k=top\n",
+      "by-start": "",
+      "by-top": "",
+    });
+    const env = { ...cases.env, HOME: "h", XDG_CONFIG_HOME: undefined };
     const repository = cases.repository(dir, env);
     expect(repository.configSync()).toContainEqual(["by.start", "1"]);
     expect(repository.configSync()).toEqual(await cases.configEntries(dir, false, env));
     expect(repository.shortIdSync("HEAD")).toHaveLength(11);
     await cases.expectTracked(dir, {}, { env });
-    expect([repository.untrackedSync(), repository.statusSync([`${top}/f`])]).toEqual([null, ["unknown"]]);
+    // git ls-files reads the config and its excludes where it starts, git status where it goes
+    const listed = await cases.expectUntracked(dir, undefined, { env });
+    expect(listed[0]).toContain("by-top");
+    expect(listed[0]).not.toContain("by-start");
+    const changes = await cases.expectChanges(dir, undefined, { env });
+    expect(changes).toContain("?? by-start");
+    expect(changes).not.toContain("?? by-top");
+    expect(repository.statusSync([`${top}/f`])).toEqual(["clean"]);
+    expect(await cases.expectPlaced(dir, [`${top}/by-top`, `${top}/f`], env)).toEqual({
+      [`${top}/by-top`]: [true, "unspecified", "ignored"],
+      [`${top}/f`]: [false, "top", "clean"],
+    });
   });
 
   it("takes a relative index from where it is asked to list it, from the top to look at the tree", async () => {
@@ -528,7 +550,7 @@ describe("GitRepository where an include hangs on how git names the git director
   });
 
   it.skipIf(isWindows)(
-    "leaves to git what goes to a work tree elsewhere, where PWD's name of the folder is lost",
+    "takes the include of PWD's name of the folder from a work tree elsewhere by the name git has there",
     async () => {
       const dir = cases.repo(FILES);
       const top = `${dir}-top`;
@@ -553,7 +575,7 @@ describe("GitRepository where an include hangs on how git names the git director
       const says = [await cases.ask(link, status, here), await cases.ask(link, status, elsewhere)];
       expect(says.map(String)).toEqual(["?? other\0", "?? new\0?? other\0"]); // there git takes no include
       const ours = [here, elsewhere].map((env) => cases.repository(link, env).changesSync());
-      expect(ours.map(String)).toEqual([String(says[0]), "null"]);
+      expect(ours.map(String)).toEqual(says.map(String));
     },
   );
 
@@ -882,8 +904,8 @@ describe("GitRepository where the environment names another repository's parts",
     },
   );
 
-  it("leaves a relative GIT_COMMON_DIR to git where a command goes to a work tree elsewhere", async () => {
-    const own = pair().own;
+  it("reads a relative GIT_COMMON_DIR from the top for a command that goes to a work tree elsewhere", async () => {
+    const { own, other } = pair();
     const above = dirname(own);
     cases.puts(own, { ".git/info/exclude": "new\n" });
     const env = {
@@ -894,9 +916,16 @@ describe("GitRepository where the environment names another repository's parts",
     };
     const said = await cases.ask(above, ["check-ignore", "--no-index", `${own}/new`], env);
     expect(said?.toString(), "git looks for info/exclude in another folder").toBe("");
-    const asked = cases.repository(above, env);
-    expect([asked.isIgnoredSync([`${own}/new`]), asked.changesSync()]).toEqual([[null], null]);
+    await cases.expectIgnored(above, [`${own}/new`, `${own}/f`], env);
+    await cases.expectChanges(above, undefined, { env });
     await cases.expectRefs(above, ["HEAD", "main"], ["refs/"], env);
+    if (!isWindows) {
+      symlinkSync(other, `${own}/${basename(own)}`); // from the top: the other repository, whose info/exclude has new
+      expect(String(await cases.ask(above, ["check-ignore", "--no-index", `${own}/new`], env))).toBe(`${own}/new\n`);
+      await cases.expectIgnored(above, [`${own}/new`, `${own}/f`], env);
+      expect(await cases.expectChanges(above, undefined, { env })).not.toContain("?? new");
+      expect(valuesOf(cases.repository(above, env).configSync(), "by.name")).toEqual(["0"]);
+    }
   });
 
   it.runIf(gitIs(56)).each(["files", "reftable"])(
@@ -1161,6 +1190,8 @@ describe("GitRepository where the environment names another repository's parts",
           expectNone(root, asked);
         }
       }
+      // gone to a work tree elsewhere, git status has the directory's path: only it is asked of git there
+      expect(await cases.expectChanges(root, undefined, { env: { ...env, GIT_WORK_TREE: apart } })).not.toEqual([]);
       // gone to a work tree above, git has the directory's whole path
       const above = { ...env, GIT_WORK_TREE: own };
       await Promise.all(

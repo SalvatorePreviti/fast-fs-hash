@@ -112,7 +112,7 @@ namespace fast_fs_hash {
     GitPathspecs specs;
     const GitPathspecs * pathspecs = nullptr;
     if (
-      settings == nullptr || (options.unchecked && !settings->hasTree()) ||
+      settings == nullptr || (options.unchecked && !settings->seesTree()) ||
       !folders.read(options.folders, settings->config.precomposeUnicode) ||
       !git_pathspecs_(options.pathspecs, *settings, repository.env.pathspecs, specs, pathspecs)
     ) {
