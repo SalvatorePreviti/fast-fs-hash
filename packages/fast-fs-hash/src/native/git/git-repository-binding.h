@@ -406,6 +406,19 @@ namespace fast_fs_hash {
     });
   }
 
+  /** gitRepositoryDamagedError(type): the class a call's GitDamage is thrown as, constructed (path, object | null). */
+  static Napi::Value bindGitRepositoryDamagedError(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    AddonData * const addon = AddonData::get(env);
+    if (addon != nullptr && info[0].IsFunction()) {
+      if (addon->gitDamagedError != nullptr) {
+        napi_delete_reference(env, addon->gitDamagedError);
+      }
+      napi_create_reference(env, info[0], 1, &addon->gitDamagedError);
+    }
+    return env.Undefined();
+  }
+
   /** gitRepositoryPrograms(repository, read) → whether a call had no answer for want of the environment of a filter's
    *  program, which `read` then gives (git_programs_from_js). */
   static Napi::Value bindGitRepositoryPrograms(const Napi::CallbackInfo & info) {
@@ -443,7 +456,15 @@ namespace fast_fs_hash {
     if (env.IsExceptionPending()) [[unlikely]] {
       return env.Undefined();  // reading an argument threw
     }
-    call.run(**info[0].As<Napi::External<GitRepositoryHandle>>().Data(), addon == nullptr ? nullptr : &addon->pool);
+    GitDamage damage;
+    {
+      const GitDamageScope scope(&damage);
+      call.run(**info[0].As<Napi::External<GitRepositoryHandle>>().Data(), addon == nullptr ? nullptr : &addon->pool);
+    }
+    if (damage.found()) [[unlikely]] {
+      Napi::Error(env, git_damage_error_(env, damage)).ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
     return call.result(env);
   }
 
@@ -477,6 +498,7 @@ namespace fast_fs_hash {
   static void git_repository_exports(Napi::Object & exports) {
     exports.Set("gitRepositoryCreate", Napi::Function::New(exports.Env(), bindGitRepositoryCreate));
     exports.Set("gitRepositoryPrograms", Napi::Function::New(exports.Env(), bindGitRepositoryPrograms));
+    exports.Set("gitRepositoryDamagedError", Napi::Function::New(exports.Env(), bindGitRepositoryDamagedError));
     git_export_<GitInfoCall>(exports, "gitInfo");
     git_export_<GitStatusCall>(exports, "gitStatus");
     git_export_<GitIgnoredCall>(exports, "gitIgnored");

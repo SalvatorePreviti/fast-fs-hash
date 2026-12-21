@@ -15,7 +15,7 @@ import {
 import { join } from "node:path";
 
 import type { GitRepositoryOptions, GitTrackedOptions } from "fast-fs-hash";
-import { GitRepository } from "fast-fs-hash";
+import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
@@ -276,10 +276,6 @@ describe("GitRepository.tracked", () => {
     ],
     ["an index extension it must not skip", (top) => addIndexExtension(join(top, ".git", "index"), "zzzz")],
     [
-      "an index of no entry shorter than its header and checksum",
-      alter((index) => Buffer.concat([index.subarray(0, 8), Buffer.alloc(16)])),
-    ],
-    [
       "entry flags of a later version",
       (top) => {
         git(top, ["update-index", "--skip-worktree", "a.b/f"]);
@@ -289,7 +285,6 @@ describe("GitRepository.tracked", () => {
         })(top);
       },
     ],
-    ["an index that is none", alter(() => Buffer.from("DIRC, or not"))],
     ["a repository of a later version", configure("[core]\n\trepositoryformatversion = 2\n")],
     [
       "a repository extension of a later version",
@@ -311,10 +306,7 @@ describe("GitRepository.tracked", () => {
   if (!isWindows && process.getuid?.() !== 0) {
     refused.push(["an index it may not read", (top) => chmodSync(join(top, ".git", "index"), 0)]);
   }
-  const untellable: Case[] = [
-    ["an index cut short after its first entry", alter((index) => index.subarray(0, 12 + 72 + 20))],
-    ["an absolute folder", () => {}, { folders: ["/n"] }],
-  ];
+  const untellable: Case[] = [["an absolute folder", () => {}, { folders: ["/n"] }]];
   const cases: [string, boolean, Case[1], Case[2]?][] = [
     ...refused.map(([name, change, set]): (typeof cases)[0] => [`git fails: ${name}`, true, change, set]),
     ...untellable.map(([name, change, set]): (typeof cases)[0] => [`only git can tell: ${name}`, false, change, set]),
@@ -327,6 +319,32 @@ describe("GitRepository.tracked", () => {
     }
     expect(answered(top, set)).toBeNull();
     expect(await new GitRepository({ env: ENV, root: top, ...set }).tracked({ ...set })).toBeNull();
+  });
+
+  const damaged: [name: string, fails: boolean, change: (top: string) => void][] = [
+    [
+      "an index of no entry shorter than its header and checksum",
+      true,
+      alter((index) => Buffer.concat([index.subarray(0, 8), Buffer.alloc(16)])),
+    ],
+    ["an index that is none", true, alter(() => Buffer.from("DIRC, or not"))],
+    ["an index cut short after its first entry", false, alter((index) => index.subarray(0, 12 + 72 + 20))],
+  ];
+  it.each(damaged)("throws GitRepositoryDamagedError where %s", async (_name, fails, change) => {
+    const top = copy();
+    change(top);
+    if (fails) {
+      expect(() => listed(top)).toThrow("exit 128:"); // git fails too
+    }
+    const expected = expect.objectContaining({
+      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      path: join(top, ".git", "index").replaceAll("\\", "/"),
+      object: null,
+    });
+    expect(() => answered(top)).toThrow(expected);
+    await expect(new GitRepository({ env: ENV, root: top }).tracked()).rejects.toBeInstanceOf(
+      GitRepositoryDamagedError,
+    );
   });
 
   it.skipIf(isWindows)("answers null for a FIFO as the index, never waiting for its writer", async () => {

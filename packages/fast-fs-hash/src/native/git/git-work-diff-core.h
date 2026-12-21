@@ -149,6 +149,7 @@ namespace fast_fs_hash {
 
     /** The crew's. */
     void visit(const Task & task, int thread) noexcept {
+      const GitDamageScope scope(this->damage_);  // a helper thread's reads report to the call
       if (task.high - task.low > FILES_AT_ONCE) {
         std::vector<Task> tasks;
         for (uint32_t low = task.low; low < task.high; low += FILES_AT_ONCE) {
@@ -944,6 +945,7 @@ namespace fast_fs_hash {
     std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
     std::vector<File> files_;
     Crew * crew_ = nullptr;
+    GitDamage * const damage_ = git_damage_;  // the call's, from the thread that made it
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
     std::mutex readLock_;  // of later_ and cleanings_, while the crew runs
     std::mutex asIsLock_;  // of judge(0), for readAsIs_ from the threads that count

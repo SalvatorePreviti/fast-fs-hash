@@ -7,6 +7,7 @@
 #define _FAST_FS_HASH_GIT_OBJECTS_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-damage.h"
 #include "git/git-files.h"
 #include "io/FileMap.h"
 #include "libdeflate.h"
@@ -305,6 +306,8 @@ namespace fast_fs_hash {
 
     /** Whether a map of it failed for a reason a later call may not meet (git_map_failed_). */
     bool failed() const noexcept { return this->failed_.load(std::memory_order_acquire); }
+
+    std::string path() const { return this->stem_ + ".pack"; }
 
    private:
     static constexpr size_t FANOUT = size_t{256} * 4;
@@ -783,11 +786,9 @@ namespace fast_fs_hash {
      * no other repository has promised any. */
     bool complete() const noexcept { return this->packs_ != nullptr && this->whole_ && !this->promised_; }
 
-    /** Asked of `oid` after it did not read: whether git finds it nowhere either, rather than unreadable. */
-    bool absent(const uint8_t * oid) const {
-      const uint8_t * const read = this->real(oid);
-      return read != nullptr && this->complete() && !this->hasPacked_(read) && !this->hasLoose_(read);
-    }
+    /** Asked of `oid` after it did not read: whether git finds it nowhere either. A copy that is there but does not
+     *  read failed the call (git_damaged_). */
+    bool absent(const uint8_t * oid) const { return this->real(oid) != nullptr && this->complete(); }
 
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
@@ -1010,16 +1011,24 @@ namespace fast_fs_hash {
       if (this->inflater_ == nullptr) [[unlikely]] {
         return false;
       }
+      std::string unread;  // a copy found that does not read
       if (this->packs_ == nullptr) {
-        if (this->readLoose_(oid, out, sizeOnly, streamed)) {
+        if (this->readLoose_(oid, out, sizeOnly, streamed, unread)) {
           return true;  // one open, where listing the packs opens each
         }
         this->listPacks_(false);
       }
-      if (this->readPacked_(oid, out, sizeOnly) || this->readLoose_(oid, out, sizeOnly, streamed)) {
+      if (
+        this->readPacked_(oid, out, sizeOnly, unread) || this->readLoose_(oid, out, sizeOnly, streamed, unread) ||
+        (this->relistPacks_() && this->readPacked_(oid, out, sizeOnly, unread))
+      ) {
         return true;
       }
-      return this->relistPacks_() && this->readPacked_(oid, out, sizeOnly);
+      if (!unread.empty() && !this->starved_) [[unlikely]] {
+        git_damaged_(unread, oid, this->oidSize_);
+      }
+      this->starved_ = false;
+      return false;
     }
 
     void addFolder_(const std::string & path, size_t depth) {
@@ -1091,26 +1100,6 @@ namespace fast_fs_hash {
       this->promised_ = this->promised_ || this->packs_->promised();
     }
 
-    bool hasPacked_(const uint8_t * oid) const {
-      return std::ranges::any_of(this->packs_->folders(), [oid](const GitPackSet::Folder & folder) {
-        if (folder.multi && folder.index.offsetOf(oid).second != GitPack::NOT_HERE) {
-          return true;
-        }
-        for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
-          if (folder.packs[i]->offsetOf(oid) != GitPack::NOT_HERE) {
-            return true;
-          }
-        }
-        return false;
-      });
-    }
-
-    bool hasLoose_(const uint8_t * oid) const {
-      return std::ranges::any_of(this->folders_, [&](const Folder & folder) {
-        return git_exists_(this->loosePath_(folder, oid));
-      });
-    }
-
     std::string loosePath_(const Folder & folder, const uint8_t * oid) const {
       std::string path = folder.path + "/";
       git_append_hex_(path, oid, 1);
@@ -1119,23 +1108,37 @@ namespace fast_fs_hash {
       return path;
     }
 
-    bool readPacked_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
+    /** `unread`: the pack of a copy found that does not read, where it is still empty. */
+    bool readPacked_(const uint8_t * oid, GitObject & out, bool sizeOnly, std::string & unread) {
       for (const GitPackSet::Folder & folder : this->packs_->folders()) {
         if (folder.multi) {
           const auto [at, offset] = folder.index.offsetOf(oid);
           if (
             offset != GitPack::NOT_HERE && at < folder.covered &&
-            this->readAt_(*folder.packs[at], offset, out, sizeOnly)
+            this->readFrom_(*folder.packs[at], offset, out, sizeOnly, unread)
           ) {
             return true;
           }
         }
         for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
           const uint64_t offset = folder.packs[i]->offsetOf(oid);
-          if (offset != GitPack::NOT_HERE && this->readAt_(*folder.packs[i], offset, out, sizeOnly)) {
+          if (offset != GitPack::NOT_HERE && this->readFrom_(*folder.packs[i], offset, out, sizeOnly, unread)) {
             return true;
           }
         }
+      }
+      return false;
+    }
+
+    /** readAt_; a copy that does not read, in a pack that reads as one, named in `unread` where it is still empty. */
+    bool readFrom_(GitPack & pack, uint64_t offset, GitObject & out, bool sizeOnly, std::string & unread) {
+      if (this->readAt_(pack, offset, out, sizeOnly)) {
+        return true;
+      }
+      if (pack.data().empty()) [[unlikely]] {
+        this->whole_ = false;  // another git's pack, or one that does not map now: only git can tell what it holds
+      } else if (unread.empty()) [[unlikely]] {
+        unread = pack.path();
       }
       return false;
     }
@@ -1196,7 +1199,11 @@ namespace fast_fs_hash {
         }
         if (whole) {
           const std::shared_ptr<uint8_t> bytes = git_new_bytes_(static_cast<size_t>(size));
-          if (!bytes || !this->inflate_(at, end, bytes.get(), static_cast<size_t>(size))) [[unlikely]] {
+          if (!bytes) [[unlikely]] {
+            this->starved_ = true;
+            return false;
+          }
+          if (!this->inflate_(at, end, bytes.get(), static_cast<size_t>(size))) [[unlikely]] {
             return false;
           }
           object = GitObject{.bytes = bytes, .size = static_cast<size_t>(size), .type = type};
@@ -1228,6 +1235,7 @@ namespace fast_fs_hash {
         this->deltaRoom_ = 0;
         this->delta_.reset(new (std::nothrow) uint8_t[size * 2]);
         if (!this->delta_) [[unlikely]] {
+          this->starved_ = true;
           return false;
         }
         this->deltaRoom_ = size * 2;
@@ -1331,11 +1339,27 @@ namespace fast_fs_hash {
       return true;
     }
 
-    bool readLoose_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool streamed) {
+    /** `unread`: the file of a copy found that does not read, where it is still empty. */
+    bool readLoose_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool streamed, std::string & unread) {
       for (const Folder & folder : this->folders_) {
-        const FileMap map(this->loosePath_(folder, oid));
+        std::string path = this->loosePath_(folder, oid);
+#ifdef _WIN32
+        const FileMap map(path);
+        const bool there = map.size() != 0 || git_exists_(path);
+        const bool unmapped = map.size() == 0 && there;
+#else
+        struct stat st{};
+        const FileMap map(path, &st);
+        const bool there = st.st_mode != 0;
+        const bool unmapped = git_map_failed_(map, st, errno);
+#endif
         if (map.size() != 0 && this->inflateLoose_(map, out, sizeOnly, streamed)) {
           return true;
+        }
+        if (unmapped) [[unlikely]] {
+          this->whole_ = false;  // one that does not open now: only git can tell what it holds
+        } else if (there && unread.empty()) [[unlikely]] {
+          unread = std::move(path);  // empty, or not deflated as git writes one
         }
       }
       return false;
@@ -1352,6 +1376,7 @@ namespace fast_fs_hash {
       for (;;) {
         const std::shared_ptr<uint8_t> bytes = git_new_bytes_(room);
         if (!bytes) [[unlikely]] {
+          this->starved_ = true;
           return false;
         }
         std::memset(bytes.get(), 0, 32);
@@ -1460,6 +1485,7 @@ namespace fast_fs_hash {
     int treeDepthMax_;
     bool plain_ = false;  // nothing is replaced, known once readReplacements_ was asked
     bool unreadable_ = false;  // git fails on what is
+    bool starved_ = false;  // a read failed for want of memory: no damage told of it
     GitReplacements replacements_;
     ReadReplacements readReplacements_;
     std::vector<Folder> folders_;

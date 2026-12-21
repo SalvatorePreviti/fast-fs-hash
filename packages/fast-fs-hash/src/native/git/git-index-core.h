@@ -6,6 +6,7 @@
 #define _FAST_FS_HASH_GIT_INDEX_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-damage.h"
 #include "git/git-files.h"
 #include "git/git-index-entries.h"
 #include "git/git-objects-core.h"
@@ -129,7 +130,13 @@ namespace fast_fs_hash {
           this->held_ += entry.size != 0 ? 1 : 0;
           return entry.size == 0 || keep(entry.text(), entry.mode);
         });
-      return parsed && (link.shared.empty() ? !this->nameless_ : this->join_<whole>(gitDir, link, keep));
+      if (!parsed || (link.shared.empty() && this->nameless_)) [[unlikely]] {
+        if (!this->refused_) {
+          git_damaged_(this->file_->path);
+        }
+        return false;
+      }
+      return link.shared.empty() || this->join_<whole>(gitDir, link, keep);
     }
 
     const std::vector<Entry> & entries() const noexcept { return this->entries_; }
@@ -351,7 +358,11 @@ namespace fast_fs_hash {
       const uint32_t count = git_load32_(at + 8);
       at += 12;
       const size_t fixed = 40 + this->oidSize_ + 2;  // stat data, the object id, the flags
-      if (version < 2 || version > 4 || count > static_cast<size_t>(end - at) / fixed) {
+      if (version < 2 || version > 4) {
+        this->refused_ = true;  // another git's, which only git can tell of
+        return false;
+      }
+      if (count > static_cast<size_t>(end - at) / fixed) {
         return false;
       }
       if constexpr (Whole) {
@@ -438,6 +449,7 @@ namespace fast_fs_hash {
             this->folders_.clear();  // only the time it saves is lost
           }
         } else if (id != "sdir" && (id[0] < 'A' || id[0] > 'Z')) {
+          this->refused_ = true;
           return false;  // one git must know to read the rest
         }
         at += size;
@@ -580,12 +592,16 @@ namespace fast_fs_hash {
         ++this->held_;
         return keep(entry.text(), entry.mode);
       });
-      if (!parsed || !told) {
+      if (!parsed || !told) [[unlikely]] {
+        if (!this->refused_) {
+          git_damaged_(link.path(gitDir));
+        }
         return false;
       }
       const size_t added = joined.size();
       for (size_t i = replacing; i < this->entries_.size(); ++i) {
-        if (this->entries_[i].size == 0) {
+        if (this->entries_[i].size == 0) [[unlikely]] {
+          git_damaged_(this->file_->path);
           return false;
         }
         joined.push_back(this->entries_[i]);
@@ -604,6 +620,7 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitIndexFile> file_;
     GitIndexBytes sharedMap_;
     bool sparse_ = false;
+    bool refused_ = false;  // of a version or an extension git must know: not damage
     size_t held_ = 0;
     bool nameless_ = false;  // an entry of a split index replaces a shared one, whose name it has
     std::vector<Entry> entries_;

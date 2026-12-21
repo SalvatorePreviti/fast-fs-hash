@@ -20,6 +20,7 @@ import { Worker } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
 
 import type { GitFileStatus } from "fast-fs-hash";
+import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
@@ -693,15 +694,26 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     await expectIndex(linked);
 
     const gitDir = cases.git(linked, "rev-parse", "--absolute-git-dir");
+    const shared = cases.git(linked, "rev-parse", "--shared-index-path").split("/").pop()!; // the one this index names
+    expect(shared).toMatch(/^sharedindex\.[0-9a-f]+$/);
     for (const name of readdirSync(gitDir).filter((each) => each.startsWith("sharedindex."))) {
       unlinkSync(`${gitDir}/${name}`);
     }
+    // git fails where the shared file is gone; the repository is damaged, and we throw, never answer in part
     expect(await cases.states(linked, ["a"])).toBe(null);
-    expect(cases.repository(linked).statusSync([`${linked}/a`])).toEqual(["unknown"]);
-    expect(await cases.expectDiff(linked, { from, to: INDEX })).toBe(null);
-    expect(await cases.expectTracked(linked)).toEqual([]);
+    expect(await cases.diff(linked, { from, to: INDEX })).toBe(null);
     const gone = cases.repository(linked);
-    expect([gone.trackedSync(), gone.untrackedSync(), gone.changesSync()]).toEqual([null, null, null]);
+    const damaged = expect.objectContaining({
+      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      path: `${gitDir}/${shared}`,
+      object: null,
+    });
+    expect(() => gone.statusSync([`${linked}/a`])).toThrow(damaged);
+    expect(() => gone.diffSync({ from, to: INDEX })).toThrow(GitRepositoryDamagedError);
+    expect(() => gone.trackedSync()).toThrow(GitRepositoryDamagedError);
+    expect(() => gone.untrackedSync()).toThrow(GitRepositoryDamagedError);
+    expect(() => gone.changesSync()).toThrow(GitRepositoryDamagedError);
+    await expect(gone.status([`${linked}/a`])).rejects.toBeInstanceOf(GitRepositoryDamagedError);
   });
 });
 
@@ -1129,21 +1141,29 @@ it.each([
   ["2", ["update-index", "--index-version", "2"]],
   ["4", ["update-index", "--index-version", "4"]],
   ["2, shared", ["update-index", "--index-version", "2", "--split-index"]],
-])("GitRepository has no answer where a name in an index of version %s holds a NUL", async (_name, write) => {
-  const dir = cases.repo({ ab_cd: "1\n", z: "1\n" });
-  cases.git(dir, ...write);
-  const shared = readdirSync(`${dir}/.git`).find((name) => name.startsWith("sharedindex."));
-  const path = `${dir}/.git/${shared ?? "index"}`;
-  const bytes = readFileSync(path);
-  bytes[bytes.indexOf("ab_cd") + 2] = 0;
-  const body = bytes.subarray(0, -20);
-  writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
-  const repository = cases.repository(dir);
-  expect(repository.trackedSync()).toBeNull();
-  expect(repository.changesSync()).toBeNull();
-  expect(repository.diffSync()).toBeNull();
-  expect(await repository.status([`${dir}/z`])).toEqual(["unknown"]);
-});
+])(
+  "GitRepository throws GitRepositoryDamagedError where a name in an index of version %s holds a NUL",
+  async (_name, write) => {
+    const dir = cases.repo({ ab_cd: "1\n", z: "1\n" });
+    cases.git(dir, ...write);
+    const shared = readdirSync(`${dir}/.git`).find((name) => name.startsWith("sharedindex."));
+    const path = `${dir}/.git/${shared ?? "index"}`;
+    const bytes = readFileSync(path);
+    bytes[bytes.indexOf("ab_cd") + 2] = 0;
+    const body = bytes.subarray(0, -20);
+    writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+    const repository = cases.repository(dir);
+    const damaged = expect.objectContaining({
+      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      path,
+      object: null,
+    });
+    expect(() => repository.trackedSync()).toThrow(damaged);
+    expect(() => repository.changesSync()).toThrow(GitRepositoryDamagedError);
+    expect(() => repository.diffSync()).toThrow(GitRepositoryDamagedError);
+    await expect(repository.status([`${dir}/z`])).rejects.toBeInstanceOf(GitRepositoryDamagedError);
+  },
+);
 
 describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => {
   it("reads the index as it is at each call: added, removed, reset, written in place", async () => {

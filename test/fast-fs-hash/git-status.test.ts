@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { GitRepositoryOptions, GitStatusOptions } from "fast-fs-hash";
-import { GitRepository } from "fast-fs-hash";
+import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension, setFirstIndexedSize } from "./_git-index";
@@ -798,7 +798,7 @@ describe("GitRepository.status", () => {
     });
   });
 
-  it("answers untracked with no index yet, and unknown with no work tree or an index it cannot read", () => {
+  it("answers untracked with no index yet, unknown with no work tree, and throws GitRepositoryDamagedError for an index that does not parse", async () => {
     const fresh = join(TMP_DIR, `r${dirSeq++}`);
     mkdirSync(fresh);
     git(fresh, "init", "-q");
@@ -814,15 +814,23 @@ describe("GitRepository.status", () => {
     try {
       expect({
         fresh: statuses(realpathSync(fresh), ["a.txt", accented]),
-        broken: statuses(broken, ["a.txt"]),
         bare: statuses(realpathSync(bare), ["a.txt"]),
         none: new GitRepository({ root: broken }).statusSync([]),
       }).toEqual({
         fresh: { "a.txt": "untracked", [accented]: "untracked" },
-        broken: { "a.txt": "unknown" },
         bare: { "a.txt": "unknown" },
         none: [],
       });
+      expect(() => statuses(broken, ["a.txt"])).toThrow(
+        expect.objectContaining({
+          code: "ERR_GIT_REPOSITORY_DAMAGED",
+          path: index.replaceAll("\\", "/"),
+          object: null,
+        }),
+      );
+      await expect(
+        new GitRepository({ root: broken, env: GIT_ENV }).status([join(broken, "a.txt")]),
+      ).rejects.toBeInstanceOf(GitRepositoryDamagedError);
     } finally {
       rmSync(bare, { recursive: true, force: true });
     }

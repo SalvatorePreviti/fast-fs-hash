@@ -32,6 +32,8 @@ namespace fast_fs_hash {
      *  per drain) to avoid async_hooks churn; resource_ref_ pins its object. */
     napi_async_context async_context_ = nullptr;
     napi_ref async_resource_ref_ = nullptr;
+    /** The JS class GitRepositoryDamagedError, given once by gitRepositoryDamagedError. JS-thread-only. */
+    napi_ref gitDamagedError = nullptr;
     /** Set true at the start of async_cleanup_hook_. Guards drain_cb_ against
      *  calling napi functions (Resolve/Reject) after the env starts tearing
      *  down. uv_async_send may queue a drain callback that fires during loop

@@ -41,14 +41,6 @@ namespace fast_fs_hash {
     UNTOLD,  // only git can tell, as where an object does not read
   };
 
-  /** The commits whose being there the commit-graph's word is enough for, where the others' objects are read. */
-  enum class GitGraphWord : uint8_t {
-    NONE = 0,
-    LED_TO = 1,  // by a tag
-    NAMED = 2,  // the one asked for itself
-    ALL = 3,
-  };
-
   /** The time in what follows a commit's parents, as git reads it to order by: 0 for none, one before 1970 wrapped. */
   inline uint64_t git_commit_time_(std::string_view text) noexcept {
     const size_t author = text.find('\n');
@@ -316,17 +308,15 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded. */
-    GitFound peel(const uint8_t * oid, GitGraphWord word, uint32_t & commit) {
+    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded: one of the commit-graph by its word. */
+    GitFound peel(const uint8_t * oid, uint32_t & commit) {
       const bool readable = this->open();
       uint8_t at[GIT_OID_MAX];
       std::memcpy(at, oid, this->oidSize_);
       GitObject object;
       uint8_t told = 0;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
-        const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
-        const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
-        if (this->known_(at, commit) && (enough || !this->inGraph(commit))) {
+        if (this->known_(at, commit)) {
           return GitFound::YES;
         }
         if (!this->objects_.read(at, object)) {

@@ -3,7 +3,7 @@ import { delimiter, join } from "node:path";
 import { deflateSync } from "node:zlib";
 
 import type { GitDiffFormat, GitDiffOptions } from "fast-fs-hash";
-import { GitRepository } from "fast-fs-hash";
+import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { diffArgs, INDEX } from "./_git-cases";
@@ -507,13 +507,15 @@ describe("GitRepository.diff: a tree and the index", () => {
     same(dir, { from: to, to: INDEX });
   });
 
-  it("an index none has written, as empty", () => {
+  it("an index none has written, as empty, and one that does not parse throws GitRepositoryDamagedError", () => {
     const dir = init();
     const from = commit(dir, kinds())[0]!;
     rmSync(join(dir, ".git/index"), { force: true });
     expect(same(dir, { from, to: INDEX })).not.toBe("");
     writeFileSync(join(dir, ".git/index"), "not an index");
-    expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to: INDEX })).toBeNull();
+    expect(() => new GitRepository({ root: dir, env: ENV }).diffSync({ from, to: INDEX })).toThrow(
+      GitRepositoryDamagedError,
+    );
   });
 
   it("the index GIT_INDEX_FILE names", () => {
@@ -864,7 +866,10 @@ describe("GitRepository.diff: where only git can tell", () => {
   const states = history(2, 12);
 
   /** A repository, and what is answered for its first and last commit under `more` environment. */
-  function made(...args: string[]): { dir: string; ask: (more?: Record<string, string | undefined>) => Buffer | null } {
+  function made(...args: string[]): {
+    dir: string;
+    ask: (more?: Record<string, string | undefined>) => Buffer | null;
+  } {
     const dir = init(...args);
     const ids = commit(dir, states);
     const from = ids[0]!;
@@ -1048,7 +1053,7 @@ describe("GitRepository.diff: where only git can tell", () => {
     expect(shown(expected)).toBe(shown(git(dir, diffArgs({ from: to, to: INDEX }))));
   });
 
-  it("damaged files: an answer or none, never a crash", () => {
+  it("damaged files: an answer, none or GitRepositoryDamagedError, never a crash", () => {
     const { dir, ask } = made();
     git(dir, ["repack", "-adfq"]);
     git(dir, ["multi-pack-index", "write"]);
@@ -1065,7 +1070,12 @@ describe("GitRepository.diff: where only git can tell", () => {
           other[pick(pick(2) === 0 ? Math.min(other.length, 1200) : other.length)] = pick(256);
         }
         writeFileSync(file, i % 4 === 0 ? other.subarray(0, pick(other.length)) : other);
-        refused += ask() === null ? 1 : 0;
+        try {
+          refused += ask() === null ? 1 : 0;
+        } catch (error) {
+          expect(error).toBeInstanceOf(GitRepositoryDamagedError); // a file git did not write so
+          refused += 1;
+        }
       }
       writeFileSync(file, bytes);
     }

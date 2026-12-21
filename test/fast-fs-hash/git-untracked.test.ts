@@ -3,7 +3,7 @@ import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writ
 import { join } from "node:path";
 
 import type { GitRepositoryOptions, GitUntrackedOptions } from "fast-fs-hash";
-import { GitRepository } from "fast-fs-hash";
+import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
@@ -346,7 +346,6 @@ describe("GitRepository.untracked", () => {
   const configure = (text: string) => (top: string) => appendFileSync(join(top, ".git", "config"), text);
   const untellable: [string, (top: string) => void, (GitUntrackedOptions & GitRepositoryOptions)?][] = [
     ["an index extension git must not skip", (top) => addIndexExtension(join(top, ".git", "index"), "zzzz")],
-    ["an index that is none", (top) => writeFileSync(join(top, ".git", "index"), "DIRC, or not")],
     ["no git directory", (top) => rmSync(join(top, ".git", "HEAD"))],
     ["a work tree elsewhere that is none", configure("[core]\n\tworktree = ../gone\n")],
     ["an empty core.worktree", configure("[core]\n\tworktree =\n")],
@@ -439,6 +438,21 @@ describe("GitRepository.untracked", () => {
     change(top);
     expect(new GitRepository(options).untrackedSync(options)).toBeNull();
     expect(await new GitRepository(options).untracked(options)).toBeNull();
+  });
+
+  it("throws GitRepositoryDamagedError where the index is none", async () => {
+    const top = copy("commit");
+    const options = { env: ENV, root: top };
+    expect(new GitRepository(options).untrackedSync()).not.toBeNull();
+    const index = join(top, ".git", "index");
+    writeFileSync(index, "DIRC, or not");
+    const expected = expect.objectContaining({
+      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      path: index.replaceAll("\\", "/"),
+      object: null,
+    });
+    expect(() => new GitRepository(options).untrackedSync()).toThrow(expected);
+    await expect(new GitRepository(options).untracked()).rejects.toBeInstanceOf(GitRepositoryDamagedError);
   });
 
   it("reads a .gitignore marked skip-worktree with the standard rules and without", () => {

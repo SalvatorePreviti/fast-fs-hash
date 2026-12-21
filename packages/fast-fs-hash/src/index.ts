@@ -120,7 +120,7 @@ export type {
   GitUntrackedOptions,
   GitWorktree,
 } from "./git/git-types";
-export { GitRepository } from "./git/GitRepository";
+export { GitRepository, GitRepositoryDamagedError } from "./git/GitRepository";
 export type { WatchSnapshotOptions } from "./watch/Watcher";
 export { getWatchEventsSince, WatchError, Watcher, watch, writeWatchSnapshot } from "./watch/Watcher";
 export type {

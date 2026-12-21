@@ -740,6 +740,11 @@ Two answers differ from git's, each only with a `packed-refs` made or damaged by
 they do not find a ref named outside `refs/` that a `packed-refs` claiming to be sorted holds out of order, other
 than first or last.
 
+A damaged repository gets no answer: where a method reads an object whose file or pack entry is there but does not read,
+or an index (a split index's shared one too) that does not parse, it throws `GitRepositoryDamagedError` (the async one
+rejects) with the `path` of that file and the `object` id where one is to blame. Repair the repository with git (`git
+fsck` tells what is wrong) and ask again.
+
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.
 

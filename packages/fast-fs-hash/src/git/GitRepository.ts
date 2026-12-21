@@ -50,6 +50,7 @@ import type {
 
 const {
   gitRepositoryCreate,
+  gitRepositoryDamagedError,
   gitRepositoryPrograms,
   gitAheadBehind,
   gitAheadBehindSync,
@@ -300,6 +301,32 @@ function diffFilter(filter: string): string {
   // Each named one left out too is no filter to git; every one left out lists nothing, as a lone `*`
   return left || (named ? "" : "*");
 }
+
+/**
+ * Thrown by a method of {@link GitRepository} (its promise rejected, for the async one) where it read a file of the
+ * repository that git did not write so: an object whose file or pack entry is there but does not read, an index or a
+ * split index's shared one that does not parse. Such a repository is damaged; this library gives no answer for it,
+ * where git fails or answers in part. Repair it with git (`git fsck` tells what is wrong) and ask again.
+ */
+export class GitRepositoryDamagedError extends Error {
+  /** `"ERR_GIT_REPOSITORY_DAMAGED"`. */
+  public readonly code = "ERR_GIT_REPOSITORY_DAMAGED";
+  /** The file that does not read, absolute, `/`-separated: a pack, a loose object's file or an index. */
+  public readonly path: string;
+  /** The id of the object that does not read; `null` where the file is damaged as a whole. */
+  public readonly object: string | null;
+
+  public constructor(path: string, object: string | null) {
+    super(
+      `git repository damaged at ${path}${object === null ? "" : `, object ${object}`}: repair it with git (git fsck)`,
+    );
+    this.name = "GitRepositoryDamagedError";
+    this.path = path;
+    this.object = object;
+  }
+}
+
+gitRepositoryDamagedError(GitRepositoryDamagedError);
 
 const NATIVE_WORK_TREE = 0;
 const NATIVE_INDEX = 1;
@@ -856,7 +883,7 @@ export class GitRepository {
    * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
    * it, as a short id of several, a number past the end of a reflog, or one that is no string; `undefined`: only git
    * can tell, as for
-   * an object, an index, a file of the refs or a reflog that does not read. Of `:/text` and `^{/text}`, whose `text` is
+   * a file of the refs or a reflog that does not read. Of `:/text` and `^{/text}`, whose `text` is
    * a regular expression, one with any of `^$.[]|()*+?{}\` is answered on macOS and on Linux with glibc alone, where
    * git is built with the system's `regcomp`, and not past 1,024 characters or about 300 repeats, alternatives and
    * groups, each repeat counted as often as it writes out what it repeats. With letters past ASCII in `text`

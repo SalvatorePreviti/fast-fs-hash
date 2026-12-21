@@ -557,6 +557,8 @@ export interface BindingExportNative {
   /** Whether a call had no answer for want of the environment of a filter's program, which `read` then gives: `true`,
    *  this process's, or the `NAME=value` of each variable. */
   gitRepositoryPrograms(this: void, repository: NativeGitRepository, read: () => true | readonly string[]): boolean;
+  /** Gives the class every git call fails with where it met a damaged repository: made (path, object | null). */
+  gitRepositoryDamagedError(this: void, type: new (path: string, object: string | null) => Error): void;
   /** null where git fails or only git can tell, as every call's answer. */
   gitInfo(this: void, repository: NativeGitRepository): Promise<NativeGitInfo | null>;
   gitInfoSync(this: void, repository: NativeGitRepository): NativeGitInfo | null;
