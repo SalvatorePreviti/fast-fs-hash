@@ -546,6 +546,10 @@ describe("a history cut or changed", () => {
     }
     expect(merged("b3")).not.toContain("refs/heads/b1");
     expect(refs("b3")).toEqual(merged("b3"));
+    // b2 is b3's parent: git says so where a commit-graph holds b1, and fails where it paints down to b1's object
+    const parent = state === "a commit-graph" ? true : null;
+    expect(git.ask(dir, ["merge-base", "--is-ancestor", "b2", "b3"]) === null ? null : true).toBe(parent);
+    expect(git.open(dir).isAncestorSync("b2", "b3")).toBe(parent);
   });
 
   it.each(FORMATS)("is read at each call: a commit made, HEAD moved, revalidated or not, in %s", (_, formats) => {
