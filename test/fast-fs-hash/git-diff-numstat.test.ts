@@ -766,3 +766,72 @@ describe("a file past core.bigFileThreshold", () => {
     expect(await cases.expectDiff(dir, { ...options, format: "hunks" })).toBeNull();
   });
 });
+
+// git opens a file it reads to tell whether it changed before it converts it (ce_compare_data, and diff's
+// diff_populate_filespec once its stat changed), and calls it changed where that open fails.
+describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open where it reads it", () => {
+  /** `files` committed, `made` done, then the file `a` locked to its owner too. */
+  async function locked(
+    files: Readonly<Record<string, string>>,
+    made: (dir: string) => void,
+    asks: (dir: string) => Promise<void>,
+  ): Promise<void> {
+    const dir = cases.repo(files);
+    made(dir);
+    chmodSync(join(dir, "a"), 0);
+    try {
+      await asks(dir);
+    } finally {
+      chmodSync(join(dir, "a"), 0o644);
+    }
+  }
+
+  /** The file `a` as new as the index or newer (racy), staged as it is. */
+  const racy = (dir: string) => {
+    const later = Date.now() / 1000 + 100_000;
+    utimesSync(join(dir, "a"), later, later);
+    cases.git(dir, "add", "a");
+  };
+
+  it.each<[string, Readonly<Record<string, string>>, (dir: string) => void, string, string]>([
+    [
+      "staged and racy",
+      { a: "1\n", b: "x\n" },
+      (dir) => (cases.puts(dir, { a: "2\n" }), racy(dir)),
+      "MM a",
+      "1\t1\ta\0",
+    ],
+    ["racy", { a: "1\n" }, racy, " M a", ""],
+    ["of another stat, its size the same", { a: "1\n" }, (dir) => utimesSync(join(dir, "a"), 1, 1), " M a", ""],
+    [
+      "racy, which a filter git would fail at cleans",
+      { ".gitattributes": "a filter=x\n", a: "1\n" },
+      (dir) => {
+        racy(dir);
+        cases.git(dir, "config", "filter.x.clean", "false");
+        cases.git(dir, "config", "filter.x.required", "true");
+      },
+      " M a",
+      "",
+    ],
+  ])("is changed, %s, and its blob read beside it", async (_, files, made, change, staged) => {
+    await locked(files, made, async (dir) => {
+      expect(await cases.expectChanges(dir)).toEqual([change]);
+      await cases.expectStates(dir, { a: "modified" });
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe(staged);
+      expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("M\0a\0");
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull(); // git cannot hash it to count it
+    });
+  });
+
+  it("is changed where git would hash it but for a threshold it cannot read, as it opens it first", async () => {
+    const made = (dir: string) => {
+      racy(dir);
+      cases.git(dir, "config", "core.bigFileThreshold", "k");
+    };
+    await locked({ a: "1\n" }, made, async (dir) => {
+      expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("M\0a\0");
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull();
+    });
+  });
+});

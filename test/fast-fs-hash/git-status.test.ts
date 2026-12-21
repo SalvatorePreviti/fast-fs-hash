@@ -1020,7 +1020,7 @@ describe("GitRepository.status", () => {
   });
 
   it.skipIf(isWindows)(
-    "answers unknown for a kind or a file it cannot read, an untracked FIFO git does not list, and tracked for a FIFO or socket where git tracks a folder",
+    "answers unknown for a kind it cannot read and an untracked FIFO git does not list, modified for a file git cannot open to tell, and tracked for a FIFO or socket where git tracks a folder",
     () => {
       const special = repo({ "fifo.txt": "one\n", "locked.txt": "one\n" });
       unlinkSync(join(special, "fifo.txt"));
@@ -1051,7 +1051,7 @@ describe("GitRepository.status", () => {
           gone: "tracked",
           sock: "tracked",
           socket: "unknown",
-          "locked.txt": "unknown",
+          "locked.txt": "modified", // its stat moved, its size the same: git diff opens it to tell
         });
       } finally {
         chmodSync(join(special, "locked.txt"), 0o644);

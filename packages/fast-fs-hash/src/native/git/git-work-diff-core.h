@@ -684,6 +684,11 @@ namespace fast_fs_hash {
           return false;
         }
       } else if (!judge.blob(path, st, blob)) {
+        // git keeps a pair whose file it cannot open as changed (diff_filespec_check_stat_unmatch), to fail at a count
+        if (this->step_ == Step::COMPARE && judge.unopened) {
+          record.status = git_diff_status_(record.fromMode, mode);
+          return true;
+        }
         return false;
       }
       // git compares the contents, the old one as it reads it
