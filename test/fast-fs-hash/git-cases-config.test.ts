@@ -840,9 +840,17 @@ describe("GitRepository.config", () => {
   const optional: [name: string, value: string, fails: boolean][] = gitIs(52) // :(optional) came with git 2.52
     ? [["core.excludesFile", ":(optional)folder", true]]
     : [];
+  // A symlink to the folder: git's open follows it (a junction on Windows: asked in the Windows session)
+  const linked: [name: string, value: string, fails: boolean][] = isWindows
+    ? []
+    : [
+        ["core.excludesFile", "link", true],
+        ["info/exclude", "link", true],
+      ];
   it.each<[name: string, value: string, fails: boolean]>([
     ["core.excludesFile", "folder", true],
     ...optional,
+    ...linked,
     ["info/exclude", "", true],
     ["git/ignore of the user", "", true],
     [".gitignore", "", false],
@@ -851,7 +859,14 @@ describe("GitRepository.config", () => {
     const dir = cases.repo({ f: "", "sub/g": "" });
     cases.puts(dir, { new: "", "folder/h": "", "xdg/git/config": "" });
     const env = { ...cases.env, XDG_CONFIG_HOME: `${dir}/xdg` };
-    if (value) {
+    if (value === "link") {
+      const link = name === "info/exclude" ? `${dir}/.git/info/exclude` : `${dir}/.git/link`;
+      rmSync(link, { force: true });
+      symlinkSync(`${dir}/folder`, link);
+      if (name !== "info/exclude") {
+        cases.git(dir, "config", name, link);
+      }
+    } else if (value) {
       cases.git(dir, "config", name, value);
     } else if (name === "info/exclude") {
       rmSync(`${dir}/.git/info`, { recursive: true, force: true });

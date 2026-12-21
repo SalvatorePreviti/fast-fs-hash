@@ -250,7 +250,8 @@ namespace fast_fs_hash {
     READ,
     ABSENT,  // told apart on POSIX alone, as DENIED
     DENIED,
-    OTHER,  // a folder, a device, with `noFollow` a symlink, or a failure
+    FOLDER,  // a folder the open reached, a link followed unless `noFollow`
+    OTHER,  // a device, with `noFollow` a symlink, or a failure
     LARGE,  // past GIT_READ_MAX: left unread
   };
 
@@ -288,9 +289,12 @@ namespace fast_fs_hash {
   ) {
     out.clear();
 #ifdef _WIN32
-    const GitFileStamp s = git_stamp_(path, noFollow);
+    const GitFileStamp s = git_stamp_(path, noFollow, !noFollow);
     if (stamp) {
-      *stamp = s;
+      *stamp = s.folder() ? GitFileStamp() : s;  // a regular file's alone, as git_stamp_ gives one
+    }
+    if (s.folder()) {
+      return GitFileRead::FOLDER;
     }
     std::wstring w;
     if (!s.present || !git_wide_(path, w)) {
@@ -328,9 +332,14 @@ namespace fast_fs_hash {
       }
       return failed;
     }
-    const GitFileStamp fileStamp = ::fstat(fd, &st) == 0 ? git_stamp_of_(st) : GitFileStamp();
+    const bool fstated = ::fstat(fd, &st) == 0;
+    const GitFileStamp fileStamp = fstated ? git_stamp_of_(st) : GitFileStamp();
     if (stamp != nullptr) {
       *stamp = fileStamp;
+    }
+    if (fstated && S_ISDIR(st.st_mode)) {
+      ::close(fd);
+      return GitFileRead::FOLDER;
     }
     if (fileStamp.present && fileStamp.size > GIT_READ_MAX) [[unlikely]] {
       ::close(fd);

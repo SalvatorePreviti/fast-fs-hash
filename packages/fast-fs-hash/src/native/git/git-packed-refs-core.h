@@ -67,7 +67,20 @@ namespace fast_fs_hash {
    public:
     /** False when `path` cannot be opened. */
     bool open(const std::string & path) {
-      this->file_ = FfshFile(path.c_str());
+      bool gone = false;
+      return this->open(path, gone);
+    }
+
+    /** open(); `gone`, where it fails: the open found nothing there (ENOENT). */
+    bool open(const std::string & path, bool & gone) {
+      FfshFile opened(path.c_str());
+#ifdef _WIN32
+      const DWORD error = opened ? ERROR_SUCCESS : ::GetLastError();
+      gone = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;  // mingw_open's ENOENT
+#else
+      gone = !opened && errno == ENOENT;
+#endif
+      this->file_ = std::move(opened);
       this->size_ = this->held_ = 0;
       this->stamp_ = GitFileStamp();
       if (!this->file_) {
@@ -342,10 +355,15 @@ namespace fast_fs_hash {
       this->start_ = this->end_ = 0;
       this->valid_ = true;
       this->outside_ = false;
-      if (this->stamp_.present && !this->view_.open(this->path_)) {
-        // Gone since its stat, it is as git's open finds it; one that fails otherwise is opened again next time
-        const GitFileStamp now = git_stat_stamp_(this->path_, true);
-        this->stamp_ = now.present ? GitFileStamp() : now;
+      bool gone = false;
+      if (this->stamp_.present && !this->view_.open(this->path_, gone)) {
+        // As git's open finds it (load_contents): gone since its stat, no ref; one that fails otherwise is opened again
+        // by the next refresh
+        this->stamp_ = GitFileStamp();
+        if (gone) {
+          this->stamp_.size = GitFileStamp::STAT;
+          this->stamp_.ino = static_cast<uint64_t>(GitStat::MISSING);
+        }
       }
       if (!this->stamp_.present) {
         // Only one that is not there holds no ref: git dies on any other it cannot open and read (load_contents)

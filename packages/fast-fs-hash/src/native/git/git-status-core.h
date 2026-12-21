@@ -567,7 +567,7 @@ namespace fast_fs_hash {
       const std::string path = gitDir + "/info/sparse-checkout";
       std::string text;
       const GitFileRead got = git_read_(path, text);
-      if (got == GitFileRead::OTHER && git_entry_kind_(path) != GitEntryKind::GONE) {
+      if (got == GitFileRead::FOLDER || (got == GitFileRead::OTHER && git_entry_kind_(path) != GitEntryKind::GONE)) {
         this->told_ = false;  // a folder or a device: what git reads of it is its size's to tell
       } else if (got != GitFileRead::READ || text.size() >= GIT_RULES_SIZE) {
         this->all_ = true;  // add_patterns fails, or ignores a file so large: git takes every path
