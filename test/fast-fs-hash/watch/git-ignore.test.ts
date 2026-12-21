@@ -921,11 +921,31 @@ describe("a discovery bound below a watched root", () => {
     },
   );
 
-  it.each(MOUNTS ? WATCH_BACKENDS : [])(
-    "reports a volume mounted on a watched folder: the files it covers deleted, its own watched, and the covered ones created again at its unmount (%s)",
-    async (backend) => {
-      const dir = tree({ "mnt/covered.txt": "c", "kept.txt": "k" });
-      const at = join(dir, "mnt");
+  /** A watched folder's path below `dir` for a mount: plain; on Linux also one mountinfo escapes (\040, \134) and one
+   *  whose mountinfo line is longer than the 4 KiB block it is read by. */
+  const MOUNT_PLACES = ["plain", ...(process.platform === "linux" ? ["escaped", "past a block"] : [])] as const;
+  function mountPlace(dir: string, place: (typeof MOUNT_PLACES)[number]): string {
+    if (place === "plain") {
+      return "mnt";
+    }
+    if (place === "escaped") {
+      return "m n\\t";
+    }
+    const parts: string[] = [];
+    for (let left = 4060 - dir.length; left > 1; left -= 251) {
+      parts.push("d".repeat(Math.min(250, left - 1)));
+    }
+    return parts.join("/");
+  }
+
+  it.each(MOUNTS ? WATCH_BACKENDS.flatMap((backend) => MOUNT_PLACES.map((place) => [backend, place] as const)) : [])(
+    "reports a volume mounted on a watched folder: the files it covers deleted, its own watched, and the covered ones created again at its unmount (%s, %s)",
+    async (backend, place) => {
+      const dir = tree({ "kept.txt": "k" });
+      const name = mountPlace(dir, place);
+      const at = join(dir, name);
+      mkdirSync(at, { recursive: true });
+      writeFileSync(join(at, "covered.txt"), "c");
       const events: string[] = [];
       const w = new Watcher({
         paths: dir,
@@ -950,9 +970,9 @@ describe("a discovery bound below a watched root", () => {
         const unmounted = await step();
 
         expect([mounted, written, unmounted]).toEqual([
-          ["delete mnt/covered.txt"],
-          ["create mnt/vol.txt"],
-          ["create mnt/covered.txt", "delete mnt/vol.txt"],
+          [`delete ${name}/covered.txt`],
+          [`create ${name}/vol.txt`],
+          [`create ${name}/covered.txt`, `delete ${name}/vol.txt`],
         ]);
       } finally {
         try {
@@ -963,6 +983,47 @@ describe("a discovery bound below a watched root", () => {
       }
     },
   );
+
+  it.each(MOUNTS && process.platform === "linux" ? WATCH_BACKENDS : [])(
+    "reports a volume mounted on another at the same folder, the table listing that folder twice (%s)",
+    async (backend) => {
+      const dir = tree({ "kept.txt": "k" });
+      const at = join(dir, "mnt");
+      mkdirSync(at);
+      const events: string[] = [];
+      const w = new Watcher({
+        paths: dir,
+        backend,
+        debounceMs: 0,
+        onChange: (b) => events.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)),
+      });
+      const step = async () => {
+        await w.flush();
+        return events.splice(0).sort();
+      };
+      const unmounts: (() => void)[] = [];
+      try {
+        unmounts.push(mount(at));
+        writeFileSync(join(at, "first.txt"), "1");
+        await w.start().flush();
+        unmounts.push(mount(at));
+        const stacked = await step();
+        unmounts.pop()!();
+        const unstacked = await step();
+
+        expect([stacked, unstacked]).toEqual([["delete mnt/first.txt"], ["create mnt/first.txt"]]);
+      } finally {
+        try {
+          await w.close();
+        } finally {
+          for (const unmount of unmounts.reverse()) {
+            unmount();
+          }
+        }
+      }
+    },
+  );
+
   it.runIf(MOUNTS && process.platform === "linux")(
     "reports the covered files at a volume's unmount with no flush asked, as inotify tells it (IN_UNMOUNT)",
     async () => {
