@@ -217,14 +217,30 @@ namespace fast_fs_hash {
     GitConfigFiles of;
   };
 
+  /** The most of an answer copied into a Buffer: past it the bytes are handed to one that frees them, as node gives
+   *  memory of ours back in a later tick alone, and a copy would hold them twice. */
+  inline constexpr size_t GIT_COPY_MAX = size_t{64} << 20;
+
+  /** `bytes` as a Buffer, moved into it past GIT_COPY_MAX. */
+  inline Napi::Value git_bytes_to_js_(Napi::Env env, std::string & bytes) {
+    if (bytes.size() <= GIT_COPY_MAX) {
+      return Napi::Buffer<char>::Copy(env, bytes.data(), bytes.size());
+    }
+    auto * const held = new std::string(std::move(bytes));
+    const auto drop = [](Napi::Env, char *, std::string * own) {
+      delete own;
+    };
+    return Napi::Buffer<char>::New(env, held->data(), held->size(), drop, held);
+  }
+
   /** A call whose answer is text → string | null; Buffer where no string holds it, as of a large repository's refs */
   struct GitTextCall : GitCall {
-    Napi::Value result(Napi::Env env) const {
+    Napi::Value result(Napi::Env env) {
       if (!this->text) {
         return env.Null();
       }
       if (this->text->size() > GIT_TEXT_STRING_MAX) [[unlikely]] {
-        return Napi::Buffer<char>::Copy(env, this->text->data(), this->text->size());
+        return git_bytes_to_js_(env, *this->text);
       }
       return Napi::String::New(env, *this->text);
     }
@@ -342,9 +358,7 @@ namespace fast_fs_hash {
       }
     }
 
-    Napi::Value result(Napi::Env env) const {
-      return this->told ? Napi::Buffer<char>::Copy(env, this->bytes.data(), this->bytes.size()) : env.Null();
-    }
+    Napi::Value result(Napi::Env env) { return this->told ? git_bytes_to_js_(env, this->bytes) : env.Null(); }
 
     Options options;
     GitFolderNames names;  // what places options.folders, for a call that has them
