@@ -775,7 +775,7 @@ namespace fast_fs_hash {
       std::vector<GitFrame> & frames = this->frames_.emplace_back();
       if (this->options_.excludeStandard) {
         this->ignore_ = this->settings_->rules.get();
-        this->call_ = this->ignore_->begin();
+        this->call_ = this->ignore_->begin(this->repository_.revalidate);
         const std::string & started = this->settings_->startedIn();
         const std::string * from = this->lsFiles_ && &started != &top ? &started : nullptr;  // below the top
         if (!this->ignore_->topFrames(top, this->call_, from, frames) || !this->indexRules_(top, 0, frames)) {
@@ -872,7 +872,7 @@ namespace fast_fs_hash {
       if (at.excluded || this->ignore_ == nullptr) {
         return true;
       }
-      const bool asks = hasGitignore || !this->ignore_->revalidates();  // the listing is current, or not what is kept
+      const bool asks = hasGitignore || !this->call_.revalidate;  // the listing is current, or not what is kept
       if (!asks && !marked) {
         return true;
       }
@@ -1262,7 +1262,7 @@ namespace fast_fs_hash {
     std::unique_ptr<GitUntrackedIndex> index_;
     const GitFullFolders * full_ = nullptr;
     GitIgnoreRules * ignore_ = nullptr;  // the repository's, settings_' own; null: no rules
-    uint64_t call_ = 0;  // this call's, of ignore_
+    GitIgnoreCall call_;  // this call's, of ignore_
     IgnoreSet rules_;  // empty: git's frames alone judge
     std::vector<std::vector<GitFrame>> frames_;
     std::vector<Folder> folders_;  // each after the one holding it
