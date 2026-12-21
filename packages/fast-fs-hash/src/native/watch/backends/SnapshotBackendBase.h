@@ -1209,7 +1209,7 @@ namespace fast_fs_hash {
     }
 
     /** Each folder whose `.gitignore` the events in `out` report changed, or whose rules changed otherwise
-     *  (ruleDirs_), is judged again under its new rules (refilter_), whose own events go round again. Every batch a
+     *  (ruleDirs_), is judged again as ruledFolder_ says, by refilter_, whose own events go round again. Every batch a
      *  backend hands the core passes here, on the thread that owns known_. */
     void refilterRuleChanges_(std::vector<RawEvent> & out) {
       GitWatchTrees * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
@@ -1217,10 +1217,15 @@ namespace fast_fs_hash {
         return;
       }
       std::vector<std::string> dirs;  // allocates only when some folder's rules changed
+      std::vector<std::string> changed;  // the folders whose `.gitignore` an event reports changed
       std::vector<GitWatchTrees::MovedTop> moved;  // the work trees started or ended, whichever thread saw it
       for (size_t from = 0, cut = 0;; from = cut) {
         cut = out.size();
-        git_forget_changed(*git, out, from, *this->treeRoots_, &dirs);
+        git_forget_changed(*git, out, from, *this->treeRoots_, &changed);
+        for (const std::string & folder : changed) {
+          this->ruledFolder_(folder, dirs);  // one the new rules ignore is walked no more: its files' deletes stand
+        }
+        changed.clear();
         if (git->topsMoved()) [[unlikely]] {
           for (GitWatchTrees::MovedTop & top : git->takeMovedTops()) {
             this->ruledFolder_(top.below.size() > 1 ? top.below.substr(0, top.below.size() - 1) : top.below, dirs);

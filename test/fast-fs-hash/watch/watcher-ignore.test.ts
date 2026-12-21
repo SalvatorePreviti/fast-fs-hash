@@ -1799,6 +1799,37 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches, dir)).toEqual(["create vendor/lib/x.log"]);
     });
 
+    it.each([
+      ["a nested repository", { "sub/.git/HEAD": "h" }],
+      ["a plain folder", {}],
+    ])(
+      "reports the files of %s an outer .gitignore starts ignoring deleted, and created by its rules then when let back in",
+      async (_kind, extra) => {
+        const dir = freshDir();
+        files(dir, {
+          ".git/": "",
+          ".gitignore": "# none\n",
+          ...extra,
+          "sub/.gitignore": "*.log\n",
+          "sub/b.txt": "b",
+          "sub/x.log": "x",
+        });
+        const batches = await startCollect(opts({ paths: dir, gitignore: true }));
+
+        await written(dir, { ".gitignore": "sub/\n" });
+        const ignoring = relEvents(batches.splice(0), dir);
+        await written(dir, { "sub/.gitignore": "*.tmp\n" }); // edited while ignored: read at the let-in
+        const meanwhile = relEvents(batches.splice(0), dir);
+        await written(dir, { ".gitignore": "# none\n" });
+
+        expect([ignoring, meanwhile, relEvents(batches, dir)]).toEqual([
+          ["delete sub/.gitignore", "delete sub/b.txt", "update .gitignore"],
+          [],
+          ["create sub/.gitignore", "create sub/b.txt", "create sub/x.log", "update .gitignore"],
+        ]);
+      },
+    );
+
     it("applies a changed .gitignore that ignores itself, reporting nothing for the file", async () => {
       const dir = freshDir();
       files(dir, { ".git/": "", ".gitignore": ".gitignore\n*.log\n", "a.log": "1" });

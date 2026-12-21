@@ -912,8 +912,84 @@ describe("a discovery bound below a watched root", () => {
           { "sub/a.txt": "update", "sub/n.txt": "create" },
         ]);
       } finally {
-        await w?.close();
+        try {
+          await w?.close();
+        } finally {
+          unmount();
+        }
+      }
+    },
+  );
+
+  // inotify sends no event for a mount, and inotify does not read the mount table yet: on Linux, poll alone.
+  it.each(MOUNTS ? WATCH_BACKENDS.filter((b) => process.platform !== "linux" || b === "poll") : [])(
+    "reports a volume mounted on a watched folder: the files it covers deleted, its own watched, and the covered ones created again at its unmount (%s)",
+    async (backend) => {
+      const dir = tree({ "mnt/covered.txt": "c", "kept.txt": "k" });
+      const at = join(dir, "mnt");
+      const events: string[] = [];
+      const w = new Watcher({
+        paths: dir,
+        backend,
+        debounceMs: 0,
+        onChange: (b) => events.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)),
+      });
+      /** The events of a step, all reported by the flush that follows it. */
+      const step = async () => {
+        await w.flush();
+        return events.splice(0).sort();
+      };
+      let unmount = () => {};
+      try {
+        await w.start().flush();
+        unmount = mount(at);
+        const mounted = await step();
+        writeFileSync(join(at, "vol.txt"), "v");
+        const written = await step();
         unmount();
+        unmount = () => {};
+        const unmounted = await step();
+
+        expect([mounted, written, unmounted]).toEqual([
+          ["delete mnt/covered.txt"],
+          ["create mnt/vol.txt"],
+          ["create mnt/covered.txt", "delete mnt/vol.txt"],
+        ]);
+      } finally {
+        try {
+          await w.close();
+        } finally {
+          unmount();
+        }
+      }
+    },
+  );
+  it.each(MOUNTS ? WATCH_BACKENDS.filter((b) => process.platform !== "linux" || b === "poll") : [])(
+    "reports a volume mounted on a watched folder before setPaths() adds another root by the flush after both (%s)",
+    async (backend) => {
+      const dir = tree({ "mnt/covered.txt": "c" });
+      const other = tree({ "o.txt": "o" });
+      const events: string[] = [];
+      const w = new Watcher({
+        paths: dir,
+        backend,
+        debounceMs: 0,
+        onChange: (b) => events.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)),
+      });
+      let unmount = () => {};
+      try {
+        await w.start().flush();
+        unmount = mount(join(dir, "mnt"));
+        w.setPaths([dir, other]);
+        await w.flush();
+
+        expect(events.sort()).toEqual(["delete mnt/covered.txt"]);
+      } finally {
+        try {
+          await w.close();
+        } finally {
+          unmount();
+        }
       }
     },
   );
