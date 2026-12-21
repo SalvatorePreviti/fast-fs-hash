@@ -928,6 +928,12 @@ describe("GitRepository where the environment names another repository's parts",
       await cases.expectIgnored(above, [`${own}/new`, `${own}/f`], env);
       expect(await cases.expectChanges(above, undefined, { env })).not.toContain("?? new");
       expect(valuesOf(cases.repository(above, env).configSync(), "by.name")).toEqual(["0"]);
+      // the format stays the one git read in the folder asked, where GIT_DIR names the git directory
+      cases.git(other, "config", "extensions.future", "1");
+      cases.git(other, "config", "core.repositoryFormatVersion", "1");
+      expect(await cases.ask(above, ["status", "--porcelain"], env)).not.toBeNull();
+      expect(await cases.expectChanges(above, undefined, { env })).not.toContain("?? new");
+      await cases.expectIgnored(above, [`${own}/new`, `${own}/f`], env);
     }
   });
 
