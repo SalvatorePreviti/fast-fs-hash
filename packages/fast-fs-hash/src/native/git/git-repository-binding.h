@@ -37,7 +37,10 @@
 
 namespace fast_fs_hash {
 
-  using GitRepositoryHandle = std::shared_ptr<GitRepository>;
+  using GitRepositoryHandle = std::shared_ptr<GitRepository>;  // null once disposed
+
+  /** What a call on a disposed GitRepository throws, as a closed Watcher's. */
+  inline constexpr const char * GIT_DISPOSED = "GitRepository is disposed";
 
   static constexpr const char * GIT_REVISION_REFUSAL = "git: a revision must be a string";
 
@@ -398,9 +401,25 @@ namespace fast_fs_hash {
       std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), arg_true_(info[2]))
     );
     return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env env, GitRepositoryHandle * owned) {
-      git_report_held_(env, **owned, true);
+      if (*owned != nullptr) {
+        git_report_held_(env, **owned, true);
+      }
       delete owned;
     });
+  }
+
+  /** gitRepositoryDispose(repository) → whether it held the repository, which it lets go: what it told JS of given
+   *  back, every call after refused (GIT_DISPOSED), each call under way ending on its own share. */
+  static Napi::Value bindGitRepositoryDispose(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    GitRepositoryHandle * const handle =
+      info[0].IsExternal() ? info[0].As<Napi::External<GitRepositoryHandle>>().Data() : nullptr;
+    const bool held = handle != nullptr && *handle != nullptr;
+    if (held) {
+      git_report_held_(env, **handle, true);
+      handle->reset();
+    }
+    return Napi::Boolean::New(env, held);
   }
 
   /** gitRepositoryDamagedError(type): the class a call's GitDamage is thrown as, constructed (path, object | null). */
@@ -424,7 +443,8 @@ namespace fast_fs_hash {
       Napi::TypeError::New(env, "GitRepository: not a repository's handle").ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    const auto & programs = (**info[0].As<Napi::External<GitRepositoryHandle>>().Data()).env.programs;
+    const GitRepositoryHandle & handle = *info[0].As<Napi::External<GitRepositoryHandle>>().Data();
+    auto * const programs = handle != nullptr ? handle->env.programs.get() : nullptr;  // none once disposed
     const bool wanted = programs != nullptr && programs->wanted();
     if (wanted) {
       const Napi::Value read = info[1].As<Napi::Function>().Call({});
@@ -441,6 +461,11 @@ namespace fast_fs_hash {
     return info[0].IsExternal() ? Call::refusal(info) : "GitRepository: not a repository's handle";
   }
 
+  /** The repository info[0] holds; null once disposed. */
+  static const GitRepositoryHandle & git_handle_(const Napi::CallbackInfo & info) {
+    return *info[0].As<Napi::External<GitRepositoryHandle>>().Data();
+  }
+
   template <typename Call>
   static Napi::Value bindGitSync(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
@@ -448,12 +473,16 @@ namespace fast_fs_hash {
       Napi::TypeError::New(env, refusal).ThrowAsJavaScriptException();
       return env.Undefined();
     }
+    if (git_handle_(info) == nullptr) {
+      Napi::Error::New(env, GIT_DISPOSED).ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
     AddonData * const addon = AddonData::get(env);
     Call call(info);
     if (env.IsExceptionPending()) [[unlikely]] {
       return env.Undefined();  // reading an argument threw
     }
-    GitRepository & repository = **info[0].As<Napi::External<GitRepositoryHandle>>().Data();
+    GitRepository & repository = *git_handle_(info);
     GitDamage damage;
     {
       const GitDamageScope scope(&damage);
@@ -475,13 +504,15 @@ namespace fast_fs_hash {
       deferred.Reject(Napi::TypeError::New(env, refusal).Value());
       return deferred.Promise();
     }
+    if (git_handle_(info) == nullptr) {
+      deferred.Reject(Napi::Error::New(env, GIT_DISPOSED).Value());
+      return deferred.Promise();
+    }
     Call call(info);
     if (env.IsExceptionPending()) [[unlikely]] {
       return env.Undefined();  // reading an argument threw: no worker, as bindGitSync
     }
-    auto * worker = new GitRepositoryWorker<Call>(
-      env, deferred, *info[0].As<Napi::External<GitRepositoryHandle>>().Data(), std::move(call)
-    );
+    auto * worker = new GitRepositoryWorker<Call>(env, deferred, git_handle_(info), std::move(call));
     worker->Queue();
     return deferred.Promise();
   }
@@ -515,10 +546,20 @@ namespace fast_fs_hash {
     return out;
   }
 
+  /** () → the bytes V8 was told of beside its heap (napi_adjust_external_memory), which process.memoryUsage() does not
+   *  show on Node 26: tests read what a repository tells by it. */
+  static Napi::Value bindExternalMemoryForTests(const Napi::CallbackInfo & info) {
+    int64_t total = 0;
+    napi_adjust_external_memory(info.Env(), 0, &total);
+    return Napi::Number::New(info.Env(), static_cast<double>(total));
+  }
+
   static void git_repository_exports(Napi::Object & exports) {
     exports.Set("gitLimitsForTests", Napi::Function::New(exports.Env(), bindGitLimitsForTests));
+    exports.Set("externalMemoryForTests", Napi::Function::New(exports.Env(), bindExternalMemoryForTests));
     exports.Set("gitRepositoryCreate", Napi::Function::New(exports.Env(), bindGitRepositoryCreate));
     exports.Set("gitRepositoryPrograms", Napi::Function::New(exports.Env(), bindGitRepositoryPrograms));
+    exports.Set("gitRepositoryDispose", Napi::Function::New(exports.Env(), bindGitRepositoryDispose));
     exports.Set("gitRepositoryDamagedError", Napi::Function::New(exports.Env(), bindGitRepositoryDamagedError));
     git_export_<GitInfoCall>(exports, "gitInfo");
     git_export_<GitStatusCall>(exports, "gitStatus");

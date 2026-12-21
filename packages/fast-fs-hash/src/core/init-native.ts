@@ -548,6 +548,8 @@ export interface BindingExportNative {
   /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
    *  filter kept, read, text string, diff held, lines) to a positive integer; the limits in force, in that order. */
   gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
+  /** Tests alone: the bytes V8 was told of beside its heap, what a GitRepository keeps among them. */
+  externalMemoryForTests(this: void): number;
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. `programs`: whether the
    *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. */
   gitRepositoryCreate(
@@ -560,6 +562,9 @@ export interface BindingExportNative {
   /** Whether a call had no answer for want of the environment of a filter's program, which `read` then gives: `true`,
    *  this process's, or the `NAME=value` of each variable. */
   gitRepositoryPrograms(this: void, repository: NativeGitRepository, read: () => true | readonly string[]): boolean;
+  /** Lets the repository go, giving back the memory it reported, and refuses every call after: "GitRepository is
+   *  disposed". Whether it held it: false once disposed. */
+  gitRepositoryDispose(this: void, repository: NativeGitRepository): boolean;
   /** Gives the class every git call fails with where it met a damaged repository: made (path, object | null). */
   gitRepositoryDamagedError(this: void, type: new (path: string, object: string | null) => Error): void;
   /** null where git fails or only git can tell, as every call's answer. */

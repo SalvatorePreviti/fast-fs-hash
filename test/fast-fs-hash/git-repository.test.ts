@@ -23,6 +23,7 @@ import type { GitConfigEntry, GitRepositoryInfo } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
+import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
 import { gitIs } from "./_git-version";
 import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
@@ -1307,5 +1308,92 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
     unlinkSync(alternates);
     expect(askGitSync(dir, ["cat-file", "-e", blob], { env: ENV }).code).not.toBe(0);
     expect(read(kept)).toEqual([null]);
+  });
+});
+
+describe("GitRepository.dispose", () => {
+  const DISPOSED = /^GitRepository is disposed$/;
+
+  it("lets go once, again doing nothing, and every call after throws, an async one rejecting", async () => {
+    const dir = repo();
+    const repository = new GitRepository({ root: dir, env: ENV });
+    expect(repository.statusSync([`${dir}/f.txt`])).toEqual(["modified"]);
+    repository.dispose();
+    repository.dispose();
+    repository[Symbol.dispose]();
+    expect(() => repository.statusSync([`${dir}/f.txt`])).toThrow(DISPOSED);
+    expect(() => repository.infoSync()).toThrow(DISPOSED);
+    expect(() => repository.isIgnoredSync([`${dir}/x`])).toThrow(DISPOSED);
+    expect(() => repository.logSync()).toThrow(DISPOSED);
+    expect(() => repository.clear()).toThrow(DISPOSED);
+    await expect(repository.status([`${dir}/f.txt`])).rejects.toThrow(DISPOSED);
+    await expect(repository.refs(["HEAD"])).rejects.toThrow(DISPOSED);
+    await expect(repository.read(["HEAD"])).rejects.toThrow(DISPOSED);
+  });
+
+  it("ends a call under way with its answer", async () => {
+    const dir = repo();
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const status = repository.status([`${dir}/f.txt`]);
+    const tracked = repository.tracked();
+    repository.dispose();
+    expect(await status).toEqual(["modified"]);
+    expect(await tracked).toEqual(new GitRepository({ root: dir, env: ENV }).trackedSync());
+  });
+});
+
+describe("GitRepository: the memory it tells the GC of", () => {
+  const external = () => binding.externalMemoryForTests();
+
+  /** What `ask` makes the repository keep, told when kept and given back at clear() and dispose(): at least `least`
+   *  bytes. */
+  function told(dir: string, ask: (repository: GitRepository) => unknown, least: number): void {
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const before = external();
+    for (let i = 0; i < 3; ++i) {
+      ask(repository); // kept once read the same twice
+    }
+    const kept = external();
+    expect(kept - before, "told when kept").toBeGreaterThanOrEqual(least);
+    repository.clear();
+    expect(kept - external(), "given back at clear()").toBeGreaterThanOrEqual(least);
+    for (let i = 0; i < 3; ++i) {
+      ask(repository);
+    }
+    const again = external();
+    repository.dispose();
+    expect(again - external(), "given back at dispose()").toBeGreaterThanOrEqual(least);
+  }
+
+  it("tells of the index's parse it keeps", () => {
+    const dir = repo();
+    const blob = git(dir, "hash-object", "-w", "f.txt");
+    const COUNT = 20_000;
+    const lines = Array.from({ length: COUNT }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
+    runGit(dir, ["update-index", "--index-info"], { env: ENV, input: lines });
+    // An entry's record holds a pointer to its name, another to its id and their sizes: 24 bytes at least
+    told(dir, (repository) => repository.statusSync([`${dir}/f.txt`]), COUNT * 24);
+  });
+
+  it("tells of the ignore rules it keeps of each folder", () => {
+    const dir = repo();
+    const COUNT = 2_000;
+    for (let i = 0; i < COUNT; ++i) {
+      put(`${dir}/d${i}/.gitignore`, "*.log\n");
+    }
+    const paths = Array.from({ length: COUNT }, (_, i) => `${dir}/d${i}/x.log`);
+    // A folder's record holds its path's name at least
+    told(dir, (repository) => repository.isIgnoredSync(paths), COUNT * `${dir}/d0`.length);
+  });
+
+  it("tells of the config it keeps", () => {
+    const dir = repo();
+    const COUNT = 2_000;
+    const value = "v".repeat(100);
+    put(
+      `${dir}/.git/config`,
+      `${readFileSync(`${dir}/.git/config`, "utf8")}[many]\n${Array.from({ length: COUNT }, (_, i) => `k${i} = ${value}\n`).join("")}`,
+    );
+    told(dir, (repository) => repository.configSync(), COUNT * value.length);
   });
 });

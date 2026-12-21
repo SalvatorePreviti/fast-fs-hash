@@ -69,8 +69,12 @@ namespace fast_fs_hash {
     mutable std::once_flag parsing;  // of parsed
     mutable std::shared_ptr<const GitIndexTable> parsed;  // GitIndexTable::read's of the whole, once kept
 
-    /** Has the calls after it read keep one parse of its bytes: GitRepository::index keeps the file. */
-    void keep() const noexcept { this->kept_.store(true, std::memory_order_release); }
+    /** Has the calls after it read keep one parse of its bytes: GitRepository::index keeps the file. `held`: the
+     *  repository's count of the bytes it reports, the parse's in it while this lives. */
+    void keep(std::shared_ptr<std::atomic<int64_t>> held) const noexcept {
+      this->held_ = std::move(held);
+      this->kept_.store(true, std::memory_order_release);
+    }
     bool kept() const noexcept { return this->kept_.load(std::memory_order_acquire); }
 
     explicit GitIndexFile(std::string named) : path(std::move(named)) {
@@ -86,8 +90,12 @@ namespace fast_fs_hash {
 #endif
     }
 
+    ~GitIndexFile();
+
    private:
+    friend class GitIndexTable;
     mutable std::atomic<bool> kept_ = false;
+    mutable std::shared_ptr<std::atomic<int64_t>> held_;  // keep()'s, read once kept_ is
   };
 
   /** GitIndexTable's `keep` taking every entry. */
@@ -163,6 +171,14 @@ namespace fast_fs_hash {
 
     /** How many entries the index holds, those `keep` left out too. */
     size_t held() const noexcept { return this->held_; }
+
+    /** About what this holds on the heap: the file's bytes are mapped, not counted. */
+    int64_t heapBytes() const noexcept {
+      return static_cast<int64_t>(
+        sizeof(*this) + (this->entries_.capacity() * sizeof(Entry)) + (this->folders_.capacity() * sizeof(Folder)) +
+        (this->below_.capacity() * sizeof(uint32_t)) + this->blockBytes_
+      );
+    }
 
     /** All `entry` holds but its name. */
     GitIndexEntry fields(const Entry & entry) const noexcept {
@@ -487,6 +503,7 @@ namespace fast_fs_hash {
           return true;
         });
         if (parsed && link.shared.empty() && !table->nameless_) {
+          file.held_->fetch_add(table->heapBytes(), std::memory_order_relaxed);
           file.parsed = std::move(table);  // its names lie in file's bytes or its own blocks
         }
       });
@@ -516,6 +533,7 @@ namespace fast_fs_hash {
       if (this->roomLeft_ < size) {
         static constexpr size_t BLOCK = 64 * 1024;
         this->roomLeft_ = std::max(size, BLOCK);
+        this->blockBytes_ += this->roomLeft_;
         this->room_ = this->blocks_.emplace_back(new char[this->roomLeft_]).get();
       }
       char * const at = this->room_;
@@ -693,9 +711,16 @@ namespace fast_fs_hash {
     std::vector<Folder> folders_;  // each before those below it
     std::vector<uint32_t> below_;  // the folders directly below each, together
     std::vector<std::unique_ptr<char[]>> blocks_;  // the names no file holds whole
+    size_t blockBytes_ = 0;  // of blocks_
     char * room_ = nullptr;
     size_t roomLeft_ = 0;
   };
+
+  inline GitIndexFile::~GitIndexFile() {
+    if (this->parsed != nullptr) {
+      this->held_->fetch_sub(this->parsed->heapBytes(), std::memory_order_relaxed);
+    }
+  }
 
 }  // namespace fast_fs_hash
 

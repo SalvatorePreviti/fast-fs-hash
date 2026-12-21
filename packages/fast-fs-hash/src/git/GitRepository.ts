@@ -51,6 +51,7 @@ import type {
 const {
   gitRepositoryCreate,
   gitRepositoryDamagedError,
+  gitRepositoryDispose,
   gitRepositoryPrograms,
   gitAheadBehind,
   gitAheadBehindSync,
@@ -454,11 +455,30 @@ export class GitRepository {
   /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
    *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and
    *  `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what
-   *  they have. */
+   *  they have; the memory of what was read is given back at once.
+   *  @throws Error "GitRepository is disposed" after {@link dispose}. */
   public clear(): void {
-    this.#env = gitRepositoryEnv(this.#variables ?? process.env);
+    const env = gitRepositoryEnv(this.#variables ?? process.env);
+    if (!gitRepositoryDispose(this.#native)) {
+      throw new Error("GitRepository is disposed");
+    }
+    this.#env = env;
     this.#native = this.#create();
     this.#given = false;
+  }
+
+  /**
+   * Lets go of all that was read, the memory it holds given back at once rather than when the object is collected.
+   * Calls under way end with their answers; every call after throws (an async one rejects) `Error("GitRepository is
+   * disposed")`. Calling it again does nothing.
+   */
+  public dispose(): void {
+    gitRepositoryDispose(this.#native);
+  }
+
+  /** {@link dispose}, for `using`. */
+  public [Symbol.dispose](): void {
+    this.dispose();
   }
 
   #create(): NativeGitRepository {

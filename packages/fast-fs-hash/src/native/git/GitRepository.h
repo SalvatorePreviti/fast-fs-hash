@@ -383,8 +383,8 @@ namespace fast_fs_hash {
       return packs;
     }
 
-    /** The change in the bytes kept with the packs (GitKeptParses) since the last time it was asked, which JS is told
-     *  of; JS's thread alone asks. `last`: none after, as the handle is gone, and all it told given back. */
+    /** The change in the bytes kept (held_) since the last time it was asked, which JS is told of; JS's thread alone
+     *  asks. `last`: none after, as the handle is disposed or gone, and all it told given back. */
     int64_t heldChange(bool last = false) noexcept {
       if (this->told_ < 0) {
         return 0;
@@ -416,7 +416,7 @@ namespace fast_fs_hash {
       const uint64_t seen = std::exchange(this->indexSeen_, git_stamp_key_(0, file->stamp));
       dropped = std::exchange(this->index_, seen == this->indexSeen_ && file->bytes.size() != 0 ? file : nullptr);
       if (this->index_ == file) {
-        file->keep();
+        file->keep(this->held_);
       }
       return file;
 #endif
@@ -464,6 +464,7 @@ namespace fast_fs_hash {
     struct Slot {
       std::shared_ptr<const Part> part;
       bool read = false;
+      int64_t bytes = 0;  // bytesOf_ part, counted in held_
     };
 
     /** What `slot` holds while that is this call's, as `fits` says, and the disk answers as when it was read; else what
@@ -486,10 +487,27 @@ namespace fast_fs_hash {
       std::shared_ptr<const Part> part = read();
       slot.part = !this->revalidate || kept_(part) ? part : nullptr;
       slot.read = true;
+      const int64_t bytes = slot.part == nullptr ? 0 : bytesOf_(*slot.part);
+      this->held_->fetch_add(bytes - std::exchange(slot.bytes, bytes), std::memory_order_relaxed);
       return part;
     }
 
     static bool kept_(const std::shared_ptr<const GitPlace> & place) noexcept { return place != nullptr; }
+
+    /** About what a kept part holds on the heap: a place's few paths by its size; settings by their config's entries,
+     *  with the settings they lead to. Their ignore records count themselves (GitIgnoreRules). */
+    static int64_t bytesOf_(const GitPlace & /*place*/) noexcept { return sizeof(GitPlace); }
+    static int64_t bytesOf_(const GitSettings & settings) noexcept {
+      size_t bytes = sizeof(GitSettings) + (settings.entries.list.capacity() * sizeof(GitConfigEntry));
+      for (const auto & [key, value] : settings.entries.list) {
+        bytes += key.size() + (value ? value->size() : 0);
+      }
+      int64_t led = 0;
+      for (const GitSettings * const other : {settings.entered.get(), settings.diffed.get()}) {
+        led += other != nullptr ? bytesOf_(*other) : 0;
+      }
+      return static_cast<int64_t>(bytes) + led;
+    }
     static bool kept_(const std::shared_ptr<const GitSettings> & settings) noexcept {
       return !settings->entries.failed && (settings->entered == nullptr || !settings->entered->entries.failed);
     }
@@ -588,7 +606,7 @@ namespace fast_fs_hash {
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
         settings->spelled = this->spell_(settings->top, settings->composed, *settings, settings->reads);
         settings->rules = std::make_shared<GitIgnoreRules>(
-          settings->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
+          settings->xdgGit, settings->spelled, place.commonDir, config, this->revalidate, this->held_
         );
         if (settings->entered != nullptr) [[unlikely]] {
           settings->diffed = this->diffed_(*settings);
@@ -606,7 +624,7 @@ namespace fast_fs_hash {
       diffed->apart = false;
       diffed->entered = nullptr;
       diffed->rules = std::make_shared<GitIgnoreRules>(
-        diffed->xdgGit, diffed->spelled, diffed->place->commonDir, diffed->config, this->revalidate
+        diffed->xdgGit, diffed->spelled, diffed->place->commonDir, diffed->config, this->revalidate, this->held_
       );
       return diffed;
     }
@@ -979,7 +997,8 @@ namespace fast_fs_hash {
     std::mutex packsMutex_;  // the two below
     std::shared_ptr<const GitPackSet> packs_;
     uint64_t packsSeen_ = 0;  // key() of the last set listed
-    std::shared_ptr<std::atomic<int64_t>> held_ = std::make_shared<std::atomic<int64_t>>(0);  // GitPackSet::keep's
+    // About the heap bytes of every part kept: the slots', the index parse's, the ignore records', GitPackSet::keep's
+    std::shared_ptr<std::atomic<int64_t>> held_ = std::make_shared<std::atomic<int64_t>>(0);
     int64_t told_ = 0;  // of held_, to JS: heldChange()'s
   };
 
