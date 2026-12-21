@@ -1491,6 +1491,25 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches, repo)).toEqual(["create a.log", "update .gitignore"]);
     });
 
+    it("checks a top's .gitignore again once setPaths() leaves the top uncovered", async () => {
+      const dir = freshDir();
+      const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };
+      files(dir, { "a/repo/.git/": "", "a/repo/.gitignore": "*.log\n", "a/repo/x.log": "x", "b/": "" });
+      const { w, batches } = collect(opts({ paths: join(dir, "a"), gitignore: true, env }));
+      await w.start().flush();
+      expect(w.isIgnored(join(dir, "a/repo/x.log"))).toBe(true);
+
+      w.setPaths([join(dir, "b")]);
+      await written(dir, { "a/repo/.gitignore": "*.tmp\n*.bak\n" });
+      w.setPaths([join(dir, "a")]);
+      await w.flush();
+      expect(w.isIgnored(join(dir, "a/repo/x.log"))).toBe(false);
+      const before = batches.length;
+      await written(dir, { "a/repo/x.log": "x2" });
+
+      expect(relEvents(batches.slice(before), dir)).toEqual(["update a/repo/x.log"]);
+    });
+
     it("judges every repository reading one global excludes file again once it changes", async () => {
       const dir = freshDir();
       const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };

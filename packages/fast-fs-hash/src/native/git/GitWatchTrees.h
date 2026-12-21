@@ -470,12 +470,27 @@ namespace fast_fs_hash {
           if (seen.contains(path)) {
             continue;  // a root's parent, its files checked above
           }
-          // A walk listed it, no root's parent: an event reports its .gitignore, unless a walk judged that ignored
-          const bool watched = !state.topUnseen && !this->unwatchedGitignores_.contains(path);
+          // A walk listed it and a root covers it now, no root's parent: an event reports its .gitignore, unless a walk
+          // judged that ignored
+          const bool watched = !state.topUnseen && !this->unwatchedGitignores_.contains(path) &&
+            std::ranges::any_of(treeRoots, [&path](const std::string & root) {
+              return watch_root_covers(root, path);
+            });
           filesOf(path, state, watched ? watch_child_path(path, ".gitignore") : std::string());
         }
-        for (const auto & [path, shared] : this->shared_) {
-          checks.push_back(Check{.path = path, .was = shared.stamp, .kind = Kind::EXCLUDES});
+        for (auto it = this->shared_.begin(); it != this->shared_.end();) {
+          // Its readers still: tops whose files read it (the same rules; none read alike when it gave none)
+          std::erase_if(it->second.tops, [&](const std::string & top) {
+            const auto found = this->folders_.find(top);
+            return found == this->folders_.end() || found->second.isTop != 1 || found->second.held.files == nullptr ||
+              found->second.held.files->excludesFile != it->second.read.rules;
+          });
+          if (it->second.tops.empty()) {
+            it = this->shared_.erase(it);
+            continue;
+          }
+          checks.push_back(Check{.path = it->first, .was = it->second.stamp, .kind = Kind::EXCLUDES});
+          ++it;
         }
       }
       const GitRootTrees::Held moved = this->rootTops_.moved(held);
