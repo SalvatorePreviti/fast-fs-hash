@@ -250,7 +250,9 @@ namespace fast_fs_hash {
       return mode == GIT_MODE_FOLDER || (!folders.empty() && folders.contains(std::string(file)));
     };
     const std::string indexPath = repository.indexFile(*settings);
-    if (indexPath.empty() || !index.read(indexPath, settings->place->gitDir, settings->oidSize(), keep)) {
+    if (
+      indexPath.empty() || !index.read(repository.index(indexPath), settings->place->gitDir, settings->oidSize(), keep)
+    ) {
       return;
     }
     GitIndexObjects objects(repository, settings);

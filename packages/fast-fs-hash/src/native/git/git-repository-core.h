@@ -87,11 +87,11 @@ namespace fast_fs_hash {
 
     /** Reads the index (GitRepository::indexFile), once; false when it cannot be read whole, or without a work tree for
      *  a command that `enters` it. */
-    bool readIndex(const GitRepository & repository, const std::string & named, bool enters = true) {
+    bool readIndex(GitRepository & repository, const std::string & named, bool enters = true) {
       if (!this->indexRead_) {
         const std::string path = repository.indexFile(*this->settings, named, enters);
         this->indexRead_ = !path.empty() && (!enters || !this->settings->top.empty()) &&
-          this->index.read(path, this->settings->place->gitDir, this->oidSize);
+          this->index.read(repository.index(path), this->settings->place->gitDir, this->oidSize);
       }
       return this->indexRead_;
     }

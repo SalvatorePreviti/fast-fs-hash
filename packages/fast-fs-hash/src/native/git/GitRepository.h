@@ -10,6 +10,7 @@
 #include "git/GitIgnoreRules.h"
 #include "git/git-asked-paths.h"
 #include "git/git-commit-graph-core.h"
+#include "git/git-index-core.h"
 #include "git/git-config-files.h"
 #include "git/git-owner.h"
 #include "git/git-files.h"
@@ -276,8 +277,8 @@ namespace fast_fs_hash {
     }
 
     /** The commit-graph of the objects `folders` (GitCommitGraph::open), kept for the calls after: taken again while
-     *  each file it looked at is as it was, or always where nothing is revalidated. On Windows each call maps its own,
-     * as a file mapped there cannot be replaced or deleted, and git replaces them. */
+     *  each file it looked at is as it was, whatever `revalidate` says, as the objects are read at each call. On
+     * Windows each call maps its own, as a file mapped there cannot be replaced or deleted, and git replaces them. */
     std::shared_ptr<const GitCommitGraph> commitGraph(const std::vector<std::string> & folders, size_t oidSize) {
 #ifndef _WIN32
       std::shared_ptr<const GitCommitGraph> kept;
@@ -285,7 +286,7 @@ namespace fast_fs_hash {
         const std::scoped_lock lock(this->commitGraphMutex_);
         kept = this->commitGraph_;
       }
-      if (kept != nullptr && (this->revalidate ? kept->same(folders, oidSize) : kept->opened(folders, oidSize))) {
+      if (kept != nullptr && kept->same(folders, oidSize)) {
         return kept;
       }
 #endif
@@ -296,6 +297,29 @@ namespace fast_fs_hash {
       this->commitGraph_ = graph;
 #endif
       return graph;
+    }
+
+    /** The index at `path`, indexFile()'s, kept for the calls after while the file is as it was, whatever `revalidate`
+     *  says, as the index is read at each call. On Windows each call reads its own (GitIndexBytes). */
+    std::shared_ptr<const GitIndexFile> index(const std::string & path) {
+#ifndef _WIN32
+      std::shared_ptr<const GitIndexFile> kept;
+      {
+        const std::scoped_lock lock(this->indexMutex_);
+        kept = this->index_;
+      }
+      if (kept != nullptr && kept->path == path && git_stamp_(path, false) == kept->stamp) {
+        return kept;
+      }
+#endif
+      auto file = std::make_shared<const GitIndexFile>(path);
+#ifndef _WIN32
+      if (file->bytes.size() != 0) {
+        const std::scoped_lock lock(this->indexMutex_);
+        this->index_ = file;
+      }
+#endif
+      return file;
     }
 
     /** spell_ of `top` for one call, its reads its own. */
@@ -837,6 +861,8 @@ namespace fast_fs_hash {
     GitFileStamp unreplacing_;
     std::mutex commitGraphMutex_;  // commitGraph_
     std::shared_ptr<const GitCommitGraph> commitGraph_;
+    std::mutex indexMutex_;  // index_
+    std::shared_ptr<const GitIndexFile> index_;
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */

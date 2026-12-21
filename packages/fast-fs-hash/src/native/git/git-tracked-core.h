@@ -123,7 +123,7 @@ namespace fast_fs_hash {
     const std::string path = repository.indexFile(*settings, options.indexFile, false);
     const size_t oidSize = settings->oidSize();
     GitIndexTable index;
-    if (path.empty() || !index.read(path, settings->place->gitDir, oidSize)) {
+    if (path.empty() || !index.read(repository.index(path), settings->place->gitDir, oidSize)) {
       return false;
     }
     GitIndexObjects objects(repository, settings);

@@ -1141,3 +1141,32 @@ it.each([
   expect(repository.diffSync()).toBeNull();
   expect(await repository.status([`${dir}/z`])).toEqual(["unknown"]);
 });
+
+describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => {
+  it("reads the index as it is at each call: added, removed, reset, written in place", async () => {
+    const dir = cases.repo({ a: "1\n", b: "2\n" }, ...init);
+    const kept = cases.repository(dir); // asked after each change, beside a new one that keeps nothing
+    const names = ["a", "b"];
+    const step = async (states: Record<string, GitFileStatus>) => {
+      await cases.expectStates(dir, states);
+      expect(kept.statusSync(names.map((name) => `${dir}/${name}`))).toEqual(names.map((name) => states[name]));
+      expect(kept.trackedSync({ stage: true })).toEqual(cases.repository(dir).trackedSync({ stage: true }));
+    };
+    await step({ a: "clean", b: "clean" });
+    cases.puts(dir, { a: "3\n" });
+    await step({ a: "modified", b: "clean" });
+    cases.git(dir, "add", "a");
+    await step({ a: "clean", b: "clean" });
+    cases.git(dir, "rm", "-q", "--cached", "b");
+    await step({ a: "clean", b: "untracked" });
+    cases.git(dir, "reset", "-q");
+    await step({ a: "modified", b: "clean" });
+    cases.git(dir, "checkout", "-q", "--", "a");
+    utimesSync(`${dir}/a`, PAST, PAST);
+    cases.git(dir, "update-index", "-q", "--refresh");
+    await step({ a: "clean", b: "clean" });
+    setFirstIndexedSize(`${dir}/.git/index`, 99); // in place: the same file, the size of "a" as no file has it
+    expect(cases.git(dir, "--no-optional-locks", "diff-files", "--name-only")).toBe("a");
+    expect(kept.statusSync([`${dir}/a`])).toEqual(["modified"]);
+  });
+});

@@ -1317,7 +1317,7 @@ namespace fast_fs_hash {
       return wanted.contains(GitStatusPath{name, GitStatusPathHash::join(lastHash, file)});
     };
     GitIndexTable index;
-    if (indexPath.empty() || !index.read(indexPath, gitDir, oidSize, asked)) {
+    if (indexPath.empty() || !index.read(repository.index(indexPath), gitDir, oidSize, asked)) {
       return;  // an index it cannot read: unknown
     }
     const bool indexAbsent = index.held() == 0;
