@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -373,15 +373,27 @@ describe("a blob past the size whose start is read alone", () => {
     expect(await cases.expectDiff(dir, { from: link, to: file, format: "hunks" })).not.toBeNull();
   });
 
-  // git status hashes a file against the id its index names; git diff reads a blob through its replacement
+  // git status hashes a file against the id its index names, as git diff does only where the stat is the index's, in
+  // whole seconds, and may be racy; else git diff reads the blob through its replacement
   it("holds a file against its index's id, and reads a side through its replacement, as git", async () => {
     const dir = cases.repo({ same: text(), side: text(1, "s") });
     const from = cases.commit(dir);
     const id = cases.git(dir, "rev-parse", `${from}:same`);
     cases.git(dir, "replace", id, cases.blob(dir, text(0)));
+    cases.git(dir, "config", "core.trustctime", "false");
+    const mtime = statSync(`${dir}/same`).mtime;
     cases.puts(dir, { same: text() });
-    await cases.expectStates(dir, { same: "clean" });
-    await cases.expectDiff(dir, { format: "name-status" });
+    for (const [at, state, diff] of [
+      [mtime, "clean", ""],
+      [new Date(mtime.getTime() + 5000), "modified", "M\0same\0"],
+    ] as const) {
+      utimesSync(`${dir}/same`, at, at);
+      utimesSync(`${dir}/.git/index`, mtime, mtime);
+      await cases.expectStates(dir, { same: state });
+      expect(await cases.expectDiff(dir, { format: "name-status" })).toBe(diff);
+      expect(cases.git(dir, "--no-optional-locks", "status", "--porcelain")).toBe("");
+      expect(cases.repository(dir).changesSync()?.toString()).toBe("");
+    }
     cases.puts(dir, { side: text(9, "c") });
     const to = cases.commit(dir);
     cases.git(dir, "replace", cases.git(dir, "rev-parse", `${from}:side`), cases.blob(dir, text(5, NUL)));
