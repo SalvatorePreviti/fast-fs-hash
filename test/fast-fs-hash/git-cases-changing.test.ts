@@ -1,4 +1,4 @@
-import { appendFileSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -61,6 +61,17 @@ describe("GitRepository, a file of the stat its index entry has", () => {
     const paths = names.map((name) => `${dir}/${name}`);
     expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "clean", "unknown"]);
     expect(await cases.repository(dir).status(paths)).toEqual(["unknown", "clean", "unknown"]);
+    // one git cannot open is changed, the threshold never asked (ce_compare_data opens it first)
+    if (process.platform !== "win32") {
+      chmodSync(`${dir}/a`, 0);
+      try {
+        expect((await cases.ask(dir, [...status, "--", "a"], unlocked))?.toString()).toBe(" M a\0");
+        expect(cases.repository(dir).statusSync([paths[0]!])).toEqual(["modified"]);
+        expect(await cases.repository(dir).status([paths[0]!])).toEqual(["modified"]);
+      } finally {
+        chmodSync(`${dir}/a`, 0o644);
+      }
+    }
   });
 });
 
