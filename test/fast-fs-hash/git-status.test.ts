@@ -1383,6 +1383,30 @@ describe("GitRepository.status", () => {
     );
   });
 
+  it.each(["sha1", "sha256"])("tells a touched file from its %s blob whatever its size", (format) => {
+    const dir = repo({ "a.txt": "1" }, [`--object-format=${format}`]);
+    // Every length of a last block, one and two blocks of padding, and reads of 64 KiB ending in and out of a block.
+    const sizes = [...Array.from({ length: 200 }, (_, size) => size), 65_463, 65_536, 65_537, 131_072, 200_001];
+    const names = sizes.map((size) => {
+      const bytes = Buffer.from(Array.from({ length: size }, (_, i) => ((i * 2_654_435_761) >>> 24) ^ (size & 255)));
+      writeFileSync(join(dir, `f${size}`), bytes);
+      return `f${size}`;
+    });
+    git(dir, "add", "-A");
+    const touch = () => names.forEach((name) => utimesSync(join(dir, name), PAST, PAST));
+    touch();
+    expect(statuses(dir, names)).toEqual(Object.fromEntries(names.map((name) => [name, "clean"])));
+    for (const name of names.slice(1)) {
+      const bytes = readFileSync(join(dir, name));
+      bytes[bytes.length - 1]! ^= 1;
+      writeFileSync(join(dir, name), bytes);
+    }
+    touch();
+    expect(statuses(dir, names)).toEqual(
+      Object.fromEntries(names.map((name) => [name, name === "f0" ? "clean" : "modified"])),
+    );
+  });
+
   it.each<[string, () => string, noIndex?: true]>([
     ["a SHA-256 repository", () => repo({ "kept.txt": "1" }, ["--object-format=sha256"])],
     [
