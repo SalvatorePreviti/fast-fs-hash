@@ -307,10 +307,12 @@ function diffFilter(filter: string): string {
  * reads (an alternate's too) is not as git wrote it: an object whose file or pack entry is there but does not read, a
  * pack or its `.idx` that does not parse (an object looked for and not found then names the `.idx`), a commit-graph
  * whose commit has a parent outside it, an index that is empty or does not parse, or a split index whose shared file is
- * gone or does not parse. Such a repository is
- * damaged; this library gives no answer for it, where git fails or answers in part. Repair it with git (`git fsck`
- * tells what is wrong) and ask again. An object that is missing is no damage: the method answers `null` as its doc
- * says, and so does a file that cannot be opened now (a permission, too many open files).
+ * gone or does not parse; or where an object a tree, commit, tag or the index names is gone from a store that holds
+ * every object git finds (`path` the objects folder), is not of the type named, or is a tree, commit or tag whose bytes
+ * do not parse. Such a repository is damaged; this library gives no answer for it, where git fails or answers in part.
+ * Repair it with git (`git fsck` tells what is wrong) and ask again. An object named by its id or a ref that is missing
+ * is no damage: the method answers `null` as its doc says, and so does a file that cannot be opened now (a
+ * permission, too many open files), or an object a partial clone may fetch, or one replace refs lead to.
  */
 export class GitRepositoryDamagedError extends Error {
   /** `"EDAMAGED"`. */

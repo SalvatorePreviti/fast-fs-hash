@@ -951,7 +951,7 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     expect(await log(merge, "a-blob")).toBeNull();
   });
 
-  it("fail at a commit whose parent git read first as a blob, in a store that replaces nothing", async () => {
+  it("throw GitRepositoryDamagedError at a commit whose parent is a blob, in a store that replaces nothing", async () => {
     const repo = made(init);
     const { dir, ids } = repo;
     const repository = cases.repository(dir);
@@ -966,8 +966,12 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     const who = "a <a@a> 1700000000 +0000";
     const text = `tree ${tree}\nparent ${blob}\nauthor ${who}\ncommitter ${who}\n\nc\n`;
     const c = cases.gitIn(dir, text, "hash-object", "-t", "commit", "--literally", "-w", "--stdin");
-    expect(await log(ids[1]!, c)).toEqual([ids[1], ids[0]]);
+    // git passes over it where it is uninteresting
+    expect((await cases.ask(dir, ["log", "--format=%H", ids[1]!, `^${c}`]))?.toString()).toBe(`${ids[1]}\n${ids[0]}\n`);
+    const damaged = expect.objectContaining({ code: "EDAMAGED", object: blob });
+    expect(() => repository.logSync({ from: ids[1]!, not: c })).toThrow(damaged);
     expect(await log([blob, ids[1]!], c)).toBeNull();
+    expect(await log(ids[1]!, ids[0]!)).toEqual([ids[1]]);
   });
   it("read the parents of the first commit git's walk takes, and of the uninteresting ones of its date", async () => {
     const repo = made(init);
@@ -1041,7 +1045,7 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     expect(await log(["HEAD", tree])).toBeNull();
   });
 
-  it("fail at a commit whose tree git holds as a commit, another having named it a parent", async () => {
+  it("fail at a commit whose tree git holds as a commit, another having named it a parent, a tree read as one damage", async () => {
     const repo = made(init);
     const { dir, ids } = repo;
     const repository = cases.repository(dir);
@@ -1059,7 +1063,10 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     const x2 = commit(t0, x, "x2");
     const y = commit(t0, t, "y");
     expect(await log(x2, y)).toBeNull();
-    expect(await log(ids[0]!, y)).toEqual([ids[0]]);
+    // y's parent is a tree: damage where the walk reads it, where git passes over it
+    expect((await cases.ask(dir, ["log", "--format=%H", ids[0]!, `^${y}`]))?.toString()).toBe(`${ids[0]}\n`);
+    const damaged = expect.objectContaining({ code: "EDAMAGED", object: t });
+    expect(() => repository.logSync({ from: ids[0]!, not: y })).toThrow(damaged);
   });
 
   it("take a commit whose tree is a graph commit git has yet to look up", async () => {

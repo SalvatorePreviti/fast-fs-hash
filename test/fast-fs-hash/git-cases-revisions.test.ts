@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
@@ -843,28 +844,32 @@ describe("GitRepository's revisions by a message", () => {
     cases.git(dir, "config", "remote.origin.url", join(dir, "nowhere"));
   }
 
-  it.runIf(isSystems)("passes over a ref that leads to no commit, as git does once it said so", async () => {
-    const { dir, ids } = spoken();
-    const missing = "1".repeat(40);
-    const write = (type: string, text: string) =>
-      cases.gitIn(dir, text, "hash-object", "-t", type, "-w", "--literally", "--stdin").trim();
-    const tag = (type: string, object: string) =>
-      write("tag", `object ${object}\ntype ${type}\ntag t\ntagger a <a@x> 1 +0000\n\nt\n`);
-    const refs = {
-      commit: tag("commit", missing),
-      tag: tag("tag", missing),
-      tree: tag("tree", missing),
-      blob: tag("commit", write("blob", "b\n")),
-    };
-    for (const [name, id] of Object.entries(refs)) {
-      cases.git(dir, "update-ref", `refs/tags/broken-${name}`, id);
-    }
-    cases.git(dir, "update-ref", "refs/tags/gone", ids.side!);
-    rmSync(join(dir, ".git", "objects", ids.side!.slice(0, 2), ids.side!.slice(2)));
-    expect(await expectRevisions(dir, [":/fix", ":/first"])).toEqual([ids.merge, ids.root]);
-    promised(dir); // where git may fetch what is missing, only it can tell
-    expect(cases.repository(dir).resolveSync([":/fix"])).toEqual([undefined]);
-  });
+  it.runIf(isSystems)(
+    "throws GitRepositoryDamagedError at a ref that leads to no object, where git passes over it once it said so",
+    async () => {
+      const { dir, ids } = spoken();
+      const missing = "1".repeat(40);
+      const write = (type: string, text: string) =>
+        cases.gitIn(dir, text, "hash-object", "-t", type, "-w", "--literally", "--stdin").trim();
+      const tag = (type: string, object: string) =>
+        write("tag", `object ${object}\ntype ${type}\ntag t\ntagger a <a@x> 1 +0000\n\nt\n`);
+      const refs = {
+        commit: tag("commit", missing),
+        tag: tag("tag", missing),
+        tree: tag("tree", missing),
+        blob: tag("commit", write("blob", "b\n")),
+      };
+      for (const [name, id] of Object.entries(refs)) {
+        cases.git(dir, "update-ref", `refs/tags/broken-${name}`, id);
+      }
+      cases.git(dir, "update-ref", "refs/tags/gone", ids.side!);
+      rmSync(join(dir, ".git", "objects", ids.side!.slice(0, 2), ids.side!.slice(2)));
+      expect((await cases.ask(dir, ["rev-parse", ":/fix"]))?.toString().trim()).toBe(ids.merge);
+      expect(() => cases.repository(dir).resolveSync([":/fix"])).toThrow(GitRepositoryDamagedError);
+      promised(dir); // where git may fetch what is missing, only it can tell
+      expect(cases.repository(dir).resolveSync([":/fix"])).toEqual([undefined]);
+    },
+  );
 
   it.runIf(isSystems).each([
     ["one file", [], "commit-graph"],
@@ -899,8 +904,9 @@ describe("GitRepository's revisions by a message", () => {
     for (const name of ["right", "side"]) {
       rmSync(join(dir, ".git", "objects", ids[name]!.slice(0, 2), ids[name]!.slice(2)));
     }
-    // a repository with gone objects is damaged, and git is no measure of it: the kept one answers as a new one
-    expect(kept.resolveSync(revisions)).toEqual(cases.repository(dir).resolveSync(revisions));
+    // a repository with gone objects is damaged: the kept one tells it as a new one
+    expect(() => kept.resolveSync(revisions)).toThrow(GitRepositoryDamagedError);
+    expect(() => cases.repository(dir).resolveSync(revisions)).toThrow(GitRepositoryDamagedError);
   });
 
   it.skipIf(isSystems)("has no answer for a special character where git brings its own engine", () => {

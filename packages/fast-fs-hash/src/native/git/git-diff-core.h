@@ -599,7 +599,11 @@ namespace fast_fs_hash {
       GitObjectStore & store = *this->objects_.store;
       const uint8_t * const oid = to ? record.to : record.from;
       const std::scoped_lock lock(this->store_);
-      return sizeOnly ? store.readSize(oid, object) : store.read(oid, object);
+      if (sizeOnly ? store.readSize(oid, object) : store.read(oid, object)) [[likely]] {
+        return true;
+      }
+      store.lost(oid, false);
+      return false;
     }
 
     /** Whether git hashes the side's file first where it reads it in place of the blob, failing there. */
@@ -977,7 +981,11 @@ namespace fast_fs_hash {
       if (got != GitOwnRead::MOVED) {
         return got == GitOwnRead::READ;
       }
-      return sizeOnly ? store.readSize(oid, blob) : store.read(oid, blob);
+      if (sizeOnly ? store.readSize(oid, blob) : store.read(oid, blob)) [[likely]] {
+        return true;
+      }
+      store.lost(oid, false);
+      return false;
     };
     return !GitRenames::pairs(changes, options.detect) ||
       (git_diff_own_(repository, objects, options, changes) &&
@@ -1127,6 +1135,7 @@ namespace fast_fs_hash {
       Kind kind = Kind::NOTHING;
       bool has = false;  // item is one
       GitObject object;
+      std::array<uint8_t, GIT_OID_MAX> oid;  // of a TREE's object
       const uint8_t * at = nullptr;
       const uint8_t * end = nullptr;
       uint32_t low = 0;
@@ -1164,6 +1173,7 @@ namespace fast_fs_hash {
         return false;
       }
       if (!options.fromNothing) {
+        std::memcpy(first.from.oid.data(), from, this->store_->oidSize());
         setTree_(first.from);
       }
       bool same = false;
@@ -1184,6 +1194,7 @@ namespace fast_fs_hash {
         if (!readTree(options.to, first.to.object, to)) {
           return false;
         }
+        std::memcpy(first.to.oid.data(), to, this->store_->oidSize());
         setTree_(first.to);
         same = this->sameOid_(from, to);
       }
@@ -1269,6 +1280,7 @@ namespace fast_fs_hash {
           GitTreeEntry entry;
           if (side.has) {
             if (!git_next_tree_entry_(side.at, side.end, this->store_->oidSize(), entry)) [[unlikely]] {
+              this->store_->unparsed(side.oid.data());
               return false;
             }
             side.item.name = entry.name;
@@ -1375,8 +1387,7 @@ namespace fast_fs_hash {
         side.folder = item.folder;
         return true;
       }
-      uint8_t tree[GIT_OID_MAX];
-      if (!this->store_->readTree(item.oid, side.object, tree, false)) {
+      if (!this->store_->readTree(item.oid, side.object, side.oid.data(), false, true)) {
         return false;
       }
       setTree_(side);

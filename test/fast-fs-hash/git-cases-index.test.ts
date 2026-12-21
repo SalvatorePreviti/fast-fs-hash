@@ -269,14 +269,13 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
 
     const loose = `${dir}/.git/objects/${out.slice(0, 2)}/${out.slice(2)}`;
     rmSync(loose, { force: true });
-    // git lists the rest, its error on stderr alone
-    const rest = names.slice("far/z\0".length);
-    expect(await cases.expectTracked(dir)).toEqual(rest.split("\0").slice(0, -1));
-    expect(await cases.expectTracked(dir, { folders: ["far", "top"] })).toEqual(["top"]);
-    expect(all()).toEqual([rest, "unknown", "clean"]);
+    // a tree the index names that is gone is damage, where git lists the rest, its error on stderr alone
+    const damaged = expect.objectContaining({ code: "EDAMAGED", object: out });
+    expect(() => cases.repository(dir).trackedSync()).toThrow(damaged);
+    expect(() => cases.repository(dir).statusSync([`${dir}/far/z`])).toThrow(damaged);
     expect(await cases.expectTracked(dir, { folders: ["p"] })).toEqual(["p/a/1", "p/a/b/2", "p/f", "p/in/x", "p/z/3"]);
-    const paths = ["far/z", "p/a/1", "p/a/b/2"].map((name) => `${dir}/${name}`);
-    expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "clean", "clean"]);
+    const paths = ["p/a/1", "p/a/b/2"].map((name) => `${dir}/${name}`);
+    expect(cases.repository(dir).statusSync(paths)).toEqual(["clean", "clean"]);
   });
 
   it("ends at a folder whose tree is replaced by one that holds it twice", async () => {
@@ -334,7 +333,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
   });
 
   it.each(["gone", "damaged", "damaged at its start"])(
-    "tells a folder whose tree is %s, and those beside it",
+    "throws GitRepositoryDamagedError for a folder whose tree is %s, and answers of those beside it alone",
     async (kind) => {
       const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
       const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
@@ -348,14 +347,14 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
         writeFileSync(loose, deflateSync(Buffer.concat([Buffer.from(`tree ${bytes.length}\0`), bytes])));
       }
       const repository = cases.repository(dir);
+      const damaged = expect.objectContaining({ code: "EDAMAGED", object: tree });
       const paths = [...names, "far/b/1", "far/b"].map((name) => `${dir}/${name}`);
-      expect(repository.statusSync(paths)).toEqual(["clean", "unknown", "clean", "clean", "unknown", "tracked"]);
+      expect(() => repository.statusSync(paths)).toThrow(damaged);
       // git ends the folder held as one entry at a tree that is not there, and fails at one damaged
-      expect(await cases.expectTracked(dir)).toEqual(kind === "gone" ? ["far/a/1", "in/x"] : []);
+      expect(() => repository.trackedSync()).toThrow(damaged);
+      expect((await cases.ask(dir, ["ls-files"])) === null).toBe(kind !== "gone");
       // Unlike git (named on tracked), which reads all of far and ends it at far/b or fails, we read only the
       // trees on the way to a name asked
-      const ends = kind === "gone" ? "" : null;
-      expect((await cases.ask(dir, ["ls-files", "-z", "--", "far/z"]))?.toString() ?? null).toBe(ends);
       expect(repository.trackedSync({ pathspecs: ["far/z"] })?.toString()).toBe("far/z\0");
       expect(repository.trackedSync({ folders: ["far/z"] })?.toString()).toBe("far/z\0");
       const before = (await cases.ask(dir, ["ls-files", "-z", "--", "far/a", "in"]))?.toString() ?? null;
@@ -448,11 +447,12 @@ describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_na
     stages([base!, 1], [theirs!, 3]);
     expect(await cases.expectAttributes(dir, names)).toEqual(near);
 
-    // Where the blob is gone git takes no line; a repository that lacks one is git's to judge.
+    // A blob the index names that is gone is damage, where git takes no line
     stages([ours!, 0]);
     rmSync(`${dir}/.git/objects/${ours!.slice(0, 2)}/${ours!.slice(2)}`, { force: true });
     const asked = ["a/x", "a/b/y", "t"].map((name) => `${dir}/${name}`);
-    expect(cases.repository(dir).attributeSync(asked, "k")).toEqual([null, "disk", "top"]);
+    const damaged = expect.objectContaining({ code: "EDAMAGED", object: ours });
+    expect(() => cases.repository(dir).attributeSync(asked, "k")).toThrow(damaged);
   });
 
   it("reads a .gitignore marked skip-worktree from the index while none opens, and no other one", async () => {
@@ -517,12 +517,15 @@ describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_na
       unlinkSync(file);
     }
 
+    // a blob the index names that is gone is damage
     const blob = cases.git(dir, "rev-parse", ":a/.gitignore");
     rmSync(`${dir}/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`);
     const repository = cases.repository(dir);
-    expect(repository.untrackedSync()).toBeNull();
-    expect(repository.changesSync()).toBeNull();
-    expect(repository.statusSync([`${dir}/a/n`, `${dir}/1.top`], { ignored: true })).toEqual(["unknown", "ignored"]);
+    const damaged = expect.objectContaining({ code: "EDAMAGED", object: blob });
+    expect(() => repository.untrackedSync()).toThrow(damaged);
+    expect(() => repository.changesSync()).toThrow(damaged);
+    expect(() => repository.statusSync([`${dir}/a/n`], { ignored: true })).toThrow(damaged);
+    expect(repository.statusSync([`${dir}/1.top`], { ignored: true })).toEqual(["ignored"]);
   });
 
   it("takes no rules from a .gitignore marked skip-worktree in a conflict", async () => {

@@ -731,8 +731,9 @@ namespace fast_fs_hash {
     /** The object `oid` into `out`; false when it is missing or no copy of it reads. */
     bool read(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false); }
 
-    /** As read, where git parses a tree (parse_tree): a tree is kept for the store's life, as git keeps its bytes on
-     *  the object, so one named again is not read again. */
+    /** As read, of a tree an object read or the index names, where git parses it (parse_tree): false for one that is no
+     *  tree (lost()). A tree is kept for the store's life, as git keeps its bytes on the object, so one named again is
+     *  not read again. */
     bool readParsed(const uint8_t * oid, GitObject & out) {
       uint64_t head;
       std::memcpy(&head, oid, sizeof(head));  // an id's bytes are spread evenly
@@ -750,19 +751,19 @@ namespace fast_fs_hash {
           }
         }
       }
-      if (!this->find_(oid, out, false)) {
+      const bool read = this->find_(oid, out, false);
+      if (!read || out.type != GIT_OBJECT_TREE) [[unlikely]] {
+        this->lost(oid, read);
         return false;
       }
-      if (out.type == GIT_OBJECT_TREE) {
-        if ((this->parsed_.size() + 1) * 2 > this->parsedSlots_.size()) {
-          this->growParsed_();
-          at = this->parsedAt_(head);
-        }
-        Parsed & kept = this->parsed_.emplace_back();
-        std::memcpy(kept.oid.data(), oid, this->oidSize_);
-        kept.object = out;
-        this->parsedSlots_[at] = ParsedSlot{.head = head, .kept = this->parsed_.size()};
+      if ((this->parsed_.size() + 1) * 2 > this->parsedSlots_.size()) {
+        this->growParsed_();
+        at = this->parsedAt_(head);
       }
+      Parsed & kept = this->parsed_.emplace_back();
+      std::memcpy(kept.oid.data(), oid, this->oidSize_);
+      kept.object = out;
+      this->parsedSlots_[at] = ParsedSlot{.head = head, .kept = this->parsed_.size()};
       return true;
     }
 
@@ -773,23 +774,52 @@ namespace fast_fs_hash {
     bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
 
     /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. `parsed`: where git parses
-     * the tree, so takes none that is replaced by another kind of object; else it follows that too. */
-    bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed = true) {
+     * the tree, so takes none that is replaced by another kind of object; else it follows that too. `named`: `oid` is
+     * a tree's entry, so damage where it is none (lost()), as where an object on the way leads to none. */
+    bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed = true, bool named = false) {
       std::memmove(tree, oid, this->oidSize_);
       uint8_t type = 0;
-      for (size_t depth = 0; depth < GIT_CHAIN_MAX && this->read(tree, out); ++depth) {
+      for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
+        const bool led = named || depth != 0;
+        if (!this->read(tree, out)) {
+          if (led) {
+            this->lost(tree, false);
+          }
+          return false;
+        }
         if (type != 0 && out.type != type && (parsed || type != GIT_OBJECT_TREE)) {
+          this->lost(tree, true);
           return false;
         }
         if (out.type == GIT_OBJECT_TREE) {
           return !out.mistaken || (!parsed && type != 0);
         }
-        if (out.type == GIT_OBJECT_BLOB || !git_led_to_(out, this->oidSize_, tree, type)) {
+        if (out.type == GIT_OBJECT_BLOB) {
+          if (led) {
+            this->lost(tree, true);
+          }
+          return false;
+        }
+        if (!git_led_to_(out, this->oidSize_, tree, type)) {
+          this->unparsed(tree);
           return false;
         }
       }
       return false;
     }
+
+    /** After `oid`, which an object read or the index names, did not read (`read` false), or read as no object of the
+     *  type named: the call fails as damaged where nothing replaces it (what does is git's to judge) and, for one that
+     *  did not read, git finds it nowhere either. */
+    void lost(const uint8_t * oid, bool read) {
+      if (this->real(oid) == oid && (read || this->absent(oid))) [[unlikely]] {
+        git_damaged_(this->folders_[0].path, oid, this->oidSize_);
+      }
+    }
+
+    /** `oid` read, but its bytes are not as git writes them (a tree's entries, a commit's or a tag's head): the call
+     *  fails as damaged. */
+    void unparsed(const uint8_t * oid) const { git_damaged_(this->folders_[0].path, oid, this->oidSize_); }
 
     /** Whether git reads the empty tree as one: false where it fails on what replaces objects, or one replaces it. */
     bool readsEmptyTree() {

@@ -35,7 +35,7 @@ namespace fast_fs_hash {
     YES,
     NONE,  // there is no such thing
     OTHER,  // it leads to an object of another type
-    LOST,  // it leads to an object that is not there
+    LOST,  // it leads to a commit git fails to parse, its table holding an id of it as of another type
     MISTAKEN,  // an object replaces it of another type than what leads there says
     ENDED,  // git ends itself over the name, which it then reads no other way
     UNTOLD,  // only git can tell, as where an object does not read
@@ -253,13 +253,26 @@ namespace fast_fs_hash {
       return this->inGraph(commit) ? this->graph_->generation(commit) : OUTSIDE;
     }
 
-    /** Makes time() and eachParent() of `commit` answer; false when its object is missing or no commit. */
+    /** Makes time() and eachParent() of `commit`, a parent of one loaded, answer; false when its object is missing,
+     *  no commit or does not parse, which fails the call as damaged but for one a graft names, or where only git can
+     *  tell. */
     bool load(uint32_t commit) {
       if (this->inGraph(commit) || this->node_(commit).loaded) {
         return true;
       }
-      return this->objects_.read(this->id(commit), this->object_) && this->object_.type == GIT_OBJECT_COMMIT &&
-        this->take_(commit, this->object_.text());
+      const uint8_t * const oid = this->id(commit);
+      const bool read = this->objects_.read(oid, this->object_);
+      if (read && this->object_.type == GIT_OBJECT_COMMIT) {
+        if (this->take_(commit, this->object_.text())) [[likely]] {
+          return true;
+        }
+        if (!this->node_(commit).spoiled) {
+          this->objects_.unparsed(oid);
+        }
+      } else if (!this->node_(commit).grafted) {
+        this->objects_.lost(oid, read);
+      }
+      return false;
     }
 
     /** Has git's object table hold `oid` as of `type`, the type of the object read for it, where it holds none yet;
@@ -267,28 +280,6 @@ namespace fast_fs_hash {
     bool hold(const uint8_t * oid, uint8_t type) {
       this->open();
       return this->typed_(this->number(oid), type);
-    }
-
-    /** Of one load() failed at: whether git finds no commit there, and goes on. It ends where a replacement is missing,
-     *  but for one a broken ref names. */
-    bool isNone(uint32_t commit) {
-      if (!this->inGraph(commit) && this->node_(commit).spoiled) {
-        return true;
-      }
-      const uint8_t * const oid = this->id(commit);
-      if (this->objects_.read(oid, this->object_)) {
-        return this->object_.type != GIT_OBJECT_COMMIT;
-      }
-      const uint8_t * const real = this->objects_.real(oid);
-      const bool ends = real == nullptr || (real != oid && std::any_of(real, real + this->oidSize_, [](uint8_t byte) {
-                                              return byte != 0;
-                                            }));
-      return !ends && this->objects_.absent(oid);
-    }
-
-    /** Whether git failed to parse `commit`, keeping the parents eachParent() gives. */
-    bool kept(uint32_t commit) const noexcept {
-      return !this->inGraph(commit) && this->nodes_[commit - this->graph_->count()].spoiled;
     }
 
     uint64_t time(uint32_t commit) const noexcept {
@@ -320,7 +311,11 @@ namespace fast_fs_hash {
           return GitFound::YES;
         }
         if (!this->objects_.read(at, object)) {
-          return this->missing(at, depth != 0);
+          if (depth == 0) {
+            return this->missing(at);
+          }
+          this->objects_.lost(at, false);
+          return GitFound::UNTOLD;
         }
         if ((told != 0 && told != object.type) || !this->typed_(this->number(at), object.type)) {
           return GitFound::MISTAKEN;
@@ -333,22 +328,50 @@ namespace fast_fs_hash {
           if (this->inGraph(commit) || this->take_(commit, object.text())) {
             return GitFound::YES;
           }
+          if (!this->node_(commit).spoiled) {
+            this->objects_.unparsed(at);
+            return GitFound::UNTOLD;
+          }
           // git's parse_object gives none for a commit it fails to parse
-          return !this->node_(commit).spoiled ? GitFound::UNTOLD : depth != 0 ? GitFound::LOST : GitFound::MISTAKEN;
+          return depth != 0 ? GitFound::LOST : GitFound::MISTAKEN;
         }
         if (object.type != GIT_OBJECT_TAG) {
           return GitFound::OTHER;
         }
         if (!git_led_to_(object, this->oidSize_, at, told)) {
+          this->objects_.unparsed(at);
           return GitFound::UNTOLD;
         }
       }
       return GitFound::UNTOLD;
     }
 
-    /** What an object that did not read comes to; `led`: another led to it. */
-    GitFound missing(const uint8_t * oid, bool led = false) const {
-      return !this->objects_.absent(oid) ? GitFound::UNTOLD : led ? GitFound::LOST : GitFound::NONE;
+    /** Of one load() failed at: whether git finds no commit there, and goes on, as where a graft names one that is
+     *  not there or what replaces it is no commit (one damage failed the call for answers alike). It ends where a
+     *  replacement is missing, but for one a broken ref names. */
+    bool isNone(uint32_t commit) {
+      if (!this->inGraph(commit) && this->node_(commit).spoiled) {
+        return true;
+      }
+      const uint8_t * const oid = this->id(commit);
+      if (this->objects_.read(oid, this->object_)) {
+        return this->object_.type != GIT_OBJECT_COMMIT;
+      }
+      const uint8_t * const real = this->objects_.real(oid);
+      const bool ends = real == nullptr || (real != oid && std::any_of(real, real + this->oidSize_, [](uint8_t byte) {
+                                              return byte != 0;
+                                            }));
+      return !ends && this->objects_.absent(oid);
+    }
+
+    /** Whether git failed to parse `commit`, keeping the parents eachParent() gives. */
+    bool kept(uint32_t commit) const noexcept {
+      return !this->inGraph(commit) && this->nodes_[commit - this->graph_->count()].spoiled;
+    }
+
+    /** What an object named that did not read comes to. */
+    GitFound missing(const uint8_t * oid) const {
+      return this->objects_.absent(oid) ? GitFound::NONE : GitFound::UNTOLD;
     }
 
     GitObjectStore & objects() const noexcept { return this->objects_; }
@@ -363,6 +386,7 @@ namespace fast_fs_hash {
       uint32_t kept = 0;  // of those, where spoiled: the ones before the bad one
       bool loaded = false;
       bool told = false;  // its parents come from a graft or the shallow file, whatever its object says
+      bool grafted = false;  // a graft names it a parent
       bool spoiled = false;  // git fails to parse it, and goes on as from no commit
       uint8_t type =
         0;  // the one git's object table holds for the id, from the first read or lookup this table makes; 0: none
@@ -427,7 +451,9 @@ namespace fast_fs_hash {
         }
         const auto parents = static_cast<uint32_t>(this->parents_.size());
         for (size_t i = 1; i < oids.size(); ++i) {
-          this->parents_.push_back(this->number(oids[i].data()));
+          const uint32_t parent = this->number(oids[i].data());
+          this->node_(parent).grafted = true;
+          this->parents_.push_back(parent);
         }
         Node & node = this->node_(commit);
         node.parents = parents;
@@ -1028,6 +1054,9 @@ namespace fast_fs_hash {
       GitFound held = GitFound::YES;
       if (options.message != nullptr) {
         read = commits.objects().read(commits.id(commit), object);
+        if (!read) [[unlikely]] {
+          commits.objects().lost(commits.id(commit), false);  // one the commit-graph told of
+        }
         held = read ? options.message->find(object.text()) : GitFound::UNTOLD;
       }
       if (held == GitFound::UNTOLD) {

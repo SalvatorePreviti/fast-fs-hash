@@ -161,7 +161,7 @@ namespace fast_fs_hash {
       }
       GitObject object;
       if (!this->objects_->store->read(oid.data(), object) || object.type != GIT_OBJECT_BLOB) {
-        return false;
+        return false;  // no damage told: a submodule's commit named so is none of this store's
       }
       if (object.size < GIT_RULES_SIZE) {
         text.assign(object.text().substr(0, object.text().find('\0')));

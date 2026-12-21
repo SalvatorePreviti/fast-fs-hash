@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 
 import { GitRepositoryDamagedError } from "fast-fs-hash";
@@ -319,5 +319,80 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
     );
     expectDamaged(await rejected(repository.log({ from: "HEAD" })), path, null);
     expect(await cases.ask(dir, ["rev-list", "HEAD"])).toBeNull();
+  });
+});
+
+describe("GitRepositoryDamagedError, of an object another names", () => {
+  /** Two commits of a, d/e/f, each changed in the second. */
+  function twice(): string {
+    const dir = cases.repo({ a: "a\n", "d/e/f": "1\n" });
+    cases.puts(dir, { a: "b\n", "d/e/f": "2\n" });
+    cases.commit(dir);
+    return dir;
+  }
+
+  /** Puts `bytes`, deflated as a loose object, in the place of the object `id`, or none. */
+  function swap(dir: string, id: string, bytes?: Buffer): void {
+    const path = `${dir}/.git/objects/${id.slice(0, 2)}/${id.slice(2)}`;
+    rmSync(path, { force: true });
+    if (bytes !== undefined) {
+      mkdirSync(`${dir}/.git/objects/${id.slice(0, 2)}`, { recursive: true });
+      writeFileSync(path, deflateSync(bytes));
+    }
+  }
+
+  it("is thrown, and rejected, for a tree a tree names that is gone, or whose entries do not parse, as git fails", async () => {
+    for (const bytes of [undefined, Buffer.from("tree 9\u{0}100644 1\u{0}")]) {
+      const dir = twice();
+      const id = cases.git(dir, "rev-parse", bytes === undefined ? "HEAD:d/e" : "HEAD:d");
+      swap(dir, id, bytes);
+      const repository = cases.repository(dir);
+      const at = `${dir}/.git/objects`;
+      expectDamaged(
+        thrown(() => repository.treeSync("HEAD", { recursive: true })),
+        at,
+        id,
+      );
+      expectDamaged(await rejected(repository.tree("HEAD", { recursive: true })), at, id);
+      expectDamaged(
+        thrown(() => repository.diffSync({ from: "HEAD~1", to: "HEAD" })),
+        at,
+        id,
+      );
+      expect(await cases.ask(dir, ["diff", "HEAD~1", "HEAD"])).toBeNull();
+      expect(repository.treeSync("HEAD")?.toString()).toContain("\ta\0"); // the top tree alone reads
+    }
+  });
+
+  it("is thrown for a blob a tree names that is gone, where its lines are counted, as git fails", () => {
+    const dir = twice();
+    const id = cases.git(dir, "rev-parse", "HEAD:a");
+    swap(dir, id);
+    expectDamaged(
+      thrown(() => cases.repository(dir).diffSync({ from: "HEAD~1", to: "HEAD", format: "numstat" })),
+      `${dir}/.git/objects`,
+      id,
+    );
+    expect(cases.git(dir, "diff", "--name-only", "HEAD~1", "HEAD")).toBe("a\nd/e/f"); // the trees alone read
+  });
+
+  it("is thrown for a commit whose bytes do not parse, as git fails", async () => {
+    const dir = twice();
+    const id = cases.git(dir, "rev-parse", "HEAD~1");
+    swap(dir, id, Buffer.from("commit 8\0garbage\n"));
+    const repository = cases.repository(dir);
+    const at = `${dir}/.git/objects`;
+    expectDamaged(
+      thrown(() => repository.logSync({ from: "HEAD" })),
+      at,
+      id,
+    );
+    expectDamaged(
+      thrown(() => repository.resolveSync(["HEAD~1^{tree}"])),
+      at,
+      id,
+    );
+    expect(await cases.ask(dir, ["rev-list", "HEAD"])).toBeNull();
+    expect(repository.resolveSync(["HEAD~1"])).toEqual([id]); // named, not read
   });
 });

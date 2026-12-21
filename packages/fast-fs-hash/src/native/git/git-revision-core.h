@@ -99,7 +99,11 @@ namespace fast_fs_hash {
       uint8_t told = 0;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         if (!this->objects_.read(oid, object)) {
-          return this->commits_.missing(oid, depth != 0);
+          if (depth == 0) {
+            return this->commits_.missing(oid);
+          }
+          this->objects_.lost(oid, false);
+          return GitFound::UNTOLD;
         }
         const bool isCommit = object.type == GIT_OBJECT_COMMIT;
         if (!inPath && ((told != 0 && told != object.type) || !this->commits_.hold(oid, object.type))) {
@@ -118,6 +122,7 @@ namespace fast_fs_hash {
           return GitFound::OTHER;
         }
         if (!git_led_to_(object, this->oidSize_, oid, told)) {
+          this->objects_.unparsed(oid);
           return GitFound::UNTOLD;
         }
       }
@@ -127,10 +132,12 @@ namespace fast_fs_hash {
     /** What `path`, from the top, names in the tree `oid` leads to, into `oid` (tree-walk.c get_tree_entry). */
     GitFound entry(std::string_view path, uint8_t * oid) {
       GitObject tree;
-      for (;;) {
-        if (
-          const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree, true); found != GitFound::YES || path.empty()
-        ) {
+      for (bool named = false;; named = true) {
+        const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree, true);
+        if (named && (found == GitFound::NONE || found == GitFound::OTHER)) [[unlikely]] {
+          this->objects_.lost(oid, found == GitFound::OTHER);  // a folder's entry
+        }
+        if (found != GitFound::YES || path.empty()) {
           return found;
         }
         const std::string_view name = path.substr(0, path.find('/'));
@@ -141,7 +148,8 @@ namespace fast_fs_hash {
           if (at == end) {
             return GitFound::NONE;
           }
-          if (!git_next_tree_entry_(at, end, this->oidSize_, item)) {
+          if (!git_next_tree_entry_(at, end, this->oidSize_, item)) [[unlikely]] {
+            this->objects_.unparsed(oid);
             return GitFound::UNTOLD;
           }
         } while (item.name != name);
@@ -797,6 +805,7 @@ namespace fast_fs_hash {
         }
         if (!this->objects_.read(this->commits_.id(commit), object)) {
           // one the commit-graph told of: git ends where it reads its message (repo_get_commit_buffer)
+          this->objects_.lost(this->commits_.id(commit), false);
           return this->commits_.isNone(commit) ? GitFound::ENDED : GitFound::UNTOLD;
         }
         if (const GitFound found = pattern.find(object.text()); found != GitFound::NONE) {

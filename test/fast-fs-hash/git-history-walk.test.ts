@@ -513,43 +513,33 @@ describe("a history cut or changed", () => {
     return { dir, ids, path };
   }
 
-  it.each([["git 3's formats", "no commit-graph", FORMATS[1]![1]]] as const)(
-    "answers by any name that leads to a gone object as git does, in %s with %s",
-    (_, state, formats) => {
-      const { dir, ids } = cut(formats, state);
-      const gone = ids[1]!;
-      const lines = (...args: string[]) => git.ask(dir, args)?.split("\n").filter(Boolean) ?? null;
-      const suffixes = ["", "^0", "^{commit}", "^{}", "^{object}", "^{tree}", "~1", "^"];
-      const refs = (mergedInto: string) =>
-        git
-          .open(dir)
-          .mergedIntoSync(mergedInto)
-          ?.map((ref) => ref.name) ?? null;
-      const merged = (name: string) => lines("for-each-ref", "--format=%(refname)", `--merged=${name}`);
-      for (const name of ["b1", gone, gone.slice(0, 12), "tagged", "again", "no-commit", "no-tree", "b3~2"]) {
-        const asked = suffixes.map((suffix) => name + suffix);
-        const parsed = asked.map((revision) => lines("rev-parse", "--verify", "-q", revision)?.[0] ?? null);
-        expect(git.open(dir).resolveSync(asked), name).toEqual(parsed);
-        expect(git.open(dir).logSync({ from: name }), name).toEqual(lines("rev-list", name));
-        expect(git.open(dir).logSync({ from: ["b3", name] }), name).toEqual(lines("rev-list", "b3", name));
-        expect(git.open(dir).logSync({ from: "b3", not: name }), name).toEqual(lines("rev-list", "b3", `^${name}`));
-        const bases = lines("merge-base", "--all", name, "b3");
-        expect(git.open(dir).mergeBasesSync(name, "b3"), name).toEqual(bases);
-        expect(git.open(dir).isAncestorSync(name, "b3"), name).toBe(bases && bases[0] === parsed[1]);
-        expect(git.open(dir).isAncestorSync("b3", name), name).toBe(bases && false);
-        const counts = git.ask(dir, ["rev-list", "--left-right", "--count", `b3...${name}`]);
-        const [ahead, behind] = counts?.split("\t").map(Number) ?? [];
-        expect(git.open(dir).aheadBehindSync("b3", name), name).toEqual(counts && { ahead, behind });
-        // git lists b1 only where the name asked has led it there; its object is gone for each of them here.
-        expect(refs(name), name).toEqual(merged(name)?.filter((ref) => ref !== "refs/heads/b1") ?? null);
-      }
-      expect(merged("b3")).not.toContain("refs/heads/b1");
-      expect(refs("b3")).toEqual(merged("b3"));
-      // b2 is b3's parent: git fails where it paints down to b1's object
-      expect(git.ask(dir, ["merge-base", "--is-ancestor", "b2", "b3"])).toBeNull();
-      expect(git.open(dir).isAncestorSync("b2", "b3")).toBeNull();
-    },
-  );
+  it.each(FORMATS)("throws GitRepositoryDamagedError where an object leads to a gone one, in %s", (_, formats) => {
+    const { dir, ids } = cut(formats, "no commit-graph");
+    const gone = ids[1]!;
+    const lines = (...args: string[]) => git.ask(dir, args)?.split("\n").filter(Boolean) ?? null;
+    const repository = git.open(dir);
+    const damaged = expect.objectContaining({ code: "EDAMAGED", object: gone });
+    // a tag leads to it, or a commit names it a parent
+    for (const name of ["tagged", "again"]) {
+      expect(() => repository.resolveSync([`${name}^{commit}`]), name).toThrow(damaged);
+      expect(lines("rev-parse", "--verify", "-q", `${name}^{commit}`), name).toEqual([]); // exit 1: none
+    }
+    for (const name of ["no-commit", "no-tree"]) {
+      expect(() => repository.resolveSync([`${name}^{}`]), name).toThrow(GitRepositoryDamagedError);
+    }
+    expect(() => repository.logSync({ from: "b3" })).toThrow(damaged);
+    expect(lines("rev-list", "b3")).toBeNull();
+    expect(() => repository.mergeBasesSync("b2", "b0")).toThrow(damaged);
+    expect(() => repository.isAncestorSync("b2", "b3")).toThrow(damaged);
+    expect(git.ask(dir, ["merge-base", "--is-ancestor", "b2", "b3"])).toBeNull();
+    expect(() => repository.aheadBehindSync("b3", "b0")).toThrow(damaged);
+    expect(() => repository.mergedIntoSync("b3")).toThrow(damaged);
+    // named itself, by a ref or its id, it is no object, as to git
+    const asked = ["b1", gone, `${gone}^{commit}`, "b1^{tree}"];
+    const parsed = asked.map((revision) => lines("rev-parse", "--verify", "-q", revision)?.[0] ?? null);
+    expect(repository.resolveSync(asked)).toEqual(parsed);
+    expect(repository.logSync({ from: "b1" })).toEqual(lines("rev-list", "b1"));
+  });
 
   it.each(FORMATS)("is read at each call: a commit made, HEAD moved, revalidated or not, in %s", (_, formats) => {
     const dir = git.init(formats);
@@ -587,16 +577,17 @@ describe("a history cut or changed", () => {
     expect([git.open(dir), moment].map((repository) => repository.logSync({ from: "b3" }))).toEqual([all, all]);
     git.run(dir, ["config", "core.commitGraph", "false"]);
     expect(git.ask(dir, ["rev-list", "b3"])).toBeNull();
-    expect([git.open(dir), moment].map((repository) => repository.logSync({ from: "b3" }))).toEqual([null, all]);
+    expect(() => git.open(dir).logSync({ from: "b3" })).toThrow(GitRepositoryDamagedError);
+    expect(moment.logSync({ from: "b3" })).toEqual(all);
     moment.clear();
-    expect(moment.logSync({ from: "b3" })).toBeNull();
+    expect(() => moment.logSync({ from: "b3" })).toThrow(GitRepositoryDamagedError);
   });
 
-  it("gives as many commits as the limit asks for before a gone one, where git fails", () => {
+  it("gives as many commits as the limit asks for before a gone one, then throws GitRepositoryDamagedError, where git fails", () => {
     const { dir, ids } = cut([], "no commit-graph");
     expect(git.ask(dir, ["rev-list", "-2", "b3"])).toBeNull();
     expect(git.open(dir).logSync({ from: "b3", limit: 2 })).toEqual([ids[3], ids[2]]);
-    expect(git.open(dir).logSync({ from: "b3", limit: 3 })).toBeNull();
+    expect(() => git.open(dir).logSync({ from: "b3", limit: 3 })).toThrow(GitRepositoryDamagedError);
   });
 
   it("throws GitRepositoryDamagedError for an object that does not read, where git fails, not answering as for one that is gone", async () => {
