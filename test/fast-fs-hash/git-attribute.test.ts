@@ -674,6 +674,13 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, paths, "x")).toEqual(["info", "unspecified"]);
     expect(ask(dir, paths, "x", { ...envOf(dir), GIT_ATTR_SOURCE: "HEAD" })).toEqual(["info", "sub"]);
     expect(ask(dir, [join("..", "a")], "x")).toEqual([null]); // outside the git directory
+    // git started in a folder of the git directory takes a relative path from its top all the same
+    const hooks = join(dir, "hooks");
+    mkdirSync(hooks, { recursive: true });
+    const env = { ...envOf(dir), GIT_ATTR_SOURCE: "HEAD" };
+    const said = askGitSync(hooks, ["check-attr", "x", "--", "sub/s"], { env });
+    expect(said.out.toString().trimEnd().split(": ").at(-1)).toBe("sub");
+    expect(new GitRepository({ root: hooks, env }).attributeSync([join(dir, "sub/s")], "x")).toEqual(["sub"]);
   });
 
   it("follows the environment's own config, and answers null where GIT_ATTR_SOURCE names nothing yet", () => {

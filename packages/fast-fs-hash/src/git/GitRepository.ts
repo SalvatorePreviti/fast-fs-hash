@@ -502,12 +502,12 @@ export class GitRepository {
    * there, the top), a `.gitattributes` read from the index that cannot be read there, a `GIT_ATTR_SOURCE` that names
    * no tree-ish git resolves (git fails), or a `core.attributesFile` git cannot expand. As git, the folders' files are
    * read from the tree `GIT_ATTR_SOURCE`, else `attr.tree`, names. In a bare repository a path is taken from its git
-   * directory, as git takes one given there, and no folder's file is read but from that tree; `builtin_objectmode` is
-   * `null` there. Else, as git, it reads from the index a `.gitattributes` that does not open: in a conflict our
-   * side's, in a folder a sparse index holds as one entry the one of its tree, as git 2.43 and later, where
-   * {@link tracked} can read such a tree. On Windows also where no line nearer than the system's attributes file
-   * decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for there. For every path where a config file
-   * cannot be read or parsed, or has an include only git can follow.
+   * directory's top, which is where git takes a relative one from wherever in it git starts, and no folder's file is
+   * read but from that tree; `builtin_objectmode` is `null` there. Else, as git, it reads from the index a
+   * `.gitattributes` that does not open: in a conflict our side's, in a folder a sparse index holds as one entry the
+   * one of its tree, as git 2.43 and later, where {@link tracked} can read such a tree. On Windows also where no line
+   * nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for
+   * there. For every path where a config file cannot be read or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
