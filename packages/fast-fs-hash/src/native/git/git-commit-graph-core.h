@@ -7,6 +7,7 @@
 #define _FAST_FS_HASH_GIT_COMMIT_GRAPH_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-damage.h"
 #include "git/git-files.h"
 #include "git/git-objects-core.h"
 #include "io/FileMap.h"
@@ -105,9 +106,10 @@ namespace fast_fs_hash {
       const uint8_t * const row = this->rowOf_(layer, position);
       const uint32_t first = git_load32_(row);
       const uint32_t second = git_load32_(row + 4);
+      const uint32_t end = layer.first + layer.count;  // git takes no parent from a layer above
       if (first != NO_PARENT) {
-        if (first >= this->count_) [[unlikely]] {
-          return false;
+        if (first >= end) [[unlikely]] {
+          return damaged_(layer);
         }
         each(first);
       }
@@ -115,23 +117,23 @@ namespace fast_fs_hash {
         return true;
       }
       if ((second & LISTED) == 0) {
-        if (second >= this->count_) [[unlikely]] {
-          return false;
+        if (second >= end) [[unlikely]] {
+          return damaged_(layer);
         }
         each(second);
         return true;
       }
       for (size_t at = second & ~LISTED; at < layer.edgeCount; ++at) {
         const uint32_t edge = git_load32_(layer.edges + (at * 4));
-        if ((edge & ~LISTED) >= this->count_) [[unlikely]] {
-          return false;
+        if ((edge & ~LISTED) >= end) [[unlikely]] {
+          return damaged_(layer);
         }
         each(edge & ~LISTED);
         if ((edge & LISTED) != 0) {
           return true;
         }
       }
-      return false;
+      return damaged_(layer);
     }
 
    private:
@@ -139,6 +141,7 @@ namespace fast_fs_hash {
     static constexpr uint32_t LISTED = 0x80000000U;  // what the other bits number stands in a list; on a list's last
 
     struct Layer {
+      std::string path;
       FileMap map;
       uint32_t first = 0;  // the position of its first commit
       uint32_t count = 0;
@@ -151,6 +154,12 @@ namespace fast_fs_hash {
       const uint8_t * farDates = nullptr;  // those of more than 31 bits
       size_t farCount = 0;
     };
+
+    /** Fails the call: `layer` leads out of itself, as git never writes one. */
+    static bool damaged_(const Layer & layer) {
+      git_damaged_(layer.path);
+      return false;
+    }
 
     const Layer & layerOf_(uint32_t position) const noexcept {
       size_t i = this->layers_.size() - 1;
@@ -196,10 +205,10 @@ namespace fast_fs_hash {
     /** Puts the file at `path` on the layers whose ids are `below`; false when it is none to use there. */
     bool add_(const std::string & path, std::string_view below) {
 #ifdef _WIN32
-      Layer layer{.map = FileMap(path), .first = this->count_};  // kept by no repository: no stamp asked
+      Layer layer{.path = path, .map = FileMap(path), .first = this->count_};  // kept by no repository: no stamp asked
 #else
       struct stat st{};
-      Layer layer{.map = FileMap(path, &st), .first = this->count_};
+      Layer layer{.path = path, .map = FileMap(path, &st), .first = this->count_};
       this->files_.emplace_back(path, git_stamp_of_(st));
 #endif
       const uint8_t * const bytes = layer.map.data();

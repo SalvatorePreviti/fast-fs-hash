@@ -228,35 +228,48 @@ namespace fast_fs_hash {
     /** `stem`: the pack's path but for its `.pack`. */
     GitPack(std::string stem, size_t oidSize) : stem_(std::move(stem)), oidSize_(oidSize) {}
 
-    /** The pack's bytes, its trailing checksum left out; empty when it cannot be read as a pack. */
+    /** The pack's bytes, its trailing checksum left out; empty when it cannot be read as a pack: damaged() tells
+     *  whether git wrote it otherwise. */
     std::string_view data() {
       std::call_once(this->dataOnce_, [this] {
-        FileMap map = this->map_(this->stem_ + ".pack");
+        bool there = false;
+        FileMap map = this->map_(this->stem_ + ".pack", there);
         const uint8_t * const bytes = map.data();
+        const bool whole = map.size() >= 12 + this->oidSize_ && std::memcmp(bytes, "PACK", 4) == 0;
+        if (whole && git_load32_(bytes + 4) != 2 && git_load32_(bytes + 4) != 3) {
+          return;  // of a version git does not write: only git can tell what it holds
+        }
         if (
-          map.size() >= 12 + this->oidSize_ && std::memcmp(bytes, "PACK", 4) == 0 &&
-          (git_load32_(bytes + 4) == 2 || git_load32_(bytes + 4) == 3) &&
-          (!this->indexed_.load(std::memory_order_acquire) ||  // the .idx names the pack it was made for
+          !whole ||
+          (this->indexed_.load(std::memory_order_acquire) &&  // the .idx names the pack it was made for
            std::memcmp(
              bytes + map.size() - this->oidSize_,
              this->index_.data() + this->index_.size() - (2 * this->oidSize_),
              this->oidSize_
-           ) == 0)
-        ) {
-          this->data_ = std::move(map);
+           ) != 0)
+        ) [[unlikely]] {
+          this->damaged_.store(there && !this->failed(), std::memory_order_release);  // cut short, or another's
+          return;
         }
+        this->data_ = std::move(map);
       });
       const size_t size = this->data_.size();
       return {reinterpret_cast<const char *>(this->data_.data()), size == 0 ? 0 : size - this->oidSize_};
     }
 
-    /** Whether the .idx reads as one (gitformat-pack(5), version 2, or 1: each id after its offset). */
+    /** Whether the .idx reads as one (gitformat-pack(5), version 2, or 1: each id after its offset); where not,
+     *  damaged() tells whether git wrote it otherwise. */
     bool hasIndex() {
       std::call_once(this->indexOnce_, [this] {
-        FileMap map = this->map_(this->stem_ + ".idx");
+        bool there = false;
+        FileMap map = this->map_(this->stem_ + ".idx", there);
         static constexpr uint8_t START[8] = {0xFF, 't', 'O', 'c', 0, 0, 0, 2};
         const size_t ends = 2 * this->oidSize_;
-        if (map.size() < FANOUT + ends) {
+        if (map.size() >= 8 && std::memcmp(map.data(), START, 4) == 0 && git_load32_(map.data() + 4) != 2) {
+          return;  // of a version git does not write: only git can tell what it holds
+        }
+        if (map.size() < FANOUT + ends) [[unlikely]] {
+          this->indexDamaged_.store(there && !this->failed(), std::memory_order_release);
           return;
         }
         const bool first = std::memcmp(map.data(), START, 4) != 0;
@@ -272,10 +285,18 @@ namespace fast_fs_hash {
           this->offsets_ = first ? nullptr : this->name(count) + (static_cast<size_t>(count) * 4);
           this->large_ = (this->index_.size() - fixed) / 8;
           this->indexed_.store(true, std::memory_order_release);
+        } else [[unlikely]] {
+          this->indexDamaged_.store(true, std::memory_order_release);
         }
       });
       return this->index_.size() != 0;
     }
+
+    /** After data() came out empty: whether the pack is there, opened, and not as git writes one. */
+    bool damaged() const noexcept { return this->damaged_.load(std::memory_order_acquire); }
+
+    /** After hasIndex() was false: whether the .idx is there, opened, and not as git writes one. */
+    bool indexDamaged() const noexcept { return this->indexDamaged_.load(std::memory_order_acquire); }
 
     /** hasIndex()'s answer needed: the objects it lists. */
     uint32_t count() const noexcept { return this->count_; }
@@ -309,20 +330,28 @@ namespace fast_fs_hash {
 
     std::string path() const { return this->stem_ + ".pack"; }
 
+    std::string indexPath() const { return this->stem_ + ".idx"; }
+
    private:
     static constexpr size_t FANOUT = size_t{256} * 4;
 
-    FileMap map_(const std::string & path) {
+    /** `there`: whether the file is there, one that does not map now included. */
+    FileMap map_(const std::string & path, bool & there) {
 #ifdef _WIN32
-      return FileMap(path);
+      int opened = 0;
+      FileMap map(path, &opened);
+      there = opened != 0;
+      const bool failed = opened < 0;
 #else
-      struct stat st;
+      struct stat st{};
       FileMap map(path, &st);
-      if (git_map_failed_(map, st, errno)) {
+      there = st.st_mode != 0 || errno != ENOENT;
+      const bool failed = git_map_failed_(map, st, errno);
+#endif
+      if (failed) [[unlikely]] {
         this->failed_.store(true, std::memory_order_release);
       }
       return map;
-#endif
     }
 
     std::string stem_;
@@ -339,6 +368,8 @@ namespace fast_fs_hash {
     std::once_flag indexOnce_;
     std::atomic<bool> indexed_{false};  // index_ holds the .idx: data() checks the pack against it
     std::atomic<bool> failed_{false};
+    std::atomic<bool> damaged_{false};
+    std::atomic<bool> indexDamaged_{false};
   };
 
   /** An objects folder's multi-pack-index (gitformat-pack(5), version 1, of one layer): the packs' own .idx files say
@@ -837,7 +868,7 @@ namespace fast_fs_hash {
             packed(folder.index);
           }
           for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
-            if (!folder.packs[i]->hasIndex()) {
+            if (!this->indexed_(*folder.packs[i])) {
               return false;
             }
             packed(*folder.packs[i]);
@@ -897,7 +928,7 @@ namespace fast_fs_hash {
           neighbours(folder.index);
         }
         for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
-          if (!folder.packs[i]->hasIndex()) {
+          if (!this->indexed_(*folder.packs[i])) {
             return 0;
           }
           neighbours(*folder.packs[i]);
@@ -1025,10 +1056,41 @@ namespace fast_fs_hash {
       ) {
         return true;
       }
+      if (unread.empty()) {
+        unread = this->unindexed_();
+      }
       if (!unread.empty() && !this->starved_) [[unlikely]] {
         git_damaged_(unread, oid, this->oidSize_);
       }
       return false;
+    }
+
+    /** GitPack::hasIndex, where every object listed is needed: a damaged .idx fails the call. */
+    static bool indexed_(GitPack & pack) {
+      if (pack.hasIndex()) [[likely]] {
+        return true;
+      }
+      if (pack.indexDamaged()) {
+        git_damaged_(pack.indexPath());
+      }
+      return false;
+    }
+
+    /** After a miss, of the .idx files looked in: the first that is there but not as git writes one, else empty; one
+     *  that does not read for another reason (of another version, not mapped now) leaves only git to tell. */
+    std::string unindexed_() {
+      for (const GitPackSet::Folder & folder : this->packs_->folders()) {
+        for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
+          GitPack & pack = *folder.packs[i];
+          if (!pack.hasIndex()) [[unlikely]] {
+            if (pack.indexDamaged()) {
+              return pack.indexPath();
+            }
+            this->whole_ = false;
+          }
+        }
+      }
+      return {};
     }
 
     void addFolder_(const std::string & path, size_t depth) {
@@ -1135,7 +1197,7 @@ namespace fast_fs_hash {
       if (this->readAt_(pack, offset, out, sizeOnly)) {
         return true;
       }
-      if (pack.data().empty()) [[unlikely]] {
+      if (pack.data().empty() && !pack.damaged()) [[unlikely]] {
         this->whole_ = false;  // another git's pack, or one that does not map now: only git can tell what it holds
       } else if (unread.empty()) [[unlikely]] {
         unread = pack.path();

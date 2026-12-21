@@ -210,3 +210,114 @@ describe("GitRepositoryDamagedError", () => {
     expect(cases.repository(dir).readSync([id])).toEqual([undefined]);
   });
 });
+
+describe("GitRepositoryDamagedError, of the files of a store", () => {
+  /** A repository of one commit whose objects are in one pack: its stem, and the id of its one blob. */
+  function packed(): { dir: string; stem: string; id: string } {
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "repack", "-adq");
+    const folder = `${dir}/.git/objects/pack`;
+    const name = readdirSync(folder)
+      .find((each) => each.endsWith(".idx"))!
+      .replace(/\.idx$/, "");
+    return { dir, stem: `${folder}/${name}`, id: cases.git(dir, "rev-parse", "HEAD:a") };
+  }
+
+  /** Writes `change`'s bytes of the file `path` in its place, which git made read-only. */
+  function rewrite(path: string, change: (bytes: Buffer) => Buffer): void {
+    const bytes = change(Buffer.from(readFileSync(path)));
+    rmSync(path);
+    writeFileSync(path, bytes);
+  }
+
+  // [the file, how it is damaged, its bytes so]
+  const damages: [string, string, (bytes: Buffer) => Buffer][] = [
+    [".pack", "has no PACK at its start", (bytes) => Buffer.concat([Buffer.from("PUCK"), bytes.subarray(4)])],
+    [".pack", "is cut short", (bytes) => bytes.subarray(0, -30)],
+    [".pack", "is shorter than a header", (bytes) => bytes.subarray(0, 8)],
+    [".pack", "is empty", () => Buffer.alloc(0)],
+    [
+      ".pack",
+      "ends in a checksum its .idx does not name",
+      (bytes) => Buffer.concat([bytes.subarray(0, -1), Buffer.from([~bytes.at(-1)! & 255])]),
+    ],
+    [".idx", "is cut short", (bytes) => bytes.subarray(0, 100)],
+    [".idx", "is empty", () => Buffer.alloc(0)],
+    [".idx", "is a byte short of its size", (bytes) => bytes.subarray(0, -1)],
+  ];
+
+  for (const [extension, how, change] of damages) {
+    it(`is thrown, and rejected, for an object looked for where a pack's ${extension} ${how}, as git fails`, async () => {
+      const { dir, stem, id } = packed();
+      rewrite(`${stem}${extension}`, change);
+      const repository = cases.repository(dir);
+      expectDamaged(
+        thrown(() => repository.readSync([id])),
+        `${stem}${extension}`,
+        id,
+      );
+      expectDamaged(await rejected(repository.read([id])), `${stem}${extension}`, id);
+      expect(await cases.ask(dir, ["cat-file", "-p", id])).toBeNull();
+    });
+  }
+
+  it("is not thrown for a pack's .idx of a version git does not write: no answer", () => {
+    const { dir, stem, id } = packed();
+    rewrite(`${stem}.idx`, (bytes) => {
+      bytes.writeUInt32BE(3, 4); // after its signature: git writes 2
+      return bytes;
+    });
+    expect(cases.repository(dir).readSync([id])).toEqual([undefined]);
+  });
+
+  it("is thrown, and rejected, for an index of no bytes, where git fails too", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    const path = `${dir}/.git/index`;
+    writeFileSync(path, "");
+    const repository = cases.repository(dir);
+    expectDamaged(
+      thrown(() => repository.trackedSync()),
+      path,
+      null,
+    );
+    expectDamaged(await rejected(repository.status([`${dir}/a`])), path, null);
+    expect(await cases.ask(dir, ["ls-files"])).toBeNull();
+  });
+
+  it("is thrown, and rejected, for a commit-graph whose commit has a parent past the commits it holds, where git fails too", async () => {
+    const dir = cases.repo({ a: "1\n" });
+    for (const text of ["2\n", "3\n"]) {
+      cases.puts(dir, { a: text });
+      cases.commit(dir);
+    }
+    cases.git(dir, "commit-graph", "write", "--reachable");
+    const tip = cases.git(dir, "rev-parse", "HEAD");
+    const path = `${dir}/.git/objects/info/commit-graph`;
+    rewrite(path, (bytes) => {
+      // gitformat-commit-graph(5): a chunk table of 12-byte rows after the 8-byte header; each commit's row in CDAT
+      // is its tree's id, then its first parent's position
+      const chunk = (id: string) => {
+        for (let row = 8; ; row += 12) {
+          if (bytes.toString("latin1", row, row + 4) === id) {
+            return Number(bytes.readBigUInt64BE(row + 4));
+          }
+        }
+      };
+      const names = chunk("OIDL");
+      let at = 0;
+      while (bytes.toString("hex", names + at * 20, names + at * 20 + 20) !== tip) {
+        ++at;
+      }
+      bytes.writeUInt32BE(3, chunk("CDAT") + at * 36 + 20); // positions 0 to 2 are the graph's
+      return bytes;
+    });
+    const repository = cases.repository(dir);
+    expectDamaged(
+      thrown(() => repository.logSync({ from: "HEAD" })),
+      path,
+      null,
+    );
+    expectDamaged(await rejected(repository.log({ from: "HEAD" })), path, null);
+    expect(await cases.ask(dir, ["rev-list", "HEAD"])).toBeNull();
+  });
+});

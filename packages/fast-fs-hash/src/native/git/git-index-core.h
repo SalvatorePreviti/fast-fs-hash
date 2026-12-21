@@ -62,17 +62,20 @@ namespace fast_fs_hash {
     GitIndexBytes bytes;
     GitFileStamp stamp;  // of the descriptor its bytes were read from
     bool none = false;  // no bytes, as git takes a missing index: one with nothing in it
+    bool empty = false;  // a file of no bytes, which git never writes
 
     explicit GitIndexFile(std::string named) : path(std::move(named)) {
 #ifdef _WIN32
       this->bytes = GitIndexBytes(this->path, this->stamp);
       this->none = this->bytes.size() == 0 && !git_exists_(this->path);
+      this->empty = this->stamp.present && this->stamp.size == 0;
 #else
       struct stat st{};
       this->bytes = GitIndexBytes(this->path, &st);
       this->stamp = git_stamp_of_(st);
       // none yet: nothing is in it; git fails where it cannot look
       this->none = this->bytes.size() == 0 && !git_exists_(this->path) && errno == ENOENT;
+      this->empty = S_ISREG(st.st_mode) && st.st_size == 0;
 #endif
     }
   };
@@ -120,6 +123,9 @@ namespace fast_fs_hash {
       this->oidSize_ = oidSize;
       this->file_ = std::move(file);
       if (this->file_->bytes.size() == 0) {
+        if (this->file_->empty) [[unlikely]] {
+          git_damaged_(this->file_->path);
+        }
         return this->file_->none;
       }
       constexpr bool whole = std::is_same_v<Keep, GitIndexAll>;

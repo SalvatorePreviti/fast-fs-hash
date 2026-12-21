@@ -692,7 +692,7 @@ describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, fo
     compare(dir, history, told);
   });
 
-  it("gives no answer where its parents lead out of it", () => {
+  it("fails the call as damaged where its parents lead out of it, as git does", () => {
     const octopus = ids[parents.findIndex((of) => of.length > 2)]!;
     const changes: Record<string, (bytes: Buffer) => void> = {
       first: (bytes) => inEach(bytes, 0x00ffffff, 0),
@@ -706,9 +706,9 @@ describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, fo
       rmSync(file, { force: true });
       writeFileSync(file, bytes);
       const from = name === "in the list" ? ids : octopus;
-      expect(git.open(dir).logSync({ from }), name).toBeNull();
+      expect(() => git.open(dir).logSync({ from }), name).toThrow(GitRepositoryDamagedError);
       if (name !== "in the list") {
-        expect(git.open(dir).aheadBehindSync(octopus, ids[0]!), name).toBeNull();
+        expect(() => git.open(dir).aheadBehindSync(octopus, ids[0]!), name).toThrow(GitRepositoryDamagedError);
       }
     }
     rmSync(file, { force: true });

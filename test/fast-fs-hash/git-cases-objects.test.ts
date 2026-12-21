@@ -132,14 +132,15 @@ describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
   });
 
   it.each([
-    ["a byte too long", (bytes: Buffer) => Buffer.concat([bytes, Buffer.alloc(1)])],
-    ["a byte too short", (bytes: Buffer) => bytes.subarray(0, -1)],
-    ["cut in its first table", (bytes: Buffer) => bytes.subarray(0, 1000)],
+    ["a byte too long", (bytes: Buffer) => Buffer.concat([bytes, Buffer.alloc(1)]), true],
+    ["a byte too short", (bytes: Buffer) => bytes.subarray(0, -1), true],
+    ["cut in its first table", (bytes: Buffer) => bytes.subarray(0, 1000), true],
     [
       "of a later version's start",
       (bytes: Buffer) => Buffer.concat([Buffer.from([0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 3]), bytes]),
+      false,
     ],
-  ])("is none of its pack's %s", async (_name, broken) => {
+  ])("is none of its pack's %s: damaged where git wrote none so", async (_name, broken, damaged) => {
     const dir = commits(...init);
     repack(dir, 1, "-a");
     const [index] = indexes(dir);
@@ -147,8 +148,14 @@ describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
     rmSync(index!);
     writeFileSync(index!, broken(bytes));
     expect(await cases.ask(dir, ["cat-file", "blob", "HEAD:a"])).toBeNull();
-    expect(cases.repository(dir).readSync(["HEAD:a"])?.[0] ?? undefined).toBeUndefined();
-    expect(cases.repository(dir).logSync()).toBeNull();
+    const repository = cases.repository(dir);
+    if (damaged) {
+      expect(() => repository.readSync(["HEAD:a"])).toThrow(GitRepositoryDamagedError);
+      expect(() => repository.logSync()).toThrow(GitRepositoryDamagedError);
+    } else {
+      expect(repository.readSync(["HEAD:a"])?.[0] ?? undefined).toBeUndefined();
+      expect(repository.logSync()).toBeNull();
+    }
   });
 });
 

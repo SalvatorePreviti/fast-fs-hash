@@ -741,8 +741,9 @@ they do not find a ref named outside `refs/` that a `packed-refs` claiming to be
 than first or last.
 
 A damaged repository gets no answer: where a method reads a file the repository reads (an alternate's too) that is not
-as git wrote it (an object whose file or pack entry is there but does not read, an index that does not parse, a split
-index whose shared file is gone or does not parse), it throws `GitRepositoryDamagedError` (the async one rejects), its
+as git wrote it (an object whose file or pack entry is there but does not read, a pack or its `.idx` that does not
+parse, a commit-graph whose commit has a parent outside it, an index that is empty or does not parse, a split index
+whose shared file is gone or does not parse), it throws `GitRepositoryDamagedError` (the async one rejects), its
 `code` `"EDAMAGED"`, with the `path` of that file, which may lie outside the repository (an alternate's), and the
 `object` id where one is to blame. Repair the repository with git (`git fsck` tells what is wrong) and ask again. An
 object that is missing is no damage: the method answers `null`, as it does where a file cannot be opened now.
