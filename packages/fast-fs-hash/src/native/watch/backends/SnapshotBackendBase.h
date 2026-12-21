@@ -1262,7 +1262,7 @@ namespace fast_fs_hash {
       GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
       if ((git != nullptr) && child.size() > NAME && child.compare(child.size() - NAME, NAME, "/.gitignore") == 0)
         [[unlikely]] {
-        git->noteGitignoreUnwatched(child.substr(0, child.size() - NAME));
+        git->noteGitignoreUnwatched(child.substr(0, watch_parent_folder_len(child)));  // `/` keeps its slash
       }
     }
 

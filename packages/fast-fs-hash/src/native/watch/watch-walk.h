@@ -159,9 +159,9 @@ namespace fast_fs_hash {
       if (this->git != nullptr) {
         this->git->checkTopsFrom(start);
       }
-      const size_t slash = start.rfind('/');
-      if ((this->git != nullptr) && slash != std::string::npos && slash != 0) {
-        this->git->folderFrames(start.substr(0, slash), first.git);  // the start's own files come with its listing
+      const size_t parent = watch_parent_folder_len(start);
+      if ((this->git != nullptr) && parent != 0) {
+        this->git->folderFrames(start.substr(0, parent), first.git);  // the start's own files come with its listing
       }
     }
 
@@ -213,7 +213,7 @@ namespace fast_fs_hash {
       }
       const Set & baseSet = this->sets[set];
       if (hasGitignore && !baseSet.git.empty()) {
-        const std::string file = folder + "/.gitignore";
+        const std::string file = watch_child_path(folder, ".gitignore");
         if (
           this->ignoreSet->entryIgnored(
             file.c_str(),

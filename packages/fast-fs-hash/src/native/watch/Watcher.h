@@ -1221,7 +1221,7 @@ namespace fast_fs_hash {
       for (const GitWorkTreeState & gone : this->gitTrees_) {
         if (!gone.top.empty()) [[unlikely]] {
           changed = true;
-          if (this->ignore_ && this->ignore_->git && !git_exists_(gone.top + "/.git")) {
+          if (this->ignore_ && this->ignore_->git && !git_exists_(watch_child_path(gone.top, ".git"))) {
             // The rules learn the work tree ended before tracked_ judges its files by them: a backend's sighting of
             // the `.git` delete can come later (FSEvents' queue). A tree the roots moved off keeps its `.git`.
             this->ignore_->git->topSeen(gone.top, false);
@@ -1291,8 +1291,7 @@ namespace fast_fs_hash {
             })) {
           continue;  // no index yet (a fresh `git init`), or a listed file's work tree alone
         }
-        path = tree.top;
-        path += '/';
+        path = watch_below_prefix(tree.top);
         const size_t topLen = path.size();
         const size_t treeStart = out.size();
         std::string folder;  // the folder of the entries judged last, with its '/': judged once, as a walk does
@@ -1348,7 +1347,7 @@ namespace fast_fs_hash {
           const GitFrame folding{
             .rules = nullptr,
             .base = static_cast<uint32_t>(topLen),
-            .top = static_cast<uint32_t>(topLen - 1),
+            .top = static_cast<uint32_t>(tree.top.size()),
             .fold = fold,
           };
           if (

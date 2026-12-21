@@ -539,4 +539,41 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     expect(rules.isIgnored(relative(process.cwd(), join(dir, "a.log")))).toBe(true);
     expect(rules.isIgnored(relative(process.cwd(), join(dir, "a.txt")))).toBe(false);
   });
+  // A work tree at / needs a /.git, which only root can make, and which every git run on the machine would then find:
+  // only in a throwaway container (uid 0) given FFH_TEST_AT_ROOT=1, this file run alone.
+  it.runIf(process.env["FFH_TEST_AT_ROOT"] === "1" && process.getuid?.() === 0)(
+    "takes / for a work tree's top as git does, its .gitignore and info/exclude judging a folder below with no .git",
+    async () => {
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+      askGitSync("/", ["init", "-q"], { env });
+      writeFileSync("/.git/info/exclude", "excl.txt\n");
+      writeFileSync("/.gitignore", "*.log\n");
+      try {
+        const dir = tree({ ".gitignore": "!keep.log\n", "sub/a.log": "", "sub/keep.log": "", "sub/excl.txt": "" });
+        const rels = ["sub/a.log", "sub/keep.log", "sub/excl.txt", "sub/b.txt"];
+        const said = askGitSync(dir, ["check-ignore", "--no-index", ...rels], { env });
+        const git = said.out.toString().trim().split("\n");
+        const batches: WatchBatch[] = [];
+        const w = new Watcher({ paths: dir, env, debounceMs: 0, onChange: (b) => batches.push(b) });
+        let delivered: string[] = [];
+        try {
+          await w.start().flush();
+          for (const rel of rels) {
+            writeFileSync(join(dir, rel), "x");
+          }
+          await w.flush();
+          delivered = batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`));
+        } finally {
+          await w.close();
+        }
+
+        expect(git).toEqual(["sub/a.log", "sub/excl.txt"]);
+        expect(leftOut(dir, rels, (p) => new Watcher({ paths: dir, env }).isIgnored(p, false))).toEqual(git);
+        expect(delivered).toEqual(["create sub/b.txt", "update sub/keep.log"]);
+      } finally {
+        rmSync("/.git", { recursive: true, force: true });
+        rmSync("/.gitignore", { force: true });
+      }
+    },
+  );
 });

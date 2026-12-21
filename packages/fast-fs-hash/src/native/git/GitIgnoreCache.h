@@ -81,7 +81,7 @@ namespace fast_fs_hash {
       const auto it = this->folders_.find(folder);
       if (it != this->folders_.end()) {
         const int8_t was = it->second.isTop;
-        const bool moved = this->setTop_(it->second, folder, walkTop_(folder, hasGit));  // a flip it notes
+        const bool moved = this->setTop_(it->second, folder, hasGit);  // a flip it notes
         if (flipped != nullptr) {
           *flipped = was >= 0 && it->second.isTop != was;
         }
@@ -89,10 +89,8 @@ namespace fast_fs_hash {
       }
       if (hasGit) {
         // Unknown: no frames were read through it, and any walk listing it saw no `.git`.
-        this->setTop_(this->folders_[folder], folder, walkTop_(folder, true));
-        if (folder != "/") {
-          this->noteMoved_(folder);
-        }
+        this->setTop_(this->folders_[folder], folder, true);
+        this->noteMoved_(folder);
       }
       return hasGit;
     }
@@ -142,22 +140,21 @@ namespace fast_fs_hash {
      *  listing that consults this cache. */
     void checkTopsFrom(const std::string & start) {
       std::vector<std::string> tops;
-      std::string below = start;
-      if (below.empty() || below.back() != '/') {
-        below.push_back('/');
-      }
+      const std::string below = watch_below_prefix(start);
       {
         const std::scoped_lock lk(this->mu_);
-        if (below.size() != start.size() && this->tops_.contains(start)) {
+        if (this->tops_.contains(start)) {
           tops.push_back(start);
         }
-        // In byte order `a/b-c` lies between `a/b` and `a/b/x`: the folders below follow `a/b/` itself.
+        // In byte order `a/b-c` lies between `a/b` and `a/b/x`: the folders below follow `a/b/` itself (`/`: itself).
         for (auto it = this->tops_.lower_bound(below); it != this->tops_.end() && it->starts_with(below); ++it) {
-          tops.push_back(*it);
+          if (*it != start) [[likely]] {
+            tops.push_back(*it);
+          }
         }
       }
       for (const std::string & top : tops) {
-        if (!git_exists_(top + "/.git")) [[unlikely]] {
+        if (!git_exists_(watch_child_path(top, ".git"))) [[unlikely]] {
           this->topSeen(top, false);
         }
       }
@@ -169,13 +166,14 @@ namespace fast_fs_hash {
     bool listed(const std::string & folder, bool hasGit, bool hasGitignore, std::vector<GitFrame> & frames) {
       const std::scoped_lock lk(this->mu_);
       Folder & state = this->folders_[folder];
-      if (state.isTop < 0 && hasGit && folder != "/") [[unlikely]] {
-        this->noteFound_(folder);  // a walk notes no folder outside git's reach: one listed before without `.git` too
+      if (state.isTop < 0 && hasGit) [[unlikely]] {
+        this->noteFound_(folder);  // a walk notes no folder listed before without `.git` too
       }
-      this->setTop_(state, folder, walkTop_(folder, hasGit));
+      this->setTop_(state, folder, hasGit);
       if (!state.gitignoreRead) {
         state.gitignoreStamp = GitFileStamp();  // as the listing showed it
-        state.gitignore = hasGitignore ? readRules_(folder + "/.gitignore", true, state.gitignoreStamp) : nullptr;
+        state.gitignore =
+          hasGitignore ? readRules_(watch_child_path(folder, ".gitignore"), true, state.gitignoreStamp) : nullptr;
         // One whose folder is gone may be away with a folder above: read again when next needed.
         state.gitignoreRead = !hasGitignore || state.gitignoreStamp.present || git_exists_(folder);
       }
@@ -209,7 +207,7 @@ namespace fast_fs_hash {
         struct stat st;
         const bool hasGit = ::fstatat(fd, ".git", &st, 0) == 0;
         if (state.isTop < 0 || !hasGit) {
-          this->setTop_(state, folder, walkTop_(folder, hasGit), state.isTop < 0);
+          this->setTop_(state, folder, hasGit, state.isTop < 0);
         }
       }
       if (!state.gitignoreRead) {
@@ -262,9 +260,8 @@ namespace fast_fs_hash {
       out.clear();
       std::string folder;
       const std::scoped_lock lk(this->mu_);
-      if (fromLen > 1) {
-        this->chainLocked_(path, fromLen, fromLen, out);  // the frames judging the start's entries
-      }
+      const size_t start = fromLen != 0 ? fromLen : 1;  // POSIX `/`'s names start at 1 (watch_below_len)
+      this->chainLocked_(path, start, start, out);  // the frames judging the start's entries
       for (size_t i = fromLen + 1; i <= len; ++i) {
         if (i != len && path[i] != '/') {
           continue;
@@ -320,7 +317,7 @@ namespace fast_fs_hash {
         // Every root's, a nested one's too: its parents in an outer tree may be ignored there, unwatched.
         std::unordered_set<std::string> seen;
         for (const std::string & root : treeRoots) {
-          for (size_t up = root.rfind('/'); up != std::string::npos && up != 0; up = root.rfind('/', up - 1)) {
+          for (size_t up = watch_parent_folder_len(root); up != 0; up = watch_parent_folder_len({root.data(), up})) {
             const std::string folder(root, 0, up);
             const auto it = this->folders_.find(folder);
             if (it == this->folders_.end()) {
@@ -333,7 +330,7 @@ namespace fast_fs_hash {
             if (state.gitignoreRead) {
               checks.push_back(
                 Check{
-                  .path = folder + "/.gitignore",
+                  .path = watch_child_path(folder, ".gitignore"),
                   .folder = folder,
                   .was = state.gitignoreStamp,
                   .kind = Kind::GITIGNORE,
@@ -343,7 +340,9 @@ namespace fast_fs_hash {
             if (state.isTop >= 0) {
               GitFileStamp top;
               top.present = state.isTop == 1;
-              checks.push_back(Check{.path = folder + "/.git", .folder = folder, .was = top, .kind = Kind::GIT});
+              checks.push_back(
+                Check{.path = watch_child_path(folder, ".git"), .folder = folder, .was = top, .kind = Kind::GIT}
+              );
             }
             if (state.isTop == 1) {
               break;  // the innermost top: no folder above it judges the root
@@ -355,7 +354,7 @@ namespace fast_fs_hash {
           if (state.gitignoreRead) {
             checks.push_back(
               Check{
-                .path = folder + "/.gitignore",
+                .path = watch_child_path(folder, ".gitignore"),
                 .folder = folder,
                 .was = state.gitignoreStamp,
                 .kind = Kind::GITIGNORE,
@@ -425,7 +424,7 @@ namespace fast_fs_hash {
           if ((state.isTop == 1) != check->was.present) {
             continue;
           }
-          this->setTop_(state, check->folder, walkTop_(check->folder, !check->was.present));
+          this->setTop_(state, check->folder, !check->was.present);
         } else {
           if (std::ranges::none_of(state.topFiles, [check](const auto & file) {
                 return file.first == check->path && file.second == check->was;
@@ -490,10 +489,6 @@ namespace fast_fs_hash {
 
     /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
      *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
-    /** Whether a walk or a lookup takes `folder`, holding `.git` by `hasGit`, for a top: never `/`, as
-     *  git_work_tree_tops; takeTop's is told, whatever it is. */
-    static bool walkTop_(const std::string & folder, bool hasGit) noexcept { return hasGit && folder != "/"; }
-
     bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
       const int8_t was = state.isTop;
       const bool unseen = state.topUnseen;
@@ -697,18 +692,18 @@ namespace fast_fs_hash {
       if (state.isTop >= 0 && state.gitignoreRead) [[likely]] {
         return state;
       }
-      const bool hasGit = state.isTop < 0 && git_exists_(folder + "/.git");
+      const bool hasGit = state.isTop < 0 && git_exists_(watch_child_path(folder, ".git"));
       GitFileStamp stamp;
       std::shared_ptr<const IgnoreRules> rules;
       if (!state.gitignoreRead) {
-        rules = readRules_(folder + "/.gitignore", true, stamp);
+        rules = readRules_(watch_child_path(folder, ".gitignore"), true, stamp);
       }
       // A folder above renamed hides both: a kept cache asks for them again when next needed.
       if (this->kept_ && !hasGit && !stamp.present && !git_exists_(folder)) {
         return state;
       }
       if (state.isTop < 0) {
-        this->setTop_(state, folder, walkTop_(folder, hasGit), true);
+        this->setTop_(state, folder, hasGit, true);
       }
       if (!state.gitignoreRead) {
         state.gitignoreRead = true;
@@ -729,8 +724,8 @@ namespace fast_fs_hash {
         if (this->folderLocked_(folder).isTop == 1 && end <= stopLen) {
           break;
         }
-        const size_t slash = folder.rfind('/');
-        if (slash == std::string::npos || slash == 0) {
+        const size_t parent = watch_parent_folder_len(folder);
+        if (parent == 0) {
           // No work tree holds the root: only the repositories nested below it have frames.
           while (!ends.empty() && this->folders_[std::string(path, ends.back())].isTop != 1) {
             ends.pop_back();
@@ -740,7 +735,7 @@ namespace fast_fs_hash {
           }
           break;
         }
-        end = slash;
+        end = parent;
       }
       bool inTree = false;  // below a top on this path
       for (size_t k = ends.size(); k-- > 0;) {
