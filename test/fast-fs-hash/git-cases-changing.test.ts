@@ -1,4 +1,4 @@
-import { appendFileSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -9,6 +9,71 @@ const cases = new GitCases("git-cases-changing");
 afterAll(() => cases.clean());
 
 const PAST = new Date(1e12);
+
+describe("GitRepository, a file of the stat its index entry has", () => {
+  const status = ["status", "--porcelain", "-z"];
+  const unlocked = { ...cases.env, GIT_OPTIONAL_LOCKS: "0" }; // git status then writes no index: each asked after ours
+  const both = async (dir: string) => [
+    cases.repository(dir).changesSync()?.toString() ?? null,
+    (await cases.ask(dir, status, unlocked))?.toString() ?? null,
+  ];
+
+  it("reads it where the index is older than the file, and fails as git where it hashes one past a threshold", async () => {
+    const dir = cases.repo({ a: "one\n", b: "two\n" });
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    for (const name of ["a", "b"]) {
+      utimesSync(`${dir}/${name}`, 1_600_000_000, 1_600_000_000);
+    }
+    cases.git(dir, "update-index", "--refresh");
+    writeFileSync(`${dir}/a`, "ONE\n"); // of its size and time
+    utimesSync(`${dir}/a`, 1_600_000_000, 1_600_000_000);
+    utimesSync(`${dir}/.git/index`, 1_500_000_000, 1_500_000_000); // older than both: git takes them for racy
+    expect(await both(dir)).toEqual([" M a\0", " M a\0"]);
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    expect(await both(dir)).toEqual([null, null]);
+  });
+
+  it("reads one whose entry has a size of 0 but not the empty blob, where the file is emptied", async () => {
+    const dir = cases.repo({ a: "one\n" });
+    cases.git(dir, "config", "core.checkStat", "minimal"); // the times and the size alone
+    // an entry of no stat, as update-index --cacheinfo makes it, and a file of the same: of no size, at time 0
+    cases.git(dir, "update-index", "--cacheinfo", `100644,${cases.git(dir, "rev-parse", "HEAD:a")},a`);
+    writeFileSync(`${dir}/a`, "");
+    utimesSync(`${dir}/a`, 0, 0);
+    expect(cases.git(dir, "ls-files", "--debug", "a")).toMatch(/mtime: 0:0\n[^]*size: 0\t/);
+    expect(await both(dir)).toEqual([" M a\0", " M a\0"]);
+  });
+
+  it("is unknown where git status hashes it, its stat moved but for its size, past a threshold it cannot read", async () => {
+    const names = ["a", "b", "c"];
+    const dir = cases.repo({ a: "one\n", b: "two\n", c: "three\n" });
+    for (const name of names) {
+      utimesSync(`${dir}/${name}`, 1_600_000_000, 1_600_000_000);
+    }
+    cases.git(dir, "update-index", "--refresh"); // the index newer than each: none racy
+    utimesSync(`${dir}/a`, 1_600_000_005, 1_600_000_005); // its content the same
+    writeFileSync(`${dir}/c`, "THREE\n"); // of its size
+    utimesSync(`${dir}/c`, 1_600_000_005, 1_600_000_005);
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    // git status refreshes the index of the paths asked first, hashing a and c; b's stat stands
+    const says = await Promise.all(names.map((name) => cases.ask(dir, [...status, "--", name], unlocked)));
+    expect(says.map((said) => said?.toString() ?? null)).toEqual([null, "", null]);
+    const paths = names.map((name) => `${dir}/${name}`);
+    expect(cases.repository(dir).statusSync(paths)).toEqual(["unknown", "clean", "unknown"]);
+    expect(await cases.repository(dir).status(paths)).toEqual(["unknown", "clean", "unknown"]);
+    // one git cannot open is changed, the threshold never asked (ce_compare_data opens it first)
+    if (process.platform !== "win32") {
+      chmodSync(`${dir}/a`, 0);
+      try {
+        expect((await cases.ask(dir, [...status, "--", "a"], unlocked))?.toString()).toBe(" M a\0");
+        expect(cases.repository(dir).statusSync([paths[0]!])).toEqual(["modified"]);
+        expect(await cases.repository(dir).status([paths[0]!])).toEqual(["modified"]);
+      } finally {
+        chmodSync(`${dir}/a`, 0o644);
+      }
+    }
+  });
+});
 
 describe("GitRepository, a file changed while it is read", () => {
   const SIZE = 48 << 20;

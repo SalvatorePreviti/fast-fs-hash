@@ -367,10 +367,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *
  * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
- * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository;
- * but outside it they give no answer where git, once it goes there, reads another config: the environment names the
- * user's files by a relative path, or a `gitdir:` include matches by one spelling of the folder. Nor do they where
- * `GIT_COMMON_DIR` is relative and leads from there to another folder.
+ * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository.
+ * Asked outside it, they read what a relative path names (the user's files, `GIT_COMMON_DIR`) and how a `gitdir:`
+ * include spells the folder as git does, which goes to the top first: the config read there too, but for `untracked`
+ * and `diff`, which read it where they start.
  *
  * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
  * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
@@ -777,11 +777,15 @@ export class GitRepository {
    *   1023 MiB, where git fails too; for `"hunks"`,
    *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
    *   `diff`;
-   * - `core.bigFileThreshold` is a value git refuses: counting lines or with `renames`, against the index or the work
-   *   tree (git fails where it hashes a racy file, too often to tell) and between revisions where git judges a side
-   *   by its size: one counted whose `diff` attribute does not say, or a link's whatever it says;
-   *   the new side only where the old one is not binary, but for `"hunks"` both sides of a file that changed kind;
-   *   and where git hashes a file of the work tree: a racy one, or one it counts.
+   * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by
+   *   its size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever
+   *   it says; the new side only where the old one is not binary, but for `"hunks"` both sides of a file that changed
+   *   kind; and where git hashes a file of the work tree: a racy one, one it counts, or, with `renames` or counting
+   *   lines, a racy one it reads in place of a blob (of the index's stat and id, converted by nothing): counted, for a
+   *   binary file only where its two ids differ, and for `"hunks"` where the other side was read for its content
+   *   (not one its `diff` attribute calls text, nor one read for a rename) or either is no regular file;
+   *   and in any format against the work tree where git drops a change of the stat alone, then refreshes the index
+   *   it can lock and hashes a file whose stat changed there.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where

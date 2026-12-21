@@ -100,9 +100,22 @@ namespace fast_fs_hash {
                                          : GIT_DIFF_WORK_TREE;
   }
 
-  /** The command of git-config-refusals.h asked with `options`: git status, for GitChanges' list of the index. */
-  inline uint16_t git_diff_command_(const GitDiffOptions & options) noexcept {
-    return options.status ? GIT_STATUS : git_diff_command_(options.side);
+  /** The settings of the whole config git diff of `side` reads, or with `status` git status, for GitChanges: git
+   *  status goes to the work tree's top before it reads anything; git diff with the work tree as a side, from outside
+   *  it, reads the config where it starts and the files from the top. */
+  inline std::shared_ptr<const GitSettings> git_diff_settings_(
+    GitRepository & repository, GitDiffSide side, bool status
+  ) {
+    return status                      ? repository.openTree(GitConfigFiles::ALL, GIT_STATUS)
+      : side == GitDiffSide::WORK_TREE ? repository.openDiffTree(GIT_DIFF_WORK_TREE)
+                                       : repository.openWhole(GitConfigFiles::ALL, git_diff_command_(side));
+  }
+
+  /** The folder git reads the work tree's files from, its attributes too, for `side` (`status`: as
+   *  git_diff_settings_), by `settings`, those it gives: the top, but where a diff that goes to no top is started
+   *  outside it. */
+  inline const std::string & git_diff_folder_(const GitSettings & settings, GitDiffSide side, bool status) {
+    return status || side == GitDiffSide::WORK_TREE ? settings.top : settings.startedIn();
   }
 
   /** HEAD's commit in hex into `oid`, empty before the first one; false where only git can tell. */
@@ -200,17 +213,24 @@ namespace fast_fs_hash {
     READ,
     MOVED,  // the file's stamp is not the one git_diff_own_ saw stand: git reads the blob (reuse_worktree_file)
     FAILED,
+    HASHES,  // git hashes the file first, being racy, and fails there (GitDiffRecords::unhashable)
   };
 
-  /** The work tree's file `name` below `top` into `out`, its bytes as they are, where git reads it in place of a
-   *  blob, or (`sizeOnly`) its size alone, while its stamp is the one `changes` holds of it. */
+  /** The work tree's file `name` below `changes.ownFolder` into `out`, its bytes as they are, where git reads it in
+   *  place of a blob, or (`sizeOnly`) its size alone, while its stamp is the one `changes` holds of it. */
   inline GitOwnRead git_diff_read_own_(
-    const std::string & top, const GitDiffRecords & changes, std::string_view name, bool sizeOnly, GitObject & out
+    const GitDiffRecords & changes, std::string_view name, bool sizeOnly, GitObject & out
   ) {
-    const std::string path = watch_child_path(top, name);
-    const GitFileStamp stamp = git_stamp_(path, false);
+    if (!changes.unhashable.empty() && changes.unhashable.contains(std::string(name))) {
+      return GitOwnRead::HASHES;
+    }
     const auto stood = changes.stood.find(std::string(name));
-    if (stood == changes.stood.end() || stamp != stood->second) {
+    if (stood == changes.stood.end()) {
+      return GitOwnRead::MOVED;
+    }
+    const std::string path = watch_child_path(changes.ownFolder, name);
+    const GitFileStamp stamp = git_stamp_(path, false);
+    if (stamp != stood->second) {
       return GitOwnRead::MOVED;
     }
     if (sizeOnly) {  // read when counted
@@ -357,15 +377,14 @@ namespace fast_fs_hash {
     if (otherAlgorithm != nullptr) {
       otherAlgorithm->assign(names.size(), true);
     }
-    // git reads the index's copy of a .gitattributes where it reads the index; between two revisions it reads none.
-    const bool indexed = options.side != GitDiffSide::REVISION;
-    const bool tree = objects.settings->hasTree();  // else git reads attributes of no folder (a bare repository)
-    if (indexed && (!tree || !objects.readIndex(repository, options.indexFile))) {
+    const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, options.side, options.status);
+    if (settings == nullptr) {
       return out;
     }
-    const std::shared_ptr<const GitSettings> settings =
-      repository.openWhole(GitConfigFiles::ALL, git_diff_command_(options));
-    if (settings == nullptr) {
+    // git reads the index's copy of a .gitattributes where it reads the index; between two revisions it reads none.
+    const bool indexed = options.side != GitDiffSide::REVISION;
+    const bool tree = settings->seesTree();  // else git reads attributes of no folder (a bare repository)
+    if (indexed && (!tree || !objects.readIndex(repository, options.indexFile))) {
       return out;
     }
     // A driver's diff.<name>.binary (true, false or auto: the content tells, as unset) and diff.<name>.algorithm,
@@ -396,7 +415,7 @@ namespace fast_fs_hash {
       }
     }
     const bool systemKnown = repository.systemKnown();
-    const std::string top = tree ? settings->top : std::string();
+    const std::string top = tree ? git_diff_folder_(*settings, options.side, options.status) : std::string();
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
       return indexed ? copies.copy(objects.index.copyOf(name), name, text) : GitIndexCopy::NONE;
@@ -568,17 +587,35 @@ namespace fast_fs_hash {
       if (to ? record.toOwn : record.fromOwn) {
         const uint32_t source = record.source;
         const GitDiffRecord & named = to || source == GitDiffRecord::NONE ? record : this->changes_.list[source];
-        const GitOwnRead got = git_diff_read_own_(
-          this->objects_.settings->top, this->changes_, this->changes_.nameOf(named), sizeOnly, object
-        );
+        const GitOwnRead got = git_diff_read_own_(this->changes_, this->changes_.nameOf(named), sizeOnly, object);
+        if (got == GitOwnRead::HASHES && sizeOnly) {  // weighing is ours: as its blob, its bytes left to fail at
+          const bool sized = this->readObject_(record, to, object, true);
+          object.bytes = nullptr;
+          return sized;
+        }
         if (got != GitOwnRead::MOVED) {
           return got == GitOwnRead::READ;
         }
       }
+      return this->readObject_(record, to, object, sizeOnly);
+    }
+
+    /** readStored_ of the side's object. */
+    bool readObject_(const GitDiffRecord & record, bool to, GitObject & object, bool sizeOnly) {
       GitObjectStore & store = *this->objects_.store;
       const uint8_t * const oid = to ? record.to : record.from;
       const std::scoped_lock lock(this->store_);
       return sizeOnly ? store.readSize(oid, object) : store.read(oid, object);
+    }
+
+    /** Whether git hashes the side's file first where it reads it in place of the blob, failing there. */
+    bool unhashable_(const GitDiffRecord & record, bool to) const {
+      if (!(to ? record.toOwn : record.fromOwn) || this->changes_.unhashable.empty()) {
+        return false;
+      }
+      const GitDiffRecord & named =
+        to || record.source == GitDiffRecord::NONE ? record : this->changes_.list[record.source];
+      return this->changes_.unhashable.contains(std::string(this->changes_.nameOf(named)));
     }
 
     /** `item`'s weight, finding the size of each side an object holds. */
@@ -704,6 +741,15 @@ namespace fast_fs_hash {
       // git --numstat takes one id for one content, replaced or not, but reads a file on disk
       const bool same = this->hunks_ == nullptr && !record.unnamed && !record.disk && record.fromMode != 0 &&
         record.toMode != 0 && std::memcmp(record.from, record.to, this->objects_.oidSize) == 0;
+      // git reads a binary pair's sides: --numstat their sizes where it has two ids, -p their bytes where one is no
+      // regular file (one judged by its bytes failed before, at the threshold); one it hashes first fails there
+      const auto regular = [](uint32_t mode) {
+        return (mode & 0170000U) == 0100000U;
+      };
+      const bool sized = this->hunks_ == nullptr ? !same : !regular(record.fromMode) || !regular(record.toMode);
+      if (record.binary && sized && (this->unhashable_(record, false) || this->unhashable_(record, true))) {
+        return false;
+      }
       GitLineDiff & lines = this->lines_[thread];
       if (apart) {
         std::vector<GitHunk> & hunks = (*this->hunks_)[item.record];
@@ -770,14 +816,13 @@ namespace fast_fs_hash {
   /** The config git diff of `side` reads; nullopt where git fails at an entry (a value it refuses, an `:(optional)`
    *  path whose stat fails) or only git can tell (`~`, `%(prefix)/`). */
   inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository, GitDiffSide side) {
-    const std::shared_ptr<const GitSettings> settings =
-      repository.openWhole(GitConfigFiles::ALL, git_diff_command_(side));
+    const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, side, false);
     if (settings == nullptr) {
       return std::nullopt;
     }
     GitDiffConfig config{.bigFile = settings->config.bigFileThreshold};
     bool myers = true;
-    const std::string & folder = side == GitDiffSide::WORK_TREE ? settings->top : settings->startedIn();
+    const std::string & folder = git_diff_folder_(*settings, side, false);
     GitOrderFile order;
     for (const auto & [key, value] : settings->entries.list) {
       if (key == "diff.algorithm") {
@@ -807,9 +852,6 @@ namespace fast_fs_hash {
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
     config.countsDefault = repository.systemKnown() && myers;
-    // Beside the index git hashes a racy file for its blob (reuse_worktree_file) and judges or hashes the work tree's:
-    // on a threshold it cannot read it fails at one of them, too often to tell which
-    config.unread = config.unread || (side != GitDiffSide::REVISION && !config.bigFile);
     if (order.path) {
       git_diff_order_(*order.path, config);
     }
@@ -837,7 +879,8 @@ namespace fast_fs_hash {
   }
 
   /** Marks the sides of `changes` git reads from the work tree's file in place of their blob (reuse_worktree_file):
-   *  of the index entry's id, its stat standing and no conversion to make; false where only git can tell. */
+   *  of the index entry's id, its stat standing and no conversion to make, the file named from the folder git is in
+   *  (git diff --cached started outside the top lstat()s it there); false where only git can tell. */
   inline bool git_diff_own_(
     GitRepository & repository, GitRepositoryObjects & objects, const GitDiffOptions & options, GitDiffRecords & changes
   ) {
@@ -864,11 +907,12 @@ namespace fast_fs_hash {
           return true;
         }
         if (!judge) {  // made for the first side that may stand
-          whole = repository.openWhole(GitConfigFiles::ALL, git_diff_command_(options));
+          whole = git_diff_settings_(repository, options.side, options.status);
           if (whole == nullptr) {
             return false;
           }
           const GitSettings & settings = *whole;
+          changes.ownFolder = git_diff_folder_(settings, options.side, options.status);
           copies.emplace(objects);
           const auto inIndex = [&objects, &copies](const std::string & path, std::string & text) {
             return copies->copy(objects.index.copyOf(path), path, text);
@@ -876,24 +920,26 @@ namespace fast_fs_hash {
           const GitFileStamp stamp = git_stamp_(repository.indexFile(settings, options.indexFile), false);
           programs.emplace(repository, settings, true);
           judge.emplace(
-            repository, settings, settings.top, stamp, inIndex, *programs, *copies, GitEntryJudge::As::INDEX
+            repository, settings, changes.ownFolder, stamp, inIndex, *programs, *copies, GitEntryJudge::As::INDEX
           );
         }
         const std::optional<bool> stands =
           judge->stands(std::string(name), objects.index.fields(*entry), options.refreshed);
         if (stands) {
           own = *stands;
-          if (own) {
-            changes.stood.try_emplace(std::string(name), git_stamp_(watch_child_path(whole->top, name), false));
+          if (own && judge->unhashable) {
+            changes.unhashable.emplace(name);
+          } else if (own) {
+            changes.stood.try_emplace(std::string(name), git_stamp_(watch_child_path(changes.ownFolder, name), false));
           }
           return true;
         }
         // Only git tells whether it reads the file: alike where the file's bytes are what the blob reads, no
-        // replacement in between
-        if (objects.store->real(oid) != oid) {
+        // replacement in between, but where git would hash it first and fail there
+        if (judge->unhashable || objects.store->real(oid) != oid) {
           return false;
         }
-        const std::string path = watch_child_path(whole->top, name);
+        const std::string path = watch_child_path(changes.ownFolder, name);
         const GitFileStamp stamp = git_stamp_(path, false);
         uint8_t id[GIT_OID_MAX];
         return stamp.present &&
@@ -923,16 +969,14 @@ namespace fast_fs_hash {
     const auto contents = [&](const std::vector<std::string> & names) {
       return git_diff_contents_(repository, objects, options, names);
     };
-    const std::string & top = objects.settings->top;
     GitObjectStore & store = *objects.store;
-    const auto own =
-      [&top, &changes, &store](std::string_view name, const uint8_t * oid, bool sizeOnly, GitObject & blob) {
-        const GitOwnRead got = git_diff_read_own_(top, changes, name, sizeOnly, blob);
-        if (got != GitOwnRead::MOVED) {
-          return got == GitOwnRead::READ;
-        }
-        return sizeOnly ? store.readSize(oid, blob) : store.read(oid, blob);
-      };
+    const auto own = [&changes, &store](std::string_view name, const uint8_t * oid, bool sizeOnly, GitObject & blob) {
+      const GitOwnRead got = git_diff_read_own_(changes, name, sizeOnly, blob);
+      if (got != GitOwnRead::MOVED) {
+        return got == GitOwnRead::READ;
+      }
+      return sizeOnly ? store.readSize(oid, blob) : store.read(oid, blob);
+    };
     return !GitRenames::pairs(changes, options.detect) ||
       (git_diff_own_(repository, objects, options, changes) &&
        GitRenames(

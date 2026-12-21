@@ -32,12 +32,15 @@ namespace fast_fs_hash {
     std::string commonDir;  // the shared one; gitDir but in a linked work tree, or where GIT_COMMON_DIR names another
     std::string refs;  // the shared one by gitDir alone: git looks for the refs there, whatever GIT_COMMON_DIR names
     std::string objects;  // the object store
+    std::string format;  // where git reads the format, of a relative GIT_COMMON_DIR elsewhere; empty: commonDir
     std::string head;  // what gitDir's HEAD holds; empty: each call reads it itself, as of a symlink
 
     bool linked = false;  // commonDir is named, by a file or GIT_COMMON_DIR, gitDir itself even
     bool pointed = false;  // refs is, by the file alone
 
     bool operator==(const GitDirs & other) const = default;
+
+    const std::string & formatDir() const noexcept { return this->format.empty() ? this->commonDir : this->format; }
   };
 
   /** Where git finds a repository. */
@@ -68,7 +71,11 @@ namespace fast_fs_hash {
     std::string composed;  // top as git compares it to a path asked; this and the next of every entry's read
     std::string spelled;  // top as the folder asked spells it, or itself
     bool misplaced = false;  // core.worktree leads nowhere: git fails
-    bool apart = false;  // a command that goes to top, from outside it, reads another config than this
+    bool apart = false;  // a command that goes to top, from outside it, reads other settings than these
+    std::shared_ptr<const GitSettings> entered;  // with apart, of the whole config alone: those
+    /** With entered: git diff's of the work tree, which reads the config where it starts, then the files from the top
+     *  (entered's place and xdgGit). */
+    std::shared_ptr<const GitSettings> diffed;
     bool reftable = false;  // the refs are in reftables
     std::optional<std::string> refs;  // a ref storage's folder with the work tree's refs, HEAD too; empty: git fails
     std::optional<std::string> listed;  // the folder that names, as git worktree takes it for every tree; empty too
@@ -134,7 +141,10 @@ namespace fast_fs_hash {
     }
 
     /** Whether there is a work tree to look into, by this config. */
-    bool hasTree() const noexcept { return !this->top.empty() && !this->gone && !this->apart; }
+    bool hasTree() const noexcept { return this->seesTree() && !this->apart; }
+
+    /** Whether there is a work tree, for git ls-files, which reads the config and the excludes before it goes there. */
+    bool seesTree() const noexcept { return !this->top.empty() && !this->gone; }
 
     /** Whether git takes the repository for a bare one (is_bare_repository), by this config: it then reads no work
      *  tree, and takes a path given as it is, from its git directory. */
@@ -207,6 +217,18 @@ namespace fast_fs_hash {
       return settings != nullptr && settings->opens(command) ? settings : nullptr;
     }
 
+    /** openWhole() for a command that goes to the work tree's top first, from outside it: the settings git reads there
+     *  (GitSettings::entered), where they are others; it may answer where the others fail. */
+    std::shared_ptr<const GitSettings> openTree(GitConfigFiles files, uint16_t command) {
+      return this->openAs_(files, command, &GitSettings::entered);
+    }
+
+    /** openWhole() for git diff with the work tree as a side: from outside it, the config read where git starts and the
+     *  files read from the top (GitSettings::diffed). */
+    std::shared_ptr<const GitSettings> openDiffTree(uint16_t command) {
+      return this->openAs_(GitConfigFiles::ALL, command, &GitSettings::diffed);
+    }
+
     /** Whether git opens the repository and `command` takes its config, by `settings`, open()'s: where they leave a
      *  value unsure, or a ref storage that an include may ask for the branch has a folder, by the whole config. */
     bool takes(const GitSettings & settings, uint16_t command) {
@@ -259,6 +281,17 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** openWhole() of the settings `other` gives where it gives some. */
+    std::shared_ptr<const GitSettings> openAs_(
+      GitConfigFiles files, uint16_t command, std::shared_ptr<const GitSettings> GitSettings::* other
+    ) {
+      std::shared_ptr<const GitSettings> settings = this->open(files);
+      if (settings != nullptr && settings.get()->*other != nullptr) {
+        settings = settings.get()->*other;
+      }
+      return settings != nullptr && settings->opens(command) ? settings : nullptr;
+    }
+
     /** Whether one of the user's files is named from the folder git is in as it reads the config. */
     bool filesMove_() const {
       const auto moves = [](const std::string & path) {
@@ -300,13 +333,13 @@ namespace fast_fs_hash {
 
     static bool kept_(const std::shared_ptr<const GitPlace> & place) noexcept { return place != nullptr; }
     static bool kept_(const std::shared_ptr<const GitSettings> & settings) noexcept {
-      return !settings->entries.failed;
+      return !settings->entries.failed && (settings->entered == nullptr || !settings->entered->entries.failed);
     }
 
     /** `known`: a read before this one found an include to hang on the branch, and the refs not where, or not as, they
      *  are without a word of the format's. */
     std::shared_ptr<const GitSettings> read_(
-      const std::shared_ptr<const GitPlace> & at, GitConfigFiles files, bool known = false
+      const std::shared_ptr<const GitPlace> & at, GitConfigFiles files, bool known = false, bool inTop = false
     ) {
       auto settings = std::make_shared<GitSettings>();
       const GitPlace & place = *at;
@@ -324,27 +357,39 @@ namespace fast_fs_hash {
         .spelled = &this->env.pwd,
 #endif
       };
+      GitConfig format;  // where git reads it in another folder (GitDirs::format)
+      GitConfigEntries formatEntries{.of = GitConfigFiles::FORMAT};
+      if (!place.format.empty()) [[unlikely]] {
+        static const GitEnv bare;
+        const GitConfigStart told{.linked = place.linked};
+        git_read_configs_(bare, none, "", format, settings->reads, place.gitDir, place.format, &formatEntries, &told);
+        start.format = &format;
+        start.formatEntries = &formatEntries;
+      }
       std::optional<Stand> early;  // the one settled below, for what asks before the config is read
       const auto stand = [&]() -> const Stand & {
         return early ? *early : early.emplace(this->standEarly_(place, settings->reads));
       };
       start.names = [&](GitReads & reads) {
-        return this->nameGitDir_(place, start.gitDir, stand(), reads);
+        GitConfigStart::Names names = this->nameGitDir_(place, start.gitDir, stand(), reads);
+        if (inTop && !names.entering.empty()) {
+          names.plain = names.entering;
+        }
+        return names;
       };
       start.workTree = [&](GitReads &) {
         return stand().top;
       };
       if (known || this->env.refStorage || this->env.commonDir) [[unlikely]] {
-        start.refs = [this, &at] {
-          const std::shared_ptr<const GitSettings> format = this->read_(at, GitConfigFiles::FORMAT);
+        start.refs = [this, &at, inTop] {
+          const std::shared_ptr<const GitSettings> format = this->read_(at, GitConfigFiles::FORMAT, false, inTop);
           return format->entries.failed || format->refsFolder().empty()
             ? GitConfigStart::Refs()
             : GitConfigStart::Refs{format->refHomes(), format->reftable, format->config.sha256};
         };
       }
       if (files != GitConfigFiles::FORMAT && this->filesMove_()) [[unlikely]] {
-        start.folder = stand().holds ? stand().top : place.root;
-        settings->apart = !stand().holds && !stand().top.empty();
+        start.folder = inTop || stand().holds ? stand().top : place.root;
       }
       settings->xdgGit =
         start.folder.empty() || this->xdgGit.empty() ? this->xdgGit : git_path_from_(start.folder, this->xdgGit);
@@ -359,19 +404,27 @@ namespace fast_fs_hash {
         &settings->entries,
         &start
       );
-      settings->apart = settings->apart || settings->entries.entersApart;
       Stand last = standBy_(place, config, settings->reads);
-      settings->entries.failed =
-        !this->placeRefs_(*settings, last) || this->strays_(place, last) || settings->entries.failed;
+      settings->entries.failed = !this->placeRefs_(*settings, last, inTop) || settings->entries.failed;
       const bool unforeseen = settings->refs || settings->reftable != settings->entries.branchInTables ||
         (config.sha256 && !settings->reftable);
       if (settings->entries.asksBranch && unforeseen && !start.refs) [[unlikely]] {
-        return this->read_(at, files, true);
+        return this->read_(at, files, true, inTop);
       }
-      settings->apart = settings->apart || this->leaves_(place, last, settings->reads);
       settings->misplaced = config.worktree && !config.bare && last.top.empty();
       settings->top = std::move(last.top);
       settings->gone = last.gone;
+      if (
+        !inTop && !last.holds && settings->seesTree() &&
+        (settings->entries.entersApart || settings->nameless || this->movesIn_(place, settings->top, settings->reads))
+      ) [[unlikely]] {
+        // A command that goes there reads all again, each relative path from there
+        settings->apart = true;
+        if (files == GitConfigFiles::ALL) {  // the one openTree asks for
+          settings->entered = this->read_(this->enter_(place, settings->top, settings->reads), files, known, true);
+          settings->reads.add(settings->entered->reads);
+        }
+      }
       if (files == GitConfigFiles::ALL) {
         settings->composed = settings->top;
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
@@ -379,8 +432,25 @@ namespace fast_fs_hash {
         settings->rules = std::make_shared<GitIgnoreRules>(
           settings->xdgGit, settings->spelled, place.commonDir, config, this->revalidate
         );
+        if (settings->entered != nullptr) [[unlikely]] {
+          settings->diffed = this->diffed_(*settings);
+        }
       }
       return settings;
+    }
+
+    /** `settings`, with entered, as git diff of the work tree reads them: their config, read where git starts, and
+     *  entered's files, read once it went to the top. */
+    std::shared_ptr<const GitSettings> diffed_(const GitSettings & settings) const {
+      auto diffed = std::make_shared<GitSettings>(settings);
+      diffed->place = settings.entered->place;
+      diffed->xdgGit = settings.entered->xdgGit;
+      diffed->apart = false;
+      diffed->entered = nullptr;
+      diffed->rules = std::make_shared<GitIgnoreRules>(
+        diffed->xdgGit, diffed->spelled, diffed->place->commonDir, diffed->config, this->revalidate
+      );
+      return diffed;
     }
 
     /** Where core.worktree (`named`) puts the work tree, its links followed; empty where git fails: it goes there from
@@ -428,27 +498,48 @@ namespace fast_fs_hash {
       GitConfig format;
       if (!place.named) {
         GitConfigEntries entries{.of = GitConfigFiles::FORMAT};
-        git_read_configs_(env, none, std::string(), format, reads, place.gitDir, place.commonDir, &entries, &start);
+        git_read_configs_(env, none, std::string(), format, reads, place.gitDir, place.formatDir(), &entries, &start);
       }
       return standBy_(place, format, reads);
     }
 
-    /** Whether a relative GIT_COMMON_DIR is another folder to git as it goes on: it reads it from the folder of the
-     *  .git found, the one it is started in and the one it goes to. */
-    bool strays_(const GitPlace & place, const Stand & stand) const {
-      return this->env.commonDir && !git_absolute_(*this->env.commonDir) &&
-        ((!place.named && place.root != (place.treeless ? place.gitDir : place.top)) ||
-         (stand.holds && stand.top != place.root));
+    /** Whether a command that goes to `top` from outside reads a relative path of the environment as another file: the
+     *  user's config files and GIT_COMMON_DIR, which git reads again from there, where the objects stay as found. */
+    bool movesIn_(const GitPlace & place, const std::string & top, GitReads & reads) const {
+      const auto moves = [&](const std::string & path) {
+        return !path.empty() && !git_absolute_(path) &&
+          reads.real(git_path_from_(place.root, path)) != reads.real(git_path_from_(top, path));
+      };
+      return moves(this->env.home) || moves(this->env.xdgConfigHome) || moves(this->env.configGlobal) ||
+        moves(this->env.configSystemFile) ||
+        (this->env.commonDir && !git_absolute_(*this->env.commonDir) &&
+         reads.real(git_path_from_(top, *this->env.commonDir)) != reads.real(place.commonDir));
     }
 
-    /** Whether a relative GIT_COMMON_DIR is another folder to a command that goes to a work tree elsewhere. */
-    bool leaves_(const GitPlace & place, const Stand & stand, GitReads & reads) const {
-      return this->env.commonDir && !git_absolute_(*this->env.commonDir) && !stand.holds && !stand.top.empty() &&
-        reads.real(git_path_from_(stand.top, *this->env.commonDir)) != reads.real(place.commonDir);
+    /** `place` as a command that goes to `top` from outside finds it: a relative GIT_COMMON_DIR read from there. */
+    std::shared_ptr<const GitPlace> enter_(const GitPlace & place, const std::string & top, GitReads & reads) const {
+      auto moved = std::make_shared<GitPlace>(place);
+      moved->reads = GitReads();  // the place's own hold for both
+      if (this->env.commonDir && !git_absolute_(*this->env.commonDir)) {
+        moved->commonDir = this->commonFrom_(place, top, reads);
+        moved->format = sameFolder_(place.formatDir(), moved->commonDir, reads) ? std::string() : place.formatDir();
+      }
+      return moved;
+    }
+
+    /** A relative GIT_COMMON_DIR from `folder`; `place`'s refs where that is the folder. */
+    std::string commonFrom_(const GitPlace & place, const std::string & folder, GitReads & reads) const {
+      std::string dir = git_path_from_(folder, *this->env.commonDir);
+      return reads.real(dir) == reads.real(place.refs) ? place.refs : dir;
+    }
+
+    static bool sameFolder_(const std::string & one, const std::string & other, GitReads & reads) {
+      const std::string real = reads.real(one);
+      return !real.empty() && real == reads.real(other);
     }
 
     /** Finds the refs of `settings`, whose config is read: false where git knows no such storage. */
-    bool placeRefs_(GitSettings & settings, const Stand & stand) const {
+    bool placeRefs_(GitSettings & settings, const Stand & stand, bool inTop) const {
       const GitPlace & place = *settings.place;
       GitRefStorage storage;
       if (this->env.refStorage) {
@@ -473,8 +564,8 @@ namespace fast_fs_hash {
       if (place.pointed) {
         const std::string given = this->givenGitDir_(place);
         const bool renamed = given.empty() || namedFrom_(place, given, stand) == nullptr;
-        if (!renamed && given.find('/') == std::string::npos) {
-          settings.refs = std::string();  // git crashes on a git directory that has no path
+        if (!inTop && !renamed && given.find('/') == std::string::npos) {
+          settings.refs = std::string();  // git crashes on a git directory that has no path, but where it goes
           settings.nameless = true;
           return true;
         }
@@ -560,8 +651,8 @@ namespace fast_fs_hash {
           return nullptr;  // set to nothing: git fails
         }
       }
-      auto found = std::make_shared<GitPlace>();
-      GitPlace & place = *found;
+      auto held = std::make_shared<GitPlace>();
+      GitPlace & place = *held;
       GitFileStamp root;
       place.root = place.reads.folder(this->asked, &root);
       if (place.root.empty()) {
@@ -579,6 +670,13 @@ namespace fast_fs_hash {
       } else if (!this->discover_(place, root)) {
         return nullptr;
       }
+      // Where git reads a relative GIT_COMMON_DIR's format: the folder asked under GIT_DIR, else the folder it goes to
+      // once found (setup.c), the git directory found as a bare one or the folder of the .git
+      const bool commonMoves = this->env.commonDir && !git_absolute_(*this->env.commonDir);
+      std::string formatAt;
+      if (commonMoves) [[unlikely]] {
+        formatAt = this->env.gitDir ? place.root : place.treeless ? place.gitDir : place.top;
+      }
       if (this->env.workTree) {
         place.top = topAt_(inRoot_(place, *this->env.workTree), place.reads, place.gone);
         place.named = true;
@@ -586,10 +684,29 @@ namespace fast_fs_hash {
           return nullptr;
         }
       }
+      if (commonMoves) [[unlikely]] {
+        this->settle_(place, formatAt);
+      }
       if (!this->revalidate) {
         place.head.clear();  // a ref: read at each call
       }
-      return found;
+      return held;
+    }
+
+    /** A relative GIT_COMMON_DIR as git reads it at each step: whether it names a repository from the folder asked
+     *  (at_), the format from `format`, the folder git goes to once it found one, and the rest from the folder it is in
+     *  once started: the top that holds the folder asked, else that one, inside a git directory too. */
+    void settle_(GitPlace & place, const std::string & format) const {
+      GitReads & reads = place.reads;
+      place.format = this->commonFrom_(place, format, reads);
+      const Stand stand = standEarly_(place, reads);
+      place.commonDir = this->commonFrom_(place, stand.holds ? stand.top : place.root, reads);
+      if (sameFolder_(place.format, place.commonDir, reads)) {
+        place.format.clear();
+      }
+      if (!this->env.objects) {
+        place.objects = place.commonDir + "/objects";
+      }
     }
 
     /** `path`, whose entry is `entry`, or the folder it names when a file. */

@@ -354,8 +354,10 @@ namespace fast_fs_hash {
 
     /** All that comes before the work tree: the settings, the index, HEAD's commit. */
     bool read_() {
-      const std::shared_ptr<const GitSettings> settings =
-        this->repository_.openWhole(GitConfigFiles::ALL, this->forDiff_ ? 0 : GIT_STATUS);
+      // git status goes to the top before it reads the config; git diff after
+      const std::shared_ptr<const GitSettings> settings = this->forDiff_
+        ? this->repository_.openDiffTree(0)
+        : this->repository_.openTree(GitConfigFiles::ALL, GIT_STATUS);
       if (settings == nullptr || !settings->hasTree()) {
         return false;
       }

@@ -747,6 +747,24 @@ namespace fast_fs_hash {
     return out.empty() ? "/" : out;
   }
 
+  /** Whether git takes the lock of `file` (lockfile.c, links followed as resolve_symlink does): no `.lock` beside the
+   *  file the links lead to, in a folder it may write. */
+  inline bool git_lockable_(const std::string & file) {
+    std::string target = git_follow_links_(file, true);
+    if (target.empty()) {
+      target = file;
+    }
+    if (git_exists_(target + ".lock")) {
+      return false;
+    }
+#ifdef _WIN32
+    return true;  // a folder's read-only attribute keeps no file from being made in it
+#else
+    const std::string folder = target.substr(0, std::max<size_t>(target.rfind('/'), 1));  // absolute; "/" at the root
+    return ::faccessat(AT_FDCWD, folder.c_str(), W_OK | X_OK, AT_EACCESS) == 0;
+#endif
+  }
+
   /** The realpath of the folder `path` leads to, or empty when there is none; its stamp into `stamp` when given. */
   inline std::string git_real_folder_(const std::string & path, GitFileStamp * stamp = nullptr) {
 #ifdef __APPLE__
@@ -1044,6 +1062,13 @@ namespace fast_fs_hash {
 
     /** Forgets what was asked after the first `size`. */
     void cut(size_t size) { this->asked_.resize(size); }
+
+    /** Takes `other`'s questions too, as asked when the first of the two began. */
+    void add(const GitReads & other) {
+      this->asked_.insert(this->asked_.end(), other.asked_.begin(), other.asked_.end());
+      this->begun_ = std::min(this->begun_, other.begun_);
+      this->large_ = this->large_ || other.large_;
+    }
 
     /** Whether every question has the same answer now. Never after a file as young as its read, which a write may
      *  follow within the file system's tick: its stamp would not tell. */

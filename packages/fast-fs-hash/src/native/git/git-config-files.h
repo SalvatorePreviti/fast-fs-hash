@@ -676,6 +676,27 @@ namespace fast_fs_hash {
       bool sha256 = false;
     };
     std::function<Refs()> refs;  // none: in GitConfigScope's two folders
+
+    /** The repository's format, where git took it from another folder than the common directory whose config it reads
+     *  (a relative GIT_COMMON_DIR): it stands for that file's. */
+    const GitConfig * format = nullptr;
+    const GitConfigEntries * formatEntries = nullptr;
+
+    /** Puts format's in place of what the common directory's own config told. */
+    void takeFormat(GitConfig & config, GitConfigEntries * entries) const {
+      config.version = this->format->version;
+      config.worktreeConfig = this->format->worktreeConfig;
+      config.sha256 = this->format->sha256;
+      config.bare = this->format->bare;
+      config.worktree = this->format->worktree;
+      if (entries != nullptr) {
+        entries->failed = entries->failed || this->formatEntries->failed;
+        entries->needsVersion1 = this->formatEntries->needsVersion1;
+        entries->unknown = this->formatEntries->unknown;
+        entries->refStorage = this->formatEntries->refStorage;
+        entries->bare = this->formatEntries->bare;
+      }
+    }
   };
 
   /** What a config is read for: the environment its paths expand by, and the git directory a gitdir condition matches.
@@ -849,6 +870,9 @@ namespace fast_fs_hash {
 
   /** Whether the ids of `scope`'s repository are SHA-256's, by its own config, whose read stamps the file. */
   inline bool git_sha256_(const GitConfigScope & scope) {
+    if (scope.start != nullptr && scope.start->format != nullptr) [[unlikely]] {
+      return scope.start->format->sha256;
+    }
     GitConfig format;
     GitConfigEntries entries{.of = GitConfigFiles::FORMAT};
     GitConfigScope own{.env = scope.env, .gitDir = scope.gitDir, .commonDir = scope.commonDir, .entries = &entries};
@@ -1493,6 +1517,9 @@ namespace fast_fs_hash {
   ) {
     const auto own = [&] {
       git_config_read_(commonDir + "/config", config, reads, scope, GitConfigRole::REPOSITORY);
+      if (scope.start != nullptr && scope.start->format != nullptr) [[unlikely]] {
+        scope.start->takeFormat(config, scope.entries);
+      }
       const bool linked = gitDir != commonDir || (scope.start != nullptr && scope.start->linked);
       if (linked && !config.worktreeConfig) {  // the main work tree's alone, unless it has its own file
         config.bare = false;

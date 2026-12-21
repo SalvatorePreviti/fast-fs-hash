@@ -1,10 +1,20 @@
-import { appendFileSync, chmodSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  lutimesSync,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { diffArgs, FORMATS, GitCases, INDEX } from "./_git-cases";
 
 const cases = new GitCases("git-diff-numstat");
 const isWindows = process.platform === "win32";
@@ -640,6 +650,121 @@ describe("a file past core.bigFileThreshold", () => {
     expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull();
   });
 
+  it("gives no answer where git, its list written, refreshes the index past a threshold it cannot read", async () => {
+    const dir = cases.repo({ a: "hello\n", b: "x\n", c: "z\n", ".gitattributes": "c filter=x\n" });
+    if (!isWindows) {
+      symlinkSync("a", join(dir, "l"));
+      cases.commit(dir);
+    }
+    cases.git(dir, "config", "filter.x.clean", "cat");
+    age(dir);
+    cases.git(dir, "update-index", "--refresh");
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    utimesSync(join(dir, "a"), 1_600_000_000, 1_600_000_000); // its stat alone: git drops the pair, then refreshes
+    const raw = diffArgs({ format: "raw" });
+    // Each asked before git, whose refresh may write the index; git on the index itself, unlocked
+    const unlocked = cases.repository(dir).diffSync({ format: "raw" });
+    expect([unlocked, await cases.ask(dir, raw)]).toEqual([null, null]);
+    // the index locked, git refreshes nothing
+    cases.puts(dir, { ".git/index.lock": "" });
+    const locked = cases.repository(dir).diffSync({ format: "raw" })?.toString();
+    expect([locked, String(await cases.ask(dir, raw))]).toEqual(["", ""]);
+    rmSync(join(dir, ".git/index.lock"));
+    if (!isWindows && process.getuid?.() !== 0) {
+      chmodSync(join(dir, ".git"), 0o555); // nor where it may not make the lock
+      try {
+        const kept = cases.repository(dir).diffSync({ format: "raw" })?.toString();
+        expect([kept, String(await cases.ask(dir, raw))]).toEqual(["", ""]);
+      } finally {
+        chmodSync(join(dir, ".git"), 0o755);
+      }
+    }
+    // one a filter's program reads, alike once converted
+    utimesSync(join(dir, "a"), 1_700_000_000, 1_700_000_000);
+    utimesSync(join(dir, "c"), 1_600_000_000, 1_600_000_000);
+    const filtered = cases.repository(dir).diffSync({ format: "raw" });
+    expect([filtered, await cases.ask(dir, raw)]).toEqual([null, null]);
+    utimesSync(join(dir, "c"), 1_700_000_000, 1_700_000_000);
+    // a file whose stat is the index's, or no pair dropped: git refreshes nothing it hashes
+    utimesSync(join(dir, "a"), 1_700_000_000, 1_700_000_000);
+    cases.puts(dir, { b: "y\n" });
+    const changed = cases.repository(dir).diffSync({ format: "name-only" })?.toString();
+    expect([changed, String(await cases.ask(dir, diffArgs({ format: "name-only" })))]).toEqual(["b\0", "b\0"]);
+    if (!isWindows) {
+      // a link's pair dropped, which git hashes nothing for: its refresh hashes b, another of its size, and fails
+      lutimesSync(join(dir, "l"), 1_600_000_000, 1_600_000_000);
+      const both = cases.repository(dir).diffSync({ format: "name-only" });
+      expect([both, await cases.ask(dir, diffArgs({ format: "name-only" }))]).toEqual([null, null]);
+      // b left out of the paths asked: the refresh reads the whole index
+      const one = { format: "name-only", pathspecs: ["l"] } as const;
+      expect([cases.repository(dir).diffSync(one), await cases.ask(dir, diffArgs(one))]).toEqual([null, null]);
+      if (process.getuid?.() !== 0) {
+        // the index a link into a folder git may write: it takes the lock beside the file the link leads to
+        mkdirSync(`${dir}-index`);
+        renameSync(join(dir, ".git/index"), `${dir}-index/index`);
+        symlinkSync(`${dir}-index/index`, join(dir, ".git/index"));
+        chmodSync(join(dir, ".git"), 0o555);
+        try {
+          const linked = cases.repository(dir).diffSync({ format: "raw" });
+          expect([linked, await cases.ask(dir, raw)]).toEqual([null, null]);
+        } finally {
+          chmodSync(join(dir, ".git"), 0o755);
+        }
+      }
+    }
+  });
+
+  it("gives no answer where git's refresh hashes a link kept as a file under core.symlinks false", async () => {
+    const dir = cases.repo({ r: "r\n", ".gitattributes": "r filter=r\n" });
+    cases.git(dir, "config", "core.symlinks", "false");
+    cases.git(dir, "config", "filter.r.clean", "cat");
+    cases.git(dir, "config", "filter.r.required", "true");
+    cases.git(dir, "update-index", "--add", "--cacheinfo", `120000,${cases.blob(dir, "r")},l`);
+    cases.puts(dir, { l: "r" }); // the link's target as its content
+    cases.git(dir, "commit", "-q", "-m", "l");
+    age(dir);
+    cases.git(dir, "update-index", "--refresh");
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    const raw = diffArgs({ format: "raw" });
+    const both = async () => [
+      cases.repository(dir).diffSync({ format: "raw" })?.toString() ?? null,
+      (await cases.ask(dir, raw))?.toString() ?? null,
+    ];
+    // a required filter's file dropped, its stat alone changed: git hashes it by the filter, asking no threshold
+    utimesSync(join(dir, "r"), 1_600_000_000, 1_600_000_000);
+    expect(await both()).toEqual(["", ""]);
+    // the link's file too, which git hashes as any regular file
+    utimesSync(join(dir, "r"), 1_550_000_000, 1_550_000_000);
+    utimesSync(join(dir, "l"), 1_600_000_000, 1_600_000_000);
+    expect(await both()).toEqual([null, null]);
+  });
+
+  it("gives no answer where git's refresh hashes a racy file the diff left out", async () => {
+    const dir = cases.repo({ r: "r\n", b: "b\n", ".gitattributes": "r filter=r\n" });
+    cases.git(dir, "config", "filter.r.clean", "cat");
+    cases.git(dir, "config", "filter.r.required", "true");
+    age(dir);
+    cases.git(dir, "update-index", "--refresh");
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    const raw = [...diffArgs({ format: "raw" }), "--", "r"];
+    const both = async () => [
+      cases
+        .repository(dir)
+        .diffSync({ format: "raw", pathspecs: ["r"] })
+        ?.toString() ?? null,
+      (await cases.ask(dir, raw))?.toString() ?? null,
+    ];
+    utimesSync(join(dir, "r"), 1_600_000_000, 1_600_000_000); // dropped, its stat alone changed: refreshed
+    // b, of the index's stat, is not racy while the index is newer, and is where it is older than b
+    expect(await both()).toEqual(["", ""]);
+    utimesSync(join(dir, "r"), 1_550_000_000, 1_550_000_000); // dropped again: git refreshed it
+    utimesSync(join(dir, ".git/index"), 1_650_000_000, 1_650_000_000);
+    expect(await both()).toEqual([null, null]);
+  });
+
   it.each<[string, string | null]>([
     ["0", "-\t-\ta\0"],
     ["0x10d", "-\t-\ta\0"],
@@ -674,5 +799,180 @@ describe("a file past core.bigFileThreshold", () => {
     // git -U0 shows the link added alone, so judges it by its size; with none, the deleted file is binary by attribute
     const hunks = isWindows ? "R100\0a.bin\0b\0D\0c.bin\0" : null;
     expect(await cases.expectDiff(dir, { ...two, format: "hunks" })).toBe(hunks);
+  });
+
+  describe("beside the index, past a threshold git cannot read", () => {
+    /** A repository of `files`, all staged with a stat git cannot trust (as new as the index or newer: racy), then the
+     *  threshold refused. */
+    function racy(files: Record<string, string>, staged: (dir: string) => void): string {
+      const dir = cases.repo(files);
+      staged(dir);
+      const later = Date.now() / 1000 + 100_000;
+      // the files not yet staged too: else one is racy only where git add -A runs in the second it was written
+      const names = cases.git(dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0");
+      for (const name of names.filter(Boolean)) {
+        utimesSync(join(dir, name), later, later);
+      }
+      cases.git(dir, "add", "-A");
+      cases.git(dir, "config", "core.bigFileThreshold", "k");
+      return dir;
+    }
+
+    it.each([
+      ["*.bin -diff\n", "a.bin", "b"],
+      ["*.txt diff\n*.bin -diff\n", "a.txt", "b.bin"], // text by its attribute: no bytes read either
+    ])("answers a rename binary by its attribute (%j), whose ids alone git compares", async (attributes, from, to) => {
+      const dir = racy({ ".gitattributes": attributes, [from]: long(3) }, (d) => cases.git(d, "mv", from, to));
+      const options = { to: INDEX, renames: true } as const;
+      expect(await cases.expectDiff(dir, { ...options, format: "numstat" })).toBe(`-\t-\t\0${from}\0${to}\0`);
+      expect(await cases.expectDiff(dir, { ...options, format: "hunks" })).toBe(`R100\0${from}\0${to}\0`);
+    });
+
+    it("fails where git reads the size of a binary file it would hash first, and -p heads it unread but a new one", async () => {
+      const dir = racy({ ".gitattributes": "*.bin -diff\n", "a.bin": long(3) }, (d) =>
+        cases.puts(d, { "a.bin": long(4) }),
+      );
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBeNull();
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBe("M\0a.bin\0");
+      // added: no regular file stands beside it, so -p reads it
+      const added = racy({ ".gitattributes": "*.bin -diff\n" }, (d) => cases.puts(d, { "a.bin": long(3) }));
+      expect(await cases.expectDiff(added, { to: INDEX, format: "numstat" })).toBeNull();
+      expect(await cases.expectDiff(added, { to: INDEX, format: "hunks" })).toBeNull();
+    });
+
+    it("fails where git reads a racy file in place of its blob, as it hashes it first, and answers one it converts", async () => {
+      const dir = racy({ ".gitattributes": "a diff\n", a: long(3) }, (d) => cases.puts(d, { a: long(4) }));
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBeNull();
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBeNull();
+      cases.puts(dir, { ".gitattributes": "* diff text\n" });
+      cases.git(dir, "-c", "core.bigFileThreshold=1m", "add", ".gitattributes");
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe("1\t1\t.gitattributes\x001\t0\ta\0");
+    });
+
+    it("fails where git scores a rename to a racy file it would read in place of its blob, and answers one it converts", async () => {
+      const moved = (d: string) => {
+        cases.git(d, "mv", "a", "b");
+        cases.puts(d, { b: long(4) });
+      };
+      const options = { to: INDEX, renames: true, format: "name-status" } as const;
+      expect(await cases.expectDiff(racy({ a: long(3) }, moved), options)).toBeNull();
+      const converted = racy({ ".gitattributes": "* text\n", a: long(3) }, moved);
+      expect(await cases.expectDiff(converted, options)).toMatch(/^R0\d\d\0a\0b\0$/);
+    });
+
+    it("fails where git may read a racy file in place of its blob, as a sparse checkout leaves only git to tell", async () => {
+      const sparse = (dir: string) => {
+        cases.git(dir, "config", "core.sparseCheckout", "true");
+        cases.puts(dir, { [join(dir, ".git/info/sparse-checkout")]: "/*\n" });
+        return dir;
+      };
+      const dir = sparse(racy({ ".gitattributes": "a diff\n", a: long(3) }, (d) => cases.puts(d, { a: long(4) })));
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBeNull();
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBeNull();
+      // a threshold git reads: the file hashed is the blob's bytes, whichever git reads
+      cases.git(dir, "config", "--unset", "core.bigFileThreshold");
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe("1\t0\ta\0");
+      const moved = sparse(
+        racy({ a: long(3) }, (d) => {
+          cases.git(d, "mv", "a", "b");
+          cases.puts(d, { b: long(4) });
+        }),
+      );
+      expect(await cases.expectDiff(moved, { to: INDEX, renames: true, format: "name-status" })).toBeNull();
+    });
+  });
+
+  it("fails where git hashes a file of the work tree to count it, read before to find a rename", async () => {
+    const dir = cases.repo({ a: long(3) });
+    renameSync(join(dir, "a"), join(dir, "b"));
+    appendFileSync(join(dir, "b"), "more\n");
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    const options = { untracked: true, renames: true } as const;
+    expect(await cases.expectDiff(dir, { ...options, format: "name-status" })).toMatch(/^R0\d\d\0a\0b\0$/);
+    expect(await cases.expectDiff(dir, { ...options, format: "numstat" })).toBeNull();
+    expect(await cases.expectDiff(dir, { ...options, format: "hunks" })).toBeNull();
+  });
+});
+
+// git opens a file it reads to tell whether it changed before it converts it (ce_compare_data, and diff's
+// diff_populate_filespec once its stat changed), and calls it changed where that open fails.
+describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open where it reads it", () => {
+  /** `files` committed, `made` done, then the file `a` locked to its owner too. */
+  async function locked(
+    files: Readonly<Record<string, string>>,
+    made: (dir: string) => void,
+    asks: (dir: string) => Promise<void>,
+  ): Promise<void> {
+    const dir = cases.repo(files);
+    made(dir);
+    chmodSync(join(dir, "a"), 0);
+    try {
+      await asks(dir);
+    } finally {
+      chmodSync(join(dir, "a"), 0o644);
+    }
+  }
+
+  /** The file `a` as new as the index or newer (racy), staged as it is. */
+  const racy = (dir: string) => {
+    const later = Date.now() / 1000 + 100_000;
+    utimesSync(join(dir, "a"), later, later);
+    cases.git(dir, "add", "a");
+  };
+
+  it.each<[string, Readonly<Record<string, string>>, (dir: string) => void, string, string]>([
+    [
+      "staged and racy",
+      { a: "1\n", b: "x\n" },
+      (dir) => (cases.puts(dir, { a: "2\n" }), racy(dir)),
+      "MM a",
+      "1\t1\ta\0",
+    ],
+    ["racy", { a: "1\n" }, racy, " M a", ""],
+    ["of another stat, its size the same", { a: "1\n" }, (dir) => utimesSync(join(dir, "a"), 1, 1), " M a", ""],
+    [
+      "racy, which a filter git would fail at cleans",
+      { ".gitattributes": "a filter=x\n", a: "1\n" },
+      (dir) => {
+        racy(dir);
+        cases.git(dir, "config", "filter.x.clean", "false");
+        cases.git(dir, "config", "filter.x.required", "true");
+      },
+      " M a",
+      "",
+    ],
+  ])("is changed, %s, and its blob read beside it", async (_, files, made, change, staged) => {
+    await locked(files, made, async (dir) => {
+      expect(await cases.expectChanges(dir)).toEqual([change]);
+      await cases.expectStates(dir, { a: "modified" });
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe(staged);
+      expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("M\0a\0");
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull(); // git cannot hash it to count it
+    });
+  });
+
+  it.each<[string, (dir: string) => void]>([
+    ["racy", racy],
+    ["of another stat", (dir) => utimesSync(join(dir, "a"), 1, 1)],
+  ])("is changed to git status alone, empty and %s, as git diff reads nothing of it", async (_, made) => {
+    await locked({ a: "" }, made, async (dir) => {
+      expect(await cases.expectChanges(dir)).toEqual([" M a"]);
+      await cases.expectStates(dir, { a: "clean" });
+      expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("");
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("");
+    });
+  });
+
+  it("is changed where git would hash it but for a threshold it cannot read, as it opens it first", async () => {
+    const made = (dir: string) => {
+      racy(dir);
+      cases.git(dir, "config", "core.bigFileThreshold", "k");
+    };
+    await locked({ a: "1\n" }, made, async (dir) => {
+      expect(await cases.expectChanges(dir)).toEqual([" M a"]);
+      await cases.expectStates(dir, { a: "modified" });
+      expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("M\0a\0");
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull();
+    });
   });
 });
