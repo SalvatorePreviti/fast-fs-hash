@@ -43,7 +43,8 @@ namespace fast_fs_hash {
      */
     enum class Means : uint8_t { ANY, COMMIT, TREE, COMMIT_ITSELF, TREE_ITSELF, BLOB_ITSELF };
 
-    GitRevisions(GitRepository & repository, GitRepositoryObjects & opened) :
+    /** `mapped`: GitCommitTable::Sources's. */
+    GitRevisions(GitRepository & repository, GitRepositoryObjects & opened, bool mapped = true) :
       repository_(repository),
       opened_(opened),
       objects_(*opened.store),
@@ -53,6 +54,7 @@ namespace fast_fs_hash {
         {.grafts = opened.grafts,
          .shallow = opened.shallow,
          .graph = opened.settings->config.commitGraph,
+         .mapped = mapped,
          .openGraph =
            [&repository](const std::vector<std::string> & folders, size_t oidSize) {
              return repository.commitGraph(folders, oidSize);
@@ -105,7 +107,7 @@ namespace fast_fs_hash {
           return this->commits_.missing(oid, depth != 0);
         }
         const bool isCommit = object.type == GIT_OBJECT_COMMIT;
-        if (!inPath && ((told != 0 && told != object.type) || (!isCommit && this->commits_.isParent(oid)))) {
+        if (!inPath && ((told != 0 && told != object.type) || !this->commits_.hold(oid, object.type))) {
           return GitFound::MISTAKEN;
         }
         if (!inPath && object.mistaken) {
@@ -657,7 +659,10 @@ namespace fast_fs_hash {
       }
       GitObject object;
       if (type == "object") {
-        return this->objects_.read(oid, object) ? GitFound::YES : this->commits_.missing(oid);
+        if (!this->objects_.read(oid, object)) {
+          return this->commits_.missing(oid);
+        }
+        return this->commits_.hold(oid, object.type) ? GitFound::YES : GitFound::MISTAKEN;
       }
       return this->peel(oid, typeOf_(type), object);
     }

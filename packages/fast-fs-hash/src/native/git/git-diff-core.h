@@ -152,19 +152,16 @@ namespace fast_fs_hash {
       }
       options.fromNothing = false;
     }
-    if (!options.mergeBase && objects.id(options.from, oid) && (!two || objects.id(options.to, oid))) {
-      return true;
-    }
     const GitSettings & settings = *objects.settings;
-    GitRevisions revisions(repository, objects);
+    // git's get_reference parses each object named: a commit with its tree and parents, which fails where git's object
+    // table holds one of them as of another type. The graph only for a merge base: git reads the same parents there
+    GitRevisions revisions(repository, objects, options.mergeBase);
     GitCommitTable & commits = revisions.commits();
     const auto resolve = [&](std::string & revision) {
       uint32_t commit = 0;
-      if (
-        revisions.resolve(revision, oid) != GitFound::YES ||
-        (!objects.store->plain() && commits.isParent(oid) &&
-         commits.peel(oid, GitGraphWord::ALL, commit) != GitFound::YES)
-      ) {
+      const bool named = objects.id(revision, oid) || revisions.resolve(revision, oid) == GitFound::YES;
+      const GitFound found = named ? commits.peel(oid, GitGraphWord::ALL, commit) : GitFound::NONE;
+      if (found != GitFound::YES && found != GitFound::OTHER) {
         return false;
       }
       revision.clear();
