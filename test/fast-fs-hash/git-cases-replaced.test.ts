@@ -986,4 +986,41 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     expect(await log(c[7]!, c[0]!)).toBeNull();
     expect(await counts(c[7]!, c[0]!)).toBeNull();
   });
+  it("fail at a commit whose tree git read first as a commit", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: readonly string[], not: readonly string[] = []) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", ...from, ...not.map((one) => `^${one}`)]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from.join()} ^${not.join()}`).toEqual(git);
+      return git;
+    };
+    const tree = cases.git(dir, "rev-parse", `${ids[1]}^{tree}`);
+    replace(repo, tree, ids[0]!);
+    expect(await log(["HEAD"])).toEqual([...ids].reverse());
+    expect(await log([tree])).toEqual([tree]);
+    expect(await log(["HEAD"], [tree])).toBeNull();
+    expect(await log([tree, "HEAD"])).toBeNull();
+    expect(await log(["HEAD", tree])).toBeNull();
+  });
+
+  it("walk on from a commit git fails to parse to the parents before the bad one, where mergedInto does", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const tree = `${ids[0]}^{tree}`;
+    const merge = cases.git(dir, "commit-tree", tree, "-p", ids[0]!, "-p", ids[1]!, "-m", "merge");
+    const top = cases.git(dir, "commit-tree", tree, "-p", merge, "-m", "top");
+    cases.git(dir, "update-ref", "refs/heads/top", top);
+    cases.git(dir, "update-ref", "refs/heads/a-blob", ids[1]!);
+    cases.git(dir, "update-ref", "refs/heads/z", ids[0]!);
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    const said = await cases.ask(dir, ["for-each-ref", "--format=%(refname)", "--merged=top", "refs/heads/"]);
+    expect(said?.toString().trimEnd().split("\n")).toEqual(["refs/heads/top", "refs/heads/z"]);
+    expect(repository.mergedIntoSync("top", { prefix: "refs/heads/" })?.map((ref) => ref.name)).toEqual([
+      "refs/heads/top",
+      "refs/heads/z",
+    ]);
+  });
 });

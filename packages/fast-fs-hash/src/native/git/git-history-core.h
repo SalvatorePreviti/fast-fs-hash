@@ -294,6 +294,11 @@ namespace fast_fs_hash {
       return !ends && this->objects_.absent(oid);
     }
 
+    /** Whether git failed to parse `commit`, keeping the parents eachParent() gives. */
+    bool kept(uint32_t commit) const noexcept {
+      return !this->inGraph(commit) && this->nodes_[commit - this->graph_.count()].spoiled;
+    }
+
     uint64_t time(uint32_t commit) const noexcept {
       return this->inGraph(commit) ? this->graph_.time(commit) : this->nodes_[commit - this->graph_.count()].time;
     }
@@ -330,9 +335,10 @@ namespace fast_fs_hash {
         if ((told != 0 && told != object.type) || (object.type != GIT_OBJECT_COMMIT && this->isParent(at))) {
           return GitFound::MISTAKEN;
         }
-        if (object.type != GIT_OBJECT_COMMIT) {
-          // git keeps the type it reads an id as first: a commit naming it a parent then fails to parse
-          this->node_(this->number(at)).other = true;
+        if (object.type != GIT_OBJECT_COMMIT && this->node_(this->number(at)).other == 0) {
+          // git keeps the type it reads an id as first: a commit naming it a parent, or its tree if no tree, then fails
+          // to parse
+          this->node_(this->number(at)).other = object.type;
         }
         if (object.type == GIT_OBJECT_COMMIT) {
           if (!readable) {
@@ -371,8 +377,8 @@ namespace fast_fs_hash {
       uint32_t parentCount = 0;
       bool loaded = false;
       bool told = false;  // its parents come from a graft or the shallow file, whatever its object says
-      bool other = false;  // read as an object of another type before a commit named it a parent: see peel()
-      bool spoiled = false;  // a parent is other: git fails to parse it, and goes on as from no commit
+      uint8_t other = 0;  // the type, not a commit, it was read as before a commit named it: see peel()
+      bool spoiled = false;  // git fails to parse it, and goes on as from no commit: parents holds what it kept
     };
 
     bool openSources_() {
@@ -449,6 +455,16 @@ namespace fast_fs_hash {
 
     Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_.count()]; }
 
+    /** Whether git has `oid` as an object that is no tree: one read as a commit, or as a blob or a tag. */
+    bool isNoTree_(const uint8_t * oid) noexcept {
+      const uint32_t slot = this->slots_.empty() ? EMPTY : this->slotOf_(oid);
+      if (slot == EMPTY) {
+        return false;
+      }
+      const Node & node = this->nodes_[slot];
+      return node.loaded || node.spoiled || (node.other != 0 && node.other != GIT_OBJECT_TREE);
+    }
+
     /** Fills the node from its object's text. */
     bool take_(uint32_t commit, std::string_view text) {
       const size_t hexSize = this->oidSize_ * 2;
@@ -461,6 +477,12 @@ namespace fast_fs_hash {
         return false;
       }
       text.remove_prefix(treeSize);
+      if (this->isNoTree_(oid)) [[unlikely]] {  // git: "bad tree pointer", before any parent is kept
+        Node & node = this->node_(commit);
+        node.parentCount = 0;
+        node.spoiled = true;
+        return false;
+      }
       constexpr std::string_view KEY = "parent ";
       const size_t parentSize = KEY.size() + hexSize + 1;
       const auto start = static_cast<uint32_t>(this->parents_.size());
@@ -480,10 +502,13 @@ namespace fast_fs_hash {
         node.parentCount = static_cast<uint32_t>(this->parents_.size()) - start;
       }
       const uint32_t * const parents = this->parents_.data() + node.parents;
-      node.spoiled = std::any_of(parents, parents + node.parentCount, [this](uint32_t parent) {
-        return !this->inGraph(parent) && this->node_(parent).other;
+      const uint32_t * const bad = std::find_if(parents, parents + node.parentCount, [this](uint32_t parent) {
+        return !this->inGraph(parent) && this->node_(parent).other != 0;
       });
-      if (node.spoiled) [[unlikely]] {
+      if (bad != parents + node.parentCount) [[unlikely]] {
+        // git: "bad parent", the parents before it kept
+        node.parentCount = static_cast<uint32_t>(bad - parents);
+        node.spoiled = true;
         return false;
       }
       node.time = git_commit_time_(text);
@@ -570,10 +595,17 @@ namespace fast_fs_hash {
     static constexpr uint8_t RIGHT = 2;
     static constexpr uint8_t BOTH = LEFT | RIGHT;
 
-    /** `firstParent`: LEFT goes to the first parent alone; `lenient`: the marks that may be given to what is no
-     * commit, as git's walk passes over a parent of an uninteresting commit that does not parse (process_parents). */
-    explicit GitCommitMarks(GitCommitTable & commits, bool firstParent = false, uint8_t lenient = 0) :
-      commits_(commits), passed_(firstParent ? RIGHT : BOTH), lenient_(lenient), marks_(commits.count()) {}
+    /** `firstParent`: LEFT goes to the first parent alone; `lenient`: the marks given to what is no commit, as git's
+     * walk of what is uninteresting passes over it; `keptRead`: the parents a failed parse kept are read and marked, as
+     *  git's walk of mergedInto does. */
+    explicit GitCommitMarks(
+      GitCommitTable & commits, bool firstParent = false, uint8_t lenient = 0, bool keptRead = false
+    ) :
+      commits_(commits),
+      passed_(firstParent ? RIGHT : BOTH),
+      lenient_(lenient),
+      keptRead_(keptRead),
+      marks_(commits.count()) {}
 
     /** Adds `marks` to `commit`. */
     void mark(uint32_t commit, uint8_t marks) {
@@ -710,9 +742,17 @@ namespace fast_fs_hash {
         ++this->waiting_[side];
         this->queue_.push(this->commits_.generation(commit), this->commits_.time(commit), commit);
       } else {
-        spreads = false;
         this->marks_[commit] = after | UNREAD;
         this->unread_(commit, marks);
+        // git keeps the parents a failed parse read before the bad one, and mergedInto's walk goes on to them;
+        // elsewhere the marks were given before that parse (process_parents), so mark_parents_uninteresting passes none
+        // on
+        spreads = false;
+        if (lenient && this->keptRead_ && !this->failed_ && this->commits_.kept(commit)) {
+          this->marks_[commit] = (after & ~UNREAD) | WAITS;
+          ++this->waiting_[side];
+          this->queue_.push(GitCommitTable::OUTSIDE, 0, commit);
+        }
       }
       if (side == BOTH && was != BOTH) {
         this->common_.push_back(commit);
@@ -778,6 +818,7 @@ namespace fast_fs_hash {
     GitCommitTable & commits_;
     uint8_t passed_;  // the marks that go to every parent
     uint8_t lenient_;
+    bool keptRead_;
     std::vector<uint8_t> marks_;
     std::vector<uint32_t> common_;
     std::vector<uint32_t> spreading_;  // commits spread_() passes lenient marks on from
@@ -892,7 +933,7 @@ namespace fast_fs_hash {
   inline bool git_merged_(
     GitCommitTable & commits, uint32_t commit, const std::vector<uint32_t> & asked, std::vector<bool> & out
   ) {
-    GitCommitMarks marks(commits, false, GitCommitMarks::LEFT);
+    GitCommitMarks marks(commits, false, GitCommitMarks::LEFT, true);
     uint64_t lowest = GitCommitTable::OUTSIDE;
     for (const uint32_t one : asked) {
       marks.want(one);
