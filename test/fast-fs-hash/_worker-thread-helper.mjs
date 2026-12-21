@@ -33,6 +33,16 @@ if (!isMainThread && parentPort && workerData) {
       void repository.untracked();
     }
     parentPort.postMessage([info, status]);
+  } else if (workerData.mode === "git-objects") {
+    // Reads the objects of a repository the parent keeps too, then holds them until terminated.
+    const repository = new GitRepository({ root: workerData.root, env: workerData.env });
+    let read = null;
+    for (let i = 0; i < 3; ++i) {
+      repository.logSync({ limit: 1 });
+      read = repository.readSync([workerData.blob]).map((object) => object && object.data.toString());
+    }
+    parentPort.postMessage(read);
+    setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({
       cachePath: workerData.cachePath,

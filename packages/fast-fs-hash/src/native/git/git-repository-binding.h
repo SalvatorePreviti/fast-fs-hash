@@ -413,15 +413,18 @@ namespace fast_fs_hash {
     );
   }
 
-  /** gitRepositoryDispose(handle) → whether it held a reference, which it lets go: every call after on it refused
-   *  (GIT_DISPOSED); what the repository keeps given back to JS as its last reference goes, a call under way's at its
-   *  end. */
+  /** gitRepositoryDispose(handle, forget) → whether it held a reference, which it lets go: every call after on it
+   *  refused (GIT_DISPOSED); what the repository keeps given back to JS as its last reference goes, a call under way's
+   *  at its end. `forget` (clear()): its objects store forgets first what it keeps, for every repository reading it. */
   static Napi::Value bindGitRepositoryDispose(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     GitRepositoryHandle * const handle =
       info[0].IsExternal() ? info[0].As<Napi::External<GitRepositoryHandle>>().Data() : nullptr;
     const bool held = handle != nullptr && *handle != nullptr;
     if (held) {
+      if (arg_true_(info[1])) {
+        (*handle)->clearObjects();
+      }
       git_release_(env, *handle);
     }
     return Napi::Boolean::New(env, held);

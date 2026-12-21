@@ -565,7 +565,7 @@ export interface BindingExportNative {
   /** Lets the handle's reference go, every call after on it refused: "GitRepository is disposed"; the memory the
    *  repository reported comes back with its last reference, a call under way's at its end. Whether it held one: false
    *  once disposed. */
-  gitRepositoryDispose(this: void, repository: NativeGitRepository): boolean;
+  gitRepositoryDispose(this: void, repository: NativeGitRepository, forget?: boolean): boolean;
   /** Gives the class every git call fails with where it met a damaged repository: made (path, object | null). */
   gitRepositoryDamagedError(this: void, type: new (path: string, object: string | null) => Error): void;
   /** null where git fails or only git can tell, as every call's answer. */

@@ -11,6 +11,7 @@
 #include "git/git-asked-paths.h"
 #include "git/git-commit-graph-core.h"
 #include "git/git-index-core.h"
+#include "git/git-kept-objects.h"
 #include "git/git-config-files.h"
 #include "git/git-owner.h"
 #include "git/git-files.h"
@@ -27,6 +28,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace fast_fs_hash {
 
@@ -320,68 +322,37 @@ namespace fast_fs_hash {
       this->unreplacing_ = stamp;
     }
 
-    /** The commit-graph of `folders`, taken again while each file it looked at is as it was (`revalidate` or not); kept
-     *  once its files are seen unchanged from one call to the next, so files git keeps replacing hold no map whose
-     *  release a call pays. Windows maps one per call: git cannot replace a file mapped there. */
+    /** The commit-graph of the objects `folders`: their store's (GitKeptObjects::commitGraph). */
     std::shared_ptr<const GitCommitGraph> commitGraph(const std::vector<std::string> & folders, size_t oidSize) {
-#ifndef _WIN32
-      std::shared_ptr<const GitCommitGraph> kept;
-      {
-        const std::scoped_lock lock(this->commitGraphMutex_);
-        kept = this->commitGraph_;
-      }
-      if (kept != nullptr && kept->same(folders, oidSize)) {
-        return kept;
-      }
-#endif
-      auto graph = std::make_shared<GitCommitGraph>();
-      graph->open(folders, oidSize);
-#ifndef _WIN32
-      std::shared_ptr<const GitCommitGraph> dropped;  // released past the lock
-      const std::scoped_lock lock(this->commitGraphMutex_);
-      const uint64_t seen = std::exchange(this->commitGraphSeen_, graph->filesKey());
-      dropped = std::exchange(this->commitGraph_, seen == this->commitGraphSeen_ ? graph : nullptr);
-#endif
-      return graph;
+      return this->objectsOf_(folders, oidSize)->commitGraph();
     }
 
-    /** The packs of the objects `folders`: the kept ones while same() says so, else listed anew. Kept once a call lists
-     *  them as the call before did and they are keepable(); a listing at a miss (`relist`) only replaces a set already
-     *  kept, so a call alone keeps nothing. Windows lists per call: git cannot replace or delete a file mapped there.
-     */
+    /** The packs of the objects `folders`: their store's (GitKeptObjects::packs). */
     std::shared_ptr<const GitPackSet> packs(const std::vector<std::string> & folders, size_t oidSize, bool relist) {
-#ifdef _WIN32
-      static_cast<void>(relist);
-#else
-      if (!relist) {
-        std::shared_ptr<const GitPackSet> kept;
-        {
-          const std::scoped_lock lock(this->packsMutex_);
-          kept = this->packs_;
-        }
-        if (kept != nullptr && kept->same(folders, oidSize)) {
-          return kept;
-        }
-      }
-#endif
-      auto packs = std::make_shared<const GitPackSet>(folders, oidSize);
-#ifndef _WIN32
-      std::shared_ptr<const GitPackSet> dropped;  // released past the lock
-      const std::scoped_lock lock(this->packsMutex_);
-      if (relist) {
-        if (this->packs_ != nullptr) {
-          dropped = std::exchange(this->packs_, packs->keepable() ? packs : nullptr);
-        }
-      } else {
-        const uint64_t seen = std::exchange(this->packsSeen_, packs->key());
-        dropped = std::exchange(this->packs_, seen == this->packsSeen_ && packs->keepable() ? packs : nullptr);
-      }
-      if (this->packs_ == packs) {
-        packs->keep(this->held_);
-      }
-#endif
-      return packs;
+      return this->objectsOf_(folders, oidSize)->packs(relist);
     }
+
+    /** The count of the bytes kept by the objects store it reads, which JS is told of once per environment; null before
+     *  a call read one. */
+    std::shared_ptr<std::atomic<int64_t>> objectsHeld() {
+      const std::scoped_lock lock(this->objectsMutex_);
+      return this->objects_ != nullptr ? this->objects_->held : nullptr;
+    }
+
+    /** Has the objects store it reads forget what it keeps, for every repository reading it. */
+    void clearObjects() {
+      std::shared_ptr<GitKeptObjects> objects;
+      {
+        const std::scoped_lock lock(this->objectsMutex_);
+        objects = this->objects_;
+      }
+      if (objects != nullptr) {
+        objects->clear();
+      }
+    }
+
+    // JS's thread alone: the objectsHeld() it was last told of as a holder (git_report_held_)
+    std::shared_ptr<std::atomic<int64_t>> toldObjects;
 
     /** The change in the bytes kept (held_) since the last time it was asked, which JS is told of; JS's thread alone
      *  asks. `last`: none after, as the handle is disposed or gone, and all it told given back. */
@@ -490,6 +461,29 @@ namespace fast_fs_hash {
       const int64_t bytes = slot.part == nullptr ? 0 : bytesOf_(*slot.part);
       this->held_->fetch_add(bytes - std::exchange(slot.bytes, bytes), std::memory_order_relaxed);
       return part;
+    }
+
+    /** The store of the objects `folders`, as `oidSize` reads them: the one it holds while asked the same, else the
+     *  process's for their real paths. */
+    std::shared_ptr<GitKeptObjects> objectsOf_(const std::vector<std::string> & folders, size_t oidSize) {
+      {
+        const std::scoped_lock lock(this->objectsMutex_);
+        if (this->objects_ != nullptr && this->objects_->oidSize == oidSize && this->objectsAsked_ == folders) {
+          return this->objects_;
+        }
+      }
+      std::vector<std::string> real;
+      real.reserve(folders.size());
+      for (const std::string & folder : folders) {
+        std::string path = git_real_folder_(folder);
+        real.push_back(path.empty() ? folder : std::move(path));
+      }
+      std::shared_ptr<GitKeptObjects> objects = GitKeptObjects::of(std::move(real), oidSize);
+      std::shared_ptr<GitKeptObjects> dropped;  // released past the lock
+      const std::scoped_lock lock(this->objectsMutex_);
+      this->objectsAsked_ = folders;
+      dropped = std::exchange(this->objects_, objects);
+      return objects;
     }
 
     static bool kept_(const std::shared_ptr<const GitPlace> & place) noexcept { return place != nullptr; }
@@ -988,16 +982,14 @@ namespace fast_fs_hash {
     std::mutex keptMutex_;  // the two below
     GitFileStamp unreplacing_;
     std::shared_ptr<const GitKeptTexts> recordCommonDirs_ = std::make_shared<const GitKeptTexts>();
-    std::mutex commitGraphMutex_;  // the two below
-    std::shared_ptr<const GitCommitGraph> commitGraph_;
-    uint64_t commitGraphSeen_ = 0;  // filesKey() of the last one opened: kept where the next is read as it was
     std::mutex indexMutex_;  // the two below
     std::shared_ptr<const GitIndexFile> index_;
     uint64_t indexSeen_ = 0;  // git_stamp_key_ of the last bytes read
-    std::mutex packsMutex_;  // the two below
-    std::shared_ptr<const GitPackSet> packs_;
-    uint64_t packsSeen_ = 0;  // key() of the last set listed
-    // About the heap bytes of every part kept: the slots', the index parse's, the ignore records', GitPackSet::keep's
+    std::mutex objectsMutex_;  // the two below
+    std::shared_ptr<GitKeptObjects> objects_;  // the store of objectsAsked_, as the last call asked them
+    std::vector<std::string> objectsAsked_;
+    // About the heap bytes of every part kept but its objects store's: the slots', the index parse's, the ignore
+    // records'
     std::shared_ptr<std::atomic<int64_t>> held_ = std::make_shared<std::atomic<int64_t>>(0);
     int64_t told_ = 0;  // of held_, to JS: heldChange()'s
   };

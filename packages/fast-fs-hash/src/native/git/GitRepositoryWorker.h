@@ -11,15 +11,56 @@
 #include "git/GitRepository.h"
 #include "git/git-damage.h"
 
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <utility>
 
 namespace fast_fs_hash {
 
-  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange); `last`: as its
-   *  last reference goes. */
+  /** What an environment told V8 of an objects store several of its repositories read (GitKeptObjects::held). */
+  struct GitSharedTold {
+    std::shared_ptr<std::atomic<int64_t>> held;  // kept alive while told, so its address names it alone
+    size_t holders = 0;
+    int64_t told = 0;
+  };
+
+  /** By environment and store: each environment's own on its JS thread, past the end of its AddonData, as the last
+   *  finalizers of its repositories run at its teardown. */
+  inline std::map<std::pair<napi_env, const std::atomic<int64_t> *>, GitSharedTold> & git_shared_told_() {
+    thread_local std::map<std::pair<napi_env, const std::atomic<int64_t> *>, GitSharedTold> told;
+    return told;
+  }
+
+  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange) and in what its
+   *  objects store keeps, told once for every repository of the environment reading it; `last`: as its last
+   *  reference goes. */
   inline void git_report_held_(Napi::Env env, GitRepository & repository, bool last = false) {
-    if (const int64_t change = repository.heldChange(last); change != 0) {
+    int64_t change = repository.heldChange(last);
+    std::shared_ptr<std::atomic<int64_t>> now = last ? nullptr : repository.objectsHeld();
+    std::shared_ptr<std::atomic<int64_t>> & told = repository.toldObjects;
+    auto & table = git_shared_told_();
+    if (told != now) {
+      if (told != nullptr) {
+        const auto it = table.find({env, told.get()});
+        if (--it->second.holders == 0) {
+          change -= it->second.told;
+          table.erase(it);
+        }
+      }
+      told = std::move(now);
+      if (told != nullptr) {
+        ++table.try_emplace({env, told.get()}, GitSharedTold{.held = told}).first->second.holders;
+      }
+    }
+    if (told != nullptr) {
+      GitSharedTold & entry = table.find({env, told.get()})->second;
+      const int64_t held = entry.held->load(std::memory_order_relaxed);
+      change += held - std::exchange(entry.told, held);
+    }
+    if (change != 0) {
       int64_t total = 0;
       napi_adjust_external_memory(env, change, &total);
     }
