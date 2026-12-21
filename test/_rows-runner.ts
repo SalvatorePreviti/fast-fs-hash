@@ -1,4 +1,6 @@
-import { type RunnerTestFile, type RunnerTestSuite, TestRunner } from "vite-plus/test";
+import { type RunnerTask, type RunnerTestFile, type RunnerTestSuite, TestRunner } from "vite-plus/test";
+
+import { SHARE } from "./_share-rows";
 
 type Collected = (files: RunnerTestFile[]) => unknown;
 
@@ -11,15 +13,11 @@ export default class RowsRunner extends TestRunner {
     const collected = this.#collected;
     return (
       collected &&
-      ((files) => {
-        for (const file of files) {
-          const rows = file.tasks.length;
-          keepShare(file);
-          if (rows > 0 && file.tasks.length === 0) {
-            this.config.passWithNoTests = true; // fewer rows than shares
-          }
-        }
-        return collected(files);
+      (async (files) => {
+        files.forEach(keepShare);
+        await collected([...files]);
+        // Vitest runs those left here, and fails one with no row.
+        files.splice(0, files.length, ...files.filter((file) => file.result?.state !== "skip"));
       })
     );
   }
@@ -29,21 +27,30 @@ export default class RowsRunner extends TestRunner {
   }
 }
 
-/** Takes out of `file` the rows its name does not ask for, and the suites left with none. */
+/** Takes out of `file` the rows its name does not ask for and the suites left with none; what then has nothing to run
+ *  is skipped, its hooks too. */
 export function keepShare(file: RunnerTestFile): void {
-  const [, share, shares] = /\?rows=(\d+)of(\d+)$/.exec(file.filepath) ?? [];
+  const [, share, shares] = SHARE.exec(file.filepath) ?? [];
   if (shares === undefined) {
     return;
   }
   let rows = 0;
-  const keep = (suite: RunnerTestSuite): void => {
-    suite.tasks = suite.tasks.filter((task) => {
-      if (task.type === "suite") {
-        keep(task);
-        return task.tasks.length > 0;
-      }
-      return rows++ % Number(shares) === Number(share);
-    });
+  /** Whether `suite` stays: one with no task of its own does, as Vitest fails it. */
+  const keep = (suite: RunnerTestSuite): boolean => {
+    if (suite.tasks.length === 0) {
+      return true;
+    }
+    suite.tasks = suite.tasks.filter((task) =>
+      task.type === "suite" ? keep(task) : rows++ % Number(shares) === Number(share),
+    );
+    if (runs(suite) && !suite.tasks.some(runs)) {
+      suite.mode = "skip";
+    }
+    return suite.tasks.length > 0;
   };
-  keep(file);
+  if (!keep(file)) {
+    file.result = { state: "skip" };
+  }
 }
+
+const runs = (task: RunnerTask): boolean => task.mode === "run" || task.mode === "queued";
