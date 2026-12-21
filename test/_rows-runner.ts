@@ -12,7 +12,13 @@ export default class RowsRunner extends TestRunner {
     return (
       collected &&
       ((files) => {
-        files.forEach(keepShare);
+        for (const file of files) {
+          const rows = file.tasks.length;
+          keepShare(file);
+          if (rows > 0 && file.tasks.length === 0) {
+            this.config.passWithNoTests = true; // fewer rows than shares
+          }
+        }
         return collected(files);
       })
     );
@@ -23,7 +29,8 @@ export default class RowsRunner extends TestRunner {
   }
 }
 
-function keepShare(file: RunnerTestFile): void {
+/** Takes out of `file` the rows its name does not ask for, and the suites left with none. */
+export function keepShare(file: RunnerTestFile): void {
   const [, share, shares] = /\?rows=(\d+)of(\d+)$/.exec(file.filepath) ?? [];
   if (shares === undefined) {
     return;

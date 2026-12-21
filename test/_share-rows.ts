@@ -17,6 +17,9 @@ export function shareRows(): Vite.Plugin & { configureVitest(context: VitestPlug
       const globTestFiles = project.globTestFiles.bind(project);
       project.globTestFiles = async (filters) => {
         const found = await globTestFiles(filters);
+        if (project.vitest.config.includeTaskLocation === true) {
+          return found; // a row asked for by its line, or an editor's: by the file's own name
+        }
         const testFiles = found.testFiles.flatMap((file) =>
           SHARED.test(file) ? Array.from({ length: SHARES }, (_, share) => `${file}?rows=${share}of${SHARES}`) : [file],
         );
