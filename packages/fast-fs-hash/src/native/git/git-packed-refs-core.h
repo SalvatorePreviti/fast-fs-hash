@@ -141,9 +141,9 @@ namespace fast_fs_hash {
     explicit GitPackedRefs(std::string path, size_t hexSize = 0) : path_(std::move(path)), hexSize_(hexSize) {}
 
     /** The next questions are of the file as it is now: false when git cannot read it (with none, it holds no ref). */
-    bool refresh() { return this->refresh(git_stat_stamp_(this->path_)); }
+    bool refresh() { return this->refresh(git_stat_stamp_(this->path_, true)); }
 
-    /** refresh() by the file's stamp, just taken: git_stat_stamp_'s, or a regular file's. */
+    /** refresh() by the file's stamp, just taken: git_stat_stamp_'s as git opens the file, or a regular file's. */
     bool refresh(const GitFileStamp & stamp) {
       this->refreshed_ = true;
       if (stamp != this->stamp_) {

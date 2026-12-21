@@ -1088,9 +1088,12 @@ describe("GitRepository where the environment names another repository's parts",
     expect(tree).toMatchObject({ head: null, branch: null, detached: true });
     // a full name is not there either: git reads no packed-refs below a file (files_read_raw_ref on ENOTDIR)
     expect(await cases.expectRevisions(dir, ["HEAD", "main", "refs/heads/main"], env)).toEqual([null, null, null]);
-    expect([await cases.refList(dir, "", env), repository.refListSync()]).toEqual([null, null]);
+    // git for Windows opens a path below a file as none there (mingw_open): no packed-refs, where elsewhere git dies
+    const listed = await cases.refList(dir, "", env);
+    expect(repository.refListSync()).toEqual(listed);
     // the empty tree git diff --cached starts from is read through the replacements, which are refs
-    expect(await cases.expectDiff(dir, { to: INDEX }, { env })).toBeNull();
+    const cached = await cases.expectDiff(dir, { to: INDEX }, { env });
+    expect([listed, cached]).toEqual(isWindows ? [[], cached] : [null, null]);
     const unreplaced = { ...env, GIT_NO_REPLACE_OBJECTS: "1" };
     const said = await cases.ask(dir, ["diff", "--cached", "--raw", "--no-abbrev", "-z"], unreplaced);
     expect(said?.toString()).toMatch(/ A\0f\0$/);

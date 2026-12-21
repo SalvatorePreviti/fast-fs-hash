@@ -391,12 +391,19 @@ namespace fast_fs_hash {
     FAILED,  // another error: git fails on it
   };
 
-  /** `stamp`: git_stamp_'s, of a regular file there. */
-  inline GitStat git_stat_(const std::string & path, GitFileStamp & stamp) {
+  /** `stamp`: git_stamp_'s, of a regular file there. `opened`: as git's open() finds it, which on Windows takes a path
+   *  below a file for none (mingw_open's ENOENT), where its stat fails (ENOTDIR). */
+  inline GitStat git_stat_(const std::string & path, GitFileStamp & stamp, [[maybe_unused]] bool opened = false) {
 #ifdef _WIN32
+    ::SetLastError(ERROR_SUCCESS);
     stamp = git_stamp_(path, false);
     if (stamp.present) {
       return GitStat::THERE;
+    }
+    // CreateFileW's answer, when it failed: a file not there needs no other call
+    const DWORD failed = ::GetLastError();
+    if (failed == ERROR_FILE_NOT_FOUND || (opened && failed == ERROR_PATH_NOT_FOUND)) {
+      return GitStat::MISSING;
     }
     // git for Windows' stat: a link followed; ENOTDIR where the nearest folder above is a file
     // (has_valid_directory_prefix)
@@ -442,9 +449,9 @@ namespace fast_fs_hash {
   }
 
   /** git_stat_'s answer as a stamp, to tell a later change of it: a regular file's own, else one of size STAT. */
-  inline GitFileStamp git_stat_stamp_(const std::string & path) {
+  inline GitFileStamp git_stat_stamp_(const std::string & path, bool opened = false) {
     GitFileStamp stamp;
-    const GitStat stat = git_stat_(path, stamp);
+    const GitStat stat = git_stat_(path, stamp, opened);
     if (!stamp.present) {
       stamp.size = GitFileStamp::STAT;
       stamp.ino = static_cast<uint64_t>(stat);
