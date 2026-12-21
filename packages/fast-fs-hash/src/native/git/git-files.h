@@ -760,8 +760,7 @@ namespace fast_fs_hash {
 #ifdef _WIN32
     return true;  // a folder's read-only attribute keeps no file from being made in it
 #else
-    const size_t slash = target.rfind('/');
-    const std::string folder = slash == std::string::npos ? "." : slash == 0 ? "/" : target.substr(0, slash);
+    const std::string folder = target.substr(0, std::max<size_t>(target.rfind('/'), 1));  // absolute; "/" at the root
     return ::faccessat(AT_FDCWD, folder.c_str(), W_OK | X_OK, AT_EACCESS) == 0;
 #endif
   }

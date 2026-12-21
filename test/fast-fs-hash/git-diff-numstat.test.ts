@@ -715,6 +715,56 @@ describe("a file past core.bigFileThreshold", () => {
     }
   });
 
+  it("gives no answer where git's refresh hashes a link kept as a file under core.symlinks false", async () => {
+    const dir = cases.repo({ r: "r\n", ".gitattributes": "r filter=r\n" });
+    cases.git(dir, "config", "core.symlinks", "false");
+    cases.git(dir, "config", "filter.r.clean", "cat");
+    cases.git(dir, "config", "filter.r.required", "true");
+    cases.git(dir, "update-index", "--add", "--cacheinfo", `120000,${cases.blob(dir, "r")},l`);
+    cases.puts(dir, { l: "r" }); // the link's target as its content
+    cases.git(dir, "commit", "-q", "-m", "l");
+    age(dir);
+    cases.git(dir, "update-index", "--refresh");
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    const raw = diffArgs({ format: "raw" });
+    const both = async () => [
+      cases.repository(dir).diffSync({ format: "raw" })?.toString() ?? null,
+      (await cases.ask(dir, raw))?.toString() ?? null,
+    ];
+    // a required filter's file dropped, its stat alone changed: git hashes it by the filter, asking no threshold
+    utimesSync(join(dir, "r"), 1_600_000_000, 1_600_000_000);
+    expect(await both()).toEqual(["", ""]);
+    // the link's file too, which git hashes as any regular file
+    utimesSync(join(dir, "r"), 1_550_000_000, 1_550_000_000);
+    utimesSync(join(dir, "l"), 1_600_000_000, 1_600_000_000);
+    expect(await both()).toEqual([null, null]);
+  });
+
+  it("gives no answer where git's refresh hashes a racy file the diff left out", async () => {
+    const dir = cases.repo({ r: "r\n", b: "b\n", ".gitattributes": "r filter=r\n" });
+    cases.git(dir, "config", "filter.r.clean", "cat");
+    cases.git(dir, "config", "filter.r.required", "true");
+    age(dir);
+    cases.git(dir, "update-index", "--refresh");
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    const raw = [...diffArgs({ format: "raw" }), "--", "r"];
+    const both = async () => [
+      cases
+        .repository(dir)
+        .diffSync({ format: "raw", pathspecs: ["r"] })
+        ?.toString() ?? null,
+      (await cases.ask(dir, raw))?.toString() ?? null,
+    ];
+    utimesSync(join(dir, "r"), 1_600_000_000, 1_600_000_000); // dropped, its stat alone changed: refreshed
+    // b, of the index's stat, is not racy while the index is newer, and is where it is older than b
+    expect(await both()).toEqual(["", ""]);
+    utimesSync(join(dir, "r"), 1_550_000_000, 1_550_000_000); // dropped again: git refreshed it
+    utimesSync(join(dir, ".git/index"), 1_650_000_000, 1_650_000_000);
+    expect(await both()).toEqual([null, null]);
+  });
+
   it.each<[string, string | null]>([
     ["0", "-\t-\ta\0"],
     ["0x10d", "-\t-\ta\0"],
