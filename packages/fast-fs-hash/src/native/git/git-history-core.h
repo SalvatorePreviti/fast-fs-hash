@@ -191,6 +191,7 @@ namespace fast_fs_hash {
       std::string grafts;  // the files' paths, empty for none
       std::string shallow;
       bool graph;  // core.commitGraph
+      bool mapped = true;  // false: each commit from its object, for a few lookups, as opening the graph costs more
     };
 
     GitCommitTable(GitObjectStore & objects, Sources sources) :
@@ -267,12 +268,11 @@ namespace fast_fs_hash {
         this->take_(commit, this->object_.text());
     }
 
-    /** The type git's object table holds for `oid`, from a read or a lookup of it; 0: none yet. */
-    uint8_t held(const uint8_t * oid) noexcept {
-      const uint32_t at = this->find_(oid);
-      return at == EMPTY    ? uint8_t{0}
-        : this->inGraph(at) ? static_cast<uint8_t>(this->graphTypes_[at] & ~PARSED)
-                            : this->node_(at).type;
+    /** Has git's object table hold `oid` as of `type`, the type of the object read for it, where it holds none yet;
+     *  false where it holds another. */
+    bool hold(const uint8_t * oid, uint8_t type) {
+      this->open();
+      return this->typed_(this->number(oid), type);
     }
 
     /** Of one load() failed at: whether git finds no commit there, and goes on. It ends where a replacement is missing,
@@ -378,7 +378,8 @@ namespace fast_fs_hash {
       bool loaded = false;
       bool told = false;  // its parents come from a graft or the shallow file, whatever its object says
       bool spoiled = false;  // git fails to parse it, and goes on as from no commit
-      uint8_t type = 0;  // the one git's object table holds for the id, from the first read or lookup of it; 0: none
+      uint8_t type =
+        0;  // the one git's object table holds for the id, from the first read or lookup this table makes; 0: none
     };
 
     bool openSources_() {
@@ -392,7 +393,7 @@ namespace fast_fs_hash {
           node.told = true;
         });
       // git uses no commit-graph beside any of these
-      if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph) {
+      if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph && this->sources_.mapped) {
         this->graph_.open(this->objects_.folders(), this->oidSize_);
       }
       this->graphTypes_.assign(this->graph_.count(), 0);

@@ -1059,6 +1059,27 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     expect(await log(["HEAD~2", second])).toBeNull(); // HEAD~2 is read through HEAD, which names ids[2] a parent
   });
 
+  it("fail a diff of a commit whose parent git read first as a tree, on either side, replacing or not", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const tree = cases.git(dir, "rev-parse", `${ids[1]}^{tree}`);
+    const t0 = cases.git(dir, "rev-parse", `${ids[0]}^{tree}`);
+    cases.git(dir, "update-ref", "refs/heads/c", literal(dir, t0, tree, "c"));
+    const diffs = async () =>
+      Promise.all(
+        [
+          { from: `${tree}^{tree}`, to: "c" },
+          { from: "c", to: `${tree}^{tree}` },
+          { from: `${ids[1]}^{tree}`, to: "c" },
+          { from: `${tree}^{object}`, to: "c" },
+          { from: tree, to: "c" },
+        ].map((options) => cases.expectDiff(dir, options)),
+      );
+    expect(await diffs()).toEqual([null, null, null, null, null]);
+    replace(repo, cases.blob(dir, "x\n"), cases.blob(dir, "y\n"));
+    expect(await diffs()).toEqual([null, null, null, null, null]);
+  });
+
   it("walk on from a commit git fails to parse to the parents before the bad one, where mergedInto does", async () => {
     const repo = made(init);
     const { dir, ids } = repo;
