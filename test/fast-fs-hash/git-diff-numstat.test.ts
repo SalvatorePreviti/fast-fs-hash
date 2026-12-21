@@ -824,12 +824,26 @@ describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open w
     });
   });
 
+  it.each<[string, (dir: string) => void]>([
+    ["racy", racy],
+    ["of another stat", (dir) => utimesSync(join(dir, "a"), 1, 1)],
+  ])("is changed to git status alone, empty and %s, as git diff reads nothing of it", async (_, made) => {
+    await locked({ a: "" }, made, async (dir) => {
+      expect(await cases.expectChanges(dir)).toEqual([" M a"]);
+      await cases.expectStates(dir, { a: "clean" });
+      expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("");
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("");
+    });
+  });
+
   it("is changed where git would hash it but for a threshold it cannot read, as it opens it first", async () => {
     const made = (dir: string) => {
       racy(dir);
       cases.git(dir, "config", "core.bigFileThreshold", "k");
     };
     await locked({ a: "1\n" }, made, async (dir) => {
+      expect(await cases.expectChanges(dir)).toEqual([" M a"]);
+      await cases.expectStates(dir, { a: "modified" });
       expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("M\0a\0");
       expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull();
     });
