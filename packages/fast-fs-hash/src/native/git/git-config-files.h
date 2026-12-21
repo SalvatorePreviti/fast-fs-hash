@@ -1576,16 +1576,16 @@ namespace fast_fs_hash {
         }
       }
       if (!env.config.refused && !env.config.entries.empty()) {  // not listed, but git fails where one does
-        GitConfig unused;
         GitConfigEntries unlisted;
         GitConfigScope apart{.env = env, .gitDir = gitDir, .commonDir = commonDir, .start = scope.start};
         apart.entries = &unlisted;
         unlisted.refusals = std::move(entries.refusals);
-        git_read_env_(env, unused, reads, apart);
+        git_read_env_(env, config, reads, apart);  // its values are git's over the files' (core.maxTreeDepth)
         entries.refusals = std::move(unlisted.refusals);
         if (apart.wantsUrls) {  // as git_read_configs_: every remote URL first, each hasconfig: condition taken as true
           std::vector<std::string> urls;
           apart.collectUrls = &urls;
+          GitConfig unused;
           git_read_env_(env, unused, reads, apart);
         }
         entries.failed = entries.failed || unlisted.failed;

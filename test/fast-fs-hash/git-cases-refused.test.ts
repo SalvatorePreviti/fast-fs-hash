@@ -5,6 +5,7 @@ import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
+import { askGit } from "./_run-git";
 
 const cases = new GitCases("git-cases-refused");
 const isWindows = process.platform === "win32";
@@ -873,5 +874,64 @@ describe("a damaged file", () => {
     writeFileSync(list, text.trimEnd());
     expect(await asked(dir, ["refs/heads/main"], [], "cut")).toBe("0 ");
     expect(cases.repository(dir).refListSync()).toBeNull(); // git says no error, and lists no ref
+  });
+});
+
+describe("core.maxTreeDepth", () => {
+  /** Each question that walks trees, as git and as GitRepository are asked it. */
+  const WALKS: Readonly<Record<string, readonly [git: readonly string[], ours: (git: GitRepository) => unknown]>> = {
+    tree: [["ls-tree", "HEAD"], (git) => git.treeSync("HEAD")],
+    "tree d/e/": [["ls-tree", "HEAD", "d/e/"], (git) => git.treeSync("HEAD", { folders: ["d/e/"] })],
+    "tree -r": [["ls-tree", "-r", "HEAD"], (git) => git.treeSync("HEAD", { recursive: true })],
+    "diff trees": [["diff", "--raw", "HEAD~1", "HEAD"], (git) => git.diffSync({ from: "HEAD~1", to: "HEAD" })],
+    "diff index": [
+      ["diff", "--raw", "--cached", "HEAD~1"],
+      (git) => git.diffSync({ from: "HEAD~1", to: { index: true } }),
+    ],
+    changes: [["status", "--porcelain"], (git) => git.changesSync()],
+  };
+
+  it("counts from every home git reads it in, but the user's for tree(), as the repository's files alone are read", async () => {
+    const dir = cases.repo({ a: "a\n", "d/e/f": "1\n" });
+    cases.puts(dir, { "d/e/f": "2\n" });
+    cases.commit(dir);
+    cases.puts(dir, { "d/e/f": "3\n" });
+    cases.git(dir, "add", "d/e/f");
+    const own = readFileSync(`${dir}/.git/config`, "utf8");
+    const homes: Readonly<Record<string, (depth: string) => Env>> = {
+      "the repository's": (depth) => {
+        writeFileSync(`${dir}/.git/config`, `${own}[core]\nmaxTreeDepth = ${depth}\n`);
+        return cases.env;
+      },
+      "the user's": (depth) => {
+        writeFileSync(global, `[core]\nmaxTreeDepth = ${depth}\n`);
+        return cases.env;
+      },
+      "the environment's": (depth) => ({
+        ...cases.env,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.maxTreeDepth",
+        GIT_CONFIG_VALUE_0: depth,
+      }),
+      "-c": (depth) => ({ ...cases.env, GIT_CONFIG_PARAMETERS: `'core.maxtreedepth'='${depth}'` }),
+    };
+    const wrong: string[] = [];
+    for (const [home, set] of Object.entries(homes)) {
+      for (const depth of ["-1", "0", "1", "2"]) {
+        const env = set(depth);
+        const repository = cases.repository(dir, env);
+        for (const [name, [args, ours]] of Object.entries(WALKS)) {
+          const fails = (await askGit(dir, args, { env: { ...env, GIT_OPTIONAL_LOCKS: "0" } })).code !== 0;
+          // What reads the repository's own files alone does not see the user's (README, "Of the config")
+          const unseen = home === "the user's" && name.startsWith("tree");
+          if ((ours(repository) === null) !== (fails && !unseen)) {
+            wrong.push(`${home} ${depth}: ${name}`);
+          }
+        }
+        writeFileSync(`${dir}/.git/config`, own);
+        rmSync(global, { force: true });
+      }
+    }
+    expect(wrong).toEqual([]);
   });
 });
