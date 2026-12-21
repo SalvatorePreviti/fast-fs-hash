@@ -925,8 +925,8 @@ namespace fast_fs_hash {
           return true;
         }
         // Only git tells whether it reads the file: alike where the file's bytes are what the blob reads, no
-        // replacement in between
-        if (objects.store->real(oid) != oid) {
+        // replacement in between, but where git would hash it first and fail there
+        if (judge->unhashable || objects.store->real(oid) != oid) {
           return false;
         }
         const std::string path = watch_child_path(whole->top, name);

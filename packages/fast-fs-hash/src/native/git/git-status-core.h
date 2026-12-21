@@ -676,11 +676,13 @@ namespace fast_fs_hash {
     bool refuses() { return this->conversionsOf_().refuses(); }
 
     /** Whether git reads the file `name` for the blob of its `entry`: checked out, its stat the index's (`refreshed`:
-     * or made so before), and nothing to convert; none where only git can tell. */
+     * or made so before), and nothing to convert; none where only git can tell. With `unhashable` (true or none):
+     * git hashes it first where it reads it so. */
     std::optional<bool> stands(const std::string & name, const GitIndexEntry & entry, bool refreshed) {
       const GitConfig & config = this->settings_.config;
       const std::string path = watch_child_path(this->top_, name);
       GitWorkStat st;
+      this->unhashable = false;
       if (this->unchecked.holds(name, entry)) {
         return false;
       }

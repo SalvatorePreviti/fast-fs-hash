@@ -727,6 +727,24 @@ describe("a file past core.bigFileThreshold", () => {
       const converted = racy({ ".gitattributes": "* text\n", a: long(3) }, moved);
       expect(await cases.expectDiff(converted, options)).toMatch(/^R0\d\d\0a\0b\0$/);
     });
+
+    it("fails where git may read a racy file in place of its blob, as a sparse checkout leaves only git to tell", async () => {
+      const sparse = (dir: string) => {
+        cases.git(dir, "config", "core.sparseCheckout", "true");
+        cases.puts(dir, { [join(dir, ".git/info/sparse-checkout")]: "/*\n" });
+        return dir;
+      };
+      const dir = sparse(racy({ ".gitattributes": "a diff\n", a: long(3) }, (d) => cases.puts(d, { a: long(4) })));
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBeNull();
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBeNull();
+      const moved = sparse(
+        racy({ a: long(3) }, (d) => {
+          cases.git(d, "mv", "a", "b");
+          cases.puts(d, { b: long(4) });
+        }),
+      );
+      expect(await cases.expectDiff(moved, { to: INDEX, renames: true, format: "name-status" })).toBeNull();
+    });
   });
 
   it("fails where git hashes a file of the work tree to count it, read before to find a rename", async () => {
