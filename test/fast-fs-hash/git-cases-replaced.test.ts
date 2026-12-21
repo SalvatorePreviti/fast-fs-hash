@@ -933,4 +933,57 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     expect(await log(ids[1]!, c)).toEqual([ids[1], ids[0]]);
     expect(await log([blob, ids[1]!], c)).toBeNull();
   });
+  it("read the parents of the first commit git's walk takes, and of the uninteresting ones of its date", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string, not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", from, `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
+      return git;
+    };
+    replace(repo, ids[0]!, ids[0]!);
+    // the history's commits share one date: git takes HEAD~1, HEAD and ids[1], whose parent dies on the loop
+    expect(await log("HEAD~1", "HEAD")).toBeNull();
+    expect(await log("HEAD", "HEAD")).toBeNull();
+    const said = await cases.ask(dir, ["rev-list", "--left-right", "--count", "HEAD...HEAD"]);
+    expect(said).toBeNull();
+    expect(repository.aheadBehindSync("HEAD", "HEAD")).toBeNull();
+  });
+
+  it("read no further than five uninteresting commits past the last interesting one git's walk takes", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string, not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", from, `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
+      return git;
+    };
+    const counts = async (left: string, right: string) => {
+      const said = await cases.ask(dir, ["rev-list", "--left-right", "--count", `${left}...${right}`]);
+      const [ahead, behind] = said?.toString().trim().split("\t").map(Number) ?? [];
+      const git = said && { ahead, behind };
+      expect(repository.aheadBehindSync(left, right), `${left}...${right}`).toEqual(git);
+      return git;
+    };
+    // ids[3] <- c[0] <- ... <- c[7], each a second newer than its parent
+    const tree = cases.git(dir, "rev-parse", `${ids[0]}^{tree}`);
+    const c: string[] = [];
+    for (let i = 0; i < 8; ++i) {
+      const who = `a <a@a> ${1_700_000_100 + i} +0000`;
+      const text = `tree ${tree}\nparent ${c[i - 1] ?? ids[3]}\nauthor ${who}\ncommitter ${who}\n\nc${i}\n`;
+      c.push(cases.gitIn(dir, text, "hash-object", "-t", "commit", "-w", "--stdin"));
+    }
+    replace(repo, ids[0]!, ids[0]!);
+    // git takes c[7], then c[6] to c[2], and reads no further than c[1]
+    expect(await log(c[7]!, c[6]!)).toEqual([c[7]]);
+    expect(await counts(c[7]!, c[6]!)).toEqual({ ahead: 1, behind: 0 });
+    expect(await counts(c[6]!, c[7]!)).toEqual({ ahead: 0, behind: 1 });
+    // five past c[1]: ids[3] to ids[1], whose parent dies
+    expect(await log(c[7]!, c[0]!)).toBeNull();
+    expect(await counts(c[7]!, c[0]!)).toBeNull();
+  });
 });

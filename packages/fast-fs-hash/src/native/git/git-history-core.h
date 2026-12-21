@@ -588,7 +588,7 @@ namespace fast_fs_hash {
       }
       const uint32_t commit = this->queue_.pop();
       this->fresh_ -= isFresh_(this->marks_[commit]);
-      this->marks_[commit] &= ~WAITS;
+      this->marks_[commit] = (this->marks_[commit] & ~WAITS) | TAKEN;
       --this->waiting_[this->marks_[commit] & BOTH];
       this->failed_ = !this->giveParents_(commit, true) || this->failed_;
       this->spread_();
@@ -599,6 +599,35 @@ namespace fast_fs_hash {
 
     /** The marks from here on that a parent may be given to pass over where it is no commit. */
     void lenient(uint8_t marks) noexcept { this->lenient_ = marks; }
+
+    /** Takes the commits git's limit_list takes, the lenient marks its uninteresting ones, then on while a commit with
+     *  other marks may still get them; past git's end, a commit that does not load under lenient marks is passed over,
+     *  as git never reads it. */
+    void limit() {
+      constexpr uint32_t SLOP = 5;
+      uint32_t slop = SLOP;
+      uint64_t date = UINT64_MAX;  // of the last interesting commit taken
+      while (!this->queue_.empty() && (!this->past_ || !this->settled_())) {
+        // a commit of the graph leads to none outside it, and git reads those without failing
+        this->past_ = this->past_ || this->next() != GitCommitTable::OUTSIDE;
+        const uint32_t commit = this->queue_.top().commit;
+        if (!this->step()) {
+          return;
+        }
+        if (this->past_) {
+          continue;
+        }
+        if ((this->marks_[commit] & this->lenient_) != this->lenient_) {
+          date = this->commits_.time(commit);
+          continue;
+        }
+        // still_interesting
+        slop = this->queue_.empty()                                                              ? 0
+          : date <= this->queue_.top().time || interesting_(this->waiting_, this->lenient_) != 0 ? SLOP
+                                                                                                 : slop - 1;
+        this->past_ = slop == 0;
+      }
+    }
 
     uint8_t side(uint32_t commit) const noexcept {
       return commit < this->marks_.size() ? this->marks_[commit] & BOTH : uint8_t{0};
@@ -639,6 +668,7 @@ namespace fast_fs_hash {
     static constexpr uint8_t WAITS = 8;
     static constexpr uint8_t WANTED = 16;
     static constexpr uint8_t UNREAD = 32;  // marked but never taken in: the next marks given load it and have it wait
+    static constexpr uint8_t TAKEN = 64;
 
     /** Adds `marks` to `commit`; `reads`: loads it and has it wait to be taken, else it only holds them, as git's
      *  mark_parents_uninteresting flags a commit without reading it. Lenient marks on a commit loaded go on to its
@@ -649,7 +679,11 @@ namespace fast_fs_hash {
       }
       const uint8_t before = this->marks_[commit];
       const uint8_t after = before | marks;
-      const bool loads = reads && (before & (WAITS | UNREAD)) != WAITS && (after != before || (before & UNREAD) != 0);
+      // git takes a commit once: lenient marks reach the parents of one taken through spread_()
+      const bool passes = (before & TAKEN) != 0 && this->lenient_ != 0 && (after & this->lenient_) == this->lenient_ &&
+        !this->commits_.inGraph(commit);
+      const bool loads =
+        reads && !passes && (before & (WAITS | UNREAD)) != WAITS && (after != before || (before & UNREAD) != 0);
       if (after == before && !loads) {
         return;
       }
@@ -718,10 +752,22 @@ namespace fast_fs_hash {
      *  there, as git's walk passes over a parent of an uninteresting commit it cannot read; else the walk failed. */
     void unread_(uint32_t commit, uint8_t marks) {
       if (this->lenient_ != 0 && (marks & this->lenient_) == this->lenient_) {
-        this->failed_ = this->failed_ || !this->commits_.isNone(commit);
+        this->failed_ = this->failed_ || (!this->past_ && !this->commits_.isNone(commit));
       } else {
         this->failed_ = true;
       }
+    }
+
+    /** Whether every commit with marks not lenient has its final ones: none waits, and none is held but where the next
+     * is of the graph, taken after all it descends from. */
+    bool settled_() const noexcept {
+      return interesting_(this->waiting_, this->lenient_) == 0 &&
+        (interesting_(this->held_, this->lenient_) == 0 || this->next() != GitCommitTable::OUTSIDE);
+    }
+
+    /** Of `counts` by side, those of the sides not lenient. */
+    static uint32_t interesting_(const uint32_t (&counts)[4], uint8_t lenient) noexcept {
+      return ((LEFT & lenient) != lenient ? counts[LEFT] : 0) + ((RIGHT & lenient) != lenient ? counts[RIGHT] : 0);
     }
 
     /** 1 for the marks of a commit painting() waits for that has both. */
@@ -741,6 +787,7 @@ namespace fast_fs_hash {
     uint32_t wanted_ = 0;
     uint32_t fresh_ = 0;  // commits isFresh_() is 1 for
     bool failed_ = false;
+    bool past_ = false;  // limit() has passed where git's walk ends
   };
 
   /** git_merge_bases_() of two commits apart, `marks` given each one's. */
@@ -811,24 +858,31 @@ namespace fast_fs_hash {
   inline bool git_ahead_behind_(
     GitCommitTable & commits, uint32_t left, uint32_t right, uint32_t & ahead, uint32_t & behind
   ) {
-    GitCommitMarks marks(commits);
-    marks.mark(left, GitCommitMarks::LEFT);
-    marks.mark(right, GitCommitMarks::RIGHT);
-    if (left != right) {  // git first finds their merge bases (handle_dotdot_1), failing where that does
-      std::vector<uint32_t> bases;
-      git_paint_bases_(commits, marks, bases);
-      if (marks.failed()) {
+    // git first finds their merge bases (handle_dotdot_1), failing where that does
+    GitCommitMarks paint(commits);
+    paint.mark(left, GitCommitMarks::LEFT);
+    paint.mark(right, GitCommitMarks::RIGHT);
+    std::vector<uint32_t> bases(1, left);
+    if (left != right) {
+      git_paint_bases_(commits, paint, bases);
+      if (paint.failed()) {
         return false;
       }
     }
-    marks.lenient(GitCommitMarks::BOTH);  // what both lead to is uninteresting to git's walk
-    const auto unsettled = [&] {
-      const bool waits = marks.waiting(GitCommitMarks::LEFT) + marks.waiting(GitCommitMarks::RIGHT) != 0;
-      const bool held = marks.held(GitCommitMarks::LEFT) + marks.held(GitCommitMarks::RIGHT) != 0;
-      return waits || (held && marks.next() == GitCommitTable::OUTSIDE);
-    };
-    while (unsettled() && marks.step()) {
+    // then walks afresh from them and both; past the paint, a walk of the graph reads only its commits, which never
+    // fail, so the paint's marks go on
+    std::optional<GitCommitMarks> fresh;
+    if (!commits.graphed()) {
+      fresh.emplace(commits, false, GitCommitMarks::BOTH);
+      for (const uint32_t base : bases) {
+        fresh->mark(base, GitCommitMarks::BOTH);
+      }
+      fresh->mark(left, GitCommitMarks::LEFT);
+      fresh->mark(right, GitCommitMarks::RIGHT);
     }
+    GitCommitMarks & marks = fresh ? *fresh : paint;
+    marks.lenient(GitCommitMarks::BOTH);  // what both lead to is uninteresting
+    marks.limit();
     ahead = marks.held(GitCommitMarks::LEFT);
     behind = marks.held(GitCommitMarks::RIGHT);
     return !marks.failed();
@@ -872,10 +926,7 @@ namespace fast_fs_hash {
       for (const uint32_t commit : options.without) {
         marks.mark(commit, GitCommitMarks::RIGHT);
       }
-      while ((marks.waiting(GitCommitMarks::LEFT) != 0 ||
-              (marks.held(GitCommitMarks::LEFT) != 0 && marks.next() == GitCommitTable::OUTSIDE)) &&
-             marks.step()) {
-      }
+      marks.limit();
       if (marks.failed()) {
         return false;
       }
