@@ -84,6 +84,8 @@ namespace fast_fs_hash {
     std::vector<GitDiffRecord> list;
     // The stamp of each file a side is read from in place of its blob (own), when its stat stood against the index
     std::unordered_map<std::string, GitFileStamp> stood;
+    // The folder those files are below: where git reads the work tree's files for the side (git_diff_folder_)
+    std::string ownFolder;
     // The names of those git hashes first, being racy, failing there on a core.bigFileThreshold it cannot read
     std::unordered_set<std::string> unhashable;
 

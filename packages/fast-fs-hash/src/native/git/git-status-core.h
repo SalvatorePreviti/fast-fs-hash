@@ -577,8 +577,8 @@ namespace fast_fs_hash {
     /** Of a file whose content was to tell: its stat is not the entry's, as git compares them when built as it comes
      *  (without USE_NSEC: in whole seconds). Where it is, the file may have changed since, as new as the index. */
     bool restatted = false;
-    /** Of a file of() called unknown: git hashes it, being racy, and fails there on a core.bigFileThreshold it cannot
-     *  read, having opened it. */
+    /** Of a file of() called unknown: git hashes it (racy, or its stat moved but for its size where it refreshes) and
+     *  fails there on a core.bigFileThreshold it cannot read, having opened it. */
     bool unhashable = false;
     /** Of a file whose blob was not told: git cannot open it, which it does before it converts it. */
     bool unopened = false;
@@ -596,7 +596,9 @@ namespace fast_fs_hash {
     enum class As : uint8_t {
       STATUS,  // git status: one of another size than the index recorded is modified, else its blob's id tells
       INDEX,  // the blob's id tells, whatever git diff then finds (`compares`)
-      DIFF,  // git diff: its content tells, against what git reads for the index's blob
+      // status(): its content tells, against what git reads for the index's blob, once git status' refresh hashed
+      // a file whose stat moved but for its size (failing on a threshold it cannot read)
+      DIFF,
       UNREFRESHED,  // INDEX, for git diff without diff.autoRefreshIndex: one its stat alone changed is modified, unread
     };
 
@@ -789,6 +791,12 @@ namespace fast_fs_hash {
       this->restatted = moves;
       if (this->compares && !by.pointer && !moves && !racy) {
         return GIT_STATUS_CLEAN;  // no program is started where git starts none, for a rewrite in the same second too
+      }
+      // git status refreshes the index first: it hashes a file whose stat moved but for its size (ie_modified,
+      // ce_compare_data), and fails there on a core.bigFileThreshold it cannot read, once it opened it
+      if (this->as_ == As::DIFF && moves && !otherSize && this->hashFails_(st, by) && !this->unopens_(path, st)) {
+        this->unhashable = true;
+        return GIT_STATUS_UNKNOWN;
       }
       const auto modified = [&](const uint8_t * old) {  // empty to git diff, whatever the filter makes of it
         this->touched = st.size == 0 && !st.link && git_is_empty_blob_(old, oidSize);

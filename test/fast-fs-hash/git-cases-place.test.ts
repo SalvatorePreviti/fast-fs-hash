@@ -522,6 +522,49 @@ describe("GitRepository where the environment names the user's files by relative
     expect(await cases.expectDiff(git, revisions, { root: dir })).toBe(plain);
   });
 
+  it("pairs git status' renames from outside the work tree by the driver its config at the top names", async () => {
+    const dir = cases.init();
+    const top = `${dir}-top`;
+    cases.git(dir, "config", "core.worktree", top);
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i}\n`).join("");
+    cases.puts(top, { ".gitattributes": "*.txt diff=d\n", "a.txt": lines });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-q", "-m", "c");
+    cases.git(dir, "mv", "a.txt", "b.txt");
+    cases.puts(top, { "b.txt": lines.replaceAll("\n", "\r\n") }); // like a.txt as text, nothing alike as binary
+    cases.git(dir, "add", "-A");
+    const asked = { env: { ...cases.env, HOME: "h", XDG_CONFIG_HOME: undefined }, renames: true };
+    const binary = '[diff "d"]\n\tbinary = true\n';
+    // git status goes to the top first, and reads the user's config named from there
+    cases.puts(top, { "h/.gitconfig": binary });
+    cases.puts(dir, { "h/.gitconfig": "" });
+    expect(await cases.expectChanges(dir, undefined, asked)).toEqual(["D  a.txt", "A  b.txt", "?? h/.gitconfig"]);
+    cases.puts(top, { "h/.gitconfig": "" });
+    cases.puts(dir, { "h/.gitconfig": binary });
+    expect(await cases.expectChanges(dir, undefined, asked)).toEqual(["R  b.txt", "a.txt", "?? h/.gitconfig"]);
+  });
+
+  it("reads a staged file's blob where git diff --cached, started outside the work tree, finds no file", async () => {
+    const dir = cases.init();
+    const top = `${dir}-top`;
+    cases.git(dir, "config", "core.worktree", top);
+    cases.puts(top, { a: "one\n" });
+    cases.git(dir, "add", "-A");
+    cases.git(dir, "commit", "-q", "-m", "c");
+    cases.puts(top, { a: "one\ntwo\n" });
+    cases.git(dir, "add", "-A");
+    utimesSync(`${top}/a`, 1_600_000_000, 1_600_000_000);
+    cases.git(dir, "update-index", "--refresh");
+    cases.git(dir, "config", "core.checkStat", "minimal"); // its time and size alone
+    // of the stat its entry has: git reads the file in the blob's place where it finds it (reuse_worktree_file)
+    writeFileSync(`${top}/a`, "ONE\nTWO\n");
+    utimesSync(`${top}/a`, 1_600_000_000, 1_600_000_000);
+    const staged = { to: INDEX, format: "numstat" } as const;
+    expect(await cases.expectDiff(dir, staged)).toBe("1\t0\ta\0"); // from where it starts, outside the top
+    const inTop = { root: top, env: { ...cases.env, GIT_DIR: `${dir}/.git` } };
+    expect(await cases.expectDiff(top, staged, inTop)).toBe("2\t1\ta\0");
+  });
+
   it("takes a relative index from where it is asked to list it, from the top to look at the tree", async () => {
     const { dir, git, top } = split();
     cases.git(git, "config", "core.worktree", top);
