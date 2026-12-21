@@ -301,6 +301,34 @@ namespace fast_fs_hash {
       return graph;
     }
 
+    /** The packs of the objects `folders`, taken again while each pack folder and multi-pack-index is as it was, else
+     *  or at a miss (`relist`) listed anew; kept as commitGraph() keeps one, and only once settled. Windows lists one
+     *  per call: git cannot replace or delete a file mapped there. */
+    std::shared_ptr<const GitPackSet> packs(const std::vector<std::string> & folders, size_t oidSize, bool relist) {
+#ifdef _WIN32
+      static_cast<void>(relist);
+#else
+      if (!relist) {
+        std::shared_ptr<const GitPackSet> kept;
+        {
+          const std::scoped_lock lock(this->packsMutex_);
+          kept = this->packs_;
+        }
+        if (kept != nullptr && kept->same(folders, oidSize)) {
+          return kept;
+        }
+      }
+#endif
+      auto packs = std::make_shared<const GitPackSet>(folders, oidSize);
+#ifndef _WIN32
+      std::shared_ptr<const GitPackSet> dropped;  // released past the lock
+      const std::scoped_lock lock(this->packsMutex_);
+      const uint64_t seen = std::exchange(this->packsSeen_, packs->key());
+      dropped = std::exchange(this->packs_, seen == this->packsSeen_ && packs->settled() ? packs : nullptr);
+#endif
+      return packs;
+    }
+
     /** The index at `path`, indexFile()'s, read at each call (`revalidate` or not): its bytes are taken again while the
      *  file has their stamp. Kept as commitGraph() keeps one, once seen unchanged from one call to the next; Windows
      *  reads one per call (GitIndexBytes). */
@@ -868,6 +896,9 @@ namespace fast_fs_hash {
     std::mutex indexMutex_;  // the two below
     std::shared_ptr<const GitIndexFile> index_;
     uint64_t indexSeen_ = 0;  // git_stamp_key_ of the last bytes read
+    std::mutex packsMutex_;  // the two below
+    std::shared_ptr<const GitPackSet> packs_;
+    uint64_t packsSeen_ = 0;  // key() of the last set listed
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */

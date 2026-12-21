@@ -1,5 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { constants, crc32, deflateRawSync, deflateSync } from "node:zlib";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -119,6 +129,45 @@ describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
     expect(await cases.ask(dir, ["cat-file", "blob", "HEAD:a"])).toBeNull();
     expect(cases.repository(dir).readSync(["HEAD:a"])?.[0] ?? undefined).toBeUndefined();
     expect(cases.repository(dir).logSync()).toBeNull();
+  });
+});
+
+describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
+  it("reads the packs as they are at each call: packed, under a multi-pack-index, added, removed", async () => {
+    const dir = commits(...init);
+    const names = ["HEAD:a", "HEAD~1:a", "HEAD:s/b"];
+    const kept = cases.repository(dir);
+    let settled = 1e9;
+    // its pack folder older than the second it is listed in: kept from the second call, asked again at the third
+    const step = async () => {
+      settled += 10;
+      utimesSync(`${objectsOf(dir)}/pack`, settled, settled);
+      for (let i = 0; i < 3; ++i) {
+        const says = await Promise.all(names.map((name) => cases.ask(dir, ["cat-file", "blob", name])));
+        const ours = kept.readSync(names)?.map((object) => object?.data.toString() ?? null);
+        expect(ours).toEqual(says.map((said) => said?.toString() ?? null));
+      }
+    };
+    await step();
+    cases.git(dir, "repack", "-adq");
+    await step();
+    cases.git(dir, "multi-pack-index", "write");
+    await step();
+    cases.puts(dir, { a: "later\n" });
+    cases.commit(dir);
+    cases.git(dir, "repack", "-dq"); // a pack beside the multi-pack-index
+    await step();
+    const ask = async (args: string[], input?: string) =>
+      (await cases.ask(dir, args, cases.env, input))!.toString().trimEnd();
+    const gone = await ask(["hash-object", "-w", "--stdin"], "gone\n");
+    const pack = `${objectsOf(dir)}/pack/pack-${await ask(["pack-objects", "-q", ".git/objects/pack/pack"], `${gone}\n`)}`;
+    cases.git(dir, "prune-packed");
+    names.push(gone);
+    await step();
+    rmSync(`${pack}.pack`); // as gc prunes it
+    rmSync(`${pack}.idx`);
+    expect(await cases.ask(dir, ["cat-file", "blob", gone])).toBeNull();
+    await step();
   });
 });
 

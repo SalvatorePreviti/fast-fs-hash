@@ -80,6 +80,9 @@ namespace fast_fs_hash {
         [&repository, settings = this->settings](GitReplacements & out) {
           return git_replacements_(repository, *settings, out);
         },
+        [&repository](const std::vector<std::string> & folders, size_t oidSize, bool relist) {
+          return repository.packs(folders, oidSize, relist);
+        },
         this->settings->config.maxTreeDepth
       );
       return true;

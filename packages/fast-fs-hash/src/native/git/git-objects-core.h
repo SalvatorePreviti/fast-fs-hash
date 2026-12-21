@@ -13,12 +13,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <string_view>
@@ -90,10 +93,12 @@ namespace fast_fs_hash {
   }
 
   /** Each entry of `dir` whose name is ASCII to `each(name)`, as all of git's own are; false when `dir` is there and
-   *  cannot be listed. */
+   *  cannot be listed. `stamp` (POSIX), where given: the folder's, git_stamp_of_'s listing one, of the descriptor
+   * listed; absent where none opened. */
   template <typename Each>
-  bool git_list_names_(const std::string & dir, const Each & each) {
+  bool git_list_names_(const std::string & dir, const Each & each, GitFileStamp * stamp = nullptr) {
 #ifdef _WIN32
+    static_cast<void>(stamp);
     WIN32_FIND_DATAW found;
     const HANDLE listing = ::FindFirstFileW(fsh_win_file_path(dir + "/*").c_str(), &found);
     if (listing == INVALID_HANDLE_VALUE) {
@@ -115,7 +120,21 @@ namespace fast_fs_hash {
     ::FindClose(listing);
     return whole;
 #else
-    DIR * const listing = ::opendir(dir.c_str());
+    DIR * listing = nullptr;
+    if (stamp == nullptr) {
+      listing = ::opendir(dir.c_str());
+    } else if (const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); fd >= 0) {
+      struct stat st;
+      if (::fstat(fd, &st) == 0) {
+        *stamp = git_stamp_of_(st, true);  // before the entries are read: one added after moves it
+      }
+      listing = ::fdopendir(fd);
+      if (listing == nullptr) {
+        const int error = errno;
+        ::close(fd);
+        errno = error;
+      }
+    }
     if (listing == nullptr) {
       return errno == ENOENT;
     }
@@ -192,7 +211,7 @@ namespace fast_fs_hash {
     return false;
   }
 
-  /** A pack and its .idx, each mapped once asked for. */
+  /** A pack and its .idx, each mapped once asked for, by whichever thread asks first: a GitPackSet's are shared. */
   class GitPack : NonCopyable {
    public:
     static constexpr uint64_t NOT_HERE = 0;  // no object starts there: the header does
@@ -202,14 +221,13 @@ namespace fast_fs_hash {
 
     /** The pack's bytes, its trailing checksum left out; empty when it cannot be read as a pack. */
     std::string_view data() {
-      if (!this->dataTried_) {
-        this->dataTried_ = true;
+      std::call_once(this->dataOnce_, [this] {
         FileMap map(this->stem_ + ".pack");
         const uint8_t * const bytes = map.data();
         if (
           map.size() >= 12 + this->oidSize_ && std::memcmp(bytes, "PACK", 4) == 0 &&
           (git_load32_(bytes + 4) == 2 || git_load32_(bytes + 4) == 3) &&
-          (this->index_.size() == 0 ||  // the .idx names the pack it was made for
+          (!this->indexed_.load(std::memory_order_acquire) ||  // the .idx names the pack it was made for
            std::memcmp(
              bytes + map.size() - this->oidSize_,
              this->index_.data() + this->index_.size() - (2 * this->oidSize_),
@@ -218,20 +236,19 @@ namespace fast_fs_hash {
         ) {
           this->data_ = std::move(map);
         }
-      }
+      });
       const size_t size = this->data_.size();
       return {reinterpret_cast<const char *>(this->data_.data()), size == 0 ? 0 : size - this->oidSize_};
     }
 
     /** Whether the .idx reads as one (gitformat-pack(5), version 2, or 1: each id after its offset). */
     bool hasIndex() {
-      if (!this->indexTried_) {
-        this->indexTried_ = true;
+      std::call_once(this->indexOnce_, [this] {
         FileMap map(this->stem_ + ".idx");
         static constexpr uint8_t START[8] = {0xFF, 't', 'O', 'c', 0, 0, 0, 2};
         const size_t ends = 2 * this->oidSize_;
         if (map.size() < FANOUT + ends) {
-          return false;
+          return;
         }
         const bool first = std::memcmp(map.data(), START, 4) != 0;
         const size_t names = FANOUT + (first ? 0 : sizeof(START));
@@ -245,8 +262,9 @@ namespace fast_fs_hash {
           this->fanout_ = this->index_.data() + names - FANOUT;
           this->offsets_ = first ? nullptr : this->name(count) + (static_cast<size_t>(count) * 4);
           this->large_ = (this->index_.size() - fixed) / 8;
+          this->indexed_.store(true, std::memory_order_release);
         }
-      }
+      });
       return this->index_.size() != 0;
     }
 
@@ -290,8 +308,9 @@ namespace fast_fs_hash {
     size_t step_ = 0;  // from one name to the next
     uint32_t count_ = 0;
     uint64_t large_ = 0;  // the 64-bit offsets it has room for
-    bool dataTried_ = false;
-    bool indexTried_ = false;
+    std::once_flag dataOnce_;
+    std::once_flag indexOnce_;
+    std::atomic<bool> indexed_{false};  // index_ holds the .idx: data() checks the pack against it
   };
 
   /** An objects folder's multi-pack-index (gitformat-pack(5), version 1, of one layer): the packs' own .idx files say
@@ -300,9 +319,17 @@ namespace fast_fs_hash {
    public:
     GitMultiPackIndex() noexcept = default;
 
-    /** Its packs' names as it orders them, `pack-….idx`, into `packs`; false when there is none to use. */
-    bool open(const std::string & packFolder, size_t oidSize, std::vector<std::string> & packs) {
+    /** Its packs' names as it orders them, `pack-….idx`, into `packs`; false when there is none to use. `stamp`
+     *  (POSIX): the file's, of the descriptor mapped; absent where none opened. */
+    bool open(const std::string & packFolder, size_t oidSize, std::vector<std::string> & packs, GitFileStamp & stamp) {
+#ifdef _WIN32
+      static_cast<void>(stamp);
       FileMap map(packFolder + "/multi-pack-index");
+#else
+      struct stat st;
+      FileMap map(packFolder + "/multi-pack-index", &st);
+      stamp = git_stamp_of_(st);
+#endif
       const uint8_t * const bytes = map.data();
       const size_t size = map.size();
       if (
@@ -401,6 +428,116 @@ namespace fast_fs_hash {
     uint32_t count_ = 0;
   };
 
+  /** The packs of a store's objects folders as one listing finds them (git's prepare_packed_git): each folder's
+   *  multi-pack-index and packs, each mapped once asked for. Read-only once listed, so calls share one:
+   *  GitRepository::packs keeps it while each pack folder and multi-pack-index has the stamp it was read with. */
+  class GitPackSet : NonCopyable {
+   public:
+    struct Folder {
+      std::vector<std::unique_ptr<GitPack>> packs;  // the multi-pack-index's in its order, then the others
+      size_t covered = 0;  // how many are the multi-pack-index's
+      GitMultiPackIndex index;
+      bool multi = false;
+      GitFileStamp listed;  // the pack folder's, of the descriptor listed (POSIX)
+      GitFileStamp midx;  // the multi-pack-index's, of the descriptor mapped (POSIX)
+    };
+
+    /** Lists the pack folder of each objects folder of `folders`. */
+    GitPackSet(std::vector<std::string> folders, size_t oidSize) : paths_(std::move(folders)), oidSize_(oidSize) {
+      const auto started =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch());
+      this->folders_.resize(this->paths_.size());
+      for (size_t f = 0; f < this->paths_.size(); ++f) {
+        Folder & folder = this->folders_[f];
+        const std::string in = this->paths_[f] + "/pack";
+        std::vector<std::string> covered;
+        folder.multi = folder.index.open(in, oidSize, covered, folder.midx);
+        folder.covered = covered.size();
+        const auto add = [&](std::string_view name) {
+          name.remove_suffix(4);
+          folder.packs.push_back(std::make_unique<GitPack>((in + "/").append(name), oidSize));
+        };
+        for (const std::string & name : covered) {
+          add(name);
+        }
+        std::ranges::sort(covered);
+        std::vector<std::string> indexes;
+        std::vector<std::string> packs;
+        const bool listed = git_list_names_(
+          in,
+          [&](std::string_view name) {
+            if (name.ends_with(".pack")) {
+              packs.emplace_back(name);
+            } else if (name.ends_with(".idx") && !std::ranges::binary_search(covered, name)) {
+              indexes.emplace_back(name);
+            } else if (name.ends_with(".promisor")) {
+              this->promised_ = true;
+            }
+          },
+          &folder.listed
+        );
+        std::ranges::sort(packs);
+        for (const std::string & name : indexes) {
+          if (std::ranges::binary_search(packs, name.substr(0, name.size() - 4) + ".pack")) {
+            add(name);  // git takes no index without its pack
+          }
+        }
+        this->whole_ = this->whole_ && listed;
+        // A folder changed within the second it was listed in may change again under the same mtime (git's racy rule)
+        const auto changed = std::chrono::nanoseconds(folder.listed.mtime);
+        this->settled_ = this->settled_ && std::chrono::duration_cast<std::chrono::seconds>(changed) < started;
+      }
+    }
+
+    const std::vector<Folder> & folders() const noexcept { return this->folders_; }
+
+    /** Whether every pack folder could be listed. */
+    bool whole() const noexcept { return this->whole_; }
+
+    /** Whether a pack folder holds a .promisor: a partial clone, where git fetches an object it misses. */
+    bool promised() const noexcept { return this->promised_; }
+
+    /** Whether each pack folder was last changed before the second its listing started: one to keep. */
+    bool settled() const noexcept { return this->settled_; }
+
+#ifndef _WIN32
+    /** A digest of what same() compares but the paths. */
+    uint64_t key() const noexcept {
+      uint64_t key = this->folders_.size();
+      for (const Folder & folder : this->folders_) {
+        key = git_stamp_key_(git_stamp_key_(key, folder.listed), folder.midx);
+      }
+      return key;
+    }
+
+    /** Whether it is what listing `folders` would give now: each pack folder and multi-pack-index as it was. */
+    bool same(const std::vector<std::string> & folders, size_t oidSize) const {
+      if (oidSize != this->oidSize_ || folders != this->paths_) {
+        return false;
+      }
+      for (size_t f = 0; f < folders.size(); ++f) {
+        const std::string in = folders[f] + "/pack";
+        struct stat st;
+        const GitFileStamp listed = ::stat(in.c_str(), &st) == 0 ? git_stamp_of_(st, true) : GitFileStamp();
+        if (
+          listed != this->folders_[f].listed || git_stamp_(in + "/multi-pack-index", false) != this->folders_[f].midx
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+#endif
+
+   private:
+    std::vector<std::string> paths_;
+    size_t oidSize_;
+    std::vector<Folder> folders_;
+    bool whole_ = true;
+    bool promised_ = false;
+    bool settled_ = true;
+  };
+
   /** The id the commit or tag `object` leads to into `oid`, and the type git has it be, whatever is read for it, into
    *  `type`; false where it does not tell. */
   inline bool git_led_to_(const GitObject & object, size_t oidSize, uint8_t * oid, uint8_t & type) {
@@ -472,22 +609,29 @@ namespace fast_fs_hash {
     /** Gives what is replaced; false where git fails on that. */
     using ReadReplacements = std::function<bool(GitReplacements &)>;
 
+    /** Gives the packs of the objects folders, listed anew where `relist` (GitRepository::packs). */
+    using OpenPacks =
+      std::function<std::shared_ptr<const GitPackSet>(const std::vector<std::string> &, size_t oidSize, bool relist)>;
+
     /** The largest object it keeps for another that is a delta of it: a larger one's bytes are its reader's alone. */
     static constexpr size_t KEPT_MAX = size_t{4} << 20;
 
     /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES, a relative one from
-     *  `start`; `replacements` is asked at the first object read; `treeDepthMax`: core.maxTreeDepth. */
+     *  `start`; `replacements` is asked at the first object read; `packs` at the first not loose; `treeDepthMax`:
+     *  core.maxTreeDepth. */
     GitObjectStore(
       const std::string & objects,
       const std::string & alternates,
       const std::string & start,
       size_t oidSize,
       ReadReplacements replacements,
+      OpenPacks packs,
       int treeDepthMax
     ) :
       oidSize_(oidSize),
       treeDepthMax_(treeDepthMax),
       readReplacements_(std::move(replacements)),
+      openPacks_(std::move(packs)),
       inflater_(::libdeflate_alloc_decompressor()) {
       this->folders_.emplace_back().path = objects;
 #ifdef _WIN32
@@ -596,7 +740,7 @@ namespace fast_fs_hash {
 
     /** Asked after a miss: whether every object git would find is found here too, as each folder it reads is read and
      * no other repository has promised any. */
-    bool complete() const noexcept { return this->packsListed_ && this->whole_ && !this->promised_; }
+    bool complete() const noexcept { return this->packs_ != nullptr && this->whole_ && !this->promised_; }
 
     /** Asked of `oid` after it did not read: whether git finds it nowhere either, rather than unreadable. */
     bool absent(const uint8_t * oid) const {
@@ -645,7 +789,8 @@ namespace fast_fs_hash {
       git_append_hex_(shard, least, 1);
       this->needPacks_();
       do {
-        for (const Folder & folder : this->folders_) {
+        for (size_t f = 0; f < this->folders_.size(); ++f) {
+          const GitPackSet::Folder & folder = this->packs_->folders()[f];
           if (folder.multi) {
             packed(folder.index);
           }
@@ -655,7 +800,7 @@ namespace fast_fs_hash {
             }
             packed(*folder.packs[i]);
           }
-          const bool listed = git_list_names_(folder.path + "/" + shard, [&](std::string_view name) {
+          const bool listed = git_list_names_(this->folders_[f].path + "/" + shard, [&](std::string_view name) {
             uint8_t oid[GIT_OID_MAX];
             if (loose && git_parse_oid_(std::string(shard).append(name), size, oid) && starts(oid)) {
               take(oid);
@@ -704,7 +849,8 @@ namespace fast_fs_hash {
       };
       std::string first;
       git_append_hex_(first, oid, 1);
-      for (const Folder & folder : this->folders_) {
+      for (size_t f = 0; f < this->folders_.size(); ++f) {
+        const GitPackSet::Folder & folder = this->packs_->folders()[f];
         if (folder.multi) {
           neighbours(folder.index);
         }
@@ -715,7 +861,7 @@ namespace fast_fs_hash {
           neighbours(*folder.packs[i]);
         }
         uint8_t other[GIT_OID_MAX];
-        const bool listed = git_list_names_(folder.path + "/" + first, [&](std::string_view name) {
+        const bool listed = git_list_names_(this->folders_[f].path + "/" + first, [&](std::string_view name) {
           if (git_parse_oid_(std::string(first).append(name), this->oidSize_, other)) {
             differ(other);
           }
@@ -775,10 +921,6 @@ namespace fast_fs_hash {
 
     struct Folder {
       std::string path;
-      std::vector<std::unique_ptr<GitPack>> packs;  // the multi-pack-index's in its order, then the others
-      size_t covered = 0;  // how many are the multi-pack-index's
-      GitMultiPackIndex index;
-      bool multi = false;
     };
 
     struct Delta {
@@ -827,11 +969,11 @@ namespace fast_fs_hash {
       if (this->inflater_ == nullptr) [[unlikely]] {
         return false;
       }
-      if (!this->packsListed_) {
+      if (this->packs_ == nullptr) {
         if (this->readLoose_(oid, out, sizeOnly, streamed)) {
           return true;  // one open, where listing the packs opens each
         }
-        this->listPacks_();
+        this->listPacks_(false);
       }
       if (this->readPacked_(oid, out, sizeOnly) || this->readLoose_(oid, out, sizeOnly, streamed)) {
         return true;
@@ -884,8 +1026,8 @@ namespace fast_fs_hash {
     }
 
     void needPacks_() {
-      if (!this->packsListed_) {
-        this->listPacks_();
+      if (this->packs_ == nullptr) {
+        this->listPacks_(false);
       }
     }
 
@@ -896,52 +1038,20 @@ namespace fast_fs_hash {
         return false;
       }
       this->packsRelisted_ = true;
-      this->listPacks_();
+      this->listPacks_(true);
       return true;
     }
 
-    void listPacks_() {
-      this->packsListed_ = true;
-      this->known_.clear();
+    void listPacks_(bool relist) {
+      this->known_.clear();  // of the packs listed before
       this->knownBytes_ = 0;
-      for (Folder & folder : this->folders_) {
-        const std::string in = folder.path + "/pack";
-        std::vector<std::string> covered;
-        folder.packs.clear();
-        folder.index = GitMultiPackIndex();
-        folder.multi = folder.index.open(in, this->oidSize_, covered);
-        folder.covered = covered.size();
-        const auto add = [&](std::string_view name) {
-          name.remove_suffix(4);
-          folder.packs.push_back(std::make_unique<GitPack>((in + "/").append(name), this->oidSize_));
-        };
-        for (const std::string & name : covered) {
-          add(name);
-        }
-        std::ranges::sort(covered);
-        std::vector<std::string> indexes;
-        std::vector<std::string> packs;
-        const bool listed = git_list_names_(in, [&](std::string_view name) {
-          if (name.ends_with(".pack")) {
-            packs.emplace_back(name);
-          } else if (name.ends_with(".idx") && !std::ranges::binary_search(covered, name)) {
-            indexes.emplace_back(name);
-          } else if (name.ends_with(".promisor")) {
-            this->promised_ = true;
-          }
-        });
-        std::ranges::sort(packs);
-        for (const std::string & name : indexes) {
-          if (std::ranges::binary_search(packs, name.substr(0, name.size() - 4) + ".pack")) {
-            add(name);  // git takes no index without its pack
-          }
-        }
-        this->whole_ = this->whole_ && listed;
-      }
+      this->packs_ = this->openPacks_(this->folders(), this->oidSize_, relist);
+      this->whole_ = this->whole_ && this->packs_->whole();
+      this->promised_ = this->promised_ || this->packs_->promised();
     }
 
     bool hasPacked_(const uint8_t * oid) const {
-      return std::ranges::any_of(this->folders_, [oid](const Folder & folder) {
+      return std::ranges::any_of(this->packs_->folders(), [oid](const GitPackSet::Folder & folder) {
         if (folder.multi && folder.index.offsetOf(oid).second != GitPack::NOT_HERE) {
           return true;
         }
@@ -969,7 +1079,7 @@ namespace fast_fs_hash {
     }
 
     bool readPacked_(const uint8_t * oid, GitObject & out, bool sizeOnly) {
-      for (Folder & folder : this->folders_) {
+      for (const GitPackSet::Folder & folder : this->packs_->folders()) {
         if (folder.multi) {
           const auto [at, offset] = folder.index.offsetOf(oid);
           if (
@@ -1314,7 +1424,8 @@ namespace fast_fs_hash {
     std::vector<Folder> folders_;
     bool whole_ = true;  // every objects folder git reads is in folders_ and was listed
     bool promised_ = false;  // a partial clone: git fetches an object it misses
-    bool packsListed_ = false;
+    OpenPacks openPacks_;
+    std::shared_ptr<const GitPackSet> packs_;  // null until listed
     bool packsRelisted_ = false;
     std::vector<Known> known_;
     size_t knownBytes_ = 0;

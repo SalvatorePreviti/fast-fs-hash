@@ -140,9 +140,10 @@ namespace fast_fs_hash {
     return stamp;
   }
 
-  inline GitFileStamp git_stamp_of_(const struct stat & st) noexcept {
+  /** `listing`: a folder has one too, its size and mtime those its entries move (GitPackSet's). */
+  inline GitFileStamp git_stamp_of_(const struct stat & st, bool listing = false) noexcept {
     GitFileStamp stamp;
-    if (S_ISREG(st.st_mode)) {
+    if (S_ISREG(st.st_mode) || (listing && S_ISDIR(st.st_mode))) {
       stamp.present = true;
       stamp.size = static_cast<uint64_t>(st.st_size);
       const auto nanoseconds = [](const struct timespec & time) {

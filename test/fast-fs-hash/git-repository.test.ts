@@ -4,6 +4,7 @@ import {
   chmodSync,
   copyFileSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -1185,20 +1186,46 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
     writeFileSync(`${dir}/a`, "1\n");
     git(dir, "add", "a");
     git(dir, "commit", "-qm", "one");
+    git(dir, "repack", "-adq");
+    git(dir, "multi-pack-index", "write");
+    const packFolder = `${dir}/.git/objects/pack`;
+    const packs = () => readdirSync(packFolder).filter((file) => file.endsWith(".pack"));
+    const [covered] = packs();
+    writeFileSync(`${dir}/a`, "2\n");
+    git(dir, "commit", "-qam", "two");
+    git(dir, "repack", "-dq"); // a pack beside the multi-pack-index
     git(dir, "commit-graph", "write", "--reachable");
-    const files = [`${dir}/.git/index`, `${dir}/.git/objects/info/commit-graph`];
+    const later = packs().find((pack) => pack !== covered)!; // HEAD's objects
+    const files = [
+      `${dir}/.git/index`,
+      `${dir}/.git/objects/info/commit-graph`,
+      `${packFolder}/multi-pack-index`,
+      `${packFolder}/${covered}`,
+      `${packFolder}/${later.replace(/pack$/, "idx")}`,
+      `${packFolder}/${later}`,
+    ];
+    const listedBefore = (seconds: number) => utimesSync(packFolder, seconds, seconds);
+    listedBefore(1e9);
+    const blobs = [git(dir, "rev-parse", "HEAD:a"), git(dir, "rev-parse", "HEAD~1:a")]; // read by no other call
     const ask = (repository: GitRepository) => {
       expect(repository.statusSync([`${dir}/a`])).toEqual(["clean"]);
       expect(repository.logSync({ limit: 1 })).toHaveLength(1);
+      expect(repository.readSync(blobs)?.map((object) => object?.data.toString())).toEqual(["2\n", "1\n"]);
     };
     for (let i = 0; i < 50; ++i) {
       ask(new GitRepository({ root: dir, env: ENV }));
     }
-    expect(mapped(files)).toEqual([0, 0]);
+    expect(mapped(files)).toEqual([0, 0, 0, 0, 0, 0]);
     const kept = new GitRepository({ root: dir, env: ENV });
     for (let i = 0; i < 3; ++i) {
       ask(kept);
     }
-    expect(mapped(files)).toEqual([1, 1]);
+    expect(mapped(files)).toEqual([1, 1, 1, 1, 1, 1]);
+    // A pack folder changed within the second it is listed in may change again under that mtime: its packs are not kept
+    listedBefore(Date.now() / 1000 + 3600);
+    for (let i = 0; i < 3; ++i) {
+      ask(kept);
+    }
+    expect(mapped(files)).toEqual([1, 1, 0, 0, 0, 0]);
   });
 });
