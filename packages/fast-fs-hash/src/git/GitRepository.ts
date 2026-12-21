@@ -464,7 +464,8 @@ export class GitRepository {
    *  `PATH` and that one's system files, of a link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work
    *  tree's top and `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under
    *  way end on what they have; the memory of what was read comes back when the last of them ends, at once where none
-   *  is under way.
+   *  is under way. The ignore rules another object on the work tree still holds come back as it lets them go: at its
+   *  next call or its `dispose()`.
    *  @throws Error "GitRepository is disposed" after {@link dispose}. */
   public clear(): void {
     const env = gitRepositoryEnv(this.#variables ?? process.env);

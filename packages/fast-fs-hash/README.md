@@ -694,10 +694,11 @@ every `GitRepository` reading the same objects folders (alternates included), in
 path it was asked, from a linked work tree too. They are kept while one of those objects or a call holds them, told
 to the GC once in each thread, and `clear()` on any of those objects forgets them for all. The same holds for a work
 tree's index and the ignore rules of its folders below the top: every `GitRepository` on that work tree (by its git
-directory and top), from any folder in it or any environment, shares them.
+directory and top), from any folder in it or any environment, shares them. After a `clear()`, the ignore rules another
+object still holds stay counted until it lets them go: at its next call, which reads them again, or its `dispose()`.
 
-With `revalidate: false` nothing kept is checked until `clear()` (its own, or another object's on the same work tree),
-for many questions on one moment:
+With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; the ignore files
+are read again after a `clear()` of any object on the same work tree too:
 
 ```ts
 const moment = new GitRepository({ root: "/repo", revalidate: false });

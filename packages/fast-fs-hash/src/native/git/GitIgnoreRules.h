@@ -131,6 +131,19 @@ namespace fast_fs_hash {
 
     ~GitSharedFolders() { this->held_->fetch_sub(this->bytes_, std::memory_order_relaxed); }
 
+    /** `files`, read now, as published: counted in its work tree's bytes from now until the last reader holding it
+     *  lets it go, whether or not it is still published then. */
+    std::shared_ptr<const GitFolderFiles> counted(std::shared_ptr<GitFolderFiles> files) const {
+      files->shared = true;
+      const int64_t bytes = git_folder_files_bytes_(*files);
+      this->held_->fetch_add(bytes, std::memory_order_relaxed);
+      const GitFolderFiles * const raw = files.get();
+      return {raw, [owned = std::move(files), held = this->held_, bytes](const GitFolderFiles * /*gone*/) mutable {
+                held->fetch_sub(bytes, std::memory_order_relaxed);
+                owned.reset();
+              }};
+    }
+
     /** The record last published of the folder `below` the top, null where none is. */
     std::shared_ptr<const GitFolderFiles> get(std::string_view below, bool pruned) {
       const std::scoped_lock lock(this->mutex_);
@@ -138,7 +151,7 @@ namespace fast_fs_hash {
       return it != this->records_.end() ? it->second[pruned ? 1 : 0] : nullptr;
     }
 
-    /** Publishes `files`, read now of the folder `below` the top, in place of what was. Past KEPT_MAX folders it
+    /** Publishes `files` (counted()'s) of the folder `below` the top in place of what was. Past KEPT_MAX folders it
      *  forgets them all first. */
     void put(std::string_view below, bool pruned, std::shared_ptr<const GitFolderFiles> files) {
       std::shared_ptr<const GitFolderFiles> dropped;  // released past the lock
@@ -152,9 +165,7 @@ namespace fast_fs_hash {
       if (added) {
         this->count_(KEY_BYTES + static_cast<int64_t>(it->first.capacity()));
       }
-      std::shared_ptr<const GitFolderFiles> & slot = it->second[pruned ? 1 : 0];
-      this->count_(git_folder_files_bytes_(*files) - (slot != nullptr ? git_folder_files_bytes_(*slot) : 0));
-      dropped = std::exchange(slot, std::move(files));
+      dropped = std::exchange(it->second[pruned ? 1 : 0], std::move(files));
     }
 
     /** How many times clear() ran: a reader forgets what it took at its next call once this changed. */
@@ -187,9 +198,10 @@ namespace fast_fs_hash {
 
     std::mutex mutex_;  // those below
     std::unordered_map<std::string, Pair, Hash, std::equal_to<>> records_;
-    int64_t bytes_ = 0;
+    int64_t bytes_ = 0;  // the keys'
     std::atomic<uint64_t> clears_ = 0;
-    const std::shared_ptr<std::atomic<int64_t>> held_;  // its work tree's count, of which bytes_ are these records'
+    // Its work tree's count, of which bytes_ are the keys', each record counting itself (counted())
+    const std::shared_ptr<std::atomic<int64_t>> held_;
   };
 
   /** What decides of a folder's entries: what it says, after the folders above it. */
@@ -250,8 +262,8 @@ namespace fast_fs_hash {
      * them, unless they are to stay as read. */
     uint64_t begin() {
       const auto lock = this->lock_();
-      const bool cleared =
-        this->tree_ != nullptr && std::exchange(this->cleared_, this->tree_->clears()) != this->cleared_;
+      const uint64_t clears = this->tree_ != nullptr ? this->tree_->clears() : 0;
+      const bool cleared = std::exchange(this->cleared_, clears) != clears;
       if (cleared || (this->revalidate_ && this->folders_.size() > KEPT_MAX)) [[unlikely]] {
         this->folders_.clear();
         this->texts_.clear();
@@ -567,11 +579,12 @@ namespace fast_fs_hash {
       std::string folder = this->tree_->top;
       folder += below;
       std::shared_ptr<GitFolderFiles> files = this->read_(folder, false, false, pruned, this->top_, -1, walked);
-      if (!files->failed) {
-        files->shared = true;
-        this->tree_->put(below, pruned, files);
+      if (files->failed) {
+        return files;
       }
-      return files;
+      std::shared_ptr<const GitFolderFiles> made = this->tree_->counted(std::move(files));
+      this->tree_->put(below, pruned, made);
+      return made;
     }
 
     /** Asks the disk for the rules of `folder`, `above` those of the folder above it as they are now. */

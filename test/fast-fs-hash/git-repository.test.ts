@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
   copyFileSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -23,7 +25,7 @@ import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 
 import type { GitConfigEntry, GitRepositoryInfo } from "fast-fs-hash";
-import { GitRepository } from "fast-fs-hash";
+import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
@@ -1562,6 +1564,50 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       expect(mapped([index])).toEqual([1]);
     });
 
+    /** A work tree whose index holds a NUL in a name, its checksum written again: one git fails on. */
+    function damaged(name: string): string {
+      const dir = tree(name).dir;
+      const path = `${dir}/.git/index`;
+      const bytes = readFileSync(path);
+      bytes[bytes.indexOf("sub/.gitignore") + 2] = 0;
+      const body = bytes.subarray(0, -20);
+      writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+      return dir;
+    }
+    /** The path the damage `call` throws names. */
+    const damagedPath = (call: () => unknown) => {
+      try {
+        call();
+      } catch (error) {
+        if (error instanceof GitRepositoryDamagedError) {
+          return error.path;
+        }
+        throw error;
+      }
+      return undefined;
+    };
+
+    it("names a damaged index as the call asked it, though another object, or another name, kept it", () => {
+      const dir = damaged("work-damaged");
+      const real = new GitRepository({ root: dir, env: ENV });
+      for (let i = 0; i < 3; ++i) {
+        expect(damagedPath(() => real.trackedSync())).toBe(`${dir}/.git/index`);
+      }
+      const link = `${dir}-link`;
+      symlinkSync(dir, link);
+      const linked = new GitRepository({ root: link, env: { ...ENV, GIT_DIR: `${link}/.git`, GIT_WORK_TREE: link } });
+      expect(damagedPath(() => linked.trackedSync())).toBe(`${link}/.git/index`);
+      // An index named in place of the work tree's own, kept by this object under another name of the same file
+      const named = `${dir}-named`;
+      mkdirSync(named);
+      copyFileSync(`${dir}/.git/index`, `${named}/idx`);
+      linkSync(`${named}/idx`, `${named}/idx2`);
+      for (let i = 0; i < 3; ++i) {
+        expect(damagedPath(() => real.trackedSync({ indexFile: `${named}/idx` }))).toBe(`${named}/idx`);
+      }
+      expect(damagedPath(() => real.trackedSync({ indexFile: `${named}/idx2` }))).toBe(`${named}/idx2`);
+    });
+
     it("answers by the work tree the link asked names now: turned to another, or to its tree moved", () => {
       const named = (name: string, rule: string) => {
         const dir = tree(name).dir;
@@ -1838,6 +1884,41 @@ describe("GitRepository: the memory it tells the GC of", () => {
     first.dispose();
     second.dispose();
     near(await external(), before, "given back with the last");
+  });
+
+  it("gives back at clear() of one of two objects their work tree's index at once, its ignore rules as the other lets them go", async () => {
+    const dir = repo();
+    const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
+    for (const folder of folders) {
+      put(`${dir}/${folder}/.gitignore`, Array.from({ length: 20 }, (_, i) => `*.${folder}-${i}\n`).join(""));
+      for (let i = 0; i < 10; ++i) {
+        put(`${dir}/${folder}/file-${i}`, "x");
+      }
+    }
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "ignoring");
+    const ask = (repository: GitRepository) => {
+      expect(repository.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
+        folders.map(() => true),
+      );
+      expect(repository.statusSync([`${dir}/${folders[0]}/file-1`])).toEqual(["clean"]);
+    };
+    const before = await external();
+    const first = new GitRepository({ root: dir, env: ENV });
+    const idle = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      ask(first);
+      ask(idle);
+    }
+    const kept = await external();
+    first.clear();
+    const cleared = await external();
+    // An entry of the index parse holds its name's place, its id's and its stat: 30 bytes at least
+    expect(kept - cleared, "the index parse given back at once").toBeGreaterThanOrEqual(2_000 * 30);
+    // A folder's record holds its 20 patterns: 20 IgnorePattern at least, the idle object holding each
+    expect(cleared - before, "the records the idle object holds").toBeGreaterThanOrEqual(folders.length * 20 * 32);
+    idle.dispose();
+    near(await external(), before, "given back as it lets them go");
   });
 
   it("gives back at clear() of one of two objects the objects they share, at once", async () => {

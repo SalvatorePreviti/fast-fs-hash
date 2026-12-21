@@ -22,7 +22,6 @@ namespace fast_fs_hash {
    *  with its entry in the registry (of()). */
   class GitWorkTree : NonCopyable {
    public:
-    const std::string gitDir;  // real paths
     // About the heap bytes it keeps (the index parse's, the records'), which each JS environment holding it reports
     // once
     const std::shared_ptr<std::atomic<int64_t>> held = std::make_shared<std::atomic<int64_t>>(0);
@@ -31,7 +30,7 @@ namespace fast_fs_hash {
     static std::shared_ptr<GitWorkTree> of(std::string gitDir, std::string top) {
       static auto * const registry = new GitSharedRegistry<GitWorkTree, std::pair<std::string, std::string>>();
       return registry->of({gitDir, top}, [&] {
-        return new GitWorkTree(std::move(gitDir), std::move(top));
+        return new GitWorkTree(std::move(top));
       });
     }
 
@@ -50,8 +49,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    GitWorkTree(std::string realGitDir, std::string top) :
-      gitDir(std::move(realGitDir)), folders_(std::move(top), this->held) {}
+    explicit GitWorkTree(std::string top) : folders_(std::move(top), this->held) {}
 
     GitKeptIndex index_;
     GitSharedFolders folders_;

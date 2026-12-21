@@ -386,12 +386,7 @@ namespace fast_fs_hash {
       ) {
         return this->index_.get(path, this->held_);
       }
-      std::shared_ptr<const GitIndexFile> file = settings.work->index(path);
-      if (file->path != path) [[unlikely]] {
-        // Read by another repository naming it otherwise: a damage report names it as this one does
-        git_spelled_(std::make_shared<const GitSpelling>(GitSpelling{.asked = {path}, .real = {file->path}}));
-      }
-      return file;
+      return settings.work->index(path);
     }
 
     /** The commondir texts of the linked work trees' records, as the last worktrees() read them. */
