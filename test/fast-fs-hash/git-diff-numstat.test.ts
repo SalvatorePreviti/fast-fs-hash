@@ -742,6 +742,9 @@ describe("a file past core.bigFileThreshold", () => {
       const dir = sparse(racy({ ".gitattributes": "a diff\n", a: long(3) }, (d) => cases.puts(d, { a: long(4) })));
       expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBeNull();
       expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBeNull();
+      // a threshold git reads: the file hashed is the blob's bytes, whichever git reads
+      cases.git(dir, "config", "--unset", "core.bigFileThreshold");
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe("1\t0\ta\0");
       const moved = sparse(
         racy({ a: long(3) }, (d) => {
           cases.git(d, "mv", "a", "b");
