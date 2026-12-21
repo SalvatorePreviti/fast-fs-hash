@@ -144,9 +144,10 @@ namespace fast_fs_hash {
     /** In order, after a run asked for them. */
     std::vector<GitHunk> hunks;
 
+    static constexpr size_t LOOKED_AT = 8000;  // the bytes of a text isBinary looks at (buffer_is_binary)
+
     /** Whether git takes the pair for binary, where no attribute says what it is. */
     static bool isBinary(std::string_view from, std::string_view to) noexcept {
-      static constexpr size_t LOOKED_AT = 8000;
       const auto nul = [](std::string_view text) {
         return !text.empty() && std::memchr(text.data(), 0, std::min(text.size(), LOOKED_AT)) != nullptr;
       };

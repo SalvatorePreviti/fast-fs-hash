@@ -29,22 +29,24 @@ namespace fast_fs_hash {
     bool prunable = false;
   };
 
-  /** `path` (absolute) with the links of what exists followed, the missing rest taken by its names. */
+  /** `path` (absolute) with the links of what exists followed, the missing rest taken by its names (abspath.c
+   *  strbuf_realpath_forgiving); empty where git's fails. */
   inline std::string git_realpath_forgiving_(const std::string & path) {
-    std::string real(path.starts_with("//") ? "/" : "");  // Windows: a share's
+#ifndef _WIN32
+    return git_follow_links_(path, GitMissing::ANY);
+#else
+    std::string real(path.starts_with("//") ? "/" : "");  // a share's
     for (size_t start = 0; start < path.size();) {
       const size_t end = std::min(path.find('/', start), path.size());
       const std::string_view part = std::string_view(path).substr(start, end - start);
       if (part == "..") {
         real.resize(std::min(real.rfind('/'), real.size()));
       } else if (!part.empty() && part != ".") {
-#ifdef _WIN32
         if (start == 0) {  // the drive
           real = part;
           start = end + 1;
           continue;
         }
-#endif
         real.append("/").append(part);
         const std::string followed = git_realpath_(real);
         real = followed.empty() ? real : followed;
@@ -52,6 +54,7 @@ namespace fast_fs_hash {
       start = end + 1;
     }
     return real;
+#endif
   }
 
   inline int git_path_compare_(std::string_view a, std::string_view b, bool foldCase) noexcept {

@@ -1225,6 +1225,16 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect([child.signal, child.stdout, child.stderr]).toEqual([null, '[["clean"],["clean"]]\n', "said\nsaid\n"]);
   });
 
+  it("gives a program a stderr it can write to where this process closed its own, as git", () => {
+    // A shell's echo that cannot write keeps its text, and prints it with the next one
+    const root = filtered({ "filter.x.clean": "echo said >&2; cat >/dev/null; echo A" }, [["f", "A\n", "x\n"]]);
+    const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
+    const args = JSON.stringify({ mode: "git-filter-pipe", dir: root, name: "f", closeStderr: true });
+    const child = spawnSync(process.execPath, [helper, args], { encoding: "utf8", env, timeout: 20_000 });
+    const git = spawnSync("sh", ["-c", "git status --porcelain 2>&-"], { cwd: root, encoding: "utf8", env });
+    expect([child.signal, child.stdout, git.stdout]).toEqual([null, '[["clean"],["clean"]]\n', ""]);
+  });
+
   it("reads a program's environment as the first is needed, and again after clear()", async () => {
     const root = filtered({ "filter.x.clean": '[ "$CASE" = upper ] && tr a-z A-Z || cat' }, [["f", "ABC\n", "abc\n"]]);
     const given = { ...env, CASE: "none" };

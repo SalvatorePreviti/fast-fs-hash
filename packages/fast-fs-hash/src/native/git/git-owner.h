@@ -208,7 +208,9 @@ namespace fast_fs_hash {
       return false;
     }
     const bool own = !*other && git_is_own_(folder, env, known) &&
-      (treeless || (git_is_own_(dotGit, env, entry) && (entry.folder() || git_is_own_(git_realpath_(gitDir), env))));
+      (treeless ||
+       (git_is_own_(dotGit, env, entry) &&
+        (entry.folder() || git_is_own_(git_follow_links_(gitDir, GitMissing::LAST), env))));
     if (own && !treeless) [[likely]] {
       return true;
     }

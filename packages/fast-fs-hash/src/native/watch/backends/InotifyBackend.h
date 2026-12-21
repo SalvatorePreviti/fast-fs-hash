@@ -92,6 +92,10 @@ namespace fast_fs_hash {
         this->reArm_(&out);  // dropped events: the re-baseline's diff recovers them
         return;
       }
+      if ((event->mask & IN_UNMOUNT) != 0U) {
+        this->rescanCrossings_(out);  // its volume's last mount is gone from the table: what it covered shows again
+        return;
+      }
       auto it = this->wdToDirs_.find(event->wd);
       if (it == this->wdToDirs_.end()) {
         return;  // stale wd (already removed)

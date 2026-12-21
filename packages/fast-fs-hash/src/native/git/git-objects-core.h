@@ -979,6 +979,25 @@ namespace fast_fs_hash {
     /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. */
     bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
 
+    /** The blob `oid`'s size and its first bytes into `out`, its bytes right for min(`want`, its size), the rest not
+     *  inflated; false where it does not read so (a delta, no blob, not there), which read() then tells. */
+    bool readStart(const uint8_t * oid, size_t want, GitObject & out) {
+      const uint8_t * const real = this->plain() ? oid : this->real(oid);
+      if (real == nullptr || this->inflater_ == nullptr) [[unlikely]] {
+        return false;
+      }
+      if (this->packs_ == nullptr) {
+        if (this->startLoose_(real, want, out)) {
+          return true;
+        }
+        this->listPacks_(false);
+      }
+      const auto starts = [&](GitPack & pack, uint64_t offset) {
+        return this->startAt_(pack, offset, want, out);
+      };
+      return this->inPacks_(real, starts) || this->startLoose_(real, want, out);
+    }
+
     /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. `parsed`: where git parses
      *  the tree, so takes none replaced by another kind of object; else it follows that too. `entry`: `oid` is a
      *  tree's entry (misled()). */
@@ -1302,6 +1321,7 @@ namespace fast_fs_hash {
 
     // Room in which the first bytes of any deflate stream fit, even those of a block stored as it was.
     static constexpr size_t START_ROOM = size_t{65} << 10;
+    static constexpr size_t LOOSE_HEAD_MAX = 32;  // "blob " and 18 digits, a NUL
 
     /** The empty tree's id: git knows it without storing it. */
     const uint8_t * emptyTree_() const noexcept {
@@ -1524,22 +1544,105 @@ namespace fast_fs_hash {
 
     /** `unread`: the pack of a copy found that does not read, where it is still empty. */
     bool readPacked_(const uint8_t * oid, GitObject & out, bool sizeOnly, std::string & unread) {
+      const auto reads = [&](GitPack & pack, uint64_t offset) {
+        return this->readFrom_(pack, offset, out, sizeOnly, unread);
+      };
+      return this->inPacks_(oid, reads);
+    }
+
+    /** Whether `reads`(pack, offset) is true of a copy of `oid` in the listed packs, tried in their order. */
+    template <typename Reads>
+    bool inPacks_(const uint8_t * oid, const Reads & reads) {
       for (const GitPackSet::Folder & folder : this->packs_->folders()) {
         if (folder.multi) {
           const auto [at, offset] = folder.index.offsetOf(oid);
-          if (
-            offset != GitPack::NOT_HERE && at < folder.covered &&
-            this->readFrom_(*folder.packs[at], offset, out, sizeOnly, unread)
-          ) {
+          if (offset != GitPack::NOT_HERE && at < folder.covered && reads(*folder.packs[at], offset)) {
             return true;
           }
         }
         for (size_t i = folder.covered; i < folder.packs.size(); ++i) {
           const uint64_t offset = folder.packs[i]->offsetOf(oid);
-          if (offset != GitPack::NOT_HERE && this->readFrom_(*folder.packs[i], offset, out, sizeOnly, unread)) {
+          if (offset != GitPack::NOT_HERE && reads(*folder.packs[i], offset)) {
             return true;
           }
         }
+      }
+      return false;
+    }
+
+    /** The head of the packed object at `at`: its type and size, `at` moved past it. */
+    static bool packedHead_(const uint8_t *& at, const uint8_t * end, uint8_t & type, uint64_t & size) noexcept {
+      uint8_t byte = *at++;
+      type = static_cast<uint8_t>((byte >> 4U) & 7U);
+      size = byte & 15U;
+      for (unsigned shift = 4; (byte & 0x80U) != 0; shift += 7) {
+        if (at == end || shift > 32) [[unlikely]] {
+          return false;
+        }
+        byte = *at++;
+        size |= static_cast<uint64_t>(byte & 0x7FU) << shift;
+      }
+      return true;
+    }
+
+    /** readStart of the object at `offset` of `pack`: a whole blob, never a delta. */
+    bool startAt_(GitPack & pack, uint64_t offset, size_t want, GitObject & out) {
+      const std::string_view view = pack.data();
+      if (offset < 12 || offset >= view.size()) [[unlikely]] {
+        return false;
+      }
+      const uint8_t * at = reinterpret_cast<const uint8_t *>(view.data()) + offset;
+      const uint8_t * const end = reinterpret_cast<const uint8_t *>(view.data()) + view.size();
+      uint8_t type = 0;
+      uint64_t size = 0;
+      if (!packedHead_(at, end, type, size) || type != GIT_OBJECT_BLOB) {
+        return false;
+      }
+      // Of what it inflates, all but a last block that did not fit is right
+      const auto room = static_cast<size_t>(std::min<uint64_t>(size, uint64_t{want} + START_ROOM));
+      const std::shared_ptr<uint8_t> bytes = git_new_bytes_(room);
+      if (!bytes || !this->inflate_(at, end, bytes.get(), room, room < size)) [[unlikely]] {
+        return false;
+      }
+      out = GitObject{.bytes = bytes, .size = static_cast<size_t>(size), .type = GIT_OBJECT_BLOB, .packed = true};
+      return true;
+    }
+
+    /** readStart of a loose copy of `oid`. */
+    bool startLoose_(const uint8_t * oid, size_t want, GitObject & out) {
+      for (const Folder & folder : this->folders_) {
+        const FileMap map(this->loosePath_(folder, oid));
+        if (map.size() == 0) {
+          continue;
+        }
+        const size_t room = LOOSE_HEAD_MAX + want + START_ROOM;
+        const std::shared_ptr<uint8_t> bytes = git_new_bytes_(room);
+        if (!bytes) [[unlikely]] {
+          return false;
+        }
+        std::memset(bytes.get(), 0, LOOSE_HEAD_MAX);
+        size_t read = 0;
+        size_t got = 0;
+        const auto result =
+          ::libdeflate_zlib_decompress_ex(this->inflater_, map.data(), map.size(), bytes.get(), room, &read, &got);
+        const bool whole = result == LIBDEFLATE_SUCCESS;
+        uint8_t type = 0;
+        size_t size = 0;
+        size_t at = 0;
+        if (
+          (!whole && result != LIBDEFLATE_INSUFFICIENT_SPACE) ||
+          !looseHead_(
+            {reinterpret_cast<const char *>(bytes.get()), whole ? std::min(got, LOOSE_HEAD_MAX) : LOOSE_HEAD_MAX},
+            type,
+            size,
+            at
+          ) ||
+          type != GIT_OBJECT_BLOB || (whole ? got != at + size || read != map.size() : at + size <= room)
+        ) {
+          return false;  // read() tells what that is
+        }
+        out = GitObject{.bytes = {bytes, bytes.get() + at}, .size = size, .type = GIT_OBJECT_BLOB};
+        return true;
       }
       return false;
     }
@@ -1573,15 +1676,10 @@ namespace fast_fs_hash {
           return false;
         }
         const uint8_t * at = data + offset;
-        uint8_t byte = *at++;
-        const auto type = static_cast<uint8_t>((byte >> 4U) & 7U);
-        uint64_t size = byte & 15U;
-        for (unsigned shift = 4; (byte & 0x80U) != 0; shift += 7) {
-          if (at == end || shift > 32) [[unlikely]] {
-            return false;
-          }
-          byte = *at++;
-          size |= static_cast<uint64_t>(byte & 0x7FU) << shift;
+        uint8_t type = 0;
+        uint64_t size = 0;
+        if (!packedHead_(at, end, type, size)) [[unlikely]] {
+          return false;
         }
         const bool whole = type >= GIT_OBJECT_COMMIT && type <= GIT_OBJECT_TAG;
         if (sizeOnly && whole) {
@@ -1794,7 +1892,7 @@ namespace fast_fs_hash {
           this->starved_ = true;
           return false;
         }
-        std::memset(bytes.get(), 0, 32);
+        std::memset(bytes.get(), 0, LOOSE_HEAD_MAX);
         size_t read = 0;
         size_t got = 0;
         const auto result =
@@ -1804,35 +1902,23 @@ namespace fast_fs_hash {
           return false;
         }
         // Where it did not fit, what fitted starts with the size.
-        const std::string_view head(
-          reinterpret_cast<const char *>(bytes.get()), whole ? std::min<size_t>(got, 32) : 32
-        );
-        static constexpr std::string_view TYPES[] = {"commit ", "tree ", "blob ", "tag "};
         uint8_t type = 0;
-        while (type < 4 && !head.starts_with(TYPES[type])) {
-          ++type;
-        }
-        if (type == 4) [[unlikely]] {
+        size_t size = 0;
+        size_t at = 0;
+        if (!looseHead_(
+              {reinterpret_cast<const char *>(bytes.get()), whole ? std::min(got, LOOSE_HEAD_MAX) : LOOSE_HEAD_MAX},
+              type,
+              size,
+              at
+            )) [[unlikely]] {
           return false;
         }
-        size_t at = TYPES[type].size();
-        uint64_t held = 0;
-        const size_t digits = at;
-        for (; at < head.size() && head[at] >= '0' && head[at] <= '9' && at - digits < 18; ++at) {
-          held = (held * 10) + static_cast<uint64_t>(head[at] - '0');
-        }
-        if (at == digits || at == head.size() || head[at] != '\0' || (head[digits] == '0' && at != digits + 1))
-          [[unlikely]] {
-          return false;
-        }
-        ++at;
-        const auto size = static_cast<size_t>(held);
         if (whole) {
           if (got != at + size) [[unlikely]] {
             return false;
           }
           // Bytes after it: git streams a blob out past them and reads its size from the head, any other read fails
-          if (read != map.size() && (type + 1 != GIT_OBJECT_BLOB || !(sizeOnly || streamed))) [[unlikely]] {
+          if (read != map.size() && (type != GIT_OBJECT_BLOB || !(sizeOnly || streamed))) [[unlikely]] {
             return false;
           }
           if (read != map.size() && !streamed) [[unlikely]] {
@@ -1847,14 +1933,14 @@ namespace fast_fs_hash {
               kept = exact;
             }
           }
-          out = GitObject{.bytes = std::move(kept), .size = size, .type = static_cast<uint8_t>(type + 1)};
+          out = GitObject{.bytes = std::move(kept), .size = size, .type = type};
           return true;
         }
         if (at + size <= room) [[unlikely]] {
           return false;
         }
         if (sizeOnly && size > START_ROOM) {
-          out = GitObject{.size = size, .type = static_cast<uint8_t>(type + 1)};
+          out = GitObject{.size = size, .type = type};
           return true;
         }
         if (size / 1032 > map.size()) [[unlikely]] {
@@ -1862,6 +1948,32 @@ namespace fast_fs_hash {
         }
         room = at + size;
       }
+    }
+
+    /** A loose object's `head`, the start of its inflated bytes: its type, its size and where its bytes start. */
+    static bool looseHead_(std::string_view head, uint8_t & type, size_t & size, size_t & at) noexcept {
+      static constexpr std::string_view TYPES[] = {"commit ", "tree ", "blob ", "tag "};
+      size_t named = 0;
+      while (named < 4 && !head.starts_with(TYPES[named])) {
+        ++named;
+      }
+      if (named == 4) [[unlikely]] {
+        return false;
+      }
+      at = TYPES[named].size();
+      uint64_t held = 0;
+      const size_t digits = at;
+      for (; at < head.size() && head[at] >= '0' && head[at] <= '9' && at - digits < 18; ++at) {
+        held = (held * 10) + static_cast<uint64_t>(head[at] - '0');
+      }
+      if (at == digits || at == head.size() || head[at] != '\0' || (head[digits] == '0' && at != digits + 1))
+        [[unlikely]] {
+        return false;
+      }
+      ++at;
+      type = static_cast<uint8_t>(GIT_OBJECT_COMMIT + named);
+      size = static_cast<size_t>(held);
+      return true;
     }
 
     /** Exactly `size` bytes from the deflate stream starting at `from`; `more`: those it starts with. */

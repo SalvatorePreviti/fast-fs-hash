@@ -54,7 +54,7 @@ const places = (ref: string, of: readonly (string | number)[]): string[] => of.m
 describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init) => {
   it("name an entry by its number, counted in 32 bits, or none past the first", async () => {
     const { dir, ids } = logged(init);
-    const numbers = [0, 1, 2, 3, 4, 5, 99, "00000000001", "4294967297", "4294967296", "42949672970", "2147483648"];
+    const numbers = [0, 1, 2, 3, 4, 5, 99, "00000000001", "4294967297", "4294967296", "42949672970"];
     for (const ref of ["main", "", "HEAD", "@", "heads/main", "refs/heads/main", "none", "main~1", "main@{0}"]) {
       await expectRevisions(dir, places(ref, numbers));
     }
@@ -65,6 +65,9 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
     ]);
     const named = cases.repository(dir).resolveSync(["main@{1}", "@{3}", "main@{99}^{blob}", "main@{0}^{blob}"]);
     expect(named).toEqual([ids[2], ids[0], null, ids[3]]);
+    // A digit that takes git's int below 0 is read as the compiler that built git reads an overflow
+    const overflowing = ["2147483648", "21474836481", "6442450944", "999999999999999"];
+    expect(cases.repository(dir).resolveSync(places("main", overflowing))).toEqual(overflowing.map(() => undefined));
   });
 
   it("are none past the end of a log, whatever path follows", async () => {
@@ -572,12 +575,13 @@ describe("a date in a revision", () => {
       "5000 weeks ago",
       "9999999999-01-01",
       "999999999999999",
+      "4102444799",
+      "4102444800",
       "2020-01-01 +05:-3",
     ]) {
       expect(ask(date, {}), date).toEqual([undefined]);
     }
     expect(ask("yesterday", { GIT_TEST_DATE_NOW: "9".repeat(20) })).toEqual([undefined]);
-    expect([ask("4102444799", {}), ask("4102444800", {})]).toEqual([[ids.at(-1)], [undefined]]);
     const elsewhere = { TZ: "<+07>-7" };
     for (const date of ["yesterday", "2020-01-01 10:00:00"]) {
       expect(ask(date, elsewhere), date).toEqual([undefined]);

@@ -546,7 +546,8 @@ export interface BindingExportNative {
     hunks: boolean,
   ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
   /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
-   *  filter kept, read, text string, diff held, lines) to a positive integer; the limits in force, in that order. */
+   *  filter kept, read, text string, diff held, lines, start) to a positive integer; the limits in force, in that
+   *  order. */
   gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
   /** Tests alone: the bytes V8 was told of beside its heap, what a GitRepository keeps among them. */
   externalMemoryForTests(this: void): number;

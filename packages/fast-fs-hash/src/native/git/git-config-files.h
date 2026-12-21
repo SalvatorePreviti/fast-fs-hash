@@ -1507,7 +1507,14 @@ namespace fast_fs_hash {
     if (!git_has_stores_(commonDir + "/objects", commonDir + "/refs", reads)) {
       return commonDir != gitDir && git_common_dir_dies_(commonDir, reads) ? GitNested::FAILS : GitNested::NO;
     }
-    return own.empty() || git_realpath_(git) != git_realpath_(own) ? GitNested::YES : GitNested::NO;
+    if (own.empty()) {
+      return GitNested::YES;
+    }
+    const std::string real = git_follow_links_(git, GitMissing::LAST);
+    if (real.empty()) {
+      return GitNested::FAILS;  // git dies on a path it cannot resolve (dir.c treat_directory)
+    }
+    return real != git_follow_links_(own, GitMissing::LAST) ? GitNested::YES : GitNested::NO;
   }
 
   /** git's XDG config folder: `$XDG_CONFIG_HOME/git`, else `.config/git` in the home folder, else none. */

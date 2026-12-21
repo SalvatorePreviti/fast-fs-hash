@@ -19,7 +19,8 @@ const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.ur
 /** The answers of `calls` on a GitRepository of `dir`, made in a child process (_child-process-helper's git-calls),
  *  or how that process ended. */
 function inChild(dir: string, ...calls: readonly unknown[][]): unknown {
-  const said = spawnSync(process.execPath, [helper, JSON.stringify({ mode: "git-calls", dir, calls })], {
+  const said = spawnSync(process.execPath, [helper], {
+    input: JSON.stringify({ mode: "git-calls", dir, calls }),
     encoding: "utf8",
     env: cases.env,
     maxBuffer: 1 << 26,

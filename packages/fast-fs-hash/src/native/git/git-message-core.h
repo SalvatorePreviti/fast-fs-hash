@@ -51,7 +51,8 @@ namespace fast_fs_hash {
           return;
         }
       }
-      const bool plain = !text.empty() && text.find_first_of("^$.[]|()*+?{}\\") == std::string_view::npos;
+      // Read as bytes, an empty text fits every message, as the empty expression does in git's engine
+      const bool plain = (BYTES || !text.empty()) && text.find_first_of("^$.[]|()*+?{}\\") == std::string_view::npos;
       this->plain_ = plain && (BYTES || git_is_ascii_(text));
       this->text_ = text;
 #ifdef FFSH_GIT_SYSTEM_REGEX

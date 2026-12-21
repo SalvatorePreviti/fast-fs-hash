@@ -431,7 +431,11 @@ namespace fast_fs_hash {
         }
       }
       GitLogPlace at;
-      if (!countOf_(place, at)) {
+      const GitFound count = countOf_(place, at);
+      if (count == GitFound::UNTOLD) {
+        return count;
+      }
+      if (count == GitFound::NONE) {
         if (const GitFound found = GitDateReader(place, this->repository_.env).read(at.time); found != GitFound::YES) {
           return found;
         }
@@ -446,22 +450,23 @@ namespace fast_fs_hash {
       return read == GitLogRead::READ && search.end() ? GitFound::YES : GitFound::ENDED;
     }
 
-    /** A place of digits alone: an entry's number, or from 100000000 on seconds. git holds it in an int, and one that
-     *  falls below 0 there is a date. */
-    static bool countOf_(std::string_view text, GitLogPlace & place) noexcept {
+    /** A place of digits alone (YES; else NONE): an entry's number, or from 100000000 on seconds. git holds it in an
+     *  int whose overflow (object-name.c) each compiler reads its own way once a digit takes it below 0: UNTOLD there.
+     */
+    static GitFound countOf_(std::string_view text, GitLogPlace & place) noexcept {
       uint32_t number = 0;
       for (const char byte : text) {
         if (byte < '0' || byte > '9') {
-          return false;
+          return GitFound::NONE;
         }
         number = (number * 10) + static_cast<uint32_t>(byte - '0');
         if (number > INT32_MAX) {
-          return false;
+          return GitFound::UNTOLD;
         }
       }
       const bool seconds = number >= 100000000;
       place = {.back = seconds ? -1 : static_cast<int32_t>(number), .time = seconds ? number : 0};
-      return true;
+      return GitFound::YES;
     }
 
     /** What `name` with a mark stands for, into `ref`: the ref that tracks the branch before the mark, its `full` name;

@@ -40,6 +40,9 @@ namespace fast_fs_hash {
         this->w_->requestFallback();
         return;
       }
+#  ifdef __linux__
+      this->readMounts_(nullptr);  // the baseline walk sees these: a later change is rescanned at a barrier
+#  endif
       this->rearm_();  // silent baseline: the watches' events queue in fd_ until started()
       this->w_->reportStart(this->known_, this->treeRoots_, this->members_);
     }
@@ -103,11 +106,14 @@ namespace fast_fs_hash {
     }
 
     /** The kernel queues an event before the syscall that caused it returns: draining the fd now takes every change
-     *  made before the call. */
+     *  made before the call. A mount tells inotify nothing: the mount table's change is asked of it on Linux. */
     void requestBarrier(uint64_t seq) override {
       if (this->polling_) {
         std::vector<RawEvent> out;
         this->read_(out);
+#  ifdef __linux__
+        this->rescanCrossings_(out);
+#  endif
         this->ingestSoon_(out);
       }
       this->w_->barrierMet(seq, this);

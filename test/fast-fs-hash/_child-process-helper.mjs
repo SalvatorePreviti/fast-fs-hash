@@ -26,7 +26,8 @@
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
  *   ignored-no-descriptor: prints isIgnored of a/f and a/ with no descriptor left, then of a/f with them back.
- *   git-filter-pipe: prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE.
+ *   git-filter-pipe: prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE;
+ *                with `closeStderr`, fd 2 closed first.
  *   ignored-here: prints isIgnored of each name against the working directory.
  *   git-calls: calls on a GitRepository of `dir` in turn, each `[method, ...args]`, or `["append", file, text]` to
  *              append to a file between them; prints their answers as JSON, a Buffer as its latin1 text.
@@ -35,11 +36,12 @@
  *              is only observable in a process the test runner does not hold open.
  */
 
-import { appendFileSync } from "node:fs";
+import { appendFileSync, closeSync, readFileSync } from "node:fs";
 
 import { cloneTree, digestFile, FileHashCache, GitRepository, threadPoolTrim, watch } from "fast-fs-hash";
 
-const args = JSON.parse(process.argv[2]);
+// The arguments as JSON: the first one, or else stdin, as Linux takes no argument over 128 KiB
+const args = JSON.parse(process.argv[2] ?? readFileSync(0, "utf8"));
 
 // A run that dies before its test kills this helper (a timeout, an abort) leaves no watcher or lock behind: a forked
 // helper exits once its parent's channel closes. The modes spawned without one end on their own.
@@ -408,6 +410,9 @@ if (args.mode === "git-filter-pipe") {
   const ignore = () => {};
   process.on("SIGPIPE", ignore);
   process.off("SIGPIPE", ignore);
+  if (args.closeStderr) {
+    closeSync(2);
+  }
   const repository = new GitRepository({ root: args.dir });
   const file = [`${args.dir}/${args.name}`];
   console.log(JSON.stringify([repository.statusSync(file), await repository.status(file)]));
