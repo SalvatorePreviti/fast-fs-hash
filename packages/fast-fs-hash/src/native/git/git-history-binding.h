@@ -153,7 +153,7 @@ namespace fast_fs_hash {
       if (
         !names.place(git.repository(), folders, everything) ||
         git.revisions().resolve(name, oid, GitRevisions::Means::TREE) != GitFound::YES ||
-        git.revisions().peel(oid, GIT_OBJECT_TREE, tree) != GitFound::YES
+        git.revisions().peel(oid, GIT_OBJECT_TREE, tree, false, false) != GitFound::YES
       ) {
         return false;
       }

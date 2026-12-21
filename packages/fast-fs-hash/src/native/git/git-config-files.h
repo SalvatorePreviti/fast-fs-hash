@@ -1115,11 +1115,8 @@ namespace fast_fs_hash {
         this->config_.commitGraph = truth();
       } else if (this->section_ == Section::CORE && key == "usereplacerefs") {
         this->config_.replaceRefs = truth();
-      } else if (
-        (this->section_ == Section::EXTENSIONS && key == "partialclone" && !bare) ||
-        (this->section_ == Section::REMOTE && key == "promisor" && truth())
-      ) {
-        this->config_.promisor = true;  // promisor-remote.c: a false one takes no remote back
+      } else if (this->promises_(key, value, bare, truth)) {
+        this->config_.promisor = true;  // a false one takes no remote back
       } else if (this->section_ == Section::CORE && key == "sparsecheckout") {
         this->config_.sparseCheckout = truth();
       } else if (this->section_ == Section::CORE && key == "maxtreedepth") {
@@ -1207,6 +1204,22 @@ namespace fast_fs_hash {
     const int depth_;
     Section section_ = Section::OTHER;
     std::string condition_;  // Section::INCLUDE_IF's subsection
+    /** Whether the entry `key` = `value` makes a remote a promisor (promisor-remote.c promisor_remote_config, and
+     *  extensions.partialClone after it): `remote.<name>.promisor` true or any `remote.<name>.partialCloneFilter`,
+     *  `<name>` empty too; git takes none whose name starts with `/`. */
+    template <typename Truth>
+    bool promises_(std::string_view key, std::string_view value, bool bare, const Truth & truth) const {
+      if (this->section_ == Section::EXTENSIONS) {
+        return key == "partialclone" && !bare && !value.starts_with('/');
+      }
+      constexpr std::string_view REMOTE = "remote.";
+      if (!this->prefix_.starts_with(REMOTE) || (key != "promisor" && key != "partialclonefilter")) {
+        return false;
+      }
+      const std::string_view name = std::string_view(this->prefix_).substr(REMOTE.size());
+      return !name.starts_with('/') && (key == "partialclonefilter" || truth());
+    }
+
     std::string prefix_;  // the section's part of an entry's key
     bool listed_;  // the section's entries go to the scope's
     std::span<const GitRefusedKey> refused_;  // the section's keys git refuses a value of

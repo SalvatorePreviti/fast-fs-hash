@@ -678,6 +678,21 @@ namespace fast_fs_hash {
     std::vector<Row> rows_;
   };
 
+  /** A chain of objects git follows to the one a reader wants (a tag to its object, a commit to its tree), judged as
+   *  one by GitObjectStore::misled. */
+  struct GitChain {
+    std::array<uint8_t, GIT_OID_MAX> entry{};  // the tree's or the index's entry it starts from, where `entered`
+    bool entered = false;  // it starts from an entry, not from a name the caller gave
+    bool replaced = false;  // a replacement led on: what comes after is git's to judge
+  };
+
+  /** What a chain came to where it fails a reader. */
+  enum class GitChainFault : uint8_t {
+    GONE,  // an object of it is not there
+    MISTYPED,  // an object of another type than the one before it says
+    ENDS,  // an end the reader takes nothing from, as a blob where it wants a tree
+  };
+
   /** A repository's objects by id, each what git reads for it. One thread's. */
   class GitObjectStore : NonCopyable {
    public:
@@ -702,7 +717,7 @@ namespace fast_fs_hash {
       ReadReplacements replacements,
       OpenPacks packs,
       int treeDepthMax,
-      bool promised = false
+      bool promised
     ) :
       oidSize_(oidSize),
       treeDepthMax_(treeDepthMax),
@@ -755,7 +770,7 @@ namespace fast_fs_hash {
       }
       const bool read = this->find_(oid, out, false);
       if (!read || out.type != GIT_OBJECT_TREE) [[unlikely]] {
-        this->lost(oid, read);
+        this->lost(oid, read);  // parse_tree reads no tag or commit on to a tree
         return false;
       }
       if ((this->parsed_.size() + 1) * 2 > this->parsedSlots_.size()) {
@@ -776,36 +791,29 @@ namespace fast_fs_hash {
     bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
 
     /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. `parsed`: where git parses
-     * the tree, so takes none replaced by another kind of object; else it follows that too. `named`: a tree's entry,
-     * damage where it is a blob or none, as where the way leads to none or to another type; never past a replacement.
-     */
-    bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed = true, bool named = false) {
+     *  the tree, so takes none replaced by another kind of object; else it follows that too. `entry`: `oid` is a
+     *  tree's entry (misled()). */
+    bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed, bool entry) {
+      GitChain chain = this->chain(oid, entry);
       std::memmove(tree, oid, this->oidSize_);
       uint8_t type = 0;
-      bool replaced = false;  // a replacement led here: what comes after is git's to judge
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
-        const bool led = named || depth != 0;
         const bool read = this->read(tree, out);
-        replaced = replaced || this->real(tree) != tree;
+        this->hop(chain, tree);
         if (!read) {
-          if (led && !replaced) {
-            this->lost(tree, false);
-          }
+          this->misled(chain, tree, depth, GitChainFault::GONE);
           return false;
         }
         if (type != 0 && out.type != type && (parsed || type != GIT_OBJECT_TREE)) {
-          if (!replaced) {
-            this->lost(tree, true);
-          }
+          this->misled(chain, tree, depth, GitChainFault::MISTYPED);
           return false;
         }
         if (out.type == GIT_OBJECT_TREE) {
           return !out.mistaken || (!parsed && type != 0);
         }
         if (out.type == GIT_OBJECT_BLOB) {
-          if (named && depth == 0) {  // past it, a tag that says blob leads here
-            this->lost(tree, true);
-          }
+          const bool mistyped = type != 0 && type != GIT_OBJECT_BLOB;  // a commit's tree, a tag that says tree
+          this->misled(chain, tree, depth, mistyped ? GitChainFault::MISTYPED : GitChainFault::ENDS);
           return false;
         }
         if (!git_led_to_(out, this->oidSize_, tree, type)) {
@@ -816,18 +824,56 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** After `oid`, which an object read or the index names, did not read (`read` false), or read as no object of the
-     *  type named: the call fails as damaged where nothing replaces it (what does is git's to judge) and, for one that
-     *  did not read, git finds it nowhere either. */
-    void lost(const uint8_t * oid, bool read) {
-      if (this->real(oid) == oid && (read || (this->absent(oid) && !this->repacked_(oid)))) [[unlikely]] {
-        git_damaged_(read ? this->homeOf_(oid) : this->folders_[0].path, oid, this->oidSize_);
+    /** A chain from `oid`: a tree's or the index's entry where `entry`, else a name the caller gave. */
+    GitChain chain(const uint8_t * oid, bool entry) const noexcept {
+      GitChain chain{.entered = entry};
+      std::memcpy(chain.entry.data(), oid, this->oidSize_);
+      return chain;
+    }
+
+    /** `chain` came to `at`, read or not: notes whether a replacement led there. */
+    void hop(GitChain & chain, const uint8_t * at) const noexcept {
+      chain.replaced = chain.replaced || this->real(at) != at;
+    }
+
+    /** README's rule of damage, of `chain` failing a reader at `at`, `depth` objects on: none past a replacement; else
+     *  where `at` is gone (git finds it nowhere) but as the caller's own name, of another type than the object before
+     *  says, or an end the reader takes nothing from after an entry. It names the one gone, else the entry, else `at`.
+     */
+    void misled(const GitChain & chain, const uint8_t * at, size_t depth, GitChainFault fault) {
+      if (chain.replaced) {
+        return;
+      }
+      const uint8_t * const blamed = chain.entered ? chain.entry.data() : at;
+      switch (fault) {
+        case GitChainFault::GONE:
+          if ((depth != 0 || chain.entered) && this->gone_(at)) [[unlikely]] {
+            git_damaged_(this->folders_[0].path, at, this->oidSize_);
+          }
+          return;
+        case GitChainFault::MISTYPED: git_damaged_(this->homeOf_(blamed), blamed, this->oidSize_); return;
+        case GitChainFault::ENDS:
+          if (chain.entered) {
+            git_damaged_(this->homeOf_(blamed), blamed, this->oidSize_);
+          }
+          return;
       }
     }
 
+    /** `oid`, an entry of a tree read or of the index, did not read (`read` false), or read as no object of the type
+     *  the entry says: misled() of a chain of it alone. */
+    void lost(const uint8_t * oid, bool read) {
+      GitChain chain = this->chain(oid, true);
+      this->hop(chain, oid);
+      this->misled(chain, oid, 0, read ? GitChainFault::MISTYPED : GitChainFault::GONE);
+    }
+
     /** `oid` read, but its bytes are not as git writes them (a tree's entries, a commit's or a tag's head): the call
-     *  fails as damaged. */
-    void unparsed(const uint8_t * oid) { git_damaged_(this->homeOf_(oid), oid, this->oidSize_); }
+     *  fails as damaged, naming the object read for it. */
+    void unparsed(const uint8_t * oid) {
+      const uint8_t * const real = this->real(oid);
+      git_damaged_(this->homeOf_(real != nullptr ? real : oid), oid, this->oidSize_);
+    }
 
     /** Whether git reads the empty tree as one: false where it fails on what replaces objects, or one replaces it. */
     bool readsEmptyTree() {
@@ -1178,12 +1224,26 @@ namespace fast_fs_hash {
     /** Of `oid`, gone: whether it is there once the packs are listed again, where their folders changed since the
      *  last listing (a repack racing the call), as git lists them again at each miss. */
     bool repacked_(const uint8_t * oid) {
+#ifdef _WIN32
+      // GitRepository::packs lists them at each call there: once for the store
+      if (this->packs_ == nullptr || std::exchange(this->relistedAtMiss_, true)) {
+        return false;
+      }
+#else
       if (this->packs_ == nullptr || this->packs_->same(this->folders(), this->oidSize_)) {
         return false;
       }
+#endif
       this->listPacks_(true);
       GitObject found;
       return this->find_(oid, found, true);
+    }
+
+    /** Of `oid`, which did not read: whether git finds it nowhere either, the packs listed again where a repack may
+     *  have moved it since; not once the call failed as damaged, which then reads no further. */
+    bool gone_(const uint8_t * oid) {
+      return this->absent(oid) && (git_damage_ == nullptr || !git_damage_->found()) && !this->repacked_(oid) &&
+        this->absent(oid);
     }
 
     /** The objects folder a copy of `oid` is in, the repository's where none is: what a damage report names. */
@@ -1638,6 +1698,9 @@ namespace fast_fs_hash {
     OpenPacks openPacks_;
     std::shared_ptr<const GitPackSet> packs_;  // null until listed
     bool packsRelisted_ = false;
+#ifdef _WIN32
+    bool relistedAtMiss_ = false;  // repacked_() listed the packs again
+#endif
     std::vector<Known> known_;
     size_t knownBytes_ = 0;
     size_t knownNext_ = 0;

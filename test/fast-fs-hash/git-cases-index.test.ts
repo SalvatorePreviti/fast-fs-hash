@@ -271,6 +271,11 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     cases.git(dir, "replace", "-f", out, cases.blob(dir, "b\n"));
     expect(cases.repository(dir).trackedSync()?.toString()).toBe(names.slice("far/z\0".length));
     cases.git(dir, "replace", "-d", out);
+    // the same in a folder of one: the walk of that entry ends there, what it read before staying
+    const inner = cases.git(dir, "rev-parse", "HEAD:p/a/b");
+    cases.git(dir, "replace", "-f", inner, cases.blob(dir, "b\n"));
+    expect(cases.repository(dir).trackedSync()?.toString()).toBe(names.replace("p/a/b/2\0", ""));
+    cases.git(dir, "replace", "-d", inner);
 
     const loose = `${dir}/.git/objects/${out.slice(0, 2)}/${out.slice(2)}`;
     rmSync(loose, { force: true });

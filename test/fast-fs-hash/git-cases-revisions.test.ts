@@ -865,27 +865,37 @@ describe("GitRepository's revisions by a message", () => {
     },
   );
 
+  it.runIf(isSystems)("passes over a ref to a gone commit, as git does", async () => {
+    const { dir, ids } = spoken();
+    const gone = cases
+      .gitIn(
+        dir,
+        `tree ${cases.git(dir, "rev-parse", "HEAD^{tree}")}\nauthor a <a@x> 1 +0000\ncommitter a <a@x> ${TIED + 9} +0000\n\nfix gone\n`,
+        "hash-object",
+        "-t",
+        "commit",
+        "-w",
+        "--stdin",
+      )
+      .trim();
+    cases.git(dir, "update-ref", "refs/tags/gone", gone);
+    rmSync(join(dir, ".git", "objects", gone.slice(0, 2), gone.slice(2)));
+    expect((await cases.ask(dir, ["rev-parse", ":/fix"]))?.toString().trim()).toBe(ids.merge);
+    expect(cases.repository(dir).resolveSync([":/fix"])).toEqual([ids.merge]);
+  });
+
   it.runIf(isSystems)(
-    "passes over a ref to a gone commit, and a tag that says commit of a blob, as git does",
+    "throws GitRepositoryDamagedError at a tag that says commit of a blob, where git passes over it",
     async () => {
       const { dir, ids } = spoken();
       const write = (type: string, text: string) =>
         cases.gitIn(dir, text, "hash-object", "-t", type, "-w", "--literally", "--stdin").trim();
       const blob = write("blob", "b\n");
-      cases.git(
-        dir,
-        "update-ref",
-        "refs/tags/blob",
-        write("tag", `object ${blob}\ntype commit\ntag t\ntagger a <a@x> 1 +0000\n\nt\n`),
-      );
-      const gone = write(
-        "commit",
-        `tree ${cases.git(dir, "rev-parse", "HEAD^{tree}")}\nauthor a <a@x> 1 +0000\ncommitter a <a@x> ${TIED + 9} +0000\n\nfix gone\n`,
-      );
-      cases.git(dir, "update-ref", "refs/tags/gone", gone);
-      rmSync(join(dir, ".git", "objects", gone.slice(0, 2), gone.slice(2)));
+      const tag = write("tag", `object ${blob}\ntype commit\ntag t\ntagger a <a@x> 1 +0000\n\nt\n`);
+      cases.git(dir, "update-ref", "refs/tags/blob", tag);
       expect((await cases.ask(dir, ["rev-parse", ":/fix"]))?.toString().trim()).toBe(ids.merge);
-      expect(cases.repository(dir).resolveSync([":/fix"])).toEqual([ids.merge]);
+      const damaged = expect.objectContaining({ code: "EDAMAGED", object: blob });
+      expect(() => cases.repository(dir).resolveSync([":/fix"])).toThrow(damaged);
     },
   );
 

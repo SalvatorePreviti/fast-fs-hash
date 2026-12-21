@@ -94,21 +94,19 @@ namespace fast_fs_hash {
     }
 
     /** The object of type `type` that `oid` is or leads to, into `oid` and `object`; 0: the first that is no tag. Git
-     *  parses each commit on the way, but `inPath`. */
-    GitFound peel(uint8_t * oid, uint8_t type, GitObject & object, bool inPath = false) {
+     *  parses each commit on the way, but `inPath`. `entry`: `oid` is a tree's entry (GitObjectStore::misled). */
+    GitFound peel(uint8_t * oid, uint8_t type, GitObject & object, bool inPath, bool entry) {
+      GitChain chain = this->objects_.chain(oid, entry);
       uint8_t told = 0;
-      bool replaced = false;  // a replacement led here: what comes after is git's to judge
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         const bool read = this->objects_.read(oid, object);
-        replaced = replaced || this->objects_.real(oid) != oid;
+        this->objects_.hop(chain, oid);
         if (!read) {
-          if (depth == 0) {
-            return this->commits_.missing(oid);
-          }
-          if (!replaced) {
-            this->objects_.lost(oid, false);
-          }
-          return GitFound::UNTOLD;
+          this->objects_.misled(chain, oid, depth, GitChainFault::GONE);
+          return depth == 0 ? this->commits_.missing(oid) : GitFound::UNTOLD;
+        }
+        if (told != 0 && told != object.type) [[unlikely]] {
+          this->objects_.misled(chain, oid, depth, GitChainFault::MISTYPED);
         }
         const bool isCommit = object.type == GIT_OBJECT_COMMIT;
         if (!inPath && ((told != 0 && told != object.type) || !this->commits_.hold(oid, object.type))) {
@@ -124,6 +122,7 @@ namespace fast_fs_hash {
           return GitFound::YES;
         }
         if (object.type == GIT_OBJECT_BLOB || object.type == GIT_OBJECT_TREE) {
+          this->objects_.misled(chain, oid, depth, GitChainFault::ENDS);
           return GitFound::OTHER;
         }
         if (!git_led_to_(object, this->oidSize_, oid, told)) {
@@ -138,13 +137,8 @@ namespace fast_fs_hash {
      *  given (tree-walk.c get_tree_entry). */
     GitFound entry(std::string_view path, uint8_t * oid, uint32_t * mode = nullptr) {
       GitObject tree;
-      uint8_t entered[GIT_OID_MAX];
-      for (bool named = false;; named = true) {
-        std::memcpy(entered, oid, this->oidSize_);  // peel moves oid on
-        const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree, true);
-        if (named && (found == GitFound::NONE || found == GitFound::OTHER)) [[unlikely]] {
-          this->objects_.lost(entered, found == GitFound::OTHER);  // a folder's entry, of no tree or none
-        }
+      for (bool entered = false;; entered = true) {
+        const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree, true, entered);
         if (found != GitFound::YES || path.empty()) {
           return found;
         }
@@ -606,7 +600,7 @@ namespace fast_fs_hash {
       if (means == Means::COMMIT || means == Means::TREE) {
         uint8_t peeled[GIT_OID_MAX];
         std::memcpy(peeled, oid, this->oidSize_);
-        return this->peel(peeled, means == Means::TREE ? GIT_OBJECT_TREE : GIT_OBJECT_COMMIT, object);
+        return this->peel(peeled, means == Means::TREE ? GIT_OBJECT_TREE : GIT_OBJECT_COMMIT, object, false, false);
       }
       if (!this->objects_.read(oid, object)) {
         return this->commits_.missing(oid);
@@ -672,7 +666,7 @@ namespace fast_fs_hash {
         }
         return this->commits_.hold(oid, object.type) ? GitFound::YES : GitFound::MISTAKEN;
       }
-      return this->peel(oid, typeOf_(type), object);
+      return this->peel(oid, typeOf_(type), object, false, false);
     }
 
     /** `path` from the top into `out`: as it stands, or where it starts at `./` or `../`, from the folder git runs in;

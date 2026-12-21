@@ -305,24 +305,23 @@ namespace fast_fs_hash {
       uint8_t at[GIT_OID_MAX];
       std::memcpy(at, oid, this->oidSize_);
       GitObject object;
+      GitChain chain = this->objects_.chain(at, false);
       uint8_t told = 0;
-      bool replaced = false;  // a replacement led here: what comes after is git's to judge
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         if (this->known_(at, commit)) {
           return GitFound::YES;
         }
         const bool read = this->objects_.read(at, object);
-        replaced = replaced || this->objects_.real(at) != at;
+        this->objects_.hop(chain, at);
         if (!read) {
-          if (depth == 0) {
-            return this->missing(at);
-          }
-          if (!replaced) {
-            this->objects_.lost(at, false);
-          }
-          return GitFound::UNTOLD;
+          this->objects_.misled(chain, at, depth, GitChainFault::GONE);
+          return depth == 0 ? this->missing(at) : GitFound::UNTOLD;
         }
-        if ((told != 0 && told != object.type) || !this->typed_(this->number(at), object.type)) {
+        if (told != 0 && told != object.type) [[unlikely]] {
+          this->objects_.misled(chain, at, depth, GitChainFault::MISTYPED);
+          return GitFound::MISTAKEN;
+        }
+        if (!this->typed_(this->number(at), object.type)) {
           return GitFound::MISTAKEN;
         }
         if (object.type == GIT_OBJECT_COMMIT) {

@@ -163,8 +163,9 @@ namespace fast_fs_hash {
       GitObject object;
       const bool read = this->objects_->store->read(oid.data(), object);
       if (!read || object.type != GIT_OBJECT_BLOB) {
-        if (mode != GIT_MODE_GITLINK && mode != GIT_MODE_FOLDER) {
-          this->objects_->store->lost(oid.data(), read);  // a file's blob; a submodule's commit is none of this store's
+        const uint8_t said = mode == GIT_MODE_FOLDER ? GIT_OBJECT_TREE : GIT_OBJECT_BLOB;
+        if (mode != GIT_MODE_GITLINK && (!read || object.type != said)) {
+          this->objects_->store->lost(oid.data(), read);  // a submodule's commit is none of this store's
         }
         return false;
       }

@@ -1164,7 +1164,7 @@ namespace fast_fs_hash {
       const auto readTree = [this, &commits](const std::string & name, GitObject & object, uint8_t * tree) {
         uint8_t oid[GIT_OID_MAX];
         const bool read = this->objects_.id(name, oid) &&
-          this->store_->readTree(oid, object, tree, this->options_.side != GitDiffSide::REVISION);
+          this->store_->readTree(oid, object, tree, this->options_.side != GitDiffSide::REVISION, false);
         commits = commits || (read && !this->sameOid_(oid, tree));
         return read;
       };
