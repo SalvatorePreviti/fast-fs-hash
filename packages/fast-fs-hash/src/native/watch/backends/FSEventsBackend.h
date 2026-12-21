@@ -859,9 +859,8 @@ namespace fast_fs_hash {
       std::vector<std::string> & reconcileDirs,
       std::string & scratch
     ) {
-      // Per-child file events cover a folder's content; only a structural change (create/remove/rename) moves a
-      // subtree without them, a followed link's too (rescanned as a folder), and a volume (un)mounted on a folder,
-      // flagged with no kind, told when FSEvents chooses. Other non-file events are skipped.
+      // Per-child file events cover a folder's content; only a structural change (create/remove/rename, a volume
+      // (un)mounted on it, flagged with no kind) moves a subtree without them, a followed link's too (a folder).
       constexpr FSEventStreamEventFlags STRUCTURAL =
         // the OS or library flags are int macros
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
