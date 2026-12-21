@@ -683,7 +683,9 @@ describe("a file past core.bigFileThreshold", () => {
       const dir = cases.repo(files);
       staged(dir);
       const later = Date.now() / 1000 + 100_000;
-      for (const name of cases.git(dir, "ls-files", "-z").split("\0").filter(Boolean)) {
+      // the files not yet staged too: else one is racy only where git add -A runs in the second it was written
+      const names = cases.git(dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0");
+      for (const name of names.filter(Boolean)) {
         utimesSync(join(dir, name), later, later);
       }
       cases.git(dir, "add", "-A");
