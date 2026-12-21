@@ -731,12 +731,16 @@ namespace fast_fs_hash {
       // git --numstat takes one id for one content, replaced or not, but reads a file on disk
       const bool same = this->hunks_ == nullptr && !record.unnamed && !record.disk && record.fromMode != 0 &&
         record.toMode != 0 && std::memcmp(record.from, record.to, this->objects_.oidSize) == 0;
-      // git reads a binary pair's sides all the same: --numstat their sizes where it has two ids (diff_filespec_size),
-      // -p their bytes where it read one or one is no regular file (fill_mmfile); one it hashes first fails there
+      // git reads a binary pair's sides: --numstat their sizes where it has two ids, -p their bytes where it holds one
+      // side's (content judged, not freed after a rename) or one is no regular file; one it hashes first fails there
       const auto regular = [](uint32_t mode) {
         return (mode & 0170000U) == 0100000U;
       };
-      const bool read = fromJudged == Judged::READ || (toJudgedToo && toJudged == Judged::READ);
+      const auto held = [](Judged judged, Content content, bool known) {
+        return judged == Judged::READ && content == Content::AUTO && !known;
+      };
+      const bool read =
+        held(fromJudged, fromContent, fromKnown) || (toJudgedToo && held(toJudged, toContent, record.toKnown));
       const bool sized = this->hunks_ == nullptr ? !same : read || !regular(record.fromMode) || !regular(record.toMode);
       if (record.binary && sized && (this->unhashable_(record, false) || this->unhashable_(record, true))) {
         return false;

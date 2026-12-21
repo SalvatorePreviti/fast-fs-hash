@@ -691,21 +691,26 @@ describe("a file past core.bigFileThreshold", () => {
       return dir;
     }
 
-    it("answers a rename of a file binary by its attribute, whose ids alone git compares", async () => {
-      const dir = racy({ ".gitattributes": "*.bin -diff\n", "a.bin": long(3) }, (d) =>
-        cases.git(d, "mv", "a.bin", "b"),
-      );
+    it.each([
+      ["*.bin -diff\n", "a.bin", "b"],
+      ["*.txt diff\n*.bin -diff\n", "a.txt", "b.bin"], // text by its attribute: no bytes read either
+    ])("answers a rename binary by its attribute (%j), whose ids alone git compares", async (attributes, from, to) => {
+      const dir = racy({ ".gitattributes": attributes, [from]: long(3) }, (d) => cases.git(d, "mv", from, to));
       const options = { to: INDEX, renames: true } as const;
-      expect(await cases.expectDiff(dir, { ...options, format: "numstat" })).toBe("-\t-\t\0a.bin\0b\0");
-      expect(await cases.expectDiff(dir, { ...options, format: "hunks" })).toBe("R100\0a.bin\0b\0");
+      expect(await cases.expectDiff(dir, { ...options, format: "numstat" })).toBe(`-\t-\t\0${from}\0${to}\0`);
+      expect(await cases.expectDiff(dir, { ...options, format: "hunks" })).toBe(`R100\0${from}\0${to}\0`);
     });
 
-    it("fails where git reads the size of a binary file it would hash first, and -p heads it unread", async () => {
+    it("fails where git reads the size of a binary file it would hash first, and -p heads it unread but a new one", async () => {
       const dir = racy({ ".gitattributes": "*.bin -diff\n", "a.bin": long(3) }, (d) =>
         cases.puts(d, { "a.bin": long(4) }),
       );
       expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBeNull();
       expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBe("M\0a.bin\0");
+      // added: no regular file stands beside it, so -p reads it
+      const added = racy({ ".gitattributes": "*.bin -diff\n" }, (d) => cases.puts(d, { "a.bin": long(3) }));
+      expect(await cases.expectDiff(added, { to: INDEX, format: "numstat" })).toBeNull();
+      expect(await cases.expectDiff(added, { to: INDEX, format: "hunks" })).toBeNull();
     });
 
     it("fails where git reads a racy file in place of its blob, as it hashes it first, and answers one it converts", async () => {

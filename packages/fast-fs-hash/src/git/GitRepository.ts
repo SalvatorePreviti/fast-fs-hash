@@ -782,8 +782,8 @@ export class GitRepository {
    *   it says; the new side only where the old one is not binary, but for `"hunks"` both sides of a file that changed
    *   kind; and where git hashes a file of the work tree: a racy one, one it counts, or, with `renames` or counting
    *   lines, a racy one it reads in place of a blob (of the index's stat and id, converted by nothing): counted, for a
-   *   binary file only where its two ids differ, and for `"hunks"` where the other side was read or either is no
-   *   regular file.
+   *   binary file only where its two ids differ, and for `"hunks"` where the other side was read for its content
+   *   (not one its `diff` attribute calls text, nor one read for a rename) or either is no regular file.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where
