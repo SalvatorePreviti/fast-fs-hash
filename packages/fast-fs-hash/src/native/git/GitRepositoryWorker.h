@@ -15,6 +15,15 @@
 
 namespace fast_fs_hash {
 
+  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange); `last`: as its
+   *  handle goes. */
+  inline void git_report_held_(Napi::Env env, GitRepository & repository, bool last = false) {
+    if (const int64_t change = repository.heldChange(last); change != 0) {
+      int64_t total = 0;
+      napi_adjust_external_memory(env, change, &total);
+    }
+  }
+
   /** `Call`: `run(repository, pool)` on the thread, then `result(env)` for JS; `Call::walks(call)`: it may wait for
    *  the disk long. */
   template <typename Call>
@@ -31,7 +40,10 @@ namespace fast_fs_hash {
       this->signal();
     }
 
-    void OnOK() override { this->deferred.Resolve(this->call_.result(Napi::Env(this->env))); }
+    void OnOK() override {
+      git_report_held_(Napi::Env(this->env), *this->repository_);
+      this->deferred.Resolve(this->call_.result(Napi::Env(this->env)));
+    }
 
    private:
     const std::shared_ptr<GitRepository> repository_;

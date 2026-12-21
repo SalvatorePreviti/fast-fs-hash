@@ -401,7 +401,8 @@ namespace fast_fs_hash {
     auto * handle = new GitRepositoryHandle(
       std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), arg_true_(info[2]))
     );
-    return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env, GitRepositoryHandle * owned) {
+    return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env env, GitRepositoryHandle * owned) {
+      git_report_held_(env, **owned, true);
       delete owned;
     });
   }
@@ -443,7 +444,9 @@ namespace fast_fs_hash {
     if (env.IsExceptionPending()) [[unlikely]] {
       return env.Undefined();  // reading an argument threw
     }
-    call.run(**info[0].As<Napi::External<GitRepositoryHandle>>().Data(), addon == nullptr ? nullptr : &addon->pool);
+    GitRepository & repository = **info[0].As<Napi::External<GitRepositoryHandle>>().Data();
+    call.run(repository, addon == nullptr ? nullptr : &addon->pool);
+    git_report_held_(env, repository);
     return call.result(env);
   }
 

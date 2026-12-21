@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -376,10 +377,22 @@ namespace fast_fs_hash {
         dropped = std::exchange(this->packs_, seen == this->packsSeen_ && packs->keepable() ? packs : nullptr);
       }
       if (this->packs_ == packs) {
-        packs->keep();
+        packs->keep(this->held_);
       }
 #endif
       return packs;
+    }
+
+    /** The change in the bytes kept with the packs (GitKeptParses) since the last time it was asked, which JS is told
+     *  of; JS's thread alone asks. `last`: none after, as the handle is gone, and all it told given back. */
+    int64_t heldChange(bool last = false) noexcept {
+      if (this->told_ < 0) {
+        return 0;
+      }
+      const int64_t held = last ? 0 : this->held_->load(std::memory_order_relaxed);
+      const int64_t change = held - this->told_;
+      this->told_ = last ? -1 : held;
+      return change;
     }
 
     /** The index at `path`, indexFile()'s, read at each call (`revalidate` or not): its bytes are taken again while the
@@ -966,6 +979,8 @@ namespace fast_fs_hash {
     std::mutex packsMutex_;  // the two below
     std::shared_ptr<const GitPackSet> packs_;
     uint64_t packsSeen_ = 0;  // key() of the last set listed
+    std::shared_ptr<std::atomic<int64_t>> held_ = std::make_shared<std::atomic<int64_t>>(0);  // GitPackSet::keep's
+    int64_t told_ = 0;  // of held_, to JS: heldChange()'s
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */
