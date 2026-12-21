@@ -10,6 +10,41 @@ afterAll(() => cases.clean());
 
 const PAST = new Date(1e12);
 
+describe("GitRepository, a file of the stat its index entry has", () => {
+  const status = ["status", "--porcelain", "-z"];
+  const unlocked = { ...cases.env, GIT_OPTIONAL_LOCKS: "0" }; // git status then writes no index: each asked after ours
+  const both = async (dir: string) => [
+    cases.repository(dir).changesSync()?.toString() ?? null,
+    (await cases.ask(dir, status, unlocked))?.toString() ?? null,
+  ];
+
+  it("reads it where the index is older than the file, and fails as git where it hashes one past a threshold", async () => {
+    const dir = cases.repo({ a: "one\n", b: "two\n" });
+    cases.git(dir, "config", "core.trustCtime", "false"); // utimes moves the ctime, maybe to another second
+    for (const name of ["a", "b"]) {
+      utimesSync(`${dir}/${name}`, 1_600_000_000, 1_600_000_000);
+    }
+    cases.git(dir, "update-index", "--refresh");
+    writeFileSync(`${dir}/a`, "ONE\n"); // of its size and time
+    utimesSync(`${dir}/a`, 1_600_000_000, 1_600_000_000);
+    utimesSync(`${dir}/.git/index`, 1_500_000_000, 1_500_000_000); // older than both: git takes them for racy
+    expect(await both(dir)).toEqual([" M a\0", " M a\0"]);
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    expect(await both(dir)).toEqual([null, null]);
+  });
+
+  it("reads one whose entry has a size of 0 but not the empty blob, where the file is emptied", async () => {
+    const dir = cases.repo({ a: "one\n" });
+    cases.git(dir, "config", "core.checkStat", "minimal"); // the times and the size alone
+    // an entry of no stat, as update-index --cacheinfo makes it, and a file of the same: of no size, at time 0
+    cases.git(dir, "update-index", "--cacheinfo", `100644,${cases.git(dir, "rev-parse", "HEAD:a")},a`);
+    writeFileSync(`${dir}/a`, "");
+    utimesSync(`${dir}/a`, 0, 0);
+    expect(cases.git(dir, "ls-files", "--debug", "a")).toMatch(/mtime: 0:0\n[^]*size: 0\t/);
+    expect(await both(dir)).toEqual([" M a\0", " M a\0"]);
+  });
+});
+
 describe("GitRepository, a file changed while it is read", () => {
   const SIZE = 48 << 20;
 

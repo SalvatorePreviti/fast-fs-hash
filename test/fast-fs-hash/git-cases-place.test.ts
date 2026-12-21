@@ -510,6 +510,9 @@ describe("GitRepository where the environment names the user's files by relative
     const [staged, stagedCounts] = await cases.expectForms(git, { to: INDEX }, forms, asked);
     expect(staged).toBe("f\0gone\0d/x\0");
     expect(stagedCounts).toBe("1\t1\tf\0-\t-\tgone\0-\t-\td/x\0");
+    // the work tree side reads the top's
+    const [work] = await cases.expectForms(git, {}, [{ format: "numstat" }], asked);
+    expect(work).toBe("0\t1\tgone\0-\t-\tf\0" + "1\t1\td/x\0" + "1\t0\t.gitattributes\0");
     const plain = "1\t1\td/x\0" + "1\t1\tf\0-\t-\tgone\0"; // nothing relative: no order, no user's attributes
     expect(await cases.expectDiff(git, { to: INDEX, format: "numstat" }, { root: dir })).toBe(plain);
     // between two revisions too
