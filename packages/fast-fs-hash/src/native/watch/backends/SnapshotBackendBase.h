@@ -1345,7 +1345,11 @@ namespace fast_fs_hash {
      *  then left in `before` (when given). Reading asks no file system: getfsstat with MNT_NOWAIT, or on Linux
      *  /proc/self/mountinfo, the mount namespace's table. */
     bool readMounts_(std::vector<std::string> * before) {
+#ifdef __linux__
+      std::vector<std::string> now;  // read only at a change of the table
+#else
       std::vector<std::string> & now = this->mountsRead_;
+#endif
       size_t n = 0;
       const auto take = [&](std::string_view point) {
         if (n == now.size()) {
@@ -1367,37 +1371,14 @@ namespace fast_fs_hash {
         take(table[i].f_mntonname);
       }
 #elif defined(__linux__)
-      if (!this->readMountInfo_()) {
-        return false;
-      }
       std::string point;
-      for (size_t at = 0; at < this->mountText_.size();) {
-        const size_t end = std::min(this->mountText_.find('\n', at), this->mountText_.size());
-        const std::string_view line(this->mountText_.data() + at, end - at);
-        at = end + 1;
-        size_t field = 0;  // the fifth field: the mount point, with \ooo for a space, tab, newline or backslash
-        for (int skip = 0; skip < 4 && field != std::string_view::npos; ++skip) {
-          field = line.find(' ', field);
-          field = field == std::string_view::npos ? field : field + 1;
+      const bool read = this->readMountInfo_([&](std::string_view line) {
+        if (mountPoint_(line, point)) {
+          take(point);
         }
-        if (field == std::string_view::npos) {
-          continue;
-        }
-        const std::string_view escaped = line.substr(field, line.find(' ', field) - field);
-        point.clear();
-        for (size_t i = 0; i < escaped.size(); ++i) {
-          const bool octal = escaped[i] == '\\' && i + 3 < escaped.size() && escaped[i + 1] >= '0' &&
-            escaped[i + 1] <= '3' && escaped[i + 2] >= '0' && escaped[i + 2] <= '7' && escaped[i + 3] >= '0' &&
-            escaped[i + 3] <= '7';
-          if (octal) {
-            point +=
-              static_cast<char>(((escaped[i + 1] - '0') << 6) | ((escaped[i + 2] - '0') << 3) | (escaped[i + 3] - '0'));
-            i += 3;
-          } else {
-            point += escaped[i];
-          }
-        }
-        take(point);
+      });
+      if (!read) {
+        return false;
       }
 #endif
       now.resize(n);
@@ -1412,29 +1393,67 @@ namespace fast_fs_hash {
     }
 
 #ifdef __linux__
-    /** /proc/self/mountinfo's whole text into mountText_, by the fd kept open for mountsMoved_; false where it does not
-     *  read. */
-    bool readMountInfo_() {
+    /** Each line of /proc/self/mountinfo to `line`, by the fd kept open for mountsMoved_, through a fixed block;
+     *  false where it does not read. */
+    template <typename Line>
+    bool readMountInfo_(Line && line) {
       if (this->mountsFd_ < 0) {
         this->mountsFd_ = ::open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
       }
       if (this->mountsFd_ < 0 || ::lseek(this->mountsFd_, 0, SEEK_SET) != 0) {
         return false;
       }
-      std::string & text = this->mountText_;
-      text.resize(std::max<size_t>(text.capacity(), 16384));
-      size_t size = 0;
+      char block[4096];
+      std::string partial;  // a line the block ended in
       for (;;) {
-        if (size == text.size()) {
-          text.resize(size * 2);
-        }
-        const ssize_t got = ::read(this->mountsFd_, text.data() + size, text.size() - size);
+        const ssize_t got = ::read(this->mountsFd_, block, sizeof(block));
         if (got <= 0) {
-          text.resize(size);
+          if (got == 0 && !partial.empty()) {
+            line(std::string_view(partial));
+          }
           return got == 0;
         }
-        size += static_cast<size_t>(got);
+        std::string_view text(block, static_cast<size_t>(got));
+        for (size_t end = text.find('\n'); end != std::string_view::npos; end = text.find('\n')) {
+          if (partial.empty()) {
+            line(text.substr(0, end));
+          } else {
+            partial.append(text.substr(0, end));
+            line(std::string_view(partial));
+            partial.clear();
+          }
+          text.remove_prefix(end + 1);
+        }
+        partial.append(text);
       }
+    }
+
+    /** A mountinfo line's mount point, its fifth field, into `point`, \ooo read for a space, tab, newline or backslash;
+     *  false for a line with fewer fields. */
+    static bool mountPoint_(std::string_view line, std::string & point) {
+      size_t field = 0;
+      for (int skip = 0; skip < 4 && field != std::string_view::npos; ++skip) {
+        field = line.find(' ', field);
+        field = field == std::string_view::npos ? field : field + 1;
+      }
+      if (field == std::string_view::npos) {
+        return false;
+      }
+      const std::string_view escaped = line.substr(field, line.find(' ', field) - field);
+      point.clear();
+      for (size_t i = 0; i < escaped.size(); ++i) {
+        const bool octal = escaped[i] == '\\' && i + 3 < escaped.size() && escaped[i + 1] >= '0' &&
+          escaped[i + 1] <= '3' && escaped[i + 2] >= '0' && escaped[i + 2] <= '7' && escaped[i + 3] >= '0' &&
+          escaped[i + 3] <= '7';
+        if (octal) {
+          point +=
+            static_cast<char>(((escaped[i + 1] - '0') << 6) | ((escaped[i + 2] - '0') << 3) | (escaped[i + 3] - '0'));
+          i += 3;
+        } else {
+          point += escaped[i];
+        }
+      }
+      return true;
     }
 #endif
 
@@ -1980,10 +1999,10 @@ namespace fast_fs_hash {
     std::vector<size_t> presentRoots_;  // askEventRoot_'s roots found resolving, by index in roots_, until a hand-off
     std::vector<std::string> rootReal_;  // each root's realpath as `roots_` lists them, empty when missing
     std::vector<std::string> mounts_;  // the mount table's mount points at the last read (readMounts_)
-    std::vector<std::string> mountsRead_;  // readMounts_'s, kept for its strings' room
 #ifdef __linux__
-    std::string mountText_;  // readMounts_'s, kept for its room
     int mountsFd_ = -1;  // /proc/self/mountinfo, whose POLLPRI tells a change of the table (mountsMoved_)
+#else
+    std::vector<std::string> mountsRead_;  // readMounts_'s, kept for its strings' room: FSEvents reads at each barrier
 #endif
     std::set<std::string> dangling_;  // followSymlinks: links a walk met with no target, until one resolves
     // Folders judged again at the next hand-off: a work tree started or ended (gitFolderSeen_), a rule file changed.
