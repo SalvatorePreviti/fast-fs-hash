@@ -619,6 +619,34 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     }
   });
 
+  it("fails as git on diff --cached of no commit where the empty tree it starts from is replaced", async () => {
+    const isReftable = init.includes("--ref-format=reftable");
+    for (const head of isReftable ? ["unborn"] : ["unborn", "missing"]) {
+      const dir = cases.init(...init);
+      cases.puts(dir, { o: "o\n" });
+      cases.git(dir, "add", "o");
+      const other = cases.git(dir, "write-tree");
+      cases.git(dir, "rm", "-q", "--cached", "o");
+      cases.puts(dir, { f: "1\n" });
+      cases.git(dir, "add", "f");
+      const empty = cases.gitIn(dir, "", "hash-object", "-t", "tree", "--stdin");
+      const raw = ["diff", "--cached", "--raw", "--no-abbrev", "-z"];
+      if (head === "unborn") {
+        // the empty tree of this object format, which git knows without storing it
+        const plain = (await cases.ask(dir, raw))?.toString();
+        expect(plain, head).toMatch(/ A\0f\0$/);
+        expect(cases.repository(dir).diffSync({ to: INDEX })?.toString(), head).toBe(plain);
+      }
+      cases.git(dir, "replace", empty, other);
+      if (head === "missing") {
+        writeFileSync(`${dir}/.git/refs/heads/main`, `${"1".repeat(empty.length)}\n`);
+      }
+      // git diff --cached with no revision: git reads the empty tree through its replacement, and fails on it
+      expect(await cases.ask(dir, raw), head).toBeNull();
+      expect(cases.repository(dir).diffSync({ to: INDEX }), head).toBeNull();
+    }
+  });
+
   it("fails where a replacement is no object, and reads an object missing that another replaces", async () => {
     const repo = made(init);
     const { dir, ids } = repo;

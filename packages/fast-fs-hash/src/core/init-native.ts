@@ -104,6 +104,8 @@ export interface NativeGitRareEnv {
   shallowFile: string | undefined;
   /** GIT_REPLACE_REF_BASE; `null`: git replaces no object. */
   replaceBase: string | null | undefined;
+  /** GIT_ATTR_SOURCE: the tree the folders' attributes are read from. */
+  attrSource: string | undefined;
   /** GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS, GIT_NOGLOB_PATHSPECS and GIT_ICASE_PATHSPECS, empty for one not set;
    *  `undefined`: none is. */
   pathspecs: readonly string[] | undefined;

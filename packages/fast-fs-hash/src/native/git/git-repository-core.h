@@ -109,7 +109,7 @@ namespace fast_fs_hash {
 
     bool operator()(std::string_view folder) const {
       folder.remove_suffix(1);  // a file or a symlink in its place counts too
-      return git_entry_kind_(std::string(this->top).append(1, '/').append(folder)) != GitEntryKind::GONE;
+      return git_entry_kind_(watch_child_path(this->top, folder)) != GitEntryKind::GONE;
     }
   };
 

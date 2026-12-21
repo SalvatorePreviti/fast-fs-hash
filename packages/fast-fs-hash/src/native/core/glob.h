@@ -343,8 +343,8 @@ namespace fast_fs_hash {
   };
 
   /** One git ignore file in a path's chain: its rules (null: none, still marking a work tree; held, so a file the
-   *  cache forgets meanwhile stays readable) match a path from `base` (its folder's length + 1); `top`: the length of
-   *  its work tree's top folder; `fold`: that tree's core.ignoreCase. */
+   *  cache forgets meanwhile stays readable) match a path from `base` (where a name below its folder starts:
+   * watch_below_len); `top`: the length of its work tree's top folder; `fold`: that tree's core.ignoreCase. */
   struct GitFrame {
     std::shared_ptr<const IgnoreRules> rules;
     uint32_t base;

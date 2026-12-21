@@ -584,6 +584,37 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await cases.ask(root, ["diff", "--name-status", "--", "o"], env)).toBeNull();
   });
 
+  it("cleans a file asked from a folder below the top with that folder as GIT_PREFIX, where git diff and git status there do; an empty one git diff reads raw", async () => {
+    const root = cases.repo({ ".gitattributes": "p filter=x\nq filter=x\n", "d/x": "1\n", p: "zz", q: "" });
+    configure(root, { "filter.x.clean": 'printf %s "[$GIT_PREFIX]"; cat >/dev/null' });
+    const below = `${root}/d`;
+    const paths = [`${root}/p`, `${root}/q`];
+    const stamp = (seconds: number) => {
+      for (const path of paths) {
+        utimesSync(path, seconds, seconds);
+      }
+    };
+    stamp(1e9); // older than the index: not racily clean
+    cases.git(below, "add", "--", ...paths); // their blobs: "[d/]", cleaned with the prefix of d
+    cases.git(root, "commit", "-q", "-m", "c");
+    stamp(2e9); // git cleans them again, as started
+    const said = async (cwd: string, ...args: string[]) => String(await cases.ask(cwd, [...args, "--", ...paths], env));
+    const changes = (cwd: string) =>
+      String(cases.repository(cwd, env).changesSync({ untracked: "no", pathspecs: paths }));
+    expect([await said(below, "diff", "--name-only", "-z"), await said(root, "diff", "--name-only", "-z")]).toEqual([
+      "q\0",
+      "p\0q\0",
+    ]);
+    expect([cases.repository(below, env).statusSync(paths), cases.repository(root, env).statusSync(paths)]).toEqual([
+      ["clean", "modified"],
+      ["modified", "modified"],
+    ]);
+    expect([await said(below, "status", "--porcelain", "-z"), await said(root, "status", "--porcelain", "-z")]).toEqual(
+      ["", " M p\0 M q\0"],
+    );
+    expect([changes(below), changes(root)]).toEqual(["", " M p\0 M q\0"]);
+  });
+
   it("names an empty file staged empty by its id where git diff HEAD does, its stat the same but for nanoseconds", async () => {
     const root = filtered({ "filter.x.clean": "exit 1" }, [["f", "A\n", "A\n"]]);
     utimesSync(`${root}/f`, 1e9, 1e9);

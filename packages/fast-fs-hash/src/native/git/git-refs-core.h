@@ -381,7 +381,7 @@ namespace fast_fs_hash {
           this->failed_;
       } else if (
         // After the loose ones, as in read(): a ref git packs meanwhile is in one of the two.
-        const GitFileStamp stamp = git_stamp_(this->homes_.shared + "/packed-refs", false);
+        const GitFileStamp stamp = git_stat_stamp_(this->homes_.shared + "/packed-refs", true);
         none == nullptr || stamp != *none || stamp.ctime != none->ctime  // one written in place may keep the rest
       ) {
         bool some = false;
@@ -482,9 +482,30 @@ namespace fast_fs_hash {
       for (size_t i = 1; i < this->rules_.size(); ++i) {
         Rule & rule = this->rules_[i];
         const Rule & last = this->rules_[i - 1];
+        // git reads packed-refs only where the loose file is not there: not where a file stands above it (ENOTDIR),
+        // which is asked only where reading it would fail
         rule.packs = rule.nests                       ? false
           : rule.before == last.before && !last.nests ? last.packs
-                                                      : this->packed_.mayHold(std::string(rule.before).append(FULL));
+                                                      : this->packed_.mayHold(std::string(rule.before).append(FULL)) &&
+            (this->packed_.valid() || !this->beneathFile_(rule.before));
+      }
+    }
+
+    /** Whether a file stands where git looks for the folders of `before` (`refs/heads/`) in the common directory, so
+     *  that each loose ref below them is not there to git, with no look in packed-refs (files_read_raw_ref). */
+    bool beneathFile_(std::string_view before) const {
+      std::string path = this->homes_.shared;
+      for (size_t start = 0;;) {
+        GitFileStamp file;  // present for a regular file, links followed as git's lookup follows them
+        if (git_stat_(path, file) != GitStat::THERE || file.present) {
+          return file.present;
+        }
+        const size_t end = before.find('/', start);
+        if (end == std::string_view::npos) {
+          return false;
+        }
+        path.append("/").append(before.substr(start, end - start));
+        start = end + 1;
       }
     }
 

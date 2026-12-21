@@ -531,6 +531,12 @@ namespace fast_fs_hash {
       return false;
     }
 
+    /** Whether git reads the empty tree as one: false where it fails on what replaces objects, or one replaces it. */
+    bool readsEmptyTree() {
+      GitObject tree;
+      return this->find_(this->emptyTree_(), tree, true) && !tree.mistaken;
+    }
+
     /** Whether git reads each object for itself; false too where it fails on what replaces them. */
     bool plain() {
       if (!this->plain_ && this->readReplacements_) [[unlikely]] {
@@ -720,14 +726,18 @@ namespace fast_fs_hash {
     // Room in which the first bytes of any deflate stream fit, even those of a block stored as it was.
     static constexpr size_t START_ROOM = size_t{65} << 10;
 
-    /** git knows it without storing it. */
-    bool isEmptyTree_(const uint8_t * oid) const noexcept {
+    /** The empty tree's id: git knows it without storing it. */
+    const uint8_t * emptyTree_() const noexcept {
       static constexpr uint8_t EMPTY_TREE[] = {0x4b, 0x82, 0x5d, 0xc6, 0x42, 0xcb, 0x6e, 0xb9, 0xa0, 0x60,
                                                0xe5, 0x4b, 0xf8, 0xd6, 0x92, 0x88, 0xfb, 0xee, 0x49, 0x04};
       static constexpr uint8_t EMPTY_TREE_SHA256[] = {0x6e, 0xf1, 0x9b, 0x41, 0x22, 0x5c, 0x53, 0x69, 0xf1, 0xc1, 0x04,
                                                       0xd4, 0x5d, 0x8d, 0x85, 0xef, 0xa9, 0xb0, 0x57, 0xb5, 0x3b, 0x14,
                                                       0xb4, 0xb9, 0xb9, 0x39, 0xdd, 0x74, 0xde, 0xcc, 0x53, 0x21};
-      return std::memcmp(oid, this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256, this->oidSize_) == 0;
+      return this->oidSize_ == 20 ? EMPTY_TREE : EMPTY_TREE_SHA256;
+    }
+
+    bool isEmptyTree_(const uint8_t * oid) const noexcept {
+      return std::memcmp(oid, this->emptyTree_(), this->oidSize_) == 0;
     }
 
     /** `sizeOnly`: as readSize; `streamed`: as readStreamed. */

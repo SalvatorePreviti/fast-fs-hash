@@ -116,6 +116,7 @@ namespace fast_fs_hash {
       env.sudoUser = str(rare.Get("sudoUser"));
       env.graftFile = place(rare.Get("graftFile"));
       env.shallowFile = place(rare.Get("shallowFile"));
+      env.attrSource = given(rare.Get("attrSource"));
       if (const Napi::Value base = rare.Get("replaceBase"); base.IsNull()) {  // absent: git's own
         env.replaceBase.reset();
       } else if (base.IsString()) {

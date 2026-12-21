@@ -1759,14 +1759,28 @@ namespace fast_fs_hash {
       return rewatched;
     }
 
-    /** `path` and what is known under it, reported deleted and forgotten; whether any was. */
+    /** `path` and what is known under it, reported deleted and forgotten; whether any was. A root below `path` keeps
+     *  the caller's spelling, which still reaches it: what it holds stays known. */
     bool forgetSpelling_(const std::string & path, std::vector<RawEvent> & out) {
+      std::vector<const std::string *> rootsBelow;
+      if (this->roots_) {
+        for (const std::string & root : *this->roots_) {
+          if (watch_root_covers(path, root)) {
+            rootsBelow.push_back(&root);
+          }
+        }
+      }
+      const auto heldBelow = [&rootsBelow](const std::string & knownPath) {
+        return std::ranges::any_of(rootsBelow, [&knownPath](const std::string * root) {
+          return watch_root_covers(*root, knownPath);
+        });
+      };
       const size_t before = out.size();
       for (auto it = this->known_.begin(); it != this->known_.end();) {
         const std::string & knownPath = it->first;
         // a known path under the spelling forgotten
         // NOLINTNEXTLINE(readability-suspicious-call-argument)
-        if (watch_root_covers(path, knownPath)) {
+        if (watch_root_covers(path, knownPath) && !heldBelow(knownPath)) {
           out.push_back(RawEvent{.path = knownPath, .type = WatchEventType::Delete, .isDir = it->second.isDir});
           if (this->racy_) [[unlikely]] {
             this->racy_->forget(knownPath);

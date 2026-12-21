@@ -478,7 +478,7 @@ namespace fast_fs_hash {
     /** asked_'s from `low` to `high` against the work tree, but for submodules. */
     bool files_(GitEntryJudge & judge, uint32_t low, uint32_t high) {
       const GitIndexTable & index = this->objects_.index;
-      std::string path = this->settings_().top + "/";
+      std::string path = watch_below_prefix(this->settings_().top);
       const size_t base = path.size();
       std::string name;
       std::string found;  // on disk
@@ -610,7 +610,7 @@ namespace fast_fs_hash {
       if (at != index.entries().end() && at->text() == name && at->stage != 0) {
         return true;
       }
-      const std::string path = this->settings_().top + "/" + name;
+      const std::string path = watch_child_path(this->settings_().top, name);
       std::string text;
       if (git_entry_kind_(path) != GitEntryKind::GONE) {
         const GitFileRead read = git_read_(path, text);
@@ -866,8 +866,8 @@ namespace fast_fs_hash {
           return false;
         }
       }
-      std::string path = this->settings_().top + "/" + name;
-      const uint8_t above = this->judge_(0).folders.read(path.substr(0, path.rfind('/')));
+      std::string path = watch_child_path(this->settings_().top, name);
+      const uint8_t above = this->judge_(0).folders.read(path.substr(0, watch_parent_folder_len(path)));
       std::string commit;
       git_append_hex_(commit, entry.oid, this->objects_.oidSize);
       look = std::make_unique<GitSubmoduleLook>(
@@ -917,7 +917,7 @@ namespace fast_fs_hash {
       intended,
       GitSubmoduleAsk{.ignore = GitSubmoduleIgnore::NONE, .always = false}
     );
-    GitSubmoduleLook::Told told = look.start(folders.read(path.substr(0, path.rfind('/'))));
+    GitSubmoduleLook::Told told = look.start(folders.read(path.substr(0, watch_parent_folder_len(path))));
     if (told == GitSubmoduleLook::Told::INSIDE) {
       GitChanges * const changes = look.open(*pool);
       told = look.close(changes != nullptr && changes->gather()) ? GitSubmoduleLook::Told::LETTER
