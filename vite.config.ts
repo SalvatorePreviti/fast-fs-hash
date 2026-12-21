@@ -74,6 +74,8 @@ export default defineConfig({
           name: "scripts",
           include: ["test/scripts/**/*.test.ts"],
           pool: "forks",
+          testTimeout: process.platform === "win32" ? 300_000 : 120_000,
+          hookTimeout: process.platform === "win32" ? 300_000 : 120_000,
         },
       },
     ],
