@@ -248,6 +248,55 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
     }
   });
 
+  it("keeps what a commit that does not read says as git reads it: a parent line that is no id", async () => {
+    const dir = commits(...init);
+    cases.git(dir, "repack", "-adq");
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
+    const head = (await said(["rev-parse", "HEAD"]))!;
+    const tree = (await said(["rev-parse", "HEAD^{tree}"]))!;
+    const people = "author a <a@b.c> 1700000000 +0000\ncommitter a <a@b.c> 1700000000 +0000\n";
+    const text = `tree ${tree}\nparent ${head}\nparent ${"z".repeat(head.length)}\n${people}\nbroken\n`;
+    const broken = cases.gitIn(dir, text, "hash-object", "-t", "commit", "-w", "--literally", "--stdin");
+    cases.gitIn(dir, `${broken}\n`, "pack-objects", "-q", ".git/objects/pack/pack");
+    cases.git(dir, "prune-packed");
+    // a child, loose: a call reads the broken commit as a parent, where what the packs keep is asked
+    const child = cases.gitIn(
+      dir,
+      `tree ${tree}\nparent ${broken}\n${people}\nchild\n`,
+      "hash-object",
+      "-t",
+      "commit",
+      "-w",
+      "--stdin",
+    );
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+    const kept = cases.repository(dir);
+    const log = await said(["log", "--format=%H", head, child]);
+    for (let i = 0; i < 3; ++i) {
+      // the third call reads the broken commit from what the second kept, a record that ends at the line git stops
+      // at; HEAD, packed, first: the packs are listed before the loose child is read
+      expect(kept.logSync({ from: [head, child] })).toEqual(log?.split("\n") ?? null);
+    }
+  });
+
+  it("keeps the records of a history past its table's first size", async () => {
+    const dir = cases.init(...init);
+    const count = 300; // the first table holds 256 slots, at most half of them taken
+    const stream = Array.from(
+      { length: count },
+      (_, i) => `commit refs/heads/main\ncommitter a <a@b.c> ${1700000000 + i} +0000\ndata 2\n${i % 10}\n\n`,
+    ).join("");
+    cases.gitIn(dir, stream, "fast-import", "--quiet");
+    cases.git(dir, "repack", "-adq");
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9);
+    const kept = cases.repository(dir);
+    const log = (await cases.ask(dir, ["log", "--format=%H", "main"]))!.toString().trimEnd().split("\n");
+    expect(log).toHaveLength(count);
+    for (let i = 0; i < 3; ++i) {
+      expect(await kept.log({ from: "main" })).toEqual(log);
+    }
+  });
+
   // As root, a mode does not stop a read; on Windows nothing is kept
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "maps again a pack index that failed to map at the calls before",
