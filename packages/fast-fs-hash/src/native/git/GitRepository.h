@@ -322,7 +322,7 @@ namespace fast_fs_hash {
       if (GitReadOrder::publishes(this->system_.ticket, look)) {
         this->system_.part = files;
       }
-      return this->system_.part != nullptr ? this->system_.part : files;
+      return files;
     }
 
     /** Whether the system config git reads is known: named by the environment, turned off, or told by git on PATH. */
