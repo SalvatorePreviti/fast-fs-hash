@@ -491,6 +491,15 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     expect(
       await cases.expectDiff(dir, { from, to: "HEAD", format: "name-status", pathspecs: ["k"] }, { env }),
     ).not.toBeNull();
+    // a .gitattributes gone from disk: against the index its copy there decides, between two revisions none
+    rmSync(`${dir}/sub/.gitattributes`);
+    const decided = { HEAD: "M\0c.ts\0M\0k/m.ts\0M\0sub/c.ts\0", index: "M\0c.ts\0M\0k/m.ts\0" };
+    for (const [to, names] of [
+      ["HEAD", decided.HEAD],
+      [INDEX, decided.index],
+    ] as const) {
+      expect(await cases.expectDiff(dir, { from, to, format: "name-status", pathspecs: [":(attr:x=1)"] })).toBe(names);
+    }
     // a bare clone reads HEAD's attributes, its trees compared as git does
     const bare = `${dir}.git`;
     cases.git(dir, "clone", "-q", "--bare", dir, bare);
@@ -506,6 +515,17 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     expect(await cases.expectDiff(bare, { from, to: INDEX, format: "name-status", pathspecs: [":(attr:y)"] })).toBe(
       "M\0b.ts\0M\0c.ts\0M\0k/m.ts\0M\0sub/c.ts\0",
     );
+  });
+
+  it("of attributes leave the attributes of an untracked folder no pathspec reaches unread", async () => {
+    const dir = cases.repo({ ".gitattributes": "n* x\n", "q/t": "", "q/.gitattributes": "t y\n" });
+    // its .gitattributes only in the index, whose blob is gone: what it says no one can tell
+    const blob = cases.git(dir, "rev-parse", ":q/.gitattributes");
+    rmSync(`${dir}/q/.gitattributes`);
+    rmSync(`${dir}/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`);
+    cases.puts(dir, { n1: "", "q/r/u": "" });
+    const [every] = await cases.expectUntracked(dir, undefined, { pathspecs: [":(attr:x)n*"] });
+    expect(every).toEqual(["n1"]);
   });
 
   it("that count a prefix past their own end are refused, where git aborts", () => {

@@ -1042,19 +1042,20 @@ namespace fast_fs_hash {
     ) {
       return false;
     }
+    // Outlive values, which view them
+    const GitSettings & settings = *objects.settings;
+    const bool indexed = options.side != GitDiffSide::REVISION;
+    const bool tree = settings.hasTree();
+    const std::string top = tree ? settings.top : std::string();
     std::optional<GitIndexObjects> copies;
     std::optional<GitAttributeValues> values;  // as tracked reads them; between two revisions git reads no index
     if (!pathspecs.attributes().empty()) {
-      const GitSettings & settings = *objects.settings;
-      const bool indexed = options.side != GitDiffSide::REVISION;
-      const bool tree = settings.hasTree();
       // A git directory apart from its work tree git reads the index's .gitattributes for: not covered. A bare one it
       // reads none of the index's for, so that is read only where a work tree is.
       if (!(tree || settings.bare()) || (indexed && tree && !objects.readIndex(repository, options.indexFile))) {
         return false;
       }
       copies.emplace(objects);
-      const std::string top = tree ? settings.top : std::string();
       const std::vector<std::string> & names = pathspecs.attributes();
       values.emplace(
         repository,
