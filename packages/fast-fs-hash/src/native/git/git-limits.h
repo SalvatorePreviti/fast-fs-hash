@@ -31,6 +31,10 @@ namespace fast_fs_hash {
     GIT_LIMIT_DIFF_HELD,
     /** The largest text whose lines are compared: git fails at a larger one (MAX_XDIFF_SIZE). */
     GIT_LIMIT_LINES,
+    /** The size past which a blob's start is read alone where it may tell the answer (that a file is not the blob,
+     *  that a side is binary), sparing the rest: that read, one lookup and at most 129 KiB inflated, is under 1% of
+     *  the rest. Below it the whole is read as before. */
+    GIT_LIMIT_START,
     GIT_LIMIT_COUNT,
   };
 
@@ -42,6 +46,7 @@ namespace fast_fs_hash {
     (uint64_t{1} << 28) - 16,
     uint64_t{32} << 20,
     uint64_t{1023} << 20,
+    uint64_t{4} << 20,
   };
 
   /** The limits in force: the shipped ones but in a test, which sets them small (gitLimitsForTests, in a process of
@@ -53,8 +58,9 @@ namespace fast_fs_hash {
     GIT_LIMITS_SHIPPED[3],
     GIT_LIMITS_SHIPPED[4],
     GIT_LIMITS_SHIPPED[5],
+    GIT_LIMITS_SHIPPED[6],
   };
-  static_assert(GIT_LIMIT_COUNT == 6, "git_limits_ starts each at its shipped value");
+  static_assert(GIT_LIMIT_COUNT == 7, "git_limits_ starts each at its shipped value");
 
   /** The limit `which` in force. */
   inline uint64_t git_limit_(GitLimit which) noexcept { return git_limits_[which].load(std::memory_order_relaxed); }

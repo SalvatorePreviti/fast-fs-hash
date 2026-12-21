@@ -29,6 +29,7 @@ const READ = 2;
 const TEXT_STRING = 3;
 const DIFF_HELD = 4;
 const LINES = 5;
+const START = 6;
 
 /** The limit `which` at `size` in the rows of the describe it is called in. */
 function limited(which: number, size: number): void {
@@ -46,7 +47,7 @@ const digest = (bytes: Buffer | string | null) =>
   bytes === null ? null : { hash: createHash("sha256").update(bytes).digest("hex"), bytes: Buffer.byteLength(bytes) };
 
 it("ships the limits git-limits.h names", () => {
-  expect(SHIPPED).toEqual([64 * MiB, 64 * MiB, 512 * MiB, 2 ** 28 - 16, 32 * MiB, 1023 * MiB]);
+  expect(SHIPPED).toEqual([64 * MiB, 64 * MiB, 512 * MiB, 2 ** 28 - 16, 32 * MiB, 1023 * MiB, 4 * MiB]);
 });
 
 describe("an answer past the bytes copied into a Buffer", () => {
@@ -232,5 +233,78 @@ describe("a text past the largest whose lines are compared", () => {
     expect(counted && [counted.removed, counted.added]).toEqual([LIMIT / 2, LIMIT / 2]);
     expect(binding.gitLines(lines(LIMIT + 2, "a\n"), lines(LIMIT, "b\n"), false)).toBeNull();
     expect(binding.gitLines(lines(LIMIT, "a\n"), lines(LIMIT + 2, "b\n"), false)).toBeNull();
+  });
+});
+
+describe("a blob past the size whose start is read alone", () => {
+  const LIMIT = 4 * KiB;
+  limited(START, LIMIT);
+  // Past the limit, and past the 64 KiB a file's start is held against: a difference after them is told by the hash
+  const SIZE = 160 * KiB;
+  /** SIZE bytes of lines, the last one cut short, `put` written at `at`. */
+  const text = (at = -1, put = "b") => {
+    const bytes = Buffer.alloc(SIZE, "a line\n");
+    if (at >= 0) {
+      bytes.write(put, at);
+    }
+    return bytes;
+  };
+  const NUL = "\0";
+  /** SIZE bytes binary to git, nothing alike the lines of text(): no pack holds one as a delta of the other. */
+  const binary = (at = -1) => {
+    const bytes = Buffer.alloc(SIZE, "0123456789\0");
+    if (at >= 0) {
+      bytes.write("b", at);
+    }
+    return bytes;
+  };
+
+  // git diff holds the work file against the old blob and stops at the first byte that differs; git status hashes it:
+  // the same answer, from the blob's start where that differs, from the hash where it does not
+  for (const packed of [false, true]) {
+    it(`tells a file changed in its start, past it or not at all as git, ${packed ? "packed" : "loose"}`, async () => {
+      const dir = cases.repo({ start: text(), late: text(), same: text(), sized: text(), bin: binary() });
+      if (packed) {
+        cases.git(dir, "repack", "-a", "-d", "-q");
+      }
+      cases.puts(dir, {
+        start: text(0),
+        late: text(SIZE - 3),
+        same: text(),
+        sized: Buffer.concat([text(), Buffer.from("x")]),
+        bin: binary(SIZE - 3),
+      });
+      await cases.expectStates(dir, {
+        start: "modified",
+        late: "modified",
+        same: "clean",
+        sized: "modified",
+        bin: "modified",
+      });
+      const names = "M\0bin\0M\0late\0M\0sized\0M\0start\0";
+      expect(await cases.expectDiff(dir, { format: "name-status" })).toBe(names);
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBe(
+        `-\t-\tbin\x001\t1\tlate\x001\t1\tsized\x001\t1\tstart\0`,
+      );
+      await cases.expectDiff(dir, { format: "hunks" });
+    });
+  }
+
+  // git takes a side for binary by its first 8000 bytes: of one read by its start alone, a NUL there, past it or none
+  it("counts a pair of commits whose side is binary by its start, or text, as git", async () => {
+    const dir = cases.repo({ text: text(), bin: text(5, NUL), late: text(), tobin: text() });
+    const from = cases.commit(dir);
+    cases.puts(dir, { text: text(9, "c"), bin: text(9, "c"), late: text(9000, NUL), tobin: text(5, NUL) });
+    const to = cases.commit(dir);
+    expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(
+      `-\t-\tbin\x001\t1\tlate\x001\t1\ttext\x00-\t-\ttobin\0`,
+    );
+    cases.git(dir, "repack", "-a", "-d", "-f", "-q"); // the older of each as a delta of the newer, read whole
+    expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(
+      `-\t-\tbin\x001\t1\tlate\x001\t1\ttext\x00-\t-\ttobin\0`,
+    );
+    expect(await cases.expectDiff(dir, { from: to, to: from, format: "numstat" })).toBe(
+      `-\t-\tbin\x001\t1\tlate\x001\t1\ttext\x00-\t-\ttobin\0`,
+    );
   });
 });

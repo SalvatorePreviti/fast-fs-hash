@@ -187,6 +187,14 @@ namespace fast_fs_hash {
       return GitIndexCopy::READ;
     }
 
+    /** GitObjectStore::readStart of the blob `oid`, in a store no object replaces (where the id and the bytes read
+     *  for it are of one object); false where it does not read so. */
+    bool start(const uint8_t * oid, size_t want, GitObject & out) {
+      const std::scoped_lock lock(this->mutex_);
+      GitObjectStore * const store = this->opened_();
+      return store != nullptr && store->plain() && store->readStart(oid, want, out);
+    }
+
     /** Makes `oid` the id of what git reads for it; false where git fails to, or only git can tell. */
     bool real(uint8_t * oid) {
       const std::scoped_lock lock(this->mutex_);
