@@ -1224,7 +1224,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
     }
     expect(mapped(files)).toEqual([1, 1, 1, 1, 1, 1]);
     // Kept packs are read as mapped, not listed again, while their folder's stamp holds: a pack replaced under its
-    // name by zeros, the folder's mtime put back, still reads
+    // name by zeros, the folder's mtime put back, still reads (pins the keep mechanism, not a git parity claim)
     const moved = `${dir}/moved.pack`;
     renameSync(`${packFolder}/${later}`, moved);
     writeFileSync(`${packFolder}/${later}`, Buffer.alloc(statSync(moved).size));
