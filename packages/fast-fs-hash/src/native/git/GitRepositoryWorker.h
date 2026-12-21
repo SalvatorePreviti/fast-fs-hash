@@ -42,6 +42,14 @@ namespace fast_fs_hash {
     std::shared_ptr<std::atomic<int64_t>> now = last ? nullptr : repository.objectsHeld();
     std::shared_ptr<std::atomic<int64_t>> & told = repository.toldObjects;
     auto & table = git_shared_told_();
+    // The store's count as now, whoever leaves it: a clear() empties it for its other holders too
+    const auto settle = [&](GitSharedTold & entry) {
+      const int64_t held = entry.held->load(std::memory_order_relaxed);
+      change += held - std::exchange(entry.told, held);
+    };
+    if (told != nullptr) {
+      settle(table.find({env, told.get()})->second);
+    }
     if (told != now) {
       if (told != nullptr) {
         const auto it = table.find({env, told.get()});
@@ -52,13 +60,10 @@ namespace fast_fs_hash {
       }
       told = std::move(now);
       if (told != nullptr) {
-        ++table.try_emplace({env, told.get()}, GitSharedTold{.held = told}).first->second.holders;
+        GitSharedTold & entry = table.try_emplace({env, told.get()}, GitSharedTold{.held = told}).first->second;
+        ++entry.holders;
+        settle(entry);
       }
-    }
-    if (told != nullptr) {
-      GitSharedTold & entry = table.find({env, told.get()})->second;
-      const int64_t held = entry.held->load(std::memory_order_relaxed);
-      change += held - std::exchange(entry.told, held);
     }
     if (change != 0) {
       int64_t total = 0;
@@ -93,15 +98,17 @@ namespace fast_fs_hash {
   template <typename Call>
   inline constexpr bool git_retries_ = requires { Call::RETRIES; };
 
-  /** The GitRepositoryDamagedError of `damage`: (path, object or null). A plain Error before the class is given. */
-  inline Napi::Value git_damage_error_(Napi::Env env, const GitDamage & damage) {
+  /** The GitRepositoryDamagedError of `damage`: (path, as `repository`'s folders asked spell it, object or null). A
+   *  plain Error before the class is given. */
+  inline Napi::Value git_damage_error_(Napi::Env env, const GitDamage & damage, GitRepository & repository) {
+    const std::string path = repository.askedPathOf(damage.path());
     const AddonData * const addon = AddonData::get(env);
     napi_value made = nullptr;
     if (addon != nullptr && addon->gitDamagedError != nullptr) {
       napi_value type = nullptr;
       napi_get_reference_value(env, addon->gitDamagedError, &type);
       const napi_value args[] = {
-        Napi::String::New(env, damage.path()),
+        Napi::String::New(env, path),
         damage.object().empty() ? env.Null() : Napi::String::New(env, damage.object()),
       };
       if (type != nullptr && napi_new_instance(env, type, 2, args, &made) == napi_ok) {
@@ -111,7 +118,7 @@ namespace fast_fs_hash {
         return env.GetAndClearPendingException().Value();
       }
     }
-    return Napi::Error::New(env, "git repository damaged: " + damage.path()).Value();
+    return Napi::Error::New(env, "git repository damaged: " + path).Value();
   }
 
   /** `Call`: `run(repository, pool)` on the thread, then `result(env)` for JS; `Call::walks(call)`: it may wait for
@@ -137,7 +144,7 @@ namespace fast_fs_hash {
       const Napi::Env env(this->env);
       Napi::Value answer;
       if (this->damage_.found()) [[unlikely]] {
-        answer = git_damage_error_(env, this->damage_);
+        answer = git_damage_error_(env, this->damage_, *this->repository_);
       } else if (git_retries_<Call> && this->damage_.lacked()) {
         answer = git_handle_of_(env, this->repository_);
       } else {

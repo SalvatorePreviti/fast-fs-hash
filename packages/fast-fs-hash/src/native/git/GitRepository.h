@@ -339,6 +339,19 @@ namespace fast_fs_hash {
       return this->objects_ != nullptr ? this->objects_->held : nullptr;
     }
 
+    /** `path`, a file of the objects store it reads, by the real paths of its folders, as the folders asked spell it:
+     *  what a damage report names, as git does. */
+    std::string askedPathOf(const std::string & path) {
+      const std::scoped_lock lock(this->objectsMutex_);
+      for (size_t i = 0; this->objects_ != nullptr && i < this->objects_->folders.size(); ++i) {
+        const std::string & real = this->objects_->folders[i];
+        if (path.starts_with(real) && (path.size() == real.size() || path[real.size()] == '/')) {
+          return this->objectsAsked_[i] + path.substr(real.size());
+        }
+      }
+      return path;
+    }
+
     /** Has the objects store it reads forget what it keeps, for every repository reading it. */
     void clearObjects() {
       std::shared_ptr<GitKeptObjects> objects;
@@ -463,12 +476,21 @@ namespace fast_fs_hash {
       return part;
     }
 
-    /** The store of the objects `folders`, as `oidSize` reads them: the one it holds while asked the same, else the
-     *  process's for their real paths. */
+    /** The store of the objects `folders`, as `oidSize` reads them: the one it holds while asked the same and each
+     *  folder asked is the one it named then (a stat of each, as a listing of the packs pays), else the process's for
+     *  their real paths now. */
     std::shared_ptr<GitKeptObjects> objectsOf_(const std::vector<std::string> & folders, size_t oidSize) {
+      std::vector<GitFileStamp> stamps;  // what each names now: a link turned names another folder
+      stamps.reserve(folders.size());
+      for (const std::string & folder : folders) {
+        stamps.push_back(git_stamp_(folder, false, true));
+      }
       {
         const std::scoped_lock lock(this->objectsMutex_);
-        if (this->objects_ != nullptr && this->objects_->oidSize == oidSize && this->objectsAsked_ == folders) {
+        if (
+          this->objects_ != nullptr && this->objects_->oidSize == oidSize && this->objectsAsked_ == folders &&
+          this->objectsNamed_ == stamps
+        ) {
           return this->objects_;
         }
       }
@@ -482,6 +504,7 @@ namespace fast_fs_hash {
       std::shared_ptr<GitKeptObjects> dropped;  // released past the lock
       const std::scoped_lock lock(this->objectsMutex_);
       this->objectsAsked_ = folders;
+      this->objectsNamed_ = std::move(stamps);
       dropped = std::exchange(this->objects_, objects);
       return objects;
     }
@@ -987,7 +1010,8 @@ namespace fast_fs_hash {
     uint64_t indexSeen_ = 0;  // git_stamp_key_ of the last bytes read
     std::mutex objectsMutex_;  // the two below
     std::shared_ptr<GitKeptObjects> objects_;  // the store of objectsAsked_, as the last call asked them
-    std::vector<std::string> objectsAsked_;
+    std::vector<std::string> objectsAsked_;  // by objects_->folders, their real paths then
+    std::vector<GitFileStamp> objectsNamed_;  // the folder each of objectsAsked_ named then
     // About the heap bytes of every part kept but its objects store's: the slots', the index parse's, the ignore
     // records'
     std::shared_ptr<std::atomic<int64_t>> held_ = std::make_shared<std::atomic<int64_t>>(0);

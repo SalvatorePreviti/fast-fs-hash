@@ -84,9 +84,9 @@ namespace fast_fs_hash {
       return graph;
     }
 
-    /** The packs of the store: the kept ones while same() says so, else listed anew. Kept once a call lists them as the
-     *  call before did and they are keepable(); a listing at a miss (`relist`) only replaces a set already kept, so a
-     *  call alone keeps nothing. Windows lists per call: git cannot replace or delete a file mapped there. */
+    /** The packs of the store: the kept ones while current() says so, else listed anew. Kept once a call lists them as
+     * the call before did and they are keepable(); a listing at a miss (`relist`) only replaces a set already kept, so
+     * a call alone keeps nothing. Windows lists per call: git cannot replace or delete a file mapped there. */
     std::shared_ptr<const GitPackSet> packs(bool relist) {
 #ifdef _WIN32
       static_cast<void>(relist);
@@ -97,7 +97,7 @@ namespace fast_fs_hash {
           const std::scoped_lock lock(this->packsMutex_);
           kept = this->packs_;
         }
-        if (kept != nullptr && kept->same(this->folders, this->oidSize)) {
+        if (kept != nullptr && kept->current()) {
           return kept;
         }
       }

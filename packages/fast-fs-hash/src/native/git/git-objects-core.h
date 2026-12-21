@@ -758,7 +758,7 @@ namespace fast_fs_hash {
     }
 
 #ifndef _WIN32
-    /** A digest of what same() compares but the paths. */
+    /** A digest of what current() compares. */
     uint64_t key() const noexcept {
       uint64_t key = this->folders_.size();
       for (const Folder & folder : this->folders_) {
@@ -767,14 +767,14 @@ namespace fast_fs_hash {
       return key;
     }
 
-    /** Whether it is what listing `folders` would give now: each pack folder and multi-pack-index as it was, and still
-     *  keepable(). */
-    bool same(const std::vector<std::string> & folders, size_t oidSize) const {
-      if (oidSize != this->oidSize_ || folders != this->paths_ || !this->keepable()) {
+    /** Whether it is what listing its folders would give now: each pack folder and multi-pack-index as it was, and
+     *  still keepable(). */
+    bool current() const {
+      if (!this->keepable()) {
         return false;
       }
-      for (size_t f = 0; f < folders.size(); ++f) {
-        const std::string in = folders[f] + "/pack";
+      for (size_t f = 0; f < this->paths_.size(); ++f) {
+        const std::string in = this->paths_[f] + "/pack";
         struct stat st{};
         const GitFileStamp listed = ::stat(in.c_str(), &st) == 0 ? git_stamp_of_(st, true) : GitFileStamp();
         if (
@@ -1441,7 +1441,7 @@ namespace fast_fs_hash {
         return false;
       }
 #else
-      if (this->packs_ == nullptr || this->packs_->same(this->folders(), this->oidSize_)) {
+      if (this->packs_ == nullptr || this->packs_->current()) {
         return false;
       }
 #endif
