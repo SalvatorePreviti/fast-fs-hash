@@ -572,7 +572,16 @@ describe("a config value git refuses", () => {
     write("");
     writeFileSync(global, bad);
     expect(await refused(dir, whole), "the user's").toEqual([whole, whole]);
+    // A line that does not parse ends git config too; the rest still reads the repository's own files alone (README)
+    const parsed = ALL.filter((name) => [...whole, "config"].includes(name));
+    writeFileSync(global, "[core\n");
+    expect(await refused(dir), "a line of the user's that does not parse").toEqual([ALL, parsed]);
     rmSync(global);
+    const { GIT_CONFIG_NOSYSTEM: _, ...system } = cases.env;
+    expect(await refused(dir, ALL, { ...system, GIT_CONFIG_SYSTEM: `${dir}/.git/bad` }), "the system's").toEqual([
+      OPENS,
+      ALL.filter((name) => whole.includes(name)),
+    ]);
     cases.puts(dir, { ".git/good-log": "[log]\ndate = iso\n" });
     write("[log]\ndate = nosuch\n[include]\npath = good-log\n");
     expect(await refused(dir), "a last log.date fixed by an include").toEqual([[], []]);
