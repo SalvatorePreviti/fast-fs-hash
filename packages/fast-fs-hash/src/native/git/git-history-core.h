@@ -508,8 +508,6 @@ namespace fast_fs_hash {
 
     Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_->count()]; }
 
-    /** Whether peel() has read the object of `commit`, of the graph. */
-
     /** The number of `oid` where it has one, else EMPTY. */
     uint32_t find_(const uint8_t * oid) noexcept {
       uint32_t at = 0;
