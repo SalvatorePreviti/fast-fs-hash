@@ -6,6 +6,7 @@
 #ifndef _FAST_FS_HASH_GIT_CONFIG_ENV_H
 #define _FAST_FS_HASH_GIT_CONFIG_ENV_H
 
+#include <compare>
 #include <algorithm>
 #include <cstddef>
 #include <optional>
@@ -26,6 +27,8 @@ namespace fast_fs_hash {
     bool refused = false;  // git fails on them whatever it is asked, or their bytes are not known
     std::optional<bool> bare;  // core.bare, which here has its say after the repository's own
     bool bareRefused = false;  // one is no boolean: but to list them, git fails
+
+    auto operator<=>(const GitConfigEnv &) const = default;
 
     void take(std::string key, std::optional<std::string> value) {
       constexpr std::string_view replaced = "\xef\xbf\xbd";  // what Node reads a byte that is not UTF-8 as

@@ -13,8 +13,9 @@ export interface GitRepositoryOptions {
    *  filter's program gets of it, as the first one is needed after that. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
-   *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}, but for the ignore
-   *  files, read again after a `clear()` of any object on the same work tree. Default `true`.
+   *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}, but for what an object
+   *  on the same `root` and environment, which shares what it keeps, read since, never older, and for the ignore files,
+   *  read again after a `clear()` of any object on the same work tree. Default `true`.
    *
    *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored},
    *  {@link GitRepository.status} with `ignored` and {@link GitRepository.untracked} need them, the ignore files of
@@ -31,7 +32,8 @@ export interface GitRepositoryOptions {
    *  (`safe.directory`), but one unpacked or copied as your own runs what its `.git/config` says. `false`, for a
    *  repository not trusted: no program is started, and a touched file under such a filter has no answer, `"unknown"`
    *  or a `null` for the whole call. One of Git LFS is told without its program in both cases, unless only that can
-   *  tell it. On Windows none is started, as by `false`.
+   *  tell it. On Windows none is started, as by `false`. The object's own: another on the same repository that may
+   *  start them does not make this one start any.
    *
    *  One is started only where git would, for a file whose stat the index does not settle: once a call, unless the file
    *  changes meanwhile or what the programs gave the call passes 64 MiB. One run of a `process` serves the call's files

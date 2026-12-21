@@ -109,7 +109,7 @@ namespace fast_fs_hash {
   };
 
 #ifdef _WIN32
-  /** None is started on Windows: GitEnv::programs is never set there, so a GitFilter has no command. */
+  /** None is started on Windows: GitRepository::programs is never set there, so a GitFilter has no command. */
   class GitFilterPrograms : NonCopyable {
    public:
     using Text = std::shared_ptr<const GitFilterText>;
@@ -159,7 +159,8 @@ namespace fast_fs_hash {
   ) {
     const GitEnv & env = repository.env;
     const GitPlace & place = *settings.place;
-    const std::shared_ptr<const std::string> given = env.programs->get();  // there is one, as the file has a GitFilter
+    const std::shared_ptr<const std::string> given =
+      repository.programs->get();  // there is one, as the file has a GitFilter
     std::vector<std::string> out;
     std::string commands;  // git's own
     path = _PATH_DEFPATH;  // where there is none

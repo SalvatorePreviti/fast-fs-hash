@@ -257,6 +257,19 @@ describe("GitRepository.worktrees over records written by hand", () => {
     expect(await repository.worktrees()).toEqual(await cases.expectWorktrees(dir));
   });
 
+  it("keeps a record's commondir as first read until clear(), a repository not revalidated", () => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+    const repository = new GitRepository({ root: dir, env: cases.env, revalidate: false });
+    const heads = () => repository.worktreesSync()?.map((tree) => tree.head);
+    const head = cases.git(dir, "rev-parse", "HEAD").trim();
+    expect(heads()).toEqual([head, head]);
+    writeFileSync(`${dir}/.git/worktrees/in/commondir`, "../.x\n");
+    expect(heads()).toEqual([head, head]);
+    repository.clear();
+    expect(heads()).toEqual([head, null]);
+  });
+
   it.skipIf(isWindows || process.getuid?.() === 0)(
     "reads a record's commondir again once it can be read, a repository not revalidated too",
     async () => {

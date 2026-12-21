@@ -115,10 +115,13 @@ namespace fast_fs_hash {
    */
   class GitRefStore : NonCopyable {
    public:
-    explicit GitRefStore(const GitSettings & settings) : GitRefStore(settings, settings.refHomes()) {}
+    /** `revalidate`: the call's; HEAD as its place read it holds then (a revalidating call checked it). */
+    GitRefStore(const GitSettings & settings, bool revalidate) :
+      GitRefStore(settings, settings.refHomes(), revalidate) {}
 
-    GitRefStore(const GitSettings & settings, GitRefHomes homes) :
+    GitRefStore(const GitSettings & settings, GitRefHomes homes, bool revalidate) :
       place_(settings.place),
+      headKept_(revalidate && !settings.place->head.empty()),
       homes_(std::move(homes)),
       packed_(this->homes_.shared + "/packed-refs", settings.oidSize() * 2),
       composer_(settings.config.precomposeUnicode),
@@ -129,6 +132,9 @@ namespace fast_fs_hash {
 
     /** Whether a file could not be read since renew(), or holds what git refuses or only a later one may know. */
     bool failed() const noexcept { return this->failed_; }
+
+    /** Whether HEAD as the place read it holds for this call. */
+    bool headKept() const noexcept { return this->headKept_; }
 
     /** What is asked from here on answers for itself. */
     void renew() noexcept { this->failed_ = false; }
@@ -152,7 +158,7 @@ namespace fast_fs_hash {
         return value;
       }
       bool elsewhere = false;
-      const bool known = bare == "HEAD" && !this->place_->head.empty() && directory == this->place_->gitDir;
+      const bool known = bare == "HEAD" && this->headKept_ && directory == this->place_->gitDir;
       value = known ? git_loose_value_(this->place_->head, this->hexSize_)
                     : this->loose_(directory.append("/").append(bare), elsewhere);
       // packed-refs after the ref's own file: git puts a new one in place before it removes the files it packed.
@@ -687,6 +693,7 @@ namespace fast_fs_hash {
     }
 
     std::shared_ptr<const GitPlace> place_;
+    bool headKept_;  // place_->head holds for this call
     GitRefHomes homes_;
     GitPackedRefs packed_;
     std::vector<std::pair<std::string, std::unique_ptr<GitRefStack>>> stacks_;  // by git directory
@@ -708,7 +715,7 @@ namespace fast_fs_hash {
     if (settings == nullptr || !repository.takes(*settings, GIT_REV_PARSE)) {
       return std::nullopt;
     }
-    GitRefStore store(*settings);
+    GitRefStore store(*settings, repository.revalidate);
     store.expect(names.size());
     std::string out;
     for (const std::string & name : names) {
@@ -724,7 +731,7 @@ namespace fast_fs_hash {
     if (settings == nullptr || !repository.takes(*settings, GIT_FOR_EACH_REF)) {
       return std::nullopt;
     }
-    GitRefStore store(*settings);
+    GitRefStore store(*settings, repository.revalidate);
     std::string out;
     store.list(prefix, out);
     return store.failed() || !git_is_utf8_(out) ? std::nullopt : std::optional(std::move(out));

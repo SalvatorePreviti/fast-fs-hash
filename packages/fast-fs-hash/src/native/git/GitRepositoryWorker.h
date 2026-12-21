@@ -36,8 +36,8 @@ namespace fast_fs_hash {
     return told;
   }
 
-  /** The shared states a repository reads (GitRepository::sharedHeld): the objects store and the work tree. */
-  using GitSharedHeld = std::array<std::shared_ptr<std::atomic<int64_t>>, 2>;
+  /** The shared states a repository reads (GitRepository::sharedHeld): its own, the objects store and the work tree. */
+  using GitSharedHeld = std::array<std::shared_ptr<std::atomic<int64_t>>, 3>;
 
   /** Tells JS, with `change`, of the change in what the shared states `told` (a repository's toldShared) keep, then
    *  has it hold those of `now` in their place: each told once for every repository of the environment reading it. */
@@ -75,10 +75,9 @@ namespace fast_fs_hash {
     }
   }
 
-  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange) and in what the
-   *  shared states it reads keep. */
+  /** Tells JS of the change in what the shared states `repository` reads keep. */
   inline void git_report_held_(Napi::Env env, GitRepository & repository) {
-    git_report_shared_(env, repository.toldShared, repository.sharedHeld(), repository.heldChange());
+    git_report_shared_(env, repository.toldShared, repository.sharedHeld(), 0);
   }
 
   /** A JS object's or a call's reference to a repository; null once let go (gitRepositoryDispose). */
@@ -96,10 +95,9 @@ namespace fast_fs_hash {
       held.reset();
       return;
     }
-    const int64_t change = held->heldChange(true);
     GitSharedHeld told = std::exchange(held->toldShared, GitSharedHeld{});
     held.reset();
-    git_report_shared_(env, told, GitSharedHeld{}, change);
+    git_report_shared_(env, told, GitSharedHeld{}, 0);
   }
 
   /** A JS handle holding its own reference to `repository`, let go by gitRepositoryDispose or its finalizer. */

@@ -55,6 +55,11 @@ if (!isMainThread && parentPort && workerData) {
     }
     parentPort.postMessage(read);
     setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "git-config") {
+    // A config value read by a revalidating object on a path the parent keeps too, then held until terminated.
+    const repository = new GitRepository({ root: workerData.root, env: workerData.env });
+    parentPort.postMessage(repository.configSync()?.find(([key]) => key === workerData.key)?.[1]);
+    setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "git-told") {
     // What this thread's V8 is told of one walk of a repository: what its objects store keeps, kept by another thread
     // Read with the garbage collected, as the answer's own buffer is told of too
@@ -75,6 +80,28 @@ if (!isMainThread && parentPort && workerData) {
     const repository = new GitRepository({ root: workerData.root, env: workerData.env });
     const walked = repository.logSync({ from: workerData.from }).length;
     parentPort.postMessage([walked, (await external()) - before]);
+  } else if (workerData.mode === "git-told-config") {
+    // What this thread's V8 is told of the config two objects here read, of a state the main thread holds too
+    const module = await import("node:module");
+    const v8 = await import("node:v8");
+    const vm = await import("node:vm");
+    v8.setFlagsFromString("--expose-gc");
+    const collect = vm.runInNewContext("gc");
+    const binding = module.createRequire(import.meta.url)(workerData.node);
+    const external = async () => {
+      for (let i = 0; i < 3; ++i) {
+        collect();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return binding.externalMemoryForTests();
+    };
+    const before = await external();
+    const held = [0, 1].map(() => new GitRepository({ root: workerData.root, env: workerData.env }));
+    for (const repository of held) {
+      repository.configSync();
+    }
+    parentPort.postMessage((await external()) - before);
+    setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({
       cachePath: workerData.cachePath,

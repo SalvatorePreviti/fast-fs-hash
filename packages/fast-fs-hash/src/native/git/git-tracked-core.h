@@ -153,7 +153,7 @@ namespace fast_fs_hash {
         std::vector<std::string_view>(specs.attributes().begin(), specs.attributes().end()),
         tree
       );
-      specs.judge(*values, top, repository.system().attributesUnknown);
+      specs.judge(*values, top);
     }
     std::optional<GitPathspecEntries> asked;
     if (pathspecs != nullptr) {

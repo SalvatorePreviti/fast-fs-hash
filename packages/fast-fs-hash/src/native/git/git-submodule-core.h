@@ -57,7 +57,7 @@ namespace fast_fs_hash {
     own.refStorage.reset();
     GitRepository repository(path, std::move(own), true);
     const std::shared_ptr<const GitSettings> settings = repository.open(GitConfigFiles::FORMAT);
-    return settings != nullptr && settings->opens() && git_head_(*settings, head);
+    return settings != nullptr && settings->opens() && git_head_(*settings, repository.revalidate, head);
   }
 
   /** What git passes over of a submodule's changes (--ignore-submodules), each value also what those before it do. */
