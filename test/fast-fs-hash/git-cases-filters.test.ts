@@ -1132,6 +1132,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await asked(off), "off, cleared").toEqual(none);
     const byDefault = new GitRepository({ root, env, filters: undefined });
     expect(await asked(byDefault), "by default").toEqual([["clean"], "", "", 3]);
+    expect(await asked(off), "off, beside one that started them").toEqual(none);
   });
 
   it("finds the filter in every home of git's config, and sees it change on a kept object", async () => {

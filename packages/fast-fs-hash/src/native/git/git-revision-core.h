@@ -48,7 +48,7 @@ namespace fast_fs_hash {
       repository_(repository),
       opened_(opened),
       objects_(*opened.store),
-      refs_(*opened.settings),
+      refs_(*opened.settings, repository.revalidate),
       commits_(
         *opened.store,
         {.grafts = opened.grafts,

@@ -120,9 +120,10 @@ namespace fast_fs_hash {
     return status || side == GitDiffSide::WORK_TREE ? settings.top : settings.startedIn();
   }
 
-  /** HEAD's commit in hex into `oid`, empty before the first one; false where only git can tell. */
-  inline bool git_head_(const GitSettings & settings, std::string & oid) {
-    GitRefStore refs(settings);
+  /** HEAD's commit in hex into `oid`, empty before the first one, for a call that `revalidate`s or not; false where
+   *  only git can tell. */
+  inline bool git_head_(const GitSettings & settings, bool revalidate, std::string & oid) {
+    GitRefStore refs(settings, revalidate);
     GitResolvedRef head = refs.resolve("HEAD");
     if (refs.failed() || (head.kind == GitRefValue::Kind::ABSENT && !settings.refs && !settings.reftable)) {
       return false;
@@ -138,7 +139,7 @@ namespace fast_fs_hash {
     const bool named = !options.from.empty();
     const bool two = options.side == GitDiffSide::REVISION;
     if (!named) {
-      if (!git_head_(*objects.settings, options.from)) {
+      if (!git_head_(*objects.settings, repository.revalidate, options.from)) {
         return false;
       }
       options.fromNothing = options.side == GitDiffSide::INDEX && !options.mergeBase;  // git fails on a merge base
@@ -177,7 +178,7 @@ namespace fast_fs_hash {
       return true;
     }
     std::string other = options.to;
-    if (!two && !git_head_(settings, other)) {
+    if (!two && !git_head_(settings, repository.revalidate, other)) {
       return false;
     }
     uint32_t left = 0;

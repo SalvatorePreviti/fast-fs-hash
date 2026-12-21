@@ -676,11 +676,11 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `log(options?)`            | `git log --format=%H`                                | the commits' ids                                        |
 | `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
 
-Make one object per repository and keep it: the first call finds the repository and reads its config, later ones only
+Make one object per repository and keep it, or make more: objects asked the same `root` with the same environment share one state in the process, in any thread, each with its own `revalidate` and `filters`. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
 `isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
-calls may run at once. `clear()` forgets everything, the environment and the `git` found on its `PATH` too.
+calls may run at once. `clear()` forgets everything, for every object sharing its state, the environment and the `git` found on its `PATH` too.
 
 What an object keeps (the config, the parsed index, the ignore rules of each folder asked about, the commits read) is
 counted in the memory V8 is told of, so the GC sees its weight. `dispose()` (or `using`, through `Symbol.dispose`)
@@ -698,8 +698,9 @@ directory and top), from any folder in it or any environment, shares them. After
 object still holds stay counted until it lets them go: at its next `isIgnored()`, `status()` or `untracked()` call,
 which reads them again, or its `dispose()`.
 
-With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; the ignore files
-are read again after a `clear()` of any object on the same work tree too:
+With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; it takes what an
+object sharing its state read since, never older, and the ignore files are read again after a `clear()` of any object
+on the same work tree too:
 
 ```ts
 const moment = new GitRepository({ root: "/repo", revalidate: false });

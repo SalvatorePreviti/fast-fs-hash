@@ -151,7 +151,7 @@ namespace fast_fs_hash {
       return std::nullopt;
     }
     if (homes->shared != shared && homes->shared != commonDir) [[unlikely]] {  // its commondir leads elsewhere
-      GitRefStore own(settings, *homes);
+      GitRefStore own(settings, *homes, store.headKept());
       git_worktree_head_(own, std::move(*homes), tree);
       told = told && !own.failed();
       return tree;
@@ -180,7 +180,7 @@ namespace fast_fs_hash {
     }
     GitRefHomes homes = std::move(*listedMain);
     const std::string shared = homes.shared;
-    GitRefStore store(*settings, homes);
+    GitRefStore store(*settings, homes, repository.revalidate);
     std::vector<GitWorktree> trees(1);
     GitWorktree & main = trees.front();
     main.path = commonDir;

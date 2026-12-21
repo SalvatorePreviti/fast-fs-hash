@@ -572,7 +572,9 @@ describe("a history cut or changed", () => {
 
   it("follows core.commitGraph at once, or not revalidated only after clear()", () => {
     const dir = cut([], "a commit-graph").dir;
-    const moment = new GitRepository({ root: dir, env: git.env, revalidate: false });
+    // Asked from a folder below the top: a state of its own, not the one the revalidating objects publish to
+    mkdirSync(join(dir, "below"));
+    const moment = new GitRepository({ root: join(dir, "below"), env: git.env, revalidate: false });
     const all = git.lines(dir, "rev-list", "b3");
     expect([git.open(dir), moment].map((repository) => repository.logSync({ from: "b3" }))).toEqual([all, all]);
     git.run(dir, ["config", "core.commitGraph", "false"]);

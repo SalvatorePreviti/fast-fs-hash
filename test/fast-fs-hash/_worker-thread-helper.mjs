@@ -55,6 +55,11 @@ if (!isMainThread && parentPort && workerData) {
     }
     parentPort.postMessage(read);
     setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "git-config") {
+    // A config value read by a revalidating object on a path the parent keeps too, then held until terminated.
+    const repository = new GitRepository({ root: workerData.root, env: workerData.env });
+    parentPort.postMessage(repository.configSync()?.find(([key]) => key === workerData.key)?.[1]);
+    setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "git-told") {
     // What this thread's V8 is told of one walk of a repository: what its objects store keeps, kept by another thread
     // Read with the garbage collected, as the answer's own buffer is told of too

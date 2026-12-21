@@ -625,7 +625,7 @@ namespace fast_fs_hash {
         (driver.process ? command == "git-lfs filter-process" || command == "git-lfs filter-process --skip"
                         : command == "git-lfs clean -- %f" || command == "git-lfs clean %f") &&
         this->installed_();
-      if (const auto & programs = this->repository_.env.programs; programs != nullptr) {
+      if (const auto & programs = this->repository_.programs; programs != nullptr) {
         if (programs->get() != nullptr) {
           filter.program = {.command = command, .process = driver.process.has_value(), .required = driver.required};
         } else {

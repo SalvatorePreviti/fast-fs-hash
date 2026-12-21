@@ -1074,10 +1074,11 @@ describe("GitRepository: the ignore rules it keeps", () => {
       const link = `${dir}-link`;
       symlinkSync(dir, link);
       const checking = new GitRepository({ root: dir, env });
-      // As kept through the real path and through a link to it: one copy of each file, one moment per instance
-      const keepers: [GitRepository, string][] = [
-        [new GitRepository({ root: dir, env, revalidate: false }), asked],
-        [new GitRepository({ root: link, env, revalidate: false }), `${link}/in/deep/a.log`],
+      // As kept through the path the revalidating object asks, one state with it, which takes what that one read since,
+      // and through a link to it, a state of its own: one copy of each file, one moment per state
+      const keepers: [GitRepository, string, boolean][] = [
+        [new GitRepository({ root: dir, env, revalidate: false }), asked, true],
+        [new GitRepository({ root: link, env, revalidate: false }), `${link}/in/deep/a.log`, false],
       ];
 
       const seen: (boolean | null)[] = [];
@@ -1093,12 +1094,13 @@ describe("GitRepository: the ignore rules it keeps", () => {
           const others = runGit(dir, ["ls-files", "-z", "-o", "--exclude-standard"], { env }).toString();
           expect(checking.untrackedSync()?.toString(), String(text)).toBe(others);
         }
-        for (const [keeping, path] of keepers) {
+        for (const [keeping, path, shares] of keepers) {
           const label = `${String(text)} from ${path}`;
-          expect(keeping.isIgnoredSync([path]), label).toEqual([seen.at(-1) ?? theirs]);
+          const kept = shares ? theirs : (seen.at(-1) ?? theirs);
+          expect(keeping.isIgnoredSync([path]), label).toEqual([kept]);
           if (!nested) {
             const lists = keeping.untrackedSync()?.toString().split("\0").includes("in/deep/a.log");
-            expect(lists, label).toBe(!(seen.at(-1) ?? theirs));
+            expect(lists, label).toBe(!kept);
           }
         }
         seen.push(theirs);
@@ -1638,7 +1640,8 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       const dir = tree("work-edit").dir;
       const first = new GitRepository({ root: dir, env: ENV });
       const second = new GitRepository({ root: dir, env: ENV });
-      const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
+      // Asked from a folder below the top: a state of its own on the same work tree
+      const kept = new GitRepository({ root: `${dir}/sub`, env: ENV, revalidate: false });
       const ignored = (repository: GitRepository) => repository.isIgnoredSync([`${dir}/sub/x.log`, `${dir}/sub/x.txt`]);
       for (let i = 0; i < 3; ++i) {
         for (const repository of [first, second, kept]) {
@@ -1654,6 +1657,72 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
   },
 );
+
+describe("GitRepository objects on one path and environment: one state in the process", () => {
+  const value = (repository: GitRepository, key = "x.a") =>
+    repository.configSync()?.find(([name]) => name === key)?.[1];
+
+  it("answers a revalidate:false object with what a revalidating one on its path read since, never older", () => {
+    const dir = repo();
+    const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const fresh = new GitRepository({ root: dir, env: ENV });
+    expect([value(kept), kept.isIgnoredSync([`${dir}/x.log`])]).toEqual([undefined, [false]]);
+    git(dir, "config", "x.a", "1");
+    put(`${dir}/.gitignore`, "*.log\n");
+    expect([value(kept), kept.isIgnoredSync([`${dir}/x.log`])], "as read").toEqual([undefined, [false]]);
+    expect([value(fresh), fresh.isIgnoredSync([`${dir}/x.log`])]).toEqual(["1", [true]]);
+    expect([value(kept), kept.isIgnoredSync([`${dir}/x.log`])], "as the other read since").toEqual(["1", [true]]);
+  });
+
+  it("forgets at clear() of one object for every object on its path and environment, revalidate:false ones too", () => {
+    const dir = repo();
+    const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const other = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    expect([value(kept), value(other)]).toEqual([undefined, undefined]);
+    git(dir, "config", "x.a", "1");
+    other.clear();
+    expect([value(kept), value(other)]).toEqual(["1", "1"]);
+  });
+
+  it("keeps for the other object what one let go at dispose(), and reads again once all let go", () => {
+    const dir = repo();
+    const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const other = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    expect([value(kept), value(other)]).toEqual([undefined, undefined]);
+    git(dir, "config", "x.a", "1");
+    other.dispose();
+    expect(value(kept), "kept as read").toBeUndefined();
+    kept.dispose();
+    expect(value(new GitRepository({ root: dir, env: ENV, revalidate: false })), "read again").toBe("1");
+  });
+
+  it("answers by each environment for objects on one path in two", () => {
+    const dir = repo();
+    put(`${dir}-global`, "[x]\n\tb = 1\n");
+    const plain = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const global = new GitRepository({
+      root: dir,
+      env: { ...ENV, GIT_CONFIG_GLOBAL: `${dir}-global` },
+      revalidate: false,
+    });
+    expect([value(plain, "x.b"), value(global, "x.b"), value(plain, "x.b")]).toEqual([undefined, "1", undefined]);
+  });
+
+  it("is one for a worker thread and the main thread, and outlives the worker", async () => {
+    const dir = repo();
+    const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    expect(value(kept)).toBeUndefined();
+    git(dir, "config", "x.a", "1");
+    const workerData = { mode: "git-config", root: dir, env: ENV, key: "x.a" };
+    const worker = new Worker(new URL("./_worker-thread-helper.mjs", import.meta.url), { workerData });
+    onTestFinished(() => void worker.terminate());
+    expect(await once(worker, "message"), "the worker's, revalidating").toEqual(["1"]);
+    expect(value(kept), "as the worker read since").toBe("1");
+    expect(await worker.terminate()).toBe(1);
+    git(dir, "config", "x.a", "2");
+    expect([value(kept), kept.infoSync()?.top]).toEqual(["1", dir]);
+  });
+});
 
 describe("GitRepository.dispose", () => {
   const DISPOSED = /^GitRepository is disposed$/;
@@ -1762,6 +1831,23 @@ describe("GitRepository: the memory it tells the GC of", () => {
     const dir = repo();
     put(`${dir}/.git/config`, configOf(dir, "v"));
     await told(dir, (repository) => repository.configSync(), COUNT * 100);
+  });
+
+  it("tells once of the settings two objects on one path and environment keep, gives them back with the last", async () => {
+    const dir = repo();
+    put(`${dir}/.git/config`, configOf(dir, "v"));
+    const before = await external();
+    const first = new GitRepository({ root: dir, env: ENV });
+    first.configSync();
+    const one = await external();
+    expect(one - before, "told when kept").toBeGreaterThanOrEqual(COUNT * 100);
+    const second = new GitRepository({ root: dir, env: ENV });
+    second.configSync();
+    near(await external(), one, "the second's");
+    first.dispose();
+    near(await external(), one, "the other holds them");
+    second.dispose();
+    near(await external(), before, "given back with the last");
   });
 
   it("tells of one copy of a config read again as it is rewritten", async () => {
@@ -1943,7 +2029,8 @@ describe("GitRepository: the memory it tells the GC of", () => {
     };
     const before = await external();
     const first = new GitRepository({ root: dir, env: ENV });
-    const idle = new GitRepository({ root: dir, env: ENV });
+    // Asked from a folder below the top: a state of its own on the same work tree
+    const idle = new GitRepository({ root: `${dir}/${folders[0]}`, env: ENV });
     for (let i = 0; i < 3; ++i) {
       ask(first);
       ask(idle);

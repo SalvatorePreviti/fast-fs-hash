@@ -16,6 +16,7 @@
 #include "git/git-reftable-core.h"
 #include "io/path-spelling.h"
 
+#include <compare>
 #include <algorithm>
 #include <cerrno>
 #include <cstddef>
@@ -91,6 +92,8 @@ namespace fast_fs_hash {
     bool noglob = false;
     bool icase = false;
     bool refused = false;  // git fails where it reads one
+
+    auto operator<=>(const GitPathspecEnv &) const = default;
   };
 
   /** The environment git finds its config by, as the caller's thread sees it. */
@@ -130,8 +133,9 @@ namespace fast_fs_hash {
     std::optional<std::string> timeZone;  // TZ
     std::optional<std::string> characters;  // the locale LC_ALL, LC_CTYPE or LANG names; none: they are unset or empty
     std::optional<std::string> dateNow;  // GIT_TEST_DATE_NOW: the time a date counts from
-    std::shared_ptr<GitProgramEnv> programs;  // null: none is started; a submodule's is its repository's
     bool submodule = false;  // of a git started in a submodule
+
+    auto operator<=>(const GitEnv &) const = default;  // a key of GitRepositoryState
   };
 
   /** git's system files for a GitEnv (git_system_files_), each in git's order. */

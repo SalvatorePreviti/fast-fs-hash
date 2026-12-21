@@ -367,7 +367,8 @@ namespace fast_fs_hash {
       if (settings == nullptr || !settings->hasTree()) {
         return false;
       }
-      const bool headRead = !this->options_.onlyAt.empty() && git_head_(*settings, this->diff_.from);
+      const bool headRead =
+        !this->options_.onlyAt.empty() && git_head_(*settings, this->repository_.revalidate, this->diff_.from);
       if (headRead && !this->diff_.from.empty() && this->diff_.from != this->options_.onlyAt) {
         this->elsewhere_ = true;
         return true;
@@ -415,7 +416,7 @@ namespace fast_fs_hash {
         this->pathspecs_.judge(*this->values_, settings->top, this->repository_.system().attributesUnknown);
       }
       if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
-                           : headRead || git_head_(*settings, this->diff_.from))) {
+                           : headRead || git_head_(*settings, this->repository_.revalidate, this->diff_.from))) {
         return false;
       }
       this->programs_.emplace(this->repository_, *settings, false);
@@ -721,11 +722,17 @@ namespace fast_fs_hash {
       NOTHING,  // git fails on it, or only git can tell
     };
 
-    /** `path`: its folder; `commit`: the index's, in hex; `intended`: by git add --intent-to-add. `env` outlives it. */
+    /** `holder`: the repository it is in, which outlives it; `path`: its folder; `commit`: the index's, in hex;
+     *  `intended`: by git add --intent-to-add. */
     GitSubmoduleLook(
-      const GitEnv & env, std::string path, std::string commit, bool intended, const GitSubmoduleAsk & ask
+      const GitRepository & holder, std::string path, std::string commit, bool intended, const GitSubmoduleAsk & ask
     ) :
-      env_(env), path_(std::move(path)), commit_(std::move(commit)), intended_(intended), ask_(ask) {}
+      env_(holder.env),
+      programs_(holder.programs),
+      path_(std::move(path)),
+      commit_(std::move(commit)),
+      intended_(intended),
+      ask_(ask) {}
 
     /** `above`: what GitStatusFolders says of the folder that holds it. */
     Told start(uint8_t above) {
@@ -763,7 +770,8 @@ namespace fast_fs_hash {
       if (real.empty()) {
         return nullptr;
       }
-      GitRepository & repository = this->repository_.emplace(real, git_submodule_env_(this->env_), true);
+      GitRepository & repository =
+        this->repository_.emplace(real, git_submodule_env_(this->env_), true, this->programs_);
       this->options_.untracked = GIT_UNTRACKED_NO;
       // git diff looks inside only at the index's commit (match_stat_with_submodule), and resolve_gitlink_ref reads
       // HEAD without GIT_REFERENCE_BACKEND, which the status it starts there takes
@@ -822,6 +830,7 @@ namespace fast_fs_hash {
     bool dirty_() const noexcept { return this->ask_.ignore != GitSubmoduleIgnore::DIRTY; }
 
     const GitEnv & env_;  // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members): of the repository that holds it
+    const std::shared_ptr<GitProgramEnv> programs_;  // the submodule's, its holder's
     std::string path_;
     std::string commit_;
     bool intended_;
@@ -910,7 +919,7 @@ namespace fast_fs_hash {
       std::string commit;
       git_append_hex_(commit, entry.oid, this->objects_.oidSize);
       look = std::make_unique<GitSubmoduleLook>(
-        this->repository_.env, std::move(path), std::move(commit), entry.intended(), ask
+        this->repository_, std::move(path), std::move(commit), entry.intended(), ask
       );
       const GitSubmoduleLook::Told told = look->start(above);
       if (told == GitSubmoduleLook::Told::INSIDE) {
@@ -950,7 +959,7 @@ namespace fast_fs_hash {
       return GIT_STATUS_UNKNOWN;
     }
     GitSubmoduleLook look(
-      repository.env,
+      repository,
       path,
       std::move(commit),
       intended,

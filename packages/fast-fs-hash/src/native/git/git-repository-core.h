@@ -32,7 +32,7 @@ namespace fast_fs_hash {
       return true;
     }
     GitFileStamp none = repository.unreplacing();
-    const bool read = GitRefStore(settings).replacements(*repository.env.replaceBase, out, none);
+    const bool read = GitRefStore(settings, repository.revalidate).replacements(*repository.env.replaceBase, out, none);
     repository.unreplacing(none);
     if (read && out.empty()) {
       return true;
