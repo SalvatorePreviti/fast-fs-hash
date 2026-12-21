@@ -1064,6 +1064,22 @@ describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open w
     });
   });
 
+  it("counts a link led to a file no one may read, before a program is asked of an added file", async () => {
+    const made = (dir: string) => {
+      symlinkSync("one", join(dir, "link"));
+      cases.git(dir, "add", "link");
+      cases.git(dir, "commit", "-qm", "a link");
+      cases.git(dir, "config", "filter.x.clean", "cat");
+      rmSync(join(dir, "link"));
+      symlinkSync("a", join(dir, "link"));
+      cases.puts(dir, { a: "untracked\n", "z.x": "z\n" });
+      cases.git(dir, "add", "--intent-to-add", "z.x");
+    };
+    await locked({ ".gitattributes": "*.x filter=x\n" }, made, async (dir) => {
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\tlink\x001\t0\tz.x\0");
+    });
+  });
+
   it.each<[string, (dir: string) => void]>([
     ["racy", racy],
     ["of another stat", (dir) => utimesSync(join(dir, "a"), 1, 1)],
