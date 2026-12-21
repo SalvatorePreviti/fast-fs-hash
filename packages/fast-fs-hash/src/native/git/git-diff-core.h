@@ -64,6 +64,7 @@ namespace fast_fs_hash {
     bool orderUnread = false;  // diff.orderFile names a file git fails to read, once a change is listed
     bool countsDefault = true;  // diff.algorithm myers or default, the system file known
     std::optional<uint64_t> bigFile;  // GitConfig's bigFileThreshold
+    int maxTreeDepth = 0;  // GitConfig's
     bool indentHeuristic = true;
     GitDiffSubmodule submodule = GitDiffSubmodule::SHORT;
     bool unread = false;  // git fails at the first content it reads, of a file or of a blob: at a `filter.*` value
@@ -821,7 +822,7 @@ namespace fast_fs_hash {
     if (settings == nullptr) {
       return std::nullopt;
     }
-    GitDiffConfig config{.bigFile = settings->config.bigFileThreshold};
+    GitDiffConfig config{.bigFile = settings->config.bigFileThreshold, .maxTreeDepth = settings->config.maxTreeDepth};
     bool myers = true;
     const std::string & folder = git_diff_folder_(*settings, side, false);
     GitOrderFile order;

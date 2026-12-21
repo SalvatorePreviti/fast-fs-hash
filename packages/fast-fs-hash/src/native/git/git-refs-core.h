@@ -124,7 +124,7 @@ namespace fast_fs_hash {
       composer_(settings.config.precomposeUnicode),
       hexSize_(settings.oidSize() * 2),
       reftable_(settings.reftable),
-      foldsCase_(settings.config.ignoreCase != 0),
+      foldsCase_(settings.refsFold),
       failed_(this->homes_.shared.empty()) {}
 
     /** Whether a file could not be read since renew(), or holds what git refuses or only a later one may know. */
@@ -693,7 +693,7 @@ namespace fast_fs_hash {
     GitNameComposer composer_;
     size_t hexSize_;
     bool reftable_;
-    bool foldsCase_;  // core.ignoreCase is not false
+    bool foldsCase_;  // GitSettings::refsFold
     bool failed_ = false;
     bool nested_ = false;  // nest_() has answered
     std::array<Rule, 6> rules_{

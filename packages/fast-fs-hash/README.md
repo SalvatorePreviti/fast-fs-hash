@@ -746,9 +746,11 @@ There is no answer where
 
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
 environment's entries alone, so what is wrong with the user's goes unseen there: a value git refuses in the user's, the
-system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository (all but `config`) die, gets an
-answer from them, as judging it would read those files on every call; `config({ local: true })` reads what those
-files include too. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
+system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the
+repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
+them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
+`config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
+where git config fails on a line there that does not parse. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
 nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
 replaced.
 
