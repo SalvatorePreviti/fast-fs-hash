@@ -187,6 +187,35 @@ namespace fast_fs_hash {
     GitConfigEntries entries_;
   };
 
+  /** Whether git, started in `root`, goes into the repository found at `folder` (setup.c ensure_valid_ownership): it,
+   *  its `.git` and the `gitDir` a `.git` file names are the user's, or safe.directory names it; `treeless` (the
+   *  folder is the git directory) needs safe.bareRepository too. `config` is called only where the owners fall short.
+   */
+  template <typename MakeConfig>
+  inline bool git_safe_repository_(
+    const GitEnv & env,
+    const std::string & folder,
+    const GitFileStamp & known,
+    const std::string & dotGit,
+    const GitFileStamp & entry,
+    const std::string & gitDir,
+    bool treeless,
+    const std::string & root,
+    MakeConfig && config
+  ) {
+    const std::optional<bool> other = git_config_truth_(env.otherOwner);
+    if (!other) {
+      return false;
+    }
+    const bool own = !*other && git_is_own_(folder, env, known) &&
+      (treeless || (git_is_own_(dotGit, env, entry) && (entry.folder() || git_is_own_(git_realpath_(gitDir), env))));
+    if (own && !treeless) [[likely]] {
+      return true;
+    }
+    GitSafeConfig safe = config();
+    return (!treeless || safe.takesBare(folder)) && (own || safe.names(folder, root));
+  }
+
 }  // namespace fast_fs_hash
 
 #endif

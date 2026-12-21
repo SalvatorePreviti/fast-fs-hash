@@ -60,6 +60,8 @@ export function gitEnv(env: GitVariables): NativeGitEnv {
     path: env.PATH ?? null,
     developerDir: env.DEVELOPER_DIR ?? "",
     ceilings: env.GIT_CEILING_DIRECTORIES ?? "",
+    otherOwner: env.GIT_TEST_ASSUME_DIFFERENT_OWNER ?? "",
+    sudoUser: env.SUDO_UID ?? "",
     config: configOf(env),
   };
 }
@@ -91,8 +93,6 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
   const alternates = env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
   const sameName = env.GIT_BASENAME_FACTOR;
   const dateNow = env.GIT_TEST_DATE_NOW;
-  const otherOwner = env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
-  const sudoUser = env.SUDO_UID;
   const graftFile = env.GIT_GRAFT_FILE;
   const shallowFile = env.GIT_SHALLOW_FILE;
   const noReplace = env.GIT_NO_REPLACE_OBJECTS;
@@ -100,8 +100,7 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
   const pathspecs = pathspecsOf(env);
   const attrSource = env.GIT_ATTR_SOURCE;
   const places = commonDir ?? configFile ?? refStorage ?? objects ?? alternates ?? graftFile ?? shallowFile;
-  const set =
-    places ?? sameName ?? noReplace ?? replaceBase ?? pathspecs ?? attrSource ?? dateNow ?? otherOwner ?? sudoUser;
+  const set = places ?? sameName ?? noReplace ?? replaceBase ?? pathspecs ?? attrSource ?? dateNow;
   return set === undefined
     ? undefined
     : {
@@ -117,8 +116,6 @@ function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
         pathspecs,
         attrSource,
         dateNow,
-        otherOwner,
-        sudoUser,
       };
 }
 

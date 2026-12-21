@@ -171,11 +171,11 @@ describe("GIT_CEILING_DIRECTORIES", () => {
     );
   });
 
-  it("keeps the rules above a ceiling from a repository, where a watcher applies them", () => {
+  it("keeps the rules above a ceiling from a repository and a watcher, as git", () => {
     const env = envOf(TOP);
     const watcher = new Watcher({ paths: DEEP, env });
     try {
-      expect(watcher.isIgnored(`${DEEP}/x.log`, false)).toBe(true);
+      expect(watcher.isIgnored(`${DEEP}/x.log`, false)).toBe(false);
     } finally {
       void watcher.close();
     }

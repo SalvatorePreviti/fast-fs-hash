@@ -313,9 +313,7 @@ namespace fast_fs_hash {
       this->told = history.open(repository, command) && this->query(history, this->bytes);
     }
 
-    Napi::Value result(Napi::Env env) const {
-      return this->told ? Napi::Buffer<char>::Copy(env, this->bytes.data(), this->bytes.size()) : env.Null();
-    }
+    Napi::Value result(Napi::Env env) { return this->told ? git_bytes_to_js_(env, this->bytes) : env.Null(); }
 
     GitHistoryQuery query;
     std::string bytes;
@@ -375,7 +373,7 @@ namespace fast_fs_hash {
         // No one else has the bytes, which the store did not keep
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         auto * const own = const_cast<uint8_t *>(part.bytes.get());
-        if (part.size <= ROOM_MAX) {  // node gives memory of ours back in a later tick alone
+        if (part.size <= GIT_COPY_MAX) {
           all.Set(i, Napi::Buffer<uint8_t>::Copy(env, own, part.size));
           continue;
         }
@@ -396,7 +394,7 @@ namespace fast_fs_hash {
     /** The memory of the parts filled: each has twice that of the one before, up to the most, so that no list of names
      *  asks for more at once. */
     static constexpr size_t ROOM_MIN = size_t{64} << 10;
-    static constexpr size_t ROOM_MAX = size_t{64} << 20;
+    static constexpr size_t ROOM_MAX = GIT_COPY_MAX;
 
     /** Puts `line`, `bytes` and `end` after what the part being filled has, or in a new one; false without memory. */
     bool put_(std::string_view line, std::string_view bytes, std::string_view end) {

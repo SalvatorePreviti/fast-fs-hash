@@ -757,7 +757,7 @@ namespace fast_fs_hash {
         if (!this->ignore_->takeTop(top, settings.place->commonDir, settings.config, from)) {
           return false;
         }
-        this->ignore_->folderFrames(top, frames);
+        this->ignore_->folderFrames(top, top.size(), top.size(), frames);
         if (!this->indexRules_(top, 0, frames)) {
           return false;
         }

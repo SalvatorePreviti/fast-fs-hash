@@ -184,10 +184,12 @@ export interface WatchOptions {
   gitignore?: boolean | undefined;
 
   /**
-   * The environment git's config is found by for {@link WatchOptions.gitignore}, read as the watcher is made: `HOME`
-   * (on Windows, unset, `USERPROFILE`), `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
-   * `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT` with the keys and values it counts, `GIT_CONFIG_PARAMETERS`,
-   * `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` (whose `git`'s system files are read).
+   * The environment git's config is found by for {@link WatchOptions.gitignore}, and where git finds the work trees
+   * for it, {@link WatchOptions.waitForGit}, {@link WatchOptions.gitState} and {@link WatchOptions.gitTracked}, read
+   * as the watcher is made: `HOME` (on Windows, unset, `USERPROFILE`), `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`,
+   * `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT` with the keys and values it counts,
+   * `GIT_CONFIG_PARAMETERS`, `GIT_ATTR_NOSYSTEM`, `PATH` and `DEVELOPER_DIR` (whose `git`'s system files are read),
+   * `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM`, `SUDO_UID` and `GIT_TEST_ASSUME_DIFFERENT_OWNER`.
    * It replaces `process.env` whole, names matched exactly. Default the calling thread's `process.env`.
    */
   env?: Readonly<Record<string, string | undefined>> | undefined;

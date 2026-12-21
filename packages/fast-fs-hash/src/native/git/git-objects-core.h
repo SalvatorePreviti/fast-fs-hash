@@ -32,7 +32,6 @@
 namespace fast_fs_hash {
 
   inline constexpr size_t GIT_OID_MAX = 32;
-  inline constexpr size_t GIT_LIST_MAX = size_t{512} << 20;  // of what a list of names holds in memory
   inline constexpr size_t GIT_TREE_DEPTH_MAX =
     2048;  // core.maxTreeDepth's default: git fails on a path in more folders
   inline constexpr size_t GIT_CHAIN_MAX = 10000;  // a delta or tag chain past this is a cycle: pack.depth ends at 4095

@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { GitCases } from "./_git-cases";
+import { diffArgs, GitCases } from "./_git-cases";
+import { hashGit } from "./_run-git";
 import { writeSparse, zeroBlob } from "./_sparse-file";
 
 const cases = new GitCases("git-large-files");
@@ -14,7 +17,36 @@ afterAll(() => cases.clean());
 const putZeros = (dir: string, name: string, head: string, mib: number) =>
   writeSparse(`${dir}/${name}`, head.length + mib * MiB, head);
 
+/** A tree whose recursive listing doubles at each of 14 levels, two folders over one tree, down to a blob of `text`
+ *  under a name of 33,000 bytes: 2^14 files, a list past 512 MiB, from 16 small objects. */
+function doubling(dir: string, text: string): string {
+  let tree = cases.gitIn(dir, `100644 blob ${cases.blob(dir, text)}\t${"n".repeat(33_000)}\n`, "mktree");
+  for (let level = 0; level < 14; ++level) {
+    tree = cases.gitIn(dir, `040000 tree ${tree}\ta\n040000 tree ${tree}\tb\n`, "mktree");
+  }
+  return tree;
+}
+
+/** What {@link hashGit} gives of the same bytes; null for none. */
+const digest = (bytes: Buffer | null) =>
+  bytes && { hash: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
+
 describe("GitRepository over files past 512 MiB, as git", { timeout: 60_000 }, () => {
+  it("lists a tree and the changes of two trees past 512 MiB, raw and counted", async () => {
+    const dir = cases.init();
+    const [from, to] = [doubling(dir, "x\n"), doubling(dir, "y\n")];
+    const listed = await hashGit(dir, ["ls-tree", "--full-tree", "-z", "-r", to], cases.env);
+    expect(listed.bytes).toBeGreaterThan(512 * MiB);
+    expect(digest(await cases.repository(dir).tree(to, { recursive: true }))).toEqual(listed);
+    for (const format of ["raw", "numstat"] as const) {
+      // raw streams the changes to the answer; numstat collects them first, then counts their lines
+      const options = { from, to, format };
+      const changed = await hashGit(dir, diffArgs(options), cases.env);
+      expect(changed.bytes, format).toBeGreaterThan(512 * MiB);
+      expect(digest(await cases.repository(dir).diff(options)), format).toEqual(changed);
+    }
+  });
+
   it("counts the lines of files past 512 MiB under a diff attribute, and takes them for binary without one", async () => {
     const dir = cases.repo({ ".gitattributes": "big diff\n" });
     for (const head of ["a\nline\n", "b\nline\n"]) {

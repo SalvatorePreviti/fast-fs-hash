@@ -261,6 +261,7 @@ namespace fast_fs_hash {
     const Napi::Value waitForGit = cfg.Get("waitForGit");
     const Napi::Value gitState = cfg.Get("gitState");
     const Napi::Value gitTracked = cfg.Get("gitTracked");
+    const Napi::Value gitEnv = cfg.Get("git");
     const Napi::Value pollIntervalMs = cfg.Get("pollIntervalMs");
     const Napi::Value debounceMs = cfg.Get("debounceMs");
     const Napi::Value maxDebounceMs = cfg.Get("maxDebounceMs");
@@ -273,6 +274,7 @@ namespace fast_fs_hash {
     const Napi::Value snapshotKey = cfg.Get("snapshotKey");
     std::vector<std::string> rootPaths = watch_read_path_array_(roots);
     std::shared_ptr<const std::unordered_set<std::string>> members = watch_members_(files);
+    GitEnv git = gitEnv.IsObject() ? git_env_from_js(gitEnv.As<Napi::Object>()) : GitEnv();
     if (env.IsExceptionPending()) [[unlikely]] {
       return env.Undefined();
     }
@@ -290,7 +292,8 @@ namespace fast_fs_hash {
       arg_true_(directories),
       arg_true_(waitForGit),
       arg_true_(gitState),
-      arg_true_(gitTracked)
+      arg_true_(gitTracked),
+      std::move(git)
     );
     watcher->setDelivery(
       watch_read_u32_(pollIntervalMs, WATCH_DEFAULT_POLL_INTERVAL_MS),

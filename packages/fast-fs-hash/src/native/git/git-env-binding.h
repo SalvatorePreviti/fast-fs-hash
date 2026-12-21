@@ -101,6 +101,8 @@ namespace fast_fs_hash {
       .timeZone = given(value.Get("timeZone")),
       .characters = given(value.Get("characters")),
     };
+    env.otherOwner = str(value.Get("otherOwner"));
+    env.sudoUser = str(value.Get("sudoUser"));
     if (const Napi::Value set = value.Get("rare"); set.IsObject()) {
       const auto rare = set.As<Napi::Object>();
       env.commonDir = place(rare.Get("commonDir"));
@@ -112,8 +114,6 @@ namespace fast_fs_hash {
         env.sameName = std::strtol(factor->c_str(), nullptr, 10);
       }
       env.dateNow = given(rare.Get("dateNow"));
-      env.otherOwner = str(rare.Get("otherOwner"));
-      env.sudoUser = str(rare.Get("sudoUser"));
       env.graftFile = place(rare.Get("graftFile"));
       env.shallowFile = place(rare.Get("shallowFile"));
       env.attrSource = given(rare.Get("attrSource"));

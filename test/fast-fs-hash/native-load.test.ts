@@ -153,6 +153,7 @@ describe("calling the native addon with arguments of other shapes than its JavaS
       waitForGit: false,
       gitState: false,
       gitTracked: false,
+      git: null,
       since: undefined,
       snapshot: undefined,
       snapshotKey: "",

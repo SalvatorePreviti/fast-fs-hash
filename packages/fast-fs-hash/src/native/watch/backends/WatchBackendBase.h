@@ -131,6 +131,7 @@ namespace fast_fs_hash {
       IgnoreBases bases;
       std::vector<GitFrame> git;
       std::string gitFolder;  // the entry folder `git` was read for (an entry's siblings reuse it)
+      size_t gitRoot = 0;  // the length of the root git starts in for it
       uint64_t gitOf = 0;  // the cache `git` came from, by id: 0 none
     };
 
@@ -158,10 +159,15 @@ namespace fast_fs_hash {
         return context;
       }
       const size_t slash = watch_parent_folder_len(abs);
-      if (context.gitOf != ign.git->id() || context.gitFolder.compare(0, std::string::npos, abs, 0, slash) != 0) {
+      const size_t root = std::max<size_t>(context.bases.at.back() - 1, 1);  // the innermost root's; POSIX `/` 1
+      if (
+        context.gitOf != ign.git->id() || context.gitRoot != root ||
+        context.gitFolder.compare(0, std::string::npos, abs, 0, slash) != 0
+      ) {
         context.gitFolder.assign(abs, 0, slash);
         context.gitOf = ign.git->id();
-        ign.git->folderFrames(context.gitFolder, context.git);
+        context.gitRoot = root;
+        ign.git->folderFrames(abs, slash, root, context.git);
       }
       return context;
     }

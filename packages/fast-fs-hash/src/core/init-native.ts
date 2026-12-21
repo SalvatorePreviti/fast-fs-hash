@@ -61,6 +61,10 @@ export interface NativeGitEnv {
   developerDir: string;
   /** GIT_CEILING_DIRECTORIES; empty when unset. */
   ceilings: string;
+  /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's; empty when unset. */
+  otherOwner: string;
+  /** SUDO_UID: whose repositories root opens beside its own; empty when unset. */
+  sudoUser: string;
   /** GIT_CONFIG_PARAMETERS, then the keys and values GIT_CONFIG_COUNT counts, in turn; `null`: git fails on these;
    *  `undefined`: neither is set. */
   config: readonly string[] | null | undefined;
@@ -111,10 +115,6 @@ export interface NativeGitRareEnv {
   pathspecs: readonly string[] | undefined;
   /** GIT_TEST_DATE_NOW. */
   dateNow: string | undefined;
-  /** GIT_TEST_ASSUME_DIFFERENT_OWNER, a git boolean: every repository is another user's. */
-  otherOwner: string | undefined;
-  /** SUDO_UID: whose repositories root opens beside its own. */
-  sudoUser: string | undefined;
 }
 
 /** Opaque: the native repository `gitRepositoryCreate` makes, which each git call takes first. */
@@ -143,6 +143,8 @@ export interface WatchNativeConfig {
   waitForGit: boolean;
   gitState: boolean;
   gitTracked: boolean;
+  /** The environment waitForGit, gitState and gitTracked find the work trees in; null when none of them is set. */
+  git: NativeGitEnv | null;
   /** Report at start the files modified at or after it (ms since 1970); undefined or not finite: none. */
   since: number | undefined;
   /** A snapshot to restore at start: an absolute path, or its bytes. */

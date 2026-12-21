@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -67,13 +68,42 @@ namespace fast_fs_hash {
     /** False when `path` cannot be opened. */
     bool open(const std::string & path) {
       this->file_ = FfshFile(path.c_str());
-      const int64_t size = this->file_ ? this->file_.fsize() : -1;
-      this->size_ = size < 0 ? 0 : static_cast<uint64_t>(size);
-      this->held_ = 0;
-      return size >= 0;
+      this->size_ = this->held_ = 0;
+      this->stamp_ = GitFileStamp();
+      if (!this->file_) {
+        return false;
+      }
+#ifdef _WIN32
+      // git_stamp_'s fields, of the handle the bytes are read from
+      BY_HANDLE_FILE_INFORMATION info;
+      if (!::GetFileInformationByHandle(reinterpret_cast<HANDLE>(::_get_osfhandle(this->file_.fd)), &info)) {
+        return false;
+      }
+      this->size_ = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+      if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        this->stamp_.present = true;
+        this->stamp_.size = this->size_;
+        this->stamp_.mtime =
+          (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+        this->stamp_.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+      }
+#else
+      struct stat st{};
+      while (::fstat(this->file_.fd, &st) != 0) {
+        if (errno != EINTR) {
+          return false;
+        }
+      }
+      this->size_ = static_cast<uint64_t>(st.st_size);
+      this->stamp_ = git_stamp_of_(st);
+#endif
+      return true;
     }
 
     uint64_t size() const noexcept { return this->size_; }
+
+    /** The stamp of the file open(), the one its bytes are read from: absent for no regular file. */
+    const GitFileStamp & stamp() const noexcept { return this->stamp_; }
 
     /** At least how much each read takes from here on. */
     void ahead(size_t bytes) noexcept { this->ahead_ = bytes; }
@@ -113,6 +143,7 @@ namespace fast_fs_hash {
 
    private:
     FfshFile file_;
+    GitFileStamp stamp_;
     OwnedBuf<char> bytes_;
     size_t ahead_ = 16 * 1024;
     uint64_t size_ = 0;
@@ -143,7 +174,8 @@ namespace fast_fs_hash {
     /** The next questions are of the file as it is now: false when git cannot read it (with none, it holds no ref). */
     bool refresh() { return this->refresh(git_stat_stamp_(this->path_, true)); }
 
-    /** refresh() by the file's stamp, just taken: git_stat_stamp_'s as git opens the file, or a regular file's. */
+    /** refresh() by the file's stamp, just taken: git_stat_stamp_'s as git opens the file, or a regular file's. A file
+     *  read again is then of the stamp of what was opened, which may have replaced the one stamped. */
     bool refresh(const GitFileStamp & stamp) {
       this->refreshed_ = true;
       if (stamp != this->stamp_) {
@@ -155,6 +187,9 @@ namespace fast_fs_hash {
 
     /** False when the file could not be read. */
     bool valid() const noexcept { return this->valid_; }
+
+    /** The stamp of the bytes the answers are of. */
+    const GitFileStamp & stamp() const noexcept { return this->stamp_; }
 
     /** Whether refresh() has run. */
     bool refreshed() const noexcept { return this->refreshed_; }
@@ -314,6 +349,7 @@ namespace fast_fs_hash {
       if (!this->view_.open(this->path_)) {
         return false;
       }
+      this->stamp_ = this->view_.stamp();
       this->end_ = this->view_.size();
       if (this->end_ == 0) {
         return true;

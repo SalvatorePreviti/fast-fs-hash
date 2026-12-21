@@ -84,11 +84,12 @@ namespace fast_fs_hash {
     return out;
   }
 
-  /** The length of the folder holding `path` (absolute, `/`-separated; `/` keeps its slash); 0 for `/` or `X:`.
-   *  Asked only of paths below a root: a share root `//srv/share` would give `//srv`. */
+  /** The length of the folder holding `path` (absolute, `/`-separated; `/` keeps its slash); 0 for a volume's root:
+   *  `/`, `X:` or a share `//srv/share` (watch_is_bare_volume_root), so no walk up goes above one. */
   inline size_t watch_parent_folder_len(std::string_view path) noexcept {
     const size_t slash = path.rfind('/');
-    if (slash == std::string::npos || slash + 1 == path.size()) [[unlikely]] {
+    if (slash == std::string::npos || slash + 1 == path.size() || watch_is_bare_volume_root(path.data(), path.size()))
+      [[unlikely]] {
       return 0;
     }
     return slash == 0 ? 1 : slash;

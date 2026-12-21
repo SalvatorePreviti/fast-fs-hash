@@ -1,6 +1,7 @@
 /** How the tests start git. */
 
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
@@ -112,15 +113,20 @@ const AT_ONCE = 8;
 const line: (() => void)[] = [];
 let running = 0;
 
-/** {@link askGitSync} without waiting for it. */
-export async function askGit(cwd: string, args: readonly string[], run?: GitRun): Promise<GitEnd> {
+/** {@link askGitSync} without waiting for it; `sink`, where given, takes git's stdout as it comes, `out` then empty. */
+export async function askGit(
+  cwd: string,
+  args: readonly string[],
+  run?: GitRun,
+  sink?: (part: Buffer) => void,
+): Promise<GitEnd> {
   if (running < AT_ONCE) {
     ++running;
   } else {
     await new Promise<void>((go) => line.push(go));
   }
   try {
-    return await started(cwd, args, run);
+    return await started(cwd, args, run, sink);
   } finally {
     const next = line.shift(); // takes this one's place
     if (next === undefined) {
@@ -135,6 +141,7 @@ function started(
   cwd: string,
   args: readonly string[],
   { env = process.env, input, limit = LIMIT }: GitRun = {},
+  sink?: (part: Buffer) => void,
 ): Promise<GitEnd> {
   return new Promise((done, failed) => {
     const stdin = stdinOf(input);
@@ -149,7 +156,7 @@ function started(
     }
     const out: Buffer[] = [];
     const said: Buffer[] = [];
-    git.stdout!.on("data", (part: Buffer) => out.push(part));
+    git.stdout!.on("data", sink ?? ((part: Buffer) => out.push(part)));
     git.stderr!.on("data", (part: Buffer) => said.push(part));
     const late = setTimeout(() => {
       git.kill("SIGKILL");
@@ -168,6 +175,25 @@ function started(
       }
     });
   });
+}
+
+/** The sha256 of what `git args` prints in `cwd` and its length, never held whole: of an answer too large for a test to
+ *  keep twice. Throws where git fails, as {@link readGit}. */
+export async function hashGit(
+  cwd: string,
+  args: readonly string[],
+  env: Env = process.env,
+): Promise<{ hash: string; bytes: number }> {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  const { code, said } = await askGit(cwd, args, { env }, (part) => {
+    hash.update(part);
+    bytes += part.length;
+  });
+  if (code !== 0) {
+    throw failure(cwd, args, `exit ${code}: ${said}`);
+  }
+  return { hash: hash.digest("hex"), bytes };
 }
 
 /** What `git args` prints in `cwd`; throws where it fails. */

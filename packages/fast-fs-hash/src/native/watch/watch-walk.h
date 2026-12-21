@@ -141,27 +141,29 @@ namespace fast_fs_hash {
       if (scope.start.isRoot || (scope.roots == nullptr)) {
         first.bases.push_back(static_cast<uint32_t>(start.size() + (start.back() == '/' ? 0 : 1)));
       }
+      this->git = ign.git.get();
       if (
         (scope.roots != nullptr) && scope.roots->size() > 1 &&
-        ((scope.reached != nullptr) || (scope.walked != nullptr) || ign.rootsMoveVerdicts())
+        ((scope.reached != nullptr) || (scope.walked != nullptr) || ign.rootsMoveVerdicts() || this->git != nullptr)
       ) [[unlikely]] {
         const std::vector<std::string> & all = *scope.roots;
         const std::string below = watch_below_prefix(start);
         const auto first = std::ranges::lower_bound(all, below);
         if (first != all.end() && first->starts_with(below)) {
           this->roots = scope.roots;
-          this->stack = ign.rootsMoveVerdicts();
+          this->stack = ign.rootsMoveVerdicts() || this->git != nullptr;  // git starts anew in a root
           this->reached = scope.reached;
           this->walked = scope.walked;
         }
       }
-      this->git = ign.git.get();
       if (this->git != nullptr) {
         this->git->checkTopsFrom(start);
       }
-      const size_t slash = start.rfind('/');
-      if ((this->git != nullptr) && slash != std::string::npos && slash != 0) {
-        this->git->folderFrames(start.substr(0, slash), first.git);  // the start's own files come with its listing
+      const size_t parent = watch_parent_folder_len(start);
+      if ((this->git != nullptr) && parent != 0) {
+        // The start's own files come with its listing; git starts in the innermost root.
+        const size_t root = first.bases.empty() ? parent : std::max<size_t>(first.bases.back() - 1, 1);
+        this->git->folderFrames(start, parent, root, first.git);
       }
     }
 
@@ -184,8 +186,16 @@ namespace fast_fs_hash {
       if (!this->stack) {
         return parent;
       }
-      Set next = this->sets[parent];
+      Set next;
+      next.bases = this->sets[parent].bases;
       next.bases.push_back(static_cast<uint32_t>(child.size() + 1));
+      if (this->git != nullptr) {
+        // The frames above it of the work tree git started in it finds, as its events and isIgnored judge by; its
+        // own files come with its listing.
+        this->git->folderFrames(child, watch_parent_folder_len(child), child.size(), next.git);
+      } else {
+        next.git = this->sets[parent].git;
+      }
       this->sets.push_back(std::move(next));
       return static_cast<uint32_t>(this->sets.size() - 1);
     }
@@ -206,14 +216,16 @@ namespace fast_fs_hash {
       }
       Set next;
       next.git = this->sets[set].git;
-      if (this->git->listed(folder, hasGit, hasGitignore, next.git)) {
+      const std::vector<uint32_t> & bases = this->sets[set].bases;
+      const bool root = !bases.empty() && std::max<size_t>(bases.back(), 2) - 1 == folder.size();  // POSIX `/`: 1
+      if (this->git->listed(folder, hasGit, hasGitignore, next.git, root)) {
         next.bases = this->sets[set].bases;
         this->sets.push_back(std::move(next));
         set = static_cast<uint32_t>(this->sets.size() - 1);
       }
       const Set & baseSet = this->sets[set];
       if (hasGitignore && !baseSet.git.empty()) {
-        const std::string file = folder + "/.gitignore";
+        const std::string file = watch_child_path(folder, ".gitignore");
         if (
           this->ignoreSet->entryIgnored(
             file.c_str(),

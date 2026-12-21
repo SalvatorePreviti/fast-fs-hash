@@ -227,8 +227,8 @@ namespace fast_fs_hash {
       this->scanEvents_.clear();
       bool sameTargets = cfg.members == this->scannedMembers_ && cfg.treeRoots == this->scannedTreeRoots_;
       const bool trees = !cfg.treeRoots->empty();
-      GitIgnoreCache * git = trees && cfg.ignore ? cfg.ignore->git.get() : nullptr;
-      if (git != nullptr) {
+      GitIgnoreCache * git = cfg.ignore ? cfg.ignore->git.get() : nullptr;
+      if (git != nullptr) {  // with no tree too: the work trees of the listed files' folders (waitForGit, gitState)
         std::vector<std::string> governed;  // every tree is walked: the rules a changed file gave are read anew there
         git->checkRuleFiles(*cfg.treeRoots, governed);
       }

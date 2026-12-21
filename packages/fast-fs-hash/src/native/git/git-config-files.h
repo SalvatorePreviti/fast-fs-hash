@@ -14,6 +14,7 @@
 #include "git/git-files.h"
 #include "git/git-ref-rules-core.h"
 #include "git/git-reftable-core.h"
+#include "io/path-spelling.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -1436,7 +1437,7 @@ namespace fast_fs_hash {
   inline void git_top_dirs_(
     const std::string & top, GitReads & reads, std::string & gitDir, std::string & commonDir, bool * oversized = nullptr
   ) {
-    gitDir = top + "/.git";
+    gitDir = watch_child_path(top, ".git");
     // A folder nearly always, which a stat tells in a fraction of an open's time
     if (!reads.entry(gitDir).folder()) {
       gitDir = git_named_dir_(gitDir, reads);
@@ -1643,43 +1644,6 @@ namespace fast_fs_hash {
     if (entries != nullptr && env.config.bare) {
       entries->bare = env.config.bare;
     }
-  }
-
-  /** The work trees a walk finds holding `roots`, sorted: each root's innermost folder with a `.git` (the root itself
-   *  included, `/` never), one per work tree. */
-  inline std::vector<std::string> git_work_tree_tops(const std::vector<std::string> & roots) {
-    std::unordered_map<std::string, std::string> topOf;  // a folder walked: its work tree's top, "" for none
-    std::set<std::string> tops;
-    std::vector<std::string> chain;
-    for (const std::string & root : roots) {
-      std::string folder = root;
-      std::string top;
-      chain.clear();
-      while (folder.size() > 1) {  // a walk takes no top at `/`, as for a walk's ignore rules (GitIgnoreCache)
-        const auto known = topOf.find(folder);
-        if (known != topOf.end()) {
-          top = known->second;
-          break;
-        }
-        chain.push_back(folder);
-        if (git_exists_(folder + "/.git")) {
-          top = folder;
-          break;
-        }
-        const size_t slash = folder.rfind('/');
-        if (slash == std::string::npos) {
-          break;  // a drive (`C:`)
-        }
-        folder.resize(slash);
-      }
-      for (const std::string & walked : chain) {
-        topOf.emplace(walked, top);
-      }
-      if (!top.empty()) {
-        tops.insert(top);
-      }
-    }
-    return {tops.begin(), tops.end()};
   }
 
 }  // namespace fast_fs_hash
