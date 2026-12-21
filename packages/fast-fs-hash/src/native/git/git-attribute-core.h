@@ -431,9 +431,7 @@ namespace fast_fs_hash {
       }
     }
 
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): each caller's top outlives these values (a
-    // local declared before them, or settings a member declared before them holds), so a view costs no copy
-    const std::string & top_;
+    std::string top_;  // its own, so no caller's string has to outlive these values
     bool tree_;  // folders' files are read
     const GitConfig & config_;
     GitInIndex inIndex_;

@@ -1042,7 +1042,7 @@ namespace fast_fs_hash {
     ) {
       return false;
     }
-    // Outlive values, which view them
+    // Outlive values, whose index reader takes the first two by reference
     const GitSettings & settings = *objects.settings;
     const bool indexed = options.side != GitDiffSide::REVISION;
     const bool tree = settings.hasTree();
