@@ -614,7 +614,18 @@ export class GitCases {
 
   async #stateAlone(root: string, path: string, env: Env): Promise<GitFileStatus> {
     const listed = await this.#listed(root, [path], env);
-    return listed === null ? "unknown" : stateOf(path, listed.entries, listed.changes);
+    if (listed === null) {
+      return "unknown";
+    }
+    const state = stateOf(path, listed.entries, listed.changes);
+    return state === "absent" ? onDisk(await this.#inTop(root, path, env)) : state;
+  }
+
+  /** `path` with the top spelled as on disk, where git took it in other letters under core.ignoreCase. */
+  async #inTop(root: string, path: string, env: Env): Promise<string> {
+    const top = String((await this.ask(root, ["rev-parse", "--show-toplevel"], env)) ?? "").trimEnd();
+    const folds = top !== "" && path.slice(0, top.length).toLowerCase() === top.toLowerCase();
+    return folds && (path.length === top.length || path[top.length] === "/") ? top + path.slice(top.length) : path;
   }
 
   /** What git lists of its index for `paths`, and of their changes; null where it fails, as at one path outside. */

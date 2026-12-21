@@ -877,7 +877,8 @@ describe("GitRepository.status", () => {
     const nfd = nfc.normalize("NFD");
     const unicode = repo({ [nfc]: "one\n", "f/g.txt": "one\n" });
     git(unicode, "config", "core.precomposeUnicode", "true");
-    const composed = process.platform === "darwin" ? "clean" : "unknown";
+    // git composes on macOS alone: elsewhere no file on disk has that name
+    const composed = process.platform === "darwin" ? "clean" : "absent";
 
     expect(statuses(unicode, [nfc, nfd, "f"])).toEqual({ [nfc]: "clean", [nfd]: composed, f: "tracked" });
     expect(statuses(unicode, [nfd])).toEqual({ [nfd]: composed });

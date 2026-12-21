@@ -429,7 +429,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     await none({ from: "" });
     await none({ from: cases.git(dir, "rev-parse", "HEAD").replace(/./g, "0") });
     await none({ from: "other^{tree}", mergeBase: true });
-    cases.git(dir, "stash", "push", "-qm", "diff");
+    cases.git(dir, "reset", "-q", "--hard"); // git stash push here ends by SIGSEGV on musl in git 3's formats
     cases.git(dir, "checkout", "-q", "-b", "cross", "main");
     cases.git(dir, "merge", "-q", "-m", "x", "other");
     cases.git(dir, "checkout", "-q", "other");

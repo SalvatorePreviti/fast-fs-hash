@@ -35,11 +35,12 @@
  *              is only observable in a process the test runner does not hold open.
  */
 
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 import { cloneTree, digestFile, FileHashCache, GitRepository, threadPoolTrim, watch } from "fast-fs-hash";
 
-const args = JSON.parse(process.argv[2]);
+// The arguments as JSON: the first one, or else stdin, as Linux takes no argument over 128 KiB
+const args = JSON.parse(process.argv[2] ?? readFileSync(0, "utf8"));
 
 // A run that dies before its test kills this helper (a timeout, an abort) leaves no watcher or lock behind: a forked
 // helper exits once its parent's channel closes. The modes spawned without one end on their own.

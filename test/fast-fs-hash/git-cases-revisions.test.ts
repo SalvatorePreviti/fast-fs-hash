@@ -713,7 +713,13 @@ describe("GitRepository's revisions by a message", () => {
     const found = await expectRevisions(dir, [...revisions, ":/!x", "main^{/}"], env);
     expect(found[0]).toBe(ids.merge);
     const bare = { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG: undefined };
-    expect(cases.repository(dir, bare).resolveSync([":/merge, fix", "main~1^{/body}"])).toEqual([ids.merge, undefined]);
+    const asked = [":/merge, fix", "main~1^{/body}"];
+    if (process.platform === "darwin") {
+      // git with GNU gettext takes the user's own locale there, unknown here
+      expect(cases.repository(dir, bare).resolveSync(asked)).toEqual([ids.merge, undefined]);
+    } else {
+      await expectRevisions(dir, asked, bare);
+    }
   });
 
   it.runIf(isSystems)("finds the youngest commit of HEAD and every ref whose message the expression fits", async () => {
