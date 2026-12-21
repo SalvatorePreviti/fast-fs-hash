@@ -668,6 +668,26 @@ namespace fast_fs_hash {
       return true;  // whatever its type, as git reads it
     }
 
+    /** Whether the side, an object past GIT_LIMIT_START not held, is binary to git by the bytes it looks at first
+     *  (buffer_is_binary): then those alone are read, never the whole. */
+    bool binaryByStart_(const GitDiffRecord & record, bool to, Content content, const GitObject & object) {
+      if (
+        content != Content::AUTO || object.bytes || object.size <= git_limit_(GIT_LIMIT_START) ||
+        !stored_(record, to) || (to ? record.toOwn : record.fromOwn)
+      ) {
+        return false;
+      }
+      GitObject start;
+      {
+        const std::scoped_lock lock(this->store_);
+        if (!this->objects_.store->readStart(to ? record.to : record.from, GitLineDiff::LOOKED_AT, start)) {
+          return false;
+        }
+      }
+      const size_t looked = std::min(start.size, GitLineDiff::LOOKED_AT);
+      return GitLineDiff::isBinary({reinterpret_cast<const char *>(start.bytes.get()), looked}, {});
+    }
+
     /** What git tells a side by: its bytes, or what it knows before it reads them. */
     enum class Judged : uint8_t { READ, BINARY, FAILS };
 
@@ -703,9 +723,10 @@ namespace fast_fs_hash {
       std::string toLine;
       std::string_view from;
       std::string_view to;
+      const bool fromStart = fromJudged == Judged::READ && this->binaryByStart_(record, false, fromContent, item.from);
       if (
         fromJudged == Judged::FAILS ||
-        (fromJudged == Judged::READ && !this->read_(record, false, item.from, fromLine, from))
+        (fromJudged == Judged::READ && !fromStart && !this->read_(record, false, item.from, fromLine, from))
       ) {
         return false;
       }
@@ -715,11 +736,14 @@ namespace fast_fs_hash {
       const auto binary = [](Judged judged, Content content, std::string_view text) {
         return judged == Judged::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
       };
-      const bool fromBinary = binary(fromJudged, fromContent, from);
+      const bool fromBinary = fromStart || binary(fromJudged, fromContent, from);
       const bool toJudgedToo = apart || !fromBinary;
+      const bool toStart =
+        toJudgedToo && toJudged == Judged::READ && this->binaryByStart_(record, true, toContent, item.to);
       if (
         toJudgedToo &&
-        (toJudged == Judged::FAILS || (toJudged == Judged::READ && !this->read_(record, true, item.to, toLine, to)))
+        (toJudged == Judged::FAILS ||
+         (toJudged == Judged::READ && !toStart && !this->read_(record, true, item.to, toLine, to)))
       ) {
         return false;
       }
@@ -733,7 +757,7 @@ namespace fast_fs_hash {
         toLine = std::move(dirty.append("-dirty\n"));
         to = toLine;
       }
-      const bool toBinary = toJudgedToo && binary(toJudged, toContent, to);
+      const bool toBinary = toJudgedToo && (toStart || binary(toJudged, toContent, to));
       record.binary = fromBinary || toBinary;
       // the sides git -p heads no hunk of: binary, or a submodule whose commits it lists
       const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;

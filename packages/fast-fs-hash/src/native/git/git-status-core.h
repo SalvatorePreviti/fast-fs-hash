@@ -72,6 +72,7 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_BLOB_READ = 0;
   inline constexpr uint8_t GIT_BLOB_FAILED = 1;
   inline constexpr uint8_t GIT_BLOB_CR = 2;
+  inline constexpr uint8_t GIT_BLOB_OTHER = 3;
 
   struct GitStatusEntry {
     std::string name;
@@ -451,10 +452,16 @@ namespace fast_fs_hash {
   }
 
   /** The blob id git gives `path`'s content of `size` bytes (a symlink: its target) into `out`: GIT_BLOB_READ, else
-   *  GIT_BLOB_FAILED when it cannot be read as that many bytes (gone, or changed meanwhile) or GIT_BLOB_CR when
-   *  `stopAtCR` and a byte is a CR. */
+   *  GIT_BLOB_FAILED when it cannot be read as that many bytes (gone, or changed meanwhile), GIT_BLOB_CR when
+   *  `stopAtCR` and a byte is a CR, or GIT_BLOB_OTHER, no id made, when a file does not start with `start`. */
   inline uint8_t git_status_blob_id_(
-    const std::string & path, bool link, uint64_t size, bool sha256, bool stopAtCR, uint8_t * out
+    const std::string & path,
+    bool link,
+    uint64_t size,
+    bool sha256,
+    bool stopAtCR,
+    uint8_t * out,
+    std::string_view start = {}
   ) {
     Sha sha(sha256);
     const std::string header = "blob " + std::to_string(size);
@@ -487,6 +494,13 @@ namespace fast_fs_hash {
         }
         if (stopAtCR && std::memchr(buf, '\r', static_cast<size_t>(got)) != nullptr) {
           return GIT_BLOB_CR;
+        }
+        const uint64_t at = size - left;
+        if (at < start.size()) {
+          const size_t compared = std::min(start.size() - static_cast<size_t>(at), static_cast<size_t>(got));
+          if (std::memcmp(buf, start.data() + at, compared) != 0) {
+            return GIT_BLOB_OTHER;
+          }
         }
         sha.update(buf, static_cast<size_t>(got));
         left -= static_cast<uint64_t>(got);
@@ -750,6 +764,7 @@ namespace fast_fs_hash {
       uint8_t oid[GIT_OID_MAX];
       uint64_t size = 0;
       GitCleaning how;  // its encoding valid while the judge lives
+      bool other = false;  // not the content of the id it was held against, told by its start: oid not made
     };
 
     /** Which git is answered for, where a file's stat does not tell. */
@@ -1021,7 +1036,7 @@ namespace fast_fs_hash {
           }
           return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
         }
-        if (std::memcmp(blob.oid, old, oidSize) == 0) {
+        if (!blob.other && std::memcmp(blob.oid, old, oidSize) == 0) {
           break;
         }
         if (reads || this->as_ != As::DIFF) {
@@ -1090,7 +1105,7 @@ namespace fast_fs_hash {
       if (this->deferred) {
         return false;
       }
-      if (told && entry != nullptr && std::memcmp(out.oid, entry, this->settings_.oidSize()) == 0) {
+      if (told && entry != nullptr && !out.other && std::memcmp(out.oid, entry, this->settings_.oidSize()) == 0) {
         return true;  // the entry's content: no mix of two
       }
       if (!told || st.size > READ_AT_ONCE || by.filter != nullptr)
@@ -1108,10 +1123,25 @@ namespace fast_fs_hash {
       const bool sha256 = this->settings_.config.sha256;
       if (by.linesOnly()) {
         const bool converts = by.lines != GitLineEnds::KEPT;
-        const uint8_t read = git_status_blob_id_(path, st.link, st.size, sha256, converts, out.oid);
+        // Held against a blob, a big file is told apart by its start where that differs, as git stops comparing
+        // them at the first byte that does (diff_filespec_is_identical); the id is made only where they start alike
+        GitObject start;
+        if (entry != nullptr && !converts && !st.link && st.size > git_limit_(GIT_LIMIT_START)) {
+          this->objects_.start(entry, READ_AT_ONCE, start);  // none read: the hash tells
+        }
+        const uint8_t read = git_status_blob_id_(
+          path,
+          st.link,
+          st.size,
+          sha256,
+          converts,
+          out.oid,
+          {reinterpret_cast<const char *>(start.bytes.get()), std::min<size_t>(start.size, READ_AT_ONCE)}
+        );
         if (read != GIT_BLOB_CR) {
           out.size = st.size;
-          return read == GIT_BLOB_READ;
+          out.other = read == GIT_BLOB_OTHER;
+          return read == GIT_BLOB_READ || out.other;
         }
       }
       const auto cleans = [&](GitCleaner && cleaner, const GitConversion & how, uint64_t bytes) {
