@@ -326,6 +326,28 @@ describe("GitRepository.tree", () => {
     }
   });
 
+  it.each(FORMATS)(
+    "lists a tree named under many names once per name, and as deep as git reads it, in %s",
+    (_, formats) => {
+      const dir = git.init(formats);
+      let tree = git.write(
+        dir,
+        "tree",
+        Buffer.concat([Buffer.from("100644 f\0"), Buffer.from(git.write(dir, "blob", "x"), "hex")]),
+      );
+      for (let level = 0; level < 6; ++level) {
+        const entry = (name: string) => Buffer.concat([Buffer.from(`40000 ${name}\0`), Buffer.from(tree, "hex")]);
+        tree = git.write(dir, "tree", Buffer.concat([entry("a"), entry("b")]));
+      }
+      expect(same(dir, tree, { recursive: true })).toHaveLength(64);
+      expect(same(dir, tree, { folders: ["a/b/a", "b/b/a/", "b/a/b/a/b/a/f"] })).toHaveLength(4);
+      git.run(dir, ["config", "core.maxTreeDepth", "5"]);
+      expect(() => same(dir, tree, { recursive: true })).toThrow("exit 1:");
+      expect(git.open(dir).treeSync(tree, { recursive: true })).toBeNull();
+      expect(same(dir, tree, { folders: ["b/b/b/b/b/b"] })).toHaveLength(1);
+    },
+  );
+
   it("gives null for a tree that holds itself", () => {
     const dir = names().dir;
     const id = git.line(dir, "rev-parse", "HEAD:a");

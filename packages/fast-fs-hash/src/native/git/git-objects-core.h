@@ -512,6 +512,41 @@ namespace fast_fs_hash {
     /** The object `oid` into `out`; false when it is missing or no copy of it reads. */
     bool read(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false); }
 
+    /** As read, where git parses a tree (parse_tree): a tree is kept for the store's life, as git keeps its bytes on
+     *  the object, so one named again is not read again. */
+    bool readParsed(const uint8_t * oid, GitObject & out) {
+      uint64_t head;
+      std::memcpy(&head, oid, sizeof(head));  // an id's bytes are spread evenly
+      const size_t mask = this->parsedSlots_.size() - 1;
+      size_t at = head & mask;
+      if (!this->parsedSlots_.empty()) {
+        for (; this->parsedSlots_[at].kept != 0; at = (at + 1) & mask) {
+          const ParsedSlot & slot = this->parsedSlots_[at];
+          if (slot.head == head) {
+            const Parsed & kept = this->parsed_[slot.kept - 1];
+            if (std::memcmp(kept.oid.data(), oid, this->oidSize_) == 0) {
+              out = kept.object;
+              return true;
+            }
+          }
+        }
+      }
+      if (!this->find_(oid, out, false)) {
+        return false;
+      }
+      if (out.type == GIT_OBJECT_TREE) {
+        if ((this->parsed_.size() + 1) * 2 > this->parsedSlots_.size()) {
+          this->growParsed_();
+          at = this->parsedAt_(head);
+        }
+        Parsed & kept = this->parsed_.emplace_back();
+        std::memcpy(kept.oid.data(), oid, this->oidSize_);
+        kept.object = out;
+        this->parsedSlots_[at] = ParsedSlot{.head = head, .kept = this->parsed_.size()};
+      }
+      return true;
+    }
+
     /** As read, but as git streams a blob out (cat-file): a loose one with bytes after its stream reads. */
     bool readStreamed(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, false, true); }
 
@@ -706,6 +741,38 @@ namespace fast_fs_hash {
     }
 
    private:
+    /** A tree readParsed keeps, by the id asked. */
+    struct Parsed {
+      std::array<uint8_t, GIT_OID_MAX> oid;
+      GitObject object;
+    };
+
+    /** Where one of parsed_ is found: `head`, its id's first bytes; `kept`, its position past the first, 0 for none. */
+    struct ParsedSlot {
+      uint64_t head = 0;
+      size_t kept = 0;
+    };
+
+    /** The free slot of parsedSlots_ that `head` reaches first. */
+    size_t parsedAt_(uint64_t head) const noexcept {
+      const size_t mask = this->parsedSlots_.size() - 1;
+      size_t at = head & mask;
+      while (this->parsedSlots_[at].kept != 0) {
+        at = (at + 1) & mask;
+      }
+      return at;
+    }
+
+    /** Four times the slots, each of parsed_ placed again. */
+    void growParsed_() {
+      this->parsedSlots_.assign(std::max<size_t>(this->parsedSlots_.size() * 4, 64), ParsedSlot());
+      for (size_t i = 0; i < this->parsed_.size(); ++i) {
+        uint64_t head;
+        std::memcpy(&head, this->parsed_[i].oid.data(), sizeof(head));
+        this->parsedSlots_[this->parsedAt_(head)] = ParsedSlot{.head = head, .kept = i + 1};
+      }
+    }
+
     struct Folder {
       std::string path;
       std::vector<std::unique_ptr<GitPack>> packs;  // the multi-pack-index's in its order, then the others
@@ -1256,6 +1323,8 @@ namespace fast_fs_hash {
     std::unique_ptr<uint8_t[]> delta_;
     size_t deltaRoom_ = 0;
     libdeflate_decompressor * inflater_;
+    std::vector<Parsed> parsed_;  // readParsed's trees, in the order read
+    std::vector<ParsedSlot> parsedSlots_;  // open addressing over parsed_: a power of two, at most half taken
   };
 
   // A tree entry's mode, as git reads one, whatever else its writer set.

@@ -153,7 +153,7 @@ namespace fast_fs_hash {
         if (objects->deeper(open.size())) [[unlikely]] {
           return asLsFiles ? Entered::LOST : Entered::DEEP;
         }
-        if (!objects->read(oid, tree)) {
+        if (!objects->readParsed(oid, tree)) {
           return asLsFiles && objects->absent(oid) ? Entered::LOST : Entered::NO;
         }
         if (tree.type != GIT_OBJECT_TREE) {

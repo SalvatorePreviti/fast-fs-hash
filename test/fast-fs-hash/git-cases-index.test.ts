@@ -130,6 +130,17 @@ describe.each([
     await expectIndex(dir);
   });
 
+  it("lists folders outside the cone that hold one same tree, each under its own name", async () => {
+    const text = "1\n";
+    const dir = cases.repo({ "in/a": text, "out/s/b": text, "out/t/b": text, "far/s/b": text, "far/t/b": text });
+    cases.git(dir, "sparse-checkout", "set", "--cone", kind, "in");
+    expect(cases.git(dir, "rev-parse", "HEAD:out")).toBe(cases.git(dir, "rev-parse", "HEAD:far"));
+    await expectIndex(dir);
+    await Promise.all(
+      [["out"], ["far/t"], ["out/s", "far/s/b"]].map((folders) => cases.expectTracked(dir, { folders })),
+    );
+  });
+
   it("tells what is staged outside the cone: a new file, one meant to be added, a conflict, one removed", async () => {
     const dir = sparse();
     const from = cases.git(dir, "rev-parse", "HEAD");

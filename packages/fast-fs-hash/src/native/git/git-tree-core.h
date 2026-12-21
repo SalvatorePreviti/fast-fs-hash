@@ -66,7 +66,7 @@ namespace fast_fs_hash {
         if (entry.mode == GIT_MODE_FOLDER && (asked.below || (this->recursive_ && asked.itself))) {
           GitObject below;
           if (
-            this->objects_.deeper(this->folders_.size()) || !this->objects_.read(entry.oid, below) ||
+            this->objects_.deeper(this->folders_.size()) || !this->objects_.readParsed(entry.oid, below) ||
             below.type != GIT_OBJECT_TREE
           ) [[unlikely]] {
             return false;
