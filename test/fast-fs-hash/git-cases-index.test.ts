@@ -364,7 +364,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
   );
 
   it.each([true, false])(
-    "reads a folder's tree whose own file does not inflate from a pack, packed: %s",
+    "takes a folder's tree whose own file does not inflate from a pack holding it, and tells it unread without one, packed: %s",
     async (packed) => {
       const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
       const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);

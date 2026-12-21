@@ -49,7 +49,7 @@ namespace fast_fs_hash {
     std::vector<std::string> pathspecs;  // as GitDiffOptions'
     bool renames = false;  // those git status finds by the config, else none
     /** A submodule's look where git looks inside only at the index's commit, in hex: at another, its HEAD alone is
-     *  read (GitChanges::elsewhere). */
+     *  read. */
     std::string onlyAt;
   };
 
@@ -189,9 +189,6 @@ namespace fast_fs_hash {
 
     /** HEAD's commit in hex, once run; empty before its first one. */
     const std::string & head() const noexcept { return this->diff_.from; }
-    /** Whether HEAD is another commit than GitChangesOptions::onlyAt: nothing else was read. */
-    bool elsewhere() const noexcept { return this->elsewhere_; }
-
     // Once gathered.
     GitRepositoryObjects & objects() noexcept { return this->objects_; }
     /** The index's entries asked for, and the letter of each. */
@@ -693,7 +690,7 @@ namespace fast_fs_hash {
     std::optional<GitAttributeValues> values_;  // what pathspecs_' `attr:` words ask, of copies_ too
     GitUntrackedWalk walk_;
     std::optional<GitFullFolders> full_;  // where the volume tells which folders the walk may pass over
-    bool elsewhere_ = false;
+    bool elsewhere_ = false;  // HEAD is another commit than GitChangesOptions::onlyAt: nothing else read
     std::vector<uint32_t> asked_;  // of the index's entries
     std::vector<char> letters_;  // each of asked_'s, against the work tree
     std::vector<uint32_t> links_;  // the submodules, in asked_
