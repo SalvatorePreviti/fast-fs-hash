@@ -63,7 +63,7 @@ namespace fast_fs_hash {
     static constexpr char HEX[] = "0123456789abcdef";
     std::string object;
     object.reserve(oidSize * 2);
-    for (size_t i = 0; oid != nullptr && i < oidSize; ++i) {
+    for (size_t i = 0; i < oidSize; ++i) {
       object += HEX[oid[i] >> 4U];
       object += HEX[oid[i] & 15U];
     }

@@ -115,13 +115,15 @@ describe("GitRepositoryDamagedError", () => {
     );
     expectDamaged(await rejected(repository.status([`${dir}/a`])), path, null);
 
-    // a version git writes none of (2 to 4 are known) is not damage: there is no answer, as git has none
-    const later = Buffer.from(sound);
-    later.writeUInt32BE(5, 4);
-    writeFileSync(path, later);
-    expect(repository.trackedSync()).toBeNull();
-    expect(await repository.tracked()).toBeNull();
-    expect(repository.statusSync([`${dir}/a`])).toEqual(["unknown"]);
+    // a version git writes none of (2 to 4 are known), below or above, is not damage: no answer, as git has none
+    for (const version of [1, 5]) {
+      const other = Buffer.from(sound);
+      other.writeUInt32BE(version, 4);
+      writeFileSync(path, other);
+      expect(repository.trackedSync(), `version ${version}`).toBeNull();
+      expect(await repository.tracked(), `version ${version}`).toBeNull();
+      expect(repository.statusSync([`${dir}/a`]), `version ${version}`).toEqual(["unknown"]);
+    }
 
     // nor is an extension of a lowercase signature, which git must not skip
     writeFileSync(path, sound);

@@ -689,6 +689,17 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
     expect(await changed({ GIT_GRAFT_FILE: "nosuch", GIT_REPLACE_REF_BASE: "refs/nosuch/" })).toEqual([" M sub"]);
     await cases.expectDiff(dir, { format: "raw" });
   });
+  it("has no answer for a folder a sparse index holds whose tree is replaced in a loop, where git dies", () => {
+    const dir = cases.repo({ "aaa/b": "0\n", "far/a": "1\n", "in/x": "2\n" }, ...init);
+    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+    cases.git(dir, "repack", "-adq"); // aaa's tree, read first, from the pack: the store then knows it is complete
+    const [far, inner] = ["HEAD:far", "HEAD:in"].map((name) => cases.git(dir, "rev-parse", name));
+    const repository = cases.repository(dir);
+    expect(repository.trackedSync()?.toString()).toBe("aaa/b\0far/a\0in/x\0");
+    cases.git(dir, "update-ref", `refs/replace/${far}`, inner!);
+    cases.git(dir, "update-ref", `refs/replace/${inner}`, far!); // each replaced by the other: not asked of git
+    expect(repository.trackedSync()).toBeNull();
+  });
 });
 
 describe.each(FORMATS)("GitRepository where other files tell a commit's parents, %s", (_name, init) => {

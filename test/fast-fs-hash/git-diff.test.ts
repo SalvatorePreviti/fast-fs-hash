@@ -1053,14 +1053,37 @@ describe("GitRepository.diff: where only git can tell", () => {
     expect(shown(expected)).toBe(shown(git(dir, diffArgs({ from: to, to: INDEX }))));
   });
 
-  it("damaged files: an answer, none or GitRepositoryDamagedError, never a crash", () => {
+  it("a pack whose entries do not inflate: GitRepositoryDamagedError naming the pack", () => {
+    const { dir, ask } = made();
+    git(dir, ["repack", "-adfq"]);
+    git(dir, ["multi-pack-index", "write"]);
+    const folder = join(dir, ".git/objects/pack");
+    const name = readdirSync(folder).find((each) => each.endsWith(".pack"))!;
+    const pack = join(folder, name);
+    // <id> <type> <size> <size in the pack> <offset> ...: each entry ends in its zlib stream's checksum
+    const entries = git(dir, ["verify-pack", "-v", pack.replace(/\.pack$/, ".idx")])
+      .toString()
+      .split("\n")
+      .filter((line) => /^[0-9a-f]{40,64} /.test(line))
+      .map((line) => line.split(" ").filter(Boolean).map(Number));
+    const bytes = readFileSync(pack);
+    for (const [, , , size, offset] of entries) {
+      bytes.fill(0, offset! + size! - 4, offset! + size!);
+    }
+    rmSync(pack, { force: true });
+    writeFileSync(pack, bytes);
+    expect(ask).toThrow(expect.objectContaining({ code: "EDAMAGED", path: pack }));
+  });
+
+  // A damaged .idx or multi-pack-index has no one decided answer yet (its objects as gone, or the error): no crash
+  it("damaged pack indexes: an answer, none or GitRepositoryDamagedError, never a crash", () => {
     const { dir, ask } = made();
     git(dir, ["repack", "-adfq"]);
     git(dir, ["multi-pack-index", "write"]);
     const folder = join(dir, ".git/objects/pack");
     const pick = numbers(3);
     let refused = 0;
-    for (const name of readdirSync(folder).filter((each) => /\.(?:pack|idx)$|^multi/.test(each))) {
+    for (const name of readdirSync(folder).filter((each) => /\.idx$|^multi/.test(each))) {
       const file = join(folder, name);
       const bytes = readFileSync(file);
       rmSync(file, { force: true });
