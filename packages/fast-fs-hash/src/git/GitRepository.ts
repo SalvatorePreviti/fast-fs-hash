@@ -577,7 +577,6 @@ export class GitRepository {
    * from there in byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder)
    * ending in `/`. `null` as {@link tracked} (but for a folder a sparse index holds as one
    * entry, whose tree is read only where something is on disk at its name), and where
-   * - a pathspec asks by `attr:`, which is not covered here;
    * - a `.gitignore` marked skip-worktree and not on disk, which git reads from the index, cannot be read there;
    * - a folder the walk enters is, on Windows, a junction, or cannot be read but for a lack of permission: of one the
    *   user may not open nothing is listed, as git goes on past it with a warning;
@@ -622,8 +621,8 @@ export class GitRepository {
    * - `HEAD`, its commit or a tree does not read;
    * - an attribute is read where `GIT_ATTR_SOURCE` names no tree-ish git resolves, or with `renames` the environment
    *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
-   * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by `attr:` or by a
-   *   `prefix:` that goes past its first wildcard or stands with `icase`, which are not covered;
+   * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by a `prefix:` that
+   *   goes past its first wildcard or stands with `icase`, or by `attr:` as {@link tracked} does not cover;
    * - untracked files are asked for by a pathspec left with an empty part (`:(top)a//b`) and the folder before that
    *   part is there: git status fails of it, or lists nothing.
    *

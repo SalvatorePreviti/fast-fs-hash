@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -169,7 +170,7 @@ namespace fast_fs_hash {
      * there, wildcards too (`app/[id]/` of `app/[id]/ *.ts`), only what comes after it is matched. */
     bool matchesInTree(const std::string & name, bool gitlink) const {
       const size_t folder = name.rfind('/') + 1;
-      return this->any_([&](const Item & item) {
+      const auto takes = [&](const Item & item) {
         if (item.holds(name) || (gitlink && item.names(name))) {
           return true;
         }
@@ -185,6 +186,10 @@ namespace fast_fs_hash {
         rest.glob = item.glob;
         setWild_(rest);
         return rest.globs(name.substr(folder));
+      };
+      // git's tree_entry_interesting asks the attributes of each file however it is reached
+      return this->any_([&](const Item & item) {
+        return takes(item) && this->wants_(item, name);
       });
     }
 
@@ -243,6 +248,9 @@ namespace fast_fs_hash {
           : item.globs(folder)                   ? GLOB
           : !item.excludes && item.leads(folder) ? LEADS
                                                  : NO;
+        if (rank != NO && !this->wants_(item, folder)) {
+          continue;  // git's treat_directory asks the folder's own attributes, its name with its `/`
+        }
         if (item.excludes && rank != NO) {
           return NO;
         }
@@ -520,14 +528,20 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** Whether the attributes of `name` are as `item`'s `attr:` word asks (match_pathspec_attrs). */
+    /** Whether the attributes of `name`, a folder's where it ends in `/`, are as `item`'s `attr:` word asks
+     *  (match_pathspec_attrs); from any thread. */
     bool wants_(const Item & item, const std::string & name) const {
       if (item.wanted.empty()) {
         return true;
       }
+      const std::scoped_lock lock(this->lock_);  // the HEAD and untracked tasks of git status ask at once
       if (name != this->resolved_) {
         this->resolved_ = name;
-        this->resolves_ = this->values_ != nullptr && this->values_->resolve(watch_child_path(this->top_, name));
+        const bool folder = name.ends_with('/');
+        this->resolves_ = this->values_ != nullptr &&
+          this->values_->resolve(
+            watch_child_path(this->top_, std::string_view(name).substr(0, name.size() - (folder ? 1 : 0))), folder
+          );
         this->told_ = this->told_ && this->resolves_;
       }
       return this->resolves_ && std::ranges::all_of(item.wanted, [this](const Wanted & wanted) {
@@ -621,6 +635,7 @@ namespace fast_fs_hash {
     std::string top_;
     bool unspecifiedUnknown_ = false;
     mutable bool told_ = true;
+    mutable std::mutex lock_;  // of values_ and the three below
     mutable std::string resolved_;  // the last name values_ resolved
     mutable bool resolves_ = false;  // whether it did
   };

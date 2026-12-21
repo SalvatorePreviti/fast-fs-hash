@@ -698,7 +698,10 @@ namespace fast_fs_hash {
       const GitPathspecs * pathspecs = nullptr;
       if (
         settings == nullptr ||
-        !git_pathspecs_(this->options_.pathspecs, *settings, this->repository_.env.pathspecs, this->specs_, pathspecs)
+        !git_pathspecs_(
+          this->options_.pathspecs, *settings, this->repository_.env.pathspecs, this->specs_, pathspecs, true
+        ) ||
+        (!this->specs_.attributes().empty() && !settings->hasTree())
       ) {
         return false;
       }
@@ -706,9 +709,28 @@ namespace fast_fs_hash {
       this->lsFiles_ = true;
       GitIndexTable index;  // its names are read until the walk ends
       GitIndexObjects objects(this->repository_, settings);
-      return !path.empty() && index.read(path, settings->place->gitDir, settings->oidSize()) &&
-        objects.expand(index, GitFoldersOnDisk{settings->top}) &&
-        this->take(std::move(settings), index, objects, pathspecs) && this->list(nullptr, out);
+      if (
+        path.empty() || !index.read(path, settings->place->gitDir, settings->oidSize()) ||
+        !objects.expand(index, GitFoldersOnDisk{settings->top})
+      ) {
+        return false;
+      }
+      std::optional<GitAttributeValues> values;  // of the work tree, then the index, as git ls-files reads them
+      if (!this->specs_.attributes().empty()) {
+        const std::vector<std::string> & names = this->specs_.attributes();
+        values.emplace(
+          this->repository_,
+          *settings,
+          settings->top,
+          [&](const std::string & file, std::string & text) {
+            return objects.copy(index.copyOf(file), file, text);
+          },
+          std::vector<std::string_view>(names.begin(), names.end())
+        );
+        this->specs_.judge(*values, settings->top, this->repository_.system().attributesUnknown);
+      }
+      return this->take(std::move(settings), index, objects, pathspecs) && this->list(nullptr, out) &&
+        this->specs_.told();
     }
 
     /** `index` and its `objects`, kept by the caller while this lists, as the walk asks them; `pathspecs` in place of

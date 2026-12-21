@@ -332,10 +332,6 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       expect(cases.failure).not.toBe("");
       expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
     }
-    for (const pathspecs of [[":(attr:x)a"], [":(attr:x,exclude)a"]]) {
-      expect([repository.diffSync({ pathspecs }), repository.changesSync({ pathspecs })]).toEqual([null, null]);
-      expect(repository.untrackedSync({ pathspecs })).toBeNull();
-    }
     for (const pathspecs of [[":(prefix:2)*/f.ts"], [":(prefix:2,icase)a/F.TS"], ["a\0"]]) {
       expect([repository.diffSync({ pathspecs }), repository.changesSync({ pathspecs })]).toEqual([null, null]);
       expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
@@ -437,6 +433,70 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     expect(await cases.expectTracked(dir, { pathspecs: [":(attr:x=1)"] })).toEqual(["b.ts"]);
     // its git directory apart from the work tree: git reads the index's, not covered
     expect(cases.repository(`${work}/.git`).trackedSync({ pathspecs: [":(attr:x)"] })).toBeNull();
+  });
+
+  it("of attributes have changes, diff and untracked list what git does, an untracked folder by its own", async () => {
+    const files = ["a", "b.ts", "c.ts", "d/e", "sub/c.ts", "sub/f", "k/m.ts", "k/n"];
+    const texts = (text: string) => Object.fromEntries(files.map((name) => [name, `${text} ${name}`]));
+    const dir = cases.repo({
+      ...texts("1"),
+      ".gitattributes": "a x\n*.ts x=1\nb.ts -x\nd/ x\nu/** x\nw x\nfree/ -x\n",
+      "sub/.gitattributes": "c.ts -x\n",
+    });
+    const from = cases.git(dir, "rev-parse", "HEAD");
+    cases.puts(dir, texts("2"));
+    cases.commit(dir);
+    cases.puts(dir, texts("3"));
+    cases.git(dir, "add", "c.ts", "k/n");
+    cases.puts(dir, { "n.ts": "", "d/new": "", "u/g": "", "u/v/h.ts": "", "w/i": "", "free/j.ts": "", "free/k": "" });
+    const made = { dir, from };
+    const rows: readonly (readonly [pathspecs: readonly string[], untracked: readonly string[]])[] = [
+      [[":(attr:x)"], []], // u/ and w/: git asks the folder's own attributes, those of u/** none
+      [[":(attr:x)a"], []],
+      [[":(attr:x=1)"], ["n.ts"]], // free/j.ts too, but free/ has no x=1
+      [[":(attr:-x)"], []], // free/ alone is -x
+      [[":(attr:!x)"], ["d/new"]], // d/ is the index's, entered whatever its own
+      [[":(attr:x=1)k"], []],
+      [[":(attr:x=1)*.ts"], ["n.ts"]],
+      [[":(attr:x=1)k/*"], []],
+      [[":(attr:x=1)sub/"], []],
+      [
+        [".", ":(exclude,attr:x=1)"],
+        ["d/new", "free/k", "u/g", "u/v/h.ts", "w/i"],
+      ], // u/** x is the later line
+      [[":(attr:x)u", ":(attr:x)w"], []], // w/ is entered for its x, w/i has none
+      [[":(attr:!x)free", ":(attr:x)u/g"], []],
+    ];
+    for (const [pathspecs, untracked] of rows) {
+      await expectAll(made, pathspecs);
+      const [every] = await cases.expectUntracked(dir, undefined, { pathspecs });
+      expect(every, pathspecs.join(" ")).toEqual(untracked);
+    }
+    // an attribute source git fails on: no list, though without `attr:` git reads no attribute here
+    const env = { ...cases.env, GIT_ATTR_SOURCE: "nothing" };
+    for (const to of ["HEAD", INDEX] as const) {
+      expect(
+        await cases.expectDiff(dir, { from, to, format: "name-status", pathspecs: [":(attr:x)"] }, { env }),
+      ).toBeNull();
+    }
+    await cases.expectChanges(dir, undefined, { env, pathspecs: [":(attr:x)"] });
+    expect(await cases.expectUntracked(dir, undefined, { pathspecs: [":(attr:x)"], env })).toEqual([
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+    ]);
+    expect(
+      await cases.expectDiff(dir, { from, to: "HEAD", format: "name-status", pathspecs: ["k"] }, { env }),
+    ).not.toBeNull();
+    // a bare clone reads HEAD's attributes, its trees compared as git does
+    const bare = `${dir}.git`;
+    cases.git(dir, "clone", "-q", "--bare", dir, bare);
+    for (const pathspecs of [[":(attr:x)"], [":(attr:x=1)"], [":(attr:-x)k"]]) {
+      await cases.expectDiff(bare, { from, to: "HEAD", format: "name-status", pathspecs });
+    }
   });
 
   it("that count a prefix past their own end are refused, where git aborts", () => {

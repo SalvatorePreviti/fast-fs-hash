@@ -380,11 +380,29 @@ namespace fast_fs_hash {
         return false;
       }
       if (!git_pathspecs_(
-            this->options_.pathspecs, *settings, this->repository_.env.pathspecs, this->pathspecs_, this->diff_.asked
+            this->options_.pathspecs,
+            *settings,
+            this->repository_.env.pathspecs,
+            this->pathspecs_,
+            this->diff_.asked,
+            true
           )) {
         return false;
       }
       this->copies_.emplace(this->repository_, settings);
+      if (!this->pathspecs_.attributes().empty()) {  // of the work tree, then the index, as git status reads them
+        const std::vector<std::string> & names = this->pathspecs_.attributes();
+        this->values_.emplace(
+          this->repository_,
+          *settings,
+          settings->top,
+          [this](const std::string & file, std::string & text) {
+            return this->copies_->copy(this->objects_.index.copyOf(file), file, text);
+          },
+          std::vector<std::string_view>(names.begin(), names.end())
+        );
+        this->pathspecs_.judge(*this->values_, settings->top, this->repository_.system().attributesUnknown);
+      }
       if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
                            : git_head_(*settings, this->diff_.from))) {
         return false;
@@ -659,6 +677,7 @@ namespace fast_fs_hash {
     GitRepositoryObjects objects_;
     GitFileStamp stamp_;  // the index's, before it is read
     std::optional<GitIndexObjects> copies_;  // for any thread, as objects_.store is the HEAD task's alone
+    std::optional<GitAttributeValues> values_;  // what pathspecs_' `attr:` words ask, of copies_ too
     GitUntrackedWalk walk_;
     std::optional<GitFullFolders> full_;  // where the volume tells which folders the walk may pass over
     std::vector<uint32_t> asked_;  // of the index's entries
@@ -817,7 +836,7 @@ namespace fast_fs_hash {
       }
       told = told && at->ordered_();  // its own level gathered whole, the letters of its submodules told
       if (looks.empty()) {
-        return told;
+        return told && this->pathspecs_.told();
       }
       look = std::move(looks.back());
       looks.pop_back();
