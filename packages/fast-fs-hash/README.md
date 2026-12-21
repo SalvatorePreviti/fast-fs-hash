@@ -897,21 +897,21 @@ const sources = await repository.diff({
 });
 ```
 
-| Pathspec                       | Asks for                                                                       |
-| ------------------------------ | ------------------------------------------------------------------------------ |
-| `src`, `src/`                  | the folder and all below it (without the `/`, a file too)                      |
-| `*.ts`, `src/*.ts`             | the names it matches at any depth: here `*` crosses `/`                        |
-| `:(glob)src/**/*.ts`           | `*` stays in a name, `**` crosses folders                                      |
-| `:(literal)a*b`                | a name, its `*`, `?` and `[` as they are                                       |
-| `:(icase)readme*`              | in any case of ASCII letters                                                   |
-| `:(exclude)*.lock`, `:!*.lock` | all the others ask for but these; everything but these where none asks         |
-| `:(top)src`, `:/src`           | the same, `..`, `.` and `//` not resolved                                      |
-| `:(attr:x -y z=1 !w)src`       | those whose attributes are so; an untracked folder entered only if its own are |
+| Pathspec                       | Asks for                                                                                           |
+| ------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `src`, `src/`                  | the folder and all below it (without the `/`, a file too)                                          |
+| `*.ts`, `src/*.ts`             | the names it matches at any depth: here `*` crosses `/`                                            |
+| `:(glob)src/**/*.ts`           | `*` stays in a name, `**` crosses folders                                                          |
+| `:(literal)a*b`                | a name, its `*`, `?` and `[` as they are                                                           |
+| `:(icase)readme*`              | in any case of ASCII letters                                                                       |
+| `:(exclude)*.lock`, `:!*.lock` | all the others ask for but these; everything but these where none asks                             |
+| `:(top)src`, `:/src`           | the same, `..`, `.` and `//` not resolved                                                          |
+| `:(attr:x -y z=1 !w)src`       | those whose attributes are so; an untracked folder that is not ignored entered only if its own are |
 
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:` of a built-in
-attribute (`builtin_`) or where the system's attributes cannot be read, and for a `prefix:` past the first wildcard or
-with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with a
+work tree, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
 untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
 as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.

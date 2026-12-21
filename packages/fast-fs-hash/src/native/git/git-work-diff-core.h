@@ -1048,8 +1048,10 @@ namespace fast_fs_hash {
       const GitSettings & settings = *objects.settings;
       const bool indexed = options.side != GitDiffSide::REVISION;
       const bool tree = settings.hasTree();
-      if (!(tree || settings.bare()) || (indexed && !objects.readIndex(repository, options.indexFile))) {
-        return false;  // one apart from its work tree git reads the index's .gitattributes for, not covered
+      // A git directory apart from its work tree git reads the index's .gitattributes for: not covered. A bare one it
+      // reads none of the index's for, so that is read only where a work tree is.
+      if (!(tree || settings.bare()) || (indexed && tree && !objects.readIndex(repository, options.indexFile))) {
+        return false;
       }
       copies.emplace(objects);
       const std::string top = tree ? settings.top : std::string();

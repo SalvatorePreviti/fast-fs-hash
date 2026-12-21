@@ -497,6 +497,15 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     for (const pathspecs of [[":(attr:x)"], [":(attr:x=1)"], [":(attr:-x)k"]]) {
       await cases.expectDiff(bare, { from, to: "HEAD", format: "name-status", pathspecs });
     }
+    // and against an index of its own, of which git reads no .gitattributes
+    cases.git(bare, "read-tree", "HEAD");
+    cases.puts(bare, { "info/attributes": "*.ts y\n" });
+    for (const pathspecs of [[":(attr:x)"], [":(attr:y)"], [":(attr:!y)k"]]) {
+      await cases.expectDiff(bare, { from, to: INDEX, format: "name-status", pathspecs });
+    }
+    expect(await cases.expectDiff(bare, { from, to: INDEX, format: "name-status", pathspecs: [":(attr:y)"] })).toBe(
+      "M\0b.ts\0M\0c.ts\0M\0k/m.ts\0M\0sub/c.ts\0",
+    );
   });
 
   it("that count a prefix past their own end are refused, where git aborts", () => {
