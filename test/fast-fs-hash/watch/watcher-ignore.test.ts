@@ -1455,6 +1455,64 @@ for (const backend of WATCH_BACKENDS) {
     });
 
     it.each([
+      ["the outer root ignores", { ignore: ["ign"] }, {}],
+      ["the outer repository ignores", {}, { ".git/": "", ".gitignore": "ign/\n" }],
+    ])("judges a nested root again when its top's .gitignore, in a folder %s, changes", async (_, rule, outer) => {
+      const dir = freshDir();
+      const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };
+      files(dir, { ...outer, "ign/repo/.git/": "", "ign/repo/.gitignore": "*.log\n", "ign/repo/src/x.log": "x" });
+      const paths = [dir, join(dir, "ign/repo/src")];
+      const { w, batches } = collect(opts({ paths, ...rule, gitignore: true, env }));
+      await w.start().flush();
+      expect(w.isIgnored(join(dir, "ign/repo/src/x.log"))).toBe(true);
+
+      await written(dir, { "ign/repo/.gitignore": "*.tmp\n*.bak\n" });
+
+      expect(w.isIgnored(join(dir, "ign/repo/src/x.log"))).toBe(false);
+      expect(relEvents(batches, dir)).toEqual(["create ign/repo/src/x.log"]);
+    });
+
+    it("judges by a core.excludesFile that is the repository's own .gitignore once it changes", async () => {
+      const dir = freshDir();
+      const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };
+      files(dir, {
+        "repo/.git/config": "[core]\n\tbare = false\n\texcludesFile = .gitignore\n",
+        "repo/.gitignore": "*.log\n",
+        "repo/a.log": "a",
+      });
+      const repo = join(dir, "repo");
+      const { w, batches } = collect(opts({ paths: repo, gitignore: true, env }));
+      await w.start().flush();
+      expect(w.isIgnored(join(repo, "a.log"))).toBe(true);
+
+      await written(repo, { ".gitignore": "*.tmp\n*.bak\n" });
+
+      expect(w.isIgnored(join(repo, "a.log"))).toBe(false);
+      expect(relEvents(batches, repo)).toEqual(["create a.log", "update .gitignore"]);
+    });
+
+    it("judges every repository reading one global excludes file again once it changes", async () => {
+      const dir = freshDir();
+      const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };
+      files(dir, {
+        "xdg/git/ignore": "*.log\n",
+        "w/r1/.git/": "",
+        "w/r1/a.log": "a",
+        "w/r2/.git/": "",
+        "w/r2/a.log": "a",
+      });
+      const root = join(dir, "w");
+      const { w, batches } = collect(opts({ paths: root, gitignore: true, env }));
+      await w.start().flush();
+      expect([w.isIgnored(join(root, "r1/a.log")), w.isIgnored(join(root, "r2/a.log"))]).toEqual([true, true]);
+
+      await written(dir, { "xdg/git/ignore": "*.tmp\n" });
+
+      expect([w.isIgnored(join(root, "r1/a.log")), w.isIgnored(join(root, "r2/a.log"))]).toEqual([false, false]);
+      expect(relEvents(batches, root)).toEqual(["create r1/a.log", "create r2/a.log"]);
+    });
+
+    it.each([
       [
         "reads config.worktree under extensions.worktreeConfig",
         "[core]\n\trepositoryformatversion = 0\n",

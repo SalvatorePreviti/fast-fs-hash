@@ -70,9 +70,15 @@ namespace fast_fs_hash {
     return file;
   }
 
-  /** The rules files several work trees name (a global core.excludesFile), each read once for them all, with its stamp:
-   *  their owner's, which forgets one that changed. */
-  using GitSharedRules = std::unordered_map<std::string, std::pair<GitRulesFile, GitFileStamp>>;
+  /** A rules file several work trees name (a global core.excludesFile), read once for them all. */
+  struct GitSharedRulesFile {
+    GitRulesFile read;
+    GitFileStamp stamp;  // as read: its owner checks it, the readers' own reads leave it out
+    std::vector<std::string> tops;  // the work trees that read it, forgotten with it
+  };
+
+  /** The shared rules files by path, their owner's, which forgets one that changed. */
+  using GitSharedRules = std::unordered_map<std::string, GitSharedRulesFile>;
 
   // A path's answer.
   inline constexpr uint8_t GIT_IGNORED_NO = 0;
@@ -537,7 +543,8 @@ namespace fast_fs_hash {
     }
 #endif
 
-    /** rules_ of `path` as shared_ holds it, read there once; one failed is read again next time. */
+    /** rules_ of `path` as shared_ holds it, read there once, its stamp checked by shared_'s owner, not in `files`'
+     *  reads; one failed is read again next time. */
     std::shared_ptr<const IgnoreRules> sharedRules_(
       GitFolderFiles & files, const std::string & path, bool & told
     ) const {
@@ -546,10 +553,14 @@ namespace fast_fs_hash {
         std::string text;
         GitFileStamp stamp;
         const GitFileRead got = git_read_(path, text, false, &stamp);
-        it = this->shared_->emplace(path, std::pair(git_rules_file_(got, text, stamp, path, false), stamp)).first;
+        it = this->shared_->emplace(
+                            path, GitSharedRulesFile{git_rules_file_(got, text, stamp, path, false), stamp, {}}
+        ).first;
       }
-      const GitRulesFile read = it->second.first;
-      files.reads.took(path, false, it->second.second);
+      const GitRulesFile read = it->second.read;
+      if (std::ranges::find(it->second.tops, this->top_) == it->second.tops.end()) {
+        it->second.tops.push_back(this->top_);
+      }
       if (read.failed) {
         this->shared_->erase(it);
       }
