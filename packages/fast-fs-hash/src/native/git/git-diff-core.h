@@ -917,10 +917,16 @@ namespace fast_fs_hash {
           const auto inIndex = [&objects, &copies](const std::string & path, std::string & text) {
             return copies->copy(objects.index.copyOf(path), path, text);
           };
-          const GitFileStamp stamp = git_stamp_(repository.indexFile(settings, options.indexFile), false);
           programs.emplace(repository, settings, true);
           judge.emplace(
-            repository, settings, changes.ownFolder, stamp, inIndex, *programs, *copies, GitEntryJudge::As::INDEX
+            repository,
+            settings,
+            changes.ownFolder,
+            objects.index.stamp(),
+            inIndex,
+            *programs,
+            *copies,
+            GitEntryJudge::As::INDEX
           );
         }
         const std::optional<bool> stands =

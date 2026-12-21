@@ -16,8 +16,7 @@ namespace fast_fs_hash {
   /** The bytes of the file at `path`, of any size; none when it is empty, cannot be read whole or is more than memory
    *  gives. Of one that does not start with `magic`, its first bytes alone, nothing allocated for the rest. Read, not
    *  mapped: for a file another program replaces, or cuts short. */
-  inline OwnedBuf<> read_file_bytes(const std::string & path, std::string_view magic = {}) {
-    FfshFile file(path.c_str());
+  inline OwnedBuf<> read_file_bytes(FfshFile & file, std::string_view magic = {}) {
     const int64_t size = file ? file.fsize() : -1;
     if (size <= 0) {
       return {};
@@ -36,6 +35,12 @@ namespace fast_fs_hash {
       bytes.reset();
     }
     return bytes;
+  }
+
+  /** read_file_bytes of the file at `path`. */
+  inline OwnedBuf<> read_file_bytes(const std::string & path, std::string_view magic = {}) {
+    FfshFile file(path.c_str());
+    return read_file_bytes(file, magic);
   }
 
 }  // namespace fast_fs_hash

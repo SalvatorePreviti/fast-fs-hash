@@ -31,7 +31,19 @@ namespace fast_fs_hash {
   class GitIndexBytes {
    public:
     GitIndexBytes() = default;
-    explicit GitIndexBytes(const std::string & path) : bytes_(read_file_bytes(path)) {}
+    /** `stamp`: of the handle read, as git_stamp_ gives one; absent where none opened. */
+    GitIndexBytes(const std::string & path, GitFileStamp & stamp) {
+      FfshFile file(path.c_str());
+      BY_HANDLE_FILE_INFORMATION info;
+      if (file && ::GetFileInformationByHandle(reinterpret_cast<HANDLE>(::_get_osfhandle(file.fd)), &info) != 0) {
+        stamp.present = true;
+        stamp.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+        stamp.mtime =
+          (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+        stamp.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+      }
+      this->bytes_ = read_file_bytes(file);
+    }
 
     const uint8_t * data() const noexcept { return this->bytes_.ptr; }
     size_t size() const noexcept { return this->bytes_.len; }
@@ -47,12 +59,12 @@ namespace fast_fs_hash {
   struct GitIndexFile : NonCopyable {
     std::string path;
     GitIndexBytes bytes;
-    GitFileStamp stamp;  // of the descriptor its bytes were read from: POSIX's alone
+    GitFileStamp stamp;  // of the descriptor its bytes were read from
     bool none = false;  // no bytes, as git takes a missing index: one with nothing in it
 
     explicit GitIndexFile(std::string named) : path(std::move(named)) {
 #ifdef _WIN32
-      this->bytes = GitIndexBytes(this->path);
+      this->bytes = GitIndexBytes(this->path, this->stamp);
       this->none = this->bytes.size() == 0 && !git_exists_(this->path);
 #else
       struct stat st{};
@@ -121,6 +133,9 @@ namespace fast_fs_hash {
     }
 
     const std::vector<Entry> & entries() const noexcept { return this->entries_; }
+
+    /** The stamp of the file read, of its descriptor: the index's time to git's racy check. */
+    GitFileStamp stamp() const noexcept { return this->file_ != nullptr ? this->file_->stamp : GitFileStamp(); }
 
     /** How many entries the index holds, those `keep` left out too. */
     size_t held() const noexcept { return this->held_; }

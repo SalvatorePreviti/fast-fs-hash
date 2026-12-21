@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
 
 import type { GitFileStatus } from "fast-fs-hash";
@@ -1169,4 +1170,52 @@ describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => 
     expect(cases.git(dir, "--no-optional-locks", "diff-files", "--name-only")).toBe("a");
     expect(kept.statusSync([`${dir}/a`])).toEqual(["modified"]);
   });
+});
+
+// Windows: renaming over an index a read holds open is refused there.
+it.skipIf(isWindows)("judges each index read by its own time while it is replaced between two versions", async () => {
+  const dir = cases.repo({ f: "bbbb\n", g: "g\n" });
+  cases.git(dir, "config", "core.trustctime", "false");
+  const old = new Date(1e12);
+  utimesSync(`${dir}/f`, old, old);
+  cases.git(dir, "update-index", "-q", "--refresh");
+  writeFileSync(`${dir}/f`, "cccc\n"); // its stat as indexed, its content not
+  utimesSync(`${dir}/f`, old, old);
+  // A: as old as f, so f is racy and read: modified. B: newer, g out of it: f judged by its stat alone
+  writeFileSync(`${dir}/A`, readFileSync(`${dir}/.git/index`));
+  cases.git(dir, "rm", "-q", "--cached", "g");
+  writeFileSync(`${dir}/B`, readFileSync(`${dir}/.git/index`));
+  const newer = new Date(1e12 + 1e6);
+  const put = (from: string, when: Date) => {
+    writeFileSync(`${dir}/.git/index`, readFileSync(`${dir}/${from}`));
+    utimesSync(`${dir}/.git/index`, when, when);
+  };
+  const a = { f: "modified", g: "clean" } as const;
+  put("A", old);
+  await cases.expectStates(dir, a);
+  const b = { f: "clean", g: "untracked" } as const;
+  put("B", newer);
+  await cases.expectStates(dir, b);
+  const stop = new Int32Array(new SharedArrayBuffer(4));
+  const swapper = new Worker(
+    `const { copyFileSync, renameSync, utimesSync } = require("node:fs");
+    const { dir, a, b, stop } = require("node:worker_threads").workerData;
+    const put = (from, when) => {
+      copyFileSync(from, dir + "/.git/index.new");
+      utimesSync(dir + "/.git/index.new", when, when);
+      renameSync(dir + "/.git/index.new", dir + "/.git/index");
+    };
+    while (Atomics.load(stop, 0) === 0) { put(dir + "/A", a); put(dir + "/B", b); }`,
+    { eval: true, workerData: { dir, a: old.getTime() / 1000, b: newer.getTime() / 1000, stop } },
+  );
+  const kept = cases.repository(dir);
+  const seen = new Set<string>();
+  for (let i = 0; i < 5000; ++i) {
+    const repository = i % 2 === 0 ? kept : cases.repository(dir);
+    seen.add(repository.statusSync([`${dir}/f`, `${dir}/g`]).join());
+  }
+  Atomics.store(stop, 0, 1);
+  await new Promise((resolve) => swapper.once("exit", resolve));
+  const either = new Set([Object.values(a).join(), Object.values(b).join()]);
+  expect([...seen].sort()).toEqual([...either].sort()); // each index's answer, and no other
 });

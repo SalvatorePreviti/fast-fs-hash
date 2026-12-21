@@ -762,7 +762,7 @@ namespace fast_fs_hash {
       UNREFRESHED,  // INDEX, for git diff without diff.autoRefreshIndex: one its stat alone changed is modified, unread
     };
 
-    /** `index`: its stamp, taken before it was read; `objects`: those `inIndex` reads; `programs`: the
+    /** `index`: the stamp of the index read (GitIndexTable::stamp); `objects`: those `inIndex` reads; `programs`: the
      *  call's. */
     GitEntryJudge(
       GitRepository & repository,
@@ -1283,7 +1283,6 @@ namespace fast_fs_hash {
     }
 
     const std::string indexPath = repository.indexFile(*settings);
-    const GitFileStamp indexStamp = git_stamp_(indexPath, false);
     const auto opens = [&expanded](std::string_view folder) {
       return expanded.contains(folder.substr(0, folder.size() - 1));
     };
@@ -1359,7 +1358,7 @@ namespace fast_fs_hash {
         : copy;
     };
     GitFilterPrograms programs(repository, *settings, true);
-    GitEntryJudge judge(repository, *settings, top, indexStamp, inIndex, programs, objects, GitEntryJudge::As::DIFF);
+    GitEntryJudge judge(repository, *settings, top, index.stamp(), inIndex, programs, objects, GitEntryJudge::As::DIFF);
     judge.asks = true;
     std::optional<GitIgnoreRules> indexed;  // not to keep: they hold what this index does
     if (ignored && std::ranges::any_of(entries, [](const GitStatusEntry & named) {

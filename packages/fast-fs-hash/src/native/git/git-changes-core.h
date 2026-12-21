@@ -370,7 +370,6 @@ namespace fast_fs_hash {
         this->diff_.renameLimit =
           this->config_.renameLimit < 0 ? LIMIT : static_cast<uint32_t>(this->config_.renameLimit);
       }
-      this->stamp_ = git_stamp_(this->repository_.indexFile(*settings), false);
       const GitIndexTable & index = this->objects_.index;
       if (
         !this->objects_.open(this->repository_, settings) ||
@@ -379,6 +378,7 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
+      this->stamp_ = index.stamp();
       if (!git_pathspecs_(
             this->options_.pathspecs,
             *settings,
@@ -675,7 +675,7 @@ namespace fast_fs_hash {
     GitStatusConfig config_;  // git status'
     GitUntrackedOptions others_;
     GitRepositoryObjects objects_;
-    GitFileStamp stamp_;  // the index's, before it is read
+    GitFileStamp stamp_;  // the index's read (GitIndexTable::stamp)
     std::optional<GitIndexObjects> copies_;  // for any thread, as objects_.store is the HEAD task's alone
     std::optional<GitAttributeValues> values_;  // what pathspecs_' `attr:` words ask, of copies_ too
     GitUntrackedWalk walk_;
