@@ -827,8 +827,9 @@ namespace fast_fs_hash {
           // diff_filespec_check_stat_unmatch), and calls it changed where it cannot open it
           if (this->unopened && (moves || racy)) {
             this->unhashable = false;
-            // git diff reads nothing of an empty file (diff_populate_filespec) and drops its pair with the empty blob
-            if (st.size == 0 && git_is_empty_blob_(old, oidSize) && (this->as_ == As::INDEX || this->as_ == As::DIFF)) {
+            // git diff reads nothing of an empty file (diff_populate_filespec) and drops its pair with the empty blob;
+            // DIFF's caller reads modified() so already (touched)
+            if (st.size == 0 && git_is_empty_blob_(old, oidSize) && this->as_ == As::INDEX) {
               this->touched = true;
               return GIT_STATUS_CLEAN;
             }
