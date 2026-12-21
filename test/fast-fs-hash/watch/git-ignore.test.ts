@@ -1,10 +1,20 @@
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { askGitSync } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
@@ -826,6 +836,210 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
 
     expect(rules.isIgnored(relative(process.cwd(), join(dir, "a.log")))).toBe(true);
     expect(rules.isIgnored(relative(process.cwd(), join(dir, "a.txt")))).toBe(false);
+  });
+});
+
+// Git started on a volume mounted in a work tree stops at the mount. macOS mounts a disk image as any user; Linux a
+// tmpfs only as root, in the throwaway container given FFH_TEST_AT_ROOT=1 (run --privileged).
+const MOUNTS =
+  process.platform === "darwin" ||
+  (process.platform === "linux" && process.env["FFH_TEST_AT_ROOT"] === "1" && process.getuid?.() === 0);
+
+describe.runIf(MOUNTS)("a volume mounted inside a watched tree", () => {
+  const IMAGES = tmpRoot("git-ignore-volume");
+  const IMAGE = join(IMAGES, "v.dmg");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+
+  beforeAll(() => {
+    if (process.platform === "darwin") {
+      rmSync(IMAGES, { recursive: true, force: true });
+      mkdirSync(IMAGES, { recursive: true });
+      execFileSync("hdiutil", ["create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "ffh", IMAGE]);
+    }
+  });
+
+  afterAll(() => {
+    rmSync(IMAGES, { recursive: true, force: true });
+  });
+
+  /** An empty volume mounted on the folder `at`; the unmount it returns shows the folder as it was. */
+  function mount(at: string): () => void {
+    const darwin = process.platform === "darwin";
+    if (darwin) {
+      execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", at, IMAGE]);
+    } else {
+      execFileSync("mount", ["-t", "tmpfs", "tmpfs", at]);
+    }
+    let mounted = true;
+    const unmount = () => {
+      if (mounted) {
+        mounted = false;
+        execFileSync(darwin ? "hdiutil" : "umount", darwin ? ["detach", "-quiet", "-force", at] : [at]);
+      }
+    };
+    try {
+      for (const name of readdirSync(at)) {
+        rmSync(join(at, name), { recursive: true, force: true }); // the image's files from the row before
+      }
+    } catch (error) {
+      unmount();
+      throw error;
+    }
+    return unmount;
+  }
+
+  /** A work tree ignoring *.log, a volume mounted on its mnt/ holding `onVolume` (`init`: a work tree of its
+   *  own), and a watcher started on the tree. */
+  async function mounted(onVolume: Record<string, string>, options: WatchOptions, init = false) {
+    const gitEnv = options.env ?? env;
+    const dir = tree({ ".gitignore": "*.log\n", "sub/b.log": "", "mnt/covered.log": "" });
+    askGitSync(dir, ["init", "-q"], { env: gitEnv });
+    const unmount = mount(join(dir, "mnt"));
+    const batches: WatchBatch[] = [];
+    let w: Watcher | undefined;
+    try {
+      for (const [rel, text] of Object.entries(onVolume)) {
+        writeFileSync(join(dir, "mnt", rel), text);
+      }
+      if (init) {
+        askGitSync(join(dir, "mnt"), ["init", "-q"], { env: gitEnv });
+      }
+      w = new Watcher({ debounceMs: 0, env: gitEnv, ...options, paths: dir, onChange: (b) => batches.push(b) });
+      await w.start().flush();
+    } catch (error) {
+      await w?.close();
+      unmount();
+      throw error;
+    }
+    const watcher = w;
+    const events = async (): Promise<string[]> => {
+      await watcher.flush();
+      return batches
+        .splice(0)
+        .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`))
+        .sort();
+    };
+    /** [git check-ignore's exit code started in the file's folder, the watcher's verdict] for each of `rels`. */
+    const asked = (rels: readonly string[]) =>
+      rels.map((rel) => [
+        askGitSync(join(dir, rel, ".."), ["check-ignore", rel.slice(rel.lastIndexOf("/") + 1)], { env: gitEnv }).code,
+        watcher.isIgnored(join(dir, rel), false),
+      ]);
+    const close = async () => {
+      try {
+        await watcher.close();
+      } finally {
+        unmount();
+      }
+    };
+    return { dir, w: watcher, events, asked, unmount, close };
+  }
+
+  it.each(WATCH_BACKENDS.flatMap((backend) => [false, true].map((follow) => [backend, follow] as const)))(
+    "judges the files on the volume by no outer rule, as git started there stops at the mount: they are reported (%s, followSymlinks %s)",
+    async (backend, followSymlinks) => {
+      const { dir, events, asked, close } = await mounted({ "a.log": "" }, { backend, followSymlinks });
+      try {
+        const unstarted = new Watcher({ paths: dir, env }).isIgnored(join(dir, "mnt/a.log"), false);
+        const verdicts = asked(["mnt/a.log", "sub/b.log"]);
+        await events();
+        writeFileSync(join(dir, "mnt/a.log"), "x");
+        writeFileSync(join(dir, "mnt/n.log"), "");
+        writeFileSync(join(dir, "sub/n.log"), "");
+
+        expect([unstarted, verdicts, await events()]).toEqual([
+          false,
+          [
+            [128, false],
+            [0, true],
+          ],
+          ["create mnt/n.log", "update mnt/a.log"],
+        ]);
+      } finally {
+        await close();
+      }
+    },
+  );
+
+  it.each(WATCH_BACKENDS)(
+    "keeps the outer rules on the volume where GIT_DISCOVERY_ACROSS_FILESYSTEM lets git cross the mount (%s)",
+    async (backend) => {
+      const crossing = { ...env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" };
+      const { dir, events, asked, close } = await mounted({ "a.log": "" }, { backend, env: crossing });
+      try {
+        const verdicts = asked(["mnt/a.log"]);
+        await events();
+        writeFileSync(join(dir, "mnt/n.log"), "");
+
+        expect([verdicts, await events()]).toEqual([[[0, true]], []]);
+      } finally {
+        await close();
+      }
+    },
+  );
+
+  it.each(WATCH_BACKENDS)("judges the files on the volume by a work tree on it alone, as git (%s)", async (backend) => {
+    const { dir, events, asked, close } = await mounted(
+      { ".gitignore": "*.txt\n", "a.log": "", "x.txt": "" },
+      { backend },
+      true,
+    );
+    try {
+      const verdicts = asked(["mnt/a.log", "mnt/x.txt"]);
+      await events();
+      writeFileSync(join(dir, "mnt/n.log"), "");
+      writeFileSync(join(dir, "mnt/n.txt"), "");
+
+      expect([verdicts, await events()]).toEqual([
+        [
+          [1, false],
+          [0, true],
+        ],
+        ["create mnt/n.log"],
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each(WATCH_BACKENDS)(
+    "takes the outer rules again for the folder once the volume is unmounted, as git (%s)",
+    async (backend) => {
+      const { w, asked, unmount, close } = await mounted({}, { backend });
+      try {
+        const before = asked(["mnt/covered.log"]);
+        unmount();
+        await w.flush();
+
+        expect([before, asked(["mnt/covered.log"])]).toEqual([[[128, false]], [[0, true]]]);
+      } finally {
+        await close();
+      }
+    },
+  );
+
+  it("judges a volume mounted on a running watcher by no outer rule from its next walk, a poll's (poll)", async () => {
+    const dir = tree({ ".gitignore": "*.log\n", "mnt/covered.log": "" });
+    askGitSync(dir, ["init", "-q"], { env });
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({ paths: dir, backend: "poll", env, debounceMs: 0, onChange: (b) => batches.push(b) });
+    let unmount: (() => void) | undefined;
+    try {
+      await w.start().flush();
+      const before = w.isIgnored(join(dir, "mnt/a.log"), false);
+      unmount = mount(join(dir, "mnt"));
+      writeFileSync(join(dir, "mnt/a.log"), "");
+      await w.flush();
+      const code = askGitSync(join(dir, "mnt"), ["check-ignore", "a.log"], { env }).code;
+
+      expect([before, code, w.isIgnored(join(dir, "mnt/a.log"), false)]).toEqual([true, 128, false]);
+      expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
+        "create mnt/a.log",
+      ]);
+    } finally {
+      await w.close();
+      unmount?.();
+    }
   });
 });
 

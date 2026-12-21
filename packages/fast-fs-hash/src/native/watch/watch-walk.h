@@ -134,6 +134,7 @@ namespace fast_fs_hash {
     WatchWalkedIds * walked = nullptr;
     GitIgnoreCache * git = nullptr;
     const IgnoreSet * ignoreSet = nullptr;
+    bool volumes = false;  // git started in a folder stops where its parent lies on another volume (stopsAtVolumes)
 
     PollWalkBases(const IgnoreSet & ign, const WatchWalkScope & scope, const std::string & start) : ignoreSet(&ign) {
       Set & first = this->sets.emplace_back();
@@ -142,6 +143,7 @@ namespace fast_fs_hash {
         first.bases.push_back(static_cast<uint32_t>(start.size() + (start.back() == '/' ? 0 : 1)));
       }
       this->git = ign.git.get();
+      this->volumes = this->git != nullptr && this->git->stopsAtVolumes();
       if (
         (scope.roots != nullptr) && scope.roots->size() > 1 &&
         ((scope.reached != nullptr) || (scope.walked != nullptr) || ign.rootsMoveVerdicts() || this->git != nullptr)
@@ -168,8 +170,11 @@ namespace fast_fs_hash {
     }
 
     /** The set stacked for `child`, a folder the walk enters listed under one of set `parent` as (`dev`, `ino`),
-     *  `dev` 0 when the listing names none. */
-    uint32_t enter(uint32_t parent, const std::string & child, uint64_t dev, uint64_t ino) {
+     *  `dev` 0 when the listing names none; `crosses`: on another volume than the folder listing it. */
+    uint32_t enter(uint32_t parent, const std::string & child, uint64_t dev, uint64_t ino, bool crosses) {
+      if (crosses && this->volumes && !this->sets[parent].git.empty()) [[unlikely]] {
+        parent = this->crossed_(parent, child);  // a root there finds its own frames below
+      }
       if (this->roots == nullptr) [[likely]] {
         return parent;
       }
@@ -196,6 +201,17 @@ namespace fast_fs_hash {
       } else {
         next.git = this->sets[parent].git;
       }
+      this->sets.push_back(std::move(next));
+      return static_cast<uint32_t>(this->sets.size() - 1);
+    }
+
+    /** The set for `child`, on another volume than the folder listing it under set `parent`: git started there stops
+     *  at the volume's edge (GitIgnoreCache::noteCrossing), so no frame above judges it; a `.git` in it starts its own.
+     */
+    uint32_t crossed_(uint32_t parent, const std::string & child) {
+      this->git->noteCrossing(child);
+      Set next;
+      next.bases = this->sets[parent].bases;
       this->sets.push_back(std::move(next));
       return static_cast<uint32_t>(this->sets.size() - 1);
     }
@@ -440,6 +456,7 @@ namespace fast_fs_hash {
   struct PollWalkStart {
     std::pair<uint64_t, uint64_t> id{0, 0};
     PollDirIds above;
+    uint64_t dev = 0;  // its volume (POSIX st_dev) as its stat read it, following or not
   };
 
   /** The start of a following walk of `root`, `relBase` levels below its outermost root: its id (`known` when the
@@ -534,6 +551,7 @@ namespace fast_fs_hash {
     bool ok = false;
     bool hasGit = false;
     bool hasGitignore = false;
+    std::vector<size_t> mounts;  // the indexes in `staged` of the folders another volume is mounted on, in order
 
     /** The folder `rel` and `abs` name listed, as ListAhead asks. */
     void list();
@@ -542,6 +560,7 @@ namespace fast_fs_hash {
   /** List folder `abs`, `rel` below the walk's root, into `out`, opened through a link there only when `follows`. */
   inline void poll_bulk_list_(const std::string & rel, const std::string & abs, bool follows, PollBulkListing & out) {
     out.staged.clear();
+    out.mounts.clear();
     out.ok = false;
     out.hasGit = false;
     out.hasGitignore = false;
@@ -576,6 +595,9 @@ namespace fast_fs_hash {
       }
       std::string childRel =
         rel.empty() ? std::string(bulk.name, bulk.nameLen) : rel + "/" + std::string(bulk.name, bulk.nameLen);
+      if (bulk.mountPoint) [[unlikely]] {
+        out.mounts.push_back(out.staged.size());
+      }
       out.staged.emplace_back(std::move(childRel), meta);
     });
     ::close(fd);
@@ -771,6 +793,7 @@ namespace fast_fs_hash {
   struct PollStacked {
     std::string rel;
     uint32_t bases;
+    uint64_t dev = 0;  // POSIX: its volume as the listing it is in read it; 0 not read (a bulk listing's)
 #ifndef _WIN32
     PollFolderListing * listing = nullptr;
 #endif
@@ -798,7 +821,8 @@ namespace fast_fs_hash {
     bool startFollows = false  // `root` is a link to follow, else it is listed only while it is no link
   ) {
     std::vector<PollStacked> stack;
-    stack.push_back(PollStacked{.rel = {}, .bases = 0});  // "" = the root directory itself, set 0 its own
+    // "" = the root directory itself, set 0 its own
+    stack.push_back(PollStacked{.rel = {}, .bases = 0, .dev = start != nullptr ? start->dev : 0});
     const std::string below = watch_below_prefix(root);  // each entry's path is below + its relative path
     PollWalkBases bases(ign, scope, root);
     const PollEntryRules rules{.ign = ign, .below = below, .follow = follow, .links = links != nullptr};
@@ -862,6 +886,7 @@ namespace fast_fs_hash {
       stack.pop_back();
       const std::string & rel = folder.rel;
       uint32_t dirBases = folder.bases;  // the set stacked with it, then its entries' once its listing is read
+      uint64_t dirDev = folder.dev;  // POSIX: its volume, which a folder listed in it may leave
       const std::string dirAbs = rel.empty() ? root : below + rel;
       std::pair<uint64_t, uint64_t> dirId{0, 0};
       bool belowLink = false;
@@ -901,7 +926,11 @@ namespace fast_fs_hash {
         }
         if (listing.ok) {
           dirBases = bases.listed(dirBases, dirAbs, listing.hasGit, listing.hasGitignore);
-          for (const auto & entry : listing.staged) {
+          size_t mount = 0;  // the next of listing.mounts
+          for (size_t k = 0; k < listing.staged.size(); ++k) {
+            const auto & entry = listing.staged[k];
+            const bool mounted = mount < listing.mounts.size() && listing.mounts[mount] == k;
+            mount += mounted ? 1 : 0;
             const std::string & childRel = entry.first;
             const std::string childAbs = below + childRel;
             if (rules.ignored(bases.sets[dirBases], childAbs, entry.second.isDir ? 1 : 0) != 0) {
@@ -913,7 +942,7 @@ namespace fast_fs_hash {
               }
               if (!shallow) {
                 found.push_back(
-                  PollStacked{.rel = childRel, .bases = bases.enter(dirBases, childAbs, 0, entry.second.ino)}
+                  PollStacked{.rel = childRel, .bases = bases.enter(dirBases, childAbs, 0, entry.second.ino, mounted)}
                 );
               }
             } else if (!entry.second.link || !rootLink(childAbs)) [[likely]] {
@@ -958,6 +987,11 @@ namespace fast_fs_hash {
           }
         } else if (listed.kind == PollListed::Kind::DIRECTORY) {
           const std::pair<uint64_t, uint64_t> id{listed.dev, listed.ino};
+#ifndef _WIN32
+          const bool crosses = dirDev != 0 && listed.dev != dirDev;  // st_dev, as git compares them
+#else
+          const bool crosses = false;  // git for Windows compares no volume
+#endif
           if (follow && poll_id_known_(id) && skippedFolder(id)) {
             return;
           }
@@ -969,7 +1003,11 @@ namespace fast_fs_hash {
           }
           if (!shallow) {
             stack.push_back(
-              PollStacked{.rel = std::move(childRel), .bases = bases.enter(dirBases, childAbs, listed.dev, listed.ino)}
+              PollStacked{
+                .rel = std::move(childRel),
+                .bases = bases.enter(dirBases, childAbs, listed.dev, listed.ino, crosses),
+                .dev = listed.dev,
+              }
             );
             if (follow) {
               frames.push_back(
@@ -1091,8 +1129,13 @@ namespace fast_fs_hash {
             continue;
           }
           dirId = opened;
+          dirDev = opened.first;
           path.back() = opened;
         }
+      }
+      if (dirDev == 0 && bases.volumes) [[unlikely]] {  // a folder a bulk listing found, which this volume refused
+        struct stat openedSt;
+        dirDev = ::fstat(openFd, &openedSt) == 0 ? static_cast<uint64_t>(openedSt.st_dev) : 0;
       }
       DIR * const dir = poll_read_names_(openFd, names, hasGit, hasGitignore);
       if (dir == nullptr) [[unlikely]] {
@@ -1224,6 +1267,7 @@ namespace fast_fs_hash {
     if (dirs) {
       onEntry(root, rootMeta);  // the root dir itself, so a modify on it isn't a spurious "create"
     }
+    start.dev = rdev;
     poll_scan_tree(
       root,
       ign,
