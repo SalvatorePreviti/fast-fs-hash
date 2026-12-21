@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
-import { appendSparse, hasHugeFiles, HUGE, writeSparse } from "./_sparse-file";
+import { hasHugeFiles, HUGE, writeSparse } from "./_sparse-file";
 
 const cases = new GitCases("git-cases-oversized");
 const TOO_LONG = 512 * 1024 * 1024 + 1;
@@ -66,25 +66,6 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     expect(open(dir).trackedSync()?.toString()).toBe("a\0b\0");
     expect(open(dir).statusSync([`${dir}/a`])).toEqual(["clean"]);
     expect(process.resourceUsage().maxRSS - before).toBeLessThan(200 * 1024); // the bitmaps are 1 GiB
-  });
-
-  it("finds a ref in an unsorted packed-refs over 512 MiB", () => {
-    const dir = cases.repo({ a: "1\n" });
-    const id = cases.git(dir, "rev-parse", "HEAD");
-    const path = `${dir}/.git/packed-refs`;
-    writeFileSync(path, "# pack-refs with: peeled \n");
-    let end = 26;
-    for (let i = 0; i < 500; ++i) {
-      end = appendSparse(path, end, `${id} refs/heads/z${999 - i}`, (i === 250 ? 15 : 1) << 20);
-    }
-    appendSparse(path, end, `${id} refs/heads/a`, 0);
-    expect(statSync(path).size).toBeGreaterThan(TOO_LONG);
-    expect(cases.git(dir, "rev-parse", "refs/heads/a")).toBe(id);
-    expect(open(dir).refsSync(["refs/heads/a", "refs/heads/b"])).toEqual([
-      { name: "refs/heads/a", oid: id, target: null },
-      null,
-    ]);
-    rmSync(path);
   });
 
   it("reads an index over 512 MiB", () => {

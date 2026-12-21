@@ -1015,8 +1015,14 @@ describe("GitRepository: the ignore rules it keeps", () => {
       const file = at(dir, home);
       rmSync(file, { force: true });
       const asked = `${dir}/in/deep/a.log`;
+      const link = `${dir}-link`;
+      symlinkSync(dir, link);
       const checking = new GitRepository({ root: dir, env });
-      const keeping = new GitRepository({ root: dir, env, revalidate: false });
+      // As kept through the real path and through a link to it: one copy of each file, one moment per instance
+      const keepers: [GitRepository, string][] = [
+        [new GitRepository({ root: dir, env, revalidate: false }), asked],
+        [new GitRepository({ root: link, env, revalidate: false }), `${link}/in/deep/a.log`],
+      ];
 
       const seen: (boolean | null)[] = [];
       for (const text of [null, "*.log\n", "*.txt\n", "*.log\n", null]) {
@@ -1027,18 +1033,46 @@ describe("GitRepository: the ignore rules it keeps", () => {
         }
         const theirs = await gitIgnores(dir, env, asked);
         expect(checking.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
-        expect(keeping.isIgnoredSync([asked]), String(text)).toEqual([seen.at(-1) ?? theirs]);
+        if (!nested) {
+          const others = runGit(dir, ["ls-files", "-z", "-o", "--exclude-standard"], { env }).toString();
+          expect(checking.untrackedSync()?.toString(), String(text)).toBe(others);
+        }
+        for (const [keeping, path] of keepers) {
+          const label = `${String(text)} from ${path}`;
+          expect(keeping.isIgnoredSync([path]), label).toEqual([seen.at(-1) ?? theirs]);
+          if (!nested) {
+            const lists = keeping.untrackedSync()?.toString().split("\0").includes("in/deep/a.log");
+            expect(lists, label).toBe(!(seen.at(-1) ?? theirs));
+          }
+        }
         seen.push(theirs);
         if (!nested) {
           const status = theirs ? "ignored" : "untracked";
           expect(checking.statusSync([asked], { ignored: true }), String(text)).toEqual([status]);
         }
-        keeping.clear();
-        expect(keeping.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
+        for (const [keeping, path] of keepers) {
+          keeping.clear();
+          expect(keeping.isIgnoredSync([path]), String(text)).toEqual([theirs]);
+        }
       }
       expect(seen).toEqual([false, true, false, true, false]);
     },
   );
+
+  it("keeps a folder untracked() listed with no .gitignore as having none until clear(), isIgnored() too", async () => {
+    const dir = repo();
+    put(`${dir}/in/deep/a.log`, "1");
+    const asked = `${dir}/in/deep/a.log`;
+    const keeping = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const lists = () => keeping.untrackedSync()?.toString().split("\0").includes("in/deep/a.log");
+
+    expect(lists()).toBe(true);
+    put(`${dir}/in/deep/.gitignore`, "*.log\n");
+    expect(await gitIgnores(dir, ENV, asked)).toBe(true);
+    expect([lists(), keeping.isIgnoredSync([asked])]).toEqual([true, [false]]);
+    keeping.clear();
+    expect([lists(), keeping.isIgnoredSync([asked])]).toEqual([false, [true]]);
+  });
 
   it("sees another core.excludesFile, and a folder on the way become a repository, a link or ignored", async () => {
     const dir = repo();

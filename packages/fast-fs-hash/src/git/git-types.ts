@@ -15,11 +15,11 @@ export interface GitRepositoryOptions {
   /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
    *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}. Default `true`.
    *
-   *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored} and
-   *  {@link GitRepository.status} with `ignored` need them, the ignore files of each folder on the way to a path, of
-   *  the path itself asked as a folder (`x/`), and what that folder is, which grow with the folders asked about, to a
-   *  bound when `true`. Read at each call in both cases: the index, the refs, the objects, the attributes files, the
-   *  ignore files of {@link GitRepository.untracked} and any other path asked about. */
+   *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored},
+   *  {@link GitRepository.status} with `ignored` and {@link GitRepository.untracked} need them, the ignore files of
+   *  each folder on the way to a path, of the path itself asked as a folder (`x/`), and what that folder is, which grow
+   *  with the folders asked about, to a bound when `true`. Read at each call in both cases: the index, the refs, the
+   *  objects, the attributes files and any other path asked about. */
   revalidate?: boolean | undefined;
   /** Whether a file under a `filter` attribute may be told by the program git's config names for it,
    *  `filter.<name>.clean` or `filter.<name>.process`, started as git starts it (gitattributes(5)): as the user, in

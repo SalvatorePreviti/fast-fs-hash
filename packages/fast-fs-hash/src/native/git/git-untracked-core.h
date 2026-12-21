@@ -1,7 +1,7 @@
 /**
  * git-untracked-core.h — a work tree's untracked (or ignored) entries, byte for byte as git ls-files -z --others lists
  * them, without a git process: git's walk (dir.c) over the index, the ignore rules and the folders, each listed ahead
- * by pool threads. No answer, never a guess, where only git can tell. Keeps nothing between calls.
+ * by pool threads. No answer, never a guess, where only git can tell. Keeps only the repository's ignore files.
  */
 
 #ifndef _FAST_FS_HASH_GIT_UNTRACKED_CORE_H
@@ -11,7 +11,7 @@
 #include "core/NonCopyable.h"
 #include "core/ThreadPool.h"
 #include "core/glob.h"
-#include "git/GitIgnoreCache.h"
+#include "git/GitIgnoreRules.h"
 #include "git/GitRepository.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
@@ -773,14 +773,11 @@ namespace fast_fs_hash {
       this->full_ = full;
       std::vector<GitFrame> & frames = this->frames_.emplace_back();
       if (this->options_.excludeStandard) {
-        this->ignore_ = std::make_unique<GitIgnoreCache>(this->repository_.env, this->settings_->xdgGit, false);
-        const GitSettings & settings = *this->settings_;
-        const std::string & from = this->lsFiles_ ? settings.startedIn() : top;
-        if (!this->ignore_->takeTop(top, settings.place->commonDir, settings.config, from)) {
-          return false;
-        }
-        this->ignore_->folderFrames(top, top.size(), top.size(), frames);
-        if (!this->indexRules_(top, 0, frames)) {
+        this->ignore_ = this->settings_->rules.get();
+        this->call_ = this->ignore_->begin();
+        const std::string & started = this->settings_->startedIn();
+        const std::string * from = this->lsFiles_ && &started != &top ? &started : nullptr;  // below the top
+        if (!this->ignore_->topFrames(top, this->call_, from, frames) || !this->indexRules_(top, 0, frames)) {
           return false;
         }
       }
@@ -871,13 +868,17 @@ namespace fast_fs_hash {
      *  git can read it. */
     bool readRules_(const std::string & folder, bool hasGitignore, uint32_t held, Judge & at) {
       const bool marked = held != NONE && this->index_->folders()[held].marked;
-      if ((!hasGitignore && !marked) || at.excluded || !this->ignore_) {
+      if (at.excluded || this->ignore_ == nullptr) {
+        return true;
+      }
+      const bool asks = hasGitignore || !this->ignore_->revalidates();  // the listing is current, or not what is kept
+      if (!asks && !marked) {
         return true;
       }
       std::vector<GitFrame> frames = this->frames_[at.frames];
       const size_t above = frames.size();
-      if (hasGitignore) {
-        this->ignore_->listed(folder, false, true, frames);
+      if (asks && !this->ignore_->folderFrames(folder, this->relative_(), this->call_, hasGitignore, frames)) {
+        return false;
       }
       if (marked && !this->indexRules_(folder, held, frames)) {
         return false;
@@ -1259,7 +1260,8 @@ namespace fast_fs_hash {
     std::optional<GitUncheckedEntries> unchecked_;
     std::unique_ptr<GitUntrackedIndex> index_;
     const GitFullFolders * full_ = nullptr;
-    std::unique_ptr<GitIgnoreCache> ignore_;  // null: no rules
+    GitIgnoreRules * ignore_ = nullptr;  // the repository's, settings_' own; null: no rules
+    uint64_t call_ = 0;  // this call's, of ignore_
     IgnoreSet rules_;  // empty: git's frames alone judge
     std::vector<std::vector<GitFrame>> frames_;
     std::vector<Folder> folders_;  // each after the one holding it

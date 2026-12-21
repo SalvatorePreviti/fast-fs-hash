@@ -11,6 +11,7 @@
 
 #include "core/includes.h"
 #include "core/NonCopyable.h"
+#include "git/git-limits.h"
 
 #include <algorithm>
 #include <bit>
@@ -138,9 +139,6 @@ namespace fast_fs_hash {
    */
   class GitLineDiff : NonCopyable {
    public:
-    /** The largest text compared: git fails at a larger one (MAX_XDIFF_SIZE). */
-    static constexpr size_t MAX_SIZE = size_t{1023} << 20;
-
     uint32_t removed = 0;
     uint32_t added = 0;
     /** In order, after a run asked for them. */
@@ -158,13 +156,13 @@ namespace fast_fs_hash {
     /**
      * Counts the lines of `from` that `to` lacks into `removed`, those it adds into `added`: git diff --numstat's.
      * With `wanted`, the hunks too and the counts are those of git diff -U0, which compares less of the texts' equal
-     * ends and so differs from the first now and then. False past MAX_SIZE.
+     * ends and so differs from the first now and then. False past GIT_LIMIT_LINES.
      */
     bool run(std::string_view from, std::string_view to, bool wanted) {
       this->removed = 0;
       this->added = 0;
       this->hunks.clear();
-      if (from.size() > MAX_SIZE || to.size() > MAX_SIZE) [[unlikely]] {
+      if (const size_t most = git_size_limit_(GIT_LIMIT_LINES); from.size() > most || to.size() > most) [[unlikely]] {
         return false;
       }
       this->wanted_ = wanted;
