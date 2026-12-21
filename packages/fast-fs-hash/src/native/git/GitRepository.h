@@ -127,7 +127,7 @@ namespace fast_fs_hash {
       const GitCommonDir common = git_common_dir_from_(gitDir, got, text, [&file] {
         return git_exists_(file);
       });
-      if (got == GitFileRead::LARGE || common == GitCommonDir::DIES) {
+      if (common == GitCommonDir::DIES) {  // one too large for us too, as it is read empty
         return std::nullopt;
       }
       GitReads reads;
@@ -194,24 +194,23 @@ namespace fast_fs_hash {
   };
   using GitKeptTexts = std::unordered_map<std::string, GitKeptText>;  // by path
 
-  /** git_read_ of `path`, taken from `kept` where its read holds now (`revalidate` false: as held); a text read or
-   *  found absent is put in `keep`, for the next call. */
+  /** git_read_ of `path`, taken from `kept` where its read holds now (`revalidate` false: as held); what it read is
+   *  put in `keep`, for the next call. */
   inline GitFileRead git_read_kept_(
-    const std::string & path, std::string & text, const GitKeptTexts * kept, GitKeptTexts & keep, bool revalidate
+    const std::string & path, std::string & text, const GitKeptTexts & kept, GitKeptTexts & keep, bool revalidate
   ) {
-    const auto held = kept == nullptr ? GitKeptTexts::const_iterator() : kept->find(path);
-    if (kept != nullptr && held != kept->end() && (!revalidate || held->second.reads.hold())) {
+    const auto held = kept.find(path);
+    if (held != kept.end() && (!revalidate || held->second.reads.hold())) {
       text = held->second.text;
       keep.emplace(path, held->second);
       return held->second.got;
     }
     GitKeptText read;
-    read.got = read.reads.read(path, text);
-    if (read.got == GitFileRead::READ || read.got == GitFileRead::ABSENT) {
-      read.text = text;
-      keep.emplace(path, std::move(read));
-    }
-    return read.got;
+    const GitFileRead got = read.reads.read(path, text);
+    read.got = got;
+    read.text = text;
+    keep.emplace(path, std::move(read));
+    return got;
   }
 
   class GitRepository : NonCopyable {
@@ -863,7 +862,7 @@ namespace fast_fs_hash {
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
     std::mutex keptMutex_;  // the two below
     GitFileStamp unreplacing_;
-    std::shared_ptr<const GitKeptTexts> recordCommonDirs_;
+    std::shared_ptr<const GitKeptTexts> recordCommonDirs_ = std::make_shared<const GitKeptTexts>();
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */
