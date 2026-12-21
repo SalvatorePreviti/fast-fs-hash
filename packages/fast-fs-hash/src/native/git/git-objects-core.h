@@ -1432,16 +1432,16 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Of `oid`, gone: whether it is there once the packs are listed again, where their folders changed since the
-     *  last listing (a repack racing the call), as git lists them again at each miss. */
+    /** Of `oid`, gone (absent(): the packs listed): whether it is there once the packs are listed again, where their
+     *  folders changed since the last listing (a repack racing the call), as git lists them again at each miss. */
     bool repacked_(const uint8_t * oid) {
 #ifdef _WIN32
       // GitRepository::packs lists them at each call there: once for the store
-      if (this->packs_ == nullptr || std::exchange(this->relistedAtMiss_, true)) {
+      if (std::exchange(this->relistedAtMiss_, true)) {
         return false;
       }
 #else
-      if (this->packs_ == nullptr || this->packs_->current()) {
+      if (this->packs_->current()) {
         return false;
       }
 #endif
