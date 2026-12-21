@@ -1058,9 +1058,9 @@ namespace fast_fs_hash {
         }
         // An extension's section may have a subsection, as any: none git knows does.
         this->listed_ = this->prefix_.starts_with("extensions.");
-        // A remote's URL still counts for an environment's hasconfig: include, as git reads them all
-        const bool urls = this->section_ == Section::REMOTE && this->scope_.collectUrls != nullptr;
-        this->section_ = this->section_ == Section::EXTENSIONS || urls ? this->section_ : Section::OTHER;
+        // A remote's URL still counts for an environment's hasconfig: include, as git reads them all (take())
+        const bool kept = this->section_ == Section::EXTENSIONS || this->section_ == Section::REMOTE;
+        this->section_ = kept ? this->section_ : Section::OTHER;
       }
     }
 
