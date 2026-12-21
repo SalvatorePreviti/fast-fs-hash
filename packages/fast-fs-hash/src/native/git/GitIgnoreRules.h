@@ -70,6 +70,10 @@ namespace fast_fs_hash {
     return file;
   }
 
+  /** The rules files several work trees name (a global core.excludesFile), each read once for them all, with its stamp:
+   *  their owner's, which forgets one that changed. */
+  using GitSharedRules = std::unordered_map<std::string, std::pair<GitRulesFile, GitFileStamp>>;
+
   // A path's answer.
   inline constexpr uint8_t GIT_IGNORED_NO = 0;
   inline constexpr uint8_t GIT_IGNORED_YES = 1;
@@ -89,6 +93,12 @@ namespace fast_fs_hash {
     std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude
     std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile
   };
+
+  /** What a folder with nothing to say says: one copy shared. */
+  inline const std::shared_ptr<const GitFolderFiles> & git_folder_none_() {
+    static const std::shared_ptr<const GitFolderFiles> none = std::make_shared<const GitFolderFiles>();
+    return none;
+  }
 
   /** What decides of a folder's entries: what it says, after the folders above it. */
   struct GitFolderRules {
@@ -124,7 +134,8 @@ namespace fast_fs_hash {
       const GitConfig & config,
       bool revalidate,
       GitInIndex inIndex = {},
-      bool serialized = false
+      bool serialized = false,
+      GitSharedRules * shared = nullptr
     ) :
       xdgGit_(xdgGit),
       top_(top),
@@ -132,6 +143,7 @@ namespace fast_fs_hash {
       config_(config),
       revalidate_(revalidate),
       serialized_(serialized),
+      shared_(shared),
       inIndex_(std::move(inIndex)) {}
 
     /** A new call's number, by which of() knows what was asked of the disk since. Past KEPT_MAX folders it forgets
@@ -206,12 +218,18 @@ namespace fast_fs_hash {
       return this->ownFrames_(this->entry_(key)->second, key, folder, call, listed, frames);
     }
 
-    /** As folderFrames of `folder`, spelled as the top is, its record `held` kept by the caller with its own. */
+    /** As folderFrames of `folder`, spelled as the top is, its record `held` kept by the caller with its own;
+     *  `walked`: the caller just listed the folder. */
     bool folderFramesIn(
-      Held & held, const std::string & folder, uint64_t call, bool listed, std::vector<GitFrame> & frames
+      Held & held,
+      const std::string & folder,
+      uint64_t call,
+      bool listed,
+      std::vector<GitFrame> & frames,
+      bool walked = false
     ) {
       const auto lock = this->lock_();
-      return this->ownFrames_(held, folder, folder, call, listed, frames);
+      return this->ownFrames_(held, folder, folder, call, listed, frames, walked);
     }
 
     /** As topFrames from the top, its record `held` kept by the caller with its own. */
@@ -223,24 +241,29 @@ namespace fast_fs_hash {
     }
 
 #ifndef _WIN32
-    /** Reads into `held` the .gitignore of `folder`, below a top, from its open descriptor `fd` where nothing it says
-     *  is kept: while a folder above is renamed, its path names another or none. */
+    /** Reads into `held` what `folder` says, below the top, its .gitignore from the folder's open descriptor `fd`,
+     *  where nothing is kept for it: while a folder above is renamed, its path names another or none. */
     static void readAt(Held & held, const std::string & folder, int fd, uint64_t call) {
-      if (held.files != nullptr && !held.files->failed && !held.files->gone) [[likely]] {
+      const GitFolderFiles * kept = held.files.get();
+      if (kept != nullptr && !kept->top && !kept->failed && !kept->gone) [[likely]] {
         return;
       }
       auto files = std::make_shared<GitFolderFiles>();
-      const std::string path = watch_child_path(folder, ".gitignore");
-      std::string text;
-      GitFileStamp stamp;
-      const GitFileRead got = git_read_(".gitignore", text, true, &stamp, fd);
-      files->reads.took(path, true, stamp);
-      GitRulesFile read = git_rules_file_(got, text, stamp, path, true);
-      files->failed = read.failed;
-      files->gitignoreTold = !read.failed && !read.refused;
+      GitFileRead got = GitFileRead::ABSENT;
+      files->gitignore = rulesAt_(*files, watch_child_path(folder, ".gitignore"), fd, files->gitignoreTold, &got);
       files->told = files->gitignoreTold;
-      files->gitignore = std::move(read.rules);
-      held.files = std::move(files);
+      held.files = got != GitFileRead::ABSENT ? std::move(files) : git_folder_none_();  // no entry: nothing to keep
+      held.filesAsked = call;
+    }
+
+    /** readAt of the top: its own files besides, read as topFrames reads them. */
+    void readTopAt(Held & held, int fd, uint64_t call) {
+      const auto lock = this->lock_();
+      const GitFolderFiles * kept = held.files.get();
+      if (kept != nullptr && kept->top && !kept->failed) [[likely]] {
+        return;
+      }
+      held.files = this->read_(this->top_, true, false, false, this->top_, fd);
       held.filesAsked = call;
     }
 #endif
@@ -276,14 +299,15 @@ namespace fast_fs_hash {
       std::string_view folder,
       uint64_t call,
       bool listed,
-      std::vector<GitFrame> & frames
+      std::vector<GitFrame> & frames,
+      bool walked = false
     ) {
       if (!listed && held.files == nullptr) {
-        held.files = std::make_shared<GitFolderFiles>();  // none, as the listing showed
+        held.files = git_folder_none_();  // none, as the listing showed
         held.filesAsked = call;
         return true;
       }
-      const GitFolderFiles & files = *this->files_(held, key, false, false, false, true, call);
+      const GitFolderFiles & files = *this->files_(held, key, false, false, false, true, call, walked);
       framesOf_(files, folder, frames);
       return files.told;
     }
@@ -353,14 +377,21 @@ namespace fast_fs_hash {
      *  `top`, the top's; else a folder below, `pruned` or not, `gone` where the folder above is not there, `moved`
      *  where the folders above changed since they were read or are not known. */
     const std::shared_ptr<const GitFolderFiles> & files_(
-      Held & held, const std::string & folder, bool top, bool pruned, bool gone, bool moved, uint64_t call
+      Held & held,
+      const std::string & folder,
+      bool top,
+      bool pruned,
+      bool gone,
+      bool moved,
+      uint64_t call,
+      bool walked = false
     ) {
       const GitFolderFiles * kept = held.files.get();
       if (
-        kept == nullptr || kept->pruned != pruned || (moved && kept->gone) ||
+        kept == nullptr || kept->top != top || kept->pruned != pruned || (moved && kept->gone) ||
         (held.filesAsked < call && (kept->failed || (this->revalidate_ && !kept->reads.hold())))
       ) {
-        held.files = this->read_(folder, top, gone, pruned, this->top_);
+        held.files = this->read_(folder, top, gone, pruned, this->top_, -1, walked);
       }
       held.filesAsked = call;
       return held.files;
@@ -420,9 +451,16 @@ namespace fast_fs_hash {
       return rules;
     }
 
-    /** `folder`'s files read; `from`: where git started, a relative core.excludesFile read from there. */
+    /** `folder`'s files read; `from`: where git started, a relative core.excludesFile read from there; `fd`: the
+     *  folder open, its .gitignore read from there; `walked`: a listing of it just read, so a folder. */
     std::shared_ptr<const GitFolderFiles> read_(
-      const std::string & folder, bool top, bool gone, bool pruned, const std::string & from
+      const std::string & folder,
+      bool top,
+      bool gone,
+      bool pruned,
+      const std::string & from,
+      int fd = -1,
+      bool walked = false
     ) const {
       auto files = std::make_shared<GitFolderFiles>();
       files->pruned = pruned;
@@ -433,17 +471,23 @@ namespace fast_fs_hash {
       GitReads & reads = files->reads;
       if (top) {
         this->readTop_(*files, from);
-      } else if (
-        const GitEntryKind kind = reads.kind(folder); kind != GitEntryKind::FOLDER && kind != GitEntryKind::JUNCTION
-      ) {
-        // Below a file git takes the names for a missing folder's; beyond a symlink nothing.
-        files->told = kind != GitEntryKind::UNREADABLE && (kind != GitEntryKind::FILE || !reads.isLink(folder));
-        files->gone = kind == GitEntryKind::GONE;
-        return files;
+      } else if (fd < 0 && !walked) {  // a folder open or just listed is one
+        const GitEntryKind kind = reads.kind(folder);
+        if (kind != GitEntryKind::FOLDER && kind != GitEntryKind::JUNCTION) {
+          // Below a file git takes the names for a missing folder's; beyond a symlink nothing.
+          files->told = kind != GitEntryKind::UNREADABLE && (kind != GitEntryKind::FILE || !reads.isLink(folder));
+          files->gone = kind == GitEntryKind::GONE;
+          return files;
+        }
       }
       if (files->top || !pruned) {
         const std::string path = watch_child_path(folder, ".gitignore");
+#ifndef _WIN32
+        files->gitignore =
+          fd >= 0 ? rulesAt_(*files, path, fd, files->gitignoreTold) : rules_(*files, path, true, files->gitignoreTold);
+#else
         files->gitignore = rules_(*files, path, true, files->gitignoreTold);
+#endif
         if (files->gitignore == nullptr && this->inIndex_) [[unlikely]] {
           std::string text;
           switch (git_index_copy_(path, path.substr(watch_below_len(this->top_)), this->inIndex_, text)) {
@@ -469,8 +513,49 @@ namespace fast_fs_hash {
       );
       files.told = files.told && file;
       if (file && !file->empty()) {
-        files.excludesFile = rules_(files, *file, false, files.told);
+        files.excludesFile = this->shared_ != nullptr ? this->sharedRules_(files, *file, files.told)
+                                                      : rules_(files, *file, false, files.told);
       }
+    }
+
+#ifndef _WIN32
+    /** rules_ of the .gitignore `path`, read from its folder's open descriptor `fd`. */
+    static std::shared_ptr<const IgnoreRules> rulesAt_(
+      GitFolderFiles & files, const std::string & path, int fd, bool & told, GitFileRead * read = nullptr
+    ) {
+      std::string text;
+      GitFileStamp stamp;
+      const GitFileRead got = git_read_(".gitignore", text, true, &stamp, fd);
+      files.reads.took(path, true, stamp);
+      if (read != nullptr) {
+        *read = got;
+      }
+      GitRulesFile rules = git_rules_file_(got, text, stamp, path, true);
+      files.failed = files.failed || rules.failed;
+      told = told && !rules.failed && !rules.refused;
+      return std::move(rules.rules);
+    }
+#endif
+
+    /** rules_ of `path` as shared_ holds it, read there once; one failed is read again next time. */
+    std::shared_ptr<const IgnoreRules> sharedRules_(
+      GitFolderFiles & files, const std::string & path, bool & told
+    ) const {
+      auto it = this->shared_->find(path);
+      if (it == this->shared_->end()) {
+        std::string text;
+        GitFileStamp stamp;
+        const GitFileRead got = git_read_(path, text, false, &stamp);
+        it = this->shared_->emplace(path, std::pair(git_rules_file_(got, text, stamp, path, false), stamp)).first;
+      }
+      const GitRulesFile read = it->second.first;
+      files.reads.took(path, false, it->second.second);
+      if (read.failed) {
+        this->shared_->erase(it);
+      }
+      files.failed = files.failed || read.failed;
+      told = told && !read.failed && !read.refused;
+      return read.rules;
     }
 
     /** The rules of `path` (git_rules_file_), `told` cleared where git dies on it or only git can tell. */
@@ -495,6 +580,7 @@ namespace fast_fs_hash {
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
     const bool revalidate_;
     const bool serialized_;
+    GitSharedRules * const shared_;  // null: each read here
     const GitInIndex inIndex_;
     const IgnoreSet none_;  // no rules but git's
     std::mutex mutex_;  // those below, unless serialized_

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <unordered_map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1106,18 +1107,14 @@ namespace fast_fs_hash {
                  return this->aged_(asked.stamp);
                }
              ) &&
-        this->same();
+        this->same_(true, nullptr, {});
     }
 
-    /** Whether every question has the same answer now, a file as young as its read too: for what an event or a later
-     *  check tells again. */
-    bool same() const {
-      GitFileStamp stamp;
-      std::string text;
-      return std::ranges::all_of(this->asked_, [&](const Asked & asked) {
-        answerNow_(asked.question, asked.path, stamp, text);
-        return stamp == asked.stamp && stamp.ctime == asked.stamp.ctime && text == asked.text;
-      });
+    /** Whether every question has the same answer now, a file as young as its read too, a stamp by its == (a mode
+     *  alone changes no rule): for what an event or a later check tells again. `answers`: those given before, by
+     *  question, taken from there and added to; `skip`: a path taken as the same. */
+    bool same(std::unordered_map<std::string, bool> * answers = nullptr, std::string_view skip = {}) const {
+      return this->same_(false, answers, skip);
     }
 
     /** Notes the file `path` read elsewhere (from a folder's descriptor) as read() would, with its `stamp`. */
@@ -1144,6 +1141,29 @@ namespace fast_fs_hash {
       GitFileStamp stamp;
       std::string text;
     };
+
+    bool same_(bool ctime, std::unordered_map<std::string, bool> * answers, std::string_view skip) const {
+      GitFileStamp stamp;
+      std::string text;
+      std::string key;
+      return std::ranges::all_of(this->asked_, [&](const Asked & asked) {
+        if (!skip.empty() && asked.path == skip) {
+          return true;
+        }
+        if (answers != nullptr) {
+          key.assign(1, static_cast<char>(asked.question)).append(asked.path);
+          if (const auto it = answers->find(key); it != answers->end()) {
+            return it->second;
+          }
+        }
+        answerNow_(asked.question, asked.path, stamp, text);
+        const bool same = stamp == asked.stamp && (!ctime || stamp.ctime == asked.stamp.ctime) && text == asked.text;
+        if (answers != nullptr) {
+          answers->emplace(key, same);
+        }
+        return same;
+      });
+    }
 
     /** The place of a new question's answer: one after the entry() of the same path, or a stat() that found a regular
      *  file there, takes that one's. */

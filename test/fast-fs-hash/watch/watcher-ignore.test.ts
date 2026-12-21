@@ -1440,6 +1440,20 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches, dir)).toEqual(["create ci/c.txt", "create cs/d.log"]);
     });
 
+    it("judges by core.ignoreCase again once a running watcher's repository sets it", async () => {
+      const dir = freshDir();
+      files(dir, { ".git/config": "[core]\n\tbare = false\n", ".gitignore": "*.LOG\n", "a.log": "a" });
+      const { w, batches } = collect(opts({ paths: dir, gitignore: true }));
+      await w.start().flush();
+      expect(w.isIgnored(join(dir, "a.log"))).toBe(false);
+
+      await written(dir, { ".git/config": "[core]\n\tbare = false\n\tignorecase = true\n" });
+      await written(dir, { "b.log": "b", "c.txt": "c" });
+
+      expect(w.isIgnored(join(dir, "a.log"))).toBe(true);
+      expect(relEvents(batches, dir)).toEqual(["create c.txt", "delete a.log"]);
+    });
+
     it.each([
       [
         "reads config.worktree under extensions.worktreeConfig",

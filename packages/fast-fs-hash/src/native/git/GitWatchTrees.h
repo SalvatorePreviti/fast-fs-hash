@@ -319,15 +319,15 @@ namespace fast_fs_hash {
       }
       const size_t had = frames.size();
       if (WatchTop * top = had != 0 ? this->topOf_(folder, frames.back().top) : nullptr) {
-        top->rules.folderFramesIn(state.held, folder, this->call_, hasGitignore, frames);
+        top->rules.folderFramesIn(state.held, folder, this->call_, hasGitignore, frames, true);
       }
       return frames.size() != had;
     }
 
 #ifndef _WIN32
-    /** `folder`'s `.git` and `.gitignore` in its open descriptor `fd`: those no lookup read yet, and whether a known
-     * top holds its `.git` still. While a folder above is renamed, its path would tell each missing: for good, or
-     * against the listing at every walk. */
+    /** `folder`'s `.git` and `.gitignore` in its open descriptor `fd` (a top's other files by path): those no lookup
+     * read yet, and whether a known top holds its `.git` still. While a folder above is renamed, its path would tell
+     * each missing: for good, or against the listing at every walk. */
     void readFolderAt(const std::string & folder, int fd) {
       const std::scoped_lock lk(this->mu_);
       ++this->call_;
@@ -339,8 +339,10 @@ namespace fast_fs_hash {
           this->setTop_(state, folder, hasGit, state.isTop < 0);
         }
       }
-      if (state.isTop != 1) {  // a top's files are read with its git directory's
+      if (state.isTop != 1) {
         GitIgnoreRules::readAt(state.held, folder, fd, this->call_);
+      } else if (WatchTop * top = this->topOf_(folder, state)) {
+        top->rules.readTopAt(state.held, fd, this->call_);
       }
     }
 #endif
@@ -410,6 +412,7 @@ namespace fast_fs_hash {
         std::string folder;  // Kind::GIT: the folder holding `.git`; Kind::FILES: the folder; Kind::CONFIG: the top
         GitFileStamp was;  // Kind::GIT: present when a top; Kind::CONFIG: as read
         std::shared_ptr<const GitFolderFiles> files;  // Kind::FILES: as kept
+        std::string skip;  // Kind::FILES: a watched top's .gitignore, which its tree's events report
         Kind kind;
       };
       std::vector<Check> checks;
@@ -417,9 +420,11 @@ namespace fast_fs_hash {
       {
         const std::scoped_lock lk(this->mu_);
         held = this->rootTops_.hold(treeRoots);
-        const auto filesOf = [&](const std::string & folder, const Folder & state) {
-          if (state.held.files != nullptr) {
-            checks.push_back(Check{.folder = folder, .files = state.held.files, .kind = Kind::FILES});
+        const auto filesOf = [&](const std::string & folder, const Folder & state, std::string skip = {}) {
+          if (state.held.files != nullptr && state.held.files->reads.size() != 0) {
+            checks.push_back(
+              Check{.folder = folder, .files = state.held.files, .skip = std::move(skip), .kind = Kind::FILES}
+            );
           }
         };
         // Every root's, a nested one's too: its parents in an outer tree may be ignored there, unwatched.
@@ -462,17 +467,23 @@ namespace fast_fs_hash {
           for (const auto & file : state.top->configFiles) {
             checks.push_back(Check{.path = file.first, .folder = path, .was = file.second, .kind = Kind::CONFIG});
           }
-          filesOf(path, state);
+          // Its own .gitignore an event reports, unless no root covers it or a walk judged it ignored
+          const bool watched = !this->unwatchedGitignores_.contains(path) &&
+            std::ranges::any_of(treeRoots, [&path](const std::string & root) {
+              return watch_root_covers(root, path);
+            });
+          filesOf(path, state, watched ? watch_child_path(path, ".gitignore") : std::string());
         }
       }
       const GitRootTrees::Held moved = this->rootTops_.moved(held);
       std::vector<const Check *> changed;
+      std::unordered_map<std::string, bool> answers;  // a file several tops read (an excludes file) asked once
       for (const Check & check : checks) {
         bool same = true;
         if (check.kind == Kind::GIT) {
           same = git_exists_(check.path) == check.was.present;
         } else if (check.kind == Kind::FILES) {
-          same = check.files->reads.same();
+          same = check.files->reads.same(&answers, check.skip);
         } else {
           same = (check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path) : git_stamp_(check.path, false)) ==
             check.was;
@@ -527,6 +538,10 @@ namespace fast_fs_hash {
         any = true;
       }
       if (any) {
+        // A shared file that changed is read again by the tops reading theirs again
+        std::erase_if(this->shared_, [](const auto & kv) {
+          return git_stamp_(kv.first, false) != kv.second.second;
+        });
         this->id_.store(nextId_(), std::memory_order_release);
       }
       return any;
@@ -542,7 +557,8 @@ namespace fast_fs_hash {
       GitIgnoreRules rules;
 
       WatchTop(std::string at, GitWatchTrees & trees) :
-        top(std::move(at)), rules(trees.xdgGit_, this->top, this->commonDir, this->config, false, {}, true) {
+        top(std::move(at)),
+        rules(trees.xdgGit_, this->top, this->commonDir, this->config, false, {}, true, &trees.shared_) {
         trees.readConfig_(this->top, this->commonDir, this->config, this->configFiles);
       }
     };
@@ -770,6 +786,7 @@ namespace fast_fs_hash {
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     std::mutex mu_;
     uint64_t call_ = 0;  // under mu_: the stores' call, one per lookup, by which they read again what failed
+    GitSharedRules shared_;  // under mu_: the excludes files several tops name, read once; the stores refer to it
     std::unordered_map<std::string, Folder, PathHash, std::equal_to<>> folders_;
     std::set<std::string, std::less<>>
       tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it
