@@ -403,7 +403,7 @@ namespace fast_fs_hash {
         });
         this->failed_ = !read || this->failed_;
         if (none != nullptr && !some && !this->failed_) {
-          *none = stamp;
+          *none = this->packed_.stamp();
         }
       }
       for (; next != resolved.end(); ++next) {

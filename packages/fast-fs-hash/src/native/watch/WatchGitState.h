@@ -98,6 +98,7 @@ namespace fast_fs_hash {
         } else if (packedStamp.present) {
           GitPackedRefs packed(this->commonDir + "/packed-refs");
           packed.refresh(packedStamp);
+          this->packedStamp = packed.stamp();  // of what was read
           oid = packed.find(ref);
         }
         if (tableStamp.present && git_read_file_(this->gitDir + "/reftable/tables.list", text, false)) {
