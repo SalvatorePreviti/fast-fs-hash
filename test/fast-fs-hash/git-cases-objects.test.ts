@@ -80,8 +80,10 @@ function damage(call: () => unknown): GitRepositoryDamagedError {
   try {
     call();
   } catch (error) {
-    expect(error).toBeInstanceOf(GitRepositoryDamagedError);
-    return error as GitRepositoryDamagedError;
+    if (error instanceof GitRepositoryDamagedError) {
+      return error;
+    }
+    return expect.fail(`not a GitRepositoryDamagedError: ${String(error)}`);
   }
   return expect.fail("no GitRepositoryDamagedError thrown");
 }
