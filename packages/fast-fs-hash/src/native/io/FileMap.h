@@ -26,9 +26,10 @@ namespace fast_fs_hash {
    public:
     FileMap() noexcept = default;
 
-    /** Maps `path`, `/`-separated: no data when it is empty or cannot be read. */
-    explicit FileMap(const std::string & path) {
+    /** Maps `path`, `/`-separated: no data when it is empty or cannot be read. `st`, where given (POSIX), takes the
+     *  fstat of the descriptor mapped, st_mode 0 where none opened. */
 #ifdef _WIN32
+    explicit FileMap(const std::string & path) {
       const HANDLE file = ::CreateFileW(
         fsh_win_file_path(path).c_str(),
         GENERIC_READ,
@@ -50,24 +51,30 @@ namespace fast_fs_hash {
         }
       }
       ::CloseHandle(file);
+    }
 #else
+    explicit FileMap(const std::string & path, struct stat * st = nullptr) {
+      struct stat own{};
+      struct stat & info = st != nullptr ? *st : own;
+      info.st_mode = 0;
       const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);  // a FIFO never blocks
       if (fd < 0) {
         return;
       }
-      struct stat st;
-      if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
-        void * const at = ::mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+      if (::fstat(fd, &info) != 0) {
+        info.st_mode = 0;
+      } else if (S_ISREG(info.st_mode) && info.st_size > 0) {
+        void * const at = ::mmap(nullptr, static_cast<size_t>(info.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
         // MAP_FAILED is a cast -1
         // NOLINTNEXTLINE(performance-no-int-to-ptr,cppcoreguidelines-pro-type-cstyle-cast)
         if (at != MAP_FAILED) {
           this->data_ = static_cast<const uint8_t *>(at);
-          this->size_ = static_cast<size_t>(st.st_size);
+          this->size_ = static_cast<size_t>(info.st_size);
         }
       }
       ::close(fd);
-#endif
     }
+#endif
 
     FileMap(FileMap && other) noexcept :
       data_(std::exchange(other.data_, nullptr)), size_(std::exchange(other.size_, 0)) {}

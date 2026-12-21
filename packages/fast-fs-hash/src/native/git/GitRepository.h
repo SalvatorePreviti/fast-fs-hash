@@ -9,6 +9,7 @@
 #include "core/NonCopyable.h"
 #include "git/GitIgnoreRules.h"
 #include "git/git-asked-paths.h"
+#include "git/git-commit-graph-core.h"
 #include "git/git-config-files.h"
 #include "git/git-owner.h"
 #include "git/git-files.h"
@@ -272,6 +273,29 @@ namespace fast_fs_hash {
     void unreplacing(const GitFileStamp & stamp) {
       const std::scoped_lock lock(this->unreplacingMutex_);
       this->unreplacing_ = stamp;
+    }
+
+    /** The commit-graph of the objects `folders` (GitCommitGraph::open), kept for the calls after: taken again while
+     *  each file it looked at is as it was, or always where nothing is revalidated. On Windows each call maps its own,
+     * as a file mapped there cannot be replaced or deleted, and git replaces them. */
+    std::shared_ptr<const GitCommitGraph> commitGraph(const std::vector<std::string> & folders, size_t oidSize) {
+#ifndef _WIN32
+      std::shared_ptr<const GitCommitGraph> kept;
+      {
+        const std::scoped_lock lock(this->commitGraphMutex_);
+        kept = this->commitGraph_;
+      }
+      if (kept != nullptr && (this->revalidate ? kept->same(folders, oidSize) : kept->opened(folders, oidSize))) {
+        return kept;
+      }
+#endif
+      auto graph = std::make_shared<GitCommitGraph>();
+      graph->open(folders, oidSize);
+#ifndef _WIN32
+      const std::scoped_lock lock(this->commitGraphMutex_);
+      this->commitGraph_ = graph;
+#endif
+      return graph;
     }
 
     /** spell_ of `top` for one call, its reads its own. */
@@ -811,6 +835,8 @@ namespace fast_fs_hash {
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
     std::mutex unreplacingMutex_;
     GitFileStamp unreplacing_;
+    std::mutex commitGraphMutex_;  // commitGraph_
+    std::shared_ptr<const GitCommitGraph> commitGraph_;
   };
 
   /** A repository as git rev-parse tells it, each folder with its links followed. */

@@ -859,17 +859,26 @@ describe("GitRepository's revisions by a message", () => {
     expect(cases.repository(dir).resolveSync([":/fix"])).toEqual([undefined]);
   });
 
-  it.runIf(isSystems)("passes over a commit whose object is gone, but where the commit-graph has it", async () => {
+  it.runIf(isSystems).each([
+    ["one file", [], "commit-graph"],
+    ["a chain", ["--split"], "commit-graphs/commit-graph-chain"],
+  ])("passes over a commit whose object is gone, but where the commit-graph, %s, has it", async (_, split, file) => {
     const { dir, ids } = spoken();
-    cases.git(dir, "commit-graph", "write", "--reachable");
+    cases.git(dir, "commit-graph", "write", "--reachable", ...split);
+    const kept = cases.repository(dir); // asked at each step: it reads the commit-graph as it is then
+    const keptSays = (revisions: string[]) =>
+      expect(kept.resolveSync(revisions)).toEqual(cases.repository(dir).resolveSync(revisions));
     const gone = (name: string) => rmSync(join(dir, ".git", "objects", ids[name]!.slice(0, 2), ids[name]!.slice(2)));
     gone("right"); // a ref's own: git reads it, whatever the graph says, and passes over the ref
     expect(await expectRevisions(dir, [":/first", ":/tied two"])).toEqual([ids.root, null]);
+    keptSays([":/first", ":/tied two"]);
     gone("side");
     // git ends where it reads the message of a commit the graph told of
     expect(await expectRevisions(dir, [":/Add", ":/first", ":/merge"])).toEqual([null, null, ids.merge]);
-    rmSync(join(dir, ".git", "objects", "info", "commit-graph"));
+    keptSays([":/Add", ":/first", ":/merge"]);
+    rmSync(join(dir, ".git", "objects", "info", file));
     expect(await expectRevisions(dir, [":/Add", ":/first"])).toEqual([null, ids.root]);
+    keptSays([":/Add", ":/first"]);
     promised(dir); // where git may fetch what is missing, only it can tell
     expect(cases.repository(dir).resolveSync([":/first"])).toEqual([undefined]);
   });

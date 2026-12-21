@@ -11,6 +11,7 @@
 #include "git/git-objects-core.h"
 #include "io/FileMap.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -27,11 +28,26 @@ namespace fast_fs_hash {
      *  what a chain holds above it: a commit left out is read from its object. */
     void open(const std::vector<std::string> & folders, size_t oidSize) {
       this->oidSize_ = oidSize;
+      this->folders_ = folders;
       for (const std::string & folder : folders) {
         if (this->add_(folder + "/info/commit-graph", std::string_view()) || this->openChain_(folder, folders)) {
           return;
         }
       }
+    }
+
+    /** Whether open(`folders`, `oidSize`) made it. */
+    bool opened(const std::vector<std::string> & folders, size_t oidSize) const {
+      return oidSize == this->oidSize_ && folders == this->folders_;
+    }
+
+    /** Whether it is what open(`folders`, `oidSize`) gives now: opened so, and each file it looked at as it was then.
+     */
+    bool same(const std::vector<std::string> & folders, size_t oidSize) const {
+      return this->opened(folders, oidSize) &&
+        std::ranges::all_of(this->files_, [](const std::pair<std::string, GitFileStamp> & file) {
+               return git_stamp_(file.first, false) == file.second;
+             });
     }
 
     /** The commits it holds, with every parent of each: their positions are the numbers below this one. */
@@ -144,7 +160,11 @@ namespace fast_fs_hash {
 
     bool openChain_(const std::string & folder, const std::vector<std::string> & folders) {
       std::string lines;
-      if (!git_read_file_(folder + "/info/commit-graphs/commit-graph-chain", lines)) {
+      std::string path = folder + "/info/commit-graphs/commit-graph-chain";
+      GitFileStamp stamp;
+      const bool read = git_read_file_(path, lines, false, &stamp);
+      this->files_.emplace_back(std::move(path), stamp);
+      if (!read) {
         return false;
       }
       std::string below;  // the ids of the layers read, as each one above lists them
@@ -166,7 +186,13 @@ namespace fast_fs_hash {
 
     /** Puts the file at `path` on the layers whose ids are `below`; false when it is none to use there. */
     bool add_(const std::string & path, std::string_view below) {
-      Layer layer{.map = FileMap(path), .first = this->count_};
+#ifdef _WIN32
+      Layer layer{.map = FileMap(path), .first = this->count_};  // kept by no repository: no stamp asked
+#else
+      struct stat st{};
+      Layer layer{.map = FileMap(path, &st), .first = this->count_};
+      this->files_.emplace_back(path, git_stamp_of_(st));
+#endif
       const uint8_t * const bytes = layer.map.data();
       const size_t size = layer.map.size();
       if (
@@ -221,6 +247,8 @@ namespace fast_fs_hash {
     }
 
     std::vector<Layer> layers_;  // the base first
+    std::vector<std::string> folders_;  // open()'s
+    std::vector<std::pair<std::string, GitFileStamp>> files_;  // each looked at, as it was: same()
     size_t oidSize_ = 0;
     uint32_t count_ = 0;
     bool dated_ = false;  // every layer has dates: a level of one is no number to compare them with

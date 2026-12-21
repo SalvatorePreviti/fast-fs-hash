@@ -50,7 +50,13 @@ namespace fast_fs_hash {
       refs_(*opened.settings),
       commits_(
         *opened.store,
-        {.grafts = opened.grafts, .shallow = opened.shallow, .graph = opened.settings->config.commitGraph}
+        {.grafts = opened.grafts,
+         .shallow = opened.shallow,
+         .graph = opened.settings->config.commitGraph,
+         .openGraph =
+           [&repository](const std::vector<std::string> & folders, size_t oidSize) {
+             return repository.commitGraph(folders, oidSize);
+           }}
       ),
       oidSize_(opened.oidSize) {}
 

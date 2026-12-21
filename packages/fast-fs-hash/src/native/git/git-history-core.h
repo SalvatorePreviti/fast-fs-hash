@@ -191,6 +191,8 @@ namespace fast_fs_hash {
       std::string grafts;  // the files' paths, empty for none
       std::string shallow;
       bool graph;  // core.commitGraph
+      /** The commit-graph of the objects folders given, for an id of the size given. */
+      std::function<std::shared_ptr<const GitCommitGraph>(const std::vector<std::string> &, size_t)> openGraph;
     };
 
     GitCommitTable(GitObjectStore & objects, Sources sources) :
@@ -217,12 +219,12 @@ namespace fast_fs_hash {
     }
 
     /** One past the highest number given. */
-    uint32_t count() const noexcept { return this->graph_.count() + static_cast<uint32_t>(this->nodes_.size()); }
+    uint32_t count() const noexcept { return this->graph_->count() + static_cast<uint32_t>(this->nodes_.size()); }
 
     /** The number of the commit `oid`, not looked at. */
     uint32_t number(const uint8_t * oid) {
       uint32_t at = 0;
-      if (this->graph_.find(oid, at)) {
+      if (this->graph_->find(oid, at)) {
         return at;
       }
       if (this->nodes_.size() * 2 >= this->slots_.size()) {
@@ -234,27 +236,27 @@ namespace fast_fs_hash {
         this->nodes_.emplace_back();
         this->ids_.insert(this->ids_.end(), oid, oid + this->oidSize_);
       }
-      return this->graph_.count() + slot;
+      return this->graph_->count() + slot;
     }
 
     const uint8_t * id(uint32_t commit) const noexcept {
-      return this->inGraph(commit) ? this->graph_.id(commit)
-                                   : this->ids_.data() + ((commit - this->graph_.count()) * this->oidSize_);
+      return this->inGraph(commit) ? this->graph_->id(commit)
+                                   : this->ids_.data() + ((commit - this->graph_->count()) * this->oidSize_);
     }
 
-    bool inGraph(uint32_t commit) const noexcept { return commit < this->graph_.count(); }
+    bool inGraph(uint32_t commit) const noexcept { return commit < this->graph_->count(); }
 
     /** Whether load() has made `commit` answer. */
     bool loaded(uint32_t commit) const noexcept {
-      return this->inGraph(commit) || this->nodes_[commit - this->graph_.count()].loaded;
+      return this->inGraph(commit) || this->nodes_[commit - this->graph_->count()].loaded;
     }
 
     /** Whether git walks by generations, as it does wherever it reads a commit-graph. */
-    bool graphed() const noexcept { return this->graph_.count() != 0; }
+    bool graphed() const noexcept { return this->graph_->count() != 0; }
 
     /** Above that of each ancestor but for commits OUTSIDE, which no commit of the graph leads to. */
     uint64_t generation(uint32_t commit) const noexcept {
-      return this->inGraph(commit) ? this->graph_.generation(commit) : OUTSIDE;
+      return this->inGraph(commit) ? this->graph_->generation(commit) : OUTSIDE;
     }
 
     /** Makes time() and eachParent() of `commit` answer; false when its object is missing or no commit. */
@@ -272,7 +274,7 @@ namespace fast_fs_hash {
       return slot != EMPTY && std::ranges::any_of(this->nodes_, [&](const Node & node) {
                const uint32_t * const parents = this->parents_.data() + node.parents;
                return node.loaded &&
-                 std::find(parents, parents + node.parentCount, this->graph_.count() + slot) !=
+                 std::find(parents, parents + node.parentCount, this->graph_->count() + slot) !=
                  parents + node.parentCount;
              });
     }
@@ -295,16 +297,16 @@ namespace fast_fs_hash {
     }
 
     uint64_t time(uint32_t commit) const noexcept {
-      return this->inGraph(commit) ? this->graph_.time(commit) : this->nodes_[commit - this->graph_.count()].time;
+      return this->inGraph(commit) ? this->graph_->time(commit) : this->nodes_[commit - this->graph_->count()].time;
     }
 
     /** Calls `each` with every parent's number, in order; false when the graph is damaged. */
     template <typename Each>
     bool eachParent(uint32_t commit, const Each & each) const {
       if (this->inGraph(commit)) {
-        return this->graph_.eachParent(commit, each);
+        return this->graph_->eachParent(commit, each);
       }
-      const Node & node = this->nodes_[commit - this->graph_.count()];
+      const Node & node = this->nodes_[commit - this->graph_->count()];
       for (uint32_t at = node.parents, end = at + node.parentCount; at < end; ++at) {
         each(this->parents_[at]);
       }
@@ -387,7 +389,8 @@ namespace fast_fs_hash {
         });
       // git uses no commit-graph beside any of these
       if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph) {
-        this->graph_.open(this->objects_.folders(), this->oidSize_);
+        this->graphHeld_ = this->sources_.openGraph(this->objects_.folders(), this->oidSize_);
+        this->graph_ = this->graphHeld_.get();
       }
       return good;
     }
@@ -436,18 +439,18 @@ namespace fast_fs_hash {
 
     /** The number of `oid` into `commit` where it is in the graph or loaded; else false. */
     bool known_(const uint8_t * oid, uint32_t & commit) noexcept {
-      if (this->graph_.find(oid, commit)) {
+      if (this->graph_->find(oid, commit)) {
         return true;
       }
       const uint32_t slot = this->slots_.empty() ? EMPTY : this->slotOf_(oid);
       if (slot == EMPTY || !this->nodes_[slot].loaded) {
         return false;
       }
-      commit = this->graph_.count() + slot;
+      commit = this->graph_->count() + slot;
       return true;
     }
 
-    Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_.count()]; }
+    Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_->count()]; }
 
     /** Fills the node from its object's text. */
     bool take_(uint32_t commit, std::string_view text) {
@@ -515,7 +518,9 @@ namespace fast_fs_hash {
     Sources sources_;
     bool opened_ = false;
     bool readable_ = false;
-    GitCommitGraph graph_;
+    GitCommitGraph none_;  // graph_ until one is read
+    const GitCommitGraph * graph_ = &this->none_;  // graphHeld_'s, once read
+    std::shared_ptr<const GitCommitGraph> graphHeld_;
     std::vector<Node> nodes_;  // of the commits after the graph's
     std::vector<uint8_t> ids_;  // theirs
     std::vector<uint32_t> parents_;
