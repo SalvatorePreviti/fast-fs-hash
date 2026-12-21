@@ -143,6 +143,8 @@ export interface WatchNativeConfig {
   waitForGit: boolean;
   gitState: boolean;
   gitTracked: boolean;
+  /** The environment waitForGit, gitState and gitTracked find the work trees in; null when none of them is set. */
+  git: NativeGitEnv | null;
   /** Report at start the files modified at or after it (ms since 1970); undefined or not finite: none. */
   since: number | undefined;
   /** A snapshot to restore at start: an absolute path, or its bytes. */

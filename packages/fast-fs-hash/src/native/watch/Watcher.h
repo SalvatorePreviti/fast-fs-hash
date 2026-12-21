@@ -241,7 +241,7 @@ namespace fast_fs_hash {
     /** `treeRoots` watched recursively by the rules, `members` (null: none) whatever they say; `waitForGit` holds
      *  delivery while git holds the index of a work tree holding them; `gitState` reports a move of such a work
      *  tree's git state (checkGitState_); `gitTracked` watches as listed the files their indexes track that git's own
-     *  ignore files ignore (tracked_). */
+     *  ignore files ignore (tracked_); `gitEnv`, where those three find the work trees. */
     void configure(
       std::vector<std::string> treeRoots,
       std::shared_ptr<const std::unordered_set<std::string>> members,
@@ -250,7 +250,8 @@ namespace fast_fs_hash {
       bool directories,
       bool waitForGit,
       bool gitState,
-      bool gitTracked
+      bool gitTracked,
+      GitEnv gitEnv
     ) {
       if (!ignore) {
         ignore = std::make_shared<const IgnoreSet>();
@@ -261,6 +262,7 @@ namespace fast_fs_hash {
       auto roots = watch_subscribed_roots(tree, members.get());
       this->waitForGit_ = waitForGit;
       this->gitState_ = gitState;
+      this->gitEnv_ = std::move(gitEnv);
       this->gitTracked_ = gitTracked && ignore->git != nullptr;  // without git's rules, nothing tracked is ignored
       if (this->gitTracked_) {
         auto callerRules = std::make_shared<IgnoreSet>();  // the caller's rules alone: git's files and defaults dropped
@@ -1201,9 +1203,7 @@ namespace fast_fs_hash {
     bool resolveGitTrees_(
       std::shared_ptr<const std::vector<std::string>> roots, bool read, std::vector<RawEvent> * moved
     ) {
-      static const GitEnv defaults;  // without git's ignore rules the watcher is given no environment
-      std::vector<std::string> tops =
-        git_work_tree_tops(*roots, this->ignore_ && this->ignore_->git ? this->ignore_->git->env() : defaults);
+      std::vector<std::string> tops = git_work_tree_tops(*roots, this->gitEnv_);
       std::vector<GitWorkTreeState> next;
       next.reserve(tops.size());
       bool changed = false;
@@ -1515,6 +1515,7 @@ namespace fast_fs_hash {
     bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
     bool waitForGit_ = false;  // hold a due burst while a gitTrees_ index.lock exists
     bool gitState_ = false;  // report a move of gitTrees_' git state
+    GitEnv gitEnv_;  // where gitTrees_ are found: the config's (WatchNativeConfig.git)
     bool gitTracked_ = false;  // watch tracked_ as listed files
     /** The files the indexes of gitTrees_ track that git's own ignore files ignore (trackedIgnored_), sorted: the start
      *  task's, then the loop thread's; in members_ once started. */

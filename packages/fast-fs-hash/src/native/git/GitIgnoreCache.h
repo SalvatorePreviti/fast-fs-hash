@@ -111,9 +111,6 @@ namespace fast_fs_hash {
       xdgGit_(std::move(xdgGit)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
-    /** The environment git finds its files by. */
-    const GitEnv & env() const noexcept { return this->env_; }
-
     /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a
      *  per-thread memo of its frames keys on it. */
     uint64_t id() const noexcept { return this->id_.load(std::memory_order_acquire); }

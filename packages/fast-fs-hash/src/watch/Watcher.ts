@@ -10,6 +10,7 @@ import { promises } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 
 import type {
+  NativeGitEnv,
   WatchNativeBatch,
   WatchNativeConfig,
   WatchNativeIgnore,
@@ -410,6 +411,7 @@ export class Watcher {
   #waitForGit: boolean;
   #gitState: boolean;
   #gitTracked: boolean;
+  #git: NativeGitEnv | null; // the environment the work trees are found in (WatchNativeConfig.git)
   #ref: boolean;
   #maxQueue: number;
   #backend: WatchBackendName;
@@ -467,6 +469,10 @@ export class Watcher {
     this.#snapshot = typeof snapshot === "string" ? resolve(snapshot) : snapshot;
     this.#waitForGit = options.waitForGit ?? false;
     this.#gitState = options.gitState ?? false;
+    this.#git =
+      this.#waitForGit || this.#gitState || this.#gitTracked
+        ? (ignoreSpec.gitignore ?? gitEnv(options.env ?? process.env))
+        : null;
     this.#ref = options.ref ?? false;
     this.#maxQueue = options.maxQueue && options.maxQueue > 0 ? options.maxQueue : DEFAULT_MAX_QUEUE;
     this.#signal = options.signal;
@@ -518,6 +524,7 @@ export class Watcher {
       waitForGit: this.#waitForGit,
       gitState: this.#gitState,
       gitTracked: this.#gitTracked,
+      git: this.#git,
       since: this.#since,
       snapshot: this.#snapshot,
       snapshotKey: this.#snapshotKey,

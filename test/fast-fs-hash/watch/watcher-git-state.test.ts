@@ -7,7 +7,7 @@ import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "../_git-version";
-import { runGit } from "../_run-git";
+import { askGitSync, runGit } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, GIT_ENV, git, gitTemplates } from "./_git-repo";
@@ -361,5 +361,76 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual([]); // the filter drops the file's
     expect(asked).toEqual([join(dir, "a.txt").replaceAll("\\", "/")]);
     expect(s.w.changesSince(clock).events.map((e) => `${e.type} ${relative(dir, e.path) || "."}`)).toEqual(["git ."]);
+  });
+});
+
+describe("Watcher gitState: the work tree where git finds it", () => {
+  /** The "git" events a commit in `dir` gives a gitState watcher on `root` under `env`, and git's exit code asked from
+   *  `asked`. */
+  async function moves(
+    dir: string,
+    root: string,
+    asked: string,
+    env: Record<string, string | undefined>,
+    gitignore: boolean,
+  ) {
+    const code = askGitSync(asked, ["rev-parse", "--show-toplevel"], { env }).code;
+    const s = await started(dir, { paths: root, gitState: true, gitignore, env });
+    git(dir, "commit", "-q", "--allow-empty", "-m", "moved");
+    return { code, events: (await s.events()).filter((e) => e.startsWith("git ")).length };
+  }
+
+  it.each([false, true])(
+    "finds none past a ceiling or of another user unless safe.directory names it (gitignore: %s)",
+    async (gitignore) => {
+      const dir = repo();
+      const base = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+      const other = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+      const safe = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" };
+      const inside = join(dir, "in");
+      mkdirSync(inside);
+      const cells = [
+        [inside, inside, {}],
+        [inside, inside, { GIT_CEILING_DIRECTORIES: dir }],
+        [inside, inside, other],
+        [inside, inside, { ...other, ...safe }],
+        [join(dir, "missing"), dir, {}], // git cannot start in a missing root: asked from its folder
+      ] as const;
+      const answers = [];
+      for (const [root, asked, cell] of cells) {
+        answers.push(await moves(dir, root, asked, { ...base, ...cell }, gitignore));
+      }
+
+      expect(answers).toEqual([
+        { code: 0, events: 1 },
+        { code: 128, events: 0 },
+        { code: 128, events: 0 },
+        { code: 0, events: 1 },
+        { code: 0, events: 1 },
+      ]);
+    },
+  );
+
+  it("finds another user's work tree once safe.directory names it, on a running watcher", async () => {
+    const dir = repo();
+    const global = join(TMP_DIR, `g${dirSeq++}`);
+    writeFileSync(global, "");
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: global,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+    };
+    const s = await started(dir, { paths: dir, gitState: true, env });
+    const before = askGitSync(dir, ["rev-parse", "--show-toplevel"], { env }).code;
+    git(dir, "commit", "-q", "--allow-empty", "-m", "unseen");
+    const unseen = await s.events();
+    writeFileSync(global, "[safe]\n\tdirectory = *\n");
+    await s.events(); // the work tree appears
+    git(dir, "commit", "-q", "--allow-empty", "-m", "seen");
+
+    expect([before, unseen, askGitSync(dir, ["rev-parse", "--show-toplevel"], { env }).code, await s.events()]).toEqual(
+      [128, [], 0, ["git ."]],
+    );
   });
 });
