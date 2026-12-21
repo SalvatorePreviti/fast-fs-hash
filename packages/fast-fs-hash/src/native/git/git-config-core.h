@@ -92,7 +92,7 @@ namespace fast_fs_hash {
     const std::optional<std::string> & named = repository.env.configFile;
     const std::shared_ptr<const GitSettings> settings =
       named && !all ? nullptr : repository.openWhole(of, all ? 0 : GIT_READS_PATHS);
-    if (settings == nullptr || (all && !named && !repository.systemKnown())) {
+    if (settings == nullptr || (all && !named && !settings->systemKnown)) {
       return nullptr;
     }
     GitConfigList list =

@@ -204,7 +204,7 @@ namespace fast_fs_hash {
       asked_(names.size()),
       onlyGit_(!repository.env.attrNoSystem) {
       this->onlyGit_ = this->onlyGit_ || !this->source_.open(repository, settings);
-      this->system_ = repository.system();
+      this->system_ = settings.system != nullptr ? settings.system : repository.system();
       for (const std::string & file : this->system_->attributes) {
         this->addOuter_(file);
       }
@@ -525,10 +525,11 @@ namespace fast_fs_hash {
         {"filter", "ident", "working-tree-encoding", "text", "crlf", "eol"}
       ),
       repository_(repository),
+      systemKnown_(settings.systemKnown),
       entries_(settings.entries),
       unsaid_(settings.config.autocrlf == 1 ? GitLineEnds::AUTO : GitLineEnds::KEPT) {
 #ifdef _WIN32
-      if (settings.config.autocrlf < 0 && !repository.systemKnown()) {
+      if (settings.config.autocrlf < 0 && !settings.systemKnown) {
         this->unsaid_ = GitLineEnds::MAYBE;  // Git for Windows' system config sets it
       }
 #endif
@@ -597,7 +598,7 @@ namespace fast_fs_hash {
     }
 
     Filter readFilter_(std::string_view name) {
-      if (!this->repository_.systemKnown()) {
+      if (!this->systemKnown_) {
         return {};
       }
       const std::string section = "filter." + std::string(name) + ".";
@@ -681,6 +682,7 @@ namespace fast_fs_hash {
 
     GitAttributeValues values_;
     GitRepository & repository_;
+    const bool systemKnown_;  // GitSettings::systemKnown
     const GitConfigEntries & entries_;
     GitLineEnds unsaid_;  // what core.autocrlf makes of a path no attribute says it of
     std::unordered_map<std::string, Filter> filters_;  // by name

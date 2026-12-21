@@ -414,7 +414,6 @@ namespace fast_fs_hash {
           !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
       }
     }
-    const bool systemKnown = repository.systemKnown();
     const std::string top = tree ? git_diff_folder_(*settings, options.side, options.status) : std::string();
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
@@ -436,8 +435,8 @@ namespace fast_fs_hash {
           : unspecified   ? Content::AUTO
           : is == nullptr ? Content::UNKNOWN
           : driver == drivers.end() || !driver->second.told
-          ? (systemKnown ? Content::AUTO
-                         : Content::UNKNOWN)  // a driver that does not say, but where a system config may
+          ? (settings->systemKnown ? Content::AUTO
+                                   : Content::UNKNOWN)  // a driver that does not say, but where a system config may
           : driver->second.binary;
         if (otherAlgorithm != nullptr) {
           (*otherAlgorithm)[i] =
@@ -878,7 +877,7 @@ namespace fast_fs_hash {
       // between revisions it converts none
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
-    config.countsDefault = repository.systemKnown() && myers;
+    config.countsDefault = settings->systemKnown && myers;
     if (order.path) {
       git_diff_order_(*order.path, config);
     }

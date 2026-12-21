@@ -16,8 +16,8 @@
 namespace fast_fs_hash {
 
   /** The order of reads made off a shared state's lock, each published in a slot: a call looks (look()) under the
-   *  slot's lock and publishes only over an older read (publishes()), else may take the newer one; a read made from
-   *  another part, only while that part is published (derives()). An emptied slot's ticket keeps older reads out. */
+   *  slot's lock and publishes only over an older read (publishes()), else may take the newer one. An emptied slot's
+   *  ticket keeps older reads out. */
   class GitReadOrder : NonCopyable {
    public:
     GitReadOrder() = default;
@@ -33,10 +33,6 @@ namespace fast_fs_hash {
       published = look;
       return true;
     }
-
-    /** Whether a read made from the part `source` may publish: `source` is still `published`, the part of its slot now,
-     *  under that slot's lock; else the call answers its own read, publishing and taking none. */
-    static bool derives(const void * source, const void * published) noexcept { return source == published; }
 
    private:
     std::atomic<uint64_t> looks_{0};  // taken under the lock of the slot looked at: in its order there
