@@ -244,6 +244,14 @@ namespace fast_fs_hash {
 
     bool inGraph(uint32_t commit) const noexcept { return commit < this->graph_.count(); }
 
+    /** Whether load() has made `commit` answer. */
+    bool loaded(uint32_t commit) const noexcept {
+      return this->inGraph(commit) || this->nodes_[commit - this->graph_.count()].loaded;
+    }
+
+    /** Whether git walks by generations, as it does wherever it reads a commit-graph. */
+    bool graphed() const noexcept { return this->graph_.count() != 0; }
+
     /** Above that of each ancestor but for commits OUTSIDE, which no commit of the graph leads to. */
     uint64_t generation(uint32_t commit) const noexcept {
       return this->inGraph(commit) ? this->graph_.generation(commit) : OUTSIDE;
@@ -272,6 +280,9 @@ namespace fast_fs_hash {
     /** Of one load() failed at: whether git finds no commit there, and goes on. It ends where a replacement is missing,
      *  but for one a broken ref names. */
     bool isNone(uint32_t commit) {
+      if (!this->inGraph(commit) && this->node_(commit).spoiled) {
+        return true;
+      }
       const uint8_t * const oid = this->id(commit);
       if (this->objects_.read(oid, this->object_)) {
         return this->object_.type != GIT_OBJECT_COMMIT;
@@ -319,12 +330,20 @@ namespace fast_fs_hash {
         if ((told != 0 && told != object.type) || (object.type != GIT_OBJECT_COMMIT && this->isParent(at))) {
           return GitFound::MISTAKEN;
         }
+        if (object.type != GIT_OBJECT_COMMIT) {
+          // git keeps the type it reads an id as first: a commit naming it a parent then fails to parse
+          this->node_(this->number(at)).other = true;
+        }
         if (object.type == GIT_OBJECT_COMMIT) {
           if (!readable) {
             return GitFound::UNTOLD;
           }
           commit = this->number(at);
-          return this->inGraph(commit) || this->take_(commit, object.text()) ? GitFound::YES : GitFound::UNTOLD;
+          if (this->inGraph(commit) || this->take_(commit, object.text())) {
+            return GitFound::YES;
+          }
+          // git's parse_object gives none for a commit it fails to parse
+          return !this->node_(commit).spoiled ? GitFound::UNTOLD : depth != 0 ? GitFound::LOST : GitFound::MISTAKEN;
         }
         if (object.type != GIT_OBJECT_TAG) {
           return GitFound::OTHER;
@@ -352,6 +371,8 @@ namespace fast_fs_hash {
       uint32_t parentCount = 0;
       bool loaded = false;
       bool told = false;  // its parents come from a graft or the shallow file, whatever its object says
+      bool other = false;  // read as an object of another type before a commit named it a parent: see peel()
+      bool spoiled = false;  // a parent is other: git fails to parse it, and goes on as from no commit
     };
 
     bool openSources_() {
@@ -458,6 +479,13 @@ namespace fast_fs_hash {
         node.parents = start;
         node.parentCount = static_cast<uint32_t>(this->parents_.size()) - start;
       }
+      const uint32_t * const parents = this->parents_.data() + node.parents;
+      node.spoiled = std::any_of(parents, parents + node.parentCount, [this](uint32_t parent) {
+        return !this->inGraph(parent) && this->node_(parent).other;
+      });
+      if (node.spoiled) [[unlikely]] {
+        return false;
+      }
       node.time = git_commit_time_(text);
       node.loaded = true;
       return true;
@@ -542,43 +570,15 @@ namespace fast_fs_hash {
     static constexpr uint8_t RIGHT = 2;
     static constexpr uint8_t BOTH = LEFT | RIGHT;
 
-    /** `firstParent`: LEFT goes to the first parent alone; `lenient`: the mark that may be given to what is no commit.
-     */
+    /** `firstParent`: LEFT goes to the first parent alone; `lenient`: the marks that may be given to what is no
+     * commit, as git's walk passes over a parent of an uninteresting commit that does not parse (process_parents). */
     explicit GitCommitMarks(GitCommitTable & commits, bool firstParent = false, uint8_t lenient = 0) :
       commits_(commits), passed_(firstParent ? RIGHT : BOTH), lenient_(lenient), marks_(commits.count()) {}
 
     /** Adds `marks` to `commit`. */
     void mark(uint32_t commit, uint8_t marks) {
-      if (commit >= this->marks_.size()) {
-        this->marks_.resize(std::max<size_t>(this->commits_.count(), commit + size_t{1}));
-      }
-      const uint8_t before = this->marks_[commit];
-      const uint8_t after = before | marks;
-      if (after == before) {
-        return;
-      }
-      this->marks_[commit] = after | WAITS;
-      const uint8_t side = after & BOTH;
-      const uint8_t was = before & BOTH;
-      --this->held_[was];
-      ++this->held_[side];
-      ++this->waiting_[side];
-      if ((before & WAITS) != 0) {
-        --this->waiting_[was];
-      } else if (this->commits_.load(commit)) [[likely]] {
-        this->queue_.push(this->commits_.generation(commit), this->commits_.time(commit), commit);
-      } else if ((marks & this->lenient_) != 0 && this->commits_.isNone(commit)) {
-        this->marks_[commit] = after;
-        --this->waiting_[side];
-      } else {
-        this->failed_ = true;
-      }
-      if (side == BOTH && was != BOTH) {
-        this->common_.push_back(commit);
-      }
-      if (was == 0 && (before & WANTED) != 0) {
-        --this->wanted_;
-      }
+      this->give_(commit, marks, true);
+      this->spread_();
     }
 
     /** Takes the next commit and marks its parents; false at the end, or once failed(). */
@@ -587,23 +587,19 @@ namespace fast_fs_hash {
         return false;
       }
       const uint32_t commit = this->queue_.pop();
-      const uint8_t held = this->marks_[commit] & ~WAITS;
-      this->marks_[commit] = held;
-      const uint8_t side = held & BOTH;
-      --this->waiting_[side];
-      const uint8_t gives = side == BOTH ? BOTH | BELOW : side;
-      uint8_t passed = BOTH | BELOW;
-      const bool read = this->commits_.eachParent(commit, [&](uint32_t parent) {
-        if ((gives & passed) != 0) {
-          this->mark(parent, gives & passed);
-        }
-        passed = this->passed_ | BELOW;
-      });
-      this->failed_ = this->failed_ || !read;
+      this->fresh_ -= isFresh_(this->marks_[commit]);
+      this->marks_[commit] &= ~WAITS;
+      --this->waiting_[this->marks_[commit] & BOTH];
+      this->failed_ = !this->giveParents_(commit, true) || this->failed_;
+      this->spread_();
       return !this->failed_;
     }
 
     bool failed() const noexcept { return this->failed_; }
+
+    /** The marks from here on that a parent may be given to pass over where it is no commit. */
+    void lenient(uint8_t marks) noexcept { this->lenient_ = marks; }
+
     uint8_t side(uint32_t commit) const noexcept {
       return commit < this->marks_.size() ? this->marks_[commit] & BOTH : uint8_t{0};
     }
@@ -615,6 +611,16 @@ namespace fast_fs_hash {
     /** The commits with exactly the marks `side`, and those of them still to be taken. */
     uint32_t held(uint8_t side) const noexcept { return this->held_[side]; }
     uint32_t waiting(uint8_t side) const noexcept { return this->waiting_[side]; }
+
+    /** Whether git's paint walk (paint_down_to_common) takes the next commit: while one waits with both marks and no
+     *  commit with both leads to it, or one with one mark, but for when the other mark waits on none and the next is of
+     *  the graph, as no commit after it can then get both. */
+    bool painting() const noexcept {
+      const uint32_t left = this->waiting_[LEFT];
+      const uint32_t right = this->waiting_[RIGHT];
+      return this->fresh_ != 0 ||
+        (left + right != 0 && ((left != 0 && right != 0) || this->next() == GitCommitTable::OUTSIDE));
+    }
 
     /** The generation of the next commit; 0: there is none. */
     uint64_t next() const noexcept { return this->queue_.empty() ? 0 : this->queue_.top().generation; }
@@ -632,31 +638,120 @@ namespace fast_fs_hash {
     static constexpr uint8_t BELOW = 4;
     static constexpr uint8_t WAITS = 8;
     static constexpr uint8_t WANTED = 16;
+    static constexpr uint8_t UNREAD = 32;  // marked but never taken in: the next marks given load it and have it wait
+
+    /** Adds `marks` to `commit`; `reads`: loads it and has it wait to be taken, else it only holds them, as git's
+     *  mark_parents_uninteresting flags a commit without reading it. Lenient marks on a commit loaded go on to its
+     *  parents at once, as git passes them through every commit it has read. */
+    void give_(uint32_t commit, uint8_t marks, bool reads) {
+      if (commit >= this->marks_.size()) {
+        this->marks_.resize(std::max<size_t>(this->commits_.count(), commit + size_t{1}));
+      }
+      const uint8_t before = this->marks_[commit];
+      const uint8_t after = before | marks;
+      const bool loads = reads && (before & (WAITS | UNREAD)) != WAITS && (after != before || (before & UNREAD) != 0);
+      if (after == before && !loads) {
+        return;
+      }
+      this->fresh_ -= isFresh_(before);
+      const uint8_t side = after & BOTH;
+      const uint8_t was = before & BOTH;
+      --this->held_[was];
+      ++this->held_[side];
+      // a commit of the graph is taken after every commit it descends from, whose marks it then has, and its parents
+      // load
+      const bool lenient = this->lenient_ != 0 && (after & this->lenient_) == this->lenient_ &&
+        ((before & this->lenient_) != this->lenient_ || loads) && !this->commits_.inGraph(commit);
+      bool spreads = lenient;  // where it is loaded
+      if ((before & WAITS) != 0) {
+        this->marks_[commit] = after;
+        --this->waiting_[was];
+        ++this->waiting_[side];
+      } else if (!loads) {
+        const bool loaded = this->commits_.loaded(commit);
+        spreads = lenient && loaded;
+        this->marks_[commit] = loaded && was != 0 ? after : after | UNREAD;
+      } else if (this->commits_.load(commit)) [[likely]] {
+        this->marks_[commit] = (after & ~UNREAD) | WAITS;
+        ++this->waiting_[side];
+        this->queue_.push(this->commits_.generation(commit), this->commits_.time(commit), commit);
+      } else {
+        spreads = false;
+        this->marks_[commit] = after | UNREAD;
+        this->unread_(commit, marks);
+      }
+      if (side == BOTH && was != BOTH) {
+        this->common_.push_back(commit);
+      }
+      if (was == 0 && (before & WANTED) != 0) {
+        --this->wanted_;
+      }
+      this->fresh_ += isFresh_(this->marks_[commit]);
+      if (spreads) {
+        this->spreading_.push_back(commit);
+      }
+    }
+
+    /** Gives `commit`'s parents the marks it passes; false when the graph is damaged. */
+    bool giveParents_(uint32_t commit, bool reads) {
+      const uint8_t side = this->marks_[commit] & BOTH;
+      const uint8_t gives = side == BOTH ? BOTH | BELOW : side;
+      uint8_t passed = BOTH | BELOW;
+      return this->commits_.eachParent(commit, [&](uint32_t parent) {
+        if ((gives & passed) != 0) {
+          this->give_(parent, gives & passed, reads);
+        }
+        passed = this->passed_ | BELOW;
+      });
+    }
+
+    /** Passes lenient marks from the commits that got them down through every ancestor loaded. */
+    void spread_() {
+      while (!this->spreading_.empty()) {
+        const uint32_t commit = this->spreading_.back();
+        this->spreading_.pop_back();
+        this->failed_ = !this->giveParents_(commit, false) || this->failed_;
+      }
+    }
+
+    /** For `commit`, given `marks`, that does not load: passed over where `marks` are lenient and git finds no commit
+     *  there, as git's walk passes over a parent of an uninteresting commit it cannot read; else the walk failed. */
+    void unread_(uint32_t commit, uint8_t marks) {
+      if (this->lenient_ != 0 && (marks & this->lenient_) == this->lenient_) {
+        this->failed_ = this->failed_ || !this->commits_.isNone(commit);
+      } else {
+        this->failed_ = true;
+      }
+    }
+
+    /** 1 for the marks of a commit painting() waits for that has both. */
+    static uint32_t isFresh_(uint8_t marks) noexcept {
+      return (marks & (BOTH | BELOW | WAITS)) == (BOTH | WAITS) ? 1 : 0;
+    }
 
     GitCommitTable & commits_;
     uint8_t passed_;  // the marks that go to every parent
     uint8_t lenient_;
     std::vector<uint8_t> marks_;
     std::vector<uint32_t> common_;
+    std::vector<uint32_t> spreading_;  // commits spread_() passes lenient marks on from
     GitCommitQueue queue_;
     uint32_t held_[4] = {};
     uint32_t waiting_[4] = {};
     uint32_t wanted_ = 0;
+    uint32_t fresh_ = 0;  // commits isFresh_() is 1 for
     bool failed_ = false;
   };
 
-  /** The best common ancestors of two commits into `out`, the newest first; false where a commit cannot be read. */
-  inline bool git_merge_bases_(GitCommitTable & commits, uint32_t left, uint32_t right, std::vector<uint32_t> & out) {
-    GitCommitMarks marks(commits);
-    marks.mark(left, GitCommitMarks::LEFT);
-    marks.mark(right, GitCommitMarks::RIGHT);
+  /** git_merge_bases_() of two commits apart, `marks` given each one's. */
+  inline void git_paint_bases_(GitCommitTable & commits, GitCommitMarks & marks, std::vector<uint32_t> & out) {
     const auto best = [&] {
       out.clear();
       std::ranges::copy_if(marks.common(), std::back_inserter(out), [&](uint32_t commit) {
         return !marks.below(commit);
       });
     };
-    while (marks.waiting(GitCommitMarks::LEFT) + marks.waiting(GitCommitMarks::RIGHT) != 0 && marks.step()) {
+    while (marks.painting() && marks.step()) {
     }
     best();
     if (out.size() > 1) {  // one alone is it: each best one is met before this
@@ -671,12 +766,33 @@ namespace fast_fs_hash {
         return commits.time(commit);
       });
     }
+  }
+
+  /** The best common ancestors of two commits into `out`, the newest first; false where a commit cannot be read. */
+  inline bool git_merge_bases_(GitCommitTable & commits, uint32_t left, uint32_t right, std::vector<uint32_t> & out) {
+    if (left == right) {
+      out.assign(1, left);  // git reads no parent (merge_bases_many)
+      return true;
+    }
+    GitCommitMarks marks(commits);
+    marks.mark(left, GitCommitMarks::LEFT);
+    marks.mark(right, GitCommitMarks::RIGHT);
+    git_paint_bases_(commits, marks, out);
     return !marks.failed();
   }
 
   /** Whether `below` is `commit` or an ancestor of it, into `out`; false where a commit cannot be read. */
   inline bool git_is_ancestor_(GitCommitTable & commits, uint32_t below, uint32_t commit, bool & out) {
     out = below == commit;
+    if (!commits.graphed()) {  // git paints down from both as for their merge bases (repo_in_merge_bases_many)
+      GitCommitMarks marks(commits);
+      marks.mark(below, GitCommitMarks::LEFT);
+      marks.mark(commit, GitCommitMarks::RIGHT);
+      while (marks.painting() && marks.step()) {
+      }
+      out = marks.side(below) == GitCommitMarks::BOTH;
+      return !marks.failed();
+    }
     const uint64_t generation = commits.generation(below);
     if (out || (commits.inGraph(commit) && commits.generation(commit) <= generation)) {
       return true;
@@ -698,6 +814,14 @@ namespace fast_fs_hash {
     GitCommitMarks marks(commits);
     marks.mark(left, GitCommitMarks::LEFT);
     marks.mark(right, GitCommitMarks::RIGHT);
+    if (left != right) {  // git first finds their merge bases (handle_dotdot_1), failing where that does
+      std::vector<uint32_t> bases;
+      git_paint_bases_(commits, marks, bases);
+      if (marks.failed()) {
+        return false;
+      }
+    }
+    marks.lenient(GitCommitMarks::BOTH);  // what both lead to is uninteresting to git's walk
     const auto unsettled = [&] {
       const bool waits = marks.waiting(GitCommitMarks::LEFT) + marks.waiting(GitCommitMarks::RIGHT) != 0;
       const bool held = marks.held(GitCommitMarks::LEFT) + marks.held(GitCommitMarks::RIGHT) != 0;
