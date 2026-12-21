@@ -330,9 +330,8 @@ namespace fast_fs_hash {
         if ((told != 0 && told != object.type) || (object.type != GIT_OBJECT_COMMIT && this->isParent(at))) {
           return GitFound::MISTAKEN;
         }
-        if (object.type != GIT_OBJECT_COMMIT && !this->objects_.plain()) {
-          // git keeps the type it reads an id as first: a commit naming it a parent then fails to parse. In a store
-          // that replaces nothing, an id's type is its object's
+        if (object.type != GIT_OBJECT_COMMIT) {
+          // git keeps the type it reads an id as first: a commit naming it a parent then fails to parse
           this->node_(this->number(at)).other = true;
         }
         if (object.type == GIT_OBJECT_COMMIT) {
