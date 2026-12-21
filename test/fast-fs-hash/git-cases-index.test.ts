@@ -1172,6 +1172,31 @@ describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => 
     expect(cases.git(dir, "--no-optional-locks", "diff-files", "--name-only")).toBe("a");
     expect(kept.statusSync([`${dir}/a`])).toEqual(["modified"]);
   });
+
+  it("answers from one parse of an index it reads unchanged: versions 2 to 4, split, sparse", async () => {
+    const variants: [string, (dir: string) => void][] = [
+      ["version 2", (dir) => cases.git(dir, "update-index", "--index-version", "2")],
+      ["version 3", (dir) => cases.git(dir, "update-index", "--skip-worktree", "a")],
+      ["version 4", (dir) => cases.git(dir, "update-index", "--index-version", "4")],
+      ["split", (dir) => cases.git(dir, "update-index", "--split-index")],
+      ["sparse", (dir) => cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "d")],
+    ];
+    const states: Record<string, GitFileStatus> = { a: "clean", "d/b": "modified", "d/e/c": "clean", new: "untracked" };
+    for (const [variant, make] of variants) {
+      const dir = cases.repo({ a: "1\n", "d/b": "2\n", "d/e/c": "3\n", "x/y": "4\n" }, ...init);
+      make(dir);
+      cases.puts(dir, { "d/b": "changed\n", new: "5\n" });
+      await cases.expectStates(dir, states);
+      const kept = cases.repository(dir);
+      for (let i = 0; i < 3; ++i) {
+        // kept from the second call: the calls after read its one parse
+        const paths = Object.keys(states).map((name) => `${dir}/${name}`);
+        expect(kept.statusSync(paths), variant).toEqual(Object.values(states));
+        expect(kept.statusSync([dir]), variant).toEqual(["tracked"]); // the top, as the index holds entries
+        expect(kept.trackedSync({ stage: true }), variant).toEqual(cases.repository(dir).trackedSync({ stage: true }));
+      }
+    }
+  });
 });
 
 it("answers names below folders that share their start with folders nothing is asked of", async () => {

@@ -402,6 +402,9 @@ namespace fast_fs_hash {
       const std::scoped_lock lock(this->indexMutex_);
       const uint64_t seen = std::exchange(this->indexSeen_, git_stamp_key_(0, file->stamp));
       dropped = std::exchange(this->index_, seen == this->indexSeen_ && file->bytes.size() != 0 ? file : nullptr);
+      if (this->index_ == file) {
+        file->keep();
+      }
       return file;
 #endif
     }

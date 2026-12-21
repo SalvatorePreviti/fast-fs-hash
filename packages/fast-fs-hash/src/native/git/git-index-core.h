@@ -13,11 +13,13 @@
 #include "io/read-file.h"  // IWYU pragma: keep
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -55,12 +57,20 @@ namespace fast_fs_hash {
   using GitIndexBytes = FileMap;
 #endif
 
+  class GitIndexTable;
+
   /** An index file as a call reads it: GitRepository::index keeps one for the calls after. */
   struct GitIndexFile : NonCopyable {
     std::string path;
     GitIndexBytes bytes;
     GitFileStamp stamp;  // of the descriptor its bytes were read from
     bool none = false;  // no bytes, as git takes a missing index: one with nothing in it
+    mutable std::once_flag parsing;  // of parsed
+    mutable std::shared_ptr<const GitIndexTable> parsed;  // GitIndexTable::read's of the whole, once kept
+
+    /** Has the calls after it read keep one parse of its bytes: GitRepository::index keeps the file. */
+    void keep() const noexcept { this->kept_.store(true, std::memory_order_release); }
+    bool kept() const noexcept { return this->kept_.load(std::memory_order_acquire); }
 
     explicit GitIndexFile(std::string named) : path(std::move(named)) {
 #ifdef _WIN32
@@ -74,6 +84,9 @@ namespace fast_fs_hash {
       this->none = this->bytes.size() == 0 && !git_exists_(this->path) && errno == ENOENT;
 #endif
     }
+
+   private:
+    mutable std::atomic<bool> kept_ = false;
   };
 
   /** GitIndexTable's `keep` taking every entry. */
@@ -122,6 +135,10 @@ namespace fast_fs_hash {
         return this->file_->none;
       }
       constexpr bool whole = std::is_same_v<Keep, GitIndexAll>;
+      if (const GitIndexTable * const kept = this->file_->kept() ? this->parsed_(gitDir) : nullptr; kept != nullptr) {
+        this->copy_<whole>(*kept, keep);
+        return true;
+      }
       GitIndexLink link;
       // A split index's entries with no name replace shared ones by their order: each is kept until joined.
       const bool parsed =
@@ -443,6 +460,43 @@ namespace fast_fs_hash {
         at += size;
       }
       return true;
+    }
+
+    /** The parse of the whole of file_, made by the first call to ask, given to every call after; null where it does
+     *  not read, or is split (its shared part is read per call). */
+    const GitIndexTable * parsed_(const std::string & gitDir) const {
+      const GitIndexFile & file = *this->file_;
+      std::call_once(file.parsing, [&] {
+        auto table = std::make_shared<GitIndexTable>();
+        table->oidSize_ = this->oidSize_;
+        GitIndexLink link;
+        const bool parsed = table->parse_<true>(file.bytes, gitDir, table->entries_, &link, [&](const Entry & entry) {
+          table->held_ += entry.size != 0 ? 1 : 0;
+          return true;
+        });
+        if (parsed && link.shared.empty() && !table->nameless_) {
+          file.parsed = std::move(table);  // its names lie in file's bytes or its own blocks
+        }
+      });
+      return file.parsed != nullptr && file.parsed->oidSize_ == this->oidSize_ ? file.parsed.get() : nullptr;
+    }
+
+    /** What read() takes of `kept`, parsed_()'s: the entries `keep` takes, and where `Whole` its folders too. */
+    template <bool Whole, typename Keep>
+    void copy_(const GitIndexTable & kept, const Keep & keep) {
+      this->sparse_ = kept.sparse_;
+      this->held_ = kept.held_;
+      if constexpr (Whole) {
+        this->entries_ = kept.entries_;
+        this->folders_ = kept.folders_;
+        this->below_ = kept.below_;
+      } else {
+        for (const Entry & entry : kept.entries_) {
+          if (keep(entry.text(), entry.mode)) {
+            this->entries_.push_back(entry);
+          }
+        }
+      }
     }
 
     /** `size` bytes, kept as long as this. */
