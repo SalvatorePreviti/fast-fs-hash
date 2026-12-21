@@ -308,6 +308,12 @@ namespace fast_fs_hash {
 #  ifdef __APPLE__
       flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
       error = error != 0 ? error : ::posix_spawn_file_actions_addinherit_np(&actions, STDERR_FILENO);
+#  else
+      // Node holds its stderr close-on-exec: a dup2 from a copy of it is what clears that in the program
+      const int stderrCopy = ::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+      if (stderrCopy >= 0) {
+        error = error != 0 ? error : ::posix_spawn_file_actions_adddup2(&actions, stderrCopy, STDERR_FILENO);
+      }
 #  endif
       error = error != 0 ? error : ::posix_spawnattr_setsigmask(&attributes, &none);
       error = error != 0 ? error : ::posix_spawnattr_setsigdefault(&attributes, &ignored);
@@ -316,6 +322,11 @@ namespace fast_fs_hash {
         error != 0 ? error : ::posix_spawn(&pid, program->c_str(), &actions, &attributes, argv.data(), envp.data());
       ::posix_spawnattr_destroy(&attributes);
       ::posix_spawn_file_actions_destroy(&actions);
+#  ifndef __APPLE__
+      if (stderrCopy >= 0) {
+        ::close(stderrCopy);
+      }
+#  endif
       return error;
     }
 
