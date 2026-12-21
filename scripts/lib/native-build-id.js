@@ -18,23 +18,43 @@ const RAW_OR_SPLICE = /\\[ \t]*\r?\n|R"([^()\\\s]{0,16})\([\s\S]*?\)\1"/g;
 const PIECE =
   /((?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+)|R"([^()\\\s]{0,16})\([\s\S]*?\)\2"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|<(?<=#[ \t]*include(?:_next)?[ \t]*<)[^>\n]*>|(?<![\w.])\d[\w.]*'(?:[eEpP][+-]|[\w.'])*/g;
 
-// 1: a character of a name (any code point from 128 on too), number or literal; 2: of an operator. A blank run
-// between two of a kind keeps one space, since dropping it would join two tokens ("a b", "+ +", u8 "x").
-const KIND = new Uint8Array(128);
-for (const c of "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$\"'") {
-  KIND[c.charCodeAt(0)] = 1;
+// Characters of a name, number or literal (any code point from 128 on too): a blank between two of them is kept.
+const NAME = new Uint8Array(128);
+for (const c of "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$\"'") {
+  NAME[c.charCodeAt(0)] = 1;
 }
-for (const c of "-+*/%^&|<>=!:#?~") {
-  KIND[c.charCodeAt(0)] = 2;
+// Pairs of punctuator characters that maximal munch would join into one token or a comment ([lex.operators],
+// [lex.digraph]), and a digit beside a dot (a pp-number): a blank between them is kept. ( ) [ ] { } ; , ? never join.
+const JOINS = new Uint8Array(128 * 128);
+for (const pair of [
+  ..."::,->,++,--,<<,>>,<=,>=,==,!=,&&,||,+=,-=,*=,/=,%=,^=,&=,|=,##,<:,:>,<%,%>,%:,..,.*,//,/*".split(","),
+  ..."0123456789".split("").flatMap((d) => [d + ".", "." + d]),
+]) {
+  JOINS[pair.charCodeAt(0) * 128 + pair.charCodeAt(1)] = 1;
 }
 
-function kindAt(text, at) {
-  const code = text.charCodeAt(at);
-  return code >= 128 ? 1 : (KIND[code] ?? 0);
+/** Whether the blank between `text[at - 1]` and `text[end]` keeps two tokens apart: dropping it would join them. */
+function separates(text, at, end) {
+  const before = text.charCodeAt(at - 1);
+  const after = text.charCodeAt(end);
+  if ((before >= 128 || NAME[before] === 1) && (after >= 128 || NAME[after] === 1)) {
+    return true;
+  }
+  if (before >= 128 || after >= 128) {
+    return false;
+  }
+  // The three-character tokens <=> and ->* past their first two, and the %:%: digraph.
+  const last2 = text.charCodeAt(at - 2) * 128 + before;
+  return (
+    JOINS[before * 128 + after] === 1 ||
+    (after === 62 && last2 === 60 * 128 + 61) ||
+    (after === 42 && last2 === 45 * 128 + 62) ||
+    (after === 37 && last2 === 37 * 128 + 58)
+  );
 }
 
 /** `source` as the compiler reads it: splices joined, blanks and comments dropped or one space, a directive's end kept,
- *  literals and header names whole. `0x1e + 5` reads as `0x1e+5`, `a. *b` as `a.*b`: one of each does not compile. */
+ *  literals and header names whole. `0x1e + 5` reads as `0x1e+5`, one pp-number that does not compile. */
 export function compilerText(source) {
   const text = "\n" + source.replace(RAW_OR_SPLICE, (piece) => (piece.charCodeAt(0) === 92 ? "" : piece));
   let directive = false;
@@ -52,8 +72,7 @@ export function compilerText(source) {
       directive = after === 35;
       return "\n";
     }
-    const kind = kindAt(text, at - 1);
-    return kind !== 0 && kind === kindAt(text, at + piece.length) ? " " : "";
+    return separates(text, at, at + piece.length) ? " " : "";
   });
 }
 
