@@ -573,7 +573,7 @@ watches again what it names:
   decides.
 
 `gitignore` (default `true`) reads git's own ignore files in every git work tree a root is in or holds (a folder
-holding `.git`, a folder or a worktree's file): each folder's `.gitignore`, relative to its folder, deeper files
+holding `.git`, a folder or a worktree's file; above a root, only one git finds from there, as for `waitForGit`): each folder's `.gitignore`, relative to its folder, deeper files
 first, those of a root's parent folders up to the work tree's top included; then `.git/info/exclude` (a worktree's
 from its common git directory); then `core.excludesFile` (unset: `$XDG_CONFIG_HOME/git/ignore`, else
 `~/.config/git/ignore`; `~/` is the home, a relative path is relative to the work tree's top, a missing file behind
@@ -1100,7 +1100,9 @@ clock = next;
 With `waitForGit: true`, nothing is delivered while git holds the index of the work tree holding a root or listed file
 (its `index.lock` exists, as during `git checkout`): what changed meanwhile arrives as one batch once git releases it,
 at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on changes never sees a half-switched
-branch. The work tree is the innermost folder holding `.git` at or above each root, found at `start()` and at each
+branch. The work tree is the innermost folder holding `.git` at or above each root, where git finds it (no higher than
+`GIT_CEILING_DIRECTORIES`, nor onto another volume without `GIT_DISCOVERY_ACROSS_FILESYSTEM`, and none another user owns
+unless `safe.directory` names it), found at `start()` and at each
 change of the roots (with `gitState` or `gitTracked`, every half second as well, and a change made before `start()` ends at its end); a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
 left behind by a crashed git process holds delivery until it is removed, as it stops git itself.
 

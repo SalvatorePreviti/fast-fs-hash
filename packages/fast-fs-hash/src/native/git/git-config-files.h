@@ -1646,43 +1646,6 @@ namespace fast_fs_hash {
     }
   }
 
-  /** The work trees a walk finds holding `roots`, sorted: each root's innermost folder with a `.git` (the root itself
-   *  and `/` included), one per work tree. */
-  inline std::vector<std::string> git_work_tree_tops(const std::vector<std::string> & roots) {
-    std::unordered_map<std::string, std::string> topOf;  // a folder walked: its work tree's top, "" for none
-    std::set<std::string> tops;
-    std::vector<std::string> chain;
-    for (const std::string & root : roots) {
-      std::string folder = root;
-      std::string top;
-      chain.clear();
-      for (;;) {
-        const auto known = topOf.find(folder);
-        if (known != topOf.end()) {
-          top = known->second;
-          break;
-        }
-        chain.push_back(folder);
-        if (git_exists_(watch_child_path(folder, ".git"))) {
-          top = folder;
-          break;
-        }
-        const size_t parent = watch_parent_folder_len(folder);
-        if (parent == 0) {
-          break;  // `/` or a drive (`C:`)
-        }
-        folder.resize(parent);
-      }
-      for (const std::string & walked : chain) {
-        topOf.emplace(walked, top);
-      }
-      if (!top.empty()) {
-        tops.insert(top);
-      }
-    }
-    return {tops.begin(), tops.end()};
-  }
-
 }  // namespace fast_fs_hash
 
 #endif

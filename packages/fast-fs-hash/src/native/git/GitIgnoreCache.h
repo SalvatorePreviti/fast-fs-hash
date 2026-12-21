@@ -10,6 +10,7 @@
 #include "core/includes.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
+#include "git/git-owner.h"
 #include "io/path-spelling.h"
 
 #include <algorithm>
@@ -40,6 +41,61 @@ namespace fast_fs_hash {
     return rules->empty() ? nullptr : rules;
   }
 
+  /** Whether git, started in `root`, goes into the work tree `top` it found there or above (git_safe_repository_). */
+  inline bool git_takes_found_top_(const GitEnv & env, const std::string & top, const std::string & root) {
+    const std::string dotGit = watch_child_path(top, ".git");
+    const GitFileStamp entry = git_stamp_(dotGit, true, true);
+    GitReads reads;
+    std::string gitDir;
+    std::string commonDir;
+    if (!entry.folder()) {
+      git_top_dirs_(top, reads, gitDir, commonDir);  // the git directory a `.git` file names
+    }
+    return git_safe_repository_(env, top, GitFileStamp(), dotGit, entry, gitDir, false, root, [&] {
+      return GitSafeConfig(env, git_system_files_(env), git_xdg_dir_(env), GitConfigStart{.folder = root}, reads);
+    });
+  }
+
+  /** The work trees git finds holding `roots`, sorted, one per work tree: each root's innermost folder with a `.git`
+   *  within GitDiscoveryBound, where git goes into it. */
+  inline std::vector<std::string> git_work_tree_tops(const std::vector<std::string> & roots, const GitEnv & env) {
+    if (!env.acrossFilesystem) {
+      return {};  // git fails looking for a repository
+    }
+    // A folder walked: its work tree's top, "" for none. Two roots reaching one folder share its bound above it.
+    std::unordered_map<std::string, std::string> topOf;
+    std::set<std::string> tops;
+    std::vector<std::string> chain;
+    for (const std::string & root : roots) {
+      GitDiscoveryBound bound(root, env.ceilings, *env.acrossFilesystem);
+      std::string top;
+      chain.clear();
+      for (size_t length = root.size(); length != 0; length = bound.up(length)) {
+        std::string folder = root.substr(0, length);
+        const auto known = topOf.find(folder);
+        if (known != topOf.end()) {
+          top = known->second;
+          break;
+        }
+        if (git_exists_(watch_child_path(folder, ".git"))) {
+          if (git_takes_found_top_(env, folder, root)) {
+            top = folder;
+          }
+          chain.push_back(std::move(folder));
+          break;
+        }
+        chain.push_back(std::move(folder));
+      }
+      for (std::string & walked : chain) {
+        topOf.emplace(std::move(walked), top);
+      }
+      if (!top.empty()) {
+        tops.insert(top);
+      }
+    }
+    return {tops.begin(), tops.end()};
+  }
+
   /** The git ignore files read, each parsed when first needed and again once a change is seen (or at `clear`): per
    *  folder whether it is a top and its `.gitignore`; per top its info/exclude, core.excludesFile and core.ignoreCase.
    * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
@@ -54,6 +110,9 @@ namespace fast_fs_hash {
       env_(std::move(env)),
       xdgGit_(std::move(xdgGit)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
+
+    /** The environment git finds its files by. */
+    const GitEnv & env() const noexcept { return this->env_; }
 
     /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a
      *  per-thread memo of its frames keys on it. */
@@ -479,6 +538,8 @@ namespace fast_fs_hash {
       std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile; null: none
       TopConfig config;  // a top's
       GitStampedFiles topFiles;  // the files a top's git directory gave: `.git`, commondir, info/exclude, config...
+      uint32_t floor = 0;  // floorLocked_'s, from this folder; 0 not known yet
+      int8_t taken = -1;  // a top: whether git started below goes into it (git_takes_found_top_); -1 not known yet
     };
 
     struct ExcludesFile {
@@ -567,6 +628,7 @@ namespace fast_fs_hash {
     /** What a top's git directory gave, read again when next needed. */
     static void resetTop_(Folder & state) {
       state.topRead = false;
+      state.taken = -1;
       state.config = TopConfig();
       state.exclude = nullptr;
       state.excludeRefused = false;
@@ -713,21 +775,75 @@ namespace fast_fs_hash {
       return state;
     }
 
+    /** The length of the outermost folder git asks for a repository from `start` (GitDiscoveryBound), past the start
+     *  where it asks none; 1, every folder, in a cache whose caller tells it the top (takeTop). */
+    uint32_t floorLocked_(const std::string & start, Folder & state) const {
+      if (!this->kept_) {
+        return 1;
+      }
+      if (state.floor == 0) [[unlikely]] {
+        if (!git_exists_(start)) {
+          return 1;  // a folder above renamed: as the cache knew it, asked again when next needed
+        }
+        size_t length = start.size() + 1;
+        if (this->env_.acrossFilesystem) {
+          GitDiscoveryBound bound(start, this->env_.ceilings, *this->env_.acrossFilesystem);
+          for (size_t up = length = start.size(); (up = bound.up(up)) != 0;) {
+            length = up;
+          }
+        }
+        state.floor = static_cast<uint32_t>(length);
+      }
+      return state.floor;
+    }
+
+    uint32_t floorOf_(const std::string & start) { return this->floorLocked_(start, this->folderLocked_(start)); }
+
+    /** Whether git started at `path[0, stopLen)` goes into the top `top` it found (git_takes_found_top_); always in a
+     *  cache whose caller tells it the top. */
+    bool takesLocked_(const std::string & top, Folder & state, const char * path, size_t stopLen) const {
+      if (!this->kept_) {
+        return true;
+      }
+      if (state.taken < 0) [[unlikely]] {
+        if (!git_exists_(watch_child_path(top, ".git"))) {
+          return true;  // a folder above renamed: as the cache knew it, asked again when next needed
+        }
+        state.taken = git_takes_found_top_(this->env_, top, std::string(path, stopLen)) ? 1 : 0;
+      }
+      return state.taken == 1;
+    }
+
     /** The frames of the folders down to `path[0, len)` from the innermost top at or above `path[0, stopLen)`
      *  (a nested top below it starts its own frames, tagged with its own top). */
     void chainLocked_(const char * path, size_t len, size_t stopLen, std::vector<GitFrame> & out) {
       std::vector<size_t> ends;  // the folders from `path` up to that top
       std::string folder;
+      size_t floor = 0;  // above the start, where git looks from there: the outermost folder it asks
       for (size_t end = len;;) {
         folder.assign(path, end);
         ends.push_back(end);
-        if (this->folderLocked_(folder).isTop == 1 && end <= stopLen) {
-          break;
+        Folder & state = this->folderLocked_(folder);
+        size_t parent = watch_parent_folder_len(folder);
+        if (end <= stopLen) {
+          if (floor == 0) {
+            floor = end == stopLen ? this->floorLocked_(folder, state) : this->floorOf_(std::string(path, stopLen));
+          }
+          if (end < floor) {
+            parent = 0;  // git looks for no repository at all
+          } else if (state.isTop == 1) {
+            if (this->takesLocked_(folder, state, path, stopLen)) {
+              break;
+            }
+            parent = 0;  // git fails on the repository it found
+          } else if (parent < floor) {
+            parent = 0;
+          }
         }
-        const size_t parent = watch_parent_folder_len(folder);
         if (parent == 0) {
           // No work tree holds the root: only the repositories nested below it have frames.
-          while (!ends.empty() && this->folders_[std::string(path, ends.back())].isTop != 1) {
+          while (!ends.empty() &&
+                 (ends.back() <= stopLen || this->folders_[std::string(path, ends.back())].isTop != 1)) {
             ends.pop_back();
           }
           if (ends.empty()) {

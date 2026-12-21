@@ -1201,7 +1201,9 @@ namespace fast_fs_hash {
     bool resolveGitTrees_(
       std::shared_ptr<const std::vector<std::string>> roots, bool read, std::vector<RawEvent> * moved
     ) {
-      std::vector<std::string> tops = git_work_tree_tops(*roots);
+      static const GitEnv defaults;  // without git's ignore rules the watcher is given no environment
+      std::vector<std::string> tops =
+        git_work_tree_tops(*roots, this->ignore_ && this->ignore_->git ? this->ignore_->git->env() : defaults);
       std::vector<GitWorkTreeState> next;
       next.reserve(tops.size());
       bool changed = false;

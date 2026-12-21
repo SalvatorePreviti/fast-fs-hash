@@ -739,24 +739,17 @@ namespace fast_fs_hash {
       return std::nullopt;
     }
 
-    /** The innermost repository at or above the root, as git looks for one (git(1), GIT_CEILING_DIRECTORIES). The
-     *  volumes it compares are not asked of `place.reads`: a stat a folder at each call, for a mount made in between.
-     */
+    /** The innermost repository at or above the root, as git looks for one (git(1), GitDiscoveryBound). The volumes
+     *  it compares are not asked of `place.reads`: a stat a folder at each call, for a mount made in between. */
     bool discover_(GitPlace & place, const GitFileStamp & rootStamp) {
       if (!this->env.acrossFilesystem) {
         return false;
       }
       const std::string & root = place.root;
-      const size_t ceiling = this->env.ceilings.empty() ? 0 : git_ceiling_(root, this->env.ceilings);
-#ifndef _WIN32
-      const auto volume = [](const std::string & folder) {
-        return git_stamp_(folder, false, true).mtime;  // a folder's
-      };
-      uint64_t from = 0;
-#endif
-      for (size_t length = root.size();;) {
+      GitDiscoveryBound bound(root, this->env.ceilings, *this->env.acrossFilesystem);
+      for (size_t length = root.size(); length != 0; length = bound.up(length)) {
         const std::string folder = root.substr(0, length);
-        const std::string dotGit = folder + "/.git";
+        const std::string dotGit = watch_child_path(folder, ".git");
         const GitFileStamp entry = place.reads.entry(dotGit);
         std::optional<GitDirs> dirs = entry.present ? this->at_(named_(dotGit, entry, place), place) : std::nullopt;
         const bool treeless = !dirs;
@@ -764,30 +757,18 @@ namespace fast_fs_hash {
           if (entry.present && !entry.folder()) {
             return false;
           }
-          dirs = this->at_(folder.empty() ? "/" : folder, place);
+          dirs = this->at_(folder, place);
         }
         if (dirs) {
           static_cast<GitDirs &>(place) = std::move(*dirs);
           place.treeless = treeless;
           place.dotGit = !treeless && entry.folder();
-          place.top = treeless ? std::string() : folder.empty() ? "/" : folder;
+          place.top = treeless ? std::string() : folder;
           const GitFileStamp known = length == root.size() ? rootStamp : GitFileStamp();
-          return this->safe_(place, folder.empty() ? "/" : folder, known, dotGit, entry);
+          return this->safe_(place, folder, known, dotGit, entry);
         }
-        const size_t slash = length == 0 ? std::string::npos : root.rfind('/', length - 1);
-        if (slash == std::string::npos || (ceiling != 0 && slash <= ceiling)) {
-          return false;
-        }
-#ifndef _WIN32
-        if (!*this->env.acrossFilesystem) {
-          from = length == root.size() ? volume(root) : from;
-          if (volume(slash == 0 ? "/" : root.substr(0, slash)) != from) {
-            return false;
-          }
-        }
-#endif
-        length = slash;
       }
+      return false;
     }
 
     /** Whether git goes into the repository found at `folder`, itself the git directory or with `dotGit`: it is the
@@ -801,20 +782,12 @@ namespace fast_fs_hash {
       const std::string & dotGit,
       const GitFileStamp & entry
     ) {
-      const std::optional<bool> other = git_config_truth_(this->env.otherOwner);
-      if (!other) {
-        return false;
-      }
-      const bool own = !*other && git_is_own_(folder, this->env, known) &&
-        (place.treeless ||
-         (git_is_own_(dotGit, this->env, entry) &&
-          (entry.folder() || git_is_own_(git_realpath_(place.gitDir), this->env))));
-      if (own && !place.treeless) [[likely]] {
-        return true;
-      }
       const GitConfigStart start{.folder = this->filesMove_() ? place.root : std::string()};
-      GitSafeConfig config(this->env, this->system(), this->xdgGit, start, place.reads);
-      return (!place.treeless || config.takesBare(folder)) && (own || config.names(folder, place.root));
+      return git_safe_repository_(
+        this->env, folder, known, dotGit, entry, place.gitDir, place.treeless, place.root, [&] {
+          return GitSafeConfig(this->env, this->system(), this->xdgGit, start, place.reads);
+        }
+      );
     }
 
     /** `top` (its links followed; `composed` as git compares paths to it) as the folder asked spells it, whose paths a

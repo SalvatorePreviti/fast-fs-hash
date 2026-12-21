@@ -533,6 +533,30 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     },
   );
 
+  it("takes no work tree past GIT_CEILING_DIRECTORIES, nor one another user owns unless safe.directory names it, as git", () => {
+    const dir = tree({ ".gitignore": "*.log\n", "in/a.log": "" });
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1" };
+    askGitSync(dir, ["init", "-q"], { env });
+    const root = join(dir, "in");
+    const other = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+    const safe = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: "*" };
+    const cells = [{}, { GIT_CEILING_DIRECTORIES: dir }, other, { ...other, ...safe }].map((cell) => {
+      const cellEnv = { ...env, ...cell };
+      const said = askGitSync(root, ["check-ignore", "--no-index", "a.log"], { env: cellEnv });
+      return {
+        git: said.code === 128 ? "refused" : said.out.toString().trim(),
+        own: new Watcher({ paths: root, env: cellEnv }).isIgnored(join(root, "a.log"), false),
+      };
+    });
+
+    expect(cells).toEqual([
+      { git: "a.log", own: true },
+      { git: "refused", own: false },
+      { git: "refused", own: false },
+      { git: "a.log", own: true },
+    ]);
+  });
+
   it("resolves a relative root and path against the working directory", () => {
     const dir = tree({ ".git/": "", ".gitignore": "*.log\n" });
     const rules = new Watcher({ paths: relative(process.cwd(), dir) });

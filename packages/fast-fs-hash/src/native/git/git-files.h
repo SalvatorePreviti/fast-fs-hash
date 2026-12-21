@@ -1266,6 +1266,45 @@ namespace fast_fs_hash {
     return 0;
   }
 
+  /** How far up git looks for a repository from `root` (setup.c setup_git_directory_gently_1): no higher than a
+   *  volume's root, nor to a ceiling GIT_CEILING_DIRECTORIES sets (git_ceiling_), nor, without
+   *  GIT_DISCOVERY_ACROSS_FILESYSTEM, onto another volume than `root`'s. The volumes are stat'ed as asked. */
+  class GitDiscoveryBound {
+   public:
+    GitDiscoveryBound(const std::string & root, const std::string & ceilings, bool acrossFilesystem) :
+      root_(root), ceiling_(git_ceiling_(root, ceilings)), acrossFilesystem_(acrossFilesystem) {}
+
+    /** The length of the folder git asks after `root[0, length)`; 0 where it asks none. */
+    size_t up(size_t length) {
+      const size_t parent = watch_parent_folder_len(std::string_view(this->root_).substr(0, length));
+      if (parent == 0 || (this->ceiling_ != 0 && parent <= this->ceiling_)) {
+        return 0;
+      }
+#ifndef _WIN32
+      if (!this->acrossFilesystem_) {
+        if (this->volume_ == 0) {
+          this->volume_ = volumeOf_(this->root_);
+        }
+        if (volumeOf_(this->root_.substr(0, parent)) != this->volume_) {
+          return 0;
+        }
+      }
+#endif
+      return parent;
+    }
+
+   private:
+    static uint64_t volumeOf_(const std::string & folder) {
+      return git_stamp_(folder, false, true).mtime;  // a folder's
+    }
+
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members): lives on its caller's stack only
+    const std::string & root_;
+    size_t ceiling_;
+    bool acrossFilesystem_;
+    uint64_t volume_ = 0;  // root_'s, once asked
+  };
+
   /** What a ref file or HEAD holds, its line end dropped. */
   inline std::string_view git_trim_line_(std::string_view text) noexcept {
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
