@@ -350,14 +350,14 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `log`, `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's: there a value
- *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which every git command but `config` dies, is
- *   unseen and they answer, as judging it would read those files on every call; {@link config} with `local` judges
- *   included ones, and not the user's. A `filter.*` git refuses counts where git reads it: for
- *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not. A
- *   `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where git hashes
- *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. A
- *   `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change; for
- *   `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
+ *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository
+ *   (all but `config`) die, is unseen and they answer, as judging it would read those files on every call;
+ *   {@link config} with `local` judges included ones, and not the user's. A `filter.*` git refuses counts where git
+ *   reads it: for `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or
+ *   not. A `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where
+ *   git hashes a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see
+ *   there. A `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change;
+ *   for `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
  *   (`:(optional)` through a file) counts for every tracked path. Not judged: how deep a tree `core.maxTreeDepth`
  *   allows.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
@@ -588,8 +588,8 @@ export class GitRepository {
    * of `folders` lie in. With `ignored`, as git does, an ignored folder (with `directory`) or repository is listed
    * though `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name
    * as that. Unlike git, with `directory` an untracked folder holding a linked work tree whose record's `commondir` is
-   * empty or names a path below a missing folder is listed whole (`in/`), where git dies looking into it: judging it
-   * would ask each folder listed whole for a `.git`.
+   * one git dies on (empty, unreadable, or a path below a missing folder) is listed whole (`in/`), where git dies
+   * looking into it: judging it would ask each folder listed whole for a `.git`.
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
