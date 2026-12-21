@@ -171,6 +171,40 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
     await step();
   });
 
+  it("walks the history as it is at each call, where its packs keep what their commits say: replaced, a loose parent gone", async () => {
+    const dir = commits(...init);
+    cases.puts(dir, { "s/b": "c\n" });
+    cases.commit(dir);
+    cases.git(dir, "repack", "-adq");
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+    const kept = cases.repository(dir);
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
+    const root = (await said(["rev-list", "--max-parents=0", "HEAD"]))!;
+    const step = async () => {
+      const log = await said(["log", "--format=%H", root, "HEAD"]);
+      for (let i = 0; i < 3; ++i) {
+        // the third call reads what the second kept with the packs; the root, packed, first: the packs are listed
+        // before any loose commit is read
+        expect(kept.logSync({ from: [root, "HEAD"] })).toEqual(log?.split("\n") ?? null);
+      }
+    };
+    await step();
+    const instead = await said(["commit-tree", "HEAD~1^{tree}", "-m", "instead"]);
+    cases.git(dir, "replace", "HEAD~1", instead!);
+    await step();
+    cases.git(dir, "replace", "-d", "HEAD~1");
+    await step();
+    cases.puts(dir, { a: "loose\n" });
+    cases.commit(dir);
+    const parent = (await said(["rev-parse", "HEAD"]))!;
+    cases.puts(dir, { a: "on top\n" });
+    cases.commit(dir);
+    await step();
+    rmSync(`${objectsOf(dir)}/${parent.slice(0, 2)}/${parent.slice(2)}`); // no pack holds it
+    expect(await said(["log", "--format=%H", root, "HEAD"])).toBeNull();
+    await step();
+  });
+
   // As root, a mode does not stop a read; on Windows nothing is kept
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "maps again a pack index that failed to map at the calls before",

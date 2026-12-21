@@ -163,6 +163,7 @@ namespace fast_fs_hash {
     size_t size = 0;
     uint8_t type = 0;
     bool mistaken = false;  // git gives these bytes, but parses them to nothing: the empty tree, where it is replaced
+    bool packed = false;  // read from the store's packs, those of GitObjectStore::kept()
 
     std::string_view text() const noexcept { return {reinterpret_cast<const char *>(this->bytes.get()), this->size}; }
   };
@@ -218,6 +219,68 @@ namespace fast_fs_hash {
     return map.size() == 0 && (st.st_mode != 0 ? S_ISREG(st.st_mode) && st.st_size > 0 : error != ENOENT);
   }
 #endif
+
+  /** What a reader made of objects, by id, as bytes of its own: each record added once, read by any thread. */
+  class GitKeptParses : NonCopyable {
+   public:
+    explicit GitKeptParses(size_t oidSize) : oidSize_(oidSize) {}
+
+    /** The record of `oid` into `out`; false where there is none. */
+    bool find(const uint8_t * oid, std::string & out) const {
+      const std::scoped_lock lock(this->mutex_);
+      if (this->slots_.empty()) {
+        return false;
+      }
+      const uint32_t slot = this->slots_[this->slotAt_(oid)];
+      if (slot == EMPTY) {
+        return false;
+      }
+      out.assign(this->bytes_, this->starts_[slot], this->starts_[slot + 1] - this->starts_[slot]);
+      return true;
+    }
+
+    /** Keeps `record` for `oid`, where none is kept yet. */
+    void add(const uint8_t * oid, std::string_view record) {
+      const std::scoped_lock lock(this->mutex_);
+      const size_t count = this->starts_.size() - 1;
+      if (count * 2 >= this->slots_.size()) {
+        this->slots_.assign(std::max<size_t>(this->slots_.size() * 2, 256), EMPTY);
+        for (uint32_t i = 0; i < count; ++i) {
+          this->slots_[this->slotAt_(this->ids_.data() + (size_t{i} * this->oidSize_))] = i;
+        }
+      }
+      uint32_t & slot = this->slots_[this->slotAt_(oid)];
+      if (slot == EMPTY) {
+        slot = static_cast<uint32_t>(count);
+        this->ids_.insert(this->ids_.end(), oid, oid + this->oidSize_);
+        this->bytes_.append(record);
+        this->starts_.push_back(this->bytes_.size());
+      }
+    }
+
+   private:
+    static constexpr uint32_t EMPTY = UINT32_MAX;
+
+    /** Where `oid` is in slots_, or the empty slot it would take. */
+    size_t slotAt_(const uint8_t * oid) const noexcept {
+      const size_t mask = this->slots_.size() - 1;
+      for (size_t at = git_load32_(oid) & mask;; at = (at + 1) & mask) {
+        const uint32_t slot = this->slots_[at];
+        if (
+          slot == EMPTY || std::memcmp(this->ids_.data() + (size_t{slot} * this->oidSize_), oid, this->oidSize_) == 0
+        ) {
+          return at;
+        }
+      }
+    }
+
+    size_t oidSize_;
+    mutable std::mutex mutex_;  // the members below
+    std::vector<uint32_t> slots_;  // of the records, by id: a power of two, at most half taken
+    std::vector<uint8_t> ids_;
+    std::vector<size_t> starts_ = {0};  // of each record in bytes_, then its end
+    std::string bytes_;
+  };
 
   /** A pack and its .idx, each mapped once asked for, by whichever thread asks first: a GitPackSet's are shared. */
   class GitPack : NonCopyable {
@@ -473,7 +536,8 @@ namespace fast_fs_hash {
     };
 
     /** Lists the pack folder of each objects folder of `folders`. */
-    GitPackSet(std::vector<std::string> folders, size_t oidSize) : paths_(std::move(folders)), oidSize_(oidSize) {
+    GitPackSet(std::vector<std::string> folders, size_t oidSize) :
+      paths_(std::move(folders)), oidSize_(oidSize), parses_(oidSize) {
       const auto started =
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch());
       this->folders_.resize(this->paths_.size());
@@ -540,6 +604,15 @@ namespace fast_fs_hash {
              });
     }
 
+    /** Has kept() give its records from here on: GitRepository::packs keeps the set, which its objects outlive. */
+    void keep() const noexcept { this->kept_.store(true, std::memory_order_release); }
+
+    /** What readers made of objects read from these packs, which stay as long as the set does; null until keep(), as a
+     *  set of one call alone holds none. */
+    GitKeptParses * kept() const noexcept {
+      return this->kept_.load(std::memory_order_acquire) ? &this->parses_ : nullptr;
+    }
+
 #ifndef _WIN32
     /** A digest of what same() compares but the paths. */
     uint64_t key() const noexcept {
@@ -577,6 +650,8 @@ namespace fast_fs_hash {
     bool whole_ = true;
     bool promised_ = false;
     bool settled_ = true;
+    mutable std::atomic<bool> kept_ = false;
+    mutable GitKeptParses parses_;
   };
 
   /** The id the commit or tag `object` leads to into `oid`, and the type git has it be, whatever is read for it, into
@@ -778,6 +853,10 @@ namespace fast_fs_hash {
     const uint8_t * real(const uint8_t * oid) const noexcept {
       return this->plain_ ? oid : this->unreadable_ ? nullptr : this->replacements_.of(oid, this->oidSize_);
     }
+
+    /** Where an object read() gives as packed may keep what it was made into: the records of the packs it came from,
+     *  where they are kept (GitPackSet::kept()). */
+    GitKeptParses * kept() const noexcept { return this->packs_ != nullptr ? this->packs_->kept() : nullptr; }
 
     /** Asked after a miss: whether every object git would find is found here too, as each folder it reads is read and
      * no other repository has promised any. */
@@ -1007,6 +1086,7 @@ namespace fast_fs_hash {
         return true;
       }
       oid = real;
+      out.packed = false;
       if (this->inflater_ == nullptr) [[unlikely]] {
         return false;
       }
@@ -1016,10 +1096,15 @@ namespace fast_fs_hash {
         }
         this->listPacks_(false);
       }
-      if (this->readPacked_(oid, out, sizeOnly) || this->readLoose_(oid, out, sizeOnly, streamed)) {
+      if (this->readPacked_(oid, out, sizeOnly)) {
+        out.packed = true;
         return true;
       }
-      return this->relistPacks_() && this->readPacked_(oid, out, sizeOnly);
+      if (this->readLoose_(oid, out, sizeOnly, streamed)) {
+        return true;
+      }
+      out.packed = this->relistPacks_() && this->readPacked_(oid, out, sizeOnly);
+      return out.packed;
     }
 
     void addFolder_(const std::string & path, size_t depth) {

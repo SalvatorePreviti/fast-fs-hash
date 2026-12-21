@@ -371,10 +371,13 @@ namespace fast_fs_hash {
         if (this->packs_ != nullptr) {
           dropped = std::exchange(this->packs_, packs->keepable() ? packs : nullptr);
         }
-        return packs;
+      } else {
+        const uint64_t seen = std::exchange(this->packsSeen_, packs->key());
+        dropped = std::exchange(this->packs_, seen == this->packsSeen_ && packs->keepable() ? packs : nullptr);
       }
-      const uint64_t seen = std::exchange(this->packsSeen_, packs->key());
-      dropped = std::exchange(this->packs_, seen == this->packsSeen_ && packs->keepable() ? packs : nullptr);
+      if (this->packs_ == packs) {
+        packs->keep();
+      }
 #endif
       return packs;
     }

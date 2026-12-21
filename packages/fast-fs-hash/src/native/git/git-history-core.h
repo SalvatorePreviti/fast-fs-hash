@@ -266,8 +266,21 @@ namespace fast_fs_hash {
       if (this->inGraph(commit) || this->node_(commit).loaded) {
         return true;
       }
-      return this->objects_.read(this->id(commit), this->object_) && this->object_.type == GIT_OBJECT_COMMIT &&
-        this->take_(commit, this->object_.text());
+      const uint8_t * const id = this->id(commit);
+      // a record kept with the packs tells what reading the object again would: they hold it while kept
+      GitKeptParses * kept = this->objects_.plain() ? this->objects_.kept() : nullptr;
+      if (kept != nullptr && kept->find(id, this->record_)) {
+        return this->apply_(commit, this->record_);
+      }
+      if (!this->objects_.read(id, this->object_) || this->object_.type != GIT_OBJECT_COMMIT) {
+        return false;
+      }
+      this->parse_(this->object_.text(), this->record_);
+      kept = this->object_.packed && this->objects_.plain() ? this->objects_.kept() : nullptr;
+      if (kept != nullptr) {
+        kept->add(id, this->record_);
+      }
+      return this->apply_(commit, this->record_);
     }
 
     /** Has git's object table hold `oid` as of `type`, the type of the object read for it, where it holds none yet;
@@ -371,6 +384,8 @@ namespace fast_fs_hash {
 
    private:
     static constexpr uint32_t EMPTY = UINT32_MAX;
+    static constexpr uint8_t RECORD_TREE = 1;  // parse_()'s: its tree line read
+    static constexpr uint8_t RECORD_WHOLE = 2;  // and each parent line
 
     struct Node {
       uint64_t time = 0;
@@ -504,19 +519,51 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** Fills the node from its object's text, typing its tree and parents in git's object table as parse_commit_buffer
-     *  does: it fails at the first of them held as another type. */
-    bool take_(uint32_t commit, std::string_view text) {
+    /** What take_ reads of a commit's text into `out`, as a record: a byte of RECORD_ flags, the time (8 bytes), then
+     *  the tree's id and each parent's, up to a parent line that does not read. */
+    void parse_(std::string_view text, std::string & out) const {
       const size_t hexSize = this->oidSize_ * 2;
       const size_t treeSize = 5 + hexSize + 1;
       uint8_t oid[GIT_OID_MAX];
+      out.assign(1 + sizeof(uint64_t), '\0');
       if (
         !text.starts_with("tree ") || text.size() < treeSize || text[treeSize - 1] != '\n' ||
         !git_parse_oid_(text.substr(5, hexSize), this->oidSize_, oid)
       ) [[unlikely]] {
-        return false;
+        return;
       }
       text.remove_prefix(treeSize);
+      out.append(reinterpret_cast<const char *>(oid), this->oidSize_);
+      constexpr std::string_view KEY = "parent ";
+      const size_t parentSize = KEY.size() + hexSize + 1;
+      for (; text.size() > parentSize && text.starts_with(KEY); text.remove_prefix(parentSize)) {
+        if (text[parentSize - 1] != '\n' || !git_parse_oid_(text.substr(KEY.size(), hexSize), this->oidSize_, oid))
+          [[unlikely]] {
+          out[0] = RECORD_TREE;
+          return;
+        }
+        out.append(reinterpret_cast<const char *>(oid), this->oidSize_);
+      }
+      const uint64_t time = git_commit_time_(text);
+      std::memcpy(out.data() + 1, &time, sizeof(time));
+      out[0] = RECORD_TREE | RECORD_WHOLE;
+    }
+
+    /** Fills the node from its object's text, typing its tree and parents in git's object table as parse_commit_buffer
+     *  does: it fails at the first of them held as another type. */
+    bool take_(uint32_t commit, std::string_view text) {
+      this->parse_(text, this->record_);
+      return this->apply_(commit, this->record_);
+    }
+
+    /** take_() of the text parse_() made `record` of. */
+    bool apply_(uint32_t commit, std::string_view record) {
+      const auto flags = static_cast<uint8_t>(record[0]);
+      if ((flags & RECORD_TREE) == 0) [[unlikely]] {
+        return false;
+      }
+      const auto * oid = reinterpret_cast<const uint8_t *>(record.data()) + 1 + sizeof(uint64_t);
+      const auto * const end = reinterpret_cast<const uint8_t *>(record.data()) + record.size();
       const auto start = static_cast<uint32_t>(this->parents_.size());
       // an id with no node yet, or of the graph, is not entered as a tree, as that would cost every walk a lookup: one
       // named a parent after this is not known to git's table as a tree, nor a graph commit git looked up before it
@@ -530,21 +577,18 @@ namespace fast_fs_hash {
         }
         this->shallowIds_.clear();
       }
-      constexpr std::string_view KEY = "parent ";
-      const size_t parentSize = KEY.size() + hexSize + 1;
       const bool told = this->node_(commit).told;
-      for (; text.size() > parentSize && text.starts_with(KEY); text.remove_prefix(parentSize)) {
-        if (text[parentSize - 1] != '\n' || !git_parse_oid_(text.substr(KEY.size(), hexSize), this->oidSize_, oid))
-          [[unlikely]] {
-          return false;
-        }
-        if (!told) {
+      if (!told) {
+        for (oid += this->oidSize_; oid < end; oid += this->oidSize_) {
           const uint32_t parent = this->number(oid);
           if (!this->typed_(parent, GIT_OBJECT_COMMIT)) [[unlikely]] {
             return this->spoil_(commit, start, static_cast<uint32_t>(this->parents_.size()) - start);  // "bad parent"
           }
           this->parents_.push_back(parent);
         }
+      }
+      if ((flags & RECORD_WHOLE) == 0) [[unlikely]] {
+        return false;  // a parent line that does not read
       }
       Node & node = this->node_(commit);
       if (!told) {
@@ -557,7 +601,7 @@ namespace fast_fs_hash {
           }
         }
       }
-      node.time = git_commit_time_(text);
+      std::memcpy(&node.time, record.data() + 1, sizeof(node.time));
       node.loaded = true;
       return true;
     }
@@ -600,6 +644,7 @@ namespace fast_fs_hash {
     std::vector<uint32_t> slots_;  // of nodes_, by id
     std::vector<bool> graphRead_;  // by number, of the graph: its commits whose objects peel() read
     GitObject object_;
+    std::string record_;  // parse_()'s, of the last commit taken
   };
 
   /** Commits to come, the one first that git would take first. */
