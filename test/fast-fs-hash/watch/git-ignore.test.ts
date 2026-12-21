@@ -964,6 +964,35 @@ describe("a discovery bound below a watched root", () => {
       }
     },
   );
+  it.each(MOUNTS ? WATCH_BACKENDS.filter((b) => process.platform !== "linux" || b === "poll") : [])(
+    "reports a volume mounted on a watched folder before setPaths() adds another root by the flush after both (%s)",
+    async (backend) => {
+      const dir = tree({ "mnt/covered.txt": "c" });
+      const other = tree({ "o.txt": "o" });
+      const events: string[] = [];
+      const w = new Watcher({
+        paths: dir,
+        backend,
+        debounceMs: 0,
+        onChange: (b) => events.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)),
+      });
+      let unmount = () => {};
+      try {
+        await w.start().flush();
+        unmount = mount(join(dir, "mnt"));
+        w.setPaths([dir, other]);
+        await w.flush();
+
+        expect(events.sort()).toEqual(["delete mnt/covered.txt"]);
+      } finally {
+        try {
+          await w.close();
+        } finally {
+          unmount();
+        }
+      }
+    },
+  );
 });
 
 // A work tree at / needs a /.git, which only root can make, and which every git run on the machine would then find:
