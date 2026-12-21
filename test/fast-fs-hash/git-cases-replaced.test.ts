@@ -785,6 +785,13 @@ describe.each(FORMATS)("GitRepository where other files tell a commit's parents,
 });
 
 describe.each(FORMATS)("GitRepository's walks past the commit where they are settled, %s", (_name, init) => {
+  /** A commit of `tree` and `parent`, whatever objects they are. */
+  const literal = (dir: string, tree: string, parent: string, message: string) => {
+    const who = "a <a@a> 1700000000 +0000";
+    const text = `tree ${tree}\nparent ${parent}\nauthor ${who}\ncommitter ${who}\n\n${message}\n`;
+    return cases.gitIn(dir, text, "hash-object", "-t", "commit", "--literally", "-w", "--stdin");
+  };
+
   /** Each pair's merge-base --all and --is-ancestor, git's and ours; null where git fails. */
   const expectPairs = async (dir: string, pairs: readonly (readonly [string, string])[]) => {
     const repository = cases.repository(dir);
@@ -1015,11 +1022,7 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
       expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
       return git;
     };
-    const commit = (tree: string, parent: string, message: string) => {
-      const who = "a <a@a> 1700000000 +0000";
-      const text = `tree ${tree}\nparent ${parent}\nauthor ${who}\ncommitter ${who}\n\n${message}\n`;
-      return cases.gitIn(dir, text, "hash-object", "-t", "commit", "--literally", "-w", "--stdin");
-    };
+    const commit = (tree: string, parent: string, message: string) => literal(dir, tree, parent, message);
     const t0 = cases.git(dir, "rev-parse", `${ids[0]}^{tree}`);
     const t = cases.git(dir, "rev-parse", `${ids[1]}^{tree}`);
     // x has tree t; y names t a parent, read before x
@@ -1028,6 +1031,32 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
     const y = commit(t0, t, "y");
     expect(await log(x2, y)).toBeNull();
     expect(await log(ids[0]!, y)).toEqual([ids[0]]);
+  });
+
+  it("take a commit whose tree is a graph commit git has yet to look up, and fail where it has or does later", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    cases.git(dir, "commit-graph", "write", "--reachable");
+    const log = async (from: readonly string[]) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", ...from]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from }), from.join()).toEqual(git);
+      return git;
+    };
+    const head = literal(dir, ids[3]!, ids[2]!, "tree head");
+    const middle = literal(dir, ids[1]!, ids[0]!, "tree middle");
+    const above = literal(dir, ids[1]!, ids[2]!, "tree middle, above it");
+    expect(await log([head])).toEqual([head, ids[2], ids[1], ids[0]]);
+    expect(await log(["HEAD", head])).toBeNull();
+    expect(await log([head, "HEAD"])).toBeNull();
+    expect(await log([middle])).toEqual([middle, ids[0]]);
+    expect(await log([ids[2]!, middle])).toBeNull(); // the graph gave ids[1] as a parent
+    expect(await log([middle, "HEAD"])).toBeNull(); // read as a parent later
+    expect(await log([above])).toBeNull();
+    const second = literal(dir, ids[2]!, ids[0]!, "tree second");
+    expect(await log([second])).toEqual([second, ids[0]]);
+    expect(await log(["HEAD~2", second])).toBeNull(); // HEAD~2 is read through HEAD, which names ids[2] a parent
   });
 
   it("walk on from a commit git fails to parse to the parents before the bad one, where mergedInto does", async () => {

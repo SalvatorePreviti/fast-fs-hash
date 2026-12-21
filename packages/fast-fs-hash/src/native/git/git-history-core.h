@@ -270,7 +270,9 @@ namespace fast_fs_hash {
     /** The type git's object table holds for `oid`, from a read or a lookup of it; 0: none yet. */
     uint8_t held(const uint8_t * oid) noexcept {
       const uint32_t at = this->find_(oid);
-      return at == EMPTY ? uint8_t{0} : this->inGraph(at) ? GIT_OBJECT_COMMIT : this->node_(at).type;
+      return at == EMPTY    ? uint8_t{0}
+        : this->inGraph(at) ? static_cast<uint8_t>(this->graphTypes_[at] & ~PARSED)
+                            : this->node_(at).type;
     }
 
     /** Of one load() failed at: whether git finds no commit there, and goes on. It ends where a replacement is missing,
@@ -299,10 +301,15 @@ namespace fast_fs_hash {
       return this->inGraph(commit) ? this->graph_.time(commit) : this->nodes_[commit - this->graph_.count()].time;
     }
 
-    /** Calls `each` with every parent's number, in order; false when the graph is damaged. */
+    /** Calls `each` with every parent's number, in order; false where the graph is damaged or git dies at a parent.
+     *  A graph commit filled in is kept once one outside the graph, which has a tree pointer, is met: a call names its
+     *  commits before it walks. `named`: kept anyway, for a walk among the names. */
     template <typename Each>
-    bool eachParent(uint32_t commit, const Each & each) const {
+    bool eachParent(uint32_t commit, const Each & each, bool named = false) {
       if (this->inGraph(commit)) {
+        if ((named || !this->nodes_.empty()) && !this->fillIn_(commit)) [[unlikely]] {
+          return false;
+        }
         return this->graph_.eachParent(commit, each);
       }
       const Node & node = this->nodes_[commit - this->graph_.count()];
@@ -323,7 +330,7 @@ namespace fast_fs_hash {
         const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
         const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
         if (this->known_(at, commit) && (enough || !this->inGraph(commit))) {
-          return GitFound::YES;
+          return this->inGraph(commit) && !this->filled_(commit) ? GitFound::MISTAKEN : GitFound::YES;
         }
         if (!this->objects_.read(at, object)) {
           return this->missing(at, depth != 0);
@@ -336,7 +343,7 @@ namespace fast_fs_hash {
             return GitFound::UNTOLD;
           }
           commit = this->number(at);
-          if (this->inGraph(commit) || this->take_(commit, object.text())) {
+          if (this->inGraph(commit) ? this->filled_(commit) : this->take_(commit, object.text())) {
             return GitFound::YES;
           }
           // git's parse_object gives none for a commit it fails to parse
@@ -361,6 +368,7 @@ namespace fast_fs_hash {
 
    private:
     static constexpr uint32_t EMPTY = UINT32_MAX;
+    static constexpr uint16_t PARSED = 0x100;
 
     struct Node {
       uint64_t time = 0;
@@ -387,6 +395,8 @@ namespace fast_fs_hash {
       if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph) {
         this->graph_.open(this->objects_.folders(), this->oidSize_);
       }
+      this->graphTypes_.assign(this->graph_.count(), 0);
+      this->graphTrees_ = false;
       return good;
     }
 
@@ -461,11 +471,45 @@ namespace fast_fs_hash {
      *  another. */
     bool typed_(uint32_t id, uint8_t type) noexcept {
       if (this->inGraph(id)) {
-        return type == GIT_OBJECT_COMMIT;
+        uint16_t & held = this->graphTypes_[id];
+        if ((held & ~PARSED) == 0) {
+          held |= type != GIT_OBJECT_COMMIT && this->isGraphParent_(id) ? GIT_OBJECT_COMMIT : type;
+          this->graphTrees_ = this->graphTrees_ || (held & ~PARSED) != GIT_OBJECT_COMMIT;
+        }
+        return (held & ~PARSED) == type;
       }
       uint8_t & held = this->node_(id).type;
       held = held == 0 ? type : held;
       return held == type;
+    }
+
+    /** Of a graph commit git names: whether it holds it as a commit, and fills it in. */
+    bool filled_(uint32_t commit) noexcept { return this->typed_(commit, GIT_OBJECT_COMMIT) && this->fillIn_(commit); }
+
+    /** Keeps that git filled graph commit `commit` in, its parents looked up; false where it holds one as no commit, at
+     *  which git dies. Apart, as the walks inline eachParent(). */
+    FSH_NO_INLINE bool fillIn_(uint32_t commit) noexcept {
+      this->graphTypes_[commit] |= PARSED;
+      bool commits = true;
+      if (this->graphTrees_) [[unlikely]] {
+        this->graph_.eachParent(commit, [&](uint32_t parent) {
+          commits = this->typed_(parent, GIT_OBJECT_COMMIT) && commits;
+        });
+      }
+      return commits;
+    }
+
+    /** Whether git looked `id` up as a parent of a graph commit it filled in. Rare: a scan of the graph. */
+    bool isGraphParent_(uint32_t id) const {
+      bool found = false;
+      for (uint32_t at = 0; at < this->graph_.count() && !found; ++at) {
+        if ((this->graphTypes_[at] & PARSED) != 0) {
+          this->graph_.eachParent(at, [&](uint32_t parent) {
+            found = found || parent == id;
+          });
+        }
+      }
+      return found;
     }
 
     /** Fails the parse of `commit` as git's does, the first `kept` of its parents from `start` kept. */
@@ -557,6 +601,9 @@ namespace fast_fs_hash {
     bool opened_ = false;
     bool readable_ = false;
     GitCommitGraph graph_;
+    // per graph commit: the type git's object table holds, 0 before it looks the id up, and PARSED once it filled it in
+    std::vector<uint16_t> graphTypes_;  // of no char type, as a store to one makes the compiler read all again
+    bool graphTrees_ = false;  // git holds a graph id as no commit
     std::vector<Node> nodes_;  // of the commits after the graph's
     std::vector<uint8_t> ids_;  // theirs
     std::vector<uint32_t> parents_;
