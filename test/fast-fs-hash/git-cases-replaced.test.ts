@@ -630,12 +630,19 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
       cases.puts(dir, { f: "1\n" });
       cases.git(dir, "add", "f");
       const empty = cases.gitIn(dir, "", "hash-object", "-t", "tree", "--stdin");
+      const raw = ["diff", "--cached", "--raw", "--no-abbrev", "-z"];
+      if (head === "unborn") {
+        // the empty tree of this object format, which git knows without storing it
+        const plain = (await cases.ask(dir, raw))?.toString();
+        expect(plain, head).toMatch(/ A\0f\0$/);
+        expect(cases.repository(dir).diffSync({ to: INDEX })?.toString(), head).toBe(plain);
+      }
       cases.git(dir, "replace", empty, other);
       if (head === "missing") {
         writeFileSync(`${dir}/.git/refs/heads/main`, `${"1".repeat(empty.length)}\n`);
       }
       // git diff --cached with no revision: git reads the empty tree through its replacement, and fails on it
-      expect(await cases.ask(dir, ["diff", "--cached", "--raw"]), head).toBeNull();
+      expect(await cases.ask(dir, raw), head).toBeNull();
       expect(cases.repository(dir).diffSync({ to: INDEX }), head).toBeNull();
     }
   });
