@@ -1010,6 +1010,13 @@ describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open w
     ["racy", { a: "1\n" }, racy, " M a", ""],
     ["of another stat, its size the same", { a: "1\n" }, (dir) => utimesSync(join(dir, "a"), 1, 1), " M a", ""],
     [
+      "of another size, binary by its attribute",
+      { ".gitattributes": "a -diff\n", a: "1\n" },
+      (dir) => cases.puts(dir, { a: "one\n" }),
+      " M a",
+      "",
+    ],
+    [
       "racy, which a filter git would fail at cleans",
       { ".gitattributes": "a filter=x\n", a: "1\n" },
       (dir) => {

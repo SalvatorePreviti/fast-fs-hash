@@ -680,6 +680,15 @@ namespace fast_fs_hash {
       if (this->step_ == Step::COUNT && file.counted) {
         return true;  // read before: only git's hash of it was asked
       }
+      // Its id shows nowhere: a file to count as it is gets none, and readBlob_ alone reads it. Git fails at one it
+      // cannot open, whose content the count may not ask for
+      if (
+        this->step_ == Step::COUNT && !st.link && st.size != 0 && judge.converts(path, st) == false &&
+        FfshFile::open_regular(path.c_str())
+      ) {
+        record.size = st.size;
+        return true;
+      }
       GitEntryJudge::Blob blob;
       if (st.size == 0) {
         this->nameBlob_({}, blob.oid);  // whatever a filter makes of it
@@ -819,8 +828,8 @@ namespace fast_fs_hash {
       std::erase_if(this->changes_.list, none);
     }
 
-    /** The file of `record`, a link's target, still of the id it was given; of a submodule, the text git compares, of
-     *  the commit checked out there. */
+    /** The file of `record`, a link's target, still of the id it was given (of the size alone where it has none); of a
+     *  submodule, the text git compares, of the commit checked out there. */
     bool readBlob_(const GitDiffRecord & record, bool anew, GitObject & blob) {
       const std::string path = this->pathOf_(record);
       if ((record.toMode >> 12) == GIT_MODE_TYPE_GITLINK) {
@@ -843,22 +852,28 @@ namespace fast_fs_hash {
       if (!bytes) {
         return false;
       }
+      const size_t oidSize = this->work_.objects().oidSize;
+      static constexpr uint8_t NO_ID[GIT_OID_MAX]{};
+      const bool hashed = std::memcmp(record.to, NO_ID, oidSize) != 0;
       if (
-        record.cleaned == 0 ? !readBytes_(path, bytes.get(), size)
-                            : !this->readCleaned_(record, path, bytes.get(), size)
+        !hashed                 ? !readOnce_(path, bytes.get(), size)
+          : record.cleaned == 0 ? !readBytes_(path, bytes.get(), size)
+                                : !this->readCleaned_(record, path, bytes.get(), size)
       ) {
         // It was read once, for its id; a text not kept is gone with its program, however often it is read
         this->moved_.store(this->moved() || !this->outlived_(record), std::memory_order_relaxed);
         return false;
       }
-      const size_t oidSize = this->work_.objects().oidSize;
+      blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
+      if (!hashed) {
+        return true;
+      }
       const std::string header = "blob " + std::to_string(size);
       Sha sha(oidSize == GIT_OID_MAX);
       sha.update(header.data(), header.size() + 1);
       sha.update(bytes.get(), size);
       uint8_t oid[GIT_OID_MAX];
       sha.final(oid);
-      blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
       const bool same = std::memcmp(oid, record.to, oidSize) == 0;
       if (!same) [[unlikely]] {
         this->moved_.store(true, std::memory_order_relaxed);
@@ -901,6 +916,21 @@ namespace fast_fs_hash {
       const GitFilterPrograms::Text text =
         this->work_.programs().again(std::string(this->changes_.nameOf(record)), path);
       return text != nullptr && GitCleaner(text->view(), how).read(bytes, size);
+    }
+
+    /** The `size` bytes of the regular file `path` into `bytes`, which has one more: a longer content is told, and so
+     *  is one that changed between two reads. */
+    static bool readOnce_(const std::string & path, uint8_t * bytes, size_t size) {
+      const GitFileStamp before = git_stamp_(path, true);
+      FfshFile file = FfshFile::open_regular(path.c_str());
+      if (!before.present || !file || file.read_at_most(bytes, size + 1) != static_cast<int64_t>(size)) {
+        return false;
+      }
+      if (size <= GitEntryJudge::READ_AT_ONCE) {
+        return true;
+      }
+      const GitFileStamp after = git_stamp_(path, true);
+      return after == before && after.ctime == before.ctime;
     }
 
     /** The `size` bytes of the file `path`, a link's target for a link, into `bytes`, which has one more: a longer

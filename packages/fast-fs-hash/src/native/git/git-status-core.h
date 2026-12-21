@@ -758,6 +758,7 @@ namespace fast_fs_hash {
     bool unopened = false;
     const std::string * named = nullptr;  // the index's name of the file, where the path may spell it otherwise
     static constexpr int READS_MAX = 3;  // of a file that moves at each
+    static constexpr uint64_t READ_AT_ONCE = 65536;  // git_status_blob_id_'s buffer: a longer content is several reads
 
     /** A file's blob as git would store it. */
     struct Blob {
@@ -912,8 +913,6 @@ namespace fast_fs_hash {
     }
 
    private:
-    static constexpr uint64_t READ_AT_ONCE = 65536;  // git_status_blob_id_'s buffer
-
     uint8_t of_(const std::string & path, const GitIndexEntry & entry, std::string * found) {
       const GitConfig & config = this->settings_.config;
       const size_t oidSize = this->settings_.oidSize();
