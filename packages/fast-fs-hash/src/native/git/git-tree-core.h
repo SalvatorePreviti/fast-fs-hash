@@ -36,9 +36,15 @@ namespace fast_fs_hash {
     /** The entries of `tree`, an object read, into `out`; false where only git can tell. */
     bool run(GitObject tree, std::string & out) {
       GitNameComposer composer(this->precompose_);
-      if (!std::ranges::all_of(this->names_, [&](std::string & name) {
+      if (
+        !std::ranges::all_of(
+          this->names_,
+          [&](std::string & name) {
             return git_names_from_top_(name, composer);
-          })) {
+          }
+        ) ||
+        this->objects_.deeper(0)
+      ) {
         return false;
       }
       this->enter_(std::move(tree), this->everything_);
@@ -61,7 +67,7 @@ namespace fast_fs_hash {
         if (entry.mode == GIT_MODE_FOLDER && (asked.below || (this->recursive_ && asked.itself))) {
           GitObject below;
           if (
-            this->folders_.size() > GIT_TREE_DEPTH_MAX || !this->objects_.read(entry.oid, below) ||
+            this->objects_.deeper(this->folders_.size()) || !this->objects_.read(entry.oid, below) ||
             below.type != GIT_OBJECT_TREE
           ) [[unlikely]] {
             return false;

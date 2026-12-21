@@ -143,12 +143,15 @@ namespace fast_fs_hash {
       expanded.reserve(this->entries_.size());
       std::vector<Open> open;
       std::string name;
-      enum class Entered : uint8_t { YES, LOST, NO };  // LOST: no store holds it, or it is no tree
+      enum class Entered : uint8_t { YES, LOST, NO, DEEP };  // LOST: no store holds it, no tree or too deep
       const auto enter = [&](const uint8_t * oid, bool wanted) {
         GitObjectStore * const objects = storeOf();
         GitObject tree;
         if (objects == nullptr) {
           return Entered::NO;
+        }
+        if (objects->deeper(open.size())) [[unlikely]] {
+          return asLsFiles ? Entered::LOST : Entered::DEEP;
         }
         if (!objects->read(oid, tree)) {
           return asLsFiles && objects->absent(oid) ? Entered::LOST : Entered::NO;
@@ -177,6 +180,9 @@ namespace fast_fs_hash {
         }
         name = entry.text();
         if (const Entered entered = enter(entry.oid, true); entered != Entered::YES) {
+          if (entered == Entered::DEEP) [[unlikely]] {
+            return false;
+          }
           if (entered == Entered::NO) {
             expanded.push_back(entry);
             told = false;
@@ -208,13 +214,12 @@ namespace fast_fs_hash {
           const bool inWanted = folder.wanted;
           const bool wanted = inWanted && file.mode == GIT_MODE_FOLDER && wants(std::string_view(name));
           const bool opens = wanted || (asLsFiles && file.mode == GIT_MODE_FOLDER);
-          const bool deep = opens && open.size() > GIT_TREE_DEPTH_MAX;
-          if (deep && !asLsFiles) [[unlikely]] {
-            return false;  // all at once: each folder on the way may hold itself more than once
-          }
-          const Entered entered = deep ? Entered::LOST : opens ? enter(file.oid, wanted) : Entered::NO;
+          const Entered entered = opens ? enter(file.oid, wanted) : Entered::NO;
           if (entered == Entered::YES) {
             continue;
+          }
+          if (entered == Entered::DEEP) [[unlikely]] {
+            return false;  // all at once: each folder on the way may hold itself more than once
           }
           if (entered == Entered::LOST) {
             open.clear();

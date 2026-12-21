@@ -1188,7 +1188,8 @@ namespace fast_fs_hash {
           })) {
         return false;
       }
-      return same || this->walk_(std::move(first));
+      // git reads the top tree, of one id or not, as one below none
+      return !this->store_->deeper(0) && (same || this->walk_(std::move(first)));
     }
 
     static void setTree_(Side & side) noexcept {
@@ -1416,7 +1417,8 @@ namespace fast_fs_hash {
           }
           continue;
         }
-        if (frames.size() > GIT_TREE_DEPTH_MAX) [[unlikely]] {
+        const bool reads = (order <= 0 && !from.indexed) || (order >= 0 && !to.indexed);  // a tree, git's depth
+        if (reads && this->store_->deeper(frames.size())) [[unlikely]] {
           return false;
         }
         this->path_ += '/';

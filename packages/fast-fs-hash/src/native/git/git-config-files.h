@@ -397,6 +397,7 @@ namespace fast_fs_hash {
     bool replaceRefs = true;  // core.useReplaceRefs
     bool sparseCheckout = false;  // core.sparseCheckout
     bool sparseCheckoutCone = false;  // core.sparseCheckoutCone
+    int maxTreeDepth = 2048;  // core.maxTreeDepth: git fails on a tree more trees below the one it starts from
     bool sparseExpectsFiles = false;  // sparse.expectFilesOutsideOfPatterns
   };
 
@@ -1115,6 +1116,8 @@ namespace fast_fs_hash {
         this->config_.replaceRefs = truth();
       } else if (this->section_ == Section::CORE && key == "sparsecheckout") {
         this->config_.sparseCheckout = truth();
+      } else if (this->section_ == Section::CORE && key == "maxtreedepth") {
+        this->config_.maxTreeDepth = git_config_int_(value).value_or(this->config_.maxTreeDepth);  // refusals: none
       } else if (this->section_ == Section::CORE && key == "sparsecheckoutcone") {
         this->config_.sparseCheckoutCone = truth();
       } else if (this->section_ == Section::SPARSE && key == "expectfilesoutsideofpatterns") {

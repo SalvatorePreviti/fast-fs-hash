@@ -79,7 +79,8 @@ namespace fast_fs_hash {
         this->oidSize,
         [&repository, settings = this->settings](GitReplacements & out) {
           return git_replacements_(repository, *settings, out);
-        }
+        },
+        this->settings->config.maxTreeDepth
       );
       return true;
     }

@@ -356,8 +356,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`); for `diff`, see there. A
  *   `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with a change; for
  *   `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git fails at
- *   (`:(optional)` through a file) counts for every tracked path. Not judged: how deep a tree `core.maxTreeDepth`
- *   allows.
+ *   (`:(optional)` through a file) counts for every tracked path.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
@@ -896,7 +895,8 @@ export class GitRepository {
   /**
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
-   * tree, an object is missing or damaged, a path lies in more than 2048 folders, the list is over 512 MiB, or a name
+   * tree, an object is missing or damaged, a tree lies deeper than `core.maxTreeDepth` (2048 by default) allows, the
+   * list is over 512 MiB, or a name
    * in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come beside it.
    * @throws TypeError when `revision` is no string, or `folders` no array of strings.
    */

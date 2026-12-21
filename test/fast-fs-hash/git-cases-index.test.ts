@@ -293,6 +293,33 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     expect(await cases.expectTracked(dir, { folders: ["p/a"] })).toEqual(["p/a/1", "p/a/b/2"]);
   });
 
+  it.each([
+    [-1, ["in/x", "top"]],
+    [0, ["a/1", "in/x", "top", "z/1"]],
+    [2, ["a/1", "a/b/2", "a/b/c/3", "in/x", "top", "z/1"]],
+    [3, ["a/1", "a/b/2", "a/b/c/3", "in/x", "top", "z/1"]],
+  ])("reads trees as deep as core.maxTreeDepth %i has git read them", async (depth, listed) => {
+    const names = ["top", "in/x", "a/1", "a/b/2", "a/b/c/3", "z/1"];
+    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+    const plain = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+    cases.puts(plain, { "a/b/c/3": "changed\n" });
+    cases.git(plain, "add", "a/b/c/3");
+    for (const root of [dir, plain]) {
+      cases.git(root, "config", "core.maxTreeDepth", String(depth));
+    }
+    // ls-files ends a folder held as one entry at a tree too deep; diff and ls-tree fail, a/b/c being 3 below the top
+    expect(await cases.expectTracked(dir)).toEqual(listed);
+    expect(await cases.expectDiff(plain, { from: "HEAD", to: { index: true } })).toEqual(
+      depth < 3 ? null : expect.any(String),
+    );
+    const said = await cases.ask(plain, ["ls-tree", "-r", "-z", "HEAD"]);
+    // ls-tree says so by an exit code of 1
+    expect(cases.repository(plain).treeSync("HEAD", { recursive: true })?.toString()).toBe(
+      depth < 3 ? undefined : said?.toString(),
+    );
+  });
+
   it.each(["gone", "damaged", "damaged at its start"])(
     "tells a folder whose tree is %s, and those beside it",
     async (kind) => {
