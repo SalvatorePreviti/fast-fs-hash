@@ -140,7 +140,7 @@ namespace fast_fs_hash {
     }
     GitUncheckedEntries unchecked(settings->top, settings->config);
     const bool tree = settings->hasTree();
-    const std::string top = tree ? settings->spelled : std::string();
+    const std::string top = tree ? settings->spelled : std::string();  // values view it
     std::optional<GitAttributeValues> values;  // of the work tree, then the index, as git ls-files reads them
     if (!specs.attributes().empty()) {
       values.emplace(
