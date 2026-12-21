@@ -337,7 +337,7 @@ describe("GitRepository.tracked", () => {
       expect(() => listed(top)).toThrow("exit 128:"); // git fails too
     }
     const expected = expect.objectContaining({
-      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      code: "EDAMAGED",
       path: join(top, ".git", "index").replaceAll("\\", "/"),
       object: null,
     });

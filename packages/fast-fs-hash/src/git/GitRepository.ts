@@ -303,15 +303,20 @@ function diffFilter(filter: string): string {
 }
 
 /**
- * Thrown by a method of {@link GitRepository} (its promise rejected, for the async one) where it read a file of the
- * repository that git did not write so: an object whose file or pack entry is there but does not read, an index or a
- * split index's shared one that does not parse. Such a repository is damaged; this library gives no answer for it,
- * where git fails or answers in part. Repair it with git (`git fsck` tells what is wrong) and ask again.
+ * Thrown by a method of {@link GitRepository} (its promise rejected, for the async one) where a file the repository
+ * reads (an alternate's too) is not as git wrote it: an object whose file or pack entry is there but does not read, an
+ * index that does not parse, or a split index whose shared file is gone or does not parse. Such a repository is
+ * damaged; this library gives no answer for it, where git fails or answers in part. Repair it with git (`git fsck`
+ * tells what is wrong) and ask again. An object that is missing is no damage: the method answers `null` as its doc
+ * says, and so does a file that cannot be opened now (a permission, too many open files).
  */
 export class GitRepositoryDamagedError extends Error {
-  /** `"ERR_GIT_REPOSITORY_DAMAGED"`. */
-  public readonly code = "ERR_GIT_REPOSITORY_DAMAGED";
-  /** The file that does not read, absolute, `/`-separated: a pack, a loose object's file or an index. */
+  /** `"EDAMAGED"`. */
+  public readonly code = "EDAMAGED";
+  /**
+   * The file that does not read, absolute, `/`-separated: a pack, a loose object's file or an index. It may lie
+   * outside the repository: an alternate's object (another repository's), `GIT_OBJECT_DIRECTORY` or `GIT_INDEX_FILE`.
+   */
   public readonly path: string;
   /** The id of the object that does not read; `null` where the file is damaged as a whole. */
   public readonly object: string | null;
@@ -407,7 +412,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * Replaced objects (`git replace`), grafts and shallow clones are followed as git follows them, also by the config
  * `core.useReplaceRefs` and the variables `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE` and
  * `GIT_SHALLOW_FILE`; where git fails on one (a replacement that is gone, or a base not ending in `/`), `null` as for
- * an object missing or damaged. Where one is replaced, every method that reads objects needs the whole config, the
+ * an object missing. Where one is replaced, every method that reads objects needs the whole config, the
  * user's and the system's too: `null` where a file of it cannot be read or parsed, git refuses a value of it every
  * command reads, or it has an include only git can follow.
  *
@@ -509,6 +514,7 @@ export class GitRepository {
    * One given with a `/` at its end, or ending in `/.` or `/..`, is a folder: never a file's state. Every path is
    * `"unknown"`, tracked ones too, where a config file cannot be read or parsed, or has an include only git can
    * follow. A filter's program that gives up (`status=abort`) does so for the path it was asked alone.
+   * @throws GitRepositoryDamagedError where the index does not parse or a split index's shared file is gone.
    */
   public async status(paths: readonly string[], options?: GitStatusOptions): Promise<GitFileStatus[]> {
     return statusesOf(await this.#ask(gitStatus, paths.map(askedPath), options?.ignored ?? false));
@@ -537,6 +543,8 @@ export class GitRepository {
    * nearer than the system's attributes file decides, unless `GIT_ATTR_NOSYSTEM` is set: that file is not looked for
    * there. For every path where a config file cannot be read or parsed, or has an include only git can follow.
    * @throws TypeError when `name` is no attribute name: letters, digits, `-`, `.` and `_`, not starting with `-`.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read, the index does not
+   *  parse or a split index's shared file is gone.
    */
   public async attribute(paths: readonly string[], name: string): Promise<(string | null)[]> {
     return gitAttribute(this.#native, paths.map(askedPath), name);
@@ -576,8 +584,8 @@ export class GitRepository {
    * read: git reads all of the entry, so in a folder not asked for a tree that is missing, no tree or deeper than
    * `core.maxTreeDepth` ends the entry for git, a name asked past it too, and a damaged one fails git, where this
    * lists what is asked. `null` also where the index cannot be read or holds what this library does not know; such a
-   * tree is to be read and a partial clone lacks it or it does not read whole (of one missing otherwise, what git
-   * lists is given); a config file cannot be read
+   * tree is to be read and a partial clone lacks it (of one missing otherwise, what git lists is given); a config file
+   * cannot be read
    * or parsed, or has an include only git can follow; a name in `folders` is empty, or leads out of the work tree by
    * `..` or as an absolute name; or a pathspec is one git refuses (empty, out of the work tree, of an unknown magic),
    * or asks by a `prefix:` that goes past its first wildcard or stands with `icase`, or by `attr:` of a built-in
@@ -593,6 +601,8 @@ export class GitRepository {
    * const sources = await repository.tracked({ pathspecs: ["src/*.ts", ":(exclude)*.test.ts"] });
    * ```
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read, the index does not
+   *  parse or a split index's shared file is gone.
    */
   public async tracked(options?: GitTrackedOptions): Promise<Buffer | null> {
     return gitTracked(this.#native, ...this.#trackedArgs(options));
@@ -623,6 +633,7 @@ export class GitRepository {
    * one git dies on (empty, unreadable, or a path below a missing folder) is listed whole (`in/`), where git dies
    * looking into it: judging it would ask each folder listed whole for a `.git`.
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
+   * @throws GitRepositoryDamagedError where the index does not parse or a split index's shared file is gone.
    */
   public async untracked(options?: GitUntrackedOptions): Promise<Buffer | null> {
     return gitUntracked(this.#native, ...this.#untrackedArgs(options));
@@ -651,7 +662,7 @@ export class GitRepository {
    *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, the
    *   index's blob of a changed file replaced under `core.sparseCheckout`, or, of a file with CRLF line ends, a
    *   `diff` attribute as for {@link diff};
-   * - `HEAD`, its commit or a tree does not read;
+   * - `HEAD`, its commit or a tree is missing;
    * - an attribute is read where `GIT_ATTR_SOURCE` names no tree-ish git resolves, or with `renames` the environment
    *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by a `prefix:` that
@@ -671,6 +682,8 @@ export class GitRepository {
    * ```
    * @throws TypeError when `untracked` is none of git's, `folders` or `pathspecs` is no array of strings, or both are
    *  given.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read, the index does not
+   *  parse or a split index's shared file is gone.
    */
   public async changes(options?: GitChangesOptions): Promise<Buffer | null> {
     const args = this.#changesArgs(options);
@@ -796,14 +809,14 @@ export class GitRepository {
    * - an entry of `diff.orderFile` is an `:(optional)` path whose stat fails but for its absence, from the home or
    *   git's install folder; or the last names no file git reads, where a change is found;
    * - with `mergeBase` there is no such ancestor or more than one, or a side is no commit;
-   * - an object is missing (a partial clone) or damaged;
+   * - an object is missing (a partial clone);
    * - an attribute is read where `GIT_ATTR_SOURCE` names no tree-ish git resolves, or with `renames` the environment
    *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - against the index or the work tree under `core.sparseCheckout`, lines are counted, or deleted files compared
    *   with added ones for `renames`, where the blob the index has of a changed file is replaced;
    * - a name in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, or is absolute in a
    *   bare repository;
-   * - for the index: it cannot be read;
+   * - for the index: it cannot be opened, or holds what this library does not know;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
@@ -844,6 +857,8 @@ export class GitRepository {
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
    *  `{ index: true }` nor null, `folders` or `pathspecs` no array of strings, or both are given.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read, the index does not
+   *  parse or a split index's shared file is gone.
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
     const args = this.#diffArgs(options);
@@ -901,6 +916,7 @@ export class GitRepository {
    * const [head, fork] = (await repository.resolve(["HEAD", "main~3"])) ?? [];
    * ```
    * @throws TypeError when `revisions` is no array.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
    */
   public async resolve(revisions: readonly string[]): Promise<(string | null | undefined)[] | null> {
     return idsOf(await gitResolve(...this.#revisionsArgs(revisions)));
@@ -913,8 +929,10 @@ export class GitRepository {
 
   /**
    * The object each of `revisions` names, as `git cat-file --batch` reads it. Of each, `null` and `undefined` as
-   * {@link resolve}, the second also for one there is no memory for; `null` for one that is no string, itself alone.
+   * {@link resolve}, the second also for one there is no memory for, whose file cannot be opened now or whose pack is
+   * of a version this library does not read; `null` for one that is no string, itself alone.
    * @throws TypeError when `revisions` is no array.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
    */
   public async read(revisions: readonly string[]): Promise<(GitObject | null | undefined)[] | null> {
     return objectsOf(await gitRead(...this.#revisionsArgs(revisions)));
@@ -929,10 +947,11 @@ export class GitRepository {
   /**
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
-   * tree, an object is missing or damaged, a tree lies deeper than `core.maxTreeDepth` (2048 by default) allows, or a
+   * tree, an object is missing, a tree lies deeper than `core.maxTreeDepth` (2048 by default) allows, or a
    * name in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, whatever names come
    * beside it.
    * @throws TypeError when `revision` is no string, or `folders` no array of strings.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
    */
   public async tree(revision: string, options?: GitTreeOptions): Promise<Buffer | null> {
     return gitTree(...this.#treeArgs(revision, options));
@@ -946,8 +965,9 @@ export class GitRepository {
   /**
    * The ids of the best common ancestors of two commits, as `git merge-base --all` tells them: the newest first, empty
    * where the two share no history. `null` as {@link resolve}, and where one leads to no commit or a commit on the way
-   * is missing or damaged.
+   * is missing.
    * @throws TypeError when `left` or `right` is no string.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
    */
   public async mergeBases(left: string, right: string): Promise<string[] | null> {
     return linesOf(await gitMergeBases(this.#native, left, right));
@@ -962,6 +982,7 @@ export class GitRepository {
    * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells. `null` as
    * {@link mergeBases}.
    * @throws TypeError when `ancestor` or `commit` is no string.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
    */
   public async isAncestor(ancestor: string, commit: string): Promise<boolean | null> {
     return isOf(await gitIsAncestor(this.#native, ancestor, commit));
@@ -977,6 +998,7 @@ export class GitRepository {
    * them, exact too where a commit is dated before its parents. Without a commit-graph the whole history is read.
    * `null` as {@link mergeBases}.
    * @throws TypeError when `left` or `right` is no string.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
    */
   public async aheadBehind(left: string, right: string): Promise<GitAheadBehind | null> {
     return aheadBehindOf(await gitAheadBehind(this.#native, left, right));
@@ -991,13 +1013,14 @@ export class GitRepository {
    * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config changes nothing but
    * by a value git refuses (the names `log.date` and `format.pretty` take are not judged). With `not`, exact as {@link
    * aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names nothing, a commit on the
-   * way is missing or damaged. `message` is searched as git does, in the encoding of `i18n.logOutputEncoding`, else of
+   * way is missing. `message` is searched as git does, in the encoding of `i18n.logOutputEncoding`, else of
    * `i18n.commitEncoding`, else UTF-8, by the whole config, the system's where it is known (where not, as on Windows by
    * default, it is `null` for a `message` or a commit past ASCII, or a commit with an `encoding`): each message is
    * converted to it from its commit's own by the system's `iconv`. So it is `null` also where that config cannot be
    * read or git refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and
    * on Windows for one to convert otherwise than from ISO-8859-1 to UTF-8.
    * @throws TypeError when `from` or `not` is neither a string nor an array of strings.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
     return linesOf(await gitLog(...this.#logArgs(options)));
@@ -1010,8 +1033,9 @@ export class GitRepository {
 
   /**
    * The refs of {@link refList} whose commit is in the history of `revision`, as `git for-each-ref --merged` lists
-   * them. `null` as {@link mergeBases}, and where a listed ref's commit is damaged.
+   * them. `null` as {@link mergeBases}, and where a listed ref's commit is missing.
    * @throws TypeError when `revision` or `prefix` is no string.
+   * @throws GitRepositoryDamagedError where a copy of an object it reads is there but does not read.
    */
   public async mergedInto(revision: string, options?: GitRefListOptions): Promise<GitRef[] | null> {
     const refs = await gitMergedInto(this.#native, prefixOf(options), revision);

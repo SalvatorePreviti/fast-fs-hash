@@ -365,7 +365,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
   );
 
   it.each([true, false])(
-    "takes a folder's tree whose own file does not inflate from a pack holding it, and tells it unread without one, packed: %s",
+    "takes a folder's tree whose own file does not inflate from a pack holding it, and throws GitRepositoryDamagedError without one, packed: %s",
     async (packed) => {
       const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
       const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
@@ -382,9 +382,10 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
         expect(await cases.expectTracked(dir)).toEqual(names);
         expect(await cases.expectTracked(dir, { pathspecs: ["far/b"] })).toEqual(["far/b/2"]);
       } else {
-        // git 2.56.1 ls-files ends by SIGSEGV here (memory tests-never-crash-git): not asked; ours tells it unread
-        expect(repository.trackedSync()).toBeNull();
-        expect(repository.trackedSync({ pathspecs: ["far/b"] })).toBeNull();
+        // git 2.56.1 ls-files ends by SIGSEGV here (memory tests-never-crash-git): not asked; ours tells it damaged
+        const damaged = expect.objectContaining({ code: "EDAMAGED", path: loose, object: tree });
+        expect(() => repository.trackedSync()).toThrow(damaged);
+        expect(() => repository.trackedSync({ pathspecs: ["far/b"] })).toThrow(damaged);
         expect(repository.trackedSync({ pathspecs: ["in"] })?.toString()).toBe("in/x\0");
       }
     },
@@ -730,7 +731,7 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     expect(await cases.diff(linked, { from, to: INDEX })).toBe(null);
     const gone = cases.repository(linked);
     const damaged = expect.objectContaining({
-      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      code: "EDAMAGED",
       path: `${gitDir}/${shared}`,
       object: null,
     });
@@ -1180,7 +1181,7 @@ it.each([
     writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
     const repository = cases.repository(dir);
     const damaged = expect.objectContaining({
-      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      code: "EDAMAGED",
       path,
       object: null,
     });

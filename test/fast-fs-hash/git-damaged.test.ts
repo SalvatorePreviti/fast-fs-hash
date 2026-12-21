@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 
 import { GitRepositoryDamagedError } from "fast-fs-hash";
@@ -19,7 +19,7 @@ function expectDamaged(error: unknown, path: string, object: string | null): voi
     return expect.fail(`not a GitRepositoryDamagedError: ${String(error)}`);
   }
   const damaged = error;
-  expect(damaged.code).toBe("ERR_GIT_REPOSITORY_DAMAGED");
+  expect(damaged.code).toBe("EDAMAGED");
   expect(damaged.path).toBe(path);
   expect(damaged.object).toBe(object);
   const at = object === null ? path : `${path}, object ${object}`;
@@ -160,5 +160,51 @@ describe("GitRepositoryDamagedError", () => {
 
     writeFileSync(path, shared); // put back, it is read again
     expect(repository.trackedSync()?.toString()).toBe("a\0b\0");
+  });
+
+  // As root, a mode does not stop a read; on Windows a mode does not stop one either
+  const modes = process.platform !== "win32" && process.getuid?.() !== 0;
+
+  it.skipIf(!modes)("is not thrown for a file that cannot be opened now: no answer, as only git can tell", () => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "update-index", "--split-index");
+    cases.puts(dir, { b: "2\n" });
+    cases.git(dir, "add", "b");
+    const shared = `${dir}/.git/${cases.git(dir, "rev-parse", "--shared-index-path").split("/").pop()}`;
+    const id = cases.git(dir, "rev-parse", "HEAD:a");
+    const loose = `${dir}/.git/objects/${id.slice(0, 2)}/${id.slice(2)}`;
+    const repository = cases.repository(dir);
+    expect(repository.trackedSync()?.toString()).toBe("a\0b\0");
+    expect(repository.readSync([id])?.map((object) => object?.data.toString())).toEqual(["1\n"]);
+
+    chmodSync(loose, 0);
+    try {
+      expect(repository.readSync([id])).toEqual([undefined]);
+    } finally {
+      chmodSync(loose, 0o444);
+    }
+    chmodSync(shared, 0);
+    try {
+      expect(repository.trackedSync()).toBeNull();
+    } finally {
+      chmodSync(shared, 0o444);
+    }
+    expect(repository.trackedSync()?.toString()).toBe("a\0b\0");
+  });
+
+  it("is not thrown for a pack of a version git does not write: no answer", () => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "repack", "-adq");
+    const id = cases.git(dir, "rev-parse", "HEAD:a");
+    const folder = `${dir}/.git/objects/pack`;
+    const pack = `${folder}/${readdirSync(folder).find((each) => each.endsWith(".pack"))!}`;
+    const repository = cases.repository(dir);
+    expect(repository.readSync([id])?.map((object) => object?.data.toString())).toEqual(["1\n"]);
+
+    const bytes = readFileSync(pack);
+    bytes.writeUInt32BE(4, 4); // "PACK", then the version: git writes 2 and 3
+    chmodSync(pack, 0o644);
+    writeFileSync(pack, bytes);
+    expect(cases.repository(dir).readSync([id])).toEqual([undefined]);
   });
 });

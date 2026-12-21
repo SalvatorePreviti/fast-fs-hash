@@ -447,7 +447,7 @@ describe("GitRepository.untracked", () => {
     const index = join(top, ".git", "index");
     writeFileSync(index, "DIRC, or not");
     const expected = expect.objectContaining({
-      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      code: "EDAMAGED",
       path: index.replaceAll("\\", "/"),
       object: null,
     });

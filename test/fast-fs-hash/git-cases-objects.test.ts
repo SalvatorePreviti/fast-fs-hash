@@ -73,8 +73,7 @@ const objectsOf = (dir: string) => `${dir}/.git/objects`;
 const looseFile = (dir: string, id: string) => `${objectsOf(dir)}/${id.slice(0, 2)}/${id.slice(2)}`;
 
 /** What GitRepositoryDamagedError holds for the file `path`, of the object `object` or of none. */
-const damagedAt = (path: string, object: string | null) =>
-  expect.objectContaining({ code: "ERR_GIT_REPOSITORY_DAMAGED", path, object });
+const damagedAt = (path: string, object: string | null) => expect.objectContaining({ code: "EDAMAGED", path, object });
 
 /** The error `call` throws, which is a GitRepositoryDamagedError. */
 function damage(call: () => unknown): GitRepositoryDamagedError {

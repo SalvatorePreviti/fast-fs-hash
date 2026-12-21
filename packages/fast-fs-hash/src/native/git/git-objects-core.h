@@ -787,8 +787,8 @@ namespace fast_fs_hash {
     bool complete() const noexcept { return this->packs_ != nullptr && this->whole_ && !this->promised_; }
 
     /** Asked of `oid` after it did not read: whether git finds it nowhere either. A copy that is there but does not
-     *  read failed the call (git_damaged_). */
-    bool absent(const uint8_t * oid) const { return this->real(oid) != nullptr && this->complete(); }
+     *  read failed the call (git_damaged_); one that missed memory may be there. */
+    bool absent(const uint8_t * oid) const { return !this->starved_ && this->real(oid) != nullptr && this->complete(); }
 
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
@@ -1008,7 +1008,8 @@ namespace fast_fs_hash {
         return true;
       }
       oid = real;
-      if (this->inflater_ == nullptr) [[unlikely]] {
+      this->starved_ = this->inflater_ == nullptr;  // of this read alone
+      if (this->starved_) [[unlikely]] {
         return false;
       }
       std::string unread;  // a copy found that does not read
@@ -1027,7 +1028,6 @@ namespace fast_fs_hash {
       if (!unread.empty() && !this->starved_) [[unlikely]] {
         git_damaged_(unread, oid, this->oidSize_);
       }
-      this->starved_ = false;
       return false;
     }
 
@@ -1344,9 +1344,10 @@ namespace fast_fs_hash {
       for (const Folder & folder : this->folders_) {
         std::string path = this->loosePath_(folder, oid);
 #ifdef _WIN32
-        const FileMap map(path);
-        const bool there = map.size() != 0 || git_exists_(path);
-        const bool unmapped = map.size() == 0 && there;
+        int opened = 0;
+        const FileMap map(path, &opened);
+        const bool there = opened != 0;
+        const bool unmapped = opened < 0;
 #else
         struct stat st{};
         const FileMap map(path, &st);
@@ -1485,7 +1486,7 @@ namespace fast_fs_hash {
     int treeDepthMax_;
     bool plain_ = false;  // nothing is replaced, known once readReplacements_ was asked
     bool unreadable_ = false;  // git fails on what is
-    bool starved_ = false;  // a read failed for want of memory: no damage told of it
+    bool starved_ = false;  // the last read failed for want of memory: no damage told of it, nor absence
     GitReplacements replacements_;
     ReadReplacements readReplacements_;
     std::vector<Folder> folders_;

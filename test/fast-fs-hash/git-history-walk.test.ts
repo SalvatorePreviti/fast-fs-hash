@@ -607,7 +607,7 @@ describe("a history cut or changed", () => {
       asked.map(() => null),
     );
     const damaged = expect.objectContaining({
-      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      code: "EDAMAGED",
       path,
       object: ids[1],
     });

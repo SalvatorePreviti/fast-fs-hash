@@ -573,7 +573,19 @@ namespace fast_fs_hash {
       size_t index = 0;
       size_t replacing = 0;  // the entries with no name come first, one for each replaced
       bool told = true;
-      this->sharedMap_ = GitIndexBytes(link.path(gitDir));
+      const std::string shared = link.path(gitDir);
+#ifdef _WIN32
+      GitFileStamp stamp;
+      this->sharedMap_ = GitIndexBytes(shared, stamp);
+      const bool unmapped = this->sharedMap_.size() == 0 && (stamp.present ? stamp.size != 0 : git_exists_(shared));
+#else
+      struct stat st{};
+      this->sharedMap_ = GitIndexBytes(shared, &st);
+      const bool unmapped = git_map_failed_(this->sharedMap_, st, errno);
+#endif
+      if (unmapped) [[unlikely]] {
+        return false;  // one that does not open now, as the index itself: only git can tell
+      }
       const bool parsed = this->parse_<Whole>(this->sharedMap_, gitDir, joined, nullptr, [&](Entry & entry) {
         const size_t at = index++;
         if (GitIndexLink::has(link.deleted, at)) {
@@ -594,7 +606,7 @@ namespace fast_fs_hash {
       });
       if (!parsed || !told) [[unlikely]] {
         if (!this->refused_) {
-          git_damaged_(link.path(gitDir));
+          git_damaged_(shared);
         }
         return false;
       }

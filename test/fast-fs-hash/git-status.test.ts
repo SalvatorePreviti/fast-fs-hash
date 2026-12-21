@@ -823,7 +823,7 @@ describe("GitRepository.status", () => {
       });
       expect(() => statuses(broken, ["a.txt"])).toThrow(
         expect.objectContaining({
-          code: "ERR_GIT_REPOSITORY_DAMAGED",
+          code: "EDAMAGED",
           path: index.replaceAll("\\", "/"),
           object: null,
         }),

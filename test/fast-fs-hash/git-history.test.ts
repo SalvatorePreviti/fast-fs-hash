@@ -272,7 +272,7 @@ describe.each(FORMATS)("GitRepository.read, in %s", (_, formats) => {
     rmSync(path, { force: true });
     writeFileSync(path, "no object");
     const damaged = expect.objectContaining({
-      code: "ERR_GIT_REPOSITORY_DAMAGED",
+      code: "EDAMAGED",
       path,
       object: id,
     });

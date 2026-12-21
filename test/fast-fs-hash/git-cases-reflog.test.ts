@@ -430,7 +430,7 @@ describe("a reflog's file", () => {
     expect(repository.resolveSync(["main@{0}"])).toEqual([top]);
     for (const revision of ["main@{0}^{blob}", "main^{tag}"]) {
       expect(() => repository.resolveSync([revision, "main@{0}"]), revision).toThrow(
-        expect.objectContaining({ code: "ERR_GIT_REPOSITORY_DAMAGED", path: object, object: tree }),
+        expect.objectContaining({ code: "EDAMAGED", path: object, object: tree }),
       );
     }
   });

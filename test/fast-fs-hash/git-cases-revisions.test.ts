@@ -375,7 +375,7 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     expect(cases.repository(dir).resolveSync(["HEAD"])).toEqual([id]);
     expect(() => cases.repository(dir).resolveSync([":a", ":0:a", "HEAD"])).toThrow(
       expect.objectContaining({
-        code: "ERR_GIT_REPOSITORY_DAMAGED",
+        code: "EDAMAGED",
         path: `${dir}/.git/index`,
         object: null,
       }),
