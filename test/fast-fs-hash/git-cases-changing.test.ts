@@ -76,8 +76,7 @@ describe("GitRepository, a file of the stat its index entry has", () => {
 });
 
 describe("GitRepository, a file changed while it is read", () => {
-  /** A file of `size` bytes that takes a while to hash, as the index has it but for its time, so that its content is
-   *  read. */
+  /** A file of `size` bytes, as the index has it but for its time, so that its content is read. */
   function large(size: number): { dir: string; file: string } {
     const dir = cases.repo({ a: "1\n", big: Buffer.alloc(size, "a line\n"), f: "1\n" });
     utimesSync(`${dir}/big`, PAST, PAST);
@@ -85,22 +84,29 @@ describe("GitRepository, a file changed while it is read", () => {
   }
 
   it("status() and changes() judge what is there after the change", async () => {
-    const SIZE = 16 << 20; // hashed in some 40 ms here, past the longest wait
+    const SIZE = 16 << 20;
     const { dir, file } = large(SIZE);
     const repository = cases.repository(dir);
-    for (const wait of [2, 8, 15]) {
-      truncateSync(file, SIZE);
-      utimesSync(file, PAST, PAST);
-      const asked = repository.status([file, `${dir}/f`]);
-      await pause(wait);
-      appendFileSync(file, "more\n");
-      expect(await asked).toEqual(["modified", "clean"]);
-      truncateSync(file, SIZE);
-      utimesSync(file, PAST, PAST);
-      const changes = repository.changes({ renames: wait > 2 });
-      await pause(wait);
-      appendFileSync(file, "more\n");
-      expect((await changes)?.toString()).toBe(" M big\0");
+    const paths = [file, `${dir}/f`];
+    const whole = took(() => repository.statusSync(paths));
+    // Each call with the file's state before the change, right where the call ended first, and after it
+    for (const [ask, before, after] of [
+      [() => repository.status(paths), "clean,clean", "modified,clean"],
+      [() => repository.changes(), "", " M big\0"],
+      [() => repository.changes({ renames: true }), "", " M big\0"],
+    ] as const) {
+      let judged = 0;
+      for (let i = 0; i < 40 && judged < 3; i++) {
+        truncateSync(file, SIZE);
+        utimesSync(file, PAST, PAST);
+        const asked = ask();
+        await pause(whole * [0.1, 0.3, 0.5][i % 3]!);
+        appendFileSync(file, "more\n");
+        const says = String(await asked);
+        expect([before, after]).toContain(says);
+        judged += says === after ? 1 : 0;
+      }
+      expect(judged, "calls the change fell in").toBe(3);
     }
   });
 
