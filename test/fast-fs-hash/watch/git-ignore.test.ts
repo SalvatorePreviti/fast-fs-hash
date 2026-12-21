@@ -181,6 +181,17 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     }
   });
 
+  it("judges by the rules files it reads where git dies on another: an info/exclude that is a folder", () => {
+    const dir = tree({ ".git/info/exclude/x": "*.txt\n", ".gitignore": "*.tmp\n", "sub/.gitignore": "*.bak\n" });
+    const rules = new Watcher({ paths: dir });
+
+    expect(leftOut(dir, ["a.tmp", "sub/b.bak", "sub/c.tmp", "c.txt"], (p) => rules.isIgnored(p))).toEqual([
+      "a.tmp",
+      "sub/b.bak",
+      "sub/c.tmp",
+    ]);
+  });
+
   it("finds git's config by the env option, not process.env", () => {
     const dir = tree({ ".git/": "", ign: "*.tmp\n" });
     writeFileSync(join(dir, "cfg"), `[core]\n\texcludesFile = ${join(dir, "ign").replaceAll("\\", "/")}\n`);

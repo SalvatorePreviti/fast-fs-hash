@@ -16,6 +16,15 @@
 
 namespace fast_fs_hash {
 
+  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange); `last`: as its
+   *  handle goes. */
+  inline void git_report_held_(Napi::Env env, GitRepository & repository, bool last = false) {
+    if (const int64_t change = repository.heldChange(last); change != 0) {
+      int64_t total = 0;
+      napi_adjust_external_memory(env, change, &total);
+    }
+  }
+
   /** The GitRepositoryDamagedError of `damage`: (path, object or null). A plain Error before the class is given. */
   inline Napi::Value git_damage_error_(Napi::Env env, const GitDamage & damage) {
     const AddonData * const addon = AddonData::get(env);
@@ -58,6 +67,7 @@ namespace fast_fs_hash {
 
     void OnOK() override {
       const Napi::Env env(this->env);
+      git_report_held_(env, *this->repository_);
       if (this->damage_.found()) [[unlikely]] {
         this->deferred.Reject(git_damage_error_(env, this->damage_));
       } else {

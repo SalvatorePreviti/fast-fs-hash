@@ -7,7 +7,7 @@
 #include "core/glob.h"
 #include "core/napi-args.h"
 #include "core/napi-helpers.h"
-#include "git/GitIgnoreCache.h"
+#include "git/GitWatchTrees.h"
 #include "git/git-env-binding.h"
 #include "io/path-spelling.h"
 #include "watch/WatchGitIgnore.h"
@@ -110,7 +110,7 @@ namespace fast_fs_hash {
     }
     const Napi::Value git = obj.Get("gitignore");
     if (git.IsObject()) {
-      ignore->git = std::make_shared<GitIgnoreCache>(git_env_from_js(git.As<Napi::Object>()));
+      ignore->git = std::make_shared<GitWatchTrees>(git_env_from_js(git.As<Napi::Object>()));
     }
     return external;
   }

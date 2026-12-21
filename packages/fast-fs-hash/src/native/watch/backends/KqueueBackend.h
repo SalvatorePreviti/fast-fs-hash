@@ -482,7 +482,7 @@ namespace fast_fs_hash {
       const bool shallow = this->members_ && !this->treeWalks_(root);  // a member's folder: lists its members only
       // A backend's sightings, as PollWalkBases': each folder's own .git, a known top's removed since too
       // (readFolderAt), and each listed folder holding .git, which this walk's lookups found before any backend saw it.
-      GitIgnoreCache * const git = this->ignore_ ? this->ignore_->git.get() : nullptr;
+      GitWatchTrees * const git = this->ignore_ ? this->ignore_->git.get() : nullptr;
       std::vector<Entry> stack;
       stack.push_back(
         Entry{

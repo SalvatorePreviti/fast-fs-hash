@@ -197,6 +197,142 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
     await step();
   });
 
+  it("walks the history as it is at each call, where its packs keep what their commits say: replaced, a loose parent gone", async () => {
+    const dir = commits(...init);
+    cases.puts(dir, { "s/b": "c\n" });
+    cases.commit(dir);
+    cases.git(dir, "repack", "-adq");
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+    const kept = cases.repository(dir);
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
+    const root = (await said(["rev-list", "--max-parents=0", "HEAD"]))!;
+    /** `gone`: the commit git fails at, gone from the store: each call throws GitRepositoryDamagedError for it. */
+    const step = async (gone?: string) => {
+      const log = await said(["log", "--format=%H", root, "HEAD"]);
+      for (let i = 0; i < 3; ++i) {
+        // the third call reads what the second kept with the packs; the root, packed, first: the packs are listed
+        // before any loose commit is read
+        if (gone === undefined) {
+          expect(kept.logSync({ from: [root, "HEAD"] })).toEqual(log!.split("\n"));
+        } else {
+          expect(log).toBeNull();
+          expect(() => kept.logSync({ from: [root, "HEAD"] })).toThrow(
+            expect.objectContaining({ code: "EDAMAGED", object: gone }),
+          );
+        }
+      }
+    };
+    await step();
+    const instead = await said(["commit-tree", "HEAD~1^{tree}", "-m", "instead"]);
+    cases.git(dir, "replace", "HEAD~1", instead!);
+    await step();
+    cases.git(dir, "replace", "-d", "HEAD~1");
+    await step();
+    cases.puts(dir, { a: "loose\n" });
+    cases.commit(dir);
+    const parent = (await said(["rev-parse", "HEAD"]))!;
+    cases.puts(dir, { a: "on top\n" });
+    cases.commit(dir);
+    await step();
+    rmSync(`${objectsOf(dir)}/${parent.slice(0, 2)}/${parent.slice(2)}`); // no pack holds it
+    await step(parent);
+  });
+
+  it("answers several history calls together as git while they build what the packs keep", async () => {
+    const dir = commits(...init);
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
+    const main = (await said(["symbolic-ref", "--short", "HEAD"]))!;
+    cases.git(dir, "checkout", "-qb", "side", "HEAD~1");
+    for (let i = 0; i < 6; ++i) {
+      cases.puts(dir, { [`side${i}`]: `${i}\n` });
+      cases.commit(dir);
+    }
+    cases.git(dir, "checkout", "-q", main);
+    for (let i = 0; i < 6; ++i) {
+      cases.puts(dir, { [`main${i}`]: `${i}\n` });
+      cases.commit(dir);
+      if (i === 3) {
+        cases.git(dir, "merge", "-q", "--no-ff", "-m", "merged", "side~2");
+      }
+    }
+    cases.git(dir, "repack", "-adq");
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+    const kept = cases.repository(dir);
+    const split = (text: string | null) => text?.split("\n") ?? null;
+    const [log, logNot, counts, bases, ancestor] = await Promise.all([
+      said(["log", "--format=%H", "HEAD"]),
+      said(["log", "--format=%H", "side", "--not", "HEAD~2"]),
+      said(["rev-list", "--left-right", "--count", `${main}...side`]),
+      said(["merge-base", "--all", "HEAD~1", "side"]),
+      cases.ask(dir, ["merge-base", "--is-ancestor", "side~2", "HEAD"]),
+    ]);
+    const [ahead, behind] = counts!.split("\t").map(Number);
+    // lists the packs: the calls below build their records
+    expect(kept.logSync({ limit: 1 })).toEqual([split(log)![0]]);
+    for (let round = 0; round < 3; ++round) {
+      const ours = await Promise.all([
+        kept.log({ from: "HEAD" }),
+        kept.log({ from: "side", not: "HEAD~2" }),
+        kept.aheadBehind(main, "side"),
+        kept.mergeBases("HEAD~1", "side"),
+        kept.isAncestor("side~2", "HEAD"),
+        kept.log({ from: "HEAD" }),
+      ]);
+      expect(ours).toEqual([split(log), split(logNot), { ahead, behind }, split(bases), ancestor !== null, split(log)]);
+    }
+  });
+
+  it("keeps what a commit that does not read says as git reads it: a parent line that is no id", async () => {
+    const dir = commits(...init);
+    cases.git(dir, "repack", "-adq");
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
+    const head = (await said(["rev-parse", "HEAD"]))!;
+    const tree = (await said(["rev-parse", "HEAD^{tree}"]))!;
+    const people = "author a <a@b.c> 1700000000 +0000\ncommitter a <a@b.c> 1700000000 +0000\n";
+    const text = `tree ${tree}\nparent ${head}\nparent ${"z".repeat(head.length)}\n${people}\nbroken\n`;
+    const broken = cases.gitIn(dir, text, "hash-object", "-t", "commit", "-w", "--literally", "--stdin");
+    cases.gitIn(dir, `${broken}\n`, "pack-objects", "-q", ".git/objects/pack/pack");
+    cases.git(dir, "prune-packed");
+    // a child, loose: a call reads the broken commit as a parent, where what the packs keep is asked
+    const child = cases.gitIn(
+      dir,
+      `tree ${tree}\nparent ${broken}\n${people}\nchild\n`,
+      "hash-object",
+      "-t",
+      "commit",
+      "-w",
+      "--stdin",
+    );
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+    const kept = cases.repository(dir);
+    expect(await said(["log", "--format=%H", head, child])).toBeNull();
+    for (let i = 0; i < 3; ++i) {
+      // the third call reads the broken commit from what the second kept, a record that ends at the line git stops
+      // at; HEAD, packed, first: the packs are listed before the loose child is read. Each throws for it, damaged
+      expect(() => kept.logSync({ from: [head, child] })).toThrow(
+        expect.objectContaining({ code: "EDAMAGED", object: broken.trim() }),
+      );
+    }
+  });
+
+  it("keeps the records of a history past its table's first size", async () => {
+    const dir = cases.init(...init);
+    const count = 300; // the first table holds 256 slots, at most half of them taken
+    const stream = Array.from(
+      { length: count },
+      (_, i) => `commit refs/heads/main\ncommitter a <a@b.c> ${1700000000 + i} +0000\ndata 2\n${i % 10}\n\n`,
+    ).join("");
+    cases.gitIn(dir, stream, "fast-import", "--quiet");
+    cases.git(dir, "repack", "-adq");
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9);
+    const kept = cases.repository(dir);
+    const log = (await cases.ask(dir, ["log", "--format=%H", "main"]))!.toString().trimEnd().split("\n");
+    expect(log).toHaveLength(count);
+    for (let i = 0; i < 3; ++i) {
+      expect(await kept.log({ from: "main" })).toEqual(log);
+    }
+  });
+
   // As root, a mode does not stop a read; on Windows nothing is kept
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "maps again a pack index that failed to map at the calls before",

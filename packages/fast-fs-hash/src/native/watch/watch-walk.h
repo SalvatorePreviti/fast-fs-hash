@@ -9,7 +9,7 @@
 
 #include "core/ListAhead.h"
 #include "core/glob.h"
-#include "git/GitIgnoreCache.h"
+#include "git/GitWatchTrees.h"
 #include "io/FfshFile.h"
 #include "io/bulk-dir-scan.h"
 #include "io/path-spelling.h"
@@ -132,7 +132,7 @@ namespace fast_fs_hash {
     bool stack = false;  // a root below the start moves the verdicts under it
     std::vector<char> * reached = nullptr;
     WatchWalkedIds * walked = nullptr;
-    GitIgnoreCache * git = nullptr;
+    GitWatchTrees * git = nullptr;
     const IgnoreSet * ignoreSet = nullptr;
 
     PollWalkBases(const IgnoreSet & ign, const WatchWalkScope & scope, const std::string & start) : ignoreSet(&ign) {
@@ -202,7 +202,7 @@ namespace fast_fs_hash {
 
     /** Whether the `.git` or `.gitignore` listed in a folder stacked with `set` may judge its entries. */
     static FSH_FORCE_INLINE bool ownRules(
-      const GitIgnoreCache * git, const Set & set, bool hasGit, bool hasGitignore
+      const GitWatchTrees * git, const Set & set, bool hasGit, bool hasGitignore
     ) noexcept {
       return git != nullptr && (hasGit || (hasGitignore && !set.git.empty()));
     }

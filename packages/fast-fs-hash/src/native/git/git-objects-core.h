@@ -164,6 +164,7 @@ namespace fast_fs_hash {
     size_t size = 0;
     uint8_t type = 0;
     bool mistaken = false;  // git gives these bytes, but parses them to nothing: the empty tree, where it is replaced
+    bool packed = false;  // read from the store's packs, those of GitObjectStore::packSet()
 
     std::string_view text() const noexcept { return {reinterpret_cast<const char *>(this->bytes.get()), this->size}; }
   };
@@ -219,6 +220,174 @@ namespace fast_fs_hash {
     return map.size() == 0 && (st.st_mode != 0 ? S_ISREG(st.st_mode) && st.st_size > 0 : error != ENOENT);
   }
 #endif
+
+  /** What readers made of objects, by id, as bytes of their own, kept with the packs that hold the objects: a table no
+   *  call changes, read without a lock, replaced whole once a call has made records of its own (merge()). */
+  class GitKeptParses : NonCopyable {
+   public:
+    /** The most records one keeps: about 23 MiB of them (20-byte ids, one parent each). Past it, objects are read again
+     *  at each call, as where nothing is kept: git's answer for a history walked often is the commit-graph gc writes.
+     */
+    static constexpr size_t COUNT_MAX = size_t{1} << 18;
+
+    /** Records as merge() publishes them: never changed after. */
+    class Table : NonCopyable {
+     public:
+      /** The record of `oid`; empty where there is none (a record is never empty). */
+      std::string_view find(const uint8_t * oid) const noexcept {
+        if (this->slots_.empty()) {
+          return {};
+        }
+        const uint32_t slot = this->slots_[this->slotAt_(oid)];
+        return slot == EMPTY
+          ? std::string_view()
+          : std::string_view(this->bytes_).substr(this->starts_[slot], this->starts_[slot + 1] - this->starts_[slot]);
+      }
+
+      size_t count() const noexcept { return this->starts_.size() - 1; }
+
+      /** The memory it holds. */
+      size_t held() const noexcept {
+        return sizeof(*this) + this->slots_.capacity() * sizeof(uint32_t) + this->ids_.capacity() +
+          this->starts_.capacity() * sizeof(size_t) + this->bytes_.capacity();
+      }
+
+     private:
+      friend class GitKeptParses;
+      static constexpr uint32_t EMPTY = UINT32_MAX;
+
+      explicit Table(size_t oidSize) : oidSize_(oidSize) {}
+
+      /** Where `oid` is in slots_, or the empty slot it would take. */
+      size_t slotAt_(const uint8_t * oid) const noexcept {
+        const size_t mask = this->slots_.size() - 1;
+        for (size_t at = git_load32_(oid) & mask;; at = (at + 1) & mask) {
+          const uint32_t slot = this->slots_[at];
+          if (
+            slot == EMPTY || std::memcmp(this->ids_.data() + (size_t{slot} * this->oidSize_), oid, this->oidSize_) == 0
+          ) {
+            return at;
+          }
+        }
+      }
+
+      /** Adds a record of an id it does not hold, while there is room (slots_ sized for COUNT_MAX or less). */
+      void add_(const uint8_t * oid, std::string_view record) {
+        uint32_t & slot = this->slots_[this->slotAt_(oid)];
+        if (slot == EMPTY) {
+          slot = static_cast<uint32_t>(this->count());
+          this->ids_.insert(this->ids_.end(), oid, oid + this->oidSize_);
+          this->bytes_.append(record);
+          this->starts_.push_back(this->bytes_.size());
+        }
+      }
+
+      size_t oidSize_;
+      std::vector<uint32_t> slots_;  // of the records, by id: a power of two, at most half taken
+      std::vector<uint8_t> ids_;
+      std::vector<size_t> starts_ = {0};  // of each record in bytes_, then its end
+      std::string bytes_;
+    };
+
+    /** One call's records, its own until merge(), in a Table's layout without its slots: of ids each loaded once. */
+    class Batch {
+     public:
+      /** Opens the record of `oid`: what is appended to the text it gives until close() is that record. */
+      std::string & open(const uint8_t * oid, size_t oidSize) {
+        this->ids_.insert(this->ids_.end(), oid, oid + oidSize);
+        return this->bytes_;
+      }
+
+      void close() { this->starts_.push_back(this->bytes_.size()); }
+
+      size_t count() const noexcept { return this->starts_.size() - 1; }
+
+     private:
+      friend class GitKeptParses;
+      std::vector<uint8_t> ids_;
+      std::vector<size_t> starts_ = {0};
+      std::string bytes_;
+    };
+
+    GitKeptParses(size_t oidSize) : oidSize_(oidSize), table_(std::shared_ptr<const Table>(new Table(oidSize))) {}
+
+    ~GitKeptParses() {
+      if (this->held_ != nullptr) {
+        this->held_->fetch_sub(static_cast<int64_t>(this->table_->held()), std::memory_order_relaxed);
+      }
+    }
+
+    /** Counts what it holds into `held` from here on: the bytes its owner reports to JS. */
+    void count(std::shared_ptr<std::atomic<int64_t>> held) {
+      const std::scoped_lock lock(this->mutex_);
+      if (this->held_ == nullptr) {
+        this->held_ = std::move(held);
+        this->held_->fetch_add(static_cast<int64_t>(this->table_->held()), std::memory_order_relaxed);
+      }
+    }
+
+    /** The records as now: a call takes them once and reads them without a lock. */
+    std::shared_ptr<const Table> table() const {
+      const std::scoped_lock lock(this->mutex_);
+      return this->table_;
+    }
+
+    /** Publishes the records of `batch` it does not hold, up to COUNT_MAX, in a table of their own: one that holds none
+     *  takes the batch's memory, as the call that makes the records is the one that pays for them. Empties it. */
+    void merge(Batch & batch) {
+      if (batch.count() == 0) {
+        return;
+      }
+      const std::scoped_lock lock(this->mutex_);
+      const Table & old = *this->table_;
+      const size_t count = std::min(COUNT_MAX, old.count() + batch.count());
+      if (count == old.count()) {
+        return;
+      }
+      auto table = std::shared_ptr<Table>(new Table(this->oidSize_));
+      size_t slots = 256;
+      while (slots < count * 2) {
+        slots *= 2;
+      }
+      table->slots_.assign(slots, Table::EMPTY);
+      if (old.count() == 0) {
+        batch.ids_.resize(count * this->oidSize_);
+        batch.starts_.resize(count + 1);
+        batch.bytes_.resize(batch.starts_.back());
+        table->ids_ = std::move(batch.ids_);
+        table->starts_ = std::move(batch.starts_);
+        table->bytes_ = std::move(batch.bytes_);
+        for (uint32_t i = 0; i < count; ++i) {
+          table->slots_[table->slotAt_(table->ids_.data() + (size_t{i} * this->oidSize_))] = i;
+        }
+      } else {
+        table->ids_.reserve(count * this->oidSize_);
+        table->starts_.reserve(count + 1);
+        table->bytes_.reserve(old.bytes_.size() + batch.bytes_.size());
+        for (const Table * from : {&old, static_cast<const Table *>(nullptr)}) {
+          const auto & ids = from != nullptr ? from->ids_ : batch.ids_;
+          const auto & starts = from != nullptr ? from->starts_ : batch.starts_;
+          const std::string_view bytes = from != nullptr ? from->bytes_ : batch.bytes_;
+          for (size_t i = 0; i + 1 < starts.size() && table->count() < count; ++i) {
+            table->add_(ids.data() + (i * this->oidSize_), bytes.substr(starts[i], starts[i + 1] - starts[i]));
+          }
+        }
+      }
+      if (this->held_ != nullptr) {
+        this->held_->fetch_add(
+          static_cast<int64_t>(table->held()) - static_cast<int64_t>(old.held()), std::memory_order_relaxed
+        );
+      }
+      this->table_ = std::move(table);
+      batch = Batch();
+    }
+
+   private:
+    size_t oidSize_;
+    mutable std::mutex mutex_;  // the two below
+    std::shared_ptr<const Table> table_;
+    std::shared_ptr<std::atomic<int64_t>> held_;  // the owner's count of what it reports, once count() gave it
+  };
 
   /** A pack and its .idx, each mapped once asked for, by whichever thread asks first: a GitPackSet's are shared. */
   class GitPack : NonCopyable {
@@ -507,7 +676,8 @@ namespace fast_fs_hash {
     };
 
     /** Lists the pack folder of each objects folder of `folders`. */
-    GitPackSet(std::vector<std::string> folders, size_t oidSize) : paths_(std::move(folders)), oidSize_(oidSize) {
+    GitPackSet(std::vector<std::string> folders, size_t oidSize) :
+      paths_(std::move(folders)), oidSize_(oidSize), parses_(oidSize) {
       const auto started =
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch());
       this->folders_.resize(this->paths_.size());
@@ -574,6 +744,19 @@ namespace fast_fs_hash {
              });
     }
 
+    /** Has kept() give its records from here on, their memory counted into `held`: GitRepository::packs keeps the set,
+     *  which its objects outlive. */
+    void keep(std::shared_ptr<std::atomic<int64_t>> held) const {
+      this->parses_.count(std::move(held));
+      this->kept_.store(true, std::memory_order_release);
+    }
+
+    /** What readers made of objects read from these packs, which stay as long as the set does; null until keep(), as a
+     *  set of one call alone holds none. */
+    GitKeptParses * kept() const noexcept {
+      return this->kept_.load(std::memory_order_acquire) ? &this->parses_ : nullptr;
+    }
+
 #ifndef _WIN32
     /** A digest of what same() compares but the paths. */
     uint64_t key() const noexcept {
@@ -611,6 +794,8 @@ namespace fast_fs_hash {
     bool whole_ = true;
     bool promised_ = false;
     bool settled_ = true;
+    mutable std::atomic<bool> kept_ = false;
+    mutable GitKeptParses parses_;
   };
 
   /** The id the commit or tag `object` leads to into `oid`, and the type git has it be, whatever is read for it, into
@@ -905,6 +1090,10 @@ namespace fast_fs_hash {
       return this->plain_ ? oid : this->unreadable_ ? nullptr : this->replacements_.of(oid, this->oidSize_);
     }
 
+    /** The packs an object read() gives as packed came from, null until listed: where kept, what it was made into may
+     * be kept with them (GitPackSet::kept()). */
+    const std::shared_ptr<const GitPackSet> & packSet() const noexcept { return this->packs_; }
+
     /** Asked after a miss: whether every object git would find is found here too, as each folder it reads is read and
      * no other repository has promised any. */
     bool complete() {
@@ -1139,6 +1328,7 @@ namespace fast_fs_hash {
         return true;
       }
       oid = real;
+      out.packed = false;
       this->starved_ = this->inflater_ == nullptr;  // of this read alone
       if (this->starved_) [[unlikely]] {
         return false;
@@ -1150,10 +1340,15 @@ namespace fast_fs_hash {
         }
         this->listPacks_(false);
       }
-      if (
-        this->readPacked_(oid, out, sizeOnly, unread) || this->readLoose_(oid, out, sizeOnly, streamed, unread) ||
-        (this->relistPacks_() && this->readPacked_(oid, out, sizeOnly, unread))
-      ) {
+      if (this->readPacked_(oid, out, sizeOnly, unread)) {
+        out.packed = true;
+        return true;
+      }
+      if (this->readLoose_(oid, out, sizeOnly, streamed, unread)) {
+        return true;
+      }
+      if (this->relistPacks_() && this->readPacked_(oid, out, sizeOnly, unread)) {
+        out.packed = true;
         return true;
       }
       if (unread.empty()) {
