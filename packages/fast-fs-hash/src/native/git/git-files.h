@@ -667,12 +667,9 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** The links git follows in one path (strbuf_realpath): one more than the platform's limit. */
-#ifdef MAXSYMLINKS
-  inline constexpr int GIT_MAX_LINKS = MAXSYMLINKS + 1;
-#else
+  /** The links git follows in one path (strbuf_realpath): one more than abspath.c's MAXSYMLINKS, 32 where no header
+   *  git includes defines it, as on Linux (sys/param.h's 20 is never included there), and 32 where one does. */
   inline constexpr int GIT_MAX_LINKS = 33;
-#endif
 
   /** Goes on from `out`, a folder whose links are followed (empty: `/`), by the names of `rest`, following links as git
    *  does, each other name kept as written (realpath gives the one on disk where the file system folds); false when it
