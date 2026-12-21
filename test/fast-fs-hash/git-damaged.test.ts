@@ -65,6 +65,19 @@ describe("GitRepositoryDamagedError", () => {
     expect(repository.readSync(["HEAD:a"])?.map((object) => object?.data.toString())).toEqual(["1\n"]);
   });
 
+  it("is thrown for a loose object whose file is empty, on each platform", () => {
+    const dir = cases.repo({ a: "1\n" });
+    const id = cases.git(dir, "rev-parse", "HEAD:a");
+    const path = `${dir}/.git/objects/${id.slice(0, 2)}/${id.slice(2)}`;
+    chmodSync(path, 0o644);
+    writeFileSync(path, "");
+    expectDamaged(
+      thrown(() => cases.repository(dir).readSync([id])),
+      path,
+      id,
+    );
+  });
+
   it("is thrown, and rejected, for an object a pack lists whose entry does not inflate", async () => {
     const dir = cases.repo({ a: "1\n" });
     cases.git(dir, "repack", "-adq");
