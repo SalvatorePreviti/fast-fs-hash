@@ -7,11 +7,36 @@
 
 #include "core/NonCopyable.h"
 
+#include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
 
 namespace fast_fs_hash {
+
+  /** The order of reads made outside a shared state's lock, each published in a slot: a call looks (look()) under
+   *  the slot's lock, and publishes only over an older read (publishes()), else may take the newer one, begun after it
+   *  looked. A slot emptied takes a ticket of its own, keeping out every read begun before. */
+  class GitReadOrder : NonCopyable {
+   public:
+    GitReadOrder() = default;
+
+    /** A new ticket, newer than every one before. */
+    uint64_t look() noexcept { return this->looks_.fetch_add(1, std::memory_order_relaxed) + 1; }
+
+    /** Whether the read of ticket `look` is newer than the slot's ticket `published`, which it becomes then. */
+    static bool publishes(uint64_t & published, uint64_t look) noexcept {
+      if (look <= published) {
+        return false;
+      }
+      published = look;
+      return true;
+    }
+
+   private:
+    std::atomic<uint64_t> looks_{0};  // taken under the lock of the slot looked at: in its order there
+  };
 
   /** States of `T` by `Key`, each held while a repository or a call holds it, then freed with its entry: no sweep.
    *  One per process, never freed, as a state may go after the last thread's teardown. */

@@ -461,8 +461,10 @@ export class GitRepository {
     this.#native = this.#create();
   }
 
-  /** Forgets all that was read, for every GitRepository on the same `root` and environment, which share it, and what
-   *  every GitRepository reading the same objects or work tree keeps of them, `revalidate: false` ones included. No
+  /** Forgets all that was read from the disk, for every GitRepository on the same `root` and environment, which share
+   *  it (the `git` on `PATH` and its system files too), and what every GitRepository reading the same objects or work
+   *  tree keeps of them, `revalidate: false` ones included; the environment a filter's program gets is each object's
+   *  own, read again for this one alone. No
    *  call sees by itself a change of the environment, of the `git` on its `PATH` and that one's system files, of a
    *  link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and `root`, or the owner of a
    *  folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what they have; the memory of

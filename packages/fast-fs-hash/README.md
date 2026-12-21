@@ -680,7 +680,7 @@ Make one object per repository and keep it, or make more: objects asked the same
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
 `isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
-calls may run at once. `clear()` forgets everything, for every object sharing its state, the environment and the `git` found on its `PATH` too.
+calls may run at once. `clear()` forgets what was read from the disk, for every object sharing its state, the `git` found on its `PATH` and its system files too; the environment a filter's program gets is each object's own, and only this one's is read again.
 
 What an object keeps (the config, the parsed index, the ignore rules of each folder asked about, the commits read) is
 counted in the memory V8 is told of, so the GC sees its weight. `dispose()` (or `using`, through `Symbol.dispose`)

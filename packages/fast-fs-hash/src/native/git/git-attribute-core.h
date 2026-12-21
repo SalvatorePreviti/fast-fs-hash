@@ -204,7 +204,8 @@ namespace fast_fs_hash {
       asked_(names.size()),
       onlyGit_(!repository.env.attrNoSystem) {
       this->onlyGit_ = this->onlyGit_ || !this->source_.open(repository, settings);
-      for (const std::string & file : repository.system().attributes) {
+      const std::shared_ptr<const GitSystemFiles> system = repository.system();
+      for (const std::string & file : system->attributes) {
         this->addOuter_(file);
       }
       GitReads reads;  // of this call alone
@@ -744,7 +745,7 @@ namespace fast_fs_hash {
       }
       if (const std::string_view state = values.state(0); state.data() != nullptr) {
         out[i] = state;
-      } else if (!repository.system().attributesUnknown) {
+      } else if (!repository.system()->attributesUnknown) {
         out[i] = GIT_ATTRIBUTE_UNSPECIFIED;
       }
     }

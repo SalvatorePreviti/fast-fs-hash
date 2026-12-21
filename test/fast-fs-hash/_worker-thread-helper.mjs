@@ -80,6 +80,28 @@ if (!isMainThread && parentPort && workerData) {
     const repository = new GitRepository({ root: workerData.root, env: workerData.env });
     const walked = repository.logSync({ from: workerData.from }).length;
     parentPort.postMessage([walked, (await external()) - before]);
+  } else if (workerData.mode === "git-told-config") {
+    // What this thread's V8 is told of the config two objects here read, of a state the main thread holds too
+    const module = await import("node:module");
+    const v8 = await import("node:v8");
+    const vm = await import("node:vm");
+    v8.setFlagsFromString("--expose-gc");
+    const collect = vm.runInNewContext("gc");
+    const binding = module.createRequire(import.meta.url)(workerData.node);
+    const external = async () => {
+      for (let i = 0; i < 3; ++i) {
+        collect();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return binding.externalMemoryForTests();
+    };
+    const before = await external();
+    const held = [0, 1].map(() => new GitRepository({ root: workerData.root, env: workerData.env }));
+    for (const repository of held) {
+      repository.configSync();
+    }
+    parentPort.postMessage((await external()) - before);
+    setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({
       cachePath: workerData.cachePath,

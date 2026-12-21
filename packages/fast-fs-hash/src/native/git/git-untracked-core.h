@@ -728,7 +728,7 @@ namespace fast_fs_hash {
           },
           std::vector<std::string_view>(names.begin(), names.end())
         );
-        this->specs_.judge(*values, settings->top, this->repository_.system().attributesUnknown);
+        this->specs_.judge(*values, settings->top, this->repository_.system()->attributesUnknown);
       }
       return this->take(std::move(settings), index, objects, pathspecs) && this->list(nullptr, out) &&
         this->specs_.told();

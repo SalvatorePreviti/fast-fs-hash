@@ -204,6 +204,12 @@ namespace fast_fs_hash {
   };
   using GitKeptTexts = std::unordered_map<std::string, GitKeptText>;  // by path
 
+  /** Kept texts with the ticket of the look that took them (GitReadOrder). */
+  struct GitKeptTextsLook {
+    std::shared_ptr<const GitKeptTexts> texts;
+    uint64_t look = 0;
+  };
+
   /** git_read_ of `path`, taken from `kept` where its read holds now (`revalidate` false: as held); a text read or
    *  found absent is put in `keep`, for the next call: a failure is asked again. */
   inline GitFileRead git_read_kept_(
@@ -300,19 +306,29 @@ namespace fast_fs_hash {
          this->openWhole(GitConfigFiles::ALL, command, revalidate) != nullptr);
     }
 
-    /** git's system files: those of the git on PATH at the first call. */
-    const GitSystemFiles & system() {
-      std::call_once(this->systemOnce_, [this] {
-        this->system_ = git_system_files_(this->env);
-      });
-      return this->system_;
+    /** git's system files: those of the git on PATH at the first call since clear(). */
+    std::shared_ptr<const GitSystemFiles> system() {
+      uint64_t look = 0;
+      {
+        const std::scoped_lock lock(this->mutex_);
+        if (this->system_.part != nullptr) {
+          return this->system_.part;
+        }
+        look = this->order_.look();
+      }
+      auto files = std::make_shared<const GitSystemFiles>(git_system_files_(this->env));
+      const std::scoped_lock lock(this->mutex_);
+      if (GitReadOrder::publishes(this->system_.ticket, look)) {
+        this->system_.part = files;
+      }
+      return this->system_.part != nullptr ? this->system_.part : files;
     }
 
     /** Whether the system config git reads is known: named by the environment, turned off, or told by git on PATH. */
     bool systemKnown() { return this->env.hasConfigSystemFile || this->env.noSystem || !this->systemUnknown(); }
 
     /** Whether another file than system() names may be the system's config: GitSystemDirs::unknown. */
-    bool systemUnknown() { return this->system().unknown; }
+    bool systemUnknown() { return this->system()->unknown; }
 
     /** The index of the settings' repository: `named` by the caller, else by GIT_INDEX_FILE; empty where git fails.
      *  `enters`: for a command that goes to the top. */
@@ -363,11 +379,15 @@ namespace fast_fs_hash {
     void clear() {
       std::array<Slot<GitSettings>, 4> settings;  // released past the locks
       Slot<GitPlace> place;
+      Slot<GitSystemFiles> system;
       std::shared_ptr<const GitKeptTexts> texts;
       {
         const std::scoped_lock lock(this->mutex_);
-        place = std::exchange(this->place_, {});
-        settings = std::exchange(this->settings_, {});
+        place = std::exchange(this->place_, {.ticket = this->order_.look()});
+        system = std::exchange(this->system_, {.ticket = this->order_.look()});
+        for (size_t i = 0; i < settings.size(); ++i) {
+          settings[i] = std::exchange(this->settings_[i], {.ticket = this->order_.look()});
+        }
       }
       int64_t bytes = place.bytes;
       for (const Slot<GitSettings> & slot : settings) {
@@ -377,7 +397,11 @@ namespace fast_fs_hash {
       {
         const std::scoped_lock lock(this->keptMutex_);
         this->unreplacing_ = GitFileStamp();
-        texts = std::exchange(this->recordCommonDirs_, std::make_shared<const GitKeptTexts>());
+        texts =
+          std::exchange(
+            this->recordCommonDirs_, {.part = std::make_shared<const GitKeptTexts>(), .ticket = this->order_.look()}
+          )
+            .part;
       }
       this->index_.clear();
       std::shared_ptr<GitKeptObjects> objects;
@@ -408,14 +432,19 @@ namespace fast_fs_hash {
       return settings.work->index(path);
     }
 
-    /** The commondir texts of the linked work trees' records, as the last worktrees() read them. */
-    std::shared_ptr<const GitKeptTexts> recordCommonDirs() {
+    /** The commondir texts of the linked work trees' records, as the last worktrees() read them, with the ticket of
+     *  this look (GitReadOrder). */
+    GitKeptTextsLook recordCommonDirs() {
       const std::scoped_lock lock(this->keptMutex_);
-      return this->recordCommonDirs_;
+      return {.texts = this->recordCommonDirs_.part, .look = this->order_.look()};
     }
-    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts) {
+    /** Publishes `texts`, read since `look`, unless a newer read was. */
+    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts, uint64_t look) {
+      std::shared_ptr<const GitKeptTexts> dropped;  // released past the lock
       const std::scoped_lock lock(this->keptMutex_);
-      this->recordCommonDirs_ = std::move(texts);
+      if (GitReadOrder::publishes(this->recordCommonDirs_.ticket, look)) {
+        dropped = std::exchange(this->recordCommonDirs_.part, std::move(texts));
+      }
     }
 
     /** spell_ of `top` for one call, its reads its own. */
@@ -455,17 +484,20 @@ namespace fast_fs_hash {
       bool read = false;
       bool kept = false;  // kept_(part): a revalidating call takes it while the disk answers as when it was read
       int64_t bytes = 0;  // bytesOf_ part, counted in held_
+      uint64_t ticket = 0;  // of the read published, or of the clear() that emptied it: GitReadOrder
     };
 
-    /** What `slot` holds, for a call that `revalidate`s while that is this call's, as `fits` says, and the disk answers
-     *  as when it was read, for one that does not once anything was read (a failed read too); else what `read` gives,
-     *  read outside the lock and published under it, unless a call that began later published one first. */
+    /** What `slot` holds, for a call that `revalidate`s while it `fits` and the disk answers as when it was read, for
+     *  one that does not once anything was read; else what `read` gives off the lock, published by GitReadOrder's rule,
+     *  or the newer read found then where this call takes it. */
     template <typename Part, typename Fits, typename Read>
     std::shared_ptr<const Part> current_(Slot<Part> & slot, bool revalidate, const Fits & fits, const Read & read) {
       Slot<Part> seen;
+      uint64_t look = 0;
       {
         const std::scoped_lock lock(this->mutex_);
         seen = slot;
+        look = this->order_.look();
       }
       if (revalidate ? seen.kept && fits(*seen.part) && seen.part->reads.hold() : seen.read) {
         return seen.part;
@@ -474,8 +506,8 @@ namespace fast_fs_hash {
       const bool kept = part != nullptr && kept_(part);
       std::shared_ptr<const Part> dropped;  // released past the lock
       const std::scoped_lock lock(this->mutex_);
-      if (slot.read && slot.part != seen.part && (!revalidate || (slot.kept && fits(*slot.part)))) {
-        return slot.part;  // read since this call began
+      if (!GitReadOrder::publishes(slot.ticket, look)) {  // a newer read, or a clear(), since this call looked
+        return slot.read && (!revalidate || (slot.kept && fits(*slot.part))) ? slot.part : part;
       }
       dropped = std::exchange(slot.part, part);
       slot.read = true;
@@ -631,7 +663,7 @@ namespace fast_fs_hash {
         start.folder.empty() || this->xdgGit.empty() ? this->xdgGit : git_path_from_(start.folder, this->xdgGit);
       git_read_configs_(
         this->env,
-        files == GitConfigFiles::ALL ? this->system() : none,
+        files == GitConfigFiles::ALL ? *this->system() : none,
         this->xdgGit,
         config,
         settings->reads,
@@ -1040,7 +1072,7 @@ namespace fast_fs_hash {
       const GitConfigStart start{.folder = this->filesMove_() ? place.root : std::string()};
       return git_safe_repository_(
         this->env, folder, known, dotGit, entry, place.gitDir, place.treeless, place.root, [&] {
-          return GitSafeConfig(this->env, this->system(), this->xdgGit, start, place.reads);
+          return GitSafeConfig(this->env, *this->system(), this->xdgGit, start, place.reads);
         }
       );
     }
@@ -1059,14 +1091,14 @@ namespace fast_fs_hash {
       return !folder.empty() && reads.folder(folder) == top ? folder : top;
     }
 
-    std::once_flag systemOnce_;
-    GitSystemFiles system_;
-    std::mutex mutex_;  // what the two below point at, and their reads
+    GitReadOrder order_;  // of the reads published in the slots below
+    std::mutex mutex_;  // the three below, what they point at, and their reads
+    Slot<GitSystemFiles> system_;  // part and ticket only
     Slot<GitPlace> place_;
     std::array<Slot<GitSettings>, 4> settings_;  // by GitConfigFiles
     std::mutex keptMutex_;  // the two below
     GitFileStamp unreplacing_;
-    std::shared_ptr<const GitKeptTexts> recordCommonDirs_ = std::make_shared<const GitKeptTexts>();
+    Slot<GitKeptTexts> recordCommonDirs_{.part = std::make_shared<const GitKeptTexts>()};  // part and ticket only
     GitKeptIndex index_;  // of an index file not its work tree's own (GIT_INDEX_FILE)
     std::mutex objectsMutex_;  // the four below
     std::shared_ptr<GitWorkTree> work_;  // the work tree of the last settings read with one: the one JS is told of
@@ -1118,7 +1150,7 @@ namespace fast_fs_hash {
     bool takes(const GitSettings & settings, uint16_t command) {
       return this->state_->takes(settings, command, this->revalidate);
     }
-    const GitSystemFiles & system() { return this->state_->system(); }
+    std::shared_ptr<const GitSystemFiles> system() { return this->state_->system(); }
     bool systemKnown() { return this->state_->systemKnown(); }
     bool systemUnknown() { return this->state_->systemUnknown(); }
     std::string indexFile(
@@ -1137,9 +1169,9 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitIndexFile> index(const GitSettings & settings, const std::string & path) {
       return this->state_->index(settings, path);
     }
-    std::shared_ptr<const GitKeptTexts> recordCommonDirs() { return this->state_->recordCommonDirs(); }
-    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts) {
-      this->state_->recordCommonDirs(std::move(texts));
+    GitKeptTextsLook recordCommonDirs() { return this->state_->recordCommonDirs(); }
+    void recordCommonDirs(std::shared_ptr<const GitKeptTexts> texts, uint64_t look) {
+      this->state_->recordCommonDirs(std::move(texts), look);
     }
     std::string spelled(const std::string & top, const std::string & composed, const GitSettings & settings) const {
       return this->state_->spelled(top, composed, settings);

@@ -243,8 +243,8 @@ namespace fast_fs_hash {
     struct Held {
       std::shared_ptr<const GitFolderFiles> files;  // what the folder itself says: the one copy kept
       std::shared_ptr<const GitFolderRules> rules;  // made of files and those above: rules->files is files
-      uint64_t asked = 0;  // the call the disk was asked for, the folders above asked for it or a later one
-      uint64_t filesAsked = 0;  // the call files were last read or found to hold for
+      uint64_t asked = 0;  // the revalidating call the disk was asked for, the folders above for it or a later one
+      uint64_t filesAsked = 0;  // the call files were last read for, or found to hold for by a revalidating one
     };
 
     /** `top`: as the paths asked spell it; `config`: git check-ignore's; `held`: the owner's byte count (null: none);
@@ -503,7 +503,9 @@ namespace fast_fs_hash {
         this->changing_(step.second, [&] {
           this->renew_(step.second, above, this->path_, call);
         });
-        step.second.asked = call.number;
+        if (call.revalidate) {  // else renewed by what is kept, the disk not asked
+          step.second.asked = call.number;
+        }
         above = step.second.rules.get();
       }
       return *above;
@@ -578,8 +580,10 @@ namespace fast_fs_hash {
         held.files = this->tree_ != nullptr && !top && !gone && !this->inIndex_ && folder.starts_with(this->top_)
           ? this->readShared_(std::string_view(folder).substr(this->top_.size()), pruned, walked, kept)
           : this->read_(folder, top, gone, pruned, this->top_, -1, walked);
+        held.filesAsked = call.number;
+      } else if (call.revalidate) {  // else taken as kept, the disk not asked
+        held.filesAsked = call.number;
       }
-      held.filesAsked = call.number;
       return held.files;
     }
 

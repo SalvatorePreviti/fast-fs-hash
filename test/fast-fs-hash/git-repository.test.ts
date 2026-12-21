@@ -1662,7 +1662,7 @@ describe("GitRepository objects on one path and environment: one state in the pr
   const value = (repository: GitRepository, key = "x.a") =>
     repository.configSync()?.find(([name]) => name === key)?.[1];
 
-  it("answers a revalidate:false object with what a revalidating one on its path read since, never older", () => {
+  it("answers a revalidate:false object with what a revalidating one on its path read since", () => {
     const dir = repo();
     const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
     const fresh = new GitRepository({ root: dir, env: ENV });
@@ -1672,6 +1672,23 @@ describe("GitRepository objects on one path and environment: one state in the pr
     expect([value(kept), kept.isIgnoredSync([`${dir}/x.log`])], "as read").toEqual([undefined, [false]]);
     expect([value(fresh), fresh.isIgnoredSync([`${dir}/x.log`])]).toEqual(["1", [true]]);
     expect([value(kept), kept.isIgnoredSync([`${dir}/x.log`])], "as the other read since").toEqual(["1", [true]]);
+  });
+
+  it("finds at clear() of one object the git on PATH again, though another object holds the state", () => {
+    const dir = repo();
+    const bin = `${dir}-bin`;
+    const env = {
+      ...Object.fromEntries(Object.entries(ENV).filter(([name]) => name !== "GIT_CONFIG_NOSYSTEM")),
+      PATH: `${bin}:/usr/bin:/bin`,
+    };
+    const first = new GitRepository({ root: dir, env });
+    const other = new GitRepository({ root: dir, env });
+    expect([first.configSync(), other.configSync()].map((entries) => entries !== null)).toEqual([true, true]);
+    // A script in its place: its system files may lie elsewhere, so the whole config has no answer
+    put(`${bin}/git`, '#!/bin/sh\nset -e\nexec /usr/bin/git "$@"\n');
+    chmodSync(`${bin}/git`, 0o755);
+    first.clear();
+    expect([first.configSync(), other.configSync()]).toEqual([null, null]);
   });
 
   it("forgets at clear() of one object for every object on its path and environment, revalidate:false ones too", () => {
@@ -1848,6 +1865,25 @@ describe("GitRepository: the memory it tells the GC of", () => {
     near(await external(), one, "the other holds them");
     second.dispose();
     near(await external(), before, "given back with the last");
+  });
+
+  it("is told of the settings once in a worker thread, though two objects there and the main thread hold them", async () => {
+    const dir = repo();
+    put(`${dir}/.git/config`, configOf(dir, "v"));
+    const before = await external();
+    const main = new GitRepository({ root: dir, env: ENV });
+    main.configSync();
+    const told = (await external()) - before;
+    expect(told, "told when kept").toBeGreaterThanOrEqual(COUNT * 100);
+    const node = Object.keys(createRequire(import.meta.url).cache).find((id) => basename(id) === "fast_fs_hash.node");
+    const workerData = { mode: "git-told-config", root: dir, env: ENV, node };
+    const worker = new Worker(new URL("./_worker-thread-helper.mjs", import.meta.url), { workerData });
+    onTestFinished(() => void worker.terminate());
+    const [inWorker] = await once(worker, "message");
+    near(inWorker, told, "told once by the worker's two objects");
+    expect(await worker.terminate()).toBe(1);
+    near((await external()) - before, told, "the main thread's, past the worker's exit");
+    main.dispose();
   });
 
   it("tells of one copy of a config read again as it is rewritten", async () => {
