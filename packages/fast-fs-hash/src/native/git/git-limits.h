@@ -21,7 +21,7 @@ namespace fast_fs_hash {
     GIT_LIMIT_FILTER_KEPT,
     /** The most read at once of a small file of git's own, which names no limit but for rules and a `.git` file. No
      *  real one comes near, and its size must size no allocation: past it only git can tell. Past it too packed-refs
-     *  is looked up in pieces, never read whole. */
+     *  is not read whole up front: a sorted one is looked up in pieces. */
     GIT_LIMIT_READ,
     /** The longest text in UTF-8 that a V8 string holds on every platform: v8::String::kMaxLength on 32 bits, in
      *  UTF-16 units, which a UTF-8 text has no more of than bytes. Past it a text answer is a Buffer. */
@@ -45,7 +45,7 @@ namespace fast_fs_hash {
   };
 
   /** The limits in force: the shipped ones but in a test, which sets them small (gitLimitsForTests, in a process of
-   *  its own) to reach each way at a few KiB. Relaxed loads, as plain as the constants they were. */
+   *  its own) to reach each way at a few KiB. Relaxed loads: one memory read per call where a constant was. */
   inline std::array<std::atomic<uint64_t>, GIT_LIMIT_COUNT> git_limits_ = {
     GIT_LIMITS_SHIPPED[0],
     GIT_LIMITS_SHIPPED[1],

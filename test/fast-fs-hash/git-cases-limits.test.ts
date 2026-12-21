@@ -114,21 +114,20 @@ describe("a small file of git's own past the most read at once", () => {
     rmSync(`${dir}/.git/shallow`);
   });
 
-  it.each([-KiB, KiB])("of packed-refs, unsorted, %d bytes off it, finds each ref as git", async (off) => {
-    const lines = ["# pack-refs with: peeled \n"];
-    let size = lines[0]!.length;
-    const last = `${id} refs/heads/a\n`;
-    for (let i = 999; size + last.length < LIMIT + off; --i) {
+  // sorted, so that past the limit it is looked up in pieces (an unsorted one is sorted whole whatever its size)
+  it.each([-KiB, KiB])("of packed-refs, sorted, %d bytes off it, finds each ref as git", async (off) => {
+    const lines = ["# pack-refs with: peeled fully-peeled sorted \n", `${id} refs/heads/a\n`];
+    let size = lines[0]!.length + lines[1]!.length;
+    for (let i = 1000; size < LIMIT + off; ++i) {
       const line = `${id} refs/heads/z${i}\n`;
-      const left = LIMIT + off - last.length - size;
+      const left = LIMIT + off - size;
       lines.push(left < 2 * line.length ? `${id} refs/heads/z${i}${"y".repeat(left - line.length)}\n` : line);
       size += lines.at(-1)!.length;
     }
-    lines.push(last);
     const text = lines.join("");
     expect(text.length).toBe(LIMIT + off);
     writeFileSync(`${dir}/.git/packed-refs`, text);
-    await cases.expectRefs(dir, ["refs/heads/a", "refs/heads/b", "refs/heads/z990", "refs/heads/main"]);
+    await cases.expectRefs(dir, ["refs/heads/a", "refs/heads/b", "refs/heads/z1100", "refs/heads/main"]);
   });
 });
 
@@ -178,7 +177,8 @@ describe("a diff whose objects pass the bytes kept from weighing them", () => {
     }
   });
 
-  // each side of each file 6 KiB: 12 KiB kept for one, 48 KiB for four
+  // each side of each file 6 KiB: 12 KiB kept for one, 48 KiB for four. The kept side changes no answer (bytes dropped
+  // are read again when counted): commit 1's row compares with git, and only commit 2's can fail on the limit
   it.each([1, 2])("counts the lines of the files of commit %d as git", async (commit) => {
     const count = commit === 1 ? 1 : 4;
     const options = { from: commits[0]!, to: commits[commit]!, format: "numstat" } as const;

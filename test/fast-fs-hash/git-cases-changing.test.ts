@@ -85,7 +85,7 @@ describe("GitRepository, a file changed while it is read", () => {
   }
 
   it("status() and changes() judge what is there after the change", async () => {
-    const SIZE = 16 << 20; // hashed in some 50 ms, past the longest wait
+    const SIZE = 16 << 20; // hashed in some 40 ms here, past the longest wait
     const { dir, file } = large(SIZE);
     const repository = cases.repository(dir);
     for (const wait of [2, 8, 15]) {
@@ -138,7 +138,7 @@ describe("GitRepository, a file changed while it is read", () => {
   });
 
   it("diff() tells the lines of one state of it", async () => {
-    const size = 2 << 20; // the waits are parts of the call, so any size whose call outlasts a timer's step
+    const size = 2 << 20; // the waits are parts of the call, 5% apart: any size whose call is some 20 timer steps
     const dir = large(size).dir;
     const repository = cases.repository(dir);
     const texts = { a: "2\n", big: Buffer.alloc(size, "another\n") };
