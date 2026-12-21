@@ -3,7 +3,7 @@
 
 #include "core/glob.h"
 #include "core/includes.h"
-#include "git/GitIgnoreCache.h"
+#include "git/GitWatchTrees.h"
 #include "io/path-spelling.h"
 #include "watch/WatchTypes.h"
 
@@ -64,7 +64,7 @@ namespace fast_fs_hash {
    *  file) forgotten by `git`; its folder, whose entries the old rules judged, appended to `dirs` when given. Whether
    *  any. */
   inline bool git_forget_changed(
-    GitIgnoreCache & git,
+    GitWatchTrees & git,
     const std::vector<RawEvent> & events,
     size_t from,
     const std::vector<std::string> & treeRoots,

@@ -1100,15 +1100,29 @@ namespace fast_fs_hash {
     /** Whether every question has the same answer now. Never after a file as young as its read, which a write may
      *  follow within the file system's tick: its stamp would not tell. */
     bool hold() const {
+      return std::ranges::all_of(
+               this->asked_,
+               [this](const Asked & asked) {
+                 return this->aged_(asked.stamp);
+               }
+             ) &&
+        this->same();
+    }
+
+    /** Whether every question has the same answer now, a file as young as its read too: for what an event or a later
+     *  check tells again. */
+    bool same() const {
       GitFileStamp stamp;
       std::string text;
       return std::ranges::all_of(this->asked_, [&](const Asked & asked) {
-        if (!this->aged_(asked.stamp)) {
-          return false;
-        }
         answerNow_(asked.question, asked.path, stamp, text);
         return stamp == asked.stamp && stamp.ctime == asked.stamp.ctime && text == asked.text;
       });
+    }
+
+    /** Notes the file `path` read elsewhere (from a folder's descriptor) as read() would, with its `stamp`. */
+    void took(const std::string & path, bool noFollow, const GitFileStamp & stamp) {
+      this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp = stamp;
     }
 
     /** Adds the files asked for to `out`, in order, as git_stamp_ stamps them, or git_stat_stamp_ what stat() found no

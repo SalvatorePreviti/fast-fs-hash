@@ -1,13 +1,15 @@
 /**
- * GitIgnoreCache.h — git's ignore rules of every folder asked about, each file read once until it changes.
+ * GitWatchTrees.h — a watcher's work trees, each with git's ignore rules of the folders asked about, read once until
+ * an event or the root check tells a change.
  */
 
-#ifndef _FAST_FS_HASH_GIT_IGNORE_CACHE_H
-#define _FAST_FS_HASH_GIT_IGNORE_CACHE_H
+#ifndef _FAST_FS_HASH_GIT_WATCH_TREES_H
+#define _FAST_FS_HASH_GIT_WATCH_TREES_H
 
 #include "core/NonCopyable.h"
 #include "core/glob.h"
 #include "core/includes.h"
+#include "git/GitIgnoreRules.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-owner.h"
@@ -17,7 +19,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -31,49 +32,6 @@
 #include <vector>
 
 namespace fast_fs_hash {
-
-  /** A file's gitignore lines parsed; null when it holds none. */
-  inline std::shared_ptr<const IgnoreRules> git_parse_rules_(const std::string & text) {
-    const auto rules = std::make_shared<IgnoreRules>();
-    git_each_line_(text, [&](std::string_view line) {
-      rules->add(std::string(line));
-    });
-    return rules->empty() ? nullptr : rules;
-  }
-
-  /** What git makes of a rules file it names (dir.c add_patterns), by git_read_'s answer: `got`, `text` and `stamp`. */
-  struct GitRulesFile {
-    std::shared_ptr<const IgnoreRules> rules;  // none of one git does not read
-    bool failed = false;  // a regular file there this process failed to read (out of descriptors): only git can tell
-    bool refused = false;  // git dies on it (add_patterns_from_file_1)
-  };
-
-  /** Whether git, opening the folder `path` as a rules file, reads it as empty (add_patterns: size 0, as a folder on
-   *  btrfs) rather than failing on it. Git for Windows' open fails on every folder. */
-  inline bool git_rules_folder_empty_([[maybe_unused]] const std::string & path) {
-#ifdef _WIN32
-    return false;
-#else
-    struct stat st;
-    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && st.st_size == 0;
-#endif
-  }
-
-  /** GitRulesFile of `path`; `noFollow`: a .gitignore, which git leaves out where it dies on another rules file: a
-   *  folder the open reached (a link to one followed), or one as large as GIT_RULES_SIZE. A FIFO or another device
-   *  gives no rules: git's open waits for a writer there, and a read of ours never blocks. */
-  inline GitRulesFile git_rules_file_(
-    GitFileRead got, const std::string & text, const GitFileStamp & stamp, const std::string & path, bool noFollow
-  ) {
-    GitRulesFile file;
-    const bool large = got == GitFileRead::LARGE || text.size() >= GIT_RULES_SIZE;
-    file.failed = got == GitFileRead::OTHER && stamp.present;
-    file.refused = !noFollow && (large || (got == GitFileRead::FOLDER && !git_rules_folder_empty_(path)));
-    if (got == GitFileRead::READ && !large) {
-      file.rules = git_parse_rules_(text);
-    }
-    return file;
-  }
 
   /** Whether git, started in `root`, goes into the work tree `top` it found there or above (git_safe_repository_). */
   inline bool git_takes_found_top_(const GitEnv & env, const std::string & top, const std::string & root) {
@@ -210,17 +168,13 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, std::string> tops_;  // per root: its work tree's top, "" for none
   };
 
-  /** The git ignore files read, each parsed when first needed and again once a change is seen (or at `clear`): per
-   *  folder whether it is a top and its `.gitignore`; per top its info/exclude, core.excludesFile and core.ignoreCase.
-   * One mutex guards every access (walk threads, the FSEvents queue and the loop thread share it). */
-  class GitIgnoreCache : NonCopyable {
+  /** A watcher's work trees: per folder whether it is a top, per top its config and rules store (GitIgnoreRules, kept
+   *  as read until an event or checkRuleFiles tells a change). One mutex guards every access, the stores' too: walk
+   *  threads, the FSEvents queue and the loop thread share it. */
+  class GitWatchTrees : NonCopyable {
    public:
     /** A watcher's: kept while the folders move. */
-    explicit GitIgnoreCache(GitEnv env) :
-      rootTops_(env),
-      env_(std::move(env)),
-      xdgGit_(git_xdg_dir_(this->env_)),
-      defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
+    explicit GitWatchTrees(GitEnv env) : rootTops_(env), env_(std::move(env)), xdgGit_(git_xdg_dir_(this->env_)) {}
 
     /** The work trees git finds holding `roots`, sorted, one per work tree (GitRootTrees). */
     std::vector<std::string> workTreeTops(const std::vector<std::string> & roots) {
@@ -239,18 +193,16 @@ namespace fast_fs_hash {
       return this->rootTops_.tops(roots);
     }
 
-    /** This cache's contents among every cache's the process made, never reused: new at each `forget`, so a
-     *  per-thread memo of its frames keys on it. */
+    /** What these trees' rules say, among every watcher's the process made, never reused: new at each change, so a
+     *  per-thread memo of their frames keys on it. */
     uint64_t id() const noexcept { return this->id_.load(std::memory_order_acquire); }
 
-    /** Forget `folder`'s `.gitignore`, read again when next needed: it changed on disk. Frames already handed out
-     *  keep the old rules. */
+    /** Forget what `folder` says (its `.gitignore`), read again when next needed: it changed on disk. Frames already
+     *  handed out keep the old rules. */
     void forget(const std::string & folder) {
       const std::scoped_lock lk(this->mu_);
-      const auto it = this->folders_.find(folder);
-      if (it != this->folders_.end()) {
-        it->second.gitignoreRead = false;
-        it->second.gitignore = nullptr;
+      if (const auto it = this->folders_.find(folder); it != this->folders_.end()) {
+        it->second.held.files = nullptr;
       }
       this->id_.store(nextId_(), std::memory_order_release);
     }
@@ -351,38 +303,25 @@ namespace fast_fs_hash {
       const std::string & folder, bool hasGit, bool hasGitignore, std::vector<GitFrame> & frames, bool root = false
     ) {
       const std::scoped_lock lk(this->mu_);
+      ++this->call_;
       Folder & state = this->folders_[folder];
       if (state.isTop < 0 && hasGit) [[unlikely]] {
         this->noteFound_(folder);  // a walk notes no folder listed before without `.git` too
       }
       this->setTop_(state, folder, hasGit);
-      if (!state.gitignoreRead) {
-        state.gitignoreStamp = GitFileStamp();  // as the listing showed it
-        state.gitignore =
-          hasGitignore ? readRules_(watch_child_path(folder, ".gitignore"), true, state.gitignoreStamp) : nullptr;
-        // One whose folder is gone may be away with a folder above: read again when next needed.
-        state.gitignoreRead = !hasGitignore || state.gitignoreStamp.present || git_exists_(folder);
-      }
-      const bool top = state.isTop == 1;
-      if (top) {
+      if (state.isTop == 1) {
         frames.clear();
         if (root && this->rootTopLocked_(folder) != folder) {
           return true;  // git started there refuses its repository (rootTops_): no work tree holds the root
         }
-        this->pushTop_(folder, state, frames);
-      }
-      if (state.gitignore && !frames.empty()) {
-        frames.push_back(
-          GitFrame{
-            .rules = state.gitignore,
-            .base = static_cast<uint32_t>(watch_below_len(folder)),
-            .top = frames.back().top,
-            .fold = frames.back().fold,
-          }
-        );
+        this->topFrames_(folder, state, frames);
         return true;
       }
-      return top;
+      const size_t had = frames.size();
+      if (WatchTop * top = had != 0 ? this->topOf_(folder, frames.back().top) : nullptr) {
+        top->rules.folderFramesIn(state.held, folder, this->call_, hasGitignore, frames);
+      }
+      return frames.size() != had;
     }
 
 #ifndef _WIN32
@@ -391,6 +330,7 @@ namespace fast_fs_hash {
      * against the listing at every walk. */
     void readFolderAt(const std::string & folder, int fd) {
       const std::scoped_lock lk(this->mu_);
+      ++this->call_;
       Folder & state = this->folders_[folder];
       if (state.isTop != 0) {
         struct stat st;
@@ -399,9 +339,8 @@ namespace fast_fs_hash {
           this->setTop_(state, folder, hasGit, state.isTop < 0);
         }
       }
-      if (!state.gitignoreRead) {
-        state.gitignoreRead = true;
-        state.gitignore = readRules_(".gitignore", true, state.gitignoreStamp, fd);
+      if (state.isTop != 1) {  // a top's files are read with its git directory's
+        GitIgnoreRules::readAt(state.held, folder, fd, this->call_);
       }
     }
 #endif
@@ -411,12 +350,13 @@ namespace fast_fs_hash {
     void folderFrames(const std::string & path, size_t len, size_t rootLen, std::vector<GitFrame> & out) {
       out.clear();
       const std::scoped_lock lk(this->mu_);
+      ++this->call_;
       this->chainLocked_(path.c_str(), len, rootLen, out);
     }
 
     /** IgnoreSet::prunedBelow with the git frames read as it descends from `path[0, fromLen)` (`out` gets them, each
      *  tagged with its own work tree): a folder's `.git` and `.gitignore` are read only once every folder above it is
-     *  kept, so nothing under an ignored folder is read or cached. */
+     *  kept, so nothing under an ignored folder is read or kept. */
     bool prunedBelow(
       const IgnoreSet & ign,
       const char * path,
@@ -430,8 +370,9 @@ namespace fast_fs_hash {
       out.clear();
       std::string folder;
       const std::scoped_lock lk(this->mu_);
+      ++this->call_;
       const size_t start = fromLen != 0 ? fromLen : 1;  // POSIX `/`'s names start at 1 (watch_below_len)
-      this->chainLocked_(path, start, start, out);  // the frames judging the start's entries
+      WatchTop * top = this->chainLocked_(path, start, start, out);  // the frames judging the start's entries
       for (size_t i = fromLen + 1; i <= len; ++i) {
         if (i != len && path[i] != '/') {
           continue;
@@ -444,21 +385,10 @@ namespace fast_fs_hash {
         }
         // Kept: the frames it adds for what is below it, as chainLocked_ pushes them.
         folder.assign(path, i);
-        Folder & state = this->folderLocked_(folder);
-        if (state.isTop == 1) {
-          this->pushTop_(folder, state, out);
-        } else if (out.empty()) {
-          continue;  // above every work tree on this path
-        }
-        if (state.gitignore) {
-          out.push_back(
-            GitFrame{
-              .rules = state.gitignore,
-              .base = static_cast<uint32_t>(watch_below_len(folder)),
-              .top = out.back().top,
-              .fold = out.back().fold,
-            }
-          );
+        if (Folder & state = this->folderLocked_(folder); state.isTop == 1) {
+          top = this->topFrames_(folder, state, out);
+        } else if (top != nullptr) {
+          top->rules.folderFramesIn(state.held, folder, this->call_, true, out);
         }
       }
       return false;
@@ -471,14 +401,15 @@ namespace fast_fs_hash {
     }
 
     /** What no tree event reaches, checked on disk: each root's parents up to its top, ignored `.gitignore` files,
-     *  each top's git-dir and config files, the excludes files, each root's work tree (GitRootTrees::moved). What
-     *  changed is read again when next needed, the folders it judged to `governed`. Whether any changed. */
+     *  each top's files and config files, each root's work tree (GitRootTrees::moved). What changed is read again
+     *  when next needed, the folders it judged to `governed`. Whether any changed. */
     bool checkRuleFiles(const std::vector<std::string> & treeRoots, std::vector<std::string> & governed) {
-      enum class Kind : uint8_t { GITIGNORE, GIT, TOP, EXCLUDES };
+      enum class Kind : uint8_t { GIT, FILES, CONFIG };
       struct Check {
-        std::string path;
-        std::string folder;  // Kind::GITIGNORE and Kind::GIT: the parent folder; Kind::TOP: the top
-        GitFileStamp was;  // Kind::GIT: present when a top
+        std::string path;  // Kind::CONFIG: the file
+        std::string folder;  // Kind::GIT: the folder holding `.git`; Kind::FILES: the folder; Kind::CONFIG: the top
+        GitFileStamp was;  // Kind::GIT: present when a top; Kind::CONFIG: as read
+        std::shared_ptr<const GitFolderFiles> files;  // Kind::FILES: as kept
         Kind kind;
       };
       std::vector<Check> checks;
@@ -486,6 +417,11 @@ namespace fast_fs_hash {
       {
         const std::scoped_lock lk(this->mu_);
         held = this->rootTops_.hold(treeRoots);
+        const auto filesOf = [&](const std::string & folder, const Folder & state) {
+          if (state.held.files != nullptr) {
+            checks.push_back(Check{.folder = folder, .files = state.held.files, .kind = Kind::FILES});
+          }
+        };
         // Every root's, a nested one's too: its parents in an outer tree may be ignored there, unwatched.
         std::unordered_set<std::string> seen;
         for (const std::string & root : treeRoots) {
@@ -499,16 +435,6 @@ namespace fast_fs_hash {
               break;  // another root's parents from here up
             }
             const Folder & state = it->second;
-            if (state.gitignoreRead) {
-              checks.push_back(
-                Check{
-                  .path = watch_child_path(folder, ".gitignore"),
-                  .folder = folder,
-                  .was = state.gitignoreStamp,
-                  .kind = Kind::GITIGNORE,
-                }
-              );
-            }
             if (state.isTop >= 0) {
               GitFileStamp top;
               top.present = state.isTop == 1;
@@ -517,46 +443,41 @@ namespace fast_fs_hash {
               );
             }
             if (state.isTop == 1) {
-              break;  // the innermost top: no folder above it judges the root
+              break;  // the innermost top, its files checked below: no folder above it judges the root
             }
+            filesOf(folder, state);
           }
         }
         for (const std::string & folder : this->unwatchedGitignores_) {
           const Folder & state = this->folders_[folder];
-          if (state.gitignoreRead) {
-            checks.push_back(
-              Check{
-                .path = watch_child_path(folder, ".gitignore"),
-                .folder = folder,
-                .was = state.gitignoreStamp,
-                .kind = Kind::GITIGNORE,
-              }
-            );
+          if (state.isTop != 1) {
+            filesOf(folder, state);
           }
         }
-        for (const std::string & top : this->tops_) {
-          const Folder & state = this->folders_[top];
-          for (const auto & file : state.topFiles) {
-            checks.push_back(Check{.path = file.first, .folder = top, .was = file.second, .kind = Kind::TOP});
+        for (const std::string & path : this->tops_) {
+          const Folder & state = this->folders_[path];
+          if (state.top == nullptr) {
+            continue;
           }
-        }
-        for (const auto & kv : this->excludesFiles_) {
-          checks.push_back(
-            Check{.path = kv.first, .folder = std::string(), .was = kv.second.stamp, .kind = Kind::EXCLUDES}
-          );
+          for (const auto & file : state.top->configFiles) {
+            checks.push_back(Check{.path = file.first, .folder = path, .was = file.second, .kind = Kind::CONFIG});
+          }
+          filesOf(path, state);
         }
       }
       const GitRootTrees::Held moved = this->rootTops_.moved(held);
       std::vector<const Check *> changed;
       for (const Check & check : checks) {
-        GitFileStamp now;
+        bool same = true;
         if (check.kind == Kind::GIT) {
-          now.present = git_exists_(check.path);
+          same = git_exists_(check.path) == check.was.present;
+        } else if (check.kind == Kind::FILES) {
+          same = check.files->reads.same();
         } else {
-          now = check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path)
-                                                     : git_stamp_(check.path, check.kind == Kind::GITIGNORE);
+          same = (check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path) : git_stamp_(check.path, false)) ==
+            check.was;
         }
-        if (now != check.was) [[unlikely]] {
+        if (!same) [[unlikely]] {
           changed.push_back(&check);
         }
       }
@@ -564,59 +485,43 @@ namespace fast_fs_hash {
         return false;
       }
       const std::scoped_lock lk(this->mu_);
-      // Each change is applied only if what it compared is still what the cache holds: a read meanwhile is newer.
+      // Each change is applied only if what it compared is still what is kept: a read meanwhile is newer.
       bool any = this->applyMovedLocked_(moved);
       for (const Check * check : changed) {
-        if (check->kind == Kind::EXCLUDES) {
-          const auto it = this->excludesFiles_.find(check->path);
-          if (it != this->excludesFiles_.end() && it->second.stamp == check->was) {
-            this->excludesFiles_.erase(it);
-            for (const std::string & top : this->tops_) {
-              Folder & state = this->folders_[top];
-              if (state.topRead && state.config.excludesPath == check->path) {
-                resetTop_(state);
-                governed.push_back(top);
-                any = true;
-              }
-            }
-          }
-          continue;
-        }
-        const auto it = this->folders_.find(check->folder);
-        if (it == this->folders_.end()) {
-          continue;
-        }
-        Folder & state = it->second;
-        if (check->kind == Kind::GITIGNORE) {
-          if (!state.gitignoreRead || state.gitignoreStamp != check->was) {
+        if (check->kind == Kind::GIT) {
+          const auto it = this->folders_.find(check->folder);
+          if (it == this->folders_.end() || (it->second.isTop == 1) != check->was.present) {
             continue;
           }
-          state.gitignoreRead = false;
-          state.gitignore = nullptr;
-        } else if (check->kind == Kind::GIT) {
-          if ((state.isTop == 1) != check->was.present) {
+          this->setTop_(it->second, check->folder, !check->was.present);
+        } else if (check->kind == Kind::FILES) {
+          const auto it = this->folders_.find(check->folder);
+          if (it == this->folders_.end() || it->second.held.files != check->files) {
             continue;
           }
-          this->setTop_(state, check->folder, !check->was.present);
+          it->second.held.files = nullptr;
         } else {
-          if (std::ranges::none_of(state.topFiles, [check](const auto & file) {
+          WatchTop * top = this->topOf_(check->folder, check->folder.size());
+          if (top == nullptr || std::ranges::none_of(top->configFiles, [check](const auto & file) {
                 return file.first == check->path && file.second == check->was;
               })) {
             continue;
           }
-          // Git writes its config for much (a branch's upstream, a remote): what the watcher reads may be the same.
-          GitReads reads;
-          std::string gitDir;
+          // Git writes its config for much (a branch's upstream, a remote): what the rules read may be the same.
           std::string commonDir;
-          git_top_dirs_(check->folder, reads, gitDir, commonDir);
-          if (this->topConfig_(check->folder, gitDir, commonDir, reads) == state.config) {
-            GitStampedFiles fresh;
-            reads.addFiles(fresh);
-            if (restamp_(state.topFiles, fresh, check->path)) {
-              continue;
-            }
+          GitConfig config;
+          GitStampedFiles files;
+          this->readConfig_(top->top, commonDir, config, files);
+          top->configFiles = std::move(files);
+          if (
+            commonDir == top->commonDir && config.ignoreCase == top->config.ignoreCase &&
+            config.hasExcludesFile == top->config.hasExcludesFile && config.excludesFile == top->config.excludesFile
+          ) {
+            continue;
           }
-          resetTop_(state);
+          top->commonDir = std::move(commonDir);
+          top->config = std::move(config);
+          this->folders_[top->top].held.files = nullptr;  // the top's files, which its config names
         }
         governed.push_back(check->folder);
         any = true;
@@ -628,37 +533,34 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** What a top's config gives the watcher: equal ones judge alike. */
-    struct TopConfig {
-      bool ignoreCase = false;  // core.ignoreCase
-      bool worktreeConfig = false;  // config.worktree read
-      std::string excludesPath;  // core.excludesFile resolved (excludesFiles_); empty: none
+    /** A top's config and its store, which refers to its strings and config. */
+    struct WatchTop : NonCopyable {
+      std::string top;
+      std::string commonDir;
+      GitConfig config;
+      GitStampedFiles configFiles;  // the files its config was read from: `.git`, commondir, the config files...
+      GitIgnoreRules rules;
 
-      bool operator==(const TopConfig & other) const {
-        return this->ignoreCase == other.ignoreCase && this->worktreeConfig == other.worktreeConfig &&
-          this->excludesPath == other.excludesPath;
+      WatchTop(std::string at, GitWatchTrees & trees) :
+        top(std::move(at)), rules(trees.xdgGit_, this->top, this->commonDir, this->config, false, {}, true) {
+        trees.readConfig_(this->top, this->commonDir, this->config, this->configFiles);
       }
+    };
+
+    /** folders_' hash, a path's view asked too. */
+    struct PathHash {
+      using is_transparent = void;
+      size_t operator()(std::string_view path) const noexcept { return std::hash<std::string_view>{}(path); }
     };
 
     struct Folder {
       int8_t isTop = -1;  // -1 not known yet
       bool topUnseen = false;  // a top only a lookup's stat found: the backends' walks judged it no top
-      bool gitignoreRead = false;
-      bool topRead = false;
-      GitFileStamp gitignoreStamp;  // the `.gitignore` as read
-      std::shared_ptr<const IgnoreRules> gitignore;  // null: none
-      std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude; null: none
-      std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile; null: none
-      TopConfig config;  // a top's
-      GitStampedFiles topFiles;  // the files a top's git directory gave: `.git`, commondir, info/exclude, config...
+      std::unique_ptr<WatchTop> top;  // a top's, made when first needed
+      GitIgnoreRules::Held held;  // what the folder says (a top's files for a top), read by its top's store
     };
 
-    struct ExcludesFile {
-      std::shared_ptr<const IgnoreRules> rules;
-      GitFileStamp stamp;
-    };
-
-    /** The one writer of `isTop`: a change resets what the top's git directory gave and renews `id()`. Whether the
+    /** The one writer of `isTop`: a change drops what the top's git directory gave and renews `id()`. Whether the
      *  backends' view changed: a known state, or a top a lookup (`lazy`) found before any backend saw it. */
     bool setTop_(Folder & state, const std::string & folder, bool top, bool lazy = false) {
       const int8_t was = state.isTop;
@@ -671,6 +573,8 @@ namespace fast_fs_hash {
         return unseen;
       }
       state.isTop = top ? 1 : 0;
+      state.top = nullptr;  // what a top's git directory gave: read again when next needed
+      state.held = {};
       if (top) {
         this->tops_.insert(folder);
       } else if (was == 1) {
@@ -682,7 +586,6 @@ namespace fast_fs_hash {
         }
         return false;  // a first sighting: listed tells a walk's (noteFound_); a lookup's cannot tell its age
       }
-      resetTop_(state);
       this->rootTops_.dropBelow(folder);
       this->id_.store(nextId_(), std::memory_order_release);
       this->noteMoved_(folder);
@@ -739,144 +642,61 @@ namespace fast_fs_hash {
              });
     }
 
-    /** What a top's git directory gave, read again when next needed. */
-    static void resetTop_(Folder & state) {
-      state.topRead = false;
-      state.config = TopConfig();
-      state.exclude = nullptr;
-      state.excludesFile = nullptr;
-      state.topFiles.clear();
-    }
-
-    /** `file`'s rules (git_rules_file_). */
-    static std::shared_ptr<const IgnoreRules> readRules_(
-      const std::string & file, bool noFollow, GitFileStamp & stamp, int folderFd = -1
-    ) {
-      std::string text;
-      const GitFileRead got = git_read_(file, text, noFollow, &stamp, folderFd);
-      return git_rules_file_(got, text, stamp, file, noFollow).rules;
-    }
-
-    /** A top's frames, lowest first: core.excludesFile, then info/exclude (pushed even when empty: it marks the
-     *  folders below as in a work tree). */
-    void pushTop_(const std::string & top, Folder & state, std::vector<GitFrame> & out) {
-      if (!state.topRead) {
-        this->readTop_(top, state);
+    /** The top `path[0, topLen)`'s, made when first asked; null where it is no top now. */
+    WatchTop * topOf_(std::string_view path, size_t topLen) {
+      if (topLen == 0) {
+        return nullptr;
       }
-      const auto len = static_cast<uint32_t>(top.size());
-      const auto base = static_cast<uint32_t>(watch_below_len(top));
-      if (state.excludesFile) {
-        out.push_back(GitFrame{.rules = state.excludesFile, .base = base, .top = len, .fold = state.config.ignoreCase});
-      }
-      out.push_back(GitFrame{.rules = state.exclude, .base = base, .top = len, .fold = state.config.ignoreCase});
+      const auto it = this->folders_.find(path.substr(0, topLen));
+      return it != this->folders_.end() ? this->topOf_(it->first, it->second) : nullptr;
     }
 
-    /** What a top's config gives. */
-    TopConfig topConfig_(
-      const std::string & top, const std::string & gitDir, const std::string & commonDir, GitReads & reads
-    ) {
-      GitConfig config;
+    /** The top `folder`'s (`state`), made when first asked; null where it is no top now. */
+    WatchTop * topOf_(const std::string & folder, Folder & state) {
+      if (state.isTop != 1) {
+        return nullptr;
+      }
+      if (!state.top) {
+        state.top = std::make_unique<WatchTop>(folder, *this);
+      }
+      return state.top.get();
+    }
+
+    /** Adds the top `top`'s frames, lowest first: core.excludesFile, info/exclude (pushed even when empty: it marks the
+     *  folders below as in a work tree), its `.gitignore`. Its record; null where it is no top now. */
+    WatchTop * topFrames_(const std::string & top, Folder & state, std::vector<GitFrame> & out) {
+      WatchTop * held = this->topOf_(top, state);
+      if (held != nullptr) {
+        held->rules.topFramesIn(state.held, this->call_, out);
+      }
+      return held;
+    }
+
+    /** A top's config, the git directory it names and the files it was read from. */
+    void readConfig_(const std::string & top, std::string & commonDir, GitConfig & config, GitStampedFiles & files) {
       if (!this->system_) [[unlikely]] {
         this->system_ = git_system_files_(this->env_);  // at the first top read: not the JS thread making the watcher
       }
+      GitReads reads;
+      std::string gitDir;
+      git_top_dirs_(top, reads, gitDir, commonDir);
       const GitConfigStart start{.workTree = [&top](GitReads & asked) {
         return asked.real(top);
       }};
       git_read_configs_(this->env_, *this->system_, this->xdgGit_, config, reads, gitDir, commonDir, nullptr, &start);
-      TopConfig topConfig;
-      this->takeConfig_(top, config, topConfig, reads);
-      return topConfig;
+      reads.addFiles(files);
     }
 
-    /** `config` as the rules need it, a relative path from `from`; no excludes file where only git resolves it. */
-    void takeConfig_(const std::string & from, const GitConfig & config, TopConfig & out, GitReads & reads) const {
-      out.ignoreCase = config.ignoreCase == 1;
-      out.worktreeConfig = config.worktreeConfig;
-      const std::string * excludes = config.hasExcludesFile ? &config.excludesFile : nullptr;
-      const std::optional<std::string> file = git_core_file_(excludes, this->defaultExcludes_, from, reads);
-      out.excludesPath = file.value_or(std::string());
-    }
-
-    static void readExclude_(const std::string & commonDir, Folder & state) {
-      const std::string exclude = commonDir + "/info/exclude";
-      GitFileStamp & stamp = state.topFiles.emplace_back(exclude, GitFileStamp()).second;
-      state.exclude = readRules_(exclude, false, stamp);
-    }
-
-    /** The excludes file a top's config names, read once for every top naming it. */
-    void readExcludesFile_(Folder & state) {
-      if (state.config.excludesPath.empty()) {
-        return;
-      }
-      auto it = this->excludesFiles_.find(state.config.excludesPath);
-      if (it == this->excludesFiles_.end()) {
-        ExcludesFile read;
-        read.rules = readRules_(state.config.excludesPath, false, read.stamp);
-        it = this->excludesFiles_.emplace(state.config.excludesPath, std::move(read)).first;
-      }
-      state.excludesFile = it->second.rules;
-    }
-
-    /** A top's git directory read: info/exclude, its config, the excludes file it names. */
-    void readTop_(const std::string & top, Folder & state) {
-      state.topRead = true;
-      state.topFiles.clear();
-      std::string gitDir;
-      std::string commonDir;
-      GitReads reads;
-      git_top_dirs_(top, reads, gitDir, commonDir);
-      state.config = this->topConfig_(top, gitDir, commonDir, reads);
-      reads.addFiles(state.topFiles);
-      readExclude_(commonDir, state);
-      this->readExcludesFile_(state);
-    }
-
-    /** `files` takes `fresh`'s stamps when it holds every file `fresh` read and `changed` is one of them (a re-read
-     *  that gives what the cache holds). */
-    static bool restamp_(GitStampedFiles & files, const GitStampedFiles & fresh, const std::string & changed) {
-      if (std::ranges::none_of(fresh, [&changed](const auto & file) {
-            return file.first == changed;
-          })) {
-        return false;
-      }
-      std::vector<GitFileStamp *> into;
-      for (const auto & file : fresh) {
-        const auto it = std::ranges::find_if(files, [&file](const auto & held) {
-          return held.first == file.first;
-        });
-        if (it == files.end()) {
-          return false;
-        }
-        into.push_back(&it->second);
-      }
-      for (size_t i = 0; i < fresh.size(); ++i) {
-        *into[i] = fresh[i].second;
-      }
-      return true;
-    }
-
+    /** `folder`'s state, whether it holds `.git` asked of the disk when not known yet. */
     Folder & folderLocked_(const std::string & folder) {
       Folder & state = this->folders_[folder];
-      if (state.isTop >= 0 && state.gitignoreRead) [[likely]] {
+      if (state.isTop >= 0) [[likely]] {
         return state;
       }
-      const bool hasGit = state.isTop < 0 && git_exists_(watch_child_path(folder, ".git"));
-      GitFileStamp stamp;
-      std::shared_ptr<const IgnoreRules> rules;
-      if (!state.gitignoreRead) {
-        rules = readRules_(watch_child_path(folder, ".gitignore"), true, stamp);
-      }
-      // A folder above renamed hides both: asked for again when next needed.
-      if (!hasGit && !stamp.present && !git_exists_(folder)) {
-        return state;
-      }
-      if (state.isTop < 0) {
+      const bool hasGit = git_exists_(watch_child_path(folder, ".git"));
+      // A folder above renamed hides it: asked for again when next needed.
+      if (hasGit || git_exists_(folder)) {
         this->setTop_(state, folder, hasGit, true);
-      }
-      if (!state.gitignoreRead) {
-        state.gitignoreRead = true;
-        state.gitignore = std::move(rules);
-        state.gitignoreStamp = stamp;
       }
       return state;
     }
@@ -899,9 +719,10 @@ namespace fast_fs_hash {
 
     /** The frames of the folders down to `path[0, len)` from the innermost top git started in the root
      *  `path[0, stopLen)` finds, at or above it (a nested top below it starts its own frames, tagged with its own top);
-     *  the root may lie below `len`, a walk's start's. */
-    void chainLocked_(const char * path, size_t len, size_t stopLen, std::vector<GitFrame> & out) {
-      std::vector<size_t> ends;  // the folders from `path` up to its work tree's top
+     *  the root may lie below `len`, a walk's start's. The innermost top's record; null: no frames. */
+    WatchTop * chainLocked_(const char * path, size_t len, size_t stopLen, std::vector<GitFrame> & out) {
+      std::vector<std::pair<size_t, Folder *>>
+        ends;  // the folders from `path` up to its work tree's top, kept in place
       std::string folder;
       size_t topLen = std::string::npos;  // at or above the root: its work tree's top's (rootTops_), 0 none
       for (size_t end = len;;) {
@@ -910,10 +731,10 @@ namespace fast_fs_hash {
           topLen = this->rootTopLocked_(end == stopLen ? folder : std::string(path, stopLen)).size();
         }
         if (topLen != std::string::npos && (topLen == 0 || end < topLen)) {
-          return;  // no work tree holds the root (or the walk's start is its top): only those nested below it frame
+          return nullptr;  // no work tree holds the root (or the walk's start is its top): only those nested below it
         }
-        ends.push_back(end);
         Folder & state = this->folderLocked_(folder);
+        ends.emplace_back(end, &state);
         if (topLen != std::string::npos ? end == topLen : state.isTop == 1) {
           if (state.isTop != 1) {
             this->setTop_(state, folder, true, true);  // rootTops_ found its `.git` on disk before any event told it
@@ -922,32 +743,19 @@ namespace fast_fs_hash {
         }
         const size_t parent = watch_parent_folder_len(folder);
         if (parent == 0) {
-          return;  // no work tree holds the path
+          return nullptr;  // no work tree holds the path
         }
         end = parent;
       }
-      bool inTree = false;  // below a top on this path
-      for (size_t k = ends.size(); k-- > 0;) {
-        folder.assign(path, ends[k]);
-        Folder & state = this->folders_[folder];
-        // At or above the root, rootTops_' answer alone is a top: a stale one between is not git's.
-        if (topLen != std::string::npos && ends[k] <= stopLen ? ends[k] == topLen : state.isTop == 1) {
-          this->pushTop_(folder, state, out);
-          inTree = true;
-        } else if (!inTree) {
-          continue;  // above every work tree on this path
-        }
-        if (state.gitignore) {
-          out.push_back(
-            GitFrame{
-              .rules = state.gitignore,
-              .base = static_cast<uint32_t>(watch_below_len(folder)),
-              .top = out.back().top,
-              .fold = out.back().fold,
-            }
-          );
-        }
+      // ends.back() is the top the loop stopped at: rootTops_' answer at or above the root, else the innermost
+      // isTop == 1, a stale one between not git's
+      folder.assign(path, ends.back().first);
+      WatchTop * top = this->topFrames_(folder, *ends.back().second, out);
+      for (size_t k = ends.size() - 1; top != nullptr && k-- > 0;) {
+        folder.assign(path, ends[k].first);
+        top->rules.folderFramesIn(ends[k].second->held, folder, this->call_, true, out);
       }
+      return top;
     }
 
     static uint64_t nextId_() noexcept {
@@ -958,18 +766,18 @@ namespace fast_fs_hash {
     std::atomic<uint64_t> id_{nextId_()};
     GitRootTrees rootTops_;  // the work tree git finds for each root, under mu_
     const GitEnv env_;
+    const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_: the stores refer to it
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     std::mutex mu_;
-    std::unordered_map<std::string, Folder> folders_;
-    std::set<std::string> tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it
+    uint64_t call_ = 0;  // under mu_: the stores' call, one per lookup, by which they read again what failed
+    std::unordered_map<std::string, Folder, PathHash, std::equal_to<>> folders_;
+    std::set<std::string, std::less<>>
+      tops_;  // the folders whose isTop is 1, in order: a walk's start finds those below it
     std::vector<std::string> movedTops_;  // the folders whose isTop flipped since takeMovedTops, once each
     std::vector<std::string> foundTops_;  // the tops a backend first saw since takeMovedTops, once each
     std::shared_ptr<const std::vector<std::string>> baselineBefore_;  // a baseline runs: the roots watched before
     std::atomic<bool> topsMoved_{false};  // movedTops_ or foundTops_ is not empty
     std::set<std::string> unwatchedGitignores_;  // folders whose `.gitignore` a walk judged ignored
-    std::unordered_map<std::string, ExcludesFile> excludesFiles_;  // by resolved path
-    const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_
-    const std::string defaultExcludes_;  // core.excludesFile unset: XDG git/ignore
   };
 
 }  // namespace fast_fs_hash

@@ -505,7 +505,7 @@ namespace fast_fs_hash {
 
     /** A backend's baseline runs (its start, a target change), `before` the tree roots it watched until then, or has
      *  returned (null): a work tree coming or going meanwhile moves only the files of those roots
-     *  (GitIgnoreCache::baselining). */
+     *  (GitWatchTrees::baselining). */
     void baselining_(std::shared_ptr<const std::vector<std::string>> before) const {
       if (this->ignore_ && this->ignore_->git) [[unlikely]] {
         this->ignore_->git->baselining(std::move(before));
@@ -1198,7 +1198,7 @@ namespace fast_fs_hash {
       this->deliver_(out);
     }
 
-    /** The work trees git finds holding `roots`, found again as read: the gitignore cache's (its root checks find
+    /** The work trees git finds holding `roots`, found again as read: the git trees' (their root checks find
      *  them again too), else this watcher's own. */
     std::vector<std::string> workTreeTops_(const std::vector<std::string> & roots) {
       if (this->treesOwner_) {
@@ -1529,14 +1529,14 @@ namespace fast_fs_hash {
     bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
     bool waitForGit_ = false;  // hold a due burst while a gitTrees_ index.lock exists
     bool gitState_ = false;  // report a move of gitTrees_' git state
-    std::shared_ptr<GitIgnoreCache> treesOwner_;  // the gitignore cache, holding the work trees; null: rootTrees_
+    std::shared_ptr<GitWatchTrees> treesOwner_;  // git's rules, holding the work trees; null: rootTrees_
     GitRootTrees rootTrees_;  // without git's rules: the work trees, the config's env (WatchNativeConfig.git)
     std::mutex rootTreesMu_;
     bool gitTracked_ = false;  // watch tracked_ as listed files
     /** The files the indexes of gitTrees_ track that git's own ignore files ignore (trackedIgnored_), sorted: the start
      *  task's, then the loop thread's; in members_ once started. */
     std::vector<std::string> tracked_;
-    uint64_t trackedRulesId_ = 0;  // the GitIgnoreCache::id() tracked_ was judged by
+    uint64_t trackedRulesId_ = 0;  // the GitWatchTrees::id() tracked_ was judged by
     /** A gain the tree or the caller held until then, its delete judged by handedOver_; a listed file's never comes,
      *  so it stays until git stops tracking it. `unsure`: seen (not a baseline) under the old targets, unlisted: a
      *  create unless the tree's delete or moved-top update comes by unsureSeq_ (settleUnsure_). */
