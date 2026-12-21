@@ -503,11 +503,20 @@ describe("GitRepository where the environment names the user's files by relative
     const [names, counts] = await cases.expectForms(git, {}, forms, asked);
     expect(names).toBe("gone\0f\0d/x\0");
     expect(counts).toBe("0\t1\tgone\0-\t-\tf\0" + "1\t1\td/x\0");
-    // git diff --cached goes to no top: all from where it starts
+    // git diff --cached goes to no top: all from where it starts, the .gitattributes there too
     cases.git(dir, "add", "-u");
+    cases.puts(dir, { ".gitattributes": "gone -diff\n" });
+    cases.puts(top, { ".gitattributes": `${FILES[".gitattributes"]}f -diff\n` });
     const [staged, stagedCounts] = await cases.expectForms(git, { to: INDEX }, forms, asked);
     expect(staged).toBe("f\0gone\0d/x\0");
-    expect(stagedCounts).toBe("1\t1\tf\0" + "0\t1\tgone\0-\t-\td/x\0");
+    expect(stagedCounts).toBe("1\t1\tf\0-\t-\tgone\0-\t-\td/x\0");
+    const plain = "1\t1\td/x\0" + "1\t1\tf\0-\t-\tgone\0"; // nothing relative: no order, no user's attributes
+    expect(await cases.expectDiff(git, { to: INDEX, format: "numstat" }, { root: dir })).toBe(plain);
+    // between two revisions too
+    cases.git(dir, "commit", "-q", "-m", "c2");
+    const revisions = { from: "HEAD~1", to: "HEAD", format: "numstat" } as const;
+    expect(await cases.expectDiff(git, revisions, asked)).toBe(stagedCounts);
+    expect(await cases.expectDiff(git, revisions, { root: dir })).toBe(plain);
   });
 
   it("takes a relative index from where it is asked to list it, from the top to look at the tree", async () => {
@@ -1010,11 +1019,20 @@ describe("GitRepository where the environment names another repository's parts",
       const [, moved] = await cases.expectForms(own, {}, forms, asked);
       expect(moved).toBe("0\t1\tgone\0-\t-\tf\0" + "1\t1\td/x\0");
     }
-    // git diff --cached goes to no top: all from the folder asked
+    // git diff --cached goes to no top: all from the folder asked, the .gitattributes there too
     cases.git(own, "add", "-u");
-    const [staged, stagedCounts] = await cases.expectForms(own, { to: INDEX }, forms, asked);
-    expect(staged).toBe("f\0d/x\0gone\0");
-    expect(stagedCounts).toBe("1\t1\tf\0-\t-\td/x\0" + "0\t1\tgone\0");
+    cases.puts(own, { ".gitattributes": `${FILES[".gitattributes"]}f -diff\n` });
+    cases.puts(above, { ".gitattributes": "gone -diff\n" });
+    try {
+      const [staged, stagedCounts] = await cases.expectForms(own, { to: INDEX }, forms, asked);
+      expect(staged).toBe("f\0d/x\0gone\0");
+      expect(stagedCounts).toBe("1\t1\tf\0-\t-\td/x\0" + "-\t-\tgone\0");
+      cases.git(own, "commit", "-q", "-m", "c2");
+      const revisions = { from: "HEAD~1", to: "HEAD", format: "numstat" } as const;
+      expect(await cases.expectDiff(own, revisions, asked)).toBe(stagedCounts);
+    } finally {
+      rmSync(`${above}/.gitattributes`);
+    }
   });
 
   it.runIf(gitIs(56)).each(["files", "reftable"])(

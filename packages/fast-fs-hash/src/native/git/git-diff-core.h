@@ -408,7 +408,10 @@ namespace fast_fs_hash {
       }
     }
     const bool systemKnown = repository.systemKnown();
-    const std::string top = tree ? settings->top : std::string();
+    // From the folder git is in: the top, but where a diff that goes to no top is started outside it
+    const std::string top = !tree              ? std::string()
+      : options.side == GitDiffSide::WORK_TREE ? settings->top
+                                               : settings->startedIn();
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
       return indexed ? copies.copy(objects.index.copyOf(name), name, text) : GitIndexCopy::NONE;
