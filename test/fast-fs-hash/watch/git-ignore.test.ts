@@ -557,6 +557,96 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     ]);
   });
 
+  it("follows a ceiling that is a link moved since, on a running watcher, as git", async () => {
+    const dir = tree({ ".gitignore": "*.log\n", "a/b/": "", "elsewhere/": "" });
+    const link = join(TMP_DIR, `l${seq++}`);
+    symlinkSync(join(dir, "a"), link);
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: link };
+    askGitSync(dir, ["init", "-q"], { env });
+    const root = join(dir, "a/b");
+    const w = new Watcher({ paths: root, env, debounceMs: 0 });
+    const asked = () => [
+      askGitSync(root, ["check-ignore", "x.log"], { env }).code,
+      w.isIgnored(join(root, "x.log"), false),
+    ];
+    try {
+      await w.start().flush();
+      const before = asked();
+      rmSync(link);
+      symlinkSync(join(dir, "elsewhere"), link);
+      await w.flush();
+
+      expect([before, asked()]).toEqual([
+        [128, false],
+        [0, true],
+      ]);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it("follows a safe.directory added to the global config on a running watcher, as git", async () => {
+    const dir = tree({ ".gitignore": "*.log\n" });
+    const global = join(TMP_DIR, `g${seq++}`);
+    writeFileSync(global, "");
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: global,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+    };
+    askGitSync(dir, ["init", "-q"], { env });
+    const w = new Watcher({ paths: dir, env, debounceMs: 0 });
+    try {
+      await w.start().flush();
+      const before = [askGitSync(dir, ["check-ignore", "a.log"], { env }).code, w.isIgnored(join(dir, "a.log"), false)];
+      writeFileSync(global, "[safe]\n\tdirectory = *\n");
+      await w.flush();
+      const after = [askGitSync(dir, ["check-ignore", "a.log"], { env }).code, w.isIgnored(join(dir, "a.log"), false)];
+
+      expect([before, after]).toEqual([
+        [128, false],
+        [0, true],
+      ]);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it.each(WATCH_BACKENDS)(
+    "judges an entry below a ceiling inside the work tree by the root's work tree, as git (%s)",
+    async (backend) => {
+      const dir = tree({ ".gitignore": "*.log\n", "a/b/": "" });
+      const env = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CEILING_DIRECTORIES: join(dir, "a"),
+      };
+      askGitSync(dir, ["init", "-q"], { env });
+      const batches: WatchBatch[] = [];
+      const w = new Watcher({ paths: dir, backend, env, debounceMs: 0, onChange: (b) => batches.push(b) });
+      const first = new Map<string, string>();
+      try {
+        await w.start().flush();
+        writeFileSync(join(dir, "a/b/x.log"), "");
+        writeFileSync(join(dir, "a/b/y.txt"), "");
+        await w.flush();
+        for (const e of batches.flatMap((b) => b.events)) {
+          const rel = relative(dir, e.path).replaceAll("\\", "/");
+          if (!first.has(rel)) {
+            first.set(rel, e.type);
+          }
+        }
+      } finally {
+        await w.close();
+      }
+
+      expect(askGitSync(dir, ["check-ignore", "a/b/x.log"], { env }).code).toBe(0);
+      expect(Object.fromEntries(first)).toEqual({ "a/b/y.txt": "create" });
+    },
+  );
+
   it("resolves a relative root and path against the working directory", () => {
     const dir = tree({ ".git/": "", ".gitignore": "*.log\n" });
     const rules = new Watcher({ paths: relative(process.cwd(), dir) });

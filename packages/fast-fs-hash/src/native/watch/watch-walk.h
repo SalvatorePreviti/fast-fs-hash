@@ -161,7 +161,9 @@ namespace fast_fs_hash {
       }
       const size_t parent = watch_parent_folder_len(start);
       if ((this->git != nullptr) && parent != 0) {
-        this->git->folderFrames(start.substr(0, parent), first.git);  // the start's own files come with its listing
+        // The start's own files come with its listing; git starts in the innermost root.
+        const size_t root = first.bases.empty() ? parent : std::max<size_t>(first.bases.back() - 1, 1);
+        this->git->folderFrames(start, parent, root, first.git);
       }
     }
 

@@ -292,12 +292,12 @@ namespace fast_fs_hash {
       return told && !state.excludeRefused && (excludes == this->excludesFiles_.end() || !excludes->second.refused);
     }
 
-    /** The frames judging the entries of `folder`, its own `.gitignore` included: its innermost work tree's only,
-     *  as a walk reaching it from its root needs them. */
-    void folderFrames(const std::string & folder, std::vector<GitFrame> & out) {
+    /** The frames judging the entries of `path[0, len)`, its own `.gitignore` included: its innermost work tree's
+     *  only, where git started in the root `path[0, rootLen)` finds it, as a walk reaching the folder from there. */
+    void folderFrames(const std::string & path, size_t len, size_t rootLen, std::vector<GitFrame> & out) {
       out.clear();
       const std::scoped_lock lk(this->mu_);
-      this->chainLocked_(folder.c_str(), folder.size(), folder.size(), out);
+      this->chainLocked_(path.c_str(), len, rootLen, out);
     }
 
     /** IgnoreSet::prunedBelow with the git frames read as it descends from `path[0, fromLen)` (`out` gets them, each
@@ -360,19 +360,28 @@ namespace fast_fs_hash {
      *  `.gitignore` files, each top's git-dir and config files, the excludes files. A changed one's rules are
      *  read again when next needed; the folders it judged go to `governed`. Whether any changed. */
     bool checkRuleFiles(const std::vector<std::string> & treeRoots, std::vector<std::string> & governed) {
-      enum class Kind : uint8_t { GITIGNORE, GIT, TOP, EXCLUDES };
+      enum class Kind : uint8_t { GITIGNORE, GIT, TOP, EXCLUDES, FLOOR, TAKEN };
       struct Check {
-        std::string path;
-        std::string folder;  // Kind::GITIGNORE and Kind::GIT: the parent folder; Kind::TOP: the top
+        std::string path;  // Kind::FLOOR and Kind::TAKEN: the root
+        std::string folder;  // Kind::GITIGNORE and Kind::GIT: the parent folder; Kind::TOP and Kind::TAKEN: the top
         GitFileStamp was;  // Kind::GIT: present when a top
         Kind kind;
+        uint32_t bound = 0;  // Kind::FLOOR: the root's floor; Kind::TAKEN: the top's taken
       };
       std::vector<Check> checks;
       {
         const std::scoped_lock lk(this->mu_);
         // Every root's, a nested one's too: its parents in an outer tree may be ignored there, unwatched.
         std::unordered_set<std::string> seen;
+        std::unordered_set<std::string> topsSeen;
         for (const std::string & root : treeRoots) {
+          // The bound git started in the root finds its top within, asked again whole: the ceilings' links, the
+          // volumes, the owners and the config naming safe directories are all its inputs.
+          const auto own = this->folders_.find(root);
+          if (own != this->folders_.end() && own->second.floor != 0) {
+            checks.push_back(Check{.path = root, .folder = root, .kind = Kind::FLOOR, .bound = own->second.floor});
+          }
+          std::string top = own != this->folders_.end() && own->second.isTop == 1 ? root : std::string();
           for (size_t up = watch_parent_folder_len(root); up != 0; up = watch_parent_folder_len({root.data(), up})) {
             const std::string folder(root, 0, up);
             const auto it = this->folders_.find(folder);
@@ -401,8 +410,22 @@ namespace fast_fs_hash {
               );
             }
             if (state.isTop == 1) {
+              if (top.empty()) {
+                top = folder;
+              }
               break;  // the innermost top: no folder above it judges the root
             }
+          }
+          const auto found = top.empty() ? this->folders_.end() : this->folders_.find(top);
+          if (found != this->folders_.end() && found->second.taken >= 0 && topsSeen.insert(top).second) {
+            checks.push_back(
+              Check{
+                .path = root,
+                .folder = std::move(top),
+                .kind = Kind::TAKEN,
+                .bound = static_cast<uint32_t>(found->second.taken),
+              }
+            );
           }
         }
         for (const std::string & folder : this->unwatchedGitignores_) {
@@ -432,6 +455,15 @@ namespace fast_fs_hash {
       }
       std::vector<const Check *> changed;
       for (const Check & check : checks) {
+        if (check.kind == Kind::FLOOR || check.kind == Kind::TAKEN) {
+          const uint32_t now = check.kind == Kind::FLOOR
+            ? this->floorFrom_(check.path)
+            : (git_takes_found_top_(this->env_, check.folder, check.path) ? 1 : 0);
+          if (now != check.bound) [[unlikely]] {
+            changed.push_back(&check);
+          }
+          continue;
+        }
         GitFileStamp now;
         if (check.kind == Kind::GIT) {
           now.present = git_exists_(check.path);
@@ -481,6 +513,16 @@ namespace fast_fs_hash {
             continue;
           }
           this->setTop_(state, check->folder, !check->was.present);
+        } else if (check->kind == Kind::FLOOR) {
+          if (state.floor != check->bound) {
+            continue;
+          }
+          state.floor = 0;  // asked again when next needed
+        } else if (check->kind == Kind::TAKEN) {
+          if (state.taken != static_cast<int8_t>(check->bound)) {
+            continue;
+          }
+          state.taken = -1;
         } else {
           if (std::ranges::none_of(state.topFiles, [check](const auto & file) {
                 return file.first == check->path && file.second == check->was;
@@ -772,24 +814,26 @@ namespace fast_fs_hash {
       return state;
     }
 
-    /** The length of the outermost folder git asks for a repository from `start` (GitDiscoveryBound), past the start
-     *  where it asks none; 1, every folder, in a cache whose caller tells it the top (takeTop). */
+    /** The length of the outermost folder git asks for a repository from the root `start` (GitDiscoveryBound), past
+     *  the start where it asks none; checkRuleFiles asks it again. */
+    uint32_t floorFrom_(const std::string & start) const {
+      size_t length = start.size() + 1;
+      if (this->env_.acrossFilesystem) {
+        GitDiscoveryBound bound(start, this->env_.ceilings, *this->env_.acrossFilesystem);
+        for (size_t up = length = start.size(); (up = bound.up(up)) != 0;) {
+          length = up;
+        }
+      }
+      return static_cast<uint32_t>(length);
+    }
+
+    /** floorFrom_, held by the root's state; 1, every folder, in a cache whose caller tells it the top (takeTop). */
     uint32_t floorLocked_(const std::string & start, Folder & state) const {
       if (!this->kept_) {
         return 1;
       }
       if (state.floor == 0) [[unlikely]] {
-        if (!git_exists_(start)) {
-          return 1;  // a folder above renamed: as the cache knew it, asked again when next needed
-        }
-        size_t length = start.size() + 1;
-        if (this->env_.acrossFilesystem) {
-          GitDiscoveryBound bound(start, this->env_.ceilings, *this->env_.acrossFilesystem);
-          for (size_t up = length = start.size(); (up = bound.up(up)) != 0;) {
-            length = up;
-          }
-        }
-        state.floor = static_cast<uint32_t>(length);
+        state.floor = this->floorFrom_(start);
       }
       return state.floor;
     }
@@ -811,8 +855,9 @@ namespace fast_fs_hash {
       return state.taken == 1;
     }
 
-    /** The frames of the folders down to `path[0, len)` from the innermost top at or above `path[0, stopLen)`
-     *  (a nested top below it starts its own frames, tagged with its own top). */
+    /** The frames of the folders down to `path[0, len)` from the innermost top git started in the root
+     *  `path[0, stopLen)` finds, at or above it (a nested top below it starts its own frames, tagged with its own top);
+     *  the root may lie below `len`, a walk's start's. */
     void chainLocked_(const char * path, size_t len, size_t stopLen, std::vector<GitFrame> & out) {
       std::vector<size_t> ends;  // the folders from `path` up to that top
       std::string folder;
@@ -822,7 +867,11 @@ namespace fast_fs_hash {
         ends.push_back(end);
         Folder & state = this->folderLocked_(folder);
         size_t parent = watch_parent_folder_len(folder);
-        if (end <= stopLen) {
+        if (end > stopLen) {
+          if (state.isTop == 1) {
+            break;  // a work tree nested below the root: its own, wherever git looks from the root
+          }
+        } else {
           if (floor == 0) {
             floor = end == stopLen ? this->floorLocked_(folder, state) : this->floorOf_(std::string(path, stopLen));
           }
