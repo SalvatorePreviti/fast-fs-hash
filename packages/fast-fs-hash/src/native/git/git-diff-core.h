@@ -160,7 +160,7 @@ namespace fast_fs_hash {
     const auto resolve = [&](std::string & revision) {
       uint32_t commit = 0;
       const bool named = objects.id(revision, oid) || revisions.resolve(revision, oid) == GitFound::YES;
-      const GitFound found = named ? commits.peel(oid, GitGraphWord::ALL, commit) : GitFound::NONE;
+      const GitFound found = named ? commits.peel(oid, commit) : GitFound::NONE;
       if (found != GitFound::YES && found != GitFound::OTHER) {
         return false;
       }
@@ -181,7 +181,7 @@ namespace fast_fs_hash {
     uint32_t left = 0;
     uint32_t right = 0;
     const auto commitOf = [&](const std::string & id, uint32_t & commit) {
-      return objects.id(id, oid) && commits.peel(oid, GitGraphWord::LED_TO, commit) == GitFound::YES;
+      return objects.id(id, oid) && commits.peel(oid, commit) == GitFound::YES;
     };
     std::vector<uint32_t> bases;
     if (
@@ -541,6 +541,7 @@ namespace fast_fs_hash {
 
     /** The crew's. */
     void visit(const Task & task, int thread) noexcept {
+      const GitDamageScope scope(this->damage_);  // a helper thread's reads report to the call
       if (task.item == GitDiffRecord::NONE) {
         std::vector<Task> tasks(this->items_.size());
         for (uint32_t i = 0; i < tasks.size(); ++i) {
@@ -785,6 +786,7 @@ namespace fast_fs_hash {
     std::mutex store_;  // the object store's reads, one at a time
     std::array<GitLineDiff, Crew::THREADS> lines_;  // a thread's
     Crew * crew_ = nullptr;
+    GitDamage * const damage_ = git_damage_;  // the call's, from the thread that made it
     std::atomic<bool> failed_{false};
   };
 

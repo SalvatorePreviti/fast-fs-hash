@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
-import { GitRepository, type GitTreeOptions } from "fast-fs-hash";
+import { GitRepository, GitRepositoryDamagedError, type GitTreeOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, Git, shape } from "./_git-history-repo";
@@ -265,13 +265,21 @@ describe.each(FORMATS)("GitRepository.read, in %s", (_, formats) => {
     expect(git.open(dir).readSync([empty])).toEqual([{ id: empty, type: "tree", data: Buffer.alloc(0) }]);
   });
 
-  it("tells an object that does not read from one that is missing", () => {
+  it("throws GitRepositoryDamagedError for an object that does not read, and answers null for one that is missing", async () => {
     const dir = names(formats).dir;
     const id = git.line(dir, "rev-parse", "HEAD:top");
     const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
     rmSync(path, { force: true });
     writeFileSync(path, "no object");
-    expect(git.open(dir).readSync([id, "HEAD:top", "HEAD"])).toEqual([undefined, undefined, expect.anything()]);
+    const damaged = expect.objectContaining({
+      code: "EDAMAGED",
+      path,
+      object: id,
+    });
+    expect(() => git.open(dir).readSync([id])).toThrow(damaged);
+    expect(() => git.open(dir).readSync(["HEAD:top"])).toThrow(damaged);
+    await expect(git.open(dir).read([id, "HEAD"])).rejects.toBeInstanceOf(GitRepositoryDamagedError);
+    expect(git.open(dir).readSync(["HEAD"])).toEqual([expect.anything()]);
     rmSync(path, { force: true });
     expect(git.open(dir).readSync([id])).toEqual([null]);
   });

@@ -41,14 +41,6 @@ namespace fast_fs_hash {
     UNTOLD,  // only git can tell, as where an object does not read
   };
 
-  /** The commits whose being there the commit-graph's word is enough for, where the others' objects are read. */
-  enum class GitGraphWord : uint8_t {
-    NONE = 0,
-    LED_TO = 1,  // by a tag
-    NAMED = 2,  // the one asked for itself
-    ALL = 3,
-  };
-
   /** The time in what follows a commit's parents, as git reads it to order by: 0 for none, one before 1970 wrapped. */
   inline uint64_t git_commit_time_(std::string_view text) noexcept {
     const size_t author = text.find('\n');
@@ -340,21 +332,15 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded. */
-    GitFound peel(const uint8_t * oid, GitGraphWord word, uint32_t & commit) {
+    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded: one of the commit-graph by its word. */
+    GitFound peel(const uint8_t * oid, uint32_t & commit) {
       const bool readable = this->open();
       uint8_t at[GIT_OID_MAX];
       std::memcpy(at, oid, this->oidSize_);
       GitObject object;
       uint8_t told = 0;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
-        const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
-        const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
-        // git's parse_object reads a commit once, then finds it parsed, where a tag does not say it is another type
-        if (
-          this->known_(at, commit) &&
-          (enough || !this->inGraph(commit) || ((told == 0 || told == GIT_OBJECT_COMMIT) && this->read_(commit)))
-        ) {
+        if (this->known_(at, commit)) {
           return GitFound::YES;
         }
         if (!this->objects_.read(at, object)) {
@@ -368,12 +354,7 @@ namespace fast_fs_hash {
             return GitFound::UNTOLD;
           }
           commit = this->number(at);
-          if (this->inGraph(commit)) {
-            this->graphRead_.resize(this->graph_->count());
-            this->graphRead_[commit] = true;
-            return GitFound::YES;
-          }
-          if (this->take_(commit, object.text())) {
+          if (this->inGraph(commit) || this->take_(commit, object.text())) {
             return GitFound::YES;
           }
           // git's parse_object gives none for a commit it fails to parse
@@ -498,7 +479,6 @@ namespace fast_fs_hash {
     Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_->count()]; }
 
     /** Whether peel() has read the object of `commit`, of the graph. */
-    bool read_(uint32_t commit) const noexcept { return commit < this->graphRead_.size() && this->graphRead_[commit]; }
 
     /** The number of `oid` where it has one, else EMPTY. */
     uint32_t find_(const uint8_t * oid) noexcept {
@@ -772,7 +752,6 @@ namespace fast_fs_hash {
     std::vector<uint8_t> ids_;  // theirs
     std::vector<uint32_t> parents_;
     std::vector<uint32_t> slots_;  // of nodes_, by id
-    std::vector<bool> graphRead_;  // by number, of the graph: its commits whose objects peel() read
     GitObject object_;
     const GitPackSet * boundSet_ = nullptr;  // the pack set records_() last looked at
     std::shared_ptr<const GitPackSet> keptSet_;  // it, where kept: the records below are of its objects

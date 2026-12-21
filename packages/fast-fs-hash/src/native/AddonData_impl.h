@@ -144,6 +144,9 @@ namespace fast_fs_hash {
     if (addonData->async_resource_ref_ != nullptr) {
       napi_delete_reference(addonData->env_, addonData->async_resource_ref_);
     }
+    if (addonData->gitDamagedError != nullptr) {
+      napi_delete_reference(addonData->env_, addonData->gitDamagedError);
+    }
 
     addonData->cleanup_hook_ = hook;
     if (addonData->teardownWatchers_ == 0) {

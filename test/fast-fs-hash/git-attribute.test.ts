@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { GitRepository } from "fast-fs-hash";
+import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
@@ -432,7 +432,7 @@ describe("GitRepository.attribute", () => {
     },
   );
 
-  it("answers null outside the work tree, though not at its top, for builtin_objectmode of a path not there, and with an index it cannot read or an extension there git must not skip", () => {
+  it("answers null outside the work tree, though not at its top, for builtin_objectmode of a path not there, and with an index extension git must not skip, and throws GitRepositoryDamagedError for an index that does not parse", () => {
     const dir = tree({ ".gitattributes": "* x builtin_objectmode=1\n* y\n" });
     const beside = "q".repeat(basename(dir).length); // as long as the top's name
     expect(ask(dir, ["a", "../a", `../${beside}/a`, "."], "y")).toEqual(["set", null, null, "set"]);
@@ -452,9 +452,10 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
     expect(dies()).toBe(128);
 
+    // an index that does not parse is a damaged repository, not an absent answer
     writeFileSync(join(dir, ".git", "index"), "DIRC, cut short");
-    expect(ask(dir, ["a"], "y")).toEqual([null]);
-    expect(ask(dir, [".gitattributes"], "builtin_objectmode")).toEqual([null]);
+    expect(() => ask(dir, ["a"], "y")).toThrow(GitRepositoryDamagedError);
+    expect(() => ask(dir, [".gitattributes"], "builtin_objectmode")).toThrow(GitRepositoryDamagedError);
     expect(dies()).toBe(128);
 
     rmSync(join(dir, ".git", "index"));

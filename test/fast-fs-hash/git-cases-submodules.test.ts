@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import type { GitDiffFormat, GitFileStatus } from "fast-fs-hash";
+import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
@@ -275,18 +276,34 @@ describe("GitRepository: a submodule's own entry", () => {
     },
   );
 
-  it("is told by its commit alone where git does not look inside, and not at all where that fails", async () => {
+  it("is told by its commit alone where git does not look inside, and not at all where that fails, throwing GitRepositoryDamagedError for an index of its own that does not parse", async () => {
     const dir = withSubmodules(["s"]);
     const config = readFileSync(`${dir}/s/.git/config`, "utf8");
     const index = readFileSync(`${dir}/s/.git/index`);
     commitIn(`${dir}/s`);
     const status = (): GitFileStatus => cases.repository(dir).statusSync([`${dir}/s`])[0]!;
 
+    // an index of its own that does not parse: git tells by the commit alone for two formats, and fails for the third,
+    // where our answer is that the repository is damaged
     writeFileSync(`${dir}/s/.git/index`, "no index");
-    expect(await expectDiffs(dir)).toEqual([expect.stringContaining("M\0s"), "1\t1\ts\0", null]);
-    await cases.expectStates(dir, { s: "modified" });
-    await cases.expectChanges(dir);
-    expect(cases.repository(dir).changesSync()).toBeNull();
+    const raw = await cases.diff(dir, { format: "raw" });
+    expect(raw).toEqual(expect.stringContaining("M\0s"));
+    expect(await cases.diff(dir, { format: "numstat" })).toBe("1\t1\ts\0");
+    expect(await cases.diff(dir, { format: "hunks" })).toBeNull();
+    expect(() => cases.repository(dir).diffSync({ format: "hunks" })).toThrow(
+      expect.objectContaining({
+        code: "EDAMAGED",
+        path: `${dir}/s/.git/index`,
+        object: null,
+      }),
+    );
+    await expect(cases.repository(dir).diff({ format: "hunks" })).rejects.toBeInstanceOf(GitRepositoryDamagedError);
+    // ours looks inside for every format, status and changes too: damaged
+    // ours tells raw, numstat and the state by the commit as git does; the changes look inside: damaged
+    expect(cases.repository(dir).diffSync({ format: "raw" })?.toString()).toBe(raw);
+    expect(cases.repository(dir).diffSync({ format: "numstat" })?.toString()).toBe("1\t1\ts\0");
+    expect(status()).toBe("modified");
+    expect(() => cases.repository(dir).changesSync()).toThrow(GitRepositoryDamagedError);
     cases.git(dir, "config", "diff.ignoreSubmodules", "dirty");
     expect(await cases.expectChanges(dir)).toEqual([" M s"]);
 

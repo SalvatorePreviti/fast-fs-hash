@@ -263,7 +263,7 @@ namespace fast_fs_hash {
         if (!git_parse_oid_(line.substr(0, git.objects().oidSize() * 2), git.objects().oidSize(), oid)) {
           return false;
         }
-        const GitFound found = git.commits().peel(oid, GitGraphWord::LED_TO, one);
+        const GitFound found = git.commits().peel(oid, one);
         if (found == GitFound::UNTOLD) {
           return false;
         }

@@ -740,6 +740,13 @@ Two answers differ from git's, each only with a `packed-refs` made or damaged by
 they do not find a ref named outside `refs/` that a `packed-refs` claiming to be sorted holds out of order, other
 than first or last.
 
+A damaged repository gets no answer: where a method reads a file the repository reads (an alternate's too) that is not
+as git wrote it (an object whose file or pack entry is there but does not read, an index that does not parse, a split
+index whose shared file is gone or does not parse), it throws `GitRepositoryDamagedError` (the async one rejects), its
+`code` `"EDAMAGED"`, with the `path` of that file, which may lie outside the repository (an alternate's), and the
+`object` id where one is to blame. Repair the repository with git (`git fsck` tells what is wrong) and ask again. An
+object that is missing is no damage: the method answers `null`, as it does where a file cannot be opened now.
+
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.
 

@@ -27,9 +27,12 @@ namespace fast_fs_hash {
     FileMap() noexcept = default;
 
     /** Maps `path`, `/`-separated: no data when it is empty or cannot be read. `st`, where given (POSIX), takes the
-     *  fstat of the descriptor mapped, st_mode 0 where none opened. */
+     *  fstat of the descriptor mapped, st_mode 0 where none opened; `opened` (Windows): 1 opened and mapped or empty,
+     *  0 not there, -1 there but not opened or not mapped. */
 #ifdef _WIN32
-    explicit FileMap(const std::string & path) {
+    explicit FileMap(const std::string & path, int * opened = nullptr) {
+      int own = 0;
+      int & state = opened != nullptr ? *opened : own;
       const HANDLE file = ::CreateFileW(
         fsh_win_file_path(path).c_str(),
         GENERIC_READ,
@@ -40,8 +43,11 @@ namespace fast_fs_hash {
         nullptr
       );
       if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = ::GetLastError();
+        state = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : -1;
         return;
       }
+      state = 1;
       LARGE_INTEGER size;
       if (::GetFileType(file) == FILE_TYPE_DISK && ::GetFileSizeEx(file, &size) && size.QuadPart > 0) {
         if (const HANDLE mapping = ::CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr)) {
@@ -49,6 +55,7 @@ namespace fast_fs_hash {
           this->size_ = this->data_ == nullptr ? 0 : static_cast<size_t>(size.QuadPart);
           ::CloseHandle(mapping);
         }
+        state = this->size_ == 0 ? -1 : 1;
       }
       ::CloseHandle(file);
     }
