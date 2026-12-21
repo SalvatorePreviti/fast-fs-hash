@@ -775,7 +775,8 @@ namespace fast_fs_hash {
       if (this->options_.excludeStandard) {
         this->ignore_ = this->settings_->rules.get();
         this->call_ = this->ignore_->begin();
-        const std::string * from = this->lsFiles_ ? &this->settings_->startedIn() : nullptr;
+        const std::string & started = this->settings_->startedIn();
+        const std::string * from = this->lsFiles_ && &started != &top ? &started : nullptr;  // below the top
         if (!this->ignore_->topFrames(top, this->call_, from, frames) || !this->indexRules_(top, 0, frames)) {
           return false;
         }
@@ -876,7 +877,7 @@ namespace fast_fs_hash {
       }
       std::vector<GitFrame> frames = this->frames_[at.frames];
       const size_t above = frames.size();
-      if (asks && !this->ignore_->folderFrames(folder, this->call_, hasGitignore, frames)) {
+      if (asks && !this->ignore_->folderFrames(folder, this->relative_(), this->call_, hasGitignore, frames)) {
         return false;
       }
       if (marked && !this->indexRules_(folder, held, frames)) {
