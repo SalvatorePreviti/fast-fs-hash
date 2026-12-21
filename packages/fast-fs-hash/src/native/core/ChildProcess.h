@@ -59,15 +59,20 @@ namespace fast_fs_hash {
       const std::vector<std::string> & env,
       const std::string & folder
     ) {
+      // Before the pipes, which may take fd 2 if this process closed it
+      int stderrCopy = stderrCopy_();
       int in[2];
       int out[2];
       if (!pipe_(in)) {
-        return errno;
+        const int error = errno;
+        close_(stderrCopy);
+        return error;
       }
       if (!pipe_(out)) {
         const int error = errno;
         ::close(in[0]);
         ::close(in[1]);
+        close_(stderrCopy);
         return error;
       }
       this->in_ = in[1];
@@ -77,9 +82,10 @@ namespace fast_fs_hash {
 #  ifdef __APPLE__
       ::fcntl(in[1], F_SETNOSIGPIPE, 1);
 #  endif
-      const int error = spawn_(file, args, env, folder, in[0], out[1], this->pid_);
+      const int error = spawn_(file, args, env, folder, in[0], out[1], stderrCopy, this->pid_);
       ::close(in[0]);
       ::close(out[1]);
+      close_(stderrCopy);
       if (error != 0) {
         this->pid_ = -1;
         this->wait();
@@ -237,6 +243,17 @@ namespace fast_fs_hash {
 #  endif
     }
 
+    /** A copy of this process's stderr for the program, close-on-exec; /dev/null where fd 2 is closed or reused by a
+     *  file opened to read (as git, whose sanitize_stdfds opens it for a closed one, hands its programs), as a program
+     *  may stall or fold what it could not write into its output. */
+    static int stderrCopy_() noexcept {
+      const int flags = ::fcntl(STDERR_FILENO, F_GETFL);
+      if (flags >= 0 && (flags & O_ACCMODE) != O_RDONLY) {
+        return ::fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+      }
+      return ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+    }
+
     static void close_(int & fd) noexcept {
       if (fd >= 0) {
         ::close(std::exchange(fd, -1));
@@ -250,6 +267,7 @@ namespace fast_fs_hash {
       const std::string & folder,
       int in,
       int out,
+      int err,
       pid_t & pid
     ) {
       const auto pointers = [](const std::vector<std::string> & texts) {
@@ -307,8 +325,11 @@ namespace fast_fs_hash {
       error = error != 0 ? error : ::posix_spawn_file_actions_adddup2(&actions, out, STDOUT_FILENO);
 #  ifdef __APPLE__
       flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
-      error = error != 0 ? error : ::posix_spawn_file_actions_addinherit_np(&actions, STDERR_FILENO);
 #  endif
+      // Node holds its stderr close-on-exec on Linux: a dup2 from a copy of it is what clears that in the program
+      if (err >= 0) {
+        error = error != 0 ? error : ::posix_spawn_file_actions_adddup2(&actions, err, STDERR_FILENO);
+      }
       error = error != 0 ? error : ::posix_spawnattr_setsigmask(&attributes, &none);
       error = error != 0 ? error : ::posix_spawnattr_setsigdefault(&attributes, &ignored);
       error = error != 0 ? error : ::posix_spawnattr_setflags(&attributes, static_cast<short>(flags));

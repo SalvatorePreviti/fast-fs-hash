@@ -154,6 +154,20 @@ describe("GitRepository.worktrees over records written by hand", () => {
     ]);
   });
 
+  it.skipIf(isWindows)("follows as many links in a record's relative gitdir as git, none past them", async () => {
+    const top = parent(["in"]);
+    mkdirSync(`${top}/links`);
+    for (let i = 1; i <= 34; ++i) {
+      symlinkSync(i === 1 ? "../in" : String(i - 1), `${top}/links/${i}`);
+    }
+    const paths: string[] = [];
+    for (const count of [33, 34]) {
+      writeFileSync(`${top}/m/.git/worktrees/in/gitdir`, `../../../../links/${count}/.git\n`);
+      paths.push((await cases.expectWorktrees(`${top}/m`)).at(-1)?.path ?? "none");
+    }
+    expect(paths.map((path) => basename(path))).toEqual(["in", ""]);
+  });
+
   it("fails where git dies on the common directory a record names: empty, or below a missing folder", async () => {
     for (const text of ["", "/none-385/deep", " ../.."]) {
       const dir = cases.repo({ a: "1\n" });

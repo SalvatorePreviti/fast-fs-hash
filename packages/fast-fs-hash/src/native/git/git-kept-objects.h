@@ -10,11 +10,11 @@
 #include "git/git-commit-graph-core.h"
 #include "git/git-files.h"
 #include "git/git-objects-core.h"
+#include "git/git-shared-registry.h"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,29 +34,11 @@ namespace fast_fs_hash {
 
     /** The store of `folders`, real paths, and `oidSize`: the one kept while anything holds it, else a new one. */
     static std::shared_ptr<GitKeptObjects> of(std::vector<std::string> folders, size_t oidSize) {
-      Registry & registry = registry_();
-      const std::scoped_lock lock(registry.mutex);
-      const auto it = registry.entries.try_emplace(Key(std::move(folders), oidSize)).first;
-      Entry & entry = it->second;
-      if (std::shared_ptr<GitKeptObjects> kept = entry.held.lock()) {
-        return kept;
-      }
-      std::shared_ptr<GitKeptObjects> made(new GitKeptObjects(it->first.first, oidSize), [](GitKeptObjects * gone) {
-        {
-          Registry & registry = registry_();
-          const std::scoped_lock lock(registry.mutex);
-          if (
-            const auto it = registry.entries.find(Key(gone->folders, gone->oidSize));
-            it != registry.entries.end() && it->second.raw == gone
-          ) {
-            registry.entries.erase(it);
-          }
-        }
-        delete gone;  // past the lock: its packs unmap
+      static auto * const registry =
+        new GitSharedRegistry<GitKeptObjects, std::pair<std::vector<std::string>, size_t>>();
+      return registry->of({folders, oidSize}, [&] {
+        return new GitKeptObjects(std::move(folders), oidSize);
       });
-      entry.held = made;
-      entry.raw = made.get();
-      return made;
     }
 
     /** The commit-graph of the store, taken again while each file it looked at is as it was; kept once its files are
@@ -136,25 +118,6 @@ namespace fast_fs_hash {
     }
 
    private:
-    using Key = std::pair<std::vector<std::string>, size_t>;
-
-    struct Entry {
-      std::weak_ptr<GitKeptObjects> held;
-      const GitKeptObjects * raw = nullptr;  // which one `held` was: a gone one erases only its own entry
-    };
-
-    struct Registry {
-      std::mutex mutex;  // taken to find or make a store, and as one goes
-      std::map<Key, Entry> entries;
-    };
-
-    /** One for the process, its worker threads included; never freed, as a store may go after the last thread's
-     *  teardown. */
-    static Registry & registry_() {
-      static Registry * const registry = new Registry();
-      return *registry;
-    }
-
     GitKeptObjects(std::vector<std::string> real, size_t size) : folders(std::move(real)), oidSize(size) {}
 
     std::mutex commitGraphMutex_;  // the two below

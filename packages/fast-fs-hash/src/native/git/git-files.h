@@ -667,23 +667,25 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** The links git follows in one path (strbuf_realpath): one more than the platform's limit. */
-#ifdef MAXSYMLINKS
-  inline constexpr int GIT_MAX_LINKS = MAXSYMLINKS + 1;
-#else
+  /** The links git follows in one path (strbuf_realpath): one more than abspath.c's MAXSYMLINKS, 32 where no header
+   *  git includes defines it, as on Linux (sys/param.h's 20 is never included there), and 32 where one does. */
   inline constexpr int GIT_MAX_LINKS = 33;
-#endif
+
+  /** Which names of a path git_follow_ lets be of nothing, as abspath.c's strbuf_realpath and its forgiving form. */
+  enum class GitMissing : uint8_t { NONE, LAST, ANY };
 
   /** Goes on from `out`, a folder whose links are followed (empty: `/`), by the names of `rest`, following links as git
    *  does, each other name kept as written (realpath gives the one on disk where the file system folds); false when it
-   *  does not resolve. `links`: those followed so far. `missing`: the last name may be of nothing. */
-  inline bool git_follow_(std::string & out, std::string rest, [[maybe_unused]] int & links, bool missing = false) {
+   *  does not resolve. `links`: those followed so far. */
+  inline bool git_follow_(
+    std::string & out, std::string rest, [[maybe_unused]] int & links, GitMissing missing = GitMissing::NONE
+  ) {
 #ifdef _WIN32
     // Git for Windows opens the whole path, then the last name's folder where that name alone is missing (a symlink
     // that leads nowhere keeps its own name so), and only then goes by the names
     const std::string path = out.empty() ? rest : out + "/" + rest;
     out = git_realpath_(path);
-    if (!out.empty() || !missing) {
+    if (!out.empty() || missing == GitMissing::NONE) {
       return !out.empty();
     }
     if (::GetLastError() == ERROR_FILE_NOT_FOUND) {
@@ -735,10 +737,13 @@ namespace fast_fs_hash {
 #else
       const ssize_t len = ::readlink(out.c_str(), target, sizeof(target));
       if (len < 0) {
-        if (errno != EINVAL) {
-          return missing && errno == ENOENT && end == rest.size();
+        if (errno == EINVAL) {
+          continue;  // no link
         }
-        continue;  // no link
+        if (errno != ENOENT || missing == GitMissing::NONE || (missing == GitMissing::LAST && end < rest.size())) {
+          return false;
+        }
+        continue;  // of nothing: the names after it are kept as written
       }
       if (++links > GIT_MAX_LINKS) {
         return false;
@@ -752,7 +757,7 @@ namespace fast_fs_hash {
   }
 
   /** The absolute `path` by git_follow_; empty when it does not resolve. */
-  inline std::string git_follow_links_(const std::string & path, bool missing = false) {
+  inline std::string git_follow_links_(const std::string & path, GitMissing missing = GitMissing::NONE) {
     std::string out;
     int links = 0;
     if (!git_follow_(out, path, links, missing)) {
@@ -764,7 +769,7 @@ namespace fast_fs_hash {
   /** Whether git takes the lock of `file` (lockfile.c, links followed as resolve_symlink does): no `.lock` beside the
    *  file the links lead to, in a folder it may write. */
   inline bool git_lockable_(const std::string & file) {
-    std::string target = git_follow_links_(file, true);
+    std::string target = git_follow_links_(file, GitMissing::LAST);
     if (target.empty()) {
       target = file;
     }
@@ -1178,7 +1183,7 @@ namespace fast_fs_hash {
         case Question::STAT: stamp = git_stat_stamp_(path); break;
         case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
         case Question::REAL: text = git_realpath_(path); break;
-        case Question::FOLLOWED: text = git_follow_links_(path, true); break;
+        case Question::FOLLOWED: text = git_follow_links_(path, GitMissing::LAST); break;
         case Question::KIND: stamp.ino = static_cast<uint64_t>(git_entry_kind_(path)); break;
         case Question::LINK: text = git_link_(path); break;
         case Question::SEARCHABLE: stamp.present = git_searchable_(path); break;

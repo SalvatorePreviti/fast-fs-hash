@@ -24,17 +24,27 @@
 #  include <unistd.h>
 #  include <cerrno>
 #endif
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#  include <sys/param.h>
+#  include <sys/mount.h>  // getfsstat
+#elif defined(__linux__)
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <climits>  // IWYU pragma: keep (PATH_MAX)
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -128,6 +138,14 @@ namespace fast_fs_hash {
 
   struct SnapshotBackendBase : WatchBackendBase {
     explicit SnapshotBackendBase(Watcher * watcher) noexcept : WatchBackendBase(watcher) {}
+
+#ifdef __linux__
+    ~SnapshotBackendBase() override {
+      if (this->mountsFd_ >= 0) {
+        ::close(this->mountsFd_);
+      }
+    }
+#endif
 
     /** Every walk ends before its next folder, so a close() waits out one folder's listing, not a whole rescan on the
      *  backend's thread or queue. Never undone. */
@@ -1323,6 +1341,169 @@ namespace fast_fs_hash {
       }
     }
 
+    /** The mount table's mount points into mounts_, in its order; whether they differ from the last read, whose list is
+     *  then left in `before` (when given). Reading asks no file system: getfsstat with MNT_NOWAIT, or on Linux
+     *  /proc/self/mountinfo, the mount namespace's table. */
+    bool readMounts_(std::vector<std::string> * before) {
+#ifdef __linux__
+      std::vector<std::string> now;  // read only at a change of the table
+#else
+      std::vector<std::string> & now = this->mountsRead_;
+#endif
+      size_t n = 0;
+      const auto take = [&](std::string_view point) {
+        if (n == now.size()) {
+          now.emplace_back();
+        }
+        now[n++].assign(point);
+      };
+#if defined(__APPLE__) || defined(__FreeBSD__)
+      std::unique_ptr<struct statfs[]> table;
+      int count = 0;
+      for (int room = ::getfsstat(nullptr, 0, MNT_NOWAIT) + 4; room > 4; room *= 2) {
+        table.reset(new struct statfs[static_cast<size_t>(room)]);
+        count = ::getfsstat(table.get(), room * static_cast<int>(sizeof(struct statfs)), MNT_NOWAIT);
+        if (count < room) {
+          break;  // else mounts came between the two calls: read again with more room
+        }
+      }
+      for (int i = 0; i < count; ++i) {
+        take(table[i].f_mntonname);
+      }
+#elif defined(__linux__)
+      std::string point;
+      const bool read = this->readMountInfo_([&](std::string_view line) {
+        if (mountPoint_(line, point)) {
+          take(point);
+        }
+      });
+      if (!read) {
+        return false;
+      }
+#endif
+      now.resize(n);
+      if (n == 0 || now == this->mounts_) [[likely]] {
+        return false;
+      }
+      if (before != nullptr) {
+        before->swap(this->mounts_);
+      }
+      this->mounts_.swap(now);
+      return true;
+    }
+
+#ifdef __linux__
+    /** Each line of /proc/self/mountinfo to `line`, by the fd kept open for mountsMoved_, through a fixed block;
+     *  false where it does not read. */
+    template <typename Line>
+    bool readMountInfo_(Line && line) {
+      if (this->mountsFd_ < 0) {
+        this->mountsFd_ = ::open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
+      }
+      if (this->mountsFd_ < 0 || ::lseek(this->mountsFd_, 0, SEEK_SET) != 0) {
+        return false;
+      }
+      char block[4096];
+      std::string partial;  // a line the block ended in
+      for (;;) {
+        const ssize_t got = ::read(this->mountsFd_, block, sizeof(block));
+        if (got <= 0) {
+          if (got == 0 && !partial.empty()) {
+            line(std::string_view(partial));
+          }
+          return got == 0;
+        }
+        std::string_view text(block, static_cast<size_t>(got));
+        for (size_t end = text.find('\n'); end != std::string_view::npos; end = text.find('\n')) {
+          if (partial.empty()) {
+            line(text.substr(0, end));
+          } else {
+            partial.append(text.substr(0, end));
+            line(std::string_view(partial));
+            partial.clear();
+          }
+          text.remove_prefix(end + 1);
+        }
+        partial.append(text);
+      }
+    }
+
+    /** A mountinfo line's mount point, its fifth field, into `point`, \ooo read for a space, tab, newline or backslash;
+     *  false for a line with fewer fields. */
+    static bool mountPoint_(std::string_view line, std::string & point) {
+      size_t field = 0;
+      for (int skip = 0; skip < 4 && field != std::string_view::npos; ++skip) {
+        field = line.find(' ', field);
+        field = field == std::string_view::npos ? field : field + 1;
+      }
+      if (field == std::string_view::npos) {
+        return false;
+      }
+      const std::string_view escaped = line.substr(field, line.find(' ', field) - field);
+      point.clear();
+      for (size_t i = 0; i < escaped.size(); ++i) {
+        const bool octal = escaped[i] == '\\' && i + 3 < escaped.size() && escaped[i + 1] >= '0' &&
+          escaped[i + 1] <= '3' && escaped[i + 2] >= '0' && escaped[i + 2] <= '7' && escaped[i + 3] >= '0' &&
+          escaped[i + 3] <= '7';
+        if (octal) {
+          point +=
+            static_cast<char>(((escaped[i + 1] - '0') << 6) | ((escaped[i + 2] - '0') << 3) | (escaped[i + 3] - '0'));
+          i += 3;
+        } else {
+          point += escaped[i];
+        }
+      }
+      return true;
+    }
+#endif
+
+    /** Whether the mount table may have changed since this was last asked: on Linux the kept mountinfo fd's POLLPRI,
+     *  which the kernel raises before a mount or an unmount returns, so a barrier pays one poll, not a read. */
+    bool mountsMoved_() {
+#ifdef __linux__
+      struct pollfd changed{.fd = this->mountsFd_, .events = POLLPRI, .revents = 0};
+      return this->mountsFd_ < 0 || (::poll(&changed, 1, 0) > 0 && (changed.revents & (POLLPRI | POLLERR)) != 0);
+#else
+      return true;
+#endif
+    }
+
+    /** At a barrier: each folder under a root a volume was mounted on or unmounted from since the last read, rescanned
+     *  (a root below one: the root), as FSEvents tells a mount only after the barrier, and inotify never. */
+    void rescanCrossings_(std::vector<RawEvent> & out) {
+      std::vector<std::string> before;
+      if (!this->roots_ || !this->treeRoots_ || !this->mountsMoved_() || !this->readMounts_(&before)) [[likely]] {
+        return;
+      }
+      std::vector<std::string> now = this->mounts_;
+      std::ranges::sort(before);
+      std::ranges::sort(now);
+      std::vector<std::string> crossed;
+      std::ranges::set_symmetric_difference(before, now, std::back_inserter(crossed));
+      std::vector<std::string> dirs;
+      std::string real;
+      for (std::string & mount : crossed) {
+        if (watch_realpath(mount.c_str(), real)) {
+          mount = real;  // a firmlink's long spelling, as rootReal_ spells it
+        }
+        for (size_t i = 0; i < this->roots_->size() && i < this->rootReal_.size(); ++i) {
+          const std::string & root = (*this->roots_)[i];
+          const std::string & rootReal = this->rootReal_[i];
+          if (rootReal.empty()) {
+            continue;
+          }
+          if (watch_root_covers(rootReal, mount)) {
+            this->ruledFolder_(root + mount.substr(rootReal.size()), dirs);
+          } else if (watch_root_covers(mount, rootReal)) {
+            this->ruledFolder_(root, dirs);
+          }
+        }
+      }
+      if (!dirs.empty()) {
+        this->refilter_(outermost_(dirs), out);
+      }
+    }
+
     /** The core's routes for a batch (Watcher.h), each after refilterRuleChanges_, which may fill an empty one: a
      *  backend hands every batch here, and one still empty goes no further. */
     void pushEvents_(std::vector<RawEvent> & out) {
@@ -1817,6 +1998,12 @@ namespace fast_fs_hash {
     std::vector<std::string> keptRoots_;  // keepRoot_'s, for rewalkKeptRoots_
     std::vector<size_t> presentRoots_;  // askEventRoot_'s roots found resolving, by index in roots_, until a hand-off
     std::vector<std::string> rootReal_;  // each root's realpath as `roots_` lists them, empty when missing
+    std::vector<std::string> mounts_;  // the mount table's mount points at the last read (readMounts_)
+#ifdef __linux__
+    int mountsFd_ = -1;  // /proc/self/mountinfo, whose POLLPRI tells a change of the table (mountsMoved_)
+#else
+    std::vector<std::string> mountsRead_;  // readMounts_'s, kept for its strings' room: FSEvents reads at each barrier
+#endif
     std::set<std::string> dangling_;  // followSymlinks: links a walk met with no target, until one resolves
     // Folders judged again at the next hand-off: a work tree started or ended (gitFolderSeen_), a rule file changed.
     std::vector<std::string> ruleDirs_;

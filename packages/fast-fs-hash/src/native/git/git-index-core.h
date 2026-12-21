@@ -101,6 +101,56 @@ namespace fast_fs_hash {
     mutable std::shared_ptr<std::atomic<int64_t>> held_;  // keep()'s, read once kept_ is
   };
 
+  /** The index file of one path kept for the calls after: taken again while the file asked has its stamp (dev and ino
+   *  in it: the same file, whatever path a reader names it by); kept once seen unchanged from one read to the next, as
+   *  commitGraph() keeps one. Windows reads one per call (GitIndexBytes). */
+  class GitKeptIndex : NonCopyable {
+   public:
+    /** The index at `path`; `held`: the count a kept one's parse adds to. */
+    std::shared_ptr<const GitIndexFile> get(
+      const std::string & path, const std::shared_ptr<std::atomic<int64_t>> & held
+    ) {
+#ifdef _WIN32
+      return std::make_shared<const GitIndexFile>(path);
+#else
+      std::shared_ptr<const GitIndexFile> kept;
+      {
+        const std::scoped_lock lock(this->mutex_);
+        kept = this->index_;
+      }
+      if (kept != nullptr && git_stamp_(path, false) == kept->stamp) {
+        if (kept->path != path) [[unlikely]] {
+          // Read by a caller naming it otherwise: a damage report names it as this one does
+          git_spelled_(std::make_shared<const GitSpelling>(GitSpelling{.asked = {path}, .real = {kept->path}}));
+        }
+        return kept;
+      }
+      auto file = std::make_shared<const GitIndexFile>(path);
+      std::shared_ptr<const GitIndexFile> dropped;  // released past the lock
+      const std::scoped_lock lock(this->mutex_);
+      const uint64_t seen = std::exchange(this->seen_, git_stamp_key_(0, file->stamp));
+      dropped = std::exchange(this->index_, seen == this->seen_ && file->bytes.size() != 0 ? file : nullptr);
+      if (this->index_ == file) {
+        file->keep(held);
+      }
+      return file;
+#endif
+    }
+
+    /** Forgets the one kept. */
+    void clear() {
+      std::shared_ptr<const GitIndexFile> dropped;  // released past the lock
+      const std::scoped_lock lock(this->mutex_);
+      dropped = std::exchange(this->index_, nullptr);
+      this->seen_ = 0;
+    }
+
+   private:
+    std::mutex mutex_;  // the two below
+    std::shared_ptr<const GitIndexFile> index_;
+    uint64_t seen_ = 0;  // git_stamp_key_ of the last bytes read
+  };
+
   /** GitIndexTable's `keep` taking every entry. */
   struct GitIndexAll {
     constexpr bool operator()(std::string_view /*name*/, uint32_t /*mode*/) const noexcept { return true; }

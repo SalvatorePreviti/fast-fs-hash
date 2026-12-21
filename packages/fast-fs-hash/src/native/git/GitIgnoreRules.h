@@ -13,6 +13,7 @@
 #include "io/path-spelling.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -87,6 +88,21 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_IGNORED_YES = 1;
   inline constexpr uint8_t GIT_IGNORED_UNKNOWN = 2;
 
+  /** Bytes counted in a work tree's count while their owner lives (GitSharedFolders::counted). */
+  struct GitCountedBytes {
+    std::shared_ptr<std::atomic<int64_t>> held;  // null: none counted
+    int64_t bytes = 0;
+
+    GitCountedBytes() = default;
+    GitCountedBytes(const GitCountedBytes &) = delete;
+    GitCountedBytes & operator=(const GitCountedBytes &) = delete;
+    ~GitCountedBytes() {
+      if (this->held != nullptr) {
+        this->held->fetch_sub(this->bytes, std::memory_order_relaxed);
+      }
+    }
+  };
+
   /** What a folder itself says of its entries. */
   struct GitFolderFiles {
     GitReads reads;
@@ -100,6 +116,9 @@ namespace fast_fs_hash {
     std::shared_ptr<const IgnoreRules> gitignore;
     std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude
     std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile
+    GitCountedBytes counted;  // published in its work tree's records, which count its bytes while it lives
+
+    bool shared() const noexcept { return this->counted.held != nullptr; }
   };
 
   /** What a folder with nothing to say says: one copy shared. */
@@ -107,6 +126,96 @@ namespace fast_fs_hash {
     static const std::shared_ptr<const GitFolderFiles> none = std::make_shared<const GitFolderFiles>();
     return none;
   }
+
+  /** About the heap bytes of `files`: its rules by the number of their patterns, their text mostly held in each. */
+  inline int64_t git_folder_files_bytes_(const GitFolderFiles & files) noexcept {
+    size_t bytes = sizeof(GitFolderFiles);
+    for (const IgnoreRules * const rules : {files.gitignore.get(), files.exclude.get(), files.excludesFile.get()}) {
+      bytes += rules == nullptr ? 0 : sizeof(IgnoreRules) + (rules->patterns.capacity() * sizeof(IgnorePattern));
+    }
+    return static_cast<int64_t>(bytes);
+  }
+
+  /** What the folders below one work tree's top say, read by its real path, by the path from the top and whether the
+   *  folder is pruned: one copy for every GitIgnoreRules on the tree, in every thread, each reader checking a record's
+   *  reads as it checks its own. The top's own say is each reader's, as its config decides it. */
+  class GitSharedFolders : NonCopyable {
+   public:
+    const std::string top;  // the real path
+
+    GitSharedFolders(std::string realTop, std::shared_ptr<std::atomic<int64_t>> held) :
+      top(std::move(realTop)), held_(std::move(held)) {}
+
+    ~GitSharedFolders() { this->held_->fetch_sub(this->bytes_, std::memory_order_relaxed); }
+
+    /** `files`, read now, as published: counted in its work tree's bytes from now until the last reader holding it
+     *  lets it go, whether or not it is still published then. */
+    std::shared_ptr<const GitFolderFiles> counted(std::shared_ptr<GitFolderFiles> files) const {
+      files->counted.bytes = git_folder_files_bytes_(*files);
+      files->counted.held = this->held_;
+      this->held_->fetch_add(files->counted.bytes, std::memory_order_relaxed);
+      return files;
+    }
+
+    /** The record last published of the folder `below` the top, null where none is. */
+    std::shared_ptr<const GitFolderFiles> get(std::string_view below, bool pruned) {
+      const std::scoped_lock lock(this->mutex_);
+      const auto it = this->records_.find(below);
+      return it != this->records_.end() ? it->second[pruned ? 1 : 0] : nullptr;
+    }
+
+    /** Publishes `files` (counted()'s) of the folder `below` the top in place of what was. Past KEPT_MAX folders it
+     *  forgets them all first. */
+    void put(std::string_view below, bool pruned, std::shared_ptr<const GitFolderFiles> files) {
+      std::shared_ptr<const GitFolderFiles> dropped;  // released past the lock
+      std::unordered_map<std::string, Pair, Hash, std::equal_to<>> forgotten;
+      const std::scoped_lock lock(this->mutex_);
+      if (this->records_.size() >= KEPT_MAX) [[unlikely]] {
+        forgotten.swap(this->records_);
+        this->count_(-this->bytes_);
+      }
+      auto [it, added] = this->records_.try_emplace(std::string(below));
+      if (added) {
+        this->count_(KEY_BYTES + static_cast<int64_t>(it->first.capacity()));
+      }
+      dropped = std::exchange(it->second[pruned ? 1 : 0], std::move(files));
+    }
+
+    /** How many times clear() ran: a reader forgets what it took at its next call once this changed. */
+    uint64_t clears() const noexcept { return this->clears_.load(std::memory_order_acquire); }
+
+    /** Forgets every record, for every reader. */
+    void clear() {
+      std::unordered_map<std::string, Pair, Hash, std::equal_to<>> forgotten;  // released past the lock
+      const std::scoped_lock lock(this->mutex_);
+      forgotten.swap(this->records_);
+      this->count_(-this->bytes_);
+      this->clears_.fetch_add(1, std::memory_order_release);
+    }
+
+   private:
+    static constexpr size_t KEPT_MAX = size_t{1} << 15;  // as GitIgnoreRules'
+    using Pair = std::array<std::shared_ptr<const GitFolderFiles>, 2>;  // by pruned
+    // A key with its node and bucket, but its text
+    static constexpr int64_t KEY_BYTES = sizeof(std::pair<const std::string, Pair>) + (3 * sizeof(void *));
+
+    struct Hash {
+      using is_transparent = void;
+      size_t operator()(std::string_view text) const noexcept { return std::hash<std::string_view>()(text); }
+    };
+
+    void count_(int64_t change) noexcept {
+      this->bytes_ += change;
+      this->held_->fetch_add(change, std::memory_order_relaxed);
+    }
+
+    std::mutex mutex_;  // those below
+    std::unordered_map<std::string, Pair, Hash, std::equal_to<>> records_;
+    int64_t bytes_ = 0;  // the keys'
+    std::atomic<uint64_t> clears_ = 0;
+    // Its work tree's count, of which bytes_ are the keys', each record counting itself (counted())
+    const std::shared_ptr<std::atomic<int64_t>> held_;
+  };
 
   /** What decides of a folder's entries: what it says, after the folders above it. */
   struct GitFolderRules {
@@ -132,9 +241,9 @@ namespace fast_fs_hash {
       uint64_t filesAsked = 0;  // the call files were last read or found to hold for
     };
 
-    /** `top`: the work tree's, as the paths asked spell it; `config`: one git check-ignore takes; `held`: the owner's
-     * byte count folders_ adds to (null: none); `inIndex`: each .gitignore git reads there when none opens, for one
-     * call's rules; `serialized`: its owner makes every call under a lock of its own. */
+    /** `top`: as the paths asked spell it; `config`: git check-ignore's; `held`: the owner's byte count (null: none);
+     * `inIndex`: each .gitignore git reads there when none opens, for one call; `serialized`: its owner locks every
+     * call; `tree`: its work tree's folder records, shared with the tree's every reader (null: its own alone). */
     GitIgnoreRules(
       const std::string & xdgGit,
       const std::string & top,
@@ -144,7 +253,8 @@ namespace fast_fs_hash {
       std::shared_ptr<std::atomic<int64_t>> held,
       GitInIndex inIndex = {},
       bool serialized = false,
-      GitSharedRules * shared = nullptr
+      GitSharedRules * shared = nullptr,
+      std::shared_ptr<GitSharedFolders> tree = nullptr
     ) :
       xdgGit_(xdgGit),
       top_(top),
@@ -154,7 +264,10 @@ namespace fast_fs_hash {
       serialized_(serialized),
       shared_(shared),
       inIndex_(std::move(inIndex)),
-      held_(std::move(held)) {}
+      tree_(std::move(tree)),
+      held_(std::move(held)) {
+      this->cleared_ = this->tree_ != nullptr ? this->tree_->clears() : 0;
+    }
 
     ~GitIgnoreRules() { this->count_(-this->bytes_); }
 
@@ -162,7 +275,9 @@ namespace fast_fs_hash {
      * them, unless they are to stay as read. */
     uint64_t begin() {
       const auto lock = this->lock_();
-      if (this->revalidate_ && this->folders_.size() > KEPT_MAX) [[unlikely]] {
+      const uint64_t clears = this->tree_ != nullptr ? this->tree_->clears() : 0;
+      const bool cleared = std::exchange(this->cleared_, clears) != clears;
+      if (cleared || (this->revalidate_ && this->folders_.size() > KEPT_MAX)) [[unlikely]] {
         this->folders_.clear();
         this->texts_.clear();
         this->count_(-this->bytes_);
@@ -418,21 +533,18 @@ namespace fast_fs_hash {
     /** About what `held` keeps on the heap but its key: a .gitignore's patterns by their number, their text mostly
      *  held in each. */
     static int64_t bytesOf_(const Held & held) noexcept {
-      size_t bytes = 0;
-      // A folder with nothing to say shares git_folder_none_(), counted by none
+      int64_t bytes = 0;
+      // A folder with nothing to say shares git_folder_none_(), counted by none; a shared one, by its work tree
       if (
-        const GitFolderFiles * const files = held.files.get(); files != nullptr && files != git_folder_none_().get()
+        const GitFolderFiles * const files = held.files.get();
+        files != nullptr && files != git_folder_none_().get() && !files->shared()
       ) {
-        bytes += sizeof(GitFolderFiles);
-        for (const IgnoreRules * const rules :
-             {files->gitignore.get(), files->exclude.get(), files->excludesFile.get()}) {
-          bytes += rules == nullptr ? 0 : sizeof(IgnoreRules) + (rules->patterns.capacity() * sizeof(IgnorePattern));
-        }
+        bytes += git_folder_files_bytes_(*files);
       }
       if (held.rules != nullptr) {
-        bytes += sizeof(GitFolderRules) + (held.rules->frames.capacity() * sizeof(GitFrame));
+        bytes += static_cast<int64_t>(sizeof(GitFolderRules) + (held.rules->frames.capacity() * sizeof(GitFrame)));
       }
-      return static_cast<int64_t>(bytes);
+      return bytes;
     }
 
     void count_(int64_t change) noexcept {
@@ -460,10 +572,32 @@ namespace fast_fs_hash {
         kept == nullptr || kept->top != top || kept->pruned != pruned || (moved && kept->gone) ||
         (held.filesAsked < call && (kept->failed || (this->revalidate_ && !kept->reads.hold())))
       ) {
-        held.files = this->read_(folder, top, gone, pruned, this->top_, -1, walked);
+        held.files = this->tree_ != nullptr && !top && !gone && !this->inIndex_ && folder.starts_with(this->top_)
+          ? this->readShared_(std::string_view(folder).substr(this->top_.size()), pruned, walked, kept)
+          : this->read_(folder, top, gone, pruned, this->top_, -1, walked);
       }
       held.filesAsked = call;
       return held.files;
+    }
+
+    /** files_' read of the folder `below` the top, from its work tree's records: the one published where its reads
+     *  hold and it is not `kept` (which did not), else read by the real path and published, but one that failed. */
+    std::shared_ptr<const GitFolderFiles> readShared_(
+      std::string_view below, bool pruned, bool walked, const GitFolderFiles * kept
+    ) {
+      std::shared_ptr<const GitFolderFiles> published = this->tree_->get(below, pruned);
+      if (published != nullptr && published.get() != kept && published->reads.hold()) {
+        return published;
+      }
+      std::string folder = this->tree_->top;
+      folder += below;
+      std::shared_ptr<GitFolderFiles> files = this->read_(folder, false, false, pruned, this->top_, -1, walked);
+      if (files->failed) {
+        return files;
+      }
+      std::shared_ptr<const GitFolderFiles> made = this->tree_->counted(std::move(files));
+      this->tree_->put(below, pruned, made);
+      return made;
     }
 
     /** Asks the disk for the rules of `folder`, `above` those of the folder above it as they are now. */
@@ -522,7 +656,7 @@ namespace fast_fs_hash {
 
     /** `folder`'s files read; `from`: where git started, a relative core.excludesFile read from there; `fd`: the
      *  folder open, its .gitignore read from there; `walked`: a listing of it just read, so a folder. */
-    std::shared_ptr<const GitFolderFiles> read_(
+    std::shared_ptr<GitFolderFiles> read_(
       const std::string & folder,
       bool top,
       bool gone,
@@ -656,10 +790,12 @@ namespace fast_fs_hash {
     const bool serialized_;
     GitSharedRules * const shared_;  // null: each read here
     const GitInIndex inIndex_;
+    const std::shared_ptr<GitSharedFolders> tree_;
     const IgnoreSet none_;  // no rules but git's
     std::mutex mutex_;  // those below, unless serialized_
     uint64_t calls_ = 0;
     uint64_t joins_ = 0;
+    uint64_t cleared_ = 0;  // tree_'s clears() as last seen
     std::vector<Entry *> way_;  // folder_'s alone, empty between its calls
     std::string path_;  // folder_'s alone: the folder it renews
     std::deque<std::string> texts_;  // the bytes of folders_'s keys, each a path asked: memory linear in what is asked
