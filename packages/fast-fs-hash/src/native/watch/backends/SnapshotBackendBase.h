@@ -1286,8 +1286,8 @@ namespace fast_fs_hash {
      *  each folder a changed one judged is judged again there: itself in a tree, else the roots below it. */
     void checkRuleFiles_() {
       GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
-      if ((git == nullptr) || !this->treeRoots_ || this->treeRoots_->empty()) [[likely]] {
-        return;
+      if ((git == nullptr) || !this->treeRoots_) [[likely]] {
+        return;  // with no tree too: the work trees of the listed files' folders (waitForGit, gitState)
       }
       std::vector<std::string> governed;
       if (!git->checkRuleFiles(*this->treeRoots_, governed)) [[likely]] {

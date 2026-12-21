@@ -208,7 +208,9 @@ namespace fast_fs_hash {
       }
       Set next;
       next.git = this->sets[set].git;
-      if (this->git->listed(folder, hasGit, hasGitignore, next.git)) {
+      const std::vector<uint32_t> & bases = this->sets[set].bases;
+      const bool root = !bases.empty() && std::max<size_t>(bases.back(), 2) - 1 == folder.size();  // POSIX `/`: 1
+      if (this->git->listed(folder, hasGit, hasGitignore, next.git, root)) {
         next.bases = this->sets[set].bases;
         this->sets.push_back(std::move(next));
         set = static_cast<uint32_t>(this->sets.size() - 1);

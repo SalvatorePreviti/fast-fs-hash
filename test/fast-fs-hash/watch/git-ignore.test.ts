@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
-import type { WatchBatch } from "fast-fs-hash";
+import type { WatchBatch, WatchOptions } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -557,56 +557,118 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
     ]);
   });
 
-  it("follows a ceiling that is a link moved since, on a running watcher, as git", async () => {
-    const dir = tree({ ".gitignore": "*.log\n", "a/b/": "", "elsewhere/": "" });
-    const link = join(TMP_DIR, `l${seq++}`);
-    symlinkSync(join(dir, "a"), link);
-    const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: link };
+  /** A started watcher on `paths` and its events since the last read, each "<type> <path from dir>", sorted. */
+  async function watching(dir: string, options: WatchOptions) {
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({ debounceMs: 0, ...options, onChange: (b) => batches.push(b) });
+    await w.start().flush();
+    const events = async (): Promise<string[]> => {
+      await w.flush();
+      return batches
+        .splice(0)
+        .flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`))
+        .sort();
+    };
+    return { w, events };
+  }
+
+  it.each(WATCH_BACKENDS)(
+    "follows a ceiling that is a link moved since, on a running watcher, as git: what it now ignores deleted, the rest updated (%s)",
+    async (backend) => {
+      const dir = tree({ ".gitignore": "*.log\n", "a/b/x.log": "", "a/b/y.txt": "", "elsewhere/": "" });
+      const link = join(TMP_DIR, `l${seq++}`);
+      symlinkSync(join(dir, "a"), link);
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: "", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: link };
+      askGitSync(dir, ["init", "-q"], { env });
+      const root = join(dir, "a/b");
+      const { w, events } = await watching(dir, { paths: root, backend, env });
+      const asked = () => [
+        askGitSync(root, ["check-ignore", "x.log"], { env }).code,
+        w.isIgnored(join(root, "x.log"), false),
+      ];
+      try {
+        const before = asked();
+        await events();
+        rmSync(link);
+        symlinkSync(join(dir, "elsewhere"), link);
+
+        expect([before, await events(), asked()]).toEqual([
+          [128, false],
+          ["delete a/b/x.log", "update a/b/y.txt"],
+          [0, true],
+        ]);
+      } finally {
+        await w.close();
+      }
+    },
+  );
+
+  it.each(WATCH_BACKENDS)(
+    "follows a safe.directory added to the global config on a running watcher, as git: what it now ignores deleted, the rest updated (%s)",
+    async (backend) => {
+      const dir = tree({ ".gitignore": "*.log\n", "a.log": "", "a.txt": "" });
+      const global = join(TMP_DIR, `g${seq++}`);
+      writeFileSync(global, "");
+      const env = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: global,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+      };
+      askGitSync(dir, ["init", "-q"], { env });
+      const { w, events } = await watching(dir, { paths: dir, backend, env });
+      const asked = () => [
+        askGitSync(dir, ["check-ignore", "a.log"], { env }).code,
+        w.isIgnored(join(dir, "a.log"), false),
+      ];
+      try {
+        const before = asked();
+        await events();
+        writeFileSync(global, "[safe]\n\tdirectory = *\n");
+
+        expect([before, await events(), asked()]).toEqual([
+          [128, false],
+          ["delete a.log", "update .gitignore", "update a.txt"],
+          [0, true],
+        ]);
+      } finally {
+        await w.close();
+      }
+    },
+  );
+
+  it("judges two roots in one work tree by what git started in each finds: safe.directory = . names the outer alone", async () => {
+    const dir = tree({ ".gitignore": "*.log\n", "x.log": "", "in/x.log": "" });
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: "",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "safe.directory",
+      GIT_CONFIG_VALUE_0: ".",
+    };
     askGitSync(dir, ["init", "-q"], { env });
-    const root = join(dir, "a/b");
-    const w = new Watcher({ paths: root, env, debounceMs: 0 });
+    const inner = join(dir, "in");
+    const w = new Watcher({ paths: [dir, inner], env, debounceMs: 0 });
     const asked = () => [
-      askGitSync(root, ["check-ignore", "x.log"], { env }).code,
-      w.isIgnored(join(root, "x.log"), false),
+      [askGitSync(dir, ["check-ignore", "x.log"], { env }).code, w.isIgnored(join(dir, "x.log"), false)],
+      [askGitSync(inner, ["check-ignore", "x.log"], { env }).code, w.isIgnored(join(inner, "x.log"), false)],
     ];
     try {
       await w.start().flush();
-      const before = asked();
-      rmSync(link);
-      symlinkSync(join(dir, "elsewhere"), link);
+      const first = asked();
       await w.flush();
 
-      expect([before, asked()]).toEqual([
-        [128, false],
-        [0, true],
-      ]);
-    } finally {
-      await w.close();
-    }
-  });
-
-  it("follows a safe.directory added to the global config on a running watcher, as git", async () => {
-    const dir = tree({ ".gitignore": "*.log\n" });
-    const global = join(TMP_DIR, `g${seq++}`);
-    writeFileSync(global, "");
-    const env = {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: global,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
-    };
-    askGitSync(dir, ["init", "-q"], { env });
-    const w = new Watcher({ paths: dir, env, debounceMs: 0 });
-    try {
-      await w.start().flush();
-      const before = [askGitSync(dir, ["check-ignore", "a.log"], { env }).code, w.isIgnored(join(dir, "a.log"), false)];
-      writeFileSync(global, "[safe]\n\tdirectory = *\n");
-      await w.flush();
-      const after = [askGitSync(dir, ["check-ignore", "a.log"], { env }).code, w.isIgnored(join(dir, "a.log"), false)];
-
-      expect([before, after]).toEqual([
-        [128, false],
-        [0, true],
+      expect([first, asked()]).toEqual([
+        [
+          [0, true],
+          [128, false],
+        ],
+        [
+          [0, true],
+          [128, false],
+        ],
       ]);
     } finally {
       await w.close();

@@ -241,7 +241,7 @@ namespace fast_fs_hash {
     /** `treeRoots` watched recursively by the rules, `members` (null: none) whatever they say; `waitForGit` holds
      *  delivery while git holds the index of a work tree holding them; `gitState` reports a move of such a work
      *  tree's git state (checkGitState_); `gitTracked` watches as listed the files their indexes track that git's own
-     *  ignore files ignore (tracked_); `gitEnv`, where those three find the work trees. */
+     *  ignore files ignore (tracked_); `gitEnv`, where those three find the work trees (workTreeTops_). */
     void configure(
       std::vector<std::string> treeRoots,
       std::shared_ptr<const std::unordered_set<std::string>> members,
@@ -262,7 +262,8 @@ namespace fast_fs_hash {
       auto roots = watch_subscribed_roots(tree, members.get());
       this->waitForGit_ = waitForGit;
       this->gitState_ = gitState;
-      this->gitEnv_ = std::move(gitEnv);
+      this->treesOwner_ = ignore->git;
+      this->rootTrees_ = GitRootTrees(std::move(gitEnv));
       this->gitTracked_ = gitTracked && ignore->git != nullptr;  // without git's rules, nothing tracked is ignored
       if (this->gitTracked_) {
         auto callerRules = std::make_shared<IgnoreSet>();  // the caller's rules alone: git's files and defaults dropped
@@ -1197,13 +1198,26 @@ namespace fast_fs_hash {
       this->deliver_(out);
     }
 
+    /** The work trees git finds holding `roots`: the gitignore cache's, which its root checks keep (checkRuleFiles),
+     *  else this watcher's own, found again here as no root check reads them. */
+    std::vector<std::string> workTreeTops_(const std::vector<std::string> & roots) {
+      if (this->treesOwner_) {
+        return this->treesOwner_->workTreeTops(roots);
+      }
+      const std::scoped_lock lk(this->rootTreesMu_);
+      for (const auto & [root, top] : this->rootTrees_.moved(this->rootTrees_.held())) {
+        this->rootTrees_.forget(root, top);
+      }
+      return this->rootTrees_.tops(roots);
+    }
+
     /** The work trees holding `roots`, a kept one's state kept; with `read`, each one's git state read again or taken.
      *  With `moved`, each top whose state moved, appeared or vanished goes there; without, the states are a baseline.
      *  Whether a work tree appeared, vanished or (read) its index's entries moved. */
     bool resolveGitTrees_(
       std::shared_ptr<const std::vector<std::string>> roots, bool read, std::vector<RawEvent> * moved
     ) {
-      std::vector<std::string> tops = git_work_tree_tops(*roots, this->gitEnv_);
+      std::vector<std::string> tops = this->workTreeTops_(*roots);
       std::vector<GitWorkTreeState> next;
       next.reserve(tops.size());
       bool changed = false;
@@ -1515,7 +1529,9 @@ namespace fast_fs_hash {
     bool debounceExpired_ = false;  // the pending burst's debounce ran out (deliverDue_ holds it while paused)
     bool waitForGit_ = false;  // hold a due burst while a gitTrees_ index.lock exists
     bool gitState_ = false;  // report a move of gitTrees_' git state
-    GitEnv gitEnv_;  // where gitTrees_ are found: the config's (WatchNativeConfig.git)
+    std::shared_ptr<GitIgnoreCache> treesOwner_;  // the gitignore cache, holding the work trees; null: rootTrees_
+    GitRootTrees rootTrees_;  // without git's rules: the work trees, the config's env (WatchNativeConfig.git)
+    std::mutex rootTreesMu_;
     bool gitTracked_ = false;  // watch tracked_ as listed files
     /** The files the indexes of gitTrees_ track that git's own ignore files ignore (trackedIgnored_), sorted: the start
      *  task's, then the loop thread's; in members_ once started. */
