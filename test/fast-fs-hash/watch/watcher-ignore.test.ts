@@ -1510,6 +1510,21 @@ for (const backend of WATCH_BACKENDS) {
       expect(relEvents(batches.slice(before), dir)).toEqual(["update a/repo/x.log"]);
     });
 
+    it("judges by git's own excludes no more once a running watcher's global config sets core.excludesFile empty", async () => {
+      const dir = freshDir();
+      const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };
+      files(dir, { "home/": "", "xdg/git/ignore": "*.log\n", "repo/.git/": "", "repo/a.log": "a" });
+      const repo = join(dir, "repo");
+      const { w, batches } = collect(opts({ paths: repo, gitignore: true, env }));
+      await w.start().flush();
+      expect(w.isIgnored(join(repo, "a.log"))).toBe(true);
+
+      await written(dir, { "home/.gitconfig": "[core]\n\texcludesFile =\n" });
+
+      expect(w.isIgnored(join(repo, "a.log"))).toBe(false);
+      expect(relEvents(batches, repo)).toEqual(["create a.log"]);
+    });
+
     it("judges every repository reading one global excludes file again once it changes", async () => {
       const dir = freshDir();
       const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };
