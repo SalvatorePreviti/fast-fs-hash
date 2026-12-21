@@ -225,8 +225,7 @@ const heads = (patch: string) => (patch.match(/^@@ -\S+ \+\S+ @@/gm) ?? []).join
 describe.skipIf(process.platform === "win32")("random states past a low core.bigFileThreshold", () => {
   it.each([
     ...Array.from({ length: 12 }, (_, i): [string, number] => ["100", i + 1]),
-    // a value git refuses, once the state is made: git fails where it reads it; we answer null beside the index
-    // wherever it counts or finds renames, though git may not read it there
+    // a value git refuses, once the state is made: git fails where it reads it, and only there
     ...Array.from({ length: 4 }, (_, i): [string, number] => ["k", i + 1]),
   ])(
     "answers as git past core.bigFileThreshold=%s in the state of seed %i",
@@ -236,6 +235,9 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
       const { dir, plain, intent, first, second } = makeState(random);
       cases.git(dir, "config", "core.bigFileThreshold", threshold);
       await cases.ask(dir, ["add", "-N", "."], { ...cases.env, GIT_INDEX_FILE: intent });
+      // written anew: back to the time of the index GitRepository reads, which tells the racy files
+      const indexed = lstatSync(plain);
+      utimesSync(intent, indexed.atimeMs / 1000, indexed.mtimeMs / 1000);
       for (const index of [plain, intent]) {
         writeFileSync(`${index}.lock`, "");
       }
@@ -286,9 +288,7 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
         }
       }
       const answers = await Promise.all(rows);
-      // A refused threshold leaves to git what it may read it for; never an answer git does not give
-      const verdict = (git: string | null, ours: string | null) =>
-        git === ours || (ours === null && threshold !== "100") ? "as git" : { git, ours };
+      const verdict = (git: string | null, ours: string | null) => (git === ours ? "as git" : { git, ours });
       expect(answers.map(([args, git, ours]) => [args, verdict(git, ours)])).toEqual(
         answers.map(([args]) => [args, "as git"]),
       );

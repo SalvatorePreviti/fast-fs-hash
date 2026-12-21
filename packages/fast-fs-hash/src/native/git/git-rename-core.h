@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -83,6 +84,8 @@ namespace fast_fs_hash {
     std::vector<GitDiffRecord> list;
     // The stamp of each file a side is read from in place of its blob (own), when its stat stood against the index
     std::unordered_map<std::string, GitFileStamp> stood;
+    // The names of those git hashes first, being racy, failing there on a core.bigFileThreshold it cannot read
+    std::unordered_set<std::string> unhashable;
 
     std::string_view nameOf(const GitDiffRecord & record) const noexcept {
       return std::string_view(this->names).substr(record.name, record.nameSize);

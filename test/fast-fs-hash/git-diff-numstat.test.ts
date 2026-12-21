@@ -675,4 +675,68 @@ describe("a file past core.bigFileThreshold", () => {
     const hunks = isWindows ? "R100\0a.bin\0b\0D\0c.bin\0" : null;
     expect(await cases.expectDiff(dir, { ...two, format: "hunks" })).toBe(hunks);
   });
+
+  describe("beside the index, past a threshold git cannot read", () => {
+    /** A repository of `files`, all staged with a stat git cannot trust (as new as the index or newer: racy), then the
+     *  threshold refused. */
+    function racy(files: Record<string, string>, staged: (dir: string) => void): string {
+      const dir = cases.repo(files);
+      staged(dir);
+      const later = Date.now() / 1000 + 100_000;
+      for (const name of cases.git(dir, "ls-files", "-z").split("\0").filter(Boolean)) {
+        utimesSync(join(dir, name), later, later);
+      }
+      cases.git(dir, "add", "-A");
+      cases.git(dir, "config", "core.bigFileThreshold", "k");
+      return dir;
+    }
+
+    it("answers a rename of a file binary by its attribute, whose ids alone git compares", async () => {
+      const dir = racy({ ".gitattributes": "*.bin -diff\n", "a.bin": long(3) }, (d) =>
+        cases.git(d, "mv", "a.bin", "b"),
+      );
+      const options = { to: INDEX, renames: true } as const;
+      expect(await cases.expectDiff(dir, { ...options, format: "numstat" })).toBe("-\t-\t\0a.bin\0b\0");
+      expect(await cases.expectDiff(dir, { ...options, format: "hunks" })).toBe("R100\0a.bin\0b\0");
+    });
+
+    it("fails where git reads the size of a binary file it would hash first, and -p heads it unread", async () => {
+      const dir = racy({ ".gitattributes": "*.bin -diff\n", "a.bin": long(3) }, (d) =>
+        cases.puts(d, { "a.bin": long(4) }),
+      );
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBeNull();
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBe("M\0a.bin\0");
+    });
+
+    it("fails where git reads a racy file in place of its blob, as it hashes it first, and answers one it converts", async () => {
+      const dir = racy({ ".gitattributes": "a diff\n", a: long(3) }, (d) => cases.puts(d, { a: long(4) }));
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBeNull();
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "hunks" })).toBeNull();
+      cases.puts(dir, { ".gitattributes": "* diff text\n" });
+      cases.git(dir, "-c", "core.bigFileThreshold=1m", "add", ".gitattributes");
+      expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe("1\t1\t.gitattributes\x001\t0\ta\0");
+    });
+
+    it("fails where git scores a rename to a racy file it would read in place of its blob, and answers one it converts", async () => {
+      const moved = (d: string) => {
+        cases.git(d, "mv", "a", "b");
+        cases.puts(d, { b: long(4) });
+      };
+      const options = { to: INDEX, renames: true, format: "name-status" } as const;
+      expect(await cases.expectDiff(racy({ a: long(3) }, moved), options)).toBeNull();
+      const converted = racy({ ".gitattributes": "* text\n", a: long(3) }, moved);
+      expect(await cases.expectDiff(converted, options)).toMatch(/^R0\d\d\0a\0b\0$/);
+    });
+  });
+
+  it("fails where git hashes a file of the work tree to count it, read before to find a rename", async () => {
+    const dir = cases.repo({ a: long(3) });
+    renameSync(join(dir, "a"), join(dir, "b"));
+    appendFileSync(join(dir, "b"), "more\n");
+    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    const options = { untracked: true, renames: true } as const;
+    expect(await cases.expectDiff(dir, { ...options, format: "name-status" })).toMatch(/^R0\d\d\0a\0b\0$/);
+    expect(await cases.expectDiff(dir, { ...options, format: "numstat" })).toBeNull();
+    expect(await cases.expectDiff(dir, { ...options, format: "hunks" })).toBeNull();
+  });
 });

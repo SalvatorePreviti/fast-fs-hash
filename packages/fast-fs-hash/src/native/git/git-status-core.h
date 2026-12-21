@@ -577,6 +577,9 @@ namespace fast_fs_hash {
     /** Of a file whose content was to tell: its stat is not the entry's, as git compares them when built as it comes
      *  (without USE_NSEC: in whole seconds). Where it is, the file may have changed since, as new as the index. */
     bool restatted = false;
+    /** Of a file of() called unknown: git hashes it, being racy, and fails there on a core.bigFileThreshold it cannot
+     *  read. */
+    bool unhashable = false;
     const std::string * named = nullptr;  // the index's name of the file, where the path may spell it otherwise
     static constexpr int READS_MAX = 3;  // of a file that moves at each
 
@@ -685,12 +688,13 @@ namespace fast_fs_hash {
         return by.driven ? std::optional(false) : std::nullopt;  // before its stat is looked at: no program is asked
       }
       const uint8_t code = this->of(path, entry);
-      if (code == GIT_STATUS_UNKNOWN) {
+      // one git hashes as racy, and fails at (unhashable), unless it converts it and so reads its blob
+      if (code == GIT_STATUS_UNKNOWN && !this->unhashable) {
         return std::nullopt;
       }
       if (
-        code != GIT_STATUS_CLEAN || (this->touched && !refreshed) ||
-        git_status_lstat_(path, this->folders, st, nullptr) != code
+        (code != GIT_STATUS_CLEAN && !this->unhashable) || (this->touched && !refreshed) ||
+        git_status_lstat_(path, this->folders, st, nullptr) != GIT_STATUS_CLEAN
       ) {
         return false;
       }
@@ -715,6 +719,7 @@ namespace fast_fs_hash {
       this->deferred = false;
       this->compares = false;
       this->restatted = false;
+      this->unhashable = false;
       if (const uint8_t read = git_status_lstat_(path, this->folders, st, found); read != GIT_STATUS_CLEAN) {
         return read;
       }
@@ -808,9 +813,8 @@ namespace fast_fs_hash {
         // git hashes a file it reads nothing for (ce_compare_data): a racy one; for status, one moved in whole seconds,
         // as git 2.56.1's Makefile, meson.build, config.mak.uname, Git for Windows and distributions set no USE_NSEC
         const bool hashed = !reads && (racy || (moves && this->as_ == As::STATUS));
-        if (
-          (hashed && this->hashFails_(st, by)) || !this->blob_(path, st, by, reads || !replaced ? old : nullptr, blob)
-        ) {
+        this->unhashable = hashed && this->hashFails_(st, by);
+        if (this->unhashable || !this->blob_(path, st, by, reads || !replaced ? old : nullptr, blob)) {
           return GIT_STATUS_UNKNOWN;  // gone or changed while read, or converted as only git can
         }
         if (std::memcmp(blob.oid, old, oidSize) == 0) {

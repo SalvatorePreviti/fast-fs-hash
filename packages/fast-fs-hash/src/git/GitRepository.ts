@@ -777,11 +777,13 @@ export class GitRepository {
    *   1023 MiB, where git fails too; for `"hunks"`,
    *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
    *   `diff`;
-   * - `core.bigFileThreshold` is a value git refuses: counting lines or with `renames`, against the index or the work
-   *   tree (git fails where it hashes a racy file, too often to tell) and between revisions where git judges a side
-   *   by its size: one counted whose `diff` attribute does not say, or a link's whatever it says;
-   *   the new side only where the old one is not binary, but for `"hunks"` both sides of a file that changed kind;
-   *   and where git hashes a file of the work tree: a racy one, or one it counts.
+   * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by
+   *   its size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever
+   *   it says; the new side only where the old one is not binary, but for `"hunks"` both sides of a file that changed
+   *   kind; and where git hashes a file of the work tree: a racy one, one it counts, or, with `renames` or counting
+   *   lines, a racy one it reads in place of a blob (of the index's stat and id, converted by nothing): counted, for a
+   *   binary file only where its two ids differ, and for `"hunks"` where the other side was read or either is no
+   *   regular file.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where

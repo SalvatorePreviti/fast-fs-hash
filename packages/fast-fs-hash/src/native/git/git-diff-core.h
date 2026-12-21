@@ -203,6 +203,7 @@ namespace fast_fs_hash {
     READ,
     MOVED,  // the file's stamp is not the one git_diff_own_ saw stand: git reads the blob (reuse_worktree_file)
     FAILED,
+    HASHES,  // git hashes the file first, being racy, and fails there (GitDiffRecords::unhashable)
   };
 
   /** The work tree's file `name` below `top` into `out`, its bytes as they are, where git reads it in place of a
@@ -210,6 +211,9 @@ namespace fast_fs_hash {
   inline GitOwnRead git_diff_read_own_(
     const std::string & top, const GitDiffRecords & changes, std::string_view name, bool sizeOnly, GitObject & out
   ) {
+    if (!changes.unhashable.empty() && changes.unhashable.contains(std::string(name))) {
+      return GitOwnRead::HASHES;
+    }
     const std::string path = watch_child_path(top, name);
     const GitFileStamp stamp = git_stamp_(path, false);
     const auto stood = changes.stood.find(std::string(name));
@@ -574,14 +578,34 @@ namespace fast_fs_hash {
         const GitOwnRead got = git_diff_read_own_(
           this->objects_.settings->top, this->changes_, this->changes_.nameOf(named), sizeOnly, object
         );
+        if (got == GitOwnRead::HASHES && sizeOnly) {  // weighing is ours: as its blob, its bytes left to fail at
+          const bool sized = this->readObject_(record, to, object, true);
+          object.bytes = nullptr;
+          return sized;
+        }
         if (got != GitOwnRead::MOVED) {
           return got == GitOwnRead::READ;
         }
       }
+      return this->readObject_(record, to, object, sizeOnly);
+    }
+
+    /** readStored_ of the side's object. */
+    bool readObject_(const GitDiffRecord & record, bool to, GitObject & object, bool sizeOnly) {
       GitObjectStore & store = *this->objects_.store;
       const uint8_t * const oid = to ? record.to : record.from;
       const std::scoped_lock lock(this->store_);
       return sizeOnly ? store.readSize(oid, object) : store.read(oid, object);
+    }
+
+    /** Whether git hashes the side's file first where it reads it in place of the blob, failing there. */
+    bool unhashable_(const GitDiffRecord & record, bool to) const {
+      if (!(to ? record.toOwn : record.fromOwn) || this->changes_.unhashable.empty()) {
+        return false;
+      }
+      const GitDiffRecord & named =
+        to || record.source == GitDiffRecord::NONE ? record : this->changes_.list[record.source];
+      return this->changes_.unhashable.contains(std::string(this->changes_.nameOf(named)));
     }
 
     /** `item`'s weight, finding the size of each side an object holds. */
@@ -707,6 +731,16 @@ namespace fast_fs_hash {
       // git --numstat takes one id for one content, replaced or not, but reads a file on disk
       const bool same = this->hunks_ == nullptr && !record.unnamed && !record.disk && record.fromMode != 0 &&
         record.toMode != 0 && std::memcmp(record.from, record.to, this->objects_.oidSize) == 0;
+      // git reads a binary pair's sides all the same: --numstat their sizes where it has two ids (diff_filespec_size),
+      // -p their bytes where it read one or one is no regular file (fill_mmfile); one it hashes first fails there
+      const auto regular = [](uint32_t mode) {
+        return (mode & 0170000U) == 0100000U;
+      };
+      const bool read = fromJudged == Judged::READ || (toJudgedToo && toJudged == Judged::READ);
+      const bool sized = this->hunks_ == nullptr ? !same : read || !regular(record.fromMode) || !regular(record.toMode);
+      if (record.binary && sized && (this->unhashable_(record, false) || this->unhashable_(record, true))) {
+        return false;
+      }
       GitLineDiff & lines = this->lines_[thread];
       if (apart) {
         std::vector<GitHunk> & hunks = (*this->hunks_)[item.record];
@@ -810,9 +844,6 @@ namespace fast_fs_hash {
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
     config.countsDefault = repository.systemKnown() && myers;
-    // Beside the index git hashes a racy file for its blob (reuse_worktree_file) and judges or hashes the work tree's:
-    // on a threshold it cannot read it fails at one of them, too often to tell which
-    config.unread = config.unread || (side != GitDiffSide::REVISION && !config.bigFile);
     if (order.path) {
       git_diff_order_(*order.path, config);
     }
@@ -886,7 +917,9 @@ namespace fast_fs_hash {
           judge->stands(std::string(name), objects.index.fields(*entry), options.refreshed);
         if (stands) {
           own = *stands;
-          if (own) {
+          if (own && judge->unhashable) {
+            changes.unhashable.emplace(name);
+          } else if (own) {
             changes.stood.try_emplace(std::string(name), git_stamp_(watch_child_path(whole->top, name), false));
           }
           return true;
