@@ -1,12 +1,16 @@
+import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -522,6 +526,33 @@ describe("GitRepository's refs in files", () => {
           ?.map((ref) => ref?.oid),
         name,
       ).toEqual([two]);
+    }
+  });
+
+  // Our answer alone: git waits on a FIFO for an end, which a writer holding it never gives
+  it.skipIf(isWindows).each([
+    ["no writer", undefined],
+    ["a writer that wrote nothing yet", ""],
+    ["a writer that wrote an id", "main"],
+    ["a writer that wrote a ref: and more than one window of whitespace", `ref: refs/heads/main${" ".repeat(6000)}`],
+  ])("fails a ref whose own file is a FIFO with %s, and lists the others", (_name, text) => {
+    const { dir, two: id } = twoCommits(...FILES);
+    const fifo = `${dir}/.git/refs/heads/f`;
+    execFileSync("mkfifo", [fifo]);
+    const writer = text === undefined ? undefined : openSync(fifo, "r+"); // held open: a read finds what was written
+    try {
+      if (writer !== undefined && text) {
+        writeSync(writer, text === "main" ? `${id}\n` : text); // below macOS's 8 KiB of a FIFO
+      }
+      const repository = cases.repository(dir);
+      expect(repository.refsSync(["refs/heads/f"])).toBeNull();
+      expect(repository.resolveSync(["f", "main"])).toEqual([undefined, id]);
+      expect(repository.refListSync()?.map((ref) => ref.name)).toEqual(["refs/heads/main"]);
+    } finally {
+      if (writer !== undefined) {
+        closeSync(writer);
+      }
+      rmSync(fifo);
     }
   });
 });
