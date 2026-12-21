@@ -707,7 +707,19 @@ describe("GitRepository's revisions by a message", () => {
 
   it("finds a text with no special character as bytes, whatever git reads it by", async () => {
     const { dir, ids } = spoken();
-    const texts = ["fix", "x a", "word9", "merge, fix", "body word9\n", "\n\nbody", "!!tied", "!-tied", "Fix", "none"];
+    const texts = [
+      "fix",
+      "x a",
+      "word9",
+      "merge, fix",
+      "body word9\n",
+      "\n\nbody",
+      "!!tied",
+      "!-tied",
+      "!-",
+      "Fix",
+      "none",
+    ];
     const env = { ...cases.env, ...C };
     const revisions = texts.flatMap((text) => [`:/${text}`, `refs/x/right^{/${text}}`]);
     const found = await expectRevisions(dir, [...revisions, ":/!x", "main^{/}"], env);
