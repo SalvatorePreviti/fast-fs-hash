@@ -921,8 +921,7 @@ describe("a discovery bound below a watched root", () => {
     },
   );
 
-  // inotify sends no event for a mount, and inotify does not read the mount table yet: on Linux, poll alone.
-  it.each(MOUNTS ? WATCH_BACKENDS.filter((b) => process.platform !== "linux" || b === "poll") : [])(
+  it.each(MOUNTS ? WATCH_BACKENDS : [])(
     "reports a volume mounted on a watched folder: the files it covers deleted, its own watched, and the covered ones created again at its unmount (%s)",
     async (backend) => {
       const dir = tree({ "mnt/covered.txt": "c", "kept.txt": "k" });
@@ -964,7 +963,40 @@ describe("a discovery bound below a watched root", () => {
       }
     },
   );
-  it.each(MOUNTS ? WATCH_BACKENDS.filter((b) => process.platform !== "linux" || b === "poll") : [])(
+  it.runIf(MOUNTS && process.platform === "linux")(
+    "reports the covered files at a volume's unmount with no flush asked, as inotify tells it (IN_UNMOUNT)",
+    async () => {
+      const dir = tree({ "mnt/covered.txt": "c" });
+      const at = join(dir, "mnt");
+      let heard = (_events: readonly string[]) => {};
+      const w = new Watcher({
+        paths: dir,
+        debounceMs: 0,
+        onChange: (b) => heard(b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)),
+      });
+      let unmount = () => {};
+      try {
+        await w.start().flush();
+        unmount = mount(at);
+        await w.flush();
+        const told = new Promise<readonly string[]>((resolve) => {
+          heard = resolve;
+        });
+        unmount();
+        unmount = () => {};
+
+        expect(await told).toEqual(["create mnt/covered.txt"]);
+      } finally {
+        try {
+          await w.close();
+        } finally {
+          unmount();
+        }
+      }
+    },
+    10_000, // unheard, it is never told
+  );
+  it.each(MOUNTS ? WATCH_BACKENDS : [])(
     "reports a volume mounted on a watched folder before setPaths() adds another root by the flush after both (%s)",
     async (backend) => {
       const dir = tree({ "mnt/covered.txt": "c" });

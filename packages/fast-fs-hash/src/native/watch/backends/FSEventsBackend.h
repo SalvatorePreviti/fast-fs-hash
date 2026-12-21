@@ -35,14 +35,12 @@
 #  include <map>
 #  include <signal.h>
 #  include <sys/attr.h>
-#  include <sys/mount.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 
 #  include <atomic>
 #  include <cerrno>
 #  include <climits>  // IWYU pragma: keep (PATH_MAX)
-#  include <iterator>
 #  include <cstdlib>
 #  include <cstring>
 #  include <memory>
@@ -592,75 +590,6 @@ namespace fast_fs_hash {
       });
       if (!unwalked.empty()) {
         this->refilter_(outermost_(unwalked), out);
-      }
-    }
-
-    /** The mount table's mount points into mounts_, in its order; whether they differ from the last read, whose list is
-     *  then left in `before` (when given). getfsstat with MNT_NOWAIT asks no file system. */
-    bool readMounts_(std::vector<std::string> * before) {
-      std::unique_ptr<struct statfs[]> table;
-      int count = 0;
-      for (int room = ::getfsstat(nullptr, 0, MNT_NOWAIT) + 4; room > 4; room *= 2) {
-        table.reset(new struct statfs[static_cast<size_t>(room)]);
-        count = ::getfsstat(table.get(), room * static_cast<int>(sizeof(struct statfs)), MNT_NOWAIT);
-        if (count < room) {
-          break;  // else mounts came between the two calls: read again with more room
-        }
-      }
-      if (count <= 0) {
-        return false;
-      }
-      const auto n = static_cast<size_t>(count);
-      bool same = n == this->mounts_.size();
-      for (size_t i = 0; same && i < n; ++i) {
-        same = this->mounts_[i] == table[i].f_mntonname;
-      }
-      if (same) [[likely]] {
-        return false;
-      }
-      if (before != nullptr) {
-        before->swap(this->mounts_);
-      }
-      this->mounts_.clear();
-      for (size_t i = 0; i < n; ++i) {
-        this->mounts_.emplace_back(table[i].f_mntonname);
-      }
-      return true;
-    }
-
-    /** At a barrier: each folder under a root a volume was mounted on or unmounted from since the last read, rescanned
-     *  (a root below one: the root), as FSEvents tells it (Mount, Unmount) only after the barrier's cookie. */
-    void rescanCrossings_(std::vector<RawEvent> & out) {
-      std::vector<std::string> before;
-      if (!this->roots_ || !this->treeRoots_ || !this->readMounts_(&before)) [[likely]] {
-        return;
-      }
-      std::vector<std::string> now = this->mounts_;
-      std::ranges::sort(before);
-      std::ranges::sort(now);
-      std::vector<std::string> crossed;
-      std::ranges::set_symmetric_difference(before, now, std::back_inserter(crossed));
-      std::vector<std::string> dirs;
-      std::string real;
-      for (std::string & mount : crossed) {
-        if (watch_realpath(mount.c_str(), real)) {
-          mount = real;  // a firmlink's long spelling, as rootReal_ spells it
-        }
-        for (size_t i = 0; i < this->roots_->size() && i < this->rootReal_.size(); ++i) {
-          const std::string & root = (*this->roots_)[i];
-          const std::string & rootReal = this->rootReal_[i];
-          if (rootReal.empty()) {
-            continue;
-          }
-          if (watch_root_covers(rootReal, mount)) {
-            this->ruledFolder_(root + mount.substr(rootReal.size()), dirs);
-          } else if (watch_root_covers(mount, rootReal)) {
-            this->ruledFolder_(root, dirs);
-          }
-        }
-      }
-      if (!dirs.empty()) {
-        this->refilter_(outermost_(dirs), out);
       }
     }
 
@@ -1422,7 +1351,6 @@ namespace fast_fs_hash {
     std::string cookieBase_;  // its parent as $TMPDIR spells it, and physical
     std::string cookieBasePhys_;
     dev_t cookieDev_ = 0;  // the cookie directory's volume
-    std::vector<std::string> mounts_;  // the mount table's mount points at the last read (readMounts_; queue)
     bool crossVolume_ = false;  // a streamed path (root or followed target) lies on another volume than the cookie dir
     static constexpr uint64_t UNANSWERED = UINT64_MAX;  // barriers count from 1; 0 is none asked yet
     uint64_t answeredSeq_ = UNANSWERED;  // the last barrier answered for this stream, by cookie or rescan (queue)
