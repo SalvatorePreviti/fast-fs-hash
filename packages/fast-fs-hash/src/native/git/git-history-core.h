@@ -326,7 +326,8 @@ namespace fast_fs_hash {
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
         const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
-        if (this->known_(at, commit) && (enough || !this->inGraph(commit))) {
+        // git's parse_object reads a ref's commit once, then finds it parsed
+        if (this->known_(at, commit) && (enough || !this->inGraph(commit) || (depth == 0 && this->read_(commit)))) {
           return GitFound::YES;
         }
         if (!this->objects_.read(at, object)) {
@@ -340,7 +341,12 @@ namespace fast_fs_hash {
             return GitFound::UNTOLD;
           }
           commit = this->number(at);
-          if (this->inGraph(commit) || this->take_(commit, object.text())) {
+          if (this->inGraph(commit)) {
+            this->graphRead_.resize(this->graph_->count());
+            this->graphRead_[commit] = true;
+            return GitFound::YES;
+          }
+          if (this->take_(commit, object.text())) {
             return GitFound::YES;
           }
           // git's parse_object gives none for a commit it fails to parse
@@ -461,6 +467,9 @@ namespace fast_fs_hash {
     }
 
     Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_->count()]; }
+
+    /** Whether peel() has read the object of `commit`, of the graph. */
+    bool read_(uint32_t commit) const noexcept { return commit < this->graphRead_.size() && this->graphRead_[commit]; }
 
     /** The number of `oid` where it has one, else EMPTY. */
     uint32_t find_(const uint8_t * oid) noexcept {
@@ -589,6 +598,7 @@ namespace fast_fs_hash {
     std::vector<uint8_t> ids_;  // theirs
     std::vector<uint32_t> parents_;
     std::vector<uint32_t> slots_;  // of nodes_, by id
+    std::vector<bool> graphRead_;  // by number, of the graph: its commits whose objects peel() read
     GitObject object_;
   };
 
