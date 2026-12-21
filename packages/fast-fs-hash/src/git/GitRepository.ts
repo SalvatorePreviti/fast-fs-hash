@@ -461,14 +461,15 @@ export class GitRepository {
     this.#native = this.#create();
   }
 
-  /** Forgets all that was read. No call sees by itself a change of the environment, of the `git` on its `PATH` and that
-   *  one's system files, of a link in `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and
-   *  `root`, or the owner of a folder (but, on macOS and Linux, of `root` and a `.git`). Calls under way end on what
-   *  they have; the memory of what was read comes back when the last of them ends, at once where none is under way.
+  /** Forgets all that was read, and what every GitRepository reading the same objects keeps of them. No call sees by
+   *  itself a change of the environment, of the `git` on its `PATH` and that one's system files, of a link in
+   *  `GIT_CEILING_DIRECTORIES`, a volume mounted between the work tree's top and `root`, or the owner of a folder (but,
+   *  on macOS and Linux, of `root` and a `.git`). Calls under way end on what they have; the memory of what was read
+   *  comes back when the last of them ends, at once where none is under way.
    *  @throws Error "GitRepository is disposed" after {@link dispose}. */
   public clear(): void {
     const env = gitRepositoryEnv(this.#variables ?? process.env);
-    if (!gitRepositoryDispose(this.#native)) {
+    if (!gitRepositoryDispose(this.#native, true)) {
       throw new Error("GitRepository is disposed");
     }
     this.#env = env;

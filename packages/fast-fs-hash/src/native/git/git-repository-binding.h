@@ -413,15 +413,18 @@ namespace fast_fs_hash {
     );
   }
 
-  /** gitRepositoryDispose(handle) → whether it held a reference, which it lets go: every call after on it refused
-   *  (GIT_DISPOSED); what the repository keeps given back to JS as its last reference goes, a call under way's at its
-   *  end. */
+  /** gitRepositoryDispose(handle, forget) → whether it held a reference, which it lets go: every call after on it
+   *  refused (GIT_DISPOSED); what the repository keeps given back to JS as its last reference goes, a call under way's
+   *  at its end. `forget` (clear()): its objects store forgets first what it keeps, for every repository reading it. */
   static Napi::Value bindGitRepositoryDispose(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     GitRepositoryHandle * const handle =
       info[0].IsExternal() ? info[0].As<Napi::External<GitRepositoryHandle>>().Data() : nullptr;
     const bool held = handle != nullptr && *handle != nullptr;
     if (held) {
+      if (arg_true_(info[1])) {
+        (*handle)->clearObjects();
+      }
       git_release_(env, *handle);
     }
     return Napi::Boolean::New(env, held);
@@ -488,7 +491,6 @@ namespace fast_fs_hash {
       git_release_(env, held);
       return env.Undefined();  // reading an argument threw
     }
-    const uint64_t misses = git_program_misses_(*held);
     GitDamage damage;
     {
       const GitDamageScope scope(&damage);
@@ -497,7 +499,7 @@ namespace fast_fs_hash {
     Napi::Value answer;
     if (damage.found()) [[unlikely]] {
       answer = git_damage_error_(env, damage);
-    } else if (git_retries_<Call> && git_program_misses_(*held) != misses) {
+    } else if (git_retries_<Call> && damage.lacked()) {
       answer = git_handle_of_(env, held);
     } else {
       answer = call.result(env);

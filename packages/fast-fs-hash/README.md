@@ -689,6 +689,11 @@ and ends with its answer, the memory coming back when the last call under way en
 `Error("GitRepository is disposed")` (an async one rejects), the same kind of error a closed `Watcher` throws;
 disposing again does nothing. `clear()` lets go the same way.
 
+The packs and the commit-graph of an objects store, and the commits read from them, are kept once for the process:
+every `GitRepository` reading the same objects folders (alternates included), in any thread, shares them, by whatever
+path it was asked, from a linked work tree too. They are kept while one of those objects or a call holds them, told
+to the GC once in each thread, and `clear()` on any of those objects forgets them for all.
+
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment:
 
 ```ts

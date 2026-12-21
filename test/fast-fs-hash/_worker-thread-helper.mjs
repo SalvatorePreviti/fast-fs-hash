@@ -33,6 +33,36 @@ if (!isMainThread && parentPort && workerData) {
       void repository.untracked();
     }
     parentPort.postMessage([info, status]);
+  } else if (workerData.mode === "git-objects") {
+    // Reads the objects of a repository the parent keeps too, then holds them until terminated.
+    const repository = new GitRepository({ root: workerData.root, env: workerData.env });
+    let read = null;
+    for (let i = 0; i < 3; ++i) {
+      repository.logSync({ limit: 1 });
+      read = repository.readSync([workerData.blob]).map((object) => object && object.data.toString());
+    }
+    parentPort.postMessage(read);
+    setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "git-told") {
+    // What this thread's V8 is told of one walk of a repository: what its objects store keeps, kept by another thread
+    // Read with the garbage collected, as the answer's own buffer is told of too
+    const module = await import("node:module");
+    const v8 = await import("node:v8");
+    const vm = await import("node:vm");
+    v8.setFlagsFromString("--expose-gc");
+    const collect = vm.runInNewContext("gc");
+    const binding = module.createRequire(import.meta.url)(workerData.node);
+    const external = async () => {
+      for (let i = 0; i < 3; ++i) {
+        collect();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return binding.externalMemoryForTests();
+    };
+    const before = await external();
+    const repository = new GitRepository({ root: workerData.root, env: workerData.env });
+    const walked = repository.logSync({ from: workerData.from }).length;
+    parentPort.postMessage([walked, (await external()) - before]);
   } else if (workerData.mode === "lock-and-hang") {
     const cache = new FileHashCache({
       cachePath: workerData.cachePath,

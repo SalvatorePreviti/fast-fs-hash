@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename } from "node:path";
 import { deflateSync } from "node:zlib";
 
 import { GitRepositoryDamagedError } from "fast-fs-hash";
@@ -258,6 +259,21 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
     [".idx", "is empty", () => Buffer.alloc(0)],
     [".idx", "is a byte short of its size", (bytes) => bytes.subarray(0, -1)],
   ];
+
+  it("names a damaged pack by the objects folder asked, though a link leads there", async () => {
+    const { dir, stem, id } = packed();
+    rewrite(`${stem}.pack`, (bytes) => Buffer.concat([Buffer.from("PUCK"), bytes.subarray(4)]));
+    const link = `${dir}-objects`;
+    symlinkSync(`${dir}/.git/objects`, link, "junction");
+    const repository = cases.repository(dir, { ...cases.env, GIT_OBJECT_DIRECTORY: link });
+    const path = `${link}/pack/${basename(stem)}.pack`;
+    expectDamaged(
+      thrown(() => repository.readSync([id])),
+      path,
+      id,
+    );
+    expectDamaged(await rejected(repository.read([id])), path, id);
+  });
 
   for (const [extension, how, change] of damages) {
     it(`is thrown, and rejected, for an object looked for where a pack's ${extension} ${how}, as git fails`, async () => {
