@@ -446,8 +446,9 @@ namespace fast_fs_hash {
       return read == GitLogRead::READ && search.end() ? GitFound::YES : GitFound::ENDED;
     }
 
-    /** A place of digits alone: an entry's number, or from 100000000 on seconds. git holds it in an int, and one that
-     *  falls below 0 there is a date. */
+    /** A place of digits alone: an entry's number, or from 100000000 on seconds. git holds it in an int that overflows
+     *  (object-name.c): clang's git stops at the first digit that takes it below 0 and reads the text as a date; gcc's,
+     *  git for Linux, takes all digits in 32 bits, and a count below 0 names no entry. */
     static bool countOf_(std::string_view text, GitLogPlace & place) noexcept {
       uint32_t number = 0;
       for (const char byte : text) {
@@ -455,10 +456,18 @@ namespace fast_fs_hash {
           return false;
         }
         number = (number * 10) + static_cast<uint32_t>(byte - '0');
+#ifndef __linux__
         if (number > INT32_MAX) {
           return false;
         }
+#endif
       }
+#ifdef __linux__
+      if (number > INT32_MAX) {
+        place = {.back = -1, .time = 0};  // by no time: GitLogSearch finds none
+        return true;
+      }
+#endif
       const bool seconds = number >= 100000000;
       place = {.back = seconds ? -1 : static_cast<int32_t>(number), .time = seconds ? number : 0};
       return true;
