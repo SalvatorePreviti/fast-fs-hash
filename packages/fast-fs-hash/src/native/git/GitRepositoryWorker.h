@@ -16,11 +16,13 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <array>
 #include <utility>
 
 namespace fast_fs_hash {
 
-  /** What an environment told V8 of an objects store several of its repositories read (GitKeptObjects::held). */
+  /** What an environment told V8 of a state several of its repositories read (GitKeptObjects::held, GitWorkTree::held).
+   */
   struct GitSharedTold {
     std::shared_ptr<std::atomic<int64_t>> held;  // kept alive while told, so its address names it alone
     size_t holders = 0;
@@ -34,33 +36,35 @@ namespace fast_fs_hash {
     return told;
   }
 
-  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange) and in what its
-   *  objects store keeps, told once for every repository of the environment reading it; `last`: as its last
-   *  reference goes. */
-  inline void git_report_held_(Napi::Env env, GitRepository & repository, bool last = false) {
-    int64_t change = repository.heldChange(last);
-    std::shared_ptr<std::atomic<int64_t>> now = last ? nullptr : repository.objectsHeld();
-    std::shared_ptr<std::atomic<int64_t>> & told = repository.toldObjects;
+  /** The shared states a repository reads (GitRepository::sharedHeld): the objects store and the work tree. */
+  using GitSharedHeld = std::array<std::shared_ptr<std::atomic<int64_t>>, 2>;
+
+  /** Tells JS, with `change`, of the change in what the shared states `told` (a repository's toldShared) keep, then
+   *  has it hold those of `now` in their place: each told once for every repository of the environment reading it. */
+  inline void git_report_shared_(Napi::Env env, GitSharedHeld & told, const GitSharedHeld & now, int64_t change) {
     auto & table = git_shared_told_();
-    // The store's count as now, whoever leaves it: a clear() empties it for its other holders too
+    // The state's count as now, whoever leaves it: a clear() empties it for its other holders too
     const auto settle = [&](GitSharedTold & entry) {
       const int64_t held = entry.held->load(std::memory_order_relaxed);
       change += held - std::exchange(entry.told, held);
     };
-    if (told != nullptr) {
-      settle(table.find({env, told.get()})->second);
-    }
-    if (told != now) {
-      if (told != nullptr) {
-        const auto it = table.find({env, told.get()});
+    for (size_t i = 0; i < now.size(); ++i) {
+      if (told[i] != nullptr) {
+        settle(table.find({env, told[i].get()})->second);
+      }
+      if (told[i] == now[i]) {
+        continue;
+      }
+      if (told[i] != nullptr) {
+        const auto it = table.find({env, told[i].get()});
         if (--it->second.holders == 0) {
           change -= it->second.told;
           table.erase(it);
         }
       }
-      told = std::move(now);
-      if (told != nullptr) {
-        GitSharedTold & entry = table.try_emplace({env, told.get()}, GitSharedTold{.held = told}).first->second;
+      told[i] = now[i];
+      if (told[i] != nullptr) {
+        GitSharedTold & entry = table.try_emplace({env, told[i].get()}, GitSharedTold{.held = told[i]}).first->second;
         ++entry.holders;
         settle(entry);
       }
@@ -71,16 +75,31 @@ namespace fast_fs_hash {
     }
   }
 
+  /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange) and in what the
+   *  shared states it reads keep. */
+  inline void git_report_held_(Napi::Env env, GitRepository & repository) {
+    git_report_shared_(env, repository.toldShared, repository.sharedHeld(), repository.heldChange());
+  }
+
   /** A JS object's or a call's reference to a repository; null once let go (gitRepositoryDispose). */
   using GitRepositoryHandle = std::shared_ptr<GitRepository>;
 
   /** Lets `held` go, on the JS thread, which alone copies and drops a repository's references (a worker's on the pool
-   *  only use it): JS is told of what it keeps, all given back where this was the last. */
+   *  only use it): JS is told of what it keeps, all given back where this was the last, once what it alone held of the
+   *  shared states (records a clear() unpublished) is freed with it. */
   inline void git_release_(Napi::Env env, GitRepositoryHandle & held) {
-    if (held != nullptr) {
-      git_report_held_(env, *held, held.use_count() == 1);
-      held.reset();
+    if (held == nullptr) {
+      return;
     }
+    if (held.use_count() > 1) {
+      git_report_held_(env, *held);
+      held.reset();
+      return;
+    }
+    const int64_t change = held->heldChange(true);
+    GitSharedHeld told = std::exchange(held->toldShared, GitSharedHeld{});
+    held.reset();
+    git_report_shared_(env, told, GitSharedHeld{}, change);
   }
 
   /** A JS handle holding its own reference to `repository`, let go by gitRepositoryDispose or its finalizer. */

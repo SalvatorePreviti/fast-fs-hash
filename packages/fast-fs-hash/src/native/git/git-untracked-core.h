@@ -710,7 +710,8 @@ namespace fast_fs_hash {
       GitIndexTable index;  // its names are read until the walk ends
       GitIndexObjects objects(this->repository_, settings);
       if (
-        path.empty() || !index.read(this->repository_.index(path), settings->place->gitDir, settings->oidSize()) ||
+        path.empty() ||
+        !index.read(this->repository_.index(*settings, path), settings->place->gitDir, settings->oidSize()) ||
         !objects.expand(index, GitFoldersOnDisk{settings->top})
       ) {
         return false;

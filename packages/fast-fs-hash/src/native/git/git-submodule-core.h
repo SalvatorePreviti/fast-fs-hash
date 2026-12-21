@@ -251,7 +251,8 @@ namespace fast_fs_hash {
     };
     const std::string indexPath = repository.indexFile(*settings);
     if (
-      indexPath.empty() || !index.read(repository.index(indexPath), settings->place->gitDir, settings->oidSize(), keep)
+      indexPath.empty() ||
+      !index.read(repository.index(*settings, indexPath), settings->place->gitDir, settings->oidSize(), keep)
     ) {
       return;
     }
