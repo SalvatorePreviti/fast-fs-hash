@@ -634,8 +634,13 @@ namespace fast_fs_hash {
       } else if (!this->discover_(place, root)) {
         return nullptr;
       }
-      const std::string found =
-        this->env.gitDir || place.treeless ? place.root : place.top;  // where git reads the format
+      // Where git reads a relative GIT_COMMON_DIR's format: the folder asked under GIT_DIR, else the folder it goes to
+      // once found (setup.c), the git directory found as a bare one or the folder of the .git
+      const bool commonMoves = this->env.commonDir && !git_absolute_(*this->env.commonDir);
+      std::string formatAt;
+      if (commonMoves) [[unlikely]] {
+        formatAt = this->env.gitDir ? place.root : place.treeless ? place.gitDir : place.top;
+      }
       if (this->env.workTree) {
         place.top = topAt_(inRoot_(place, *this->env.workTree), place.reads, place.gone);
         place.named = true;
@@ -643,8 +648,8 @@ namespace fast_fs_hash {
           return nullptr;
         }
       }
-      if (this->env.commonDir && !git_absolute_(*this->env.commonDir)) [[unlikely]] {
-        this->settle_(place, found);
+      if (commonMoves) [[unlikely]] {
+        this->settle_(place, formatAt);
       }
       if (!this->revalidate) {
         place.head.clear();  // a ref: read at each call
@@ -653,7 +658,8 @@ namespace fast_fs_hash {
     }
 
     /** A relative GIT_COMMON_DIR as git reads it at each step: whether it names a repository from the folder asked
-     *  (at_), the format from `format`, where it reads that, and the rest from the folder it is in once started. */
+     *  (at_), the format from `format`, the folder git goes to once it found one, and the rest from the folder it is in
+     *  once started: the top that holds the folder asked, else that one, inside a git directory too. */
     void settle_(GitPlace & place, const std::string & format) const {
       GitReads & reads = place.reads;
       place.format = this->commonFrom_(place, format, reads);

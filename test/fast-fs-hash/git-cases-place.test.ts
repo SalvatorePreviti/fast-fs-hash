@@ -1027,12 +1027,36 @@ describe("GitRepository where the environment names another repository's parts",
       expect(await expectAll(`${own}/d`, own, asked)).toContain("refs/heads/only-0");
       expect(valuesOf(await cases.configEntries(`${own}/d`, false, asked), "by.name")).toEqual(["1"]);
     }
-    const inside = `${own}/.git/info`; // no move: all from there
+    // Inside the git directory git reads the format from it, where it goes once found, and the rest from where it is
+    const inside = `${own}/.git/info`;
     const repository = cases.repository(inside, env);
     expect(valuesOf(repository.configSync(), "by.name")).toEqual(["1"]);
     expect(repository.configSync()).toEqual(await cases.configEntries(inside, false, env));
     const log = await cases.ask(inside, ["log", "--format=%H"], env);
     expect(repository.logSync()).toEqual(log && log.toString().split("\n").slice(0, -1));
+    const refused = cases.repo(FILES);
+    cases.git(refused, "config", "extensions.future", "1");
+    cases.git(refused, "config", "core.repositoryFormatVersion", "1");
+    for (const [byFormat, byConfig, answers] of [
+      [`${refused}/.git`, `${other}/.git`, false],
+      [`${other}/.git`, `${refused}/.git`, true],
+    ] as const) {
+      rmSync(`${own}/.git/info/c`);
+      symlinkSync(byConfig, `${own}/.git/info/c`);
+      symlinkSync(byFormat, `${own}/.git/c`);
+      const asked = cases.repository(inside, env);
+      const said = await cases.ask(inside, ["log", "--format=%H"], env);
+      expect(said === null, byFormat).toBe(!answers);
+      expect(asked.logSync(), byFormat).toEqual(said && said.toString().split("\n").slice(0, -1));
+      const shown = await cases.ask(inside, ["rev-parse", "--git-common-dir"], env);
+      expect(asked.infoSync() === null, byFormat).toBe(shown === null);
+      if (answers) {
+        expect(asked.configSync()).toEqual(await cases.configEntries(inside, false, env));
+      }
+      rmSync(`${own}/.git/c`);
+    }
+    rmSync(`${own}/.git/info/c`);
+    symlinkSync(`${other}/.git`, `${own}/.git/info/c`);
     // the format: from the folder of the .git found, or from the folder asked where GIT_DIR names it
     cases.puts(own, {
       ".git/config": `${readFileSync(`${own}/.git/config`, "utf8")}[extensions]\n\tfuture = 1\n`,
