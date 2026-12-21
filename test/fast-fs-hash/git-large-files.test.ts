@@ -32,16 +32,19 @@ const digest = (bytes: Buffer | null) =>
   bytes && { hash: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
 
 describe("GitRepository over files past 512 MiB, as git", { timeout: 60_000 }, () => {
-  it("lists a tree and the changes of two trees past 512 MiB", async () => {
+  it("lists a tree and the changes of two trees past 512 MiB, raw and counted", async () => {
     const dir = cases.init();
     const [from, to] = [doubling(dir, "x\n"), doubling(dir, "y\n")];
     const listed = await hashGit(dir, ["ls-tree", "--full-tree", "-z", "-r", to], cases.env);
     expect(listed.bytes).toBeGreaterThan(512 * MiB);
     expect(digest(await cases.repository(dir).tree(to, { recursive: true }))).toEqual(listed);
-    const options = { from, to, format: "raw" } as const;
-    const changed = await hashGit(dir, diffArgs(options), cases.env);
-    expect(changed.bytes).toBeGreaterThan(512 * MiB);
-    expect(digest(await cases.repository(dir).diff(options))).toEqual(changed);
+    for (const format of ["raw", "numstat"] as const) {
+      // raw streams the changes to the answer; numstat collects them first, then counts their lines
+      const options = { from, to, format };
+      const changed = await hashGit(dir, diffArgs(options), cases.env);
+      expect(changed.bytes, format).toBeGreaterThan(512 * MiB);
+      expect(digest(await cases.repository(dir).diff(options)), format).toEqual(changed);
+    }
   });
 
   it("counts the lines of files past 512 MiB under a diff attribute, and takes them for binary without one", async () => {
