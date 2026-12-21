@@ -1212,17 +1212,17 @@ namespace fast_fs_hash {
      *  (ruleDirs_), is judged again under its new rules (refilter_), whose own events go round again. Every batch a
      *  backend hands the core passes here, on the thread that owns known_. */
     void refilterRuleChanges_(std::vector<RawEvent> & out) {
-      GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
+      GitWatchTrees * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
       if ((git == nullptr) || !this->treeRoots_) [[likely]] {
         return;
       }
       std::vector<std::string> dirs;  // allocates only when some folder's rules changed
-      std::vector<GitIgnoreCache::MovedTop> moved;  // the work trees started or ended, whichever thread saw it
+      std::vector<GitWatchTrees::MovedTop> moved;  // the work trees started or ended, whichever thread saw it
       for (size_t from = 0, cut = 0;; from = cut) {
         cut = out.size();
         git_forget_changed(*git, out, from, *this->treeRoots_, &dirs);
         if (git->topsMoved()) [[unlikely]] {
-          for (GitIgnoreCache::MovedTop & top : git->takeMovedTops()) {
+          for (GitWatchTrees::MovedTop & top : git->takeMovedTops()) {
             this->ruledFolder_(top.below.size() > 1 ? top.below.substr(0, top.below.size() - 1) : top.below, dirs);
             moved.push_back(std::move(top));
           }
@@ -1248,7 +1248,7 @@ namespace fast_fs_hash {
       if (path.size() < NAME || path.compare(path.size() - NAME, NAME, "/.git") != 0) [[likely]] {
         return;
       }
-      GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
+      GitWatchTrees * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
       if (git != nullptr) {
         const std::string folder(path, 0, watch_parent_folder_len(path));  // `/` keeps its slash, as walks spell it
         this->gitFolderSeen_(*git, folder, git_exists_(path));
@@ -1259,7 +1259,7 @@ namespace fast_fs_hash {
      *  backends' walks note it as they list its folder, PollWalkBases::listed). */
     void noteIgnoredEntry_(const std::string & child) {
       static constexpr size_t NAME = sizeof("/.gitignore") - 1;
-      GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
+      GitWatchTrees * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
       if ((git != nullptr) && child.size() >= NAME && child.compare(child.size() - NAME, NAME, "/.gitignore") == 0)
         [[unlikely]] {
         git->noteGitignoreUnwatched(child.substr(0, watch_parent_folder_len(child)));  // `/` keeps its slash
@@ -1268,13 +1268,13 @@ namespace fast_fs_hash {
 
     /** A listing of `folder`, a watched tree folder, showed `.git` or not (kqueue's rescan). */
     void gitFolderListed_(const std::string & folder, bool hasGit) {
-      GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
+      GitWatchTrees * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
       if (git != nullptr) {
         this->gitFolderSeen_(*git, folder, hasGit);
       }
     }
 
-    void gitFolderSeen_(GitIgnoreCache & git, const std::string & folder, bool hasGit) {
+    void gitFolderSeen_(GitWatchTrees & git, const std::string & folder, bool hasGit) {
       // A listed file's folder outside the trees rescans its listed files only: no rule acts there.
       if (!this->treeRoots_ || this->ignored_(folder, true)) {
         return;
@@ -1282,10 +1282,10 @@ namespace fast_fs_hash {
       git.topSeen(folder, hasGit);  // a flip queues the folder (takeMovedTops), judged again at the hand-off
     }
 
-    /** At the root check, before its hand-off: the rule files no tree event reaches (GitIgnoreCache::checkRuleFiles);
+    /** At the root check, before its hand-off: the rule files no tree event reaches (GitWatchTrees::checkRuleFiles);
      *  each folder a changed one judged is judged again there: itself in a tree, else the roots below it. */
     void checkRuleFiles_() {
-      GitIgnoreCache * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
+      GitWatchTrees * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
       if ((git == nullptr) || !this->treeRoots_) [[likely]] {
         return;  // with no tree too: the work trees of the listed files' folders (waitForGit, gitState)
       }

@@ -352,7 +352,7 @@ namespace fast_fs_hash {
     bool fold;
   };
 
-  class GitIgnoreCache;
+  class GitWatchTrees;
 
   /** IgnoreSet::depth when no limit is set. */
   static constexpr uint32_t WATCH_NO_DEPTH = UINT32_MAX;
@@ -378,7 +378,7 @@ namespace fast_fs_hash {
     uint32_t depth = WATCH_NO_DEPTH;  // folders below the innermost root kept, final as finalRules
     IgnoreRules userRules;  // ignoreRules: the innermost root's match first
     IgnoreRules defaultRules;  // node_modules: only where no rule above matched, outside every work tree
-    std::shared_ptr<GitIgnoreCache> git;  // git's files, between userRules and defaultRules; null: not read
+    std::shared_ptr<GitWatchTrees> git;  // git's files, between userRules and defaultRules; null: not read
 
     void copyRulesFrom(const IgnoreSet & other) {
       this->finalRules = other.finalRules;

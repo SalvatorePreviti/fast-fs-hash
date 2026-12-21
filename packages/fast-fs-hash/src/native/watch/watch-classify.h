@@ -25,12 +25,12 @@ namespace fast_fs_hash {
    *  it: its git answer moved, though the file did not; one created in the same batch stays a create. These updates
    *  and each delete there in `out` are marked topMoved. */
   inline void watch_report_moved_tops(
-    const std::vector<GitIgnoreCache::MovedTop> & tops,
+    const std::vector<GitWatchTrees::MovedTop> & tops,
     const std::unordered_map<std::string, FileMeta> & files,
     const std::vector<std::string> & treeRoots,
     std::vector<RawEvent> & out
   ) {
-    for (const GitIgnoreCache::MovedTop & moved : tops) {
+    for (const GitWatchTrees::MovedTop & moved : tops) {
       const auto under = [&](const std::string & path) {
         return path.starts_with(moved.below) && std::ranges::none_of(moved.deeper, [&](const std::string & top) {
                  return path.starts_with(top);

@@ -1095,15 +1095,23 @@ namespace fast_fs_hash {
     /** Whether every question has the same answer now. Never after a file as young as its read, which a write may
      *  follow within the file system's tick: its stamp would not tell. */
     bool hold() const {
-      GitFileStamp stamp;
-      std::string text;
-      return std::ranges::all_of(this->asked_, [&](const Asked & asked) {
-        if (!this->aged_(asked.stamp)) {
-          return false;
-        }
-        answerNow_(asked.question, asked.path, stamp, text);
-        return stamp == asked.stamp && stamp.ctime == asked.stamp.ctime && text == asked.text;
-      });
+      return std::ranges::all_of(
+               this->asked_,
+               [this](const Asked & asked) {
+                 return this->aged_(asked.stamp);
+               }
+             ) &&
+        this->same_(true, {});
+    }
+
+    /** Whether every question has the same answer now, a file as young as its read too, a stamp by its == (a mode
+     *  alone changes no rule): for what an event or a later check tells again. `ownSkipped`: a tree's own file
+     *  (took(path, true)) taken as the same, its events reporting it. */
+    bool same(std::string_view ownSkipped = {}) const { return this->same_(false, ownSkipped); }
+
+    /** Notes the file `path` read elsewhere (from a folder's descriptor) as read() would, with its `stamp`. */
+    void took(const std::string & path, bool noFollow, const GitFileStamp & stamp) {
+      this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp = stamp;
     }
 
     /** Adds the files asked for to `out`, in order, as git_stamp_ stamps them, or git_stat_stamp_ what stat() found no
@@ -1125,6 +1133,18 @@ namespace fast_fs_hash {
       GitFileStamp stamp;
       std::string text;
     };
+
+    bool same_(bool ctime, std::string_view ownSkipped) const {
+      GitFileStamp stamp;
+      std::string text;
+      return std::ranges::all_of(this->asked_, [&](const Asked & asked) {
+        if (asked.question == Question::OWN_FILE && !ownSkipped.empty() && asked.path == ownSkipped) {
+          return true;
+        }
+        answerNow_(asked.question, asked.path, stamp, text);
+        return stamp == asked.stamp && (!ctime || stamp.ctime == asked.stamp.ctime) && text == asked.text;
+      });
+    }
 
     /** The place of a new question's answer: one after the entry() of the same path, or a stat() that found a regular
      *  file there, takes that one's. */
