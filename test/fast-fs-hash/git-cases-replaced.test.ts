@@ -714,6 +714,23 @@ describe.each(FORMATS)("GitRepository where other files tell a commit's parents,
     }
   });
 
+  it("passes over a grafted commit whose graft parent git read first as a blob, as git's parse fails there", async () => {
+    const repo = made(init);
+    const { dir, ids, other } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string | readonly string[], not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", ...[from].flat(), `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${String(from)} ^${not}`).toEqual(git);
+      return git;
+    };
+    const blob = cases.blob(dir, "no commit\n");
+    cases.puts(dir, { ".git/info/grafts": `${ids[2]} ${blob} ${ids[0]}\n` });
+    expect(await log("HEAD", ids[0]!)).toBeNull();
+    expect(await log(other, "HEAD")).toEqual([other]);
+    expect(await log([blob, other], "HEAD")).toEqual([other, ids[0]]);
+  });
+
   it("reads GIT_GRAFT_FILE and GIT_SHALLOW_FILE from where git runs, in place of the repository's own", async () => {
     const repo = made(init);
     const { dir, ids } = repo;
@@ -764,5 +781,156 @@ describe.each(FORMATS)("GitRepository where other files tell a commit's parents,
       const { log, read } = await expectAnswers(repo, ["HEAD:a"]);
       expect([log, read], JSON.stringify(text)).toEqual([count, ["blob a3\n"]]);
     }
+  });
+});
+
+describe.each(FORMATS)("GitRepository's walks past the commit where they are settled, %s", (_name, init) => {
+  /** Each pair's merge-base --all and --is-ancestor, git's and ours; null where git fails. */
+  const expectPairs = async (dir: string, pairs: readonly (readonly [string, string])[]) => {
+    const repository = cases.repository(dir);
+    const rows = await Promise.all(
+      pairs.map(async ([left, right]) => {
+        const bases = await cases.ask(dir, ["merge-base", "--all", left, right]);
+        const code = askGitSync(dir, ["merge-base", "--is-ancestor", left, right], { env: cases.env }).code;
+        return {
+          pair: `${left} ${right}`,
+          git: {
+            bases: bases?.toString().split("\n").filter(Boolean) ?? null,
+            is: code === 0 ? true : code === 1 ? false : null,
+          },
+          ours: { bases: repository.mergeBasesSync(left, right), is: repository.isAncestorSync(left, right) },
+        };
+      }),
+    );
+    for (const { pair, git, ours } of rows) {
+      expect(ours, pair).toEqual(git);
+    }
+    return rows.map((row) => row.git);
+  };
+
+  it("fail where git reads the parents of a common commit it has yet to take", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    expect(
+      await expectPairs(dir, [
+        ["HEAD", "v1"],
+        [ids[2]!, "HEAD"],
+        [ids[2]!, ids[2]!],
+        ["HEAD", "HEAD"],
+        ["v1", "other"],
+      ]),
+    ).toEqual([
+      { bases: null, is: null },
+      { bases: null, is: null },
+      { bases: [ids[2]], is: null },
+      { bases: [ids[3]], is: true },
+      { bases: null, is: null },
+    ]);
+  });
+
+  it("pass over a parent that is no commit below the merge bases, as git's walk of what is uninteresting does", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const counts = async (left: string, right: string) => {
+      const said = await cases.ask(dir, ["rev-list", "--left-right", "--count", `${left}...${right}`]);
+      const [ahead, behind] = said?.toString().trim().split("\t").map(Number) ?? [];
+      const git = said && { ahead, behind };
+      expect(repository.aheadBehindSync(left, right), `${left}...${right}`).toEqual(git);
+      return git;
+    };
+    replace(repo, ids[0]!, cases.blob(dir, "no commit\n"));
+    expect(await counts("HEAD", "HEAD~1")).toEqual({ ahead: 1, behind: 0 });
+    expect(await counts("HEAD~1", "HEAD~1")).toEqual({ ahead: 0, behind: 0 });
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    expect(await counts("HEAD", "v1")).toBeNull();
+  });
+
+  it("take a commit uninteresting before reading its parents, where git knows it so first", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string, not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", from, `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${from} ^${not}`).toEqual(git);
+      return git;
+    };
+    // ids[0] <- p <- x <- c <- d <- b, and x <- a, all of one date: git takes a before c knows x uninteresting
+    const child = (parent: string, message: string) =>
+      cases.git(dir, "commit-tree", `${ids[0]}^{tree}`, "-p", parent, "-m", message);
+    const p = child(ids[0]!, "p");
+    const x = child(p, "x");
+    const c = child(x, "c");
+    const b = child(child(c, "d"), "b");
+    const a = child(x, "a");
+    replace(repo, p, cases.blob(dir, "no commit\n"));
+    expect(await log(a, b)).toBeNull();
+    expect(await log(a, c)).toEqual([a]);
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    expect(await log(ids[2]!, "HEAD")).toEqual([]);
+    expect(await log("HEAD", ids[2]!)).toEqual([ids[3]]);
+    expect(await log("HEAD", "other")).toBeNull();
+    replace(repo, ids[0]!, cases.blob(dir, "no commit\n"));
+    cases.git(dir, "update-ref", "-d", `refs/replace/${ids[1]}`);
+    expect(await log("HEAD", "other")).toBeNull();
+  });
+
+  it("fail at a commit whose parent git read first as another type", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const tree = `${ids[0]}^{tree}`;
+    const merge = cases.git(dir, "commit-tree", tree, "-p", ids[1]!, "-p", ids[0]!, "-m", "merge");
+    const top = cases.git(dir, "commit-tree", tree, "-p", merge, "-m", "top");
+    cases.git(dir, "update-ref", "refs/heads/top", top);
+    cases.git(dir, "update-ref", "refs/heads/a-blob", ids[1]!);
+    cases.git(dir, "update-ref", "refs/heads/z", ids[0]!);
+    cases.git(dir, "update-ref", "refs/heads/m", merge);
+    cases.git(dir, "tag", "-a", "-m", "t", "t-merge", merge);
+    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    const merged = async (revision: string) => {
+      const said = await cases.ask(dir, ["for-each-ref", "--format=%(refname)", `--merged=${revision}`, "refs/heads/"]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(
+        repository.mergedIntoSync(revision, { prefix: "refs/heads/" })?.map((ref) => ref.name) ?? null,
+        revision,
+      ).toEqual(git);
+      return git;
+    };
+    const log = async (from: string | readonly string[], not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", ...[from].flat(), `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${String(from)} ^${not}`).toEqual(git);
+      return git;
+    };
+    expect(await merged("top")).toEqual(["refs/heads/top"]);
+    expect(await merged(merge)).toEqual(["refs/heads/m", "refs/heads/z"]);
+    expect(await log("a-blob", merge)).toBeNull();
+    expect(await log(["a-blob^{blob}", "z"], "top")).toEqual([ids[0]]);
+    expect(await log("z", "top")).toEqual([]);
+    expect(await log(["a-blob", "z"], "t-merge")).toEqual([ids[0]]);
+    expect(await log(["a-blob", "z"], merge)).toBeNull();
+    expect(await log(merge, "a-blob")).toBeNull();
+  });
+
+  it("fail at a commit whose parent git read first as a blob, in a store that replaces nothing", async () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const repository = cases.repository(dir);
+    const log = async (from: string | readonly string[], not: string) => {
+      const said = await cases.ask(dir, ["log", "--format=%H", ...[from].flat(), `^${not}`]);
+      const git = said?.toString().split("\n").filter(Boolean) ?? null;
+      expect(repository.logSync({ from, not }), `${String(from)} ^${not}`).toEqual(git);
+      return git;
+    };
+    const blob = cases.blob(dir, "no commit\n");
+    const tree = cases.git(dir, "rev-parse", `${ids[0]}^{tree}`);
+    const who = "a <a@a> 1700000000 +0000";
+    const text = `tree ${tree}\nparent ${blob}\nauthor ${who}\ncommitter ${who}\n\nc\n`;
+    const c = cases.gitIn(dir, text, "hash-object", "-t", "commit", "--literally", "-w", "--stdin");
+    expect(await log(ids[1]!, c)).toEqual([ids[1], ids[0]]);
+    expect(await log([blob, ids[1]!], c)).toBeNull();
   });
 });
