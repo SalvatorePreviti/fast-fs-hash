@@ -151,7 +151,8 @@ describe("GitRepository, a file changed while it is read", () => {
     cases.puts(dir, texts);
     const before = await cases.expectDiff(dir, { format: "numstat" });
     const whole = took(() => repository.diffSync({ format: "numstat" }));
-    // Each is looked at, then read once all are: a change between the two, or within the read, is told by its stat
+    // Each is looked at, then read once all are. Told as a change: another size at the read than at the look, and past
+    // 64 KiB any change of its stat within the read; one rewritten between the two in its size is counted as it then is
     for (const [name, parts] of [
       ["a", [0.1, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.7]],
       ["big", [0.1, 0.35, 0.45]],
@@ -188,4 +189,22 @@ describe("GitRepository, a file changed while it is read", () => {
     expect(existsSync(`${dir}/.git/go`), "the change is still to come").toBe(false);
     expect(await cases.expectDiff(dir, { format: "numstat" })).toBe(counts);
   });
+
+  // git, which read e empty for its id, prints that id and counts no line: here too both are of one content
+  it.skipIf(process.platform === "win32")(
+    "diff() shows the id of the content it counts, of an empty added file filled since it was named",
+    () => {
+      const dir = cases.repo({ old: "1\n2\n3\n", ".gitattributes": "*.x filter=x\n" });
+      const fills = "if [ -e .git/go ]; then rm .git/go; printf '1\\n2\\n' >e; fi; cat";
+      cases.git(dir, "config", "filter.x.clean", fills);
+      cases.puts(dir, { e: "", "z.x": "z\n" });
+      cases.git(dir, "add", "--intent-to-add", "e", "z.x");
+      unlinkSync(`${dir}/old`);
+      cases.puts(dir, { ".git/go": "" });
+      const text = cases.repository(dir).diffSync({ format: "raw-numstat", renames: true })?.toString();
+      expect(existsSync(`${dir}/.git/go`), "the change is still to come").toBe(false);
+      expect(text).toContain(` ${cases.git(dir, "hash-object", "e")} A\0e\0`);
+      expect(text).toContain("\x002\t0\te\0");
+    },
+  );
 });

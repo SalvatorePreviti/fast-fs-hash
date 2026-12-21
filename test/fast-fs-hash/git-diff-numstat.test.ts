@@ -4,6 +4,7 @@ import {
   lutimesSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -1034,6 +1035,32 @@ describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open w
       expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe(staged);
       expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("M\0a\0");
       expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull(); // git cannot hash it to count it
+    });
+  });
+
+  it.each([
+    ["beside a file a program converts", []],
+    ["before a program is asked of an added file", ["z.x"]],
+  ])("fails the count at once, %s: no program starts again, nor one git starts none of", async (_, added) => {
+    const files = { ".gitattributes": "*.x filter=x\n", a: "1\n", "f.x": "1\n" };
+    const made = (dir: string) => {
+      cases.git(dir, "config", "filter.x.clean", "echo %f >>.git/started; cat");
+      cases.puts(dir, { a: "one\n", "f.x": "two\n", ...Object.fromEntries(added.map((name) => [name, "z\n"])) });
+      if (added.length > 0) {
+        cases.git(dir, "add", "--intent-to-add", ...added);
+      }
+      rmSync(join(dir, ".git/started"), { force: true });
+    };
+    await locked(files, made, async (dir) => {
+      const started = () => {
+        const names = readFileSync(join(dir, ".git/started"), "utf8");
+        rmSync(join(dir, ".git/started"));
+        return names;
+      };
+      expect(cases.repository(dir).diffSync({ format: "numstat" })).toBeNull();
+      expect(started()).toBe("f.x\n");
+      expect(await cases.ask(dir, ["diff", "--numstat", "-z"])).toBeNull();
+      expect(started()).toBe("f.x\n");
     });
   });
 

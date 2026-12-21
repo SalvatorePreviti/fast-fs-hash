@@ -819,9 +819,12 @@ namespace fast_fs_hash {
       }
     }
 
+    /** How git converts the file `path` of stat `st`: what blob(), hashFails() and converts() take as `by`. */
+    GitConversion conversion(const std::string & path, const GitWorkStat & st) { return this->conversion_(path, st); }
+
     /** The blob git makes of the file `path`, of stat `st`; false where only git can tell, or where `moved`. */
-    bool blob(const std::string & path, const GitWorkStat & st, Blob & out) {
-      return this->blob_(path, st, this->conversion_(path, st), nullptr, out);
+    bool blob(const std::string & path, const GitWorkStat & st, const GitConversion & by, Blob & out) {
+      return this->blob_(path, st, by, nullptr, out);
     }
 
     /** blob(), of the file `path` as git reads it once its filter's program gave up: as it is, but for the rest of
@@ -840,11 +843,9 @@ namespace fast_fs_hash {
       return this->blob_(path, st, by, nullptr, out);
     }
 
-    /** Whether git fails where it hashes the file `path` of stat `st` (index_fd), on a core.bigFileThreshold it cannot
-     *  read. */
-    bool hashFails(const std::string & path, const GitWorkStat & st) {
-      return this->hashFails_(st, this->conversion_(path, st));
-    }
+    /** Whether git fails where it hashes the file of stat `st` (index_fd): on a core.bigFileThreshold it cannot read.
+     */
+    bool hashFails(const GitWorkStat & st, const GitConversion & by) const noexcept { return this->hashFails_(st, by); }
 
     /** Whether git's refresh_index fails at the file `path` of `entry` (stage 0, no submodule's, checked): it hashes
      *  a regular file whose stat moved but for its size, or is racy (ie_modified, ce_compare_data), on a
@@ -866,8 +867,7 @@ namespace fast_fs_hash {
     }
 
     /** Whether git may change what it reads of a regular file (would_convert_to_git); none where only git can tell. */
-    std::optional<bool> converts(const std::string & path, const GitWorkStat & st) {
-      const GitConversion by = this->conversion_(path, st);
+    static std::optional<bool> converts(const GitConversion & by) {
       return by.told ? std::optional(!by.linesOnly() || by.lines != GitLineEnds::KEPT) : std::nullopt;
     }
 
@@ -899,7 +899,7 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      const std::optional<bool> converts = this->converts(path, st);
+      const std::optional<bool> converts = GitEntryJudge::converts(this->conversion_(path, st));
       if (!converts || *converts) {
         return converts ? std::optional(false) : std::nullopt;
       }
