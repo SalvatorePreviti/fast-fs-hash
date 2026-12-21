@@ -791,7 +791,7 @@ describe("GitRepository where the environment names another repository's parts",
       ask("log", "--format=%H"),
       cases.expectIgnored(root, pathsIn(top), env),
       cases.expectAttributes(top, NAMES.slice(1), "k", env),
-      cases.expectForms(root, {}, [{ format: "raw" }, { format: "numstat" }], { env }),
+      cases.expectForms(top, {}, [{ format: "raw" }, { format: "numstat" }], { root, env }),
       cases.expectUntracked(top, undefined, { env }),
       cases.expectTracked(top, {}, { env }),
       cases.expectChanges(root, undefined, { env }),
@@ -913,7 +913,11 @@ describe("GitRepository where the environment names another repository's parts",
       );
       await Promise.all(
         asks.map(async ({ root, folder, common }) => {
-          const env = { ...cases.env, GIT_REFERENCE_BACKEND: `${format}://${folder}`, GIT_COMMON_DIR: common };
+          const env = {
+            ...cases.env,
+            GIT_REFERENCE_BACKEND: `${format}://${folder}`,
+            GIT_COMMON_DIR: common,
+          };
           const [trees] = await Promise.all([
             cases.expectWorktrees(root, env),
             cases.expectRefs(root, ["HEAD", `worktrees/${name}/HEAD`, "main-worktree/HEAD"], [], env),
@@ -974,14 +978,41 @@ describe("GitRepository where the environment names another repository's parts",
     cases.puts(own, { ".git/config.worktree": "[core]\n\tworktree = ../..\n" }); // git goes there, from own
     expect((await cases.ask(own, ["config", "--list", "--name-only"], relative))?.toString()).toBe("core.worktree\n");
     expect(await cases.ask(own, ["log"], relative)).toBeNull();
+    // git goes to the top and reads GIT_COMMON_DIR again from there: no repository, its config.worktree alone
     const strayed = cases.repository(own, relative);
-    expect([strayed.configSync(), strayed.logSync(), strayed.changesSync(), strayed.diffSync()]).toEqual([
-      null,
-      null,
-      null,
-      null,
-    ]);
-    expect([strayed.worktreesSync(), strayed.refListSync(), strayed.infoSync()]).toEqual([null, null, null]);
+    expect(strayed.configSync()).toEqual(await cases.configEntries(own, false, relative));
+    expect([strayed.logSync(), strayed.changesSync(), strayed.diffSync()]).toEqual([null, null, null]);
+    expect(strayed.refListSync()).toEqual(await cases.refList(own, "", relative));
+    const shown = await cases.ask(own, ["rev-parse", "--show-toplevel"], relative);
+    expect(strayed.infoSync()?.top).toBe(shown?.toString().trimEnd());
+  });
+
+  it.skipIf(isWindows)("reads a relative GIT_COMMON_DIR from the folder git is in at each step", async () => {
+    const { own, other } = pair();
+    symlinkSync(`${own}/.git`, `${own}/d/c`); // a repository from the folder asked, so git takes it
+    symlinkSync(`${other}/.git`, `${own}/c`); // the one git reads from the top it goes to
+    symlinkSync(`${other}/.git`, `${own}/.git/info/c`);
+    const env = { ...cases.env, GIT_COMMON_DIR: "c" };
+    const named = { ...env, GIT_DIR: `${own}/.git`, GIT_WORK_TREE: own };
+    for (const asked of [env, named]) {
+      expect(await expectAll(`${own}/d`, own, asked)).toContain("refs/heads/only-0");
+      expect(valuesOf(await cases.configEntries(`${own}/d`, false, asked), "by.name")).toEqual(["1"]);
+    }
+    const inside = `${own}/.git/info`; // no move: all from there
+    const repository = cases.repository(inside, env);
+    expect(valuesOf(repository.configSync(), "by.name")).toEqual(["1"]);
+    expect(repository.configSync()).toEqual(await cases.configEntries(inside, false, env));
+    const log = await cases.ask(inside, ["log", "--format=%H"], env);
+    expect(repository.logSync()).toEqual(log && log.toString().split("\n").slice(0, -1));
+    // the format: from the folder of the .git found, or from the folder asked where GIT_DIR names it
+    cases.puts(own, {
+      ".git/config": `${readFileSync(`${own}/.git/config`, "utf8")}[extensions]\n\tfuture = 1\n`,
+    });
+    cases.git(own, "config", "core.repositoryFormatVersion", "1");
+    expect(await expectAll(`${own}/d`, own, env)).toContain("refs/heads/only-0");
+    const dies = cases.repository(`${own}/d`, named);
+    const shown = await cases.ask(`${own}/d`, ["rev-parse", "--show-toplevel"], named);
+    expect([shown, dies.infoSync(), dies.logSync(), dies.configSync()]).toEqual([null, null, null, null]);
   });
 
   it("takes neither of them where commondir names the git directory itself", async () => {
