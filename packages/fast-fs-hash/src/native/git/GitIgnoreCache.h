@@ -75,20 +75,6 @@ namespace fast_fs_hash {
     return file;
   }
 
-  /** Whether the folder `path` lies on another volume than its parent, by st_dev as git compares them (setup.c
-   *  setup_git_directory_gently_1); false where either is not there, and on Windows, where git compares none. */
-  inline bool git_crosses_volume_([[maybe_unused]] const std::string & path) {
-#ifdef _WIN32
-    return false;
-#else
-    struct stat st;
-    struct stat parent;
-    const size_t up = watch_parent_folder_len(path);
-    return up != 0 && ::stat(path.c_str(), &st) == 0 && ::stat(path.substr(0, up).c_str(), &parent) == 0 &&
-      st.st_dev != parent.st_dev;
-#endif
-  }
-
   /** Whether git, started in `root`, goes into the work tree `top` it found there or above (git_safe_repository_). */
   inline bool git_takes_found_top_(const GitEnv & env, const std::string & top, const std::string & root) {
     const std::string dotGit = watch_child_path(top, ".git");
@@ -235,16 +221,10 @@ namespace fast_fs_hash {
     /** `xdgGit`: git_xdg_dir_, absolute; `kept`: it outlives the call it is made for. */
     GitIgnoreCache(GitEnv env, std::string xdgGit, bool kept) :
       kept_(kept),
-#ifdef _WIN32
-      volumes_(false),
-#else
-      volumes_(kept && env.acrossFilesystem == false),
-#endif
       rootTops_(env),
       env_(std::move(env)),
       xdgGit_(std::move(xdgGit)),
-      defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {
-    }
+      defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
     /** The work trees git finds holding `roots`, sorted, one per work tree (GitRootTrees). */
     std::vector<std::string> workTreeTops(const std::vector<std::string> & roots) {
@@ -301,25 +281,6 @@ namespace fast_fs_hash {
         this->noteMoved_(folder);
       }
       return hasGit;
-    }
-
-    /** Whether git started in a folder below a root stops where the folder's parent lies on another volume
-     *  (stopsAtLocked_): a kept cache whose git does not cross filesystems; never on Windows, as git there. */
-    bool stopsAtVolumes() const noexcept { return this->volumes_; }
-
-    /** A walk listed `folder`, below a root, on another volume than its parent: no work tree above it holds it. Known
-     *  otherwise before (a lookup before a mount over it), the files below it moved work tree. */
-    void noteCrossing(const std::string & folder) {
-      const std::scoped_lock lk(this->mu_);
-      Folder & state = this->folders_[folder];
-      const int8_t was = state.crosses;
-      state.crosses = 1;
-      state.volume.reset();  // the covered folder's, where a lookup read it before the mount: read again
-      this->crossings_.insert(folder);
-      if (was == 0) [[unlikely]] {
-        this->id_.store(nextId_(), std::memory_order_release);
-        this->noteMoved_(folder);
-      }
     }
 
     /** Whether a work tree's top came or went, or a backend first saw one, since takeMovedTops: one load on every batch
@@ -494,8 +455,6 @@ namespace fast_fs_hash {
       const std::scoped_lock lk(this->mu_);
       const size_t start = fromLen != 0 ? fromLen : 1;  // POSIX `/`'s names start at 1 (watch_below_len)
       this->chainLocked_(path, start, start, out);  // the frames judging the start's entries
-      Folder * above = nullptr;  // the folder above the one descended into: null at the start, not read yet
-      size_t aboveLen = start;
       for (size_t i = fromLen + 1; i <= len; ++i) {
         if (i != len && path[i] != '/') {
           continue;
@@ -509,12 +468,6 @@ namespace fast_fs_hash {
         // Kept: the frames it adds for what is below it, as chainLocked_ pushes them.
         folder.assign(path, i);
         Folder & state = this->folderLocked_(folder);
-        if (this->volumes_ && state.crosses != 0 && this->stopsAtLocked_(path, i, state, aboveLen, above))
-          [[unlikely]] {
-          out.clear();  // git started there stops at its volume's edge: only a top in it frames what is below
-        }
-        above = &state;
-        aboveLen = i;
         if (state.isTop == 1) {
           this->pushTop_(folder, state, out);
         } else if (out.empty()) {
@@ -544,10 +497,10 @@ namespace fast_fs_hash {
      *  each top's git-dir and config files, the excludes files, each root's work tree (GitRootTrees::moved). What
      *  changed is read again when next needed, the folders it judged to `governed`. Whether any changed. */
     bool checkRuleFiles(const std::vector<std::string> & treeRoots, std::vector<std::string> & governed) {
-      enum class Kind : uint8_t { GITIGNORE, GIT, TOP, EXCLUDES, VOLUME };
+      enum class Kind : uint8_t { GITIGNORE, GIT, TOP, EXCLUDES };
       struct Check {
         std::string path;
-        std::string folder;  // Kind::GITIGNORE and Kind::GIT: the parent folder; Kind::TOP: the top; Kind::VOLUME: it
+        std::string folder;  // Kind::GITIGNORE and Kind::GIT: the parent folder; Kind::TOP: the top
         GitFileStamp was;  // Kind::GIT: present when a top
         Kind kind;
       };
@@ -615,20 +568,10 @@ namespace fast_fs_hash {
             Check{.path = kv.first, .folder = std::string(), .was = kv.second.stamp, .kind = Kind::EXCLUDES}
           );
         }
-        // A mount or an unmount sends no event: a volume left is seen here, one mounted by the next walk listing it.
-        for (const std::string & folder : this->crossings_) {
-          checks.push_back(Check{.path = folder, .folder = folder, .was = GitFileStamp(), .kind = Kind::VOLUME});
-        }
       }
       const GitRootTrees::Held moved = this->rootTops_.moved(held);
       std::vector<const Check *> changed;
       for (const Check & check : checks) {
-        if (check.kind == Kind::VOLUME) {
-          if (!git_crosses_volume_(check.path)) [[unlikely]] {
-            changed.push_back(&check);
-          }
-          continue;
-        }
         GitFileStamp now;
         if (check.kind == Kind::GIT) {
           now.present = git_exists_(check.path);
@@ -647,17 +590,6 @@ namespace fast_fs_hash {
       // Each change is applied only if what it compared is still what the cache holds: a read meanwhile is newer.
       bool any = this->applyMovedLocked_(moved);
       for (const Check * check : changed) {
-        if (check->kind == Kind::VOLUME) {
-          const auto it = this->folders_.find(check->folder);
-          if (it != this->folders_.end() && it->second.crosses == 1) {
-            it->second.crosses = -1;  // asked again when next needed
-            it->second.volume.reset();
-            this->crossings_.erase(check->folder);
-            this->noteMoved_(check->folder);
-            any = true;
-          }
-          continue;
-        }
         if (check->kind == Kind::EXCLUDES) {
           const auto it = this->excludesFiles_.find(check->path);
           if (it != this->excludesFiles_.end() && it->second.stamp == check->was) {
@@ -743,8 +675,6 @@ namespace fast_fs_hash {
       std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile; null: none
       TopConfig config;  // a top's
       GitStampedFiles topFiles;  // the files a top's git directory gave: `.git`, commondir, info/exclude, config...
-      int8_t crosses = -1;  // below a root: its parent lies on another volume (stopsAtLocked_); -1 not known yet
-      std::optional<uint64_t> volume;  // its st_dev, as a lookup's stat read it (POSIX)
     };
 
     struct ExcludesFile {
@@ -971,7 +901,7 @@ namespace fast_fs_hash {
         rules = readRules_(watch_child_path(folder, ".gitignore"), true, stamp);
       }
       // A folder above renamed hides both: a kept cache asks for them again when next needed.
-      if (this->kept_ && !hasGit && !stamp.present && !there_(folder, state)) {
+      if (this->kept_ && !hasGit && !stamp.present && !git_exists_(folder)) {
         return state;
       }
       if (state.isTop < 0) {
@@ -983,41 +913,6 @@ namespace fast_fs_hash {
         state.gitignoreStamp = stamp;
       }
       return state;
-    }
-
-    /** Whether `folder` is there, as git_exists_ tells, its volume kept on POSIX (stopsAtLocked_). */
-    static bool there_(const std::string & folder, Folder & state) {
-#ifdef _WIN32
-      static_cast<void>(state);
-      return git_exists_(folder);
-#else
-      struct stat st;
-      if (::stat(folder.c_str(), &st) != 0) {
-        return false;
-      }
-      state.volume = static_cast<uint64_t>(st.st_dev);
-      return true;
-#endif
-    }
-
-    /** Whether git started in `path[0, len)`, a folder below a root, stops there (setup.c GIT_DIR_HIT_MOUNT_POINT):
-     *  its parent `path[0, parentLen)` (`above` its state, null where not looked up) lies on another volume. Known
-     *  once both volumes are read; a folder not there is asked again. Only where volumes_. */
-    bool stopsAtLocked_(const char * path, size_t len, Folder & state, size_t parentLen, Folder * above) {
-      if (state.crosses < 0) [[unlikely]] {
-        Folder & up = above != nullptr ? *above : this->folders_[std::string(path, parentLen)];
-        if (
-          (!state.volume && !there_(std::string(path, len), state)) ||
-          (!up.volume && !there_(std::string(path, parentLen), up))
-        ) {
-          return false;
-        }
-        state.crosses = *state.volume != *up.volume ? 1 : 0;
-        if (state.crosses == 1) [[unlikely]] {
-          this->crossings_.emplace(path, len);
-        }
-      }
-      return state.crosses == 1;
     }
 
     /** The top of the work tree git started in `root` finds, "" for none. */
@@ -1042,7 +937,6 @@ namespace fast_fs_hash {
     void chainLocked_(const char * path, size_t len, size_t stopLen, std::vector<GitFrame> & out) {
       std::vector<size_t> ends;  // the folders from `path` up to its work tree's top
       std::string folder;
-      Folder * below = nullptr;  // the folder before, below the root: git started there may stop at its parent
       size_t topLen =
         std::string::npos;  // a kept cache, at or above the root: its work tree's top's (rootTops_), 0 none
       for (size_t end = len;;) {
@@ -1055,12 +949,6 @@ namespace fast_fs_hash {
         }
         ends.push_back(end);
         Folder & state = this->folderLocked_(folder);
-        if (
-          below != nullptr && below->crosses != 0 &&
-          this->stopsAtLocked_(path, ends[ends.size() - 2], *below, end, &state)
-        ) [[unlikely]] {
-          return;  // git started in the folder below stops at its volume's edge: no work tree above holds the path
-        }
         if (topLen != std::string::npos ? end == topLen : state.isTop == 1) {
           if (state.isTop != 1) {
             this->setTop_(state, folder, true, true);  // rootTops_ found its `.git` on disk before any event told it
@@ -1071,7 +959,6 @@ namespace fast_fs_hash {
         if (parent == 0) {
           return;  // no work tree holds the path
         }
-        below = this->volumes_ && end > stopLen ? &state : nullptr;
         end = parent;
       }
       bool inTree = false;  // below a top on this path
@@ -1105,7 +992,6 @@ namespace fast_fs_hash {
 
     std::atomic<uint64_t> id_{nextId_()};
     const bool kept_;
-    const bool volumes_;  // stopsAtVolumes()
     GitRootTrees rootTops_;  // the work tree git finds for each root, under mu_
     const GitEnv env_;
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
@@ -1117,7 +1003,6 @@ namespace fast_fs_hash {
     std::shared_ptr<const std::vector<std::string>> baselineBefore_;  // a baseline runs: the roots watched before
     std::atomic<bool> topsMoved_{false};  // movedTops_ or foundTops_ is not empty
     std::set<std::string> unwatchedGitignores_;  // folders whose `.gitignore` a walk judged ignored
-    std::set<std::string> crossings_;  // the folders whose crosses is 1: checkRuleFiles asks whether they still are
     std::unordered_map<std::string, ExcludesFile> excludesFiles_;  // by resolved path
     const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_
     const std::string defaultExcludes_;  // core.excludesFile unset: XDG git/ignore
