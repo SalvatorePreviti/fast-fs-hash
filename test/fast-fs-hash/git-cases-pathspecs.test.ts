@@ -417,6 +417,27 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     }
   });
 
+  it("of attributes have GitRepository.tracked of a bare repository read its own files and attr.tree alone", async () => {
+    const work = cases.repo({ ".gitattributes": "a x\n*.ts x=1\n", a: "", "b.ts": "", c: "" });
+    const dir = `${work}.git`;
+    cases.git(work, "clone", "-q", "--bare", work, dir);
+    cases.git(dir, "read-tree", "HEAD");
+    const rows = (): readonly (readonly [pathspecs: readonly string[], names: readonly string[]])[] => [
+      [[":(attr:x)"], []],
+      [[":(attr:!x)"], [".gitattributes", "a", "b.ts", "c"]],
+    ];
+    for (const [pathspecs, names] of rows()) {
+      expect(await cases.expectTracked(dir, { pathspecs }), pathspecs.join(" ")).toEqual(names);
+    }
+    cases.puts(dir, { "info/attributes": "c x\n" });
+    expect(await cases.expectTracked(dir, { pathspecs: [":(attr:x)"] })).toEqual(["c"]);
+    cases.git(dir, "config", "attr.tree", "HEAD");
+    expect(await cases.expectTracked(dir, { pathspecs: [":(attr:x)"] })).toEqual(["a", "c"]);
+    expect(await cases.expectTracked(dir, { pathspecs: [":(attr:x=1)"] })).toEqual(["b.ts"]);
+    // its git directory apart from the work tree: git reads the index's, not covered
+    expect(cases.repository(`${work}/.git`).trackedSync({ pathspecs: [":(attr:x)"] })).toBeNull();
+  });
+
   it("that count a prefix past their own end are refused, where git aborts", () => {
     const repository = cases.repository(cases.repo({ a: "1" }));
     const pathspecs = [":(prefix:9)a"];

@@ -115,7 +115,8 @@ namespace fast_fs_hash {
       settings == nullptr || (options.unchecked && !settings->seesTree()) ||
       !folders.read(options.folders, settings->config.precomposeUnicode) ||
       !git_pathspecs_(options.pathspecs, *settings, repository.env.pathspecs, specs, pathspecs, true) ||
-      (!specs.attributes().empty() && !settings->hasTree())
+      // A bare repository's attributes git reads from none of its folders; one apart from its work tree is not covered
+      (!specs.attributes().empty() && !(settings->hasTree() || settings->bare()))
     ) {
       return false;
     }
@@ -138,18 +139,21 @@ namespace fast_fs_hash {
       return false;
     }
     GitUncheckedEntries unchecked(settings->top, settings->config);
+    const bool tree = settings->hasTree();
+    const std::string top = tree ? settings->spelled : std::string();  // values view it
     std::optional<GitAttributeValues> values;  // of the work tree, then the index, as git ls-files reads them
     if (!specs.attributes().empty()) {
       values.emplace(
         repository,
         *settings,
-        settings->spelled,
+        top,
         [&](const std::string & file, std::string & text) {
-          return objects.copy(index.copyOf(file), file, text);
+          return tree ? objects.copy(index.copyOf(file), file, text) : GitIndexCopy::NONE;
         },
-        std::vector<std::string_view>(specs.attributes().begin(), specs.attributes().end())
+        std::vector<std::string_view>(specs.attributes().begin(), specs.attributes().end()),
+        tree
       );
-      specs.judge(*values, settings->spelled, repository.system().attributesUnknown);
+      specs.judge(*values, top, repository.system().attributesUnknown);
     }
     std::optional<GitPathspecEntries> asked;
     if (pathspecs != nullptr) {

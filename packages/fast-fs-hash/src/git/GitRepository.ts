@@ -550,7 +550,9 @@ export class GitRepository {
    * or parsed, or has an include only git can follow; a name in `folders` is empty, or leads out of the work tree by
    * `..` or as an absolute name; or a pathspec is one git refuses (empty, out of the work tree, of an unknown magic),
    * or asks by a `prefix:` that goes past its first wildcard or stands with `icase`, or by `attr:` of a built-in
-   * attribute (`builtin_`) or where the system's attributes cannot be read, which are not covered.
+   * attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with
+   * a work tree, which are not covered. A bare repository's attributes come from `info/attributes`, the user's and
+   * system's files and `attr.tree`, as git reads them.
    * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
    * read as git has them, never `folders`.
    *
