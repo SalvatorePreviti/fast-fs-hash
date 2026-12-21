@@ -751,7 +751,8 @@ follows from that name (a tag to its object, a commit to its tree), nothing on i
 - an object of it gone from a store holding every object git finds (`object` the one gone, `path` the repository's
   objects folder);
 - an object of another type than the one before it says (a commit's tree that is a blob, a tag that says commit of a
-  tree), or a folder's entry leading to no tree (`object` the entry's, where the chain starts at a tree's or the
+  tree), or a folder's entry naming anything but a tree (its mode says tree, as an object before would: a commit or a
+  tag there is damage too, as `git fsck` finds) (`object` the entry's, where the chain starts at a tree's or the
   index's entry, else the one mistyped; `path` the objects folder holding it);
 - a tree, commit or tag whose bytes do not parse.
 

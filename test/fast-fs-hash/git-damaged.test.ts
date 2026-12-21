@@ -463,18 +463,32 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
   });
 
   it.each([
-    ["remote.origin.promisor", "true"],
-    ["remote.promisor", "true"],
-    ["remote.origin.partialCloneFilter", "blob:none"],
-    ["extensions.partialClone", "origin"],
+    ["remote.origin.promisor", "true", "the repository's config"],
+    ["remote.promisor", "true", "the repository's config"],
+    ["remote.origin.partialCloneFilter", "blob:none", "the repository's config"],
+    ["extensions.partialClone", "origin", "the repository's config"],
+    ["remote.origin.promisor", "true", "a global config file"],
+    ["remote.origin.promisor", "true", "GIT_CONFIG_COUNT"],
   ])(
-    "is not thrown for an object gone where the config sets %s, a partial clone without a .promisor file",
-    (key, value) => {
+    "is not thrown for an object gone where %s is %s in %s, a partial clone without a .promisor file",
+    (key, value, where) => {
       const dir = twice();
-      cases.git(dir, "config", "core.repositoryFormatVersion", "1");
-      cases.git(dir, "config", key, value);
-      swap(dir, cases.git(dir, "rev-parse", "HEAD:a"));
-      expect(cases.repository(dir).diffSync({ from: "HEAD~1", to: "HEAD", format: "numstat" })).toBeNull();
+      let env = cases.env;
+      if (where === "a global config file") {
+        const global = `${dir}/.git/global-config`;
+        cases.git(dir, "config", "--file", global, key, value);
+        env = { ...cases.env, GIT_CONFIG_GLOBAL: global };
+      } else if (where === "GIT_CONFIG_COUNT") {
+        env = { ...cases.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: value };
+      } else {
+        cases.git(dir, "config", "core.repositoryFormatVersion", "1");
+        cases.git(dir, "config", key, value);
+      }
+      swap(dir, cases.git(dir, "rev-parse", "HEAD:d/e"));
+      const repository = cases.repository(dir, env);
+      expect(repository.diffSync({ from: "HEAD~1", to: "HEAD", format: "numstat" })).toBeNull();
+      expect(repository.resolveSync(["HEAD:d/e/f"])).toEqual([undefined]); // only git can tell: it may fetch it
+      expect(repository.treeSync("HEAD", { recursive: true })).toBeNull();
     },
   );
 
@@ -491,48 +505,86 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
     );
   });
 
-  it.each(["a commit whose tree is a blob", "a tag of a blob", "a tag that says tree of a blob"])(
-    "is thrown alike by tree, resolve and diff for a folder entry naming %s, nothing replaced",
-    (kind) => {
+  // A folder entry's mode says tree, as an object before it would: git fsck and git ls-tree fail on any other
+  it.each([
+    "a commit whose tree is a blob",
+    "a tag of a blob",
+    "a tag that says tree of a blob",
+    "a tag that says tree of a commit",
+    "a commit of a tree",
+    "a well-formed tag of a tree",
+  ])("is thrown alike by tree, resolve and diff for a folder entry naming %s, nothing replaced", (kind) => {
+    const dir = twice();
+    const blob = cases.blob(dir, "no tree\n");
+    const who = "a <a@a> 1700000000 +0000";
+    const write = (type: string, text: string) =>
+      cases.gitIn(dir, text, "hash-object", "-t", type, "--literally", "-w", "--stdin").trim();
+    const named = {
+      "a commit whose tree is a blob": () => write("commit", `tree ${blob}\nauthor ${who}\ncommitter ${who}\n\nc\n`),
+      "a tag of a blob": () => write("tag", `object ${blob}\ntype blob\ntag t\ntagger ${who}\n\nt\n`),
+      "a tag that says tree of a blob": () => write("tag", `object ${blob}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
+      "a tag that says tree of a commit": () =>
+        write("tag", `object ${cases.git(dir, "rev-parse", "HEAD")}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
+      "a commit of a tree": () =>
+        write("commit", `tree ${cases.git(dir, "rev-parse", "HEAD:d")}\nauthor ${who}\ncommitter ${who}\n\nc\n`),
+      "a well-formed tag of a tree": () =>
+        write("tag", `object ${cases.git(dir, "rev-parse", "HEAD:d")}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
+    }[kind]!();
+    const entry = (mode: string, name: string, id: string) =>
+      Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);
+    const tree = cases.gitIn(
+      dir,
+      Buffer.concat([entry("100644", "a", cases.git(dir, "rev-parse", "HEAD:a")), entry("40000", "d", named)]),
+      "hash-object",
+      "-t",
+      "tree",
+      "--literally",
+      "-w",
+      "--stdin",
+    );
+    const commit = cases.git(dir, "commit-tree", tree.trim(), "-p", "HEAD", "-m", "c2");
+    const repository = cases.repository(dir);
+    const at = `${dir}/.git/objects`;
+    expectDamaged(
+      thrown(() => repository.treeSync(commit, { recursive: true })),
+      at,
+      named,
+    );
+    expectDamaged(
+      thrown(() => repository.resolveSync([`${commit}:d/e/f`])),
+      at,
+      named,
+    );
+    expectDamaged(
+      thrown(() => repository.diffSync({ from: "HEAD", to: commit })),
+      at,
+      named,
+    );
+  });
+
+  it.each([false, true])(
+    "is thrown for a tag that says blob of a commit, peeled to a commit, with a commit-graph: %s",
+    (graph) => {
       const dir = twice();
-      const blob = cases.blob(dir, "no tree\n");
-      const who = "a <a@a> 1700000000 +0000";
-      const write = (type: string, text: string) =>
-        cases.gitIn(dir, text, "hash-object", "-t", type, "--literally", "-w", "--stdin").trim();
-      const named = {
-        "a commit whose tree is a blob": () => write("commit", `tree ${blob}\nauthor ${who}\ncommitter ${who}\n\nc\n`),
-        "a tag of a blob": () => write("tag", `object ${blob}\ntype blob\ntag t\ntagger ${who}\n\nt\n`),
-        "a tag that says tree of a blob": () => write("tag", `object ${blob}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
-      }[kind]!();
-      const entry = (mode: string, name: string, id: string) =>
-        Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);
-      const tree = cases.gitIn(
+      if (graph) {
+        cases.git(dir, "commit-graph", "write", "--reachable");
+      }
+      const commit = cases.git(dir, "rev-parse", "HEAD");
+      const tag = cases.gitIn(
         dir,
-        Buffer.concat([entry("100644", "a", cases.git(dir, "rev-parse", "HEAD:a")), entry("40000", "d", named)]),
+        `object ${commit}\ntype blob\ntag x\ntagger a <a@a> 1700000000 +0000\n\nt\n`,
         "hash-object",
         "-t",
-        "tree",
+        "tag",
         "--literally",
         "-w",
         "--stdin",
       );
-      const commit = cases.git(dir, "commit-tree", tree.trim(), "-p", "HEAD", "-m", "c2");
-      const repository = cases.repository(dir);
-      const at = `${dir}/.git/objects`;
+      cases.git(dir, "update-ref", "refs/tags/x", tag.trim());
       expectDamaged(
-        thrown(() => repository.treeSync(commit, { recursive: true })),
-        at,
-        named,
-      );
-      expectDamaged(
-        thrown(() => repository.resolveSync([`${commit}:d/e/f`])),
-        at,
-        named,
-      );
-      expectDamaged(
-        thrown(() => repository.diffSync({ from: "HEAD", to: commit })),
-        at,
-        named,
+        thrown(() => cases.repository(dir).resolveSync(["refs/tags/x^{commit}"])),
+        `${dir}/.git/objects`,
+        commit,
       );
     },
   );

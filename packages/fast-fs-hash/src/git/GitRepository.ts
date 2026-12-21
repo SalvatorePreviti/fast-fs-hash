@@ -309,8 +309,8 @@ function diffFilter(filter: string): string {
  * whose commit has a parent outside it, an index that is empty or does not parse, or a split index whose shared file is
  * gone or does not parse; or where, along the chain git follows from what a tree, commit, tag or the index names
  * (nothing on it replaced), an object is gone from a store that holds every object git finds, is of another type than
- * the one before it says, or is a tree, commit or tag whose bytes do not parse, or a folder's entry leads to no tree
- * (the package README spells out the rule). Such a repository is damaged; this library gives no answer for it, where
+ * the one before it says (a folder's entry says tree), or is a tree, commit or tag whose bytes do not parse (the
+ * package README spells out the rule). Such a repository is damaged; this library gives no answer for it, where
  * git fails or answers in part. Repair it with git (`git fsck` tells what is wrong) and ask again. An object named by
  * its id or a ref that is missing is no damage: the method answers `null` as its doc says, and so does a file that
  * cannot be opened now (a permission, too many open files), an object a partial clone may fetch (a `.promisor` pack,

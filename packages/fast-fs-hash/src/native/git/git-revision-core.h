@@ -97,7 +97,7 @@ namespace fast_fs_hash {
      *  parses each commit on the way, but `inPath`. `entry`: `oid` is a tree's entry (GitObjectStore::misled). */
     GitFound peel(uint8_t * oid, uint8_t type, GitObject & object, bool inPath, bool entry) {
       GitChain chain = this->objects_.chain(oid, entry);
-      uint8_t told = 0;
+      uint8_t told = entry ? GIT_OBJECT_TREE : 0;  // a folder entry's mode says tree (GitObjectStore::readTree)
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         const bool read = this->objects_.read(oid, object);
         this->objects_.hop(chain, oid);

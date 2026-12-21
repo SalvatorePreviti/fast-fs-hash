@@ -84,7 +84,11 @@ namespace fast_fs_hash {
           return repository.packs(folders, oidSize, relist);
         },
         this->settings->config.maxTreeDepth,
-        this->settings->config.promisor
+        [&repository] {  // every config file's, as promisor-remote.c reads them, whatever the call read
+          const std::shared_ptr<const GitSettings> whole =
+            repository.openWhole(GitConfigFiles::ALL, GIT_READS_DEFAULT | GIT_READS_SETTINGS | GIT_READS_PROMISORS);
+          return whole == nullptr || whole->config.promisor;
+        }
       );
       return true;
     }

@@ -699,6 +699,10 @@ namespace fast_fs_hash {
     /** Gives what is replaced; false where git fails on that. */
     using ReadReplacements = std::function<bool(GitReplacements &)>;
 
+    /** Whether the config names a promisor remote, so git may fetch an object it misses; true too where it cannot
+     *  tell. */
+    using ReadPromisor = std::function<bool()>;
+
     /** Gives the packs of the objects folders, listed anew where `relist` (GitRepository::packs). */
     using OpenPacks =
       std::function<std::shared_ptr<const GitPackSet>(const std::vector<std::string> &, size_t oidSize, bool relist)>;
@@ -708,7 +712,7 @@ namespace fast_fs_hash {
 
     /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES, a relative one from
      *  `start`; `replacements` is asked at the first object read; `packs` at the first not loose; `treeDepthMax`:
-     *  core.maxTreeDepth; `promised`: the config names a promisor remote, so git may fetch an object it misses. */
+     *  core.maxTreeDepth; `promisor` at the first miss of a store that has every folder. */
     GitObjectStore(
       const std::string & objects,
       const std::string & alternates,
@@ -717,12 +721,12 @@ namespace fast_fs_hash {
       ReadReplacements replacements,
       OpenPacks packs,
       int treeDepthMax,
-      bool promised
+      ReadPromisor promisor
     ) :
       oidSize_(oidSize),
       treeDepthMax_(treeDepthMax),
       readReplacements_(std::move(replacements)),
-      promised_(promised),
+      readPromisor_(std::move(promisor)),
       openPacks_(std::move(packs)),
       inflater_(::libdeflate_alloc_decompressor()) {
       this->folders_.emplace_back().path = objects;
@@ -796,7 +800,7 @@ namespace fast_fs_hash {
     bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed, bool entry) {
       GitChain chain = this->chain(oid, entry);
       std::memmove(tree, oid, this->oidSize_);
-      uint8_t type = 0;
+      uint8_t type = entry ? GIT_OBJECT_TREE : 0;  // a folder entry's mode says tree, as an object before would
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         const bool read = this->read(tree, out);
         this->hop(chain, tree);
@@ -804,12 +808,15 @@ namespace fast_fs_hash {
           this->misled(chain, tree, depth, GitChainFault::GONE);
           return false;
         }
-        if (type != 0 && out.type != type && (parsed || type != GIT_OBJECT_TREE)) {
+        if (type != 0 && out.type != type) {
           this->misled(chain, tree, depth, GitChainFault::MISTYPED);
-          return false;
+          // Past a replacement git reads on what it is told is a tree (read_object_with_reference), but parsing it
+          if (parsed || type != GIT_OBJECT_TREE || !chain.replaced) {
+            return false;
+          }
         }
         if (out.type == GIT_OBJECT_TREE) {
-          return !out.mistaken || (!parsed && type != 0);
+          return !out.mistaken || (!parsed && depth != 0);
         }
         if (out.type == GIT_OBJECT_BLOB) {
           const bool mistyped = type != 0 && type != GIT_OBJECT_BLOB;  // a commit's tree, a tag that says tree
@@ -872,7 +879,8 @@ namespace fast_fs_hash {
      *  fails as damaged, naming the object read for it. */
     void unparsed(const uint8_t * oid) {
       const uint8_t * const real = this->real(oid);
-      git_damaged_(this->homeOf_(real != nullptr ? real : oid), oid, this->oidSize_);
+      const uint8_t * const blamed = real != nullptr ? real : oid;
+      git_damaged_(this->homeOf_(blamed), blamed, this->oidSize_);
     }
 
     /** Whether git reads the empty tree as one: false where it fails on what replaces objects, or one replaces it. */
@@ -899,11 +907,19 @@ namespace fast_fs_hash {
 
     /** Asked after a miss: whether every object git would find is found here too, as each folder it reads is read and
      * no other repository has promised any. */
-    bool complete() const noexcept { return this->packs_ != nullptr && this->whole_ && !this->promised_; }
+    bool complete() {
+      if (this->packs_ == nullptr || !this->whole_ || this->promised_) {
+        return false;
+      }
+      if (this->readPromisor_) [[unlikely]] {
+        this->promised_ = std::exchange(this->readPromisor_, nullptr)();
+      }
+      return !this->promised_;
+    }
 
     /** Asked of `oid` after it did not read: whether git finds it nowhere either. A copy that is there but does not
      *  read failed the call (git_damaged_); one that missed memory may be there. */
-    bool absent(const uint8_t * oid) const { return !this->starved_ && this->real(oid) != nullptr && this->complete(); }
+    bool absent(const uint8_t * oid) { return !this->starved_ && this->real(oid) != nullptr && this->complete(); }
 
     /** The objects folders, the repository's own first. */
     std::vector<std::string> folders() const {
@@ -1695,6 +1711,7 @@ namespace fast_fs_hash {
     std::vector<Folder> folders_;
     bool whole_ = true;  // every objects folder git reads is in folders_ and was listed
     bool promised_ = false;  // a partial clone: git fetches an object it misses
+    ReadPromisor readPromisor_;  // asked once, at the first miss promised_ does not settle
     OpenPacks openPacks_;
     std::shared_ptr<const GitPackSet> packs_;  // null until listed
     bool packsRelisted_ = false;

@@ -308,7 +308,8 @@ namespace fast_fs_hash {
       GitChain chain = this->objects_.chain(at, false);
       uint8_t told = 0;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
-        if (this->known_(at, commit)) {
+        // The graph knows a commit, not what the tag before says
+        if ((told == 0 || told == GIT_OBJECT_COMMIT) && this->known_(at, commit)) {
           return GitFound::YES;
         }
         const bool read = this->objects_.read(at, object);

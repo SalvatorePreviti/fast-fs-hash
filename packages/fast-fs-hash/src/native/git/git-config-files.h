@@ -395,7 +395,7 @@ namespace fast_fs_hash {
     std::optional<std::string> attrTree;  // attr.tree's last value: the tree git reads the folders' attributes from
     bool commitGraph = true;  // core.commitGraph
     bool replaceRefs = true;  // core.useReplaceRefs
-    bool promisor = false;  // extensions.partialClone, or a remote.<name>.promisor true: a partial clone
+    bool promisor = false;  // a partial clone: an entry promises_() takes
     bool sparseCheckout = false;  // core.sparseCheckout
     bool sparseCheckoutCone = false;  // core.sparseCheckoutCone
     int maxTreeDepth = 2048;  // core.maxTreeDepth: git fails on a tree more trees below the one it starts from
