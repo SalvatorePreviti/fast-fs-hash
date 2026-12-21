@@ -17,11 +17,12 @@ afterAll(() => cases.clean());
 const putZeros = (dir: string, name: string, head: string, mib: number) =>
   writeSparse(`${dir}/${name}`, head.length + mib * MiB, head);
 
-/** A tree whose recursive listing doubles at each of 14 levels, two folders over one tree, down to a blob of `text`
- *  under a name of 33,000 bytes: 2^14 files, a list past 512 MiB, from 16 small objects. */
+/** A tree whose recursive listing doubles at each of 11 levels, two folders over one tree, down to a blob of `text`
+ *  under a name of 34,000 bytes: 2^11 files, a list past GIT_COPY_MAX (64 MiB, past it the answer is moved into its
+ *  Buffer), from 13 small objects. */
 function doubling(dir: string, text: string): string {
-  let tree = cases.gitIn(dir, `100644 blob ${cases.blob(dir, text)}\t${"n".repeat(33_000)}\n`, "mktree");
-  for (let level = 0; level < 14; ++level) {
+  let tree = cases.gitIn(dir, `100644 blob ${cases.blob(dir, text)}\t${"n".repeat(34_000)}\n`, "mktree");
+  for (let level = 0; level < 11; ++level) {
     tree = cases.gitIn(dir, `040000 tree ${tree}\ta\n040000 tree ${tree}\tb\n`, "mktree");
   }
   return tree;
@@ -31,18 +32,18 @@ function doubling(dir: string, text: string): string {
 const digest = (bytes: Buffer | null) =>
   bytes && { hash: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
 
-describe("GitRepository over files past 512 MiB, as git", { timeout: 60_000 }, () => {
-  it("lists a tree and the changes of two trees past 512 MiB, raw and counted", async () => {
+describe("GitRepository over large files and lists, as git", { timeout: 60_000 }, () => {
+  it("lists a tree and the changes of two trees past 64 MiB, raw and counted", async () => {
     const dir = cases.init();
     const [from, to] = [doubling(dir, "x\n"), doubling(dir, "y\n")];
     const listed = await hashGit(dir, ["ls-tree", "--full-tree", "-z", "-r", to], cases.env);
-    expect(listed.bytes).toBeGreaterThan(512 * MiB);
+    expect(listed.bytes).toBeGreaterThan(64 * MiB);
     expect(digest(await cases.repository(dir).tree(to, { recursive: true }))).toEqual(listed);
     for (const format of ["raw", "numstat"] as const) {
       // raw streams the changes to the answer; numstat collects them first, then counts their lines
       const options = { from, to, format };
       const changed = await hashGit(dir, diffArgs(options), cases.env);
-      expect(changed.bytes, format).toBeGreaterThan(512 * MiB);
+      expect(changed.bytes, format).toBeGreaterThan(64 * MiB);
       expect(digest(await cases.repository(dir).diff(options)), format).toEqual(changed);
     }
   });
@@ -68,10 +69,11 @@ describe("GitRepository over files past 512 MiB, as git", { timeout: 60_000 }, (
     expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe("2\t1\tbig\0");
   });
 
-  // git holds whole what a filter makes of a file and a file it decodes, of any size: over 512 MiB, over 128 MiB here
+  // git holds whole what a filter makes of a file and a file it decodes, of any size: past the 64 MiB of a filter's
+  // text kept, past 128 MiB decoded
   const UTF16 = (text: string) => Buffer.from(text, "utf16le").toString("latin1");
   it.skipIf(isWindows).each<[string, string, (text: string) => string, number, number]>([
-    ["a filter", "filter=cat", (text) => text, 513, 513],
+    ["a filter", "filter=cat", (text) => text, 65, 65],
     ["a working-tree-encoding", "working-tree-encoding=UTF-16LE", UTF16, 65, 130], // a NUL of UTF-16 is two bytes
   ])("hashes and counts a large file that %s converts", async (_, attribute, encode, mib, onDisk) => {
     const dir = cases.repo({ ".gitattributes": `big ${attribute} diff\n` });
