@@ -545,6 +545,9 @@ export interface BindingExportNative {
     to: Uint8Array,
     hunks: boolean,
   ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
+  /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
+   *  filter kept, read, text string, diff held, lines) to a positive integer; the limits in force, in that order. */
+  gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. `programs`: whether the
    *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. */
   gitRepositoryCreate(
@@ -557,6 +560,8 @@ export interface BindingExportNative {
   /** Whether a call had no answer for want of the environment of a filter's program, which `read` then gives: `true`,
    *  this process's, or the `NAME=value` of each variable. */
   gitRepositoryPrograms(this: void, repository: NativeGitRepository, read: () => true | readonly string[]): boolean;
+  /** Gives the class every git call fails with where it met a damaged repository: made (path, object | null). */
+  gitRepositoryDamagedError(this: void, type: new (path: string, object: string | null) => Error): void;
   /** null where git fails or only git can tell, as every call's answer. */
   gitInfo(this: void, repository: NativeGitRepository): Promise<NativeGitInfo | null>;
   gitInfoSync(this: void, repository: NativeGitRepository): NativeGitInfo | null;

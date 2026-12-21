@@ -268,6 +268,7 @@ namespace fast_fs_hash {
 
     /** The crew's. */
     void visit(const Task & task, int thread) noexcept {
+      const GitDamageScope scope(this->damage_);  // a helper thread's reads report to the call
       if (this->failed_.load(std::memory_order_relaxed)) {
         return;
       }
@@ -699,6 +700,7 @@ namespace fast_fs_hash {
     std::optional<GitModules> modules_;  // once one is compared
     std::vector<uint32_t> sources_;  // in asked_, of each letter R and C in turn
     Crew * crew_ = nullptr;
+    GitDamage * const damage_ = git_damage_;  // the call's, from the thread that made it
     std::optional<GitFilterPrograms> programs_;
     std::optional<GitEntryJudge> judges_[Crew::THREADS];
     std::mutex laterLock_;  // while the crew runs

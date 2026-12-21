@@ -14,7 +14,7 @@ import {
 import { dirname, join } from "node:path";
 
 import type { GitChangesOptions, GitUntrackedMode } from "fast-fs-hash";
-import { GitRepository } from "fast-fs-hash";
+import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
@@ -620,7 +620,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(changed(dir, { untracked }, all)).toEqual(printed(dir, { untracked }, all));
   });
 
-  it("has no answer for a file touched that a required filter fails to convert, a HEAD or an index that does not read", () => {
+  it("has no answer for a file touched that a required filter fails to convert, or a HEAD that does not read, and throws GitRepositoryDamagedError for an index that does not parse", () => {
     const copied = (change: (top: string) => void, env = ENV) => {
       const top = join(TMP_DIR, `r${seq++}`);
       cpSync(dir, top, { recursive: true });
@@ -633,7 +633,7 @@ describe("GitRepository.changes: what only git can tell", () => {
     expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1" })).toEqual([""]);
     expect(copied(replace, { ...ENV, GIT_NO_REPLACE_OBJECTS: "1", GIT_REPLACE_REF_BASE: "refs/other" })).toEqual([""]);
     expect(copied((top) => put(top, { ".git/HEAD": `${"1".repeat(40)}\n` }))).toBeNull();
-    expect(copied((top) => put(top, { ".git/index": "DIRC" }))).toBeNull();
+    expect(() => copied((top) => put(top, { ".git/index": "DIRC" }))).toThrow(GitRepositoryDamagedError); // cut short
     const filtered = (top: string) => {
       put(top, { ".gitattributes": "c filter=x\n", c: "2\n" });
       git(top, ["config", "filter.x.clean", "false"]);

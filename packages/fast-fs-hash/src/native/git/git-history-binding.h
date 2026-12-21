@@ -263,7 +263,7 @@ namespace fast_fs_hash {
         if (!git_parse_oid_(line.substr(0, git.objects().oidSize() * 2), git.objects().oidSize(), oid)) {
           return false;
         }
-        const GitFound found = git.commits().peel(oid, GitGraphWord::LED_TO, one);
+        const GitFound found = git.commits().peel(oid, one);
         if (found == GitFound::UNTOLD) {
           return false;
         }
@@ -373,7 +373,7 @@ namespace fast_fs_hash {
         // No one else has the bytes, which the store did not keep
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         auto * const own = const_cast<uint8_t *>(part.bytes.get());
-        if (part.size <= GIT_COPY_MAX) {
+        if (part.size <= git_size_limit_(GIT_LIMIT_COPY)) {
           all.Set(i, Napi::Buffer<uint8_t>::Copy(env, own, part.size));
           continue;
         }
@@ -391,16 +391,16 @@ namespace fast_fs_hash {
       size_t size = 0;
     };
 
-    /** The memory of the parts filled: each has twice that of the one before, up to the most, so that no list of names
-     *  asks for more at once. */
+    /** The memory of the parts filled: each has twice that of the one before, up to GIT_LIMIT_COPY, so that no list
+     *  of names asks for more at once. */
     static constexpr size_t ROOM_MIN = size_t{64} << 10;
-    static constexpr size_t ROOM_MAX = GIT_COPY_MAX;
 
     /** Puts `line`, `bytes` and `end` after what the part being filled has, or in a new one; false without memory. */
     bool put_(std::string_view line, std::string_view bytes, std::string_view end) {
       const size_t size = line.size() + bytes.size() + end.size();
       if (this->parts.empty() || size > this->room_ - this->parts[this->filled_].size) {
-        size_t room = std::max(size, std::clamp(this->room_ * 2, ROOM_MIN, ROOM_MAX));
+        const size_t most = std::max(ROOM_MIN, git_size_limit_(GIT_LIMIT_COPY));
+        size_t room = std::max(size, std::clamp(this->room_ * 2, ROOM_MIN, most));
         std::shared_ptr<uint8_t> made = git_new_bytes_(room);
         if (!made) [[unlikely]] {
           room = size;

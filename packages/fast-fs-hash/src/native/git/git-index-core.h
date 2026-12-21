@@ -6,6 +6,7 @@
 #define _FAST_FS_HASH_GIT_INDEX_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-damage.h"
 #include "git/git-files.h"
 #include "git/git-index-entries.h"
 #include "git/git-objects-core.h"
@@ -13,11 +14,13 @@
 #include "io/read-file.h"  // IWYU pragma: keep
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -55,12 +58,20 @@ namespace fast_fs_hash {
   using GitIndexBytes = FileMap;
 #endif
 
+  class GitIndexTable;
+
   /** An index file as a call reads it: GitRepository::index keeps one for the calls after. */
   struct GitIndexFile : NonCopyable {
     std::string path;
     GitIndexBytes bytes;
     GitFileStamp stamp;  // of the descriptor its bytes were read from
     bool none = false;  // no bytes, as git takes a missing index: one with nothing in it
+    mutable std::once_flag parsing;  // of parsed
+    mutable std::shared_ptr<const GitIndexTable> parsed;  // GitIndexTable::read's of the whole, once kept
+
+    /** Has the calls after it read keep one parse of its bytes: GitRepository::index keeps the file. */
+    void keep() const noexcept { this->kept_.store(true, std::memory_order_release); }
+    bool kept() const noexcept { return this->kept_.load(std::memory_order_acquire); }
 
     explicit GitIndexFile(std::string named) : path(std::move(named)) {
 #ifdef _WIN32
@@ -74,6 +85,9 @@ namespace fast_fs_hash {
       this->none = this->bytes.size() == 0 && !git_exists_(this->path) && errno == ENOENT;
 #endif
     }
+
+   private:
+    mutable std::atomic<bool> kept_ = false;
   };
 
   /** GitIndexTable's `keep` taking every entry. */
@@ -122,6 +136,10 @@ namespace fast_fs_hash {
         return this->file_->none;
       }
       constexpr bool whole = std::is_same_v<Keep, GitIndexAll>;
+      if (const GitIndexTable * const kept = this->file_->kept() ? this->parsed_(gitDir) : nullptr; kept != nullptr) {
+        this->copy_<whole>(*kept, keep);
+        return true;
+      }
       GitIndexLink link;
       // A split index's entries with no name replace shared ones by their order: each is kept until joined.
       const bool parsed =
@@ -129,7 +147,13 @@ namespace fast_fs_hash {
           this->held_ += entry.size != 0 ? 1 : 0;
           return entry.size == 0 || keep(entry.text(), entry.mode);
         });
-      return parsed && (link.shared.empty() ? !this->nameless_ : this->join_<whole>(gitDir, link, keep));
+      if (!parsed || (link.shared.empty() && this->nameless_)) [[unlikely]] {
+        if (!this->refused_) {
+          git_damaged_(this->file_->path);
+        }
+        return false;
+      }
+      return link.shared.empty() || this->join_<whole>(gitDir, link, keep);
     }
 
     const std::vector<Entry> & entries() const noexcept { return this->entries_; }
@@ -351,7 +375,11 @@ namespace fast_fs_hash {
       const uint32_t count = git_load32_(at + 8);
       at += 12;
       const size_t fixed = 40 + this->oidSize_ + 2;  // stat data, the object id, the flags
-      if (version < 2 || version > 4 || count > static_cast<size_t>(end - at) / fixed) {
+      if (version < 2 || version > 4) {
+        this->refused_ = true;  // another git's, which only git can tell of
+        return false;
+      }
+      if (count > static_cast<size_t>(end - at) / fixed) {
         return false;
       }
       if constexpr (Whole) {
@@ -438,11 +466,49 @@ namespace fast_fs_hash {
             this->folders_.clear();  // only the time it saves is lost
           }
         } else if (id != "sdir" && (id[0] < 'A' || id[0] > 'Z')) {
+          this->refused_ = true;
           return false;  // one git must know to read the rest
         }
         at += size;
       }
       return true;
+    }
+
+    /** The parse of the whole of file_, made by the first call to ask, given to every call after; null where it does
+     *  not read, or is split (its shared part is read per call). */
+    const GitIndexTable * parsed_(const std::string & gitDir) const {
+      const GitIndexFile & file = *this->file_;
+      std::call_once(file.parsing, [&] {
+        auto table = std::make_shared<GitIndexTable>();
+        table->oidSize_ = this->oidSize_;
+        GitIndexLink link;
+        const bool parsed = table->parse_<true>(file.bytes, gitDir, table->entries_, &link, [&](const Entry & entry) {
+          table->held_ += entry.size != 0 ? 1 : 0;
+          return true;
+        });
+        if (parsed && link.shared.empty() && !table->nameless_) {
+          file.parsed = std::move(table);  // its names lie in file's bytes or its own blocks
+        }
+      });
+      return file.parsed != nullptr && file.parsed->oidSize_ == this->oidSize_ ? file.parsed.get() : nullptr;
+    }
+
+    /** What read() takes of `kept`, parsed_()'s: the entries `keep` takes, and where `Whole` its folders too. */
+    template <bool Whole, typename Keep>
+    void copy_(const GitIndexTable & kept, const Keep & keep) {
+      this->sparse_ = kept.sparse_;
+      this->held_ = kept.held_;
+      if constexpr (Whole) {
+        this->entries_ = kept.entries_;
+        this->folders_ = kept.folders_;
+        this->below_ = kept.below_;
+      } else {
+        for (const Entry & entry : kept.entries_) {
+          if (keep(entry.text(), entry.mode)) {
+            this->entries_.push_back(entry);
+          }
+        }
+      }
     }
 
     /** `size` bytes, kept as long as this. */
@@ -561,7 +627,19 @@ namespace fast_fs_hash {
       size_t index = 0;
       size_t replacing = 0;  // the entries with no name come first, one for each replaced
       bool told = true;
-      this->sharedMap_ = GitIndexBytes(link.path(gitDir));
+      const std::string shared = link.path(gitDir);
+#ifdef _WIN32
+      GitFileStamp stamp;
+      this->sharedMap_ = GitIndexBytes(shared, stamp);
+      const bool unmapped = this->sharedMap_.size() == 0 && (stamp.present ? stamp.size != 0 : git_exists_(shared));
+#else
+      struct stat st{};
+      this->sharedMap_ = GitIndexBytes(shared, &st);
+      const bool unmapped = git_map_failed_(this->sharedMap_, st, errno);
+#endif
+      if (unmapped) [[unlikely]] {
+        return false;  // one that does not open now, as the index itself: only git can tell
+      }
       const bool parsed = this->parse_<Whole>(this->sharedMap_, gitDir, joined, nullptr, [&](Entry & entry) {
         const size_t at = index++;
         if (GitIndexLink::has(link.deleted, at)) {
@@ -580,12 +658,16 @@ namespace fast_fs_hash {
         ++this->held_;
         return keep(entry.text(), entry.mode);
       });
-      if (!parsed || !told) {
+      if (!parsed || !told) [[unlikely]] {
+        if (!this->refused_) {
+          git_damaged_(shared);
+        }
         return false;
       }
       const size_t added = joined.size();
       for (size_t i = replacing; i < this->entries_.size(); ++i) {
-        if (this->entries_[i].size == 0) {
+        if (this->entries_[i].size == 0) [[unlikely]] {
+          git_damaged_(this->file_->path);
           return false;
         }
         joined.push_back(this->entries_[i]);
@@ -604,6 +686,7 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitIndexFile> file_;
     GitIndexBytes sharedMap_;
     bool sparse_ = false;
+    bool refused_ = false;  // of a version or an extension git must know: not damage
     size_t held_ = 0;
     bool nameless_ = false;  // an entry of a split index replaces a shared one, whose name it has
     std::vector<Entry> entries_;

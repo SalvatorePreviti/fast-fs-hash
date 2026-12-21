@@ -72,8 +72,7 @@ namespace fast_fs_hash {
       if (walks && !this->repository_.takes(*this->opened_.settings, GIT_READS_PATHS)) {
         return GitFound::UNTOLD;  // git looks for .git/shallow before it reads a commit
       }
-      bool named = false;
-      return this->resolve_(revision, oid, means, named);
+      return this->resolve_(revision, oid, means);
     }
 
     /** What a commit is asked for, as git's commands take different names for one. */
@@ -84,18 +83,14 @@ namespace fast_fs_hash {
       NOT,  // git log's, what is left out
     };
 
-    /** The commit `revision` is or leads to; NONE where it names nothing. A named commit's object is read, whatever the
-     *  name's form: the graph's word is enough for one a tag or, but in a range, a step leads to. A log takes it for
-     * the commit named, not for a tag's. */
+    /** The commit `revision` is or leads to; NONE where it names nothing. */
     GitFound commit(std::string_view revision, uint32_t & commit, For what) {
       uint8_t oid[GIT_OID_MAX];
-      bool named = false;
-      const GitFound found = this->resolve_(revision, oid, what == For::WALK ? Means::ANY : Means::COMMIT, named);
+      const GitFound found = this->resolve_(revision, oid, what == For::WALK ? Means::ANY : Means::COMMIT);
       if (found != GitFound::YES) {
         return found == GitFound::UNTOLD ? found : GitFound::NONE;
       }
-      const bool log = what == For::FROM || what == For::NOT;
-      return this->commits_.peel(oid, log ? GitGraphWord::NAMED : wordFor_(named || what == For::RANGE), commit);
+      return this->commits_.peel(oid, commit);
     }
 
     /** The object of type `type` that `oid` is or leads to, into `oid` and `object`; 0: the first that is no tag. Git
@@ -165,8 +160,6 @@ namespace fast_fs_hash {
     }
 
    private:
-    static GitGraphWord wordFor_(bool named) noexcept { return named ? GitGraphWord::LED_TO : GitGraphWord::ALL; }
-
     /** A step that follows a name: to a commit's parent, or to what an object leads to. */
     struct Step {
       enum class Kind : uint8_t { PARENT, ANCESTOR, TYPE, MESSAGE };
@@ -197,27 +190,25 @@ namespace fast_fs_hash {
     /** Whether a name that came to `found` is read no other way. */
     static bool isLast_(GitFound found) noexcept { return found == GitFound::ENDED || found == GitFound::UNTOLD; }
 
-    /** `named`: no step led to `oid`, whose object may be gone. */
-    GitFound resolve_(std::string_view revision, uint8_t * oid, Means means, bool & named) {
+    GitFound resolve_(std::string_view revision, uint8_t * oid, Means means) {
       this->refs_.renew();
       const size_t colon = colonOf_(revision);
       if (colon != 0) {
-        const GitFound found = this->object_(revision, oid, means, named);
+        const GitFound found = this->object_(revision, oid, means);
         if (colon == std::string_view::npos || found == GitFound::YES || isLast_(found)) [[likely]] {
           return found;
         }
-        const GitFound tree = this->object_(revision.substr(0, colon), oid, Means::TREE, named);
+        const GitFound tree = this->object_(revision.substr(0, colon), oid, Means::TREE);
         if (tree != GitFound::YES) {
           return tree;
         }
       }
-      named = true;
       revision.remove_prefix(colon + 1);
       return colon == 0 ? this->indexed_(revision, oid) : this->path_(revision, oid);
     }
 
     /** What `name` and the steps after it lead to, no path among them. */
-    GitFound object_(std::string_view name, uint8_t * oid, Means means, bool & named) {
+    GitFound object_(std::string_view name, uint8_t * oid, Means means) {
       std::vector<Step> steps;  // the last first
       for (Step step{}; takeStep_(name, step);) {
         steps.push_back(step);
@@ -229,11 +220,9 @@ namespace fast_fs_hash {
                                                                          : Means::ANY;
       }
       GitFound found = this->start_(name, oid, means);
-      named = true;
       for (size_t i = steps.size(); i != 0 && !isLast_(found); --i) {
         const Step & step = steps[i - 1];
-        found = found == GitFound::YES ? this->step_(step, oid, named) : found;
-        named = false;
+        found = found == GitFound::YES ? this->step_(step, oid) : found;
         const bool failed = found != GitFound::YES && !isLast_(found);
         if (failed && step.whole.ends_with('}') && step.whole.find("@{") != std::string_view::npos) {
           found = this->ref_(step.whole, oid);  // git then reads the braces as the end of a reflog's
@@ -609,14 +598,14 @@ namespace fast_fs_hash {
       return object.type == type ? GitFound::YES : GitFound::OTHER;
     }
 
-    GitFound step_(const Step & step, uint8_t * oid, bool named) {
+    GitFound step_(const Step & step, uint8_t * oid) {
       if (step.kind == Step::Kind::TYPE || step.kind == Step::Kind::MESSAGE) {
         const GitFound found = this->toType_(step.type, oid);
         if (found != GitFound::YES || step.kind == Step::Kind::TYPE) {
           return found;
         }
         uint32_t commit = 0;
-        const GitFound loaded = this->commits_.peel(oid, GitGraphWord::LED_TO, commit);
+        const GitFound loaded = this->commits_.peel(oid, commit);
         return loaded == GitFound::YES ? this->spoken_(step.text, {commit}, oid) : loaded;
       }
       if (step.number > INT32_MAX) {
@@ -624,7 +613,7 @@ namespace fast_fs_hash {
       }
       const bool up = step.kind == Step::Kind::ANCESTOR;
       uint32_t commit = 0;
-      GitFound found = this->commits_.peel(oid, wordFor_(named), commit);
+      GitFound found = this->commits_.peel(oid, commit);
       for (uint32_t left = up ? step.number : std::min(step.number, 1U); left != 0 && found == GitFound::YES; --left) {
         found = this->toParent_(commit, up ? 1 : step.number);
       }
@@ -651,7 +640,7 @@ namespace fast_fs_hash {
     GitFound toType_(std::string_view type, uint8_t * oid) {
       if (type == "commit") {
         uint32_t commit = 0;
-        const GitFound found = this->commits_.peel(oid, GitGraphWord::NONE, commit);
+        const GitFound found = this->commits_.peel(oid, commit);
         if (found == GitFound::YES) {
           std::memcpy(oid, this->commits_.id(commit), this->oidSize_);
         }
@@ -756,8 +745,7 @@ namespace fast_fs_hash {
           continue;  // an unborn HEAD
         }
         uint32_t commit = 0;
-        // git reads each object a ref leads to (handle_one_ref), whatever the commit-graph says
-        const GitFound found = this->commits_.peel(start, GitGraphWord::NONE, commit);
+        const GitFound found = this->commits_.peel(start, commit);
         if (found == GitFound::YES) {
           starts.push_back(commit);
         } else if (found == GitFound::UNTOLD) {

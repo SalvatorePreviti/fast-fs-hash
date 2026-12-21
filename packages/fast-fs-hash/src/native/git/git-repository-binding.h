@@ -217,13 +217,9 @@ namespace fast_fs_hash {
     GitConfigFiles of;
   };
 
-  /** The most of an answer copied into a Buffer: past it the bytes are handed to one that frees them, as node gives
-   *  memory of ours back in a later tick alone, and a copy would hold them twice. */
-  inline constexpr size_t GIT_COPY_MAX = size_t{64} << 20;
-
-  /** `bytes` as a Buffer, moved into it past GIT_COPY_MAX. */
+  /** `bytes` as a Buffer, moved into it past GIT_LIMIT_COPY. */
   inline Napi::Value git_bytes_to_js_(Napi::Env env, std::string & bytes) {
-    if (bytes.size() <= GIT_COPY_MAX) {
+    if (bytes.size() <= git_size_limit_(GIT_LIMIT_COPY)) {
       return Napi::Buffer<char>::Copy(env, bytes.data(), bytes.size());
     }
     auto * const held = new std::string(std::move(bytes));
@@ -239,7 +235,7 @@ namespace fast_fs_hash {
       if (!this->text) {
         return env.Null();
       }
-      if (this->text->size() > GIT_TEXT_STRING_MAX) [[unlikely]] {
+      if (this->text->size() > git_size_limit_(GIT_LIMIT_TEXT_STRING)) [[unlikely]] {
         return git_bytes_to_js_(env, *this->text);
       }
       return Napi::String::New(env, *this->text);
@@ -401,9 +397,23 @@ namespace fast_fs_hash {
     auto * handle = new GitRepositoryHandle(
       std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), arg_true_(info[2]))
     );
-    return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env, GitRepositoryHandle * owned) {
+    return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env env, GitRepositoryHandle * owned) {
+      git_report_held_(env, **owned, true);
       delete owned;
     });
+  }
+
+  /** gitRepositoryDamagedError(type): the class a call's GitDamage is thrown as, constructed (path, object | null). */
+  static Napi::Value bindGitRepositoryDamagedError(const Napi::CallbackInfo & info) {
+    const auto env = info.Env();
+    AddonData * const addon = AddonData::get(env);
+    if (addon != nullptr && info[0].IsFunction()) {
+      if (addon->gitDamagedError != nullptr) {
+        napi_delete_reference(env, addon->gitDamagedError);
+      }
+      napi_create_reference(env, info[0], 1, &addon->gitDamagedError);
+    }
+    return env.Undefined();
   }
 
   /** gitRepositoryPrograms(repository, read) → whether a call had no answer for want of the environment of a filter's
@@ -443,7 +453,17 @@ namespace fast_fs_hash {
     if (env.IsExceptionPending()) [[unlikely]] {
       return env.Undefined();  // reading an argument threw
     }
-    call.run(**info[0].As<Napi::External<GitRepositoryHandle>>().Data(), addon == nullptr ? nullptr : &addon->pool);
+    GitRepository & repository = **info[0].As<Napi::External<GitRepositoryHandle>>().Data();
+    GitDamage damage;
+    {
+      const GitDamageScope scope(&damage);
+      call.run(repository, addon == nullptr ? nullptr : &addon->pool);
+    }
+    git_report_held_(env, repository);
+    if (damage.found()) [[unlikely]] {
+      Napi::Error(env, git_damage_error_(env, damage)).ThrowAsJavaScriptException();
+      return env.Undefined();
+    }
     return call.result(env);
   }
 
@@ -474,9 +494,32 @@ namespace fast_fs_hash {
     exports.Set(name + "Sync", Napi::Function::New(env, bindGitSync<Call>));
   }
 
+  /** (limits?: (number | undefined)[]) → number[]: sets each limit given, by GitLimit, to a positive integer; the
+   *  limits in force. A test's alone, in a process of its own, to reach the way past each at a few KiB. */
+  static Napi::Value bindGitLimitsForTests(const Napi::CallbackInfo & info) {
+    const Napi::Env env = info.Env();
+    if (info.Length() > 0 && info[0].IsArray()) {
+      const auto given = info[0].As<Napi::Array>();
+      for (uint32_t i = 0; i < GIT_LIMIT_COUNT && i < given.Length(); ++i) {
+        const Napi::Value value = given.Get(i);
+        const double size = value.IsNumber() ? value.As<Napi::Number>().DoubleValue() : 0;
+        if (size >= 1 && size <= 9007199254740991.0 && size == static_cast<double>(static_cast<uint64_t>(size))) {
+          git_limits_[i].store(static_cast<uint64_t>(size), std::memory_order_relaxed);
+        }
+      }
+    }
+    auto out = Napi::Array::New(env, GIT_LIMIT_COUNT);
+    for (uint32_t i = 0; i < GIT_LIMIT_COUNT; ++i) {
+      out.Set(i, Napi::Number::New(env, static_cast<double>(git_limit_(static_cast<GitLimit>(i)))));
+    }
+    return out;
+  }
+
   static void git_repository_exports(Napi::Object & exports) {
+    exports.Set("gitLimitsForTests", Napi::Function::New(exports.Env(), bindGitLimitsForTests));
     exports.Set("gitRepositoryCreate", Napi::Function::New(exports.Env(), bindGitRepositoryCreate));
     exports.Set("gitRepositoryPrograms", Napi::Function::New(exports.Env(), bindGitRepositoryPrograms));
+    exports.Set("gitRepositoryDamagedError", Napi::Function::New(exports.Env(), bindGitRepositoryDamagedError));
     git_export_<GitInfoCall>(exports, "gitInfo");
     git_export_<GitStatusCall>(exports, "gitStatus");
     git_export_<GitIgnoredCall>(exports, "gitIgnored");

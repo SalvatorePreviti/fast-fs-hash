@@ -160,7 +160,7 @@ namespace fast_fs_hash {
     const auto resolve = [&](std::string & revision) {
       uint32_t commit = 0;
       const bool named = objects.id(revision, oid) || revisions.resolve(revision, oid) == GitFound::YES;
-      const GitFound found = named ? commits.peel(oid, GitGraphWord::ALL, commit) : GitFound::NONE;
+      const GitFound found = named ? commits.peel(oid, commit) : GitFound::NONE;
       if (found != GitFound::YES && found != GitFound::OTHER) {
         return false;
       }
@@ -181,7 +181,7 @@ namespace fast_fs_hash {
     uint32_t left = 0;
     uint32_t right = 0;
     const auto commitOf = [&](const std::string & id, uint32_t & commit) {
-      return objects.id(id, oid) && commits.peel(oid, GitGraphWord::LED_TO, commit) == GitFound::YES;
+      return objects.id(id, oid) && commits.peel(oid, commit) == GitFound::YES;
     };
     std::vector<uint32_t> bases;
     if (
@@ -541,6 +541,7 @@ namespace fast_fs_hash {
 
     /** The crew's. */
     void visit(const Task & task, int thread) noexcept {
+      const GitDamageScope scope(this->damage_);  // a helper thread's reads report to the call
       if (task.item == GitDiffRecord::NONE) {
         std::vector<Task> tasks(this->items_.size());
         for (uint32_t i = 0; i < tasks.size(); ++i) {
@@ -559,13 +560,9 @@ namespace fast_fs_hash {
     struct Item {
       uint32_t record;
       uint64_t weight = 0;  // both sides' bytes
-      GitObject from;  // as far as finding its size read it, while within HELD_MAX
+      GitObject from;  // as far as finding its size read it, while within GIT_LIMIT_DIFF_HELD
       GitObject to;
     };
-
-    // The sizes of the bytes items keep from weighing (each held in at most twice its size where the store's exact
-    // copy could be made), before any is counted: past it, read again when counted
-    static constexpr uint64_t HELD_MAX = uint64_t{32} << 20;
 
     /** Whether the side's bytes come from an object. */
     static bool stored_(const GitDiffRecord & record, bool to) noexcept {
@@ -625,8 +622,9 @@ namespace fast_fs_hash {
             return false;
           }
           item.weight += object.size;
-          if (object.bytes != nullptr) {  // read whole as small: kept while their sizes stay within HELD_MAX
-            if (this->held_ + object.size > HELD_MAX) {
+          if (object.bytes != nullptr) {  // read whole as small: kept while their sizes stay within the limit
+            // (each held in at most twice its size where the store's exact copy could be made)
+            if (this->held_ + object.size > git_limit_(GIT_LIMIT_DIFF_HELD)) {
               object.bytes = nullptr;
             } else {
               this->held_ += object.size;
@@ -788,6 +786,7 @@ namespace fast_fs_hash {
     std::mutex store_;  // the object store's reads, one at a time
     std::array<GitLineDiff, Crew::THREADS> lines_;  // a thread's
     Crew * crew_ = nullptr;
+    GitDamage * const damage_ = git_damage_;  // the call's, from the thread that made it
     std::atomic<bool> failed_{false};
   };
 

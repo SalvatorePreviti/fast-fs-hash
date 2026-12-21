@@ -20,6 +20,7 @@ import { Worker } from "node:worker_threads";
 import { deflateSync } from "node:zlib";
 
 import type { GitFileStatus } from "fast-fs-hash";
+import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
@@ -364,7 +365,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
   );
 
   it.each([true, false])(
-    "takes a folder's tree whose own file does not inflate from a pack holding it, and tells it unread without one, packed: %s",
+    "takes a folder's tree whose own file does not inflate from a pack holding it, and throws GitRepositoryDamagedError without one, packed: %s",
     async (packed) => {
       const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
       const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
@@ -381,9 +382,10 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
         expect(await cases.expectTracked(dir)).toEqual(names);
         expect(await cases.expectTracked(dir, { pathspecs: ["far/b"] })).toEqual(["far/b/2"]);
       } else {
-        // git 2.56.1 ls-files ends by SIGSEGV here (memory tests-never-crash-git): not asked; ours tells it unread
-        expect(repository.trackedSync()).toBeNull();
-        expect(repository.trackedSync({ pathspecs: ["far/b"] })).toBeNull();
+        // git 2.56.1 ls-files ends by SIGSEGV here (memory tests-never-crash-git): not asked; ours tells it damaged
+        const damaged = expect.objectContaining({ code: "EDAMAGED", path: loose, object: tree });
+        expect(() => repository.trackedSync()).toThrow(damaged);
+        expect(() => repository.trackedSync({ pathspecs: ["far/b"] })).toThrow(damaged);
         expect(repository.trackedSync({ pathspecs: ["in"] })?.toString()).toBe("in/x\0");
       }
     },
@@ -719,15 +721,26 @@ describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, 
     await expectIndex(linked);
 
     const gitDir = cases.git(linked, "rev-parse", "--absolute-git-dir");
+    const shared = cases.git(linked, "rev-parse", "--shared-index-path").split("/").pop()!; // the one this index names
+    expect(shared).toMatch(/^sharedindex\.[0-9a-f]+$/);
     for (const name of readdirSync(gitDir).filter((each) => each.startsWith("sharedindex."))) {
       unlinkSync(`${gitDir}/${name}`);
     }
+    // git fails where the shared file is gone; the repository is damaged, and we throw, never answer in part
     expect(await cases.states(linked, ["a"])).toBe(null);
-    expect(cases.repository(linked).statusSync([`${linked}/a`])).toEqual(["unknown"]);
-    expect(await cases.expectDiff(linked, { from, to: INDEX })).toBe(null);
-    expect(await cases.expectTracked(linked)).toEqual([]);
+    expect(await cases.diff(linked, { from, to: INDEX })).toBe(null);
     const gone = cases.repository(linked);
-    expect([gone.trackedSync(), gone.untrackedSync(), gone.changesSync()]).toEqual([null, null, null]);
+    const damaged = expect.objectContaining({
+      code: "EDAMAGED",
+      path: `${gitDir}/${shared}`,
+      object: null,
+    });
+    expect(() => gone.statusSync([`${linked}/a`])).toThrow(damaged);
+    expect(() => gone.diffSync({ from, to: INDEX })).toThrow(GitRepositoryDamagedError);
+    expect(() => gone.trackedSync()).toThrow(GitRepositoryDamagedError);
+    expect(() => gone.untrackedSync()).toThrow(GitRepositoryDamagedError);
+    expect(() => gone.changesSync()).toThrow(GitRepositoryDamagedError);
+    await expect(gone.status([`${linked}/a`])).rejects.toBeInstanceOf(GitRepositoryDamagedError);
   });
 });
 
@@ -1155,21 +1168,29 @@ it.each([
   ["2", ["update-index", "--index-version", "2"]],
   ["4", ["update-index", "--index-version", "4"]],
   ["2, shared", ["update-index", "--index-version", "2", "--split-index"]],
-])("GitRepository has no answer where a name in an index of version %s holds a NUL", async (_name, write) => {
-  const dir = cases.repo({ ab_cd: "1\n", z: "1\n" });
-  cases.git(dir, ...write);
-  const shared = readdirSync(`${dir}/.git`).find((name) => name.startsWith("sharedindex."));
-  const path = `${dir}/.git/${shared ?? "index"}`;
-  const bytes = readFileSync(path);
-  bytes[bytes.indexOf("ab_cd") + 2] = 0;
-  const body = bytes.subarray(0, -20);
-  writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
-  const repository = cases.repository(dir);
-  expect(repository.trackedSync()).toBeNull();
-  expect(repository.changesSync()).toBeNull();
-  expect(repository.diffSync()).toBeNull();
-  expect(await repository.status([`${dir}/z`])).toEqual(["unknown"]);
-});
+])(
+  "GitRepository throws GitRepositoryDamagedError where a name in an index of version %s holds a NUL",
+  async (_name, write) => {
+    const dir = cases.repo({ ab_cd: "1\n", z: "1\n" });
+    cases.git(dir, ...write);
+    const shared = readdirSync(`${dir}/.git`).find((name) => name.startsWith("sharedindex."));
+    const path = `${dir}/.git/${shared ?? "index"}`;
+    const bytes = readFileSync(path);
+    bytes[bytes.indexOf("ab_cd") + 2] = 0;
+    const body = bytes.subarray(0, -20);
+    writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+    const repository = cases.repository(dir);
+    const damaged = expect.objectContaining({
+      code: "EDAMAGED",
+      path,
+      object: null,
+    });
+    expect(() => repository.trackedSync()).toThrow(damaged);
+    expect(() => repository.changesSync()).toThrow(GitRepositoryDamagedError);
+    expect(() => repository.diffSync()).toThrow(GitRepositoryDamagedError);
+    await expect(repository.status([`${dir}/z`])).rejects.toBeInstanceOf(GitRepositoryDamagedError);
+  },
+);
 
 describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => {
   it("reads the index as it is at each call: added, removed, reset, written in place", async () => {
@@ -1197,6 +1218,31 @@ describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => 
     setFirstIndexedSize(`${dir}/.git/index`, 99); // in place: the same file, the size of "a" as no file has it
     expect(cases.git(dir, "--no-optional-locks", "diff-files", "--name-only")).toBe("a");
     expect(kept.statusSync([`${dir}/a`])).toEqual(["modified"]);
+  });
+
+  it("answers from one parse of an index it reads unchanged: versions 2 to 4, split, sparse", async () => {
+    const variants: [string, (dir: string) => void][] = [
+      ["version 2", (dir) => cases.git(dir, "update-index", "--index-version", "2")],
+      ["version 3", (dir) => cases.git(dir, "update-index", "--skip-worktree", "a")],
+      ["version 4", (dir) => cases.git(dir, "update-index", "--index-version", "4")],
+      ["split", (dir) => cases.git(dir, "update-index", "--split-index")],
+      ["sparse", (dir) => cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "d")],
+    ];
+    const states: Record<string, GitFileStatus> = { a: "clean", "d/b": "modified", "d/e/c": "clean", new: "untracked" };
+    for (const [variant, make] of variants) {
+      const dir = cases.repo({ a: "1\n", "d/b": "2\n", "d/e/c": "3\n", "x/y": "4\n" }, ...init);
+      make(dir);
+      cases.puts(dir, { "d/b": "changed\n", new: "5\n" });
+      await cases.expectStates(dir, states);
+      const kept = cases.repository(dir);
+      for (let i = 0; i < 3; ++i) {
+        // kept from the second call: the calls after read its one parse
+        const paths = Object.keys(states).map((name) => `${dir}/${name}`);
+        expect(kept.statusSync(paths), variant).toEqual(Object.values(states));
+        expect(kept.statusSync([dir]), variant).toEqual(["tracked"]); // the top, as the index holds entries
+        expect(kept.trackedSync({ stage: true }), variant).toEqual(cases.repository(dir).trackedSync({ stage: true }));
+      }
+    }
   });
 });
 

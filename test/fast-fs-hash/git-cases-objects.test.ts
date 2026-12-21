@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
 
+import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
@@ -67,6 +68,25 @@ function commits(...init: string[]): string {
 }
 
 const objectsOf = (dir: string) => `${dir}/.git/objects`;
+
+/** The file of the loose object `id` in `dir`. */
+const looseFile = (dir: string, id: string) => `${objectsOf(dir)}/${id.slice(0, 2)}/${id.slice(2)}`;
+
+/** What GitRepositoryDamagedError holds for the file `path`, of the object `object` or of none. */
+const damagedAt = (path: string, object: string | null) => expect.objectContaining({ code: "EDAMAGED", path, object });
+
+/** The error `call` throws, which is a GitRepositoryDamagedError. */
+function damage(call: () => unknown): GitRepositoryDamagedError {
+  try {
+    call();
+  } catch (error) {
+    if (error instanceof GitRepositoryDamagedError) {
+      return error;
+    }
+    return expect.fail(`not a GitRepositoryDamagedError: ${String(error)}`);
+  }
+  return expect.fail("no GitRepositoryDamagedError thrown");
+}
 
 const blobId = (data: Buffer) => createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
 
@@ -168,6 +188,133 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
     rmSync(`${pack}.idx`);
     expect(await cases.ask(dir, ["cat-file", "blob", gone])).toBeNull();
     await step();
+  });
+
+  it("walks the history as it is at each call, where its packs keep what their commits say: replaced, a loose parent gone", async () => {
+    const dir = commits(...init);
+    cases.puts(dir, { "s/b": "c\n" });
+    cases.commit(dir);
+    cases.git(dir, "repack", "-adq");
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+    const kept = cases.repository(dir);
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
+    const root = (await said(["rev-list", "--max-parents=0", "HEAD"]))!;
+    const step = async () => {
+      const log = await said(["log", "--format=%H", root, "HEAD"]);
+      for (let i = 0; i < 3; ++i) {
+        // the third call reads what the second kept with the packs; the root, packed, first: the packs are listed
+        // before any loose commit is read
+        expect(kept.logSync({ from: [root, "HEAD"] })).toEqual(log?.split("\n") ?? null);
+      }
+    };
+    await step();
+    const instead = await said(["commit-tree", "HEAD~1^{tree}", "-m", "instead"]);
+    cases.git(dir, "replace", "HEAD~1", instead!);
+    await step();
+    cases.git(dir, "replace", "-d", "HEAD~1");
+    await step();
+    cases.puts(dir, { a: "loose\n" });
+    cases.commit(dir);
+    const parent = (await said(["rev-parse", "HEAD"]))!;
+    cases.puts(dir, { a: "on top\n" });
+    cases.commit(dir);
+    await step();
+    rmSync(`${objectsOf(dir)}/${parent.slice(0, 2)}/${parent.slice(2)}`); // no pack holds it
+    expect(await said(["log", "--format=%H", root, "HEAD"])).toBeNull();
+    await step();
+  });
+
+  it("answers several history calls together as git while they build what the packs keep", async () => {
+    const dir = commits(...init);
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
+    const main = (await said(["symbolic-ref", "--short", "HEAD"]))!;
+    cases.git(dir, "checkout", "-qb", "side", "HEAD~1");
+    for (let i = 0; i < 6; ++i) {
+      cases.puts(dir, { [`side${i}`]: `${i}\n` });
+      cases.commit(dir);
+    }
+    cases.git(dir, "checkout", "-q", main);
+    for (let i = 0; i < 6; ++i) {
+      cases.puts(dir, { [`main${i}`]: `${i}\n` });
+      cases.commit(dir);
+      if (i === 3) {
+        cases.git(dir, "merge", "-q", "--no-ff", "-m", "merged", "side~2");
+      }
+    }
+    cases.git(dir, "repack", "-adq");
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+    const kept = cases.repository(dir);
+    const split = (text: string | null) => text?.split("\n") ?? null;
+    const [log, logNot, counts, bases, ancestor] = await Promise.all([
+      said(["log", "--format=%H", "HEAD"]),
+      said(["log", "--format=%H", "side", "--not", "HEAD~2"]),
+      said(["rev-list", "--left-right", "--count", `${main}...side`]),
+      said(["merge-base", "--all", "HEAD~1", "side"]),
+      cases.ask(dir, ["merge-base", "--is-ancestor", "side~2", "HEAD"]),
+    ]);
+    const [ahead, behind] = counts!.split("\t").map(Number);
+    // lists the packs: the calls below build their records
+    expect(kept.logSync({ limit: 1 })).toEqual([split(log)![0]]);
+    for (let round = 0; round < 3; ++round) {
+      const ours = await Promise.all([
+        kept.log({ from: "HEAD" }),
+        kept.log({ from: "side", not: "HEAD~2" }),
+        kept.aheadBehind(main, "side"),
+        kept.mergeBases("HEAD~1", "side"),
+        kept.isAncestor("side~2", "HEAD"),
+        kept.log({ from: "HEAD" }),
+      ]);
+      expect(ours).toEqual([split(log), split(logNot), { ahead, behind }, split(bases), ancestor !== null, split(log)]);
+    }
+  });
+
+  it("keeps what a commit that does not read says as git reads it: a parent line that is no id", async () => {
+    const dir = commits(...init);
+    cases.git(dir, "repack", "-adq");
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
+    const head = (await said(["rev-parse", "HEAD"]))!;
+    const tree = (await said(["rev-parse", "HEAD^{tree}"]))!;
+    const people = "author a <a@b.c> 1700000000 +0000\ncommitter a <a@b.c> 1700000000 +0000\n";
+    const text = `tree ${tree}\nparent ${head}\nparent ${"z".repeat(head.length)}\n${people}\nbroken\n`;
+    const broken = cases.gitIn(dir, text, "hash-object", "-t", "commit", "-w", "--literally", "--stdin");
+    cases.gitIn(dir, `${broken}\n`, "pack-objects", "-q", ".git/objects/pack/pack");
+    cases.git(dir, "prune-packed");
+    // a child, loose: a call reads the broken commit as a parent, where what the packs keep is asked
+    const child = cases.gitIn(
+      dir,
+      `tree ${tree}\nparent ${broken}\n${people}\nchild\n`,
+      "hash-object",
+      "-t",
+      "commit",
+      "-w",
+      "--stdin",
+    );
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+    const kept = cases.repository(dir);
+    const log = await said(["log", "--format=%H", head, child]);
+    for (let i = 0; i < 3; ++i) {
+      // the third call reads the broken commit from what the second kept, a record that ends at the line git stops
+      // at; HEAD, packed, first: the packs are listed before the loose child is read
+      expect(kept.logSync({ from: [head, child] })).toEqual(log?.split("\n") ?? null);
+    }
+  });
+
+  it("keeps the records of a history past its table's first size", async () => {
+    const dir = cases.init(...init);
+    const count = 300; // the first table holds 256 slots, at most half of them taken
+    const stream = Array.from(
+      { length: count },
+      (_, i) => `commit refs/heads/main\ncommitter a <a@b.c> ${1700000000 + i} +0000\ndata 2\n${i % 10}\n\n`,
+    ).join("");
+    cases.gitIn(dir, stream, "fast-import", "--quiet");
+    cases.git(dir, "repack", "-adq");
+    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9);
+    const kept = cases.repository(dir);
+    const log = (await cases.ask(dir, ["log", "--format=%H", "main"]))!.toString().trimEnd().split("\n");
+    expect(log).toHaveLength(count);
+    for (let i = 0; i < 3; ++i) {
+      expect(await kept.log({ from: "main" })).toEqual(log);
+    }
   });
 
   // As root, a mode does not stop a read; on Windows nothing is kept
@@ -283,20 +430,28 @@ describe("an object in a file of its own", () => {
     expect(read?.map((object) => object && blobId(object.data))).toEqual(ids);
   });
 
-  it.each([
-    ["without a zero before its size", "blob 10\0", "0123456789"],
-    ["with one", "blob 010\0", null],
-    ["with a size and no digit", "blob \0", null],
-  ])("is read %s", async (_name, header, text) => {
+  it("is read without a zero before its size", async () => {
     const dir = cases.repo({ a: "a\n" });
-    const id = loose(objectsOf(dir), Buffer.from("0123456789"), header);
-    expect((await cases.ask(dir, ["cat-file", "blob", id]))?.toString() ?? null).toBe(text);
+    const id = loose(objectsOf(dir), Buffer.from("0123456789"), "blob 10\0");
+    expect((await cases.ask(dir, ["cat-file", "blob", id]))?.toString()).toBe("0123456789");
     expect(
       cases
         .repository(dir)
         .readSync([id])
-        ?.map((object) => object?.data.toString() ?? null),
-    ).toEqual([text]);
+        ?.map((object) => object?.data.toString()),
+    ).toEqual(["0123456789"]);
+  });
+
+  it.each([
+    ["with a zero before it", "blob 010\0"],
+    ["and no digit", "blob \0"],
+  ])("throws GitRepositoryDamagedError where its header has a size %s", async (_name, header) => {
+    const dir = cases.repo({ a: "a\n" });
+    const id = loose(objectsOf(dir), Buffer.from("0123456789"), header);
+    expect(await cases.ask(dir, ["cat-file", "blob", id])).toBeNull(); // git refuses it too
+    const repository = cases.repository(dir);
+    expect(() => repository.readSync([id])).toThrow(damagedAt(looseFile(dir, id), id));
+    await expect(repository.read([id])).rejects.toEqual(damagedAt(looseFile(dir, id), id));
   });
 
   it.each([true, false])(
@@ -333,14 +488,27 @@ it.each([
   const dir = cases.repo({ a: "a\n" });
   cases.git(dir, "tag", "-a", "-m", "one", "v1");
   const id = cases.git(dir, "rev-parse", name);
-  const path = `${objectsOf(dir)}/${id.slice(0, 2)}/${id.slice(2)}`;
+  const path = looseFile(dir, id);
   const bytes = readFileSync(path);
   rmSync(path); // git made it read-only
   writeFileSync(path, Buffer.concat([bytes, Buffer.from("xyz")]));
   const said = await cases.ask(dir, ["cat-file", type, id]);
   expect(said !== null).toBe(told);
-  expect(cases.repository(dir).readSync([id])).toEqual([said === null ? undefined : { id, type, data: said }]);
-  await expectObjects(dir, []);
+  const repository = cases.repository(dir);
+  if (told) {
+    // a blob a stream alone reads, as git's cat-file does
+    expect(repository.readSync([id])).toEqual([{ id, type, data: said }]);
+    await expectObjects(dir, []);
+  } else {
+    // the file of a commit, a tree or a tag is read whole, and one with bytes after its stream is damaged
+    expect(() => repository.readSync([id])).toThrow(damagedAt(path, id));
+    await expect(repository.read([id])).rejects.toEqual(damagedAt(path, id));
+    if (type === "tag") {
+      await expectObjects(dir, []); // HEAD does not go through the tag
+    } else {
+      expect(() => repository.treeSync("HEAD")).toThrow(GitRepositoryDamagedError); // it reads each
+    }
+  }
 });
 
 it.each([
@@ -348,7 +516,7 @@ it.each([
   ["hunks", { format: "hunks" }],
   ["renames", { renames: true }],
 ] as const)(
-  "a loose blob with bytes after its stream is read by cat-file alone: %s fails as git fails",
+  "a loose blob with bytes after its stream is read by cat-file alone: %s throws GitRepositoryDamagedError where git fails",
   async (_, asked) => {
     const dir = cases.repo({ a: "a\n", c: lines(0, 20) });
     writeFileSync(`${dir}/a`, "a\nb\n");
@@ -363,7 +531,12 @@ it.each([
       writeFileSync(path, Buffer.concat([bytes, Buffer.from("xyz")]));
     }
     expect(cases.repository(dir).readSync(["HEAD:a"])?.[0]?.data.toString()).toBe("a\nb\n");
-    expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", ...asked })).toBeNull();
+    const form = { from: "HEAD~1", to: "HEAD", ...asked };
+    expect(await cases.diff(dir, form)).toBeNull(); // git fails to read the blobs whole
+    const error = damage(() => cases.repository(dir).diffSync(form));
+    expect(error.object).toMatch(/^[0-9a-f]+$/);
+    expect(error.path).toBe(looseFile(dir, error.object!));
+    await expect(cases.repository(dir).diff(form)).rejects.toBeInstanceOf(GitRepositoryDamagedError);
     expect(await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", format: "name-status" })).toBe(
       "M\0a\0D\0c\0A\0d\0",
     );
@@ -418,14 +591,8 @@ describe("a pack whose entry says more than it holds", () => {
   // The delta: its base's size, the size it makes, then a copy of the base's first 10 bytes
   const COPY = [0x90, 10];
 
-  it.each([
-    ["nothing", [10, 10, ...COPY], (delta: Buffer) => delta.length, "0123456789"],
-    ["its own size", [10, 10, ...COPY], () => 8 * GIB, null],
-    ["the size it makes", [10, 0x80, 0x80, 0x40, ...COPY], (delta: Buffer) => delta.length, null],
-    ["nothing, it being under 4 bytes", [10, 0], (delta: Buffer) => delta.length, null],
-    ["nothing, it being of 4 bytes", [0x8a, 0x80, 0, 0], (delta: Buffer) => delta.length, ""],
-  ])("is refused where that is, of a delta, %s", async (_name, bytes, size, text) => {
-    const dir = cases.repo({ a: "a\n" });
+  /** A pack of a base and a delta of `bytes`, the entry of the delta saying `size`; gives the base's and its ids. */
+  function deltaPack(dir: string, bytes: number[], size: (delta: Buffer) => number) {
     const delta = Buffer.from(bytes);
     const id = "2".repeat(40);
     const baseId = blobId(BASE);
@@ -433,21 +600,48 @@ describe("a pack whose entry says more than it holds", () => {
       [baseId, entry(3, BASE.length, Buffer.alloc(0), BASE)],
       [id, entry(7, size(delta), Buffer.from(baseId, "hex"), delta)],
     ]);
+    return { baseId, id, file: `${objectsOf(dir)}/pack/pack-${"1".repeat(40)}.pack` };
+  }
+
+  it.each([
+    ["nothing", [10, 10, ...COPY], (delta: Buffer) => delta.length, "0123456789"],
+    ["nothing, it being of 4 bytes", [0x8a, 0x80, 0, 0], (delta: Buffer) => delta.length, ""],
+  ])("is refused where that is, of a delta, %s", async (_name, bytes, size, text) => {
+    const dir = cases.repo({ a: "a\n" });
+    const { baseId, id } = deltaPack(dir, bytes, size);
     expect(await Promise.all([baseId, id].map((one) => cases.ask(dir, ["cat-file", "blob", one])))).toEqual([
       BASE,
-      text === null ? null : Buffer.from(text),
+      Buffer.from(text),
     ]);
     const read = cases.repository(dir).readSync([baseId, id]);
-    expect(read?.map((object) => object && object.data.toString())).toEqual([BASE.toString(), text ?? undefined]);
+    expect(read?.map((object) => object && object.data.toString())).toEqual([BASE.toString(), text]);
   });
 
-  it("is refused where that is the size of a whole object", async () => {
+  it.each([
+    ["its own size", [10, 10, ...COPY], () => 8 * GIB],
+    ["the size it makes", [10, 0x80, 0x80, 0x40, ...COPY], (delta: Buffer) => delta.length],
+    ["nothing, it being under 4 bytes", [10, 0], (delta: Buffer) => delta.length],
+  ])("throws GitRepositoryDamagedError where that is, of a delta, %s", async (_name, bytes, size) => {
+    const dir = cases.repo({ a: "a\n" });
+    const { baseId, id, file } = deltaPack(dir, bytes, size);
+    expect(await Promise.all([baseId, id].map((one) => cases.ask(dir, ["cat-file", "blob", one])))).toEqual([
+      BASE,
+      null, // git refuses it too
+    ]);
+    const repository = cases.repository(dir);
+    expect(repository.readSync([baseId])?.map((object) => object?.data.toString())).toEqual([BASE.toString()]);
+    expect(() => repository.readSync([baseId, id])).toThrow(damagedAt(file, id));
+    await expect(repository.read([baseId, id])).rejects.toEqual(damagedAt(file, id));
+  });
+
+  it("throws GitRepositoryDamagedError where that is the size of a whole object", async () => {
     const dir = cases.repo({ a: "a\n" });
     const id = blobId(BASE);
     pack(objectsOf(dir), [[id, entry(3, 8 * GIB, Buffer.alloc(0), BASE)]]);
     // Not as a stream, which git prints what there is of
     expect(await cases.ask(dir, ["-c", "core.bigFileThreshold=9g", "cat-file", "blob", id])).toBeNull();
-    expect(cases.repository(dir).readSync([id])).toEqual([undefined]);
+    const file = `${objectsOf(dir)}/pack/pack-${"1".repeat(40)}.pack`;
+    expect(() => cases.repository(dir).readSync([id])).toThrow(damagedAt(file, id));
   });
 });
 

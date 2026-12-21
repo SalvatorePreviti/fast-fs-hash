@@ -76,17 +76,17 @@ describe("GitRepository, a file of the stat its index entry has", () => {
 });
 
 describe("GitRepository, a file changed while it is read", () => {
-  const SIZE = 48 << 20;
-
-  /** A file that takes a while to hash, as the index has it but for its time, so that its content is read. */
-  function large(): { dir: string; file: string } {
-    const dir = cases.repo({ a: "1\n", big: Buffer.alloc(SIZE, "a line\n"), f: "1\n" });
+  /** A file of `size` bytes that takes a while to hash, as the index has it but for its time, so that its content is
+   *  read. */
+  function large(size: number): { dir: string; file: string } {
+    const dir = cases.repo({ a: "1\n", big: Buffer.alloc(size, "a line\n"), f: "1\n" });
     utimesSync(`${dir}/big`, PAST, PAST);
     return { dir, file: `${dir}/big` };
   }
 
   it("status() and changes() judge what is there after the change", async () => {
-    const { dir, file } = large();
+    const SIZE = 16 << 20; // hashed in some 40 ms here, past the longest wait
+    const { dir, file } = large(SIZE);
     const repository = cases.repository(dir);
     for (const wait of [2, 8, 15]) {
       truncateSync(file, SIZE);
@@ -118,7 +118,7 @@ describe("GitRepository, a file changed while it is read", () => {
   // machine has fall elsewhere finds an answer as right, though it proves less.
 
   it("changes() pairs it by one state of it", async () => {
-    const size = 16 << 20;
+    const size = 2 << 20;
     const dir = cases.repo({ old: Buffer.alloc(size, "a line\n") });
     const repository = cases.repository(dir);
     unlinkSync(`${dir}/old`);
@@ -138,9 +138,10 @@ describe("GitRepository, a file changed while it is read", () => {
   });
 
   it("diff() tells the lines of one state of it", async () => {
-    const dir = large().dir;
+    const size = 2 << 20; // the waits are parts of the call, 5% apart: any size whose call is some 20 timer steps
+    const dir = large(size).dir;
     const repository = cases.repository(dir);
-    const texts = { a: "2\n", big: Buffer.alloc(SIZE, "another\n") };
+    const texts = { a: "2\n", big: Buffer.alloc(size, "another\n") };
     cases.puts(dir, texts);
     const before = await cases.expectDiff(dir, { format: "numstat" });
     const whole = took(() => repository.diffSync({ format: "numstat" }));

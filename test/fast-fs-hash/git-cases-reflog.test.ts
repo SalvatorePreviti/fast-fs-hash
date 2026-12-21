@@ -417,7 +417,7 @@ describe("a reflog's file", () => {
     await expectRevisions(dir, [...asked(5), ...places("", [0, 1, 4, START])]);
   });
 
-  it("is not read for a step over an object that does not read", () => {
+  it("is not read for a step over an object that does not read, which throws GitRepositoryDamagedError", () => {
     const dir = logged(FILES).dir;
     cases.puts(dir, { a: "a" });
     const top = cases.commit(dir);
@@ -425,9 +425,14 @@ describe("a reflog's file", () => {
     const object = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
     rmSync(object);
     writeFileSync(object, "junk");
-    // git goes on from a commit to its tree, and ends itself over this one
-    const revisions = ["main@{0}^{blob}", "main^{tag}", "main@{0}"];
-    expect(cases.repository(dir).resolveSync(revisions)).toEqual([undefined, undefined, top]);
+    // git goes on from a commit to its tree, and ends itself over this one: the repository is damaged
+    const repository = cases.repository(dir);
+    expect(repository.resolveSync(["main@{0}"])).toEqual([top]);
+    for (const revision of ["main@{0}^{blob}", "main^{tag}"]) {
+      expect(() => repository.resolveSync([revision, "main@{0}"]), revision).toThrow(
+        expect.objectContaining({ code: "EDAMAGED", path: object, object: tree }),
+      );
+    }
   });
 
   it.skipIf(isWindows)("is left to git where it would wait for it, and no other revision of the call is", async () => {

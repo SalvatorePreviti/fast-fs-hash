@@ -240,7 +240,7 @@ namespace fast_fs_hash {
     bool fits = true;  // each field a string: a longer path or lock reason is a null of ours
     const auto field = [&out, &fits](std::string_view text) {
       text = text.substr(0, text.find('\0'));
-      fits = fits && text.size() <= GIT_TEXT_STRING_MAX;
+      fits = fits && text.size() <= git_size_limit_(GIT_LIMIT_TEXT_STRING);
       out.append(text).push_back('\0');
     };
     for (const GitWorktree & tree : trees) {

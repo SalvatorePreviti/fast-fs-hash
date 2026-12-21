@@ -9,6 +9,7 @@
 #include "core/includes.h"
 #include "io/FfshFile.h"
 #include "io/path-spelling.h"
+#include "git/git-limits.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -262,15 +263,9 @@ namespace fast_fs_hash {
     DENIED,
     FOLDER,  // a folder the open reached, a link followed unless `noFollow`
     OTHER,  // a device, with `noFollow` a symlink, or a failure
-    LARGE,  // past GIT_READ_MAX: left unread
+    LARGE,  // past GIT_LIMIT_READ: left unread
   };
 
-  /** The most read at once of a small file of git's own, which names no limit but for rules and a `.git` file. No real
-   *  one comes near, and its size must size no allocation: past it only git can tell. */
-  inline constexpr uint64_t GIT_READ_MAX = uint64_t{512} << 20;
-  /** The longest text in UTF-8 that a V8 string holds on every platform: v8::String::kMaxLength on 32 bits, in UTF-16
-   *  units, which a UTF-8 text has no more of than bytes. */
-  inline constexpr size_t GIT_TEXT_STRING_MAX = (size_t{1} << 28) - 16;
   /** The most read of one line of packed-refs or a reflog, files of any size read in pieces. Git holds a line as long
    * as memory does, but writes none near it: a ref's name is a path's length, a reflog's message a command's argument.
    */
@@ -310,7 +305,7 @@ namespace fast_fs_hash {
     if (!s.present || !git_wide_(path, w)) {
       return GitFileRead::OTHER;
     }
-    if (s.size > GIT_READ_MAX) [[unlikely]] {
+    if (s.size > git_limit_(GIT_LIMIT_READ)) [[unlikely]] {
       return GitFileRead::LARGE;
     }
     std::FILE * f = ::_wfopen(w.c_str(), L"rb");
@@ -351,7 +346,7 @@ namespace fast_fs_hash {
       ::close(fd);
       return GitFileRead::FOLDER;
     }
-    if (fileStamp.present && fileStamp.size > GIT_READ_MAX) [[unlikely]] {
+    if (fileStamp.present && fileStamp.size > git_limit_(GIT_LIMIT_READ)) [[unlikely]] {
       ::close(fd);
       return GitFileRead::LARGE;
     }

@@ -41,14 +41,6 @@ namespace fast_fs_hash {
     UNTOLD,  // only git can tell, as where an object does not read
   };
 
-  /** The commits whose being there the commit-graph's word is enough for, where the others' objects are read. */
-  enum class GitGraphWord : uint8_t {
-    NONE = 0,
-    LED_TO = 1,  // by a tag
-    NAMED = 2,  // the one asked for itself
-    ALL = 3,
-  };
-
   /** The time in what follows a commit's parents, as git reads it to order by: 0 for none, one before 1970 wrapped. */
   inline uint64_t git_commit_time_(std::string_view text) noexcept {
     const size_t author = text.find('\n');
@@ -159,7 +151,7 @@ namespace fast_fs_hash {
   };
 
   /** Calls `take` with each id of the shallow file `path`, empty for none, and sets `there` where git reads one; false
-   * at a line git fails on, and for a file past GIT_READ_MAX. */
+   * at a line git fails on, and for a file past GIT_LIMIT_READ. */
   template <typename Take>
   bool git_read_shallow_(const std::string & path, size_t oidSize, bool & there, const Take & take) {
     static constexpr size_t LINE_MAX_SIZE = 1023;  // git reads no more at once
@@ -198,6 +190,13 @@ namespace fast_fs_hash {
 
     GitCommitTable(GitObjectStore & objects, Sources sources) :
       objects_(objects), oidSize_(objects.oidSize()), sources_(std::move(sources)) {}
+
+    /** Publishes the records the call made to the packs it read them from (GitKeptParses::merge). */
+    ~GitCommitTable() {
+      if (this->keptSet_ != nullptr) {
+        this->keptSet_->kept()->merge(this->batch_);
+      }
+    }
 
     /** Reads the sources, once, before any commit is given; false where git fails at each commit it reads. */
     bool open() {
@@ -266,8 +265,25 @@ namespace fast_fs_hash {
       if (this->inGraph(commit) || this->node_(commit).loaded) {
         return true;
       }
-      return this->objects_.read(this->id(commit), this->object_) && this->object_.type == GIT_OBJECT_COMMIT &&
-        this->take_(commit, this->object_.text());
+      const uint8_t * const id = this->id(commit);
+      // a record kept with the packs tells what reading the object again would: they hold it while kept
+      if (const GitKeptParses::Table * const table = this->records_(); table != nullptr) {
+        if (const std::string_view record = table->find(id); !record.empty()) {
+          RecordSource source(record, this->oidSize_);
+          return this->apply_(commit, source);
+        }
+      }
+      if (!this->objects_.read(id, this->object_) || this->object_.type != GIT_OBJECT_COMMIT) {
+        return false;
+      }
+      if (!this->object_.packed || this->records_() == nullptr) {
+        return this->take_(commit, this->object_.text());
+      }
+      RecordingSource source(this->object_.text(), this->oidSize_, this->batch_.open(id, this->oidSize_));
+      const bool loaded = this->apply_(commit, source);
+      source.finish();
+      this->batch_.close();
+      return loaded;
     }
 
     /** Has git's object table hold `oid` as of `type`, the type of the object read for it, where it holds none yet;
@@ -316,17 +332,15 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded. */
-    GitFound peel(const uint8_t * oid, GitGraphWord word, uint32_t & commit) {
+    /** The commit `oid` is, or leads to as a tag, into `commit`, loaded: one of the commit-graph by its word. */
+    GitFound peel(const uint8_t * oid, uint32_t & commit) {
       const bool readable = this->open();
       uint8_t at[GIT_OID_MAX];
       std::memcpy(at, oid, this->oidSize_);
       GitObject object;
       uint8_t told = 0;
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
-        const GitGraphWord needed = depth == 0 ? GitGraphWord::NAMED : GitGraphWord::LED_TO;
-        const bool enough = (static_cast<uint8_t>(word) & static_cast<uint8_t>(needed)) != 0;
-        if (this->known_(at, commit) && (enough || !this->inGraph(commit))) {
+        if (this->known_(at, commit)) {
           return GitFound::YES;
         }
         if (!this->objects_.read(at, object)) {
@@ -365,6 +379,8 @@ namespace fast_fs_hash {
 
    private:
     static constexpr uint32_t EMPTY = UINT32_MAX;
+    static constexpr uint8_t RECORD_TREE = 1;  // parse_()'s: its tree line read
+    static constexpr uint8_t RECORD_WHOLE = 2;  // and each parent line
 
     struct Node {
       uint64_t time = 0;
@@ -406,7 +422,7 @@ namespace fast_fs_hash {
     }
 
     /** Each line a commit's id and its parents', one space character between; git passes over any other line. False for
-     * a file past GIT_READ_MAX. */
+     * a file past GIT_LIMIT_READ. */
     bool readGrafts_() {
       std::string text;
       const GitFileRead got =
@@ -462,6 +478,8 @@ namespace fast_fs_hash {
 
     Node & node_(uint32_t commit) noexcept { return this->nodes_[commit - this->graph_->count()]; }
 
+    /** Whether peel() has read the object of `commit`, of the graph. */
+
     /** The number of `oid` where it has one, else EMPTY. */
     uint32_t find_(const uint8_t * oid) noexcept {
       uint32_t at = 0;
@@ -495,19 +513,167 @@ namespace fast_fs_hash {
       return false;
     }
 
+    /** A commit's text as take_ reads it: its tree, each parent, the time. */
+    class TextSource {
+     public:
+      TextSource(std::string_view text, size_t oidSize) noexcept : text_(text), oidSize_(oidSize) {}
+
+      /** The tree's id into `oid`; false where its line does not read. */
+      bool tree(uint8_t * oid) noexcept {
+        const size_t treeSize = 5 + (this->oidSize_ * 2) + 1;
+        if (
+          !this->text_.starts_with("tree ") || this->text_.size() < treeSize || this->text_[treeSize - 1] != '\n' ||
+          !git_parse_oid_(this->text_.substr(5, this->oidSize_ * 2), this->oidSize_, oid)
+        ) [[unlikely]] {
+          return false;
+        }
+        this->text_.remove_prefix(treeSize);
+        return true;
+      }
+
+      /** The next parent's id into `oid`: 1, 0 past the last, -1 at a line that does not read. */
+      int parent(uint8_t * oid) noexcept {
+        constexpr std::string_view KEY = "parent ";
+        const size_t parentSize = KEY.size() + (this->oidSize_ * 2) + 1;
+        if (this->text_.size() <= parentSize || !this->text_.starts_with(KEY)) {
+          return 0;
+        }
+        if (
+          this->text_[parentSize - 1] != '\n' ||
+          !git_parse_oid_(this->text_.substr(KEY.size(), this->oidSize_ * 2), this->oidSize_, oid)
+        ) [[unlikely]] {
+          return -1;
+        }
+        this->text_.remove_prefix(parentSize);
+        return 1;
+      }
+
+      uint64_t time() const noexcept { return git_commit_time_(this->text_); }
+
+     private:
+      std::string_view text_;
+      size_t oidSize_;
+    };
+
+    /** A TextSource that appends what it reads to `out` as a record RecordSource reads: a byte of RECORD_ flags, the
+     * time (8 bytes), then the tree's id and each parent's, up to a parent line that does not read. finish() reads what
+     * its reader left. */
+    class RecordingSource {
+     public:
+      RecordingSource(std::string_view text, size_t oidSize, std::string & out) :
+        text_(text, oidSize), oidSize_(oidSize), out_(out), start_(out.size()) {
+        out.append(1 + sizeof(uint64_t), '\0');
+      }
+
+      bool tree(uint8_t * oid) {
+        if (!this->text_.tree(oid)) [[unlikely]] {
+          this->done_ = true;
+          return false;
+        }
+        this->out_[this->start_] = static_cast<char>(RECORD_TREE);
+        this->out_.append(reinterpret_cast<const char *>(oid), this->oidSize_);
+        return true;
+      }
+
+      int parent(uint8_t * oid) {
+        const int got = this->text_.parent(oid);
+        if (got > 0) {
+          this->out_.append(reinterpret_cast<const char *>(oid), this->oidSize_);
+        } else {
+          this->done_ = true;
+          if (got == 0) {
+            this->time_ = this->text_.time();
+            std::memcpy(this->out_.data() + this->start_ + 1, &this->time_, sizeof(this->time_));
+            this->out_[this->start_] = static_cast<char>(RECORD_TREE | RECORD_WHOLE);
+          }
+        }
+        return got;
+      }
+
+      uint64_t time() const noexcept { return this->time_; }  // read past the last parent
+
+      /** Reads the parents its reader stopped before, as one failing at a parent does. */
+      void finish() {
+        uint8_t oid[GIT_OID_MAX];
+        while (!this->done_) {
+          this->parent(oid);
+        }
+      }
+
+     private:
+      TextSource text_;
+      size_t oidSize_;
+      std::string & out_;
+      size_t start_;
+      uint64_t time_ = 0;
+      bool done_ = false;
+    };
+
+    /** The record RecordingSource made of a commit's text, read as TextSource reads the text. */
+    class RecordSource {
+     public:
+      RecordSource(std::string_view record, size_t oidSize) noexcept : record_(record), oidSize_(oidSize) {}
+
+      bool tree(uint8_t * oid) noexcept {
+        if ((this->flags_() & RECORD_TREE) == 0) [[unlikely]] {
+          return false;
+        }
+        std::memcpy(oid, this->record_.data() + this->at_, this->oidSize_);
+        this->at_ += this->oidSize_;
+        return true;
+      }
+
+      int parent(uint8_t * oid) noexcept {
+        if (this->at_ == this->record_.size()) {
+          return (this->flags_() & RECORD_WHOLE) != 0 ? 0 : -1;
+        }
+        std::memcpy(oid, this->record_.data() + this->at_, this->oidSize_);
+        this->at_ += this->oidSize_;
+        return 1;
+      }
+
+      uint64_t time() const noexcept {
+        uint64_t time = 0;
+        std::memcpy(&time, this->record_.data() + 1, sizeof(time));
+        return time;
+      }
+
+     private:
+      uint8_t flags_() const noexcept { return static_cast<uint8_t>(this->record_[0]); }
+
+      std::string_view record_;
+      size_t oidSize_;
+      size_t at_ = 1 + sizeof(uint64_t);
+    };
+
+    /** The records kept with the packs the store reads, where it reads objects as stored and keeps them; null else. A
+     *  call takes those of the first kept set it reads alone, and adds to them. */
+    const GitKeptParses::Table * records_() {
+      const GitPackSet * const set = this->objects_.plain() ? this->objects_.packSet().get() : nullptr;
+      if (set != this->boundSet_) {
+        this->boundSet_ = set;
+        if (set != nullptr && this->keptSet_ == nullptr && set->kept() != nullptr) {
+          this->keptSet_ = this->objects_.packSet();
+          this->table_ = set->kept()->table();
+        }
+      }
+      return set != nullptr && set == this->keptSet_.get() ? this->table_.get() : nullptr;
+    }
+
     /** Fills the node from its object's text, typing its tree and parents in git's object table as parse_commit_buffer
      *  does: it fails at the first of them held as another type. */
     bool take_(uint32_t commit, std::string_view text) {
-      const size_t hexSize = this->oidSize_ * 2;
-      const size_t treeSize = 5 + hexSize + 1;
+      TextSource source(text, this->oidSize_);
+      return this->apply_(commit, source);
+    }
+
+    /** take_() of what `source` reads. */
+    template <typename Source>
+    bool apply_(uint32_t commit, Source & source) {
       uint8_t oid[GIT_OID_MAX];
-      if (
-        !text.starts_with("tree ") || text.size() < treeSize || text[treeSize - 1] != '\n' ||
-        !git_parse_oid_(text.substr(5, hexSize), this->oidSize_, oid)
-      ) [[unlikely]] {
+      if (!source.tree(oid)) [[unlikely]] {
         return false;
       }
-      text.remove_prefix(treeSize);
       const auto start = static_cast<uint32_t>(this->parents_.size());
       // an id with no node yet, or of the graph, is not entered as a tree, as that would cost every walk a lookup: one
       // named a parent after this is not known to git's table as a tree, nor a graph commit git looked up before it
@@ -521,12 +687,9 @@ namespace fast_fs_hash {
         }
         this->shallowIds_.clear();
       }
-      constexpr std::string_view KEY = "parent ";
-      const size_t parentSize = KEY.size() + hexSize + 1;
       const bool told = this->node_(commit).told;
-      for (; text.size() > parentSize && text.starts_with(KEY); text.remove_prefix(parentSize)) {
-        if (text[parentSize - 1] != '\n' || !git_parse_oid_(text.substr(KEY.size(), hexSize), this->oidSize_, oid))
-          [[unlikely]] {
+      for (int got = 0; (got = source.parent(oid)) != 0;) {
+        if (got < 0) [[unlikely]] {
           return false;
         }
         if (!told) {
@@ -548,7 +711,7 @@ namespace fast_fs_hash {
           }
         }
       }
-      node.time = git_commit_time_(text);
+      node.time = source.time();
       node.loaded = true;
       return true;
     }
@@ -590,6 +753,10 @@ namespace fast_fs_hash {
     std::vector<uint32_t> parents_;
     std::vector<uint32_t> slots_;  // of nodes_, by id
     GitObject object_;
+    const GitPackSet * boundSet_ = nullptr;  // the pack set records_() last looked at
+    std::shared_ptr<const GitPackSet> keptSet_;  // it, where kept: the records below are of its objects
+    std::shared_ptr<const GitKeptParses::Table> table_;  // as the call found them
+    GitKeptParses::Batch batch_;  // the records it adds, published at its end
   };
 
   /** Commits to come, the one first that git would take first. */
