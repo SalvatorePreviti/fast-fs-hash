@@ -1,7 +1,7 @@
-import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 
-import type { GitWorktree } from "fast-fs-hash";
+import { GitRepository, type GitWorktree } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
@@ -242,6 +242,24 @@ describe("GitRepository.worktrees over records written by hand", () => {
     expect(heads()).toEqual([ours, ours]);
     expect(await repository.worktrees()).toEqual(await cases.expectWorktrees(dir));
   });
+
+  it.skipIf(isWindows || process.getuid?.() === 0)(
+    "reads a record's commondir again once it can be read, a repository not revalidated too",
+    async () => {
+      const dir = cases.repo({ a: "1\n" });
+      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+      const record = `${dir}/.git/worktrees/in/commondir`;
+      const repository = new GitRepository({ root: dir, env: cases.env, revalidate: false });
+      chmodSync(record, 0o000);
+      try {
+        expect(await cases.ask(dir, ["worktree", "list", "--porcelain", "-z"])).toBeNull();
+        expect(repository.worktreesSync()).toBeNull();
+      } finally {
+        chmodSync(record, 0o644);
+      }
+      expect(repository.worktreesSync()).toEqual(await cases.expectWorktrees(dir));
+    },
+  );
 
   it.skipIf(isWindows).each([
     ["the record's folder", "worktrees/in"],

@@ -194,8 +194,8 @@ namespace fast_fs_hash {
   };
   using GitKeptTexts = std::unordered_map<std::string, GitKeptText>;  // by path
 
-  /** git_read_ of `path`, taken from `kept` where its read holds now (`revalidate` false: as held); what it read is
-   *  put in `keep`, for the next call. */
+  /** git_read_ of `path`, taken from `kept` where its read holds now (`revalidate` false: as held); a text read or
+   *  found absent is put in `keep`, for the next call: a failure is asked again. */
   inline GitFileRead git_read_kept_(
     const std::string & path, std::string & text, const GitKeptTexts & kept, GitKeptTexts & keep, bool revalidate
   ) {
@@ -207,9 +207,11 @@ namespace fast_fs_hash {
     }
     GitKeptText read;
     const GitFileRead got = read.reads.read(path, text);
-    read.got = got;
-    read.text = text;
-    keep.emplace(path, std::move(read));
+    if (got == GitFileRead::READ || got == GitFileRead::ABSENT) {
+      read.got = got;
+      read.text = text;
+      keep.emplace(path, std::move(read));
+    }
     return got;
   }
 
