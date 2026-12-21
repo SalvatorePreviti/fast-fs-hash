@@ -299,6 +299,30 @@ describe("an object in a file of its own", () => {
         ?.map((object) => object?.data.toString() ?? null),
     ).toEqual([text]);
   });
+
+  it.each([true, false])(
+    "that does not inflate is read from a pack holding it, packed first: %s",
+    async (packedFirst) => {
+      const dir = cases.repo({ a: "a\n", p: "p\n" });
+      cases.git(dir, "repack", "-a", "-q"); // the loose files kept
+      const [id, packed] = ["HEAD:a", "HEAD:p"].map((name) => cases.git(dir, "rev-parse", name));
+      rmSync(`${objectsOf(dir)}/${packed!.slice(0, 2)}/${packed!.slice(2)}`); // read first, it lists the packs
+      const path = `${objectsOf(dir)}/${id!.slice(0, 2)}/${id!.slice(2)}`;
+      rmSync(path);
+      writeFileSync(path, "no zlib stream");
+      const names = packedFirst ? [packed!, id!] : [id!];
+      const says = await Promise.all(
+        names.map(async (name) => (await cases.ask(dir, ["cat-file", "blob", name]))?.toString()),
+      );
+      expect(says).toEqual(packedFirst ? ["p\n", "a\n"] : ["a\n"]);
+      expect(
+        cases
+          .repository(dir)
+          .readSync(names)
+          ?.map((object) => object?.data.toString()),
+      ).toEqual(says);
+    },
+  );
 });
 
 it.each([

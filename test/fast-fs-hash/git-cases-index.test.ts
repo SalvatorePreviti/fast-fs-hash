@@ -362,6 +362,32 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
       expect(repository.trackedSync({ pathspecs: ["far/a", "in"] })?.toString()).toBe("far/a/1\0in/x\0");
     },
   );
+
+  it.each([true, false])(
+    "reads a folder's tree whose own file does not inflate from a pack, packed: %s",
+    async (packed) => {
+      const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
+      const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+      cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+      if (packed) {
+        cases.git(dir, "repack", "-a", "-q"); // its loose files kept
+      }
+      const tree = cases.git(dir, "rev-parse", "HEAD:far");
+      const loose = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
+      rmSync(loose);
+      writeFileSync(loose, "no zlib stream");
+      const repository = cases.repository(dir);
+      if (packed) {
+        expect(await cases.expectTracked(dir)).toEqual(names);
+        expect(await cases.expectTracked(dir, { pathspecs: ["far/b"] })).toEqual(["far/b/2"]);
+      } else {
+        // git 2.56.1 ls-files ends by SIGSEGV here (memory tests-never-crash-git): not asked; ours tells it unread
+        expect(repository.trackedSync()).toBeNull();
+        expect(repository.trackedSync({ pathspecs: ["far/b"] })).toBeNull();
+        expect(repository.trackedSync({ pathspecs: ["in"] })?.toString()).toBe("in/x\0");
+      }
+    },
+  );
 });
 
 describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_name, init) => {
