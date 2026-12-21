@@ -727,7 +727,9 @@ There is no answer where
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
 
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
-environment's entries alone, so what is wrong with the user's goes unseen there; `config({ local: true })` reads what those
+environment's entries alone, so what is wrong with the user's goes unseen there: a value git refuses in the user's, the
+system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on which every git command but `config` dies, gets an
+answer from them, as judging it would read those files on every call; `config({ local: true })` reads what those
 files include too. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
 nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
 replaced.
@@ -794,7 +796,9 @@ worked out without its program in both cases, unless only that can tell a file.
 
 Both give names from the top of the work tree in byte order, each ended by a NUL. A folder a sparse index holds as one
 entry is read from its tree, by `untracked` only where something is on disk at its name; `null` where such a tree is to
-be read and it is not there (a partial clone):
+be read and it is not there (a partial clone). Unlike git, `untracked` with `directory` lists whole (`in/`) an
+untracked folder holding a linked work tree whose record's `commondir` is empty or names a path below a missing
+folder, where git dies looking into it, as judging it would ask each folder listed whole for a `.git`:
 
 ```ts
 const names = (await repository.tracked({ folders: ["src"] }))?.toString().split("\0").slice(0, -1);
