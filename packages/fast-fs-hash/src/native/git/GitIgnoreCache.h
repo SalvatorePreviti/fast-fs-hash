@@ -216,14 +216,10 @@ namespace fast_fs_hash {
   class GitIgnoreCache : NonCopyable {
    public:
     /** A watcher's: kept while the folders move. */
-    explicit GitIgnoreCache(GitEnv env) : GitIgnoreCache(env, git_xdg_dir_(env), true) {}
-
-    /** `xdgGit`: git_xdg_dir_, absolute; `kept`: it outlives the call it is made for. */
-    GitIgnoreCache(GitEnv env, std::string xdgGit, bool kept) :
-      kept_(kept),
+    explicit GitIgnoreCache(GitEnv env) :
       rootTops_(env),
       env_(std::move(env)),
-      xdgGit_(std::move(xdgGit)),
+      xdgGit_(git_xdg_dir_(this->env_)),
       defaultExcludes_(this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore") {}
 
     /** The work trees git finds holding `roots`, sorted, one per work tree (GitRootTrees). */
@@ -370,7 +366,7 @@ namespace fast_fs_hash {
       const bool top = state.isTop == 1;
       if (top) {
         frames.clear();
-        if (root && this->kept_ && this->rootTopLocked_(folder) != folder) {
+        if (root && this->rootTopLocked_(folder) != folder) {
           return true;  // git started there refuses its repository (rootTops_): no work tree holds the root
         }
         this->pushTop_(folder, state, frames);
@@ -900,8 +896,8 @@ namespace fast_fs_hash {
       if (!state.gitignoreRead) {
         rules = readRules_(watch_child_path(folder, ".gitignore"), true, stamp);
       }
-      // A folder above renamed hides both: a kept cache asks for them again when next needed.
-      if (this->kept_ && !hasGit && !stamp.present && !git_exists_(folder)) {
+      // A folder above renamed hides both: asked for again when next needed.
+      if (!hasGit && !stamp.present && !git_exists_(folder)) {
         return state;
       }
       if (state.isTop < 0) {
@@ -937,11 +933,10 @@ namespace fast_fs_hash {
     void chainLocked_(const char * path, size_t len, size_t stopLen, std::vector<GitFrame> & out) {
       std::vector<size_t> ends;  // the folders from `path` up to its work tree's top
       std::string folder;
-      size_t topLen =
-        std::string::npos;  // a kept cache, at or above the root: its work tree's top's (rootTops_), 0 none
+      size_t topLen = std::string::npos;  // at or above the root: its work tree's top's (rootTops_), 0 none
       for (size_t end = len;;) {
         folder.assign(path, end);
-        if (this->kept_ && end <= stopLen && topLen == std::string::npos) {
+        if (end <= stopLen && topLen == std::string::npos) {
           topLen = this->rootTopLocked_(end == stopLen ? folder : std::string(path, stopLen)).size();
         }
         if (topLen != std::string::npos && (topLen == 0 || end < topLen)) {
@@ -991,7 +986,6 @@ namespace fast_fs_hash {
     }
 
     std::atomic<uint64_t> id_{nextId_()};
-    const bool kept_;
     GitRootTrees rootTops_;  // the work tree git finds for each root, under mu_
     const GitEnv env_;
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
