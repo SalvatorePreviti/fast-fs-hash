@@ -19,6 +19,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { askGitSync } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
+import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot("git-ignore");
 let seq = 0;
@@ -913,6 +914,49 @@ describe("a discovery bound below a watched root", () => {
         ]);
       } finally {
         await w?.close();
+        unmount();
+      }
+    },
+  );
+
+  // inotify sends no event for a mount, and inotify does not read the mount table yet: on Linux, poll alone.
+  it.each(MOUNTS ? WATCH_BACKENDS.filter((b) => process.platform !== "linux" || b === "poll") : [])(
+    "reports a volume mounted on a watched folder: the files it covers deleted, its own watched, and the covered ones created again at its unmount (%s)",
+    async (backend) => {
+      const dir = tree({ "mnt/covered.txt": "c", "kept.txt": "k" });
+      const at = join(dir, "mnt");
+      const events: string[] = [];
+      const w = new Watcher({
+        paths: dir,
+        backend,
+        debounceMs: 0,
+        onChange: (b) => events.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)),
+      });
+      /** The events since the last step, once `last` is among them: FSEvents tells a mount or an unmount after the
+       *  flush that follows it, at a time of its own. */
+      const step = async (last: string) => {
+        await w.flush();
+        await waitFor(() => events.includes(last), 10_000);
+        return events.splice(0).sort();
+      };
+      let unmount = () => {};
+      try {
+        await w.start().flush();
+        unmount = mount(at);
+        const mounted = await step("delete mnt/covered.txt");
+        writeFileSync(join(at, "vol.txt"), "v");
+        const written = await step("create mnt/vol.txt");
+        unmount();
+        unmount = () => {};
+        const unmounted = await step("create mnt/covered.txt");
+
+        expect([mounted, written, unmounted]).toEqual([
+          ["delete mnt/covered.txt"],
+          ["create mnt/vol.txt"],
+          ["create mnt/covered.txt", "delete mnt/vol.txt"],
+        ]);
+      } finally {
+        await w.close();
         unmount();
       }
     },

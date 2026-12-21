@@ -786,17 +786,21 @@ namespace fast_fs_hash {
       std::string & scratch
     ) {
       // Per-child file events cover a folder's content; only a structural change (create/remove/rename) moves a
-      // subtree without them, a followed link's too (rescanned as a folder). Other non-file events are skipped.
+      // subtree without them, a followed link's too (rescanned as a folder), and a volume (un)mounted on a folder,
+      // flagged with no kind, told when FSEvents chooses. Other non-file events are skipped.
       constexpr FSEventStreamEventFlags STRUCTURAL =
         // the OS or library flags are int macros
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
         kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed;
+      // the OS or library flags are int macros
+      // NOLINTNEXTLINE(bugprone-signed-bitwise)
+      constexpr FSEventStreamEventFlags CROSSING = kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount;
       // A link the walks do not follow is a file by its own lstat (`linkFile`); a followed one (followSymlinks, or a
       // listed member's or a root's, decided by spelling in handleLogical_) is structural: what it reaches is walked.
       const bool link = (flags & kFSEventStreamEventFlagItemIsSymlink) != 0;
-      const bool isDir = (flags & kFSEventStreamEventFlagItemIsDir) != 0 || (this->follow_ && link);
+      const bool isDir = (flags & (kFSEventStreamEventFlagItemIsDir | CROSSING)) != 0 || (this->follow_ && link);
       const bool linkFile = link && !isDir;
-      const bool structural = (flags & STRUCTURAL) != 0;
+      const bool structural = (flags & (STRUCTURAL | CROSSING)) != 0;
       if (!linkFile && (isDir ? !structural : (flags & kFSEventStreamEventFlagItemIsFile) == 0)) {
         return;
       }
