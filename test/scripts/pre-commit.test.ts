@@ -286,6 +286,14 @@ describe("prepare", () => {
     },
   );
 
+  it("an install already set up says nothing and leaves the config as it was", () => {
+    const before = fs.readFileSync(path.join(repo, ".git/config"), "utf8");
+    const r = prepare(repo);
+    expect(r.status).toBe(0);
+    expect(r.stdout + r.stderr).toBe("");
+    expect(fs.readFileSync(path.join(repo, ".git/config"), "utf8")).toBe(before);
+  });
+
   it("an install already set up succeeds without writing the config, even while another process locks it", () => {
     fs.writeFileSync(path.join(repo, ".git/config.lock"), "");
     expect(prepare(repo).status).toBe(0);
