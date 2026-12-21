@@ -19,7 +19,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { askGitSync } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
-import { waitFor } from "./_wait-for";
 
 const TMP_DIR = tmpRoot("git-ignore");
 let seq = 0;
@@ -913,8 +912,11 @@ describe("a discovery bound below a watched root", () => {
           { "sub/a.txt": "update", "sub/n.txt": "create" },
         ]);
       } finally {
-        await w?.close();
-        unmount();
+        try {
+          await w?.close();
+        } finally {
+          unmount();
+        }
       }
     },
   );
@@ -932,23 +934,21 @@ describe("a discovery bound below a watched root", () => {
         debounceMs: 0,
         onChange: (b) => events.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path)}`)),
       });
-      /** The events since the last step, once `last` is among them: FSEvents tells a mount or an unmount after the
-       *  flush that follows it, at a time of its own. */
-      const step = async (last: string) => {
+      /** The events of a step, all reported by the flush that follows it. */
+      const step = async () => {
         await w.flush();
-        await waitFor(() => events.includes(last), 10_000);
         return events.splice(0).sort();
       };
       let unmount = () => {};
       try {
         await w.start().flush();
         unmount = mount(at);
-        const mounted = await step("delete mnt/covered.txt");
+        const mounted = await step();
         writeFileSync(join(at, "vol.txt"), "v");
-        const written = await step("create mnt/vol.txt");
+        const written = await step();
         unmount();
         unmount = () => {};
-        const unmounted = await step("create mnt/covered.txt");
+        const unmounted = await step();
 
         expect([mounted, written, unmounted]).toEqual([
           ["delete mnt/covered.txt"],
@@ -956,8 +956,11 @@ describe("a discovery bound below a watched root", () => {
           ["create mnt/covered.txt", "delete mnt/vol.txt"],
         ]);
       } finally {
-        await w.close();
-        unmount();
+        try {
+          await w.close();
+        } finally {
+          unmount();
+        }
       }
     },
   );

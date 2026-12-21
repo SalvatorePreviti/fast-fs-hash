@@ -1209,7 +1209,7 @@ namespace fast_fs_hash {
     }
 
     /** Each folder whose `.gitignore` the events in `out` report changed, or whose rules changed otherwise
-     *  (ruleDirs_), is judged again under its new rules (refilter_), whose own events go round again. Every batch a
+     *  (ruleDirs_), is judged again as ruledFolder_ says, by refilter_, whose own events go round again. Every batch a
      *  backend hands the core passes here, on the thread that owns known_. */
     void refilterRuleChanges_(std::vector<RawEvent> & out) {
       GitWatchTrees * git = this->ignore_ ? this->ignore_->git.get() : nullptr;
