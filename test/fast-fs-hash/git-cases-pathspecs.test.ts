@@ -373,6 +373,26 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       [[":(attr:x=two)sub/"], ["sub/c"]],
       [[":(attr:y)"], ["z.m"]],
       [[":(attr:x  y)"], []],
+      // of spaces alone: asks nothing of attributes
+      [
+        [":(attr: )"],
+        [
+          ".gitattributes",
+          "a",
+          "b.ts",
+          "c.ts",
+          "d",
+          "e",
+          "gone/.gitattributes",
+          "gone/idx",
+          "nest",
+          "sub/.gitattributes",
+          "sub/c",
+          "sub/d.ts",
+          "z.m",
+        ],
+      ],
+      [[":(attr:  )a"], ["a"]],
       [[":(attr:!x !y)gone"], ["gone/.gitattributes"]],
       [
         [":(attr:!x)", ":(attr:x=1,exclude)"],

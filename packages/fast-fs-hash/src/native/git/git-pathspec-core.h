@@ -479,9 +479,12 @@ namespace fast_fs_hash {
       return magic.prefix <= 0 || (!item.fold && static_cast<size_t>(magic.prefix) <= item.plain);
     }
 
-    /** The attributes an `attr:` word's `text` asks about into `out`, as parse_pathspec_attr_match reads it; false
-     *  where git dies, and for a built-in one, whose state git makes. */
+    /** The attributes an `attr:` word's `text` asks about into `out`, none of one of spaces alone, as
+     *  parse_pathspec_attr_match reads it; false where git dies, and for a built-in one, whose state git makes. */
     static bool wanted_(std::string_view text, std::vector<Wanted> & out) {
+      if (text.empty()) {
+        return false;
+      }
       for (size_t at = 0; at < text.size();) {
         const size_t end = std::min(text.find(' ', at), text.size());
         std::string_view part = text.substr(at, end - at);
@@ -514,7 +517,7 @@ namespace fast_fs_hash {
           return false;
         }
       }
-      return !out.empty();
+      return true;
     }
 
     /** Whether the attributes of `name` are as `item`'s `attr:` word asks (match_pathspec_attrs). */
