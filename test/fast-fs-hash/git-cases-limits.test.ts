@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -353,6 +353,24 @@ describe("a blob past the size whose start is read alone", () => {
     ]);
     expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(counted);
     expect(await cases.expectDiff(dir, { from: to, to: from, format: "numstat" })).toBe(counted);
+    // Each file as the older commit has it, its stat moved: a delta's bytes are no start of the blob, which is hashed
+    cases.git(dir, "checkout", from, "--", ".");
+    const later = new Date(Date.now() + 5000);
+    for (const name of ["text", "bin", "late", "tobin"]) {
+      utimesSync(`${dir}/${name}`, later, later);
+    }
+    await cases.expectStates(dir, { text: "clean", bin: "clean", late: "clean", tobin: "clean" });
+  });
+
+  // git diff -p of a file become a link takes each side for binary apart: of a text file then a binary link, the
+  // text's lines and the link's "Binary files differ"
+  it("judges each side of a file become a link by its own start, as git", async () => {
+    const dir = cases.init();
+    const tree = (mode: string, bytes: Buffer) =>
+      cases.gitIn(dir, `${mode} blob ${cases.blob(dir, bytes)}\tx\n`, "mktree");
+    const [file, link] = [tree("100644", text()), tree("120000", text(5, NUL))];
+    expect(await cases.expectDiff(dir, { from: file, to: link, format: "hunks" })).not.toBeNull();
+    expect(await cases.expectDiff(dir, { from: link, to: file, format: "hunks" })).not.toBeNull();
   });
 
   // git status hashes a file against the id its index names; git diff reads a blob through its replacement
@@ -368,5 +386,12 @@ describe("a blob past the size whose start is read alone", () => {
     const to = cases.commit(dir);
     cases.git(dir, "replace", cases.git(dir, "rev-parse", `${from}:side`), cases.blob(dir, text(5, NUL)));
     expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(`-\t-\tside\0`);
+    // A binary blob replaced by a text: its own start would call it binary
+    cases.puts(dir, { back: text(5, NUL) });
+    const before = cases.commit(dir);
+    cases.puts(dir, { back: text(9, "c") });
+    const after = cases.commit(dir);
+    cases.git(dir, "replace", cases.git(dir, "rev-parse", `${before}:back`), cases.blob(dir, text(2, "r")));
+    expect(await cases.expectDiff(dir, { from: before, to: after, format: "numstat" })).toBe(`1\t1\tback\0`);
   });
 });
