@@ -10,6 +10,7 @@
 #include "core/glob.h"
 #include "git/GitRepository.h"
 #include "git/git-asked-paths.h"
+#include "git/git-attribute-core.h"
 #include "git/git-files.h"
 #include "wildmatch.h"
 
@@ -98,9 +99,14 @@ namespace fast_fs_hash {
     /** How much of what a folder holds is asked for. */
     enum class Share : uint8_t { NONE, SOME, ALL };  // SOME: maybe none
 
-    /** False where git fails, and for what is not covered: `attr:`, and `prefix:` past a wildcard or with `icase`.
-     *  `specs`: one at least. */
-    bool read(const std::vector<std::string> & specs, const GitSettings & settings, const GitPathspecEnv & env) {
+    /** False where git fails, and for what is not covered: `prefix:` past a wildcard or with `icase`, and `attr:`
+     *  unless `attributes` (judge() then given before a match). `specs`: one at least. */
+    bool read(
+      const std::vector<std::string> & specs,
+      const GitSettings & settings,
+      const GitPathspecEnv & env,
+      bool attributes = false
+    ) {
       if (env.refused) {
         return false;
       }
@@ -112,8 +118,15 @@ namespace fast_fs_hash {
           return false;
         }
         Item item;
-        if (!parse_(spec, settings, env, item)) {
+        if (!parse_(spec, settings, env, item) || (!attributes && !item.wanted.empty())) {
           return false;
+        }
+        for (Wanted & wanted : item.wanted) {
+          const auto named = std::ranges::find(this->attributes_, wanted.name);
+          wanted.slot = static_cast<size_t>(named - this->attributes_.begin());
+          if (named == this->attributes_.end()) {
+            this->attributes_.push_back(wanted.name);
+          }
         }
         takes = takes || !item.excludes;
         this->items_.push_back(std::move(item));
@@ -128,14 +141,27 @@ namespace fast_fs_hash {
     /** Whether they are the one that asks for everything, or more than one of it. */
     bool everything() const noexcept {
       return std::ranges::all_of(this->items_, [](const Item & item) {
-        return item.text.empty() && !item.excludes;
+        return item.text.empty() && !item.excludes && item.wanted.empty();
       });
     }
+
+    /** The attributes their `attr:` words ask about, each once. */
+    const std::vector<std::string> & attributes() const noexcept { return this->attributes_; }
+
+    /** Has `attr:` words match a path by the attributes() `values` resolve, of the work tree at `top`; told()
+     *  false once one only git can tell was asked (`unspecifiedUnknown`: one no line sets, the system's unread). */
+    void judge(GitAttributeValues & values, const std::string & top, bool unspecifiedUnknown) {
+      this->values_ = &values;
+      this->top_ = top;
+      this->unspecifiedUnknown_ = unspecifiedUnknown;
+    }
+
+    bool told() const noexcept { return this->told_; }
 
     /** Whether an entry of an index is asked for; `gitlink`: a submodule's. */
     bool matches(const std::string & name, bool gitlink) const {
       return this->any_([&](const Item & item) {
-        return item.holds(name) || (gitlink && item.names(name)) || item.globs(name);
+        return (item.holds(name) || (gitlink && item.names(name)) || item.globs(name)) && this->wants_(item, name);
       });
     }
 
@@ -167,7 +193,8 @@ namespace fast_fs_hash {
       Share taken = Share::NONE;
       bool excludes = false;
       for (const Item & item : this->items_) {
-        const Share share = item.below(folder);
+        // what its attributes take is told file by file
+        const Share share = item.wanted.empty() ? item.below(folder) : std::min(item.below(folder), Share::SOME);
         if (!item.excludes) {
           taken = std::max(taken, share);
         } else if (share == Share::ALL) {
@@ -249,9 +276,19 @@ namespace fast_fs_hash {
       TEXT,  // wildmatch of `rest`, where a `*` crosses `/`
     };
 
+    /** What an `attr:` word asks of one attribute (match_pathspec_attrs). */
+    struct Wanted {
+      enum class Mode : uint8_t { SET, UNSET, UNSPECIFIED, VALUE };
+      std::string name;
+      size_t slot = 0;  // in attributes_
+      Mode mode = Mode::SET;
+      std::string value;  // VALUE's
+    };
+
     /** One pathspec. */
     struct Item {
       std::string text;
+      std::vector<Wanted> wanted;  // its `attr:` word's, each to hold of what it matches
       size_t plain = 0;  // its bytes before the first wildcard, equal in what it matches: the others are `wild`
       Wild wild = Wild::NONE;
       bool excludes = false;
@@ -354,17 +391,25 @@ namespace fast_fs_hash {
       bool fold = false;
       bool excludes = false;
       int prefix = -1;  // below 0: none
+      int attrs = 0;  // `attr:` words
+      std::string_view attr;  // the last one's text after `attr:`
     };
 
     /** `:(word,word)` taken off `spec`. */
     static bool words_(std::string_view & spec, Magic & magic) {
       for (size_t at = 2;;) {
-        const size_t end = spec.find_first_of(",)", at);
-        if (end == std::string_view::npos) {
+        size_t end = at;  // as strcspn_escaped: past an escaped byte
+        while (end < spec.size() && spec[end] != ',' && spec[end] != ')') {
+          end += spec[end] == '\\' && end + 1 < spec.size() ? 2 : 1;
+        }
+        if (end >= spec.size()) {
           return false;
         }
         const std::string_view word = spec.substr(at, end - at);
-        if (word.starts_with("prefix:")) {
+        if (word.starts_with("attr:")) {
+          magic.attr = word.substr(5);
+          ++magic.attrs;
+        } else if (word.starts_with("prefix:")) {
           const std::string number(word.substr(7));
           char * past = nullptr;
           magic.prefix = static_cast<int>(std::strtol(number.c_str(), &past, 10));
@@ -421,6 +466,9 @@ namespace fast_fs_hash {
       if ((literal && glob) || (!magic.top && magic.prefix < 0 && !git_place_name_(item.text, settings))) {
         return false;
       }
+      if (magic.attrs > 1 || (magic.attrs == 1 && !wanted_(magic.attr, item.wanted))) {
+        return false;  // git dies
+      }
       item.excludes = magic.excludes;
       item.fold = magic.fold || env.icase;
       item.glob = glob;
@@ -429,6 +477,74 @@ namespace fast_fs_hash {
         setWild_(item);
       }
       return magic.prefix <= 0 || (!item.fold && static_cast<size_t>(magic.prefix) <= item.plain);
+    }
+
+    /** The attributes an `attr:` word's `text` asks about into `out`, as parse_pathspec_attr_match reads it; false
+     *  where git dies, and for a built-in one, whose state git makes. */
+    static bool wanted_(std::string_view text, std::vector<Wanted> & out) {
+      for (size_t at = 0; at < text.size();) {
+        const size_t end = std::min(text.find(' ', at), text.size());
+        std::string_view part = text.substr(at, end - at);
+        at = end + 1;
+        if (part.empty()) {
+          continue;
+        }
+        Wanted & wanted = out.emplace_back();
+        if (part[0] == '!' || part[0] == '-') {
+          wanted.mode = part[0] == '!' ? Wanted::Mode::UNSPECIFIED : Wanted::Mode::UNSET;
+          part.remove_prefix(1);
+        } else if (const size_t equals = part.find('='); equals != std::string_view::npos) {
+          wanted.mode = Wanted::Mode::VALUE;
+          for (size_t i = equals + 1; i < part.size(); ++i) {
+            if (part[i] == '\\' && ++i == part.size()) {
+              return false;
+            }
+            const char byte = part[i];
+            const bool alnum =
+              (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9');
+            if (!alnum && byte != ',' && byte != '-' && byte != '_') {
+              return false;
+            }
+            wanted.value += byte;
+          }
+          part = part.substr(0, equals);
+        }
+        wanted.name = part;
+        if (!git_attribute_name_valid(part) || part.starts_with(GIT_ATTRIBUTE_RESERVED)) {
+          return false;
+        }
+      }
+      return !out.empty();
+    }
+
+    /** Whether the attributes of `name` are as `item`'s `attr:` word asks (match_pathspec_attrs). */
+    bool wants_(const Item & item, const std::string & name) const {
+      if (item.wanted.empty()) {
+        return true;
+      }
+      if (name != this->resolved_) {
+        this->resolved_ = name;
+        this->resolves_ = this->values_ != nullptr && this->values_->resolve(watch_child_path(this->top_, name));
+        this->told_ = this->told_ && this->resolves_;
+      }
+      return this->resolves_ && std::ranges::all_of(item.wanted, [this](const Wanted & wanted) {
+               // git tells set, unset and unspecified from a value by the pointer, as GitAttributeValues keeps them
+               const std::string_view state = this->values_->state(wanted.slot);
+               const char * const at = state.data();
+               const bool unspecified = at == nullptr || at == GIT_ATTRIBUTE_UNSPECIFIED.data();
+               if (unspecified && this->unspecifiedUnknown_) {
+                 this->told_ = false;
+               }
+               switch (wanted.mode) {
+                 case Wanted::Mode::SET: return at == GIT_ATTRIBUTE_SET.data();
+                 case Wanted::Mode::UNSET: return at == GIT_ATTRIBUTE_UNSET.data();
+                 case Wanted::Mode::UNSPECIFIED: return unspecified;
+                 case Wanted::Mode::VALUE:
+                   return !unspecified && at != GIT_ATTRIBUTE_SET.data() && at != GIT_ATTRIBUTE_UNSET.data() &&
+                     state == wanted.value;
+               }
+               return false;
+             });
     }
 
     /** The wildcards of `item`, its text and glob set. */
@@ -497,6 +613,13 @@ namespace fast_fs_hash {
 
     std::vector<Item> items_;
     std::string within_;
+    std::vector<std::string> attributes_;
+    GitAttributeValues * values_ = nullptr;  // judge()'s, which these alone resolve
+    std::string top_;
+    bool unspecifiedUnknown_ = false;
+    mutable bool told_ = true;
+    mutable std::string resolved_;  // the last name values_ resolved
+    mutable bool resolves_ = false;  // whether it did
   };
 
   /** `specs` read into `out`, `asked` set to it unless they ask for everything; false as GitPathspecs::read. */
@@ -505,12 +628,13 @@ namespace fast_fs_hash {
     const GitSettings & settings,
     const GitPathspecEnv & env,
     GitPathspecs & out,
-    const GitPathspecs *& asked
+    const GitPathspecs *& asked,
+    bool attributes = false
   ) {
     if (specs.empty()) {
       return true;
     }
-    if (!out.read(specs, settings, env)) {
+    if (!out.read(specs, settings, env, attributes)) {
       return false;
     }
     asked = out.everything() ? nullptr : &out;

@@ -332,15 +332,68 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       expect(cases.failure).not.toBe("");
       expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
     }
-    for (const pathspecs of [
-      [":(attr:x)a"],
-      [":(attr:x,exclude)a"],
-      [":(prefix:2)*/f.ts"],
-      [":(prefix:2,icase)a/F.TS"],
-      ["a\0"],
-    ]) {
+    for (const pathspecs of [[":(attr:x)a"], [":(attr:x,exclude)a"]]) {
+      expect([repository.diffSync({ pathspecs }), repository.changesSync({ pathspecs })]).toEqual([null, null]);
+      expect(repository.untrackedSync({ pathspecs })).toBeNull();
+    }
+    for (const pathspecs of [[":(prefix:2)*/f.ts"], [":(prefix:2,icase)a/F.TS"], ["a\0"]]) {
       expect([repository.diffSync({ pathspecs }), repository.changesSync({ pathspecs })]).toEqual([null, null]);
       expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
+    }
+  });
+
+  it("of attributes have GitRepository.tracked list what git ls-files does", async () => {
+    const dir = cases.repo({
+      ".gitattributes": "[attr]m y\na x\n*.ts x=1\nb.ts -x\ne x=set\n*.m m\nidx x=two\n",
+      a: "",
+      "b.ts": "",
+      "c.ts": "",
+      d: "",
+      e: "",
+      "z.m": "",
+      "sub/.gitattributes": "c x=two\n",
+      "sub/c": "",
+      "sub/d.ts": "",
+      "gone/.gitattributes": "idx -x\n",
+      "gone/idx": "",
+    });
+    rmSync(`${dir}/gone`, { recursive: true }); // its rules read from the index
+    mkdirSync(`${dir}/nest`);
+    cases.git(dir, "init", "-q", "nest");
+    cases.commit(`${dir}/nest`);
+    cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "nest");
+    cases.puts(dir, { ".gitattributes": "[attr]m y\na x\n*.ts x=1\nb.ts -x\ne x=set\n*.m m\nidx x=two\nnest x\n" });
+    const rows: readonly (readonly [pathspecs: readonly string[], names: readonly string[]])[] = [
+      [[":(attr:x)"], ["a", "nest"]],
+      [[":(attr:x)a"], ["a"]],
+      [[":(attr:x=1)"], ["c.ts", "sub/d.ts"]],
+      [[":(attr:-x)"], ["b.ts", "gone/idx"]],
+      [[":(attr:x=set)"], ["e"]],
+      [[":(attr:x=two)"], ["sub/c"]],
+      [[":(attr:x=two)sub/"], ["sub/c"]],
+      [[":(attr:y)"], ["z.m"]],
+      [[":(attr:x  y)"], []],
+      [[":(attr:!x !y)gone"], ["gone/.gitattributes"]],
+      [
+        [":(attr:!x)", ":(attr:x=1,exclude)"],
+        [".gitattributes", "d", "gone/.gitattributes", "sub/.gitattributes", "z.m"],
+      ],
+      [
+        [".", ":(attr:-x,exclude)", ":(exclude)sub/"],
+        [".gitattributes", "a", "c.ts", "d", "e", "gone/.gitattributes", "nest", "z.m"],
+      ],
+      [
+        [":(attr:x)", ":(attr:x=1)"],
+        ["a", "c.ts", "nest", "sub/d.ts"],
+      ],
+    ];
+    for (const [pathspecs, names] of rows) {
+      expect(await cases.expectTracked(dir, { pathspecs }), pathspecs.join(" ")).toEqual(names);
+    }
+    // git dies: two attr: words, an empty one, a value of other bytes, a name it refuses
+    for (const pathspecs of [[":(attr:x,attr:y)"], [":(attr:x=a.b)"], [":(attr:-)"], [":(attr:x=a\\)a"]]) {
+      expect(await cases.ask(dir, ["ls-files", "--", ...pathspecs]), pathspecs.join(" ")).toBeNull();
+      expect(cases.repository(dir).trackedSync({ pathspecs })).toBeNull();
     }
   });
 

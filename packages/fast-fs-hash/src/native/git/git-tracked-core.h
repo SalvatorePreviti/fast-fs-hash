@@ -114,7 +114,8 @@ namespace fast_fs_hash {
     if (
       settings == nullptr || (options.unchecked && !settings->seesTree()) ||
       !folders.read(options.folders, settings->config.precomposeUnicode) ||
-      !git_pathspecs_(options.pathspecs, *settings, repository.env.pathspecs, specs, pathspecs)
+      !git_pathspecs_(options.pathspecs, *settings, repository.env.pathspecs, specs, pathspecs, true) ||
+      (!specs.attributes().empty() && !settings->hasTree())
     ) {
       return false;
     }
@@ -137,6 +138,19 @@ namespace fast_fs_hash {
       return false;
     }
     GitUncheckedEntries unchecked(settings->top, settings->config);
+    std::optional<GitAttributeValues> values;  // of the work tree, then the index, as git ls-files reads them
+    if (!specs.attributes().empty()) {
+      values.emplace(
+        repository,
+        *settings,
+        settings->spelled,
+        [&](const std::string & file, std::string & text) {
+          return objects.copy(index.copyOf(file), file, text);
+        },
+        std::vector<std::string_view>(specs.attributes().begin(), specs.attributes().end())
+      );
+      specs.judge(*values, settings->spelled, repository.system().attributesUnknown);
+    }
     std::optional<GitPathspecEntries> asked;
     if (pathspecs != nullptr) {
       asked.emplace(*pathspecs);
@@ -164,7 +178,7 @@ namespace fast_fs_hash {
       }
       out.append(name).append(1, '\0');
     }
-    return true;
+    return specs.told();
   }
 
 }  // namespace fast_fs_hash

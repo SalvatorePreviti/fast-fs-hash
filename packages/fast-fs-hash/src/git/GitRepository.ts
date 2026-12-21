@@ -549,8 +549,8 @@ export class GitRepository {
    * missing otherwise, what git lists is given), or a path lies in more than 2048 folders; a config file cannot be read
    * or parsed, or has an include only git can follow; a name in `folders` is empty, or leads out of the work tree by
    * `..` or as an absolute name; or a pathspec is one git refuses (empty, out of the work tree, of an unknown magic),
-   * or asks by `attr:` or by a `prefix:` that goes past its first
-   * wildcard or stands with `icase`, which are not covered.
+   * or asks by a `prefix:` that goes past its first wildcard or stands with `icase`, or by `attr:` of a built-in
+   * attribute (`builtin_`) or where the system's attributes cannot be read, which are not covered.
    * `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` have `pathspecs`
    * read as git has them, never `folders`.
    *
@@ -575,6 +575,7 @@ export class GitRepository {
    * from there in byte order, each ended by a NUL, a nested repository (and, with `directory`, an untracked folder)
    * ending in `/`. `null` as {@link tracked} (but for a folder a sparse index holds as one
    * entry, whose tree is read only where something is on disk at its name), and where
+   * - a pathspec asks by `attr:`, which is not covered here;
    * - a `.gitignore` marked skip-worktree and not on disk, which git reads from the index, cannot be read there;
    * - a folder the walk enters is, on Windows, a junction, or cannot be read but for a lack of permission: of one the
    *   user may not open nothing is listed, as git goes on past it with a warning;
