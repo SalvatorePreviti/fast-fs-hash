@@ -306,15 +306,20 @@ namespace fast_fs_hash {
       std::memcpy(at, oid, this->oidSize_);
       GitObject object;
       uint8_t told = 0;
+      bool replaced = false;  // a replacement led here: what comes after is git's to judge
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         if (this->known_(at, commit)) {
           return GitFound::YES;
         }
-        if (!this->objects_.read(at, object)) {
+        const bool read = this->objects_.read(at, object);
+        replaced = replaced || this->objects_.real(at) != at;
+        if (!read) {
           if (depth == 0) {
             return this->missing(at);
           }
-          this->objects_.lost(at, false);
+          if (!replaced) {
+            this->objects_.lost(at, false);
+          }
           return GitFound::UNTOLD;
         }
         if ((told != 0 && told != object.type) || !this->typed_(this->number(at), object.type)) {

@@ -563,6 +563,23 @@ describe("GitRepository.attribute", () => {
     expect(ask(dir, ["a"], "x")).toEqual([null]);
   });
 
+  it("throws GitRepositoryDamagedError where a folder's file of attr.tree's tree is gone, but a submodule's", () => {
+    const dir = tree({});
+    const env = envOf(dir);
+    const git = (...args: string[]) => runGit(dir, args, { env }).toString().trim();
+    mkdirSync(join(dir, "d"), { recursive: true });
+    writeFileSync(join(dir, "d", ".gitattributes"), "x x=d\n");
+    writeFileSync(join(dir, "d", "x"), "1\n");
+    git("add", ".");
+    git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},e/.gitattributes`);
+    git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1");
+    const blob = git("rev-parse", "HEAD:d/.gitattributes");
+    rmSync(join(dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const from = { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "attr.tree", GIT_CONFIG_VALUE_0: "HEAD" };
+    expect(() => ask(dir, ["d/x"], "x", from)).toThrow(expect.objectContaining({ code: "EDAMAGED", object: blob }));
+    expect(ask(dir, ["e/y"], "x", from)).toEqual([null]); // a submodule's commit, none of this store's: git's to tell
+  });
+
   it("reads the folders' files from the tree GIT_ATTR_SOURCE names, over attr.tree, and is null where git fails on the name", () => {
     const dir = tree({});
     const git = (...args: string[]) => runGit(dir, args, { env: envOf(dir) }).toString();

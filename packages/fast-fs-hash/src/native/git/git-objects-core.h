@@ -693,7 +693,7 @@ namespace fast_fs_hash {
 
     /** `objects`: the repository's objects folder; `alternates`: GIT_ALTERNATE_OBJECT_DIRECTORIES, a relative one from
      *  `start`; `replacements` is asked at the first object read; `packs` at the first not loose; `treeDepthMax`:
-     *  core.maxTreeDepth. */
+     *  core.maxTreeDepth; `promised`: the config names a promisor remote, so git may fetch an object it misses. */
     GitObjectStore(
       const std::string & objects,
       const std::string & alternates,
@@ -701,11 +701,13 @@ namespace fast_fs_hash {
       size_t oidSize,
       ReadReplacements replacements,
       OpenPacks packs,
-      int treeDepthMax
+      int treeDepthMax,
+      bool promised = false
     ) :
       oidSize_(oidSize),
       treeDepthMax_(treeDepthMax),
       readReplacements_(std::move(replacements)),
+      promised_(promised),
       openPacks_(std::move(packs)),
       inflater_(::libdeflate_alloc_decompressor()) {
       this->folders_.emplace_back().path = objects;
@@ -774,28 +776,34 @@ namespace fast_fs_hash {
     bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
 
     /** The tree `oid` is, or leads to as a commit or a tag, into `out`, its id into `tree`. `parsed`: where git parses
-     * the tree, so takes none that is replaced by another kind of object; else it follows that too. `named`: `oid` is
-     * a tree's entry, so damage where it is none (lost()), as where an object on the way leads to none. */
+     * the tree, so takes none replaced by another kind of object; else it follows that too. `named`: a tree's entry,
+     * damage where it is a blob or none, as where the way leads to none or to another type; never past a replacement.
+     */
     bool readTree(const uint8_t * oid, GitObject & out, uint8_t * tree, bool parsed = true, bool named = false) {
       std::memmove(tree, oid, this->oidSize_);
       uint8_t type = 0;
+      bool replaced = false;  // a replacement led here: what comes after is git's to judge
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
         const bool led = named || depth != 0;
-        if (!this->read(tree, out)) {
-          if (led) {
+        const bool read = this->read(tree, out);
+        replaced = replaced || this->real(tree) != tree;
+        if (!read) {
+          if (led && !replaced) {
             this->lost(tree, false);
           }
           return false;
         }
         if (type != 0 && out.type != type && (parsed || type != GIT_OBJECT_TREE)) {
-          this->lost(tree, true);
+          if (!replaced) {
+            this->lost(tree, true);
+          }
           return false;
         }
         if (out.type == GIT_OBJECT_TREE) {
           return !out.mistaken || (!parsed && type != 0);
         }
         if (out.type == GIT_OBJECT_BLOB) {
-          if (led) {
+          if (named && depth == 0) {  // past it, a tag that says blob leads here
             this->lost(tree, true);
           }
           return false;
@@ -812,14 +820,14 @@ namespace fast_fs_hash {
      *  type named: the call fails as damaged where nothing replaces it (what does is git's to judge) and, for one that
      *  did not read, git finds it nowhere either. */
     void lost(const uint8_t * oid, bool read) {
-      if (this->real(oid) == oid && (read || this->absent(oid))) [[unlikely]] {
-        git_damaged_(this->folders_[0].path, oid, this->oidSize_);
+      if (this->real(oid) == oid && (read || (this->absent(oid) && !this->repacked_(oid)))) [[unlikely]] {
+        git_damaged_(read ? this->homeOf_(oid) : this->folders_[0].path, oid, this->oidSize_);
       }
     }
 
     /** `oid` read, but its bytes are not as git writes them (a tree's entries, a commit's or a tag's head): the call
      *  fails as damaged. */
-    void unparsed(const uint8_t * oid) const { git_damaged_(this->folders_[0].path, oid, this->oidSize_); }
+    void unparsed(const uint8_t * oid) { git_damaged_(this->homeOf_(oid), oid, this->oidSize_); }
 
     /** Whether git reads the empty tree as one: false where it fails on what replaces objects, or one replaces it. */
     bool readsEmptyTree() {
@@ -1165,6 +1173,49 @@ namespace fast_fs_hash {
           this->addFolder_(path, depth);
         }
       }
+    }
+
+    /** Of `oid`, gone: whether it is there once the packs are listed again, where their folders changed since the
+     *  last listing (a repack racing the call), as git lists them again at each miss. */
+    bool repacked_(const uint8_t * oid) {
+      if (this->packs_ == nullptr || this->packs_->same(this->folders(), this->oidSize_)) {
+        return false;
+      }
+      this->listPacks_(true);
+      GitObject found;
+      return this->find_(oid, found, true);
+    }
+
+    /** The objects folder a copy of `oid` is in, the repository's where none is: what a damage report names. */
+    const std::string & homeOf_(const uint8_t * oid) {
+      for (const Folder & folder : this->folders_) {
+        const std::string path = this->loosePath_(folder, oid);
+#ifdef _WIN32
+        int opened = 0;
+        const FileMap map(path, &opened);
+        const bool there = opened != 0;
+#else
+        struct stat st{};
+        const FileMap map(path, &st);
+        const bool there = st.st_mode != 0;
+#endif
+        if (there) {
+          return folder.path;
+        }
+      }
+      if (this->packs_ != nullptr) {
+        const std::vector<GitPackSet::Folder> & packed = this->packs_->folders();
+        for (size_t f = 0; f < packed.size() && f < this->folders_.size(); ++f) {
+          const GitPackSet::Folder & folder = packed[f];
+          const bool inMulti = folder.multi && folder.index.offsetOf(oid).second != GitPack::NOT_HERE;
+          if (inMulti || std::ranges::any_of(folder.packs, [oid](const std::unique_ptr<GitPack> & pack) {
+                return pack->hasIndex() && pack->offsetOf(oid) != GitPack::NOT_HERE;
+              })) {
+            return this->folders_[f].path;
+          }
+        }
+      }
+      return this->folders_[0].path;
     }
 
     void needPacks_() {

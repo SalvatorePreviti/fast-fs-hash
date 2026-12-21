@@ -333,6 +333,44 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
     expectDamaged(await rejected(repository.log({ from: "HEAD" })), path, null);
     expect(await cases.ask(dir, ["rev-list", "HEAD"])).toBeNull();
   });
+
+  it("is thrown for a commit-graph chain whose lower layer names a parent by a position of the layer above it", () => {
+    const dir = cases.repo({ a: "1\n" });
+    cases.puts(dir, { a: "2\n" });
+    cases.commit(dir);
+    cases.git(dir, "commit-graph", "write", "--reachable", "--split");
+    const lower = cases.git(dir, "rev-parse", "HEAD");
+    for (const text of ["3\n", "4\n"]) {
+      cases.puts(dir, { a: text });
+      cases.commit(dir);
+    }
+    cases.git(dir, "commit-graph", "write", "--reachable", "--split=no-merge");
+    const graphs = `${dir}/.git/objects/info/commit-graphs`;
+    const chain = readFileSync(`${graphs}/commit-graph-chain`, "utf8").trim().split("\n");
+    expect(chain.length).toBe(2);
+    const path = `${graphs}/graph-${chain[0]}.graph`;
+    rewrite(path, (bytes) => {
+      const chunk = (id: string) => {
+        for (let row = 8; ; row += 12) {
+          if (bytes.toString("latin1", row, row + 4) === id) {
+            return Number(bytes.readBigUInt64BE(row + 4));
+          }
+        }
+      };
+      const names = chunk("OIDL");
+      let at = 0;
+      while (bytes.toString("hex", names + at * 20, names + at * 20 + 20) !== lower) {
+        ++at;
+      }
+      bytes.writeUInt32BE(3, chunk("CDAT") + at * 36 + 20); // 0 and 1 are the lower layer's, 2 and 3 the upper's
+      return bytes;
+    });
+    expectDamaged(
+      thrown(() => cases.repository(dir).logSync({ from: "HEAD" })),
+      path,
+      null,
+    );
+  });
 });
 
 describe("GitRepositoryDamagedError, of an object another names", () => {
@@ -407,5 +445,47 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
     );
     expect(await cases.ask(dir, ["rev-list", "HEAD"])).toBeNull();
     expect(repository.resolveSync(["HEAD~1"])).toEqual([id]); // named, not read
+  });
+
+  it("is not thrown for a blob a tag of a blob leads to, nor past a folder replaced by such a tag, as git fails or passes", async () => {
+    const dir = twice();
+    const repository = cases.repository(dir);
+    cases.git(dir, "tag", "-a", "-m", "t", "blobtag", cases.git(dir, "rev-parse", "HEAD:a"));
+    expect(repository.diffSync({ from: "blobtag" })).toBeNull();
+    expect(repository.diffSync({ from: "blobtag", to: "HEAD" })).toBeNull();
+    expect(await cases.ask(dir, ["diff", "blobtag", "HEAD"])).toBeNull();
+    cases.git(dir, "replace", "-f", cases.git(dir, "rev-parse", "HEAD~1:d"), cases.git(dir, "rev-parse", "blobtag"));
+    expect(repository.resolveSync(["HEAD~1:d/e/f"])).toEqual([null]);
+    expect(await cases.ask(dir, ["rev-parse", "HEAD~1:d/e/f"])).toBeNull();
+    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD" })).toBeNull();
+    expect(await cases.ask(dir, ["diff", "HEAD~1", "HEAD"])).toBeNull();
+    expect(repository.treeSync("HEAD~1", { recursive: true })).toBeNull();
+  });
+
+  it.each([
+    ["remote.origin.promisor", "true"],
+    ["extensions.partialClone", "origin"],
+  ])(
+    "is not thrown for an object gone where the config sets %s, a partial clone without a .promisor file",
+    (key, value) => {
+      const dir = twice();
+      cases.git(dir, "config", "core.repositoryFormatVersion", "1");
+      cases.git(dir, "config", key, value);
+      swap(dir, cases.git(dir, "rev-parse", "HEAD:a"));
+      expect(cases.repository(dir).diffSync({ from: "HEAD~1", to: "HEAD", format: "numstat" })).toBeNull();
+    },
+  );
+
+  it("names the alternate's objects folder for a tree there whose entries do not parse", () => {
+    const lender = twice();
+    const dir = cases.repo({ x: "1\n" });
+    writeFileSync(`${dir}/.git/objects/info/alternates`, `${lender}/.git/objects\n`);
+    const id = cases.git(lender, "rev-parse", "HEAD:d");
+    swap(lender, id, Buffer.from("tree 9\u{0}100644 1\u{0}"));
+    expectDamaged(
+      thrown(() => cases.repository(dir).treeSync(cases.git(lender, "rev-parse", "HEAD"), { recursive: true })),
+      `${lender}/.git/objects`,
+      id,
+    );
   });
 });

@@ -853,21 +853,39 @@ describe("GitRepository's revisions by a message", () => {
         cases.gitIn(dir, text, "hash-object", "-t", type, "-w", "--literally", "--stdin").trim();
       const tag = (type: string, object: string) =>
         write("tag", `object ${object}\ntype ${type}\ntag t\ntagger a <a@x> 1 +0000\n\nt\n`);
-      const refs = {
-        commit: tag("commit", missing),
-        tag: tag("tag", missing),
-        tree: tag("tree", missing),
-        blob: tag("commit", write("blob", "b\n")),
-      };
+      const refs = { commit: tag("commit", missing), tag: tag("tag", missing), tree: tag("tree", missing) };
       for (const [name, id] of Object.entries(refs)) {
         cases.git(dir, "update-ref", `refs/tags/broken-${name}`, id);
       }
-      cases.git(dir, "update-ref", "refs/tags/gone", ids.side!);
-      rmSync(join(dir, ".git", "objects", ids.side!.slice(0, 2), ids.side!.slice(2)));
       expect((await cases.ask(dir, ["rev-parse", ":/fix"]))?.toString().trim()).toBe(ids.merge);
-      expect(() => cases.repository(dir).resolveSync([":/fix"])).toThrow(GitRepositoryDamagedError);
+      const damaged = expect.objectContaining({ code: "EDAMAGED", object: missing });
+      expect(() => cases.repository(dir).resolveSync([":/fix"])).toThrow(damaged);
       promised(dir); // where git may fetch what is missing, only it can tell
       expect(cases.repository(dir).resolveSync([":/fix"])).toEqual([undefined]);
+    },
+  );
+
+  it.runIf(isSystems)(
+    "passes over a ref to a gone commit, and a tag that says commit of a blob, as git does",
+    async () => {
+      const { dir, ids } = spoken();
+      const write = (type: string, text: string) =>
+        cases.gitIn(dir, text, "hash-object", "-t", type, "-w", "--literally", "--stdin").trim();
+      const blob = write("blob", "b\n");
+      cases.git(
+        dir,
+        "update-ref",
+        "refs/tags/blob",
+        write("tag", `object ${blob}\ntype commit\ntag t\ntagger a <a@x> 1 +0000\n\nt\n`),
+      );
+      const gone = write(
+        "commit",
+        `tree ${cases.git(dir, "rev-parse", "HEAD^{tree}")}\nauthor a <a@x> 1 +0000\ncommitter a <a@x> ${TIED + 9} +0000\n\nfix gone\n`,
+      );
+      cases.git(dir, "update-ref", "refs/tags/gone", gone);
+      rmSync(join(dir, ".git", "objects", gone.slice(0, 2), gone.slice(2)));
+      expect((await cases.ask(dir, ["rev-parse", ":/fix"]))?.toString().trim()).toBe(ids.merge);
+      expect(cases.repository(dir).resolveSync([":/fix"])).toEqual([ids.merge]);
     },
   );
 

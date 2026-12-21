@@ -745,11 +745,12 @@ as git wrote it (an object whose file or pack entry is there but does not read, 
 parse, a commit-graph whose commit has a parent outside it, an index that is empty or does not parse, a split index
 whose shared file is gone or does not parse), or an object a tree, commit, tag or the index names that is gone from a
 store holding every object git finds, of another type than named, or whose bytes do not parse, it throws
-`GitRepositoryDamagedError` (the async one rejects), its `code` `"EDAMAGED"`, with the `path` of that file (the
-objects folder for an object named), which may lie outside the repository (an alternate's), and the `object` id where
-one is to blame. Repair the repository with git (`git fsck` tells what is wrong) and ask again. An object named by its
-id or a ref that is missing is no damage: the method answers `null`, as it does where a file cannot be opened now, or
-where a partial clone may fetch the object.
+`GitRepositoryDamagedError` (the async one rejects), its `code` `"EDAMAGED"`, with the `path` of that file (for
+an object named, the objects folder holding it, or the repository's for one gone), which may lie outside the repository
+(an alternate's), and the `object` id where one is to blame. Repair the repository with git (`git fsck` tells what is wrong) and ask again. An object named by its
+id or a ref that is missing is no damage: the method answers `null`, as it does where a file cannot be opened now,
+where a partial clone may fetch the object (a `.promisor` pack, or a promisor remote configured), or where replace refs
+lead elsewhere.
 
 Each method's own cases are in its JSDoc. Of a folder a sparse index holds as one entry, `attribute` answers as git 2.43
 and later, which read its `.gitattributes`.

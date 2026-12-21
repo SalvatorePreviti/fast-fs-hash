@@ -83,7 +83,8 @@ namespace fast_fs_hash {
         [&repository](const std::vector<std::string> & folders, size_t oidSize, bool relist) {
           return repository.packs(folders, oidSize, relist);
         },
-        this->settings->config.maxTreeDepth
+        this->settings->config.maxTreeDepth,
+        this->settings->config.promisor
       );
       return true;
     }

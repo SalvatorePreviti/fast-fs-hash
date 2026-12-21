@@ -97,12 +97,17 @@ namespace fast_fs_hash {
      *  parses each commit on the way, but `inPath`. */
     GitFound peel(uint8_t * oid, uint8_t type, GitObject & object, bool inPath = false) {
       uint8_t told = 0;
+      bool replaced = false;  // a replacement led here: what comes after is git's to judge
       for (size_t depth = 0; depth < GIT_CHAIN_MAX; ++depth) {
-        if (!this->objects_.read(oid, object)) {
+        const bool read = this->objects_.read(oid, object);
+        replaced = replaced || this->objects_.real(oid) != oid;
+        if (!read) {
           if (depth == 0) {
             return this->commits_.missing(oid);
           }
-          this->objects_.lost(oid, false);
+          if (!replaced) {
+            this->objects_.lost(oid, false);
+          }
           return GitFound::UNTOLD;
         }
         const bool isCommit = object.type == GIT_OBJECT_COMMIT;
@@ -129,13 +134,16 @@ namespace fast_fs_hash {
       return GitFound::UNTOLD;
     }
 
-    /** What `path`, from the top, names in the tree `oid` leads to, into `oid` (tree-walk.c get_tree_entry). */
-    GitFound entry(std::string_view path, uint8_t * oid) {
+    /** What `path`, from the top, names in the tree `oid` leads to, into `oid` and its entry's mode into `mode`, where
+     *  given (tree-walk.c get_tree_entry). */
+    GitFound entry(std::string_view path, uint8_t * oid, uint32_t * mode = nullptr) {
       GitObject tree;
+      uint8_t entered[GIT_OID_MAX];
       for (bool named = false;; named = true) {
+        std::memcpy(entered, oid, this->oidSize_);  // peel moves oid on
         const GitFound found = this->peel(oid, GIT_OBJECT_TREE, tree, true);
         if (named && (found == GitFound::NONE || found == GitFound::OTHER)) [[unlikely]] {
-          this->objects_.lost(oid, found == GitFound::OTHER);  // a folder's entry
+          this->objects_.lost(entered, found == GitFound::OTHER);  // a folder's entry, of no tree or none
         }
         if (found != GitFound::YES || path.empty()) {
           return found;
@@ -154,6 +162,9 @@ namespace fast_fs_hash {
           }
         } while (item.name != name);
         std::memcpy(oid, item.oid, this->oidSize_);
+        if (mode != nullptr) {
+          *mode = item.mode;
+        }
         if (path.size() == name.size()) {
           return GitFound::YES;
         }

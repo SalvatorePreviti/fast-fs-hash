@@ -155,13 +155,18 @@ namespace fast_fs_hash {
      *  read_attr_from_blob): none where that has none; false where only git can tell. */
     bool read(std::string_view name, std::string & text) {
       std::array<uint8_t, GIT_OID_MAX> oid = this->oid_;
-      const GitFound found = this->revisions_->entry(name, oid.data());
+      uint32_t mode = 0;
+      const GitFound found = this->revisions_->entry(name, oid.data(), &mode);
       if (found != GitFound::YES) {
         return found == GitFound::NONE || found == GitFound::OTHER;  // a blob named: git reads no tree from it
       }
       GitObject object;
-      if (!this->objects_->store->read(oid.data(), object) || object.type != GIT_OBJECT_BLOB) {
-        return false;  // no damage told: a submodule's commit named so is none of this store's
+      const bool read = this->objects_->store->read(oid.data(), object);
+      if (!read || object.type != GIT_OBJECT_BLOB) {
+        if (mode != GIT_MODE_GITLINK && mode != GIT_MODE_FOLDER) {
+          this->objects_->store->lost(oid.data(), read);  // a file's blob; a submodule's commit is none of this store's
+        }
+        return false;
       }
       if (object.size < GIT_RULES_SIZE) {
         text.assign(object.text().substr(0, object.text().find('\0')));

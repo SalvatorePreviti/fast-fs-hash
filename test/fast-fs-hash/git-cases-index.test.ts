@@ -266,6 +266,11 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     expect(all({ ...cases.env, GIT_REPLACE_REF_BASE: "refs/other/" })).toEqual([names, "clean", "clean"]);
     expect(all({ ...cases.env, GIT_REPLACE_REF_BASE: "refs/other" })).toEqual([null, "unknown", "clean"]);
     expect(all()).toEqual([names, "clean", "clean"]);
+    // replaced by a blob: ensure_full_index's read_tree_at fails unheeded, ending the folder (git not asked: a sparse
+    // index git reads so is near its crash)
+    cases.git(dir, "replace", "-f", out, cases.blob(dir, "b\n"));
+    expect(cases.repository(dir).trackedSync()?.toString()).toBe(names.slice("far/z\0".length));
+    cases.git(dir, "replace", "-d", out);
 
     const loose = `${dir}/.git/objects/${out.slice(0, 2)}/${out.slice(2)}`;
     rmSync(loose, { force: true });

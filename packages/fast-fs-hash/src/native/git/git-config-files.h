@@ -395,6 +395,7 @@ namespace fast_fs_hash {
     std::optional<std::string> attrTree;  // attr.tree's last value: the tree git reads the folders' attributes from
     bool commitGraph = true;  // core.commitGraph
     bool replaceRefs = true;  // core.useReplaceRefs
+    bool promisor = false;  // extensions.partialClone, or a remote.<name>.promisor true: a partial clone
     bool sparseCheckout = false;  // core.sparseCheckout
     bool sparseCheckoutCone = false;  // core.sparseCheckoutCone
     int maxTreeDepth = 2048;  // core.maxTreeDepth: git fails on a tree more trees below the one it starts from
@@ -1114,6 +1115,11 @@ namespace fast_fs_hash {
         this->config_.commitGraph = truth();
       } else if (this->section_ == Section::CORE && key == "usereplacerefs") {
         this->config_.replaceRefs = truth();
+      } else if (
+        (this->section_ == Section::EXTENSIONS && key == "partialclone" && !bare) ||
+        (this->section_ == Section::REMOTE && key == "promisor" && truth())
+      ) {
+        this->config_.promisor = true;  // promisor-remote.c: a false one takes no remote back
       } else if (this->section_ == Section::CORE && key == "sparsecheckout") {
         this->config_.sparseCheckout = truth();
       } else if (this->section_ == Section::CORE && key == "maxtreedepth") {
