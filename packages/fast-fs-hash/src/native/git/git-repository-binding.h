@@ -440,9 +440,9 @@ namespace fast_fs_hash {
     return env.Undefined();
   }
 
-  /** gitRepositoryPrograms(handle, read) → whether a call had no answer for want of the environment of a filter's
-   *  program, which `read` then gives (git_programs_from_js). Holds its own reference across `read`, which may let the
-   *  handle go. */
+  /** gitRepositoryPrograms(handle, read): gives the environment of a filter's program, which `read` gives
+   *  (git_programs_from_js), unless given already. Holds its own reference across `read`, which may let the handle go.
+   */
   static Napi::Value bindGitRepositoryPrograms(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!info[0].IsExternal() || !info[1].IsFunction()) {
@@ -450,15 +450,14 @@ namespace fast_fs_hash {
       return env.Undefined();
     }
     GitRepositoryHandle held = *info[0].As<Napi::External<GitRepositoryHandle>>().Data();  // null once disposed
-    const bool wanted = held != nullptr && git_lacks_programs_(*held);
-    if (wanted) {
+    if (held != nullptr && held->env.programs != nullptr && held->env.programs->lacked()) {
       const Napi::Value read = info[1].As<Napi::Function>().Call({});
       if (!env.IsExceptionPending()) {  // else nothing is kept: the next call reads it again
         held->env.programs->give(git_programs_from_js(read));
       }
     }
     git_release_(env, held);
-    return env.IsExceptionPending() ? env.Undefined() : Napi::Boolean::New(env, wanted);
+    return env.Undefined();
   }
 
   template <typename Call>
@@ -489,6 +488,7 @@ namespace fast_fs_hash {
       git_release_(env, held);
       return env.Undefined();  // reading an argument threw
     }
+    const uint64_t misses = git_program_misses_(*held);
     GitDamage damage;
     {
       const GitDamageScope scope(&damage);
@@ -497,7 +497,7 @@ namespace fast_fs_hash {
     Napi::Value answer;
     if (damage.found()) [[unlikely]] {
       answer = git_damage_error_(env, damage);
-    } else if (git_retries_<Call> && git_lacks_programs_(*held)) {
+    } else if (git_retries_<Call> && git_program_misses_(*held) != misses) {
       answer = git_handle_of_(env, held);
     } else {
       answer = call.result(env);

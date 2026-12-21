@@ -559,9 +559,9 @@ export interface BindingExportNative {
     revalidate: boolean,
     programs: boolean,
   ): NativeGitRepository;
-  /** Whether a call had no answer for want of the environment of a filter's program, which `read` then gives: `true`,
+  /** Gives the repository the environment of a filter's program, unless given already: what `read` gives, `true` for
    *  this process's, or the `NAME=value` of each variable. */
-  gitRepositoryPrograms(this: void, repository: NativeGitRepository, read: () => true | readonly string[]): boolean;
+  gitRepositoryPrograms(this: void, repository: NativeGitRepository, read: () => true | readonly string[]): void;
   /** Lets the handle's reference go, every call after on it refused: "GitRepository is disposed"; the memory the
    *  repository reported comes back with its last reference, a call under way's at its end. Whether it held one: false
    *  once disposed. */

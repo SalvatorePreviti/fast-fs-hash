@@ -559,6 +559,21 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await pending).toEqual(["clean"]);
   });
 
+  it("asks again for a call that met a filter with no environment, though another call gave it before it ended", async () => {
+    const big = "x".repeat(1 << 20);
+    const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, [
+      ["f", "ABC\n", "abc\n"],
+      ...Array.from({ length: 200 }, (_, i): [string, string, string] => [`racy/${i}`, big, big]),
+    ]);
+    cases.puts(root, { ".git/info/attributes": "f filter=x\n" });
+    const repository = cases.repository(root, env);
+    const slow = repository.status([`${root}/f`, ...Array.from({ length: 200 }, (_, i) => `${root}/racy/${i}`)]);
+    // real wait: the call under way must meet f before the call between gives the environment; no state shows it
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(repository.statusSync([`${root}/f`]), "the call between").toEqual(["clean"]);
+    expect((await slow)[0], "the call under way").toBe("clean");
+  });
+
   it.each(["clear", "dispose"] as const)(
     "gives a sync call the filter's answer where reading the environment for its program calls %s()",
     (how) => {

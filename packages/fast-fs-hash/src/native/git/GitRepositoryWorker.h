@@ -52,9 +52,10 @@ namespace fast_fs_hash {
   template <typename Call>
   inline constexpr bool git_retries_ = requires { Call::RETRIES; };
 
-  /** Whether a call on `repository` met a filter's program with no environment given yet. */
-  inline bool git_lacks_programs_(const GitRepository & repository) {
-    return repository.env.programs != nullptr && repository.env.programs->lacked();
+  /** How many times calls on `repository` met a filter's program with no environment given (GitProgramEnv::misses):
+   *  read on the JS thread before a call and at its end, a call that saw it move asks again. */
+  inline uint64_t git_program_misses_(const GitRepository & repository) {
+    return repository.env.programs != nullptr ? repository.env.programs->misses() : 0;
   }
 
   /** The GitRepositoryDamagedError of `damage`: (path, object or null). A plain Error before the class is given. */
@@ -86,7 +87,10 @@ namespace fast_fs_hash {
     GitRepositoryWorker(
       Napi::Env env, Napi::Promise::Deferred deferred, std::shared_ptr<GitRepository> repository, Call call
     ) :
-      AddonWorker(env, deferred, Call::walks(call)), repository_(std::move(repository)), call_(std::move(call)) {}
+      AddonWorker(env, deferred, Call::walks(call)),
+      repository_(std::move(repository)),
+      misses_(git_program_misses_(*this->repository_)),
+      call_(std::move(call)) {}
 
    protected:
     void Execute() override {
@@ -102,7 +106,7 @@ namespace fast_fs_hash {
       Napi::Value answer;
       if (this->damage_.found()) [[unlikely]] {
         answer = git_damage_error_(env, this->damage_);
-      } else if (git_retries_<Call> && git_lacks_programs_(*this->repository_)) {
+      } else if (git_retries_<Call> && git_program_misses_(*this->repository_) != this->misses_) {
         answer = git_handle_of_(env, this->repository_);
       } else {
         answer = this->call_.result(env);
@@ -117,6 +121,7 @@ namespace fast_fs_hash {
 
    private:
     GitRepositoryHandle repository_;  // the call's own reference, let go at OnOK: never on the pool
+    uint64_t misses_;  // git_program_misses_ as the call began
     Call call_;
     GitDamage damage_;
   };
