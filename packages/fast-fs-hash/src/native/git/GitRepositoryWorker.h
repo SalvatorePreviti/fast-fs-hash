@@ -17,12 +17,44 @@
 namespace fast_fs_hash {
 
   /** Tells JS of the change in what `repository` keeps beside its calls (GitRepository::heldChange); `last`: as its
-   *  handle goes. */
+   *  last reference goes. */
   inline void git_report_held_(Napi::Env env, GitRepository & repository, bool last = false) {
     if (const int64_t change = repository.heldChange(last); change != 0) {
       int64_t total = 0;
       napi_adjust_external_memory(env, change, &total);
     }
+  }
+
+  /** A JS object's or a call's reference to a repository; null once let go (gitRepositoryDispose). */
+  using GitRepositoryHandle = std::shared_ptr<GitRepository>;
+
+  /** Lets `held` go, on the JS thread, which alone copies and drops a repository's references (a worker's on the pool
+   *  only use it): JS is told of what it keeps, all given back where this was the last. */
+  inline void git_release_(Napi::Env env, GitRepositoryHandle & held) {
+    if (held != nullptr) {
+      git_report_held_(env, *held, held.use_count() == 1);
+      held.reset();
+    }
+  }
+
+  /** A JS handle holding its own reference to `repository`, let go by gitRepositoryDispose or its finalizer. */
+  inline Napi::Value git_handle_of_(Napi::Env env, GitRepositoryHandle repository) {
+    return Napi::External<GitRepositoryHandle>::New(
+      env, new GitRepositoryHandle(std::move(repository)), [](Napi::Env env, GitRepositoryHandle * owned) {
+        git_release_(env, *owned);
+        delete owned;
+      }
+    );
+  }
+
+  /** Whether a call of `Call` that ran without the environment of a filter's program answers, in its place, a handle
+   *  of its repository to ask again on once JS gave it (gitRepositoryPrograms). */
+  template <typename Call>
+  inline constexpr bool git_retries_ = requires { Call::RETRIES; };
+
+  /** Whether a call on `repository` met a filter's program with no environment given yet. */
+  inline bool git_lacks_programs_(const GitRepository & repository) {
+    return repository.env.programs != nullptr && repository.env.programs->lacked();
   }
 
   /** The GitRepositoryDamagedError of `damage`: (path, object or null). A plain Error before the class is given. */
@@ -67,16 +99,24 @@ namespace fast_fs_hash {
 
     void OnOK() override {
       const Napi::Env env(this->env);
-      git_report_held_(env, *this->repository_);
+      Napi::Value answer;
       if (this->damage_.found()) [[unlikely]] {
-        this->deferred.Reject(git_damage_error_(env, this->damage_));
+        answer = git_damage_error_(env, this->damage_);
+      } else if (git_retries_<Call> && git_lacks_programs_(*this->repository_)) {
+        answer = git_handle_of_(env, this->repository_);
       } else {
-        this->deferred.Resolve(this->call_.result(env));
+        answer = this->call_.result(env);
+      }
+      git_release_(env, this->repository_);
+      if (this->damage_.found()) [[unlikely]] {
+        this->deferred.Reject(answer);
+      } else {
+        this->deferred.Resolve(answer);
       }
     }
 
    private:
-    const std::shared_ptr<GitRepository> repository_;
+    GitRepositoryHandle repository_;  // the call's own reference, let go at OnOK: never on the pool
     Call call_;
     GitDamage damage_;
   };

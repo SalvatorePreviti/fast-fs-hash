@@ -562,17 +562,30 @@ export interface BindingExportNative {
   /** Whether a call had no answer for want of the environment of a filter's program, which `read` then gives: `true`,
    *  this process's, or the `NAME=value` of each variable. */
   gitRepositoryPrograms(this: void, repository: NativeGitRepository, read: () => true | readonly string[]): boolean;
-  /** Lets the repository go, giving back the memory it reported, and refuses every call after: "GitRepository is
-   *  disposed". Whether it held it: false once disposed. */
+  /** Lets the handle's reference go, every call after on it refused: "GitRepository is disposed"; the memory the
+   *  repository reported comes back with its last reference, a call under way's at its end. Whether it held one: false
+   *  once disposed. */
   gitRepositoryDispose(this: void, repository: NativeGitRepository): boolean;
   /** Gives the class every git call fails with where it met a damaged repository: made (path, object | null). */
   gitRepositoryDamagedError(this: void, type: new (path: string, object: string | null) => Error): void;
   /** null where git fails or only git can tell, as every call's answer. */
   gitInfo(this: void, repository: NativeGitRepository): Promise<NativeGitInfo | null>;
   gitInfoSync(this: void, repository: NativeGitRepository): NativeGitInfo | null;
-  /** Per path a character, its code the status' (an index into GIT_STATUS_NAMES). */
-  gitStatus(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): Promise<string>;
-  gitStatusSync(this: void, repository: NativeGitRepository, paths: readonly string[], ignored: boolean): string;
+  /** Per path a character, its code the status' (an index into GIT_STATUS_NAMES). Status, changes and diff answer,
+   *  where a filter's program needed an environment not given yet, a handle of their own on the repository, to give it
+   *  to (gitRepositoryPrograms), ask again on, then let go. */
+  gitStatus(
+    this: void,
+    repository: NativeGitRepository,
+    paths: readonly string[],
+    ignored: boolean,
+  ): Promise<string | NativeGitRepository>;
+  gitStatusSync(
+    this: void,
+    repository: NativeGitRepository,
+    paths: readonly string[],
+    ignored: boolean,
+  ): string | NativeGitRepository;
   /** Per path a character, its code 1 when the ignore rules leave it out, 0 when not, 2 where only git can tell. */
   gitIgnored(this: void, repository: NativeGitRepository, paths: readonly string[]): Promise<string>;
   gitIgnoredSync(this: void, repository: NativeGitRepository, paths: readonly string[]): string;
@@ -596,11 +609,27 @@ export interface BindingExportNative {
   gitUntracked(this: void, repository: NativeGitRepository, ...args: NativeGitUntrackedArgs): Promise<Buffer | null>;
   gitUntrackedSync(this: void, repository: NativeGitRepository, ...args: NativeGitUntrackedArgs): Buffer | null;
   /** What git status --porcelain -z prints. */
-  gitChanges(this: void, repository: NativeGitRepository, ...args: NativeGitChangesArgs): Promise<Buffer | null>;
-  gitChangesSync(this: void, repository: NativeGitRepository, ...args: NativeGitChangesArgs): Buffer | null;
+  gitChanges(
+    this: void,
+    repository: NativeGitRepository,
+    ...args: NativeGitChangesArgs
+  ): Promise<Buffer | null | NativeGitRepository>;
+  gitChangesSync(
+    this: void,
+    repository: NativeGitRepository,
+    ...args: NativeGitChangesArgs
+  ): Buffer | null | NativeGitRepository;
   /** What git diff -z prints. */
-  gitDiff(this: void, repository: NativeGitRepository, ...args: NativeGitDiffArgs): Promise<Buffer | null>;
-  gitDiffSync(this: void, repository: NativeGitRepository, ...args: NativeGitDiffArgs): Buffer | null;
+  gitDiff(
+    this: void,
+    repository: NativeGitRepository,
+    ...args: NativeGitDiffArgs
+  ): Promise<Buffer | null | NativeGitRepository>;
+  gitDiffSync(
+    this: void,
+    repository: NativeGitRepository,
+    ...args: NativeGitDiffArgs
+  ): Buffer | null | NativeGitRepository;
   /** The id's first digits. */
   gitShortId(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Promise<Buffer | null>;
   gitShortIdSync(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Buffer | null;

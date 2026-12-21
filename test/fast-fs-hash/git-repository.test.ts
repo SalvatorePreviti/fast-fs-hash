@@ -1383,15 +1383,16 @@ describe("GitRepository: the memory it tells the GC of", () => {
     near(await external(), before, "given back at dispose()");
   }
 
+  /** A path in each of the 2000 folders of folders(). */
+  const folderPaths = (dir: string) => Array.from({ length: 2_000 }, (_, i) => `${dir}/d${i}/x.log`);
+
   /** A repository with 2000 folders, each with a .gitignore, and a path in each. */
   function folders(): [dir: string, paths: string[]] {
     const dir = repo();
-    const paths: string[] = [];
     for (let i = 0; i < 2_000; ++i) {
       put(`${dir}/d${i}/.gitignore`, "*.log\n");
-      paths.push(`${dir}/d${i}/x.log`);
     }
-    return [dir, paths];
+    return [dir, folderPaths(dir)];
   }
 
   it("tells of the index's parse it keeps", async () => {
@@ -1447,6 +1448,30 @@ describe("GitRepository: the memory it tells the GC of", () => {
     repository.dispose();
     expect(await pending).toEqual(paths.map(() => true));
     near(await external(), before, "after the call");
+  });
+
+  it.each([
+    ["status", (repository: GitRepository, dir: string) => repository.statusSync([`${dir}/f.txt`]), 20_000 * 24],
+    ["isIgnored", (repository: GitRepository, dir: string) => repository.isIgnoredSync(folderPaths(dir)), 2_000 * 8],
+  ] as const)("keeps what a %s() under way across dispose() holds told until it ends", async (name, keep, least) => {
+    const [dir] = folders();
+    const blob = git(dir, "hash-object", "-w", "f.txt");
+    runGit(dir, ["update-index", "--index-info"], {
+      env: ENV,
+      input: Array.from({ length: 20_000 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join(""),
+    });
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const before = await external();
+    for (let i = 0; i < 3; ++i) {
+      keep(repository, dir);
+    }
+    const kept = binding.externalMemoryForTests();
+    expect(kept - before, "told when kept").toBeGreaterThanOrEqual(least);
+    const call = name === "status" ? repository.status([`${dir}/f.txt`]) : repository.isIgnored(folderPaths(dir));
+    repository.dispose();
+    near(binding.externalMemoryForTests(), kept, "held by the call right after dispose()");
+    await call;
+    near(binding.externalMemoryForTests(), before, "given back as the call ends");
   });
 
   it("gives back once when dispose() and then the finalizer let go", async () => {

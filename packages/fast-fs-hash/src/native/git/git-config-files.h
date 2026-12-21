@@ -60,16 +60,17 @@ namespace fast_fs_hash {
    *  it is the whole environment. */
   class GitProgramEnv : NonCopyable {
    public:
-    /** Each `NAME=value` and a NUL; null where not given yet, which is noted for wanted(). */
+    /** Each `NAME=value` and a NUL; null where not given yet, which is noted for lacked(). */
     std::shared_ptr<const std::string> get() {
       const std::scoped_lock lock(this->lock_);
       this->wanted_ = this->wanted_ || this->all_ == nullptr;
       return this->all_;
     }
 
-    bool wanted() {
+    /** Whether a call met a file a program must tell with none given yet. */
+    bool lacked() {
       const std::scoped_lock lock(this->lock_);
-      return this->wanted_;
+      return this->wanted_ && this->all_ == nullptr;
     }
 
     void give(std::string && all) {

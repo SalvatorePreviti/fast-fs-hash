@@ -37,8 +37,6 @@
 
 namespace fast_fs_hash {
 
-  using GitRepositoryHandle = std::shared_ptr<GitRepository>;  // null once disposed
-
   /** What a call on a disposed GitRepository throws: a plain Error, the kind a closed Watcher throws. */
   inline constexpr const char * GIT_DISPOSED = "GitRepository is disposed";
 
@@ -115,6 +113,7 @@ namespace fast_fs_hash {
 
   /** (handle, paths[], ignored) → string, an index into the JS side's GIT_STATUS_NAMES per character */
   struct GitStatusCall : GitCall {
+    static constexpr bool RETRIES = true;  // git_retries_
     static bool walks(const GitStatusCall & /*call*/) noexcept { return true; }
 
     explicit GitStatusCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])), ignored(arg_true_(info[2])) {}
@@ -368,7 +367,10 @@ namespace fast_fs_hash {
 
   using GitTrackedCall = GitBytesCall<GitTrackedOptions, git_tracked_run, true>;
   using GitUntrackedCall = GitBytesCall<GitUntrackedOptions, git_untracked_run, true>;
-  using GitChangesCall = GitBytesCall<GitChangesOptions, git_changes_run, true>;
+  struct GitChangesCall : GitBytesCall<GitChangesOptions, git_changes_run, true> {
+    using GitBytesCall::GitBytesCall;
+    static constexpr bool RETRIES = true;  // git_retries_
+  };
   struct GitShortIdCall : GitBytesCall<GitShortIdOptions, git_short_id_run, false> {
     using GitBytesCall::GitBytesCall;
 
@@ -378,6 +380,14 @@ namespace fast_fs_hash {
   };
   struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false> {
     using GitBytesCall::GitBytesCall;
+    static constexpr bool RETRIES = true;  // git_retries_
+
+    /** No answer for an empty `from`, before anything is read. */
+    void run(GitRepository & repository, ThreadPool * pool) {
+      if (!this->options.fromEmpty) {
+        GitBytesCall::run(repository, pool);
+      }
+    }
 
     /** Against the work tree it walks as changes() does; two trees or a tree and the index read no folder. */
     static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }
@@ -398,27 +408,21 @@ namespace fast_fs_hash {
       environment.programs = std::make_shared<GitProgramEnv>();
     }
 #endif
-    auto * handle = new GitRepositoryHandle(
-      std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), arg_true_(info[2]))
+    return git_handle_of_(
+      env, std::make_shared<GitRepository>(git_text_(info[0]), std::move(environment), arg_true_(info[2]))
     );
-    return Napi::External<GitRepositoryHandle>::New(env, handle, [](Napi::Env env, GitRepositoryHandle * owned) {
-      if (*owned != nullptr) {
-        git_report_held_(env, **owned, true);
-      }
-      delete owned;
-    });
   }
 
-  /** gitRepositoryDispose(repository) → whether it held the repository, which it lets go: what it told JS of given
-   *  back, every call after refused (GIT_DISPOSED), each call under way ending on its own share. */
+  /** gitRepositoryDispose(handle) → whether it held a reference, which it lets go: every call after on it refused
+   *  (GIT_DISPOSED); what the repository keeps given back to JS as its last reference goes, a call under way's at its
+   *  end. */
   static Napi::Value bindGitRepositoryDispose(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     GitRepositoryHandle * const handle =
       info[0].IsExternal() ? info[0].As<Napi::External<GitRepositoryHandle>>().Data() : nullptr;
     const bool held = handle != nullptr && *handle != nullptr;
     if (held) {
-      git_report_held_(env, **handle, true);
-      handle->reset();
+      git_release_(env, *handle);
     }
     return Napi::Boolean::New(env, held);
   }
@@ -436,25 +440,25 @@ namespace fast_fs_hash {
     return env.Undefined();
   }
 
-  /** gitRepositoryPrograms(repository, read) → whether a call had no answer for want of the environment of a filter's
-   *  program, which `read` then gives (git_programs_from_js). */
+  /** gitRepositoryPrograms(handle, read) → whether a call had no answer for want of the environment of a filter's
+   *  program, which `read` then gives (git_programs_from_js). Holds its own reference across `read`, which may let the
+   *  handle go. */
   static Napi::Value bindGitRepositoryPrograms(const Napi::CallbackInfo & info) {
     const auto env = info.Env();
     if (!info[0].IsExternal() || !info[1].IsFunction()) {
       Napi::TypeError::New(env, "GitRepository: not a repository's handle").ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    const GitRepositoryHandle & handle = *info[0].As<Napi::External<GitRepositoryHandle>>().Data();
-    auto * const programs = handle != nullptr ? handle->env.programs.get() : nullptr;  // none once disposed
-    const bool wanted = programs != nullptr && programs->wanted();
+    GitRepositoryHandle held = *info[0].As<Napi::External<GitRepositoryHandle>>().Data();  // null once disposed
+    const bool wanted = held != nullptr && git_lacks_programs_(*held);
     if (wanted) {
       const Napi::Value read = info[1].As<Napi::Function>().Call({});
-      if (env.IsExceptionPending()) {
-        return env.Undefined();  // nothing is kept: the next call reads it again
+      if (!env.IsExceptionPending()) {  // else nothing is kept: the next call reads it again
+        held->env.programs->give(git_programs_from_js(read));
       }
-      programs->give(git_programs_from_js(read));
     }
-    return Napi::Boolean::New(env, wanted);
+    git_release_(env, held);
+    return env.IsExceptionPending() ? env.Undefined() : Napi::Boolean::New(env, wanted);
   }
 
   template <typename Call>
@@ -478,23 +482,32 @@ namespace fast_fs_hash {
       Napi::Error::New(env, GIT_DISPOSED).ThrowAsJavaScriptException();
       return env.Undefined();
     }
+    GitRepositoryHandle held = git_handle_(info);  // the call's own, as reading an argument may let the handle go
     AddonData * const addon = AddonData::get(env);
     Call call(info);
     if (env.IsExceptionPending()) [[unlikely]] {
+      git_release_(env, held);
       return env.Undefined();  // reading an argument threw
     }
-    GitRepository & repository = *git_handle_(info);
     GitDamage damage;
     {
       const GitDamageScope scope(&damage);
-      call.run(repository, addon == nullptr ? nullptr : &addon->pool);
+      call.run(*held, addon == nullptr ? nullptr : &addon->pool);
     }
-    git_report_held_(env, repository);
+    Napi::Value answer;
     if (damage.found()) [[unlikely]] {
-      Napi::Error(env, git_damage_error_(env, damage)).ThrowAsJavaScriptException();
+      answer = git_damage_error_(env, damage);
+    } else if (git_retries_<Call> && git_lacks_programs_(*held)) {
+      answer = git_handle_of_(env, held);
+    } else {
+      answer = call.result(env);
+    }
+    git_release_(env, held);
+    if (damage.found()) [[unlikely]] {
+      Napi::Error(env, answer).ThrowAsJavaScriptException();
       return env.Undefined();
     }
-    return call.result(env);
+    return answer;
   }
 
   template <typename Call>
@@ -509,11 +522,13 @@ namespace fast_fs_hash {
       deferred.Reject(Napi::Error::New(env, GIT_DISPOSED).Value());
       return deferred.Promise();
     }
+    GitRepositoryHandle held = git_handle_(info);  // the call's own, as reading an argument may let the handle go
     Call call(info);
     if (env.IsExceptionPending()) [[unlikely]] {
+      git_release_(env, held);
       return env.Undefined();  // reading an argument threw: no worker, as bindGitSync
     }
-    auto * worker = new GitRepositoryWorker<Call>(env, deferred, git_handle_(info), std::move(call));
+    auto * worker = new GitRepositoryWorker<Call>(env, deferred, std::move(held), std::move(call));
     worker->Queue();
     return deferred.Promise();
   }

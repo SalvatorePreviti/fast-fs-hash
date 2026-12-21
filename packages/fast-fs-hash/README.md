@@ -684,9 +684,10 @@ calls may run at once. `clear()` forgets everything, the environment and the `gi
 
 What an object keeps (the config, the parsed index, the ignore rules of each folder asked about, the commits read) is
 counted in the memory V8 is told of, so the GC sees its weight. `dispose()` (or `using`, through `Symbol.dispose`)
-gives it back at once rather than when the object is collected (where calls are under way, as the last of them ends
-with its answer), and every call after throws `Error("GitRepository is disposed")` (an async one rejects), the same kind of error a closed `Watcher`
-throws; disposing again does nothing.
+gives it back at once rather than when the object is collected; a call under way, of any method, holds what it reads
+and ends with its answer, the memory coming back when the last call under way ends. Every call after throws
+`Error("GitRepository is disposed")` (an async one rejects), the same kind of error a closed `Watcher` throws;
+disposing again does nothing. `clear()` lets go the same way.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment:
 

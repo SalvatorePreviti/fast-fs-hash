@@ -547,13 +547,40 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await cases.states(root, ["f"], false, env)).toEqual(["clean"]);
   });
 
-  it.each(["clear", "dispose"] as const)("gives a call under way across %s() the filter's answer", async (how) => {
+  it.each([
+    ["clear()", (repository: GitRepository) => repository.clear()],
+    ["clear() twice", (repository: GitRepository) => (repository.clear(), repository.clear())],
+    ["dispose()", (repository: GitRepository) => repository.dispose()],
+  ] as const)("gives a call under way across %s the filter's answer", async (_name, how) => {
     const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, [["f", "ABC\n", "abc\n"]]);
     const repository = cases.repository(root, env);
     const pending = repository.status([`${root}/f`]);
-    repository[how]();
+    how(repository);
     expect(await pending).toEqual(["clean"]);
   });
+
+  it.each(["clear", "dispose"] as const)(
+    "gives a sync call the filter's answer where reading the environment for its program calls %s()",
+    (how) => {
+      const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, [["f", "ABC\n", "abc\n"]]);
+      let armed = false;
+      const variables: Record<string, string | undefined> = { ...env };
+      Object.defineProperty(variables, "CLEARS", {
+        enumerable: true,
+        get: () => {
+          if (armed) {
+            armed = false;
+            repository[how]();
+          }
+          return "1";
+        },
+      });
+      const repository = new GitRepository({ root, env: variables });
+      armed = true;
+      expect(repository.statusSync([`${root}/f`])).toEqual(["clean"]);
+      expect(armed, "the environment was read").toBe(false);
+    },
+  );
 
   it("takes an empty file for an empty one, whatever its filter makes of it, where git diff does", async () => {
     const text = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
