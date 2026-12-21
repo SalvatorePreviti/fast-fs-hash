@@ -782,6 +782,23 @@ describe.each(FORMATS)("GitRepository where other files tell a commit's parents,
       expect([log, read], JSON.stringify(text)).toEqual([count, ["blob a3\n"]]);
     }
   });
+
+  // Ours alone, git near a crash here. git looks each id up as a commit before the first object named, but where
+  // objects are replaced or core.commitGraph is off, at the first parse, after its tree (commit_graph_compatible)
+  it("holds each id of the shallow file a commit from where git reads the file", () => {
+    const repo = made(init);
+    const { dir, ids } = repo;
+    const logs = (shallow: string) => {
+      writeFileSync(`${dir}/.git/shallow`, `${cases.git(dir, "rev-parse", shallow)}\n`);
+      return cases.repository(dir).logSync()?.length ?? null;
+    };
+    expect([logs("HEAD^{tree}"), logs(`${ids[1]}^{tree}`)]).toEqual([null, null]);
+    cases.git(dir, "config", "core.commitGraph", "false");
+    expect([logs("HEAD^{tree}"), logs(`${ids[1]}^{tree}`)]).toEqual([4, null]);
+    cases.git(dir, "config", "core.commitGraph", "true");
+    replace(repo, cases.blob(dir, "x\n"), cases.blob(dir, "y\n"));
+    expect([logs("HEAD^{tree}"), logs(`${ids[1]}^{tree}`)]).toEqual([4, null]);
+  });
 });
 
 describe.each(FORMATS)("GitRepository's walks past the commit where they are settled, %s", (_name, init) => {

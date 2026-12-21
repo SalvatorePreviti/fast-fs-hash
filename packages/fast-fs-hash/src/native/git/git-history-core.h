@@ -386,11 +386,21 @@ namespace fast_fs_hash {
       const bool plain = this->objects_.plain();
       const bool grafted = this->readGrafts_();
       bool shallow = false;
+      // git's register_shallow looks each id up as a commit: before the first object named, from
+      // commit_graph_compatible, but where objects are replaced or core.commitGraph is off, at the first parse
+      const bool now = plain && this->sources_.graph;
+      this->shallowIds_.clear();
       const bool good =
-        grafted && git_read_shallow_(this->sources_.shallow, this->oidSize_, shallow, [this](const uint8_t * oid) {
-          Node & node = this->node_(this->number(oid));
+        grafted && git_read_shallow_(this->sources_.shallow, this->oidSize_, shallow, [&](const uint8_t * oid) {
+          const uint32_t commit = this->number(oid);
+          Node & node = this->node_(commit);
           node.parentCount = 0;  // a graft's too
           node.told = true;
+          if (now) {
+            this->typed_(commit, GIT_OBJECT_COMMIT);
+          } else {
+            this->shallowIds_.push_back(commit);
+          }
         });
       // git uses no commit-graph beside any of these
       if (good && plain && !shallow && this->nodes_.empty() && this->sources_.graph && this->sources_.mapped) {
@@ -545,6 +555,12 @@ namespace fast_fs_hash {
       if (tree != EMPTY && !this->typed_(tree, GIT_OBJECT_TREE)) [[unlikely]] {
         return this->spoil_(commit, start, 0);  // "bad tree pointer"
       }
+      if (!this->shallowIds_.empty()) [[unlikely]] {
+        for (const uint32_t id : this->shallowIds_) {
+          this->typed_(id, GIT_OBJECT_COMMIT);  // lookup_commit_graft's
+        }
+        this->shallowIds_.clear();
+      }
       constexpr std::string_view KEY = "parent ";
       const size_t parentSize = KEY.size() + hexSize + 1;
       const bool told = this->node_(commit).told;
@@ -605,6 +621,7 @@ namespace fast_fs_hash {
     // per graph commit: the type git's object table holds, 0 before it looks the id up, and PARSED once it filled it in
     std::vector<uint16_t> graphTypes_;  // of no char type, as a store to one makes the compiler read all again
     bool graphTrees_ = false;  // git holds a graph id as no commit
+    std::vector<uint32_t> shallowIds_;  // of the shallow file, until the first parse looks them up
     std::vector<Node> nodes_;  // of the commits after the graph's
     std::vector<uint8_t> ids_;  // theirs
     std::vector<uint32_t> parents_;
