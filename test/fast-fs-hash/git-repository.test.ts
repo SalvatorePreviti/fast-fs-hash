@@ -1917,8 +1917,37 @@ describe("GitRepository: the memory it tells the GC of", () => {
     expect(kept - cleared, "the index parse given back at once").toBeGreaterThanOrEqual(2_000 * 30);
     // A folder's record holds its 20 patterns: 20 IgnorePattern at least, the idle object holding each
     expect(cleared - before, "the records the idle object holds").toBeGreaterThanOrEqual(folders.length * 20 * 32);
+    ask(idle); // forgets them, reads a fresh set: one set of records, and the work tree's keys of them again
+    expect((await external()) - cleared, "one set, not two").toBeLessThan(folders.length * 20 * 32);
     idle.dispose();
     near(await external(), before, "given back as it lets them go");
+  });
+
+  it("gives back at clear() at once the ignore rules no other object holds, though another reads the work tree", async () => {
+    const dir = repo();
+    const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
+    for (const folder of folders) {
+      put(`${dir}/${folder}/.gitignore`, Array.from({ length: 20 }, (_, i) => `*.${folder}-${i}\n`).join(""));
+    }
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "ignoring");
+    const before = await external();
+    const status = new GitRepository({ root: dir, env: ENV }); // reads the work tree, none of its ignore rules
+    const ask = () => expect(status.statusSync([`${dir}/${folders[0]}/.gitignore`])).toEqual(["clean"]);
+    ask();
+    const own = await external();
+    const ignoring = new GitRepository({ root: dir, env: ENV });
+    for (let i = 0; i < 3; ++i) {
+      expect(ignoring.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
+        folders.map(() => true),
+      );
+    }
+    expect((await external()) - own, "told when kept").toBeGreaterThanOrEqual(folders.length * 20 * 32);
+    ignoring.clear();
+    near(await external(), own, "given back at once");
+    ask();
+    near(await external(), own, "as the other's next call leaves it");
+    expect(own - before, "the other's own").toBeGreaterThanOrEqual(0);
   });
 
   it("gives back at clear() of one of two objects the objects they share, at once", async () => {

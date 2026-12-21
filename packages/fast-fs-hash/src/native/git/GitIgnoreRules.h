@@ -88,6 +88,21 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_IGNORED_YES = 1;
   inline constexpr uint8_t GIT_IGNORED_UNKNOWN = 2;
 
+  /** Bytes counted in a work tree's count while their owner lives (GitSharedFolders::counted). */
+  struct GitCountedBytes {
+    std::shared_ptr<std::atomic<int64_t>> held;  // null: none counted
+    int64_t bytes = 0;
+
+    GitCountedBytes() = default;
+    GitCountedBytes(const GitCountedBytes &) = delete;
+    GitCountedBytes & operator=(const GitCountedBytes &) = delete;
+    ~GitCountedBytes() {
+      if (this->held != nullptr) {
+        this->held->fetch_sub(this->bytes, std::memory_order_relaxed);
+      }
+    }
+  };
+
   /** What a folder itself says of its entries. */
   struct GitFolderFiles {
     GitReads reads;
@@ -97,11 +112,13 @@ namespace fast_fs_hash {
     bool gone = false;  // not there, or below one that is not: nothing in it
     bool top = false;  // a work tree's
     bool fold = false;  // a top's core.ignoreCase
-    bool shared = false;  // published in its work tree's GitSharedFolders, which counts its bytes
     bool gitignoreTold = true;  // false: its .gitignore failed to be read
     std::shared_ptr<const IgnoreRules> gitignore;
     std::shared_ptr<const IgnoreRules> exclude;  // a top's info/exclude
     std::shared_ptr<const IgnoreRules> excludesFile;  // a top's core.excludesFile
+    GitCountedBytes counted;  // published in its work tree's records, which count its bytes while it lives
+
+    bool shared() const noexcept { return this->counted.held != nullptr; }
   };
 
   /** What a folder with nothing to say says: one copy shared. */
@@ -134,14 +151,10 @@ namespace fast_fs_hash {
     /** `files`, read now, as published: counted in its work tree's bytes from now until the last reader holding it
      *  lets it go, whether or not it is still published then. */
     std::shared_ptr<const GitFolderFiles> counted(std::shared_ptr<GitFolderFiles> files) const {
-      files->shared = true;
-      const int64_t bytes = git_folder_files_bytes_(*files);
-      this->held_->fetch_add(bytes, std::memory_order_relaxed);
-      const GitFolderFiles * const raw = files.get();
-      return {raw, [owned = std::move(files), held = this->held_, bytes](const GitFolderFiles * /*gone*/) mutable {
-                held->fetch_sub(bytes, std::memory_order_relaxed);
-                owned.reset();
-              }};
+      files->counted.bytes = git_folder_files_bytes_(*files);
+      files->counted.held = this->held_;
+      this->held_->fetch_add(files->counted.bytes, std::memory_order_relaxed);
+      return files;
     }
 
     /** The record last published of the folder `below` the top, null where none is. */
@@ -524,7 +537,7 @@ namespace fast_fs_hash {
       // A folder with nothing to say shares git_folder_none_(), counted by none; a shared one, by its work tree
       if (
         const GitFolderFiles * const files = held.files.get();
-        files != nullptr && files != git_folder_none_().get() && !files->shared
+        files != nullptr && files != git_folder_none_().get() && !files->shared()
       ) {
         bytes += git_folder_files_bytes_(*files);
       }
