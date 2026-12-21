@@ -211,6 +211,14 @@ namespace fast_fs_hash {
     return false;
   }
 
+#ifndef _WIN32
+  /** Whether `map`, of a file whose open gave `st` and `error`, failed for a reason other than the file's absence or
+   *  emptiness (a limit, a permission): one a later call may map. */
+  inline bool git_map_failed_(const FileMap & map, const struct stat & st, int error) noexcept {
+    return map.size() == 0 && (st.st_mode != 0 ? S_ISREG(st.st_mode) && st.st_size > 0 : error != ENOENT);
+  }
+#endif
+
   /** A pack and its .idx, each mapped once asked for, by whichever thread asks first: a GitPackSet's are shared. */
   class GitPack : NonCopyable {
    public:
@@ -222,7 +230,7 @@ namespace fast_fs_hash {
     /** The pack's bytes, its trailing checksum left out; empty when it cannot be read as a pack. */
     std::string_view data() {
       std::call_once(this->dataOnce_, [this] {
-        FileMap map(this->stem_ + ".pack");
+        FileMap map = this->map_(this->stem_ + ".pack");
         const uint8_t * const bytes = map.data();
         if (
           map.size() >= 12 + this->oidSize_ && std::memcmp(bytes, "PACK", 4) == 0 &&
@@ -244,7 +252,7 @@ namespace fast_fs_hash {
     /** Whether the .idx reads as one (gitformat-pack(5), version 2, or 1: each id after its offset). */
     bool hasIndex() {
       std::call_once(this->indexOnce_, [this] {
-        FileMap map(this->stem_ + ".idx");
+        FileMap map = this->map_(this->stem_ + ".idx");
         static constexpr uint8_t START[8] = {0xFF, 't', 'O', 'c', 0, 0, 0, 2};
         const size_t ends = 2 * this->oidSize_;
         if (map.size() < FANOUT + ends) {
@@ -295,8 +303,24 @@ namespace fast_fs_hash {
         : NOT_HERE;
     }
 
+    /** Whether a map of it failed for a reason a later call may not meet (git_map_failed_). */
+    bool failed() const noexcept { return this->failed_.load(std::memory_order_acquire); }
+
    private:
     static constexpr size_t FANOUT = size_t{256} * 4;
+
+    FileMap map_(const std::string & path) {
+#ifdef _WIN32
+      return FileMap(path);
+#else
+      struct stat st;
+      FileMap map(path, &st);
+      if (git_map_failed_(map, st, errno)) {
+        this->failed_.store(true, std::memory_order_release);
+      }
+      return map;
+#endif
+    }
 
     std::string stem_;
     size_t oidSize_;
@@ -311,6 +335,7 @@ namespace fast_fs_hash {
     std::once_flag dataOnce_;
     std::once_flag indexOnce_;
     std::atomic<bool> indexed_{false};  // index_ holds the .idx: data() checks the pack against it
+    std::atomic<bool> failed_{false};
   };
 
   /** An objects folder's multi-pack-index (gitformat-pack(5), version 1, of one layer): the packs' own .idx files say
@@ -328,6 +353,7 @@ namespace fast_fs_hash {
 #else
       struct stat st;
       FileMap map(packFolder + "/multi-pack-index", &st);
+      this->failed_ = git_map_failed_(map, st, errno);
       stamp = git_stamp_of_(st);
 #endif
       const uint8_t * const bytes = map.data();
@@ -395,6 +421,9 @@ namespace fast_fs_hash {
     const uint8_t * name(uint32_t at) const noexcept {
       return this->names_ + (static_cast<size_t>(at) * this->oidSize_);
     }
+
+    /** Whether open() failed to map it for a reason a later call may not meet (git_map_failed_). */
+    bool failed() const noexcept { return this->failed_; }
     bool find(const uint8_t * oid, uint32_t & at) const noexcept {
       return git_find_oid_(this->fanout_, this->names_, this->count_, this->oidSize_, this->oidSize_, oid, at);
     }
@@ -426,6 +455,7 @@ namespace fast_fs_hash {
     const uint8_t * largeOffsets_ = nullptr;
     uint64_t large_ = 0;
     uint32_t count_ = 0;
+    bool failed_ = false;
   };
 
   /** The packs of a store's objects folders as one listing finds them (git's prepare_packed_git): each folder's
@@ -483,10 +513,13 @@ namespace fast_fs_hash {
           }
         }
         this->whole_ = this->whole_ && listed;
-        // A folder changed within the second it was listed in may change again under the same mtime (git's racy rule)
-        const auto changed = std::chrono::nanoseconds(folder.listed.mtime);
-        this->settled_ = this->settled_ && std::chrono::duration_cast<std::chrono::seconds>(changed) < started;
+        // A folder changed within the second it was listed in may change again under the same mtime (git's racy
+        // rule); a second more, as a file's clock may lag the system's by a tick, and FAT counts 2 s
+        const auto changed =
+          std::chrono::duration_cast<std::chrono::seconds>(std::chrono::nanoseconds(folder.listed.mtime));
+        this->settled_ = this->settled_ && !folder.index.failed() && changed + std::chrono::seconds(1) < started;
       }
+      this->settled_ = this->settled_ && this->whole_;  // a listing that failed may not fail at the next call
     }
 
     const std::vector<Folder> & folders() const noexcept { return this->folders_; }
@@ -497,8 +530,15 @@ namespace fast_fs_hash {
     /** Whether a pack folder holds a .promisor: a partial clone, where git fetches an object it misses. */
     bool promised() const noexcept { return this->promised_; }
 
-    /** Whether each pack folder was last changed before the second its listing started: one to keep. */
-    bool settled() const noexcept { return this->settled_; }
+    /** Whether to keep it for the calls after: each pack folder was listed whole, last changed over a second before
+     *  its listing started, and nothing in it failed to map but for its absence or content (git_map_failed_). */
+    bool keepable() const noexcept {
+      return this->settled_ && std::ranges::none_of(this->folders_, [](const Folder & folder) {
+               return std::ranges::any_of(folder.packs, [](const std::unique_ptr<GitPack> & pack) {
+                 return pack->failed();
+               });
+             });
+    }
 
 #ifndef _WIN32
     /** A digest of what same() compares but the paths. */
@@ -510,9 +550,10 @@ namespace fast_fs_hash {
       return key;
     }
 
-    /** Whether it is what listing `folders` would give now: each pack folder and multi-pack-index as it was. */
+    /** Whether it is what listing `folders` would give now: each pack folder and multi-pack-index as it was, and still
+     *  keepable(). */
     bool same(const std::vector<std::string> & folders, size_t oidSize) const {
-      if (oidSize != this->oidSize_ || folders != this->paths_) {
+      if (oidSize != this->oidSize_ || folders != this->paths_ || !this->keepable()) {
         return false;
       }
       for (size_t f = 0; f < folders.size(); ++f) {

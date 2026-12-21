@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -169,6 +170,26 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
     expect(await cases.ask(dir, ["cat-file", "blob", gone])).toBeNull();
     await step();
   });
+
+  // As root, a mode does not stop a read; on Windows nothing is kept
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "maps again a pack index that failed to map at the calls before",
+    async () => {
+      const dir = commits(...init);
+      cases.git(dir, "repack", "-adq");
+      utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9);
+      const [index] = readdirSync(`${objectsOf(dir)}/pack`).filter((name) => name.endsWith(".idx"));
+      const path = `${objectsOf(dir)}/pack/${index}`;
+      const kept = cases.repository(dir);
+      chmodSync(path, 0);
+      for (let i = 0; i < 3; ++i) {
+        kept.shortIdSync("HEAD"); // its answer while the index cannot be opened is not what this asks
+      }
+      chmodSync(path, 0o444);
+      const short = await cases.ask(dir, ["rev-parse", "--short", "HEAD"]);
+      expect(kept.shortIdSync("HEAD")).toEqual(short!.toString().trimEnd());
+    },
+  );
 });
 
 describe("objects borrowed from another repository", () => {

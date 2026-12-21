@@ -1207,13 +1207,15 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
     const listedBefore = (seconds: number) => utimesSync(packFolder, seconds, seconds);
     listedBefore(1e9);
     const blobs = [git(dir, "rev-parse", "HEAD:a"), git(dir, "rev-parse", "HEAD~1:a")]; // read by no other call
-    const ask = (repository: GitRepository) => {
+    // `absent`: a miss, which lists the packs again within the call
+    const ask = (repository: GitRepository, absent: string[] = []) => {
       expect(repository.statusSync([`${dir}/a`])).toEqual(["clean"]);
       expect(repository.logSync({ limit: 1 })).toHaveLength(1);
-      expect(repository.readSync(blobs)?.map((object) => object?.data.toString())).toEqual(["2\n", "1\n"]);
+      const read = repository.readSync([...blobs, ...absent])?.map((object) => object && object.data.toString());
+      expect(read).toEqual(["2\n", "1\n", ...absent.map(() => null)]);
     };
     for (let i = 0; i < 50; ++i) {
-      ask(new GitRepository({ root: dir, env: ENV }));
+      ask(new GitRepository({ root: dir, env: ENV }), ["1".repeat(40)]);
     }
     expect(mapped(files)).toEqual([0, 0, 0, 0, 0, 0]);
     const kept = new GitRepository({ root: dir, env: ENV });
@@ -1221,8 +1223,10 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
       ask(kept);
     }
     expect(mapped(files)).toEqual([1, 1, 1, 1, 1, 1]);
-    // A pack folder changed within the second it is listed in may change again under that mtime: its packs are not kept
-    listedBefore(Date.now() / 1000 + 3600);
+    // A pack folder changed in the second before the one it is listed in may change again under that mtime (a file's
+    // clock lags by a tick): its packs are not kept. Asked early in a second, so the calls end in it.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000 - (Date.now() % 1000));
+    listedBefore(Math.floor(Date.now() / 1000) - 0.5);
     for (let i = 0; i < 3; ++i) {
       ask(kept);
     }
