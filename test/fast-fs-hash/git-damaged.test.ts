@@ -334,43 +334,52 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
     expect(await cases.ask(dir, ["rev-list", "HEAD"])).toBeNull();
   });
 
-  it("is thrown for a commit-graph chain whose lower layer names a parent by a position of the layer above it", () => {
-    const dir = cases.repo({ a: "1\n" });
-    cases.puts(dir, { a: "2\n" });
-    cases.commit(dir);
-    cases.git(dir, "commit-graph", "write", "--reachable", "--split");
-    const lower = cases.git(dir, "rev-parse", "HEAD");
-    for (const text of ["3\n", "4\n"]) {
-      cases.puts(dir, { a: text });
+  it.each([
+    ["first", 20],
+    ["second", 24],
+  ])(
+    "is thrown for a commit-graph chain whose lower layer names a merge's %s parent by a position of the layer above it",
+    (_parent, offset) => {
+      const dir = cases.repo({ a: "1\n" });
+      const first = cases.git(dir, "rev-parse", "HEAD");
+      cases.puts(dir, { a: "2\n" });
       cases.commit(dir);
-    }
-    cases.git(dir, "commit-graph", "write", "--reachable", "--split=no-merge");
-    const graphs = `${dir}/.git/objects/info/commit-graphs`;
-    const chain = readFileSync(`${graphs}/commit-graph-chain`, "utf8").trim().split("\n");
-    expect(chain.length).toBe(2);
-    const path = `${graphs}/graph-${chain[0]}.graph`;
-    rewrite(path, (bytes) => {
-      const chunk = (id: string) => {
-        for (let row = 8; ; row += 12) {
-          if (bytes.toString("latin1", row, row + 4) === id) {
-            return Number(bytes.readBigUInt64BE(row + 4));
-          }
-        }
-      };
-      const names = chunk("OIDL");
-      let at = 0;
-      while (bytes.toString("hex", names + at * 20, names + at * 20 + 20) !== lower) {
-        ++at;
+      const merge = cases.git(dir, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", first, "-m", "m");
+      cases.git(dir, "update-ref", "HEAD", merge);
+      cases.git(dir, "commit-graph", "write", "--reachable", "--split");
+      for (const text of ["3\n", "4\n"]) {
+        cases.puts(dir, { a: text });
+        cases.commit(dir);
       }
-      bytes.writeUInt32BE(3, chunk("CDAT") + at * 36 + 20); // 0 and 1 are the lower layer's, 2 and 3 the upper's
-      return bytes;
-    });
-    expectDamaged(
-      thrown(() => cases.repository(dir).logSync({ from: "HEAD" })),
-      path,
-      null,
-    );
-  });
+      cases.git(dir, "commit-graph", "write", "--reachable", "--split=no-merge");
+      const graphs = `${dir}/.git/objects/info/commit-graphs`;
+      const chain = readFileSync(`${graphs}/commit-graph-chain`, "utf8").trim().split("\n");
+      expect(chain.length).toBe(2);
+      const path = `${graphs}/graph-${chain[0]}.graph`;
+      rewrite(path, (bytes) => {
+        const chunk = (id: string) => {
+          for (let row = 8; ; row += 12) {
+            if (bytes.toString("latin1", row, row + 4) === id) {
+              return Number(bytes.readBigUInt64BE(row + 4));
+            }
+          }
+        };
+        const names = chunk("OIDL");
+        let at = 0;
+        while (bytes.toString("hex", names + at * 20, names + at * 20 + 20) !== merge) {
+          ++at;
+        }
+        // 0 to 2 are the lower layer's, 3 and 4 the upper's: past the first of those, a commit all the same
+        bytes.writeUInt32BE(4, chunk("CDAT") + at * 36 + offset);
+        return bytes;
+      });
+      expectDamaged(
+        thrown(() => cases.repository(dir).logSync({ from: "HEAD" })),
+        path,
+        null,
+      );
+    },
+  );
 });
 
 describe("GitRepositoryDamagedError, of an object another names", () => {

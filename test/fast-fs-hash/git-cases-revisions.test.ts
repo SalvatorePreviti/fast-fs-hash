@@ -637,6 +637,13 @@ describe("GitRepository's revisions of one call", () => {
     expect(cases.repository(dir).resolveSync(asked)).toEqual(alone);
     expect(cases.repository(dir).resolveSync([...asked].reverse())).toEqual([...alone].reverse());
   });
+
+  it("are none for a full id of no object, peeled or followed into a path, as git", async () => {
+    const dir = cases.repo(FILES);
+    const missing = "1".repeat(40);
+    const asked = [`${missing}^{tree}`, `${missing}^{commit}`, `${missing}:a`];
+    expect(await expectRevisions(dir, asked)).toEqual([null, null, null]);
+  });
 });
 
 describe("GitRepository's revisions by a message", () => {

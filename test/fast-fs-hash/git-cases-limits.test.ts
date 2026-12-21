@@ -210,6 +210,16 @@ describe("a diff whose objects pass the bytes kept from weighing them", () => {
     const options = { from: commits[0]!, to: commits[1]!, format: "numstat" } as const;
     expect(await cases.expectDiff(dir, options)).toBe(names.map((name) => `1024\t1024\t${name}\0`).join(""));
   });
+
+  // a loose object past the first bytes inflated has its size read alone: those dropped are read whole again
+  it("counts the lines of a file past what weighing reads of it as git", async () => {
+    const big = (word: string) => ({ big: `${word}\n`.repeat(20 * KiB) }); // 80 KiB, 100 KiB
+    cases.puts(dir, big("one"));
+    const from = cases.commit(dir);
+    cases.puts(dir, big("three"));
+    const options = { from, to: cases.commit(dir), format: "numstat" } as const;
+    expect(await cases.expectDiff(dir, options)).toBe(`20480\t20480\tbig\0`);
+  });
 });
 
 describe("a text past the largest whose lines are compared", () => {
