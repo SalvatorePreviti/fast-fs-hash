@@ -1474,13 +1474,14 @@ describe("GitRepository: the memory it tells the GC of", () => {
     near(binding.externalMemoryForTests(), before, "given back as the call ends");
   });
 
-  it("gives back once when dispose() and then the finalizer let go", async () => {
+  it("gives back at dispose() at once, and once only when the finalizer then lets go", async () => {
     const [dir, paths] = folders();
     const before = await external();
     (() => {
       const repository = new GitRepository({ root: dir, env: ENV });
       repository.isIgnoredSync(paths);
       repository.dispose();
+      near(binding.externalMemoryForTests(), before, "at dispose(), the object still held");
     })();
     near(await external(), before, "after both");
   });
