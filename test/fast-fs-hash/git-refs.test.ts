@@ -556,7 +556,7 @@ describe("GitRepository.refs, refList and worktrees", () => {
     expect(await ended).toBe(0);
   });
 
-  // Asked for only where names fold case: elsewhere the ref is found by its path, where git tells none
+  // Where names fold case, the folder is listed. Elsewhere the ref is found by its path, which git does not
   it.skipIf(process.platform !== "darwin")("answer null for a prefix in a folder that cannot be listed", () => {
     const { dir, git: gitDir } = repo();
     git(dir, "update-ref", "refs/heads/shut/a", "main");

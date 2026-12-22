@@ -607,9 +607,9 @@ before `setPaths()` adds its root) reports nothing, as a root added reports none
 already watched reports their files `update`, none of those the added root brings. The files no
 event of the trees reaches (a `.gitignore` a rule ignores, which git still reads; a `.gitignore` or `.git` in a root's
 parent folders; `info/exclude`, `core.excludesFile`, git's config) are checked with the roots, every half second
-(with `"poll"`, at each scan) and at each `flush()`, and a change applies the same way. Only a rewrite of the same
-size whose mtime is set back, or, on macOS, one within a tick on a volume whose server stamps from a coarser clock, can
-go unseen.
+(with `"poll"`, at each scan) and at each `flush()`, and a change applies the same way. A rewrite of the same
+size can go unseen where its mtime is set back, the machine's clock is, or a server stamps the files by a clock that is
+not this machine's.
 
 A tree watcher also ignores `node_modules` where no git rules apply (outside every work tree, or with `gitignore:
 false`; inside one, the repository's rules decide): `ignoreRules: ["!node_modules"]` watches it again, and a root

@@ -1128,9 +1128,9 @@ namespace fast_fs_hash {
         this->same_(true, {});
     }
 
-    /** Whether every question has the same answer now, a file as young as its read too, a stamp by its holds() (a mode
-     *  alone changes no rule): for what an event or a later check tells again. `ownSkipped`: a tree's own file
-     *  (took(path, true)) taken as the same, its events reporting it. */
+    /** Whether every question has the same answer now, a stamp by its holds(): never for a file read within a tick of
+     *  its change; a ctime alone (a mode changes no rule) is not told, as hold() tells it. `ownSkipped`: a tree's own
+     * file (took(path, true)) taken as the same, its events reporting it. */
     bool same(std::string_view ownSkipped = {}) const { return this->same_(false, ownSkipped); }
 
     /** Notes the file `path` read elsewhere (from a folder's descriptor) as read() would, with its `stamp`. */
