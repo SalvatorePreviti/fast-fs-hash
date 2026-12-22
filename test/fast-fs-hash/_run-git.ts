@@ -102,6 +102,9 @@ export function askGitSync(
   args: readonly string[],
   { env = process.env, input, limit = LIMIT }: GitRun = {},
 ): GitEnd {
+  if (!cwd) {
+    throw failure(cwd, args, "no folder"); // else it would run in the checkout
+  }
   const { stdin, end } = stdinOf(input);
   const { error, status, signal, stdout, stderr } = spawnSync(gitOf(env), args, {
     argv0: "git",

@@ -52,11 +52,14 @@ function age(dir: string, seconds = 1_700_000_000): void {
   }
 }
 
-/** A repository whose one commit holds `files`, all of them trusted by their stat. */
-function made(files: Readonly<Record<string, string | Buffer>>, init: readonly string[]): string {
+/** A repository whose one commit holds `files`, all of them trusted by their stat; `packed`: in one pack. */
+function made(files: Readonly<Record<string, string | Buffer>>, init: readonly string[], packed = false): string {
   const dir = cases.init(...init);
   cases.puts(dir, files);
   age(dir);
+  if (packed) {
+    cases.trees(dir, [files]); // git add then writes none of them
+  }
   cases.git(dir, "add", "-A");
   cases.git(dir, "commit", "-q", "--allow-empty", "-m", "c");
   return dir;
@@ -778,7 +781,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
   it("answers the same for many files, several calls at once, and writes nothing", async () => {
     const numbers = Array.from({ length: 400 }, (_, i) => i);
     const files = Object.fromEntries(numbers.map((i) => [`d${i % 20}/f${i}`, text(`file ${i}`)]));
-    const dir = made(files, init);
+    const dir = made(files, init, true);
     for (const i of numbers) {
       const name = join(dir, `d${i % 20}/f${i}`);
       if (i % 4 === 0) {

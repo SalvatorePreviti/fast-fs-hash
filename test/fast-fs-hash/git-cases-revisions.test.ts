@@ -192,21 +192,34 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     const commits = Array.from({ length: 500 }, (_, i) =>
       ["commit refs/heads/more", `committer a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
     );
-    const tags = Array.from({ length: 700 }, (_, i) =>
-      [`tag t${i}`, "from refs/heads/more", `tagger a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
+    const texts = Array.from({ length: 2500 }, (_, i) => `${i}\n`);
+    const hash = createHash.bind(undefined, cases.git(dir, "rev-parse", "--show-object-format"));
+    const idOf = (type: string, text: string) => hash().update(`${type} ${text.length}\0${text}`).digest("hex");
+    const importing = (parts: readonly string[]) => {
+      writeFileSync(`${dir}/.git/stream`, parts.join(""));
+      cases.git(dir, "-c", "alias.import=!git fast-import --quiet <.git/stream", "import");
+    };
+    importing(commits);
+    // Of 700 tags, those that share digits with another object: each is a file of refs/tags too
+    const more = cases.git(dir, "rev-list", "more").split("\n");
+    const others = new Set([...more, ...texts.map((text) => idOf("blob", text))].map((id) => id.slice(0, 4)));
+    const isShared = (i: number) => {
+      const text = `object ${more[0]}\ntype commit\ntag t${i}\ntagger a <a@b.c> ${i} +0000\n\n`;
+      return others.has(idOf("tag", text).slice(0, 4));
+    };
+    const tags = Array.from({ length: 700 }, (_, i) => i).filter(isShared);
+    importing(
+      tags.map((i) =>
+        [`tag t${i}`, "from refs/heads/more", `tagger a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
+      ),
     );
-    writeFileSync(`${dir}/.git/stream`, commits.join("") + tags.join(""));
-    cases.git(dir, "-c", "alias.import=!git fast-import --quiet <.git/stream", "import");
     const objects = () => {
       const listed = cases.git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)");
       return listed.split("\n").map((line) => line.split(" "));
     };
     // Some ids are of a packed object and a loose one, which are listed apart: the blobs that share digits are loose
     const packed = new Set(objects().map(([id]) => id!.slice(0, 4)));
-    const texts = Array.from({ length: 2500 }, (_, i) => `${i}\n`);
-    const hash = createHash.bind(undefined, cases.git(dir, "rev-parse", "--show-object-format"));
-    const shares = (text: string) =>
-      packed.has(hash().update(`blob ${text.length}\0${text}`).digest("hex").slice(0, 4));
+    const shares = (text: string) => packed.has(idOf("blob", text).slice(0, 4));
     expect(cases.blobs(dir, texts.filter(shares), true)).not.toEqual([""]);
     cases.blobs(
       dir,
@@ -648,9 +661,15 @@ describe("GitRepository's revisions of one call", () => {
   it.each(damaged)("are each told as alone, beside one read from $of that does not read", ({ init, damage }) => {
     const dir = cases.repo(FILES, ...init);
     const names = Array.from({ length: 120 }, (_, i) => `z${String(i).padStart(3, "0")}`);
-    cases.gitIn(dir, names.map((name) => `create refs/heads/${name} HEAD\n`).join(""), "update-ref", "--stdin");
-    cases.git(dir, "pack-refs", "--all");
     const id = cases.git(dir, "rev-parse", "HEAD");
+    if (init.length === 0) {
+      const lines = names.map((name) => `${id} refs/heads/${name}\n`);
+      const head = "# pack-refs with: peeled fully-peeled sorted \n";
+      cases.puts(dir, { ".git/packed-refs": head + lines.join("") }); // no file for each
+    } else {
+      cases.gitIn(dir, names.map((name) => `create refs/heads/${name} HEAD\n`).join(""), "update-ref", "--stdin");
+    }
+    cases.git(dir, "pack-refs", "--all");
     damage(dir);
     const asked = ["main", ...names, "none", "HEAD", "main:a"];
     const alone = asked.map((name) => cases.repository(dir).resolveSync([name])![0]);

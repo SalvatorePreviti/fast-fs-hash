@@ -1850,11 +1850,11 @@ describe("GitRepository: the memory it tells the GC of", () => {
   }
 
   /** The patterns in each folder of ignoring(): many, as a file for each costs more than a line. */
-  const PATTERNS = 80;
+  const PATTERNS = 400;
 
-  /** Commits 50 folders to `dir`, each with a .gitignore of its own patterns; their names. */
+  /** Commits 10 folders to `dir`, each with a .gitignore of its own patterns; their names. */
   function ignoring(dir: string): string[] {
-    const folders = Array.from({ length: 50 }, (_, i) => `ignoring-${i}`);
+    const folders = Array.from({ length: 10 }, (_, i) => `ignoring-${i}`);
     for (const folder of folders) {
       put(`${dir}/${folder}/.gitignore`, Array.from({ length: PATTERNS }, (_, i) => `*.${folder}-${i}\n`).join(""));
     }
@@ -1863,20 +1863,71 @@ describe("GitRepository: the memory it tells the GC of", () => {
     return folders;
   }
 
-  /** The folders of folders(): their records are more than SLACK. */
+  /** Folders whose records are more than SLACK. */
   const FOLDERS = 400;
 
-  /** A path in each folder of folders(). */
+  /** A path in each of them. */
   const folderPaths = (dir: string) => Array.from({ length: FOLDERS }, (_, i) => `${dir}/d${i}/x.log`);
 
-  /** A repository with FOLDERS folders, each with a .gitignore, and a path in each. */
-  function folders(): [dir: string, paths: string[]] {
-    const dir = repo();
-    for (let i = 0; i < FOLDERS; ++i) {
-      put(`${dir}/d${i}/.gitignore`, "*.log\n");
-    }
-    return [dir, folderPaths(dir)];
-  }
+  describe("of many folders", () => {
+    let dir: string;
+    let paths: string[];
+
+    // Each row lets go of what it had kept
+    beforeAll(() => {
+      dir = repo();
+      paths = folderPaths(dir);
+      for (let i = 0; i < FOLDERS; ++i) {
+        put(`${dir}/d${i}/.gitignore`, "*.log\n");
+      }
+    });
+
+    it("tells of the ignore rules it keeps of each folder", async () => {
+      // A folder's record holds its path's name at least
+      await told(dir, (repository) => repository.isIgnoredSync(paths), paths.length * `${dir}/d0`.length);
+    });
+
+    it("gives back what a call under way across dispose() read, once, as it ends", async () => {
+      const repository = new GitRepository({ root: dir, env: ENV });
+      const before = await external();
+      const pending = repository.isIgnored(paths);
+      repository.dispose();
+      expect(await pending).toEqual(paths.map(() => true));
+      near(await external(), before, "after the call");
+    });
+
+    it("gives back at dispose() at once, and once only when the finalizer then lets go", async () => {
+      const before = await external();
+      (() => {
+        const repository = new GitRepository({ root: dir, env: ENV });
+        repository.isIgnoredSync(paths);
+        repository.dispose();
+        near(binding.externalMemoryForTests(), before, "at dispose(), the object still held");
+      })();
+      near(await external(), before, "after both");
+    });
+
+    it.each([
+      ["status", (repository: GitRepository, dir: string) => repository.statusSync([`${dir}/f.txt`]), 20_000 * 24],
+      ["isIgnored", (repository: GitRepository, dir: string) => repository.isIgnoredSync(folderPaths(dir)), SLACK + 1],
+    ] as const)("keeps what a %s() under way across dispose() holds told until it ends", async (name, keep, least) => {
+      const blob = git(dir, "hash-object", "-w", "f.txt");
+      const input = Array.from({ length: 20_000 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
+      runGit(dir, ["update-index", "--index-info"], { env: ENV, input });
+      const repository = new GitRepository({ root: dir, env: ENV });
+      const before = await external();
+      for (let i = 0; i < 3; ++i) {
+        keep(repository, dir);
+      }
+      const kept = binding.externalMemoryForTests();
+      expect(kept - before, "told when kept").toBeGreaterThanOrEqual(least);
+      const call = name === "status" ? repository.status([`${dir}/f.txt`]) : repository.isIgnored(folderPaths(dir));
+      repository.dispose();
+      near(binding.externalMemoryForTests(), kept, "held by the call right after dispose()");
+      await call;
+      near(binding.externalMemoryForTests(), before, "given back as the call ends");
+    });
+  });
 
   it("tells of the index's parse it keeps", async () => {
     const dir = repo();
@@ -1886,12 +1937,6 @@ describe("GitRepository: the memory it tells the GC of", () => {
     runGit(dir, ["update-index", "--index-info"], { env: ENV, input: lines });
     // An entry's record holds a pointer to its name, another to its id and their sizes: 24 bytes at least
     await told(dir, (repository) => repository.statusSync([`${dir}/f.txt`]), COUNT * 24);
-  });
-
-  it("tells of the ignore rules it keeps of each folder", async () => {
-    const [dir, paths] = folders();
-    // A folder's record holds its path's name at least
-    await told(dir, (repository) => repository.isIgnoredSync(paths), paths.length * `${dir}/d0`.length);
   });
 
   const COUNT = 2_000;
@@ -1957,40 +2002,6 @@ describe("GitRepository: the memory it tells the GC of", () => {
     }
     repository.dispose();
     near(await external(), before, "given back at dispose()");
-  });
-
-  it("gives back what a call under way across dispose() read, once, as it ends", async () => {
-    const [dir, paths] = folders();
-    const repository = new GitRepository({ root: dir, env: ENV });
-    const before = await external();
-    const pending = repository.isIgnored(paths);
-    repository.dispose();
-    expect(await pending).toEqual(paths.map(() => true));
-    near(await external(), before, "after the call");
-  });
-
-  it.each([
-    ["status", (repository: GitRepository, dir: string) => repository.statusSync([`${dir}/f.txt`]), 20_000 * 24],
-    ["isIgnored", (repository: GitRepository, dir: string) => repository.isIgnoredSync(folderPaths(dir)), SLACK + 1],
-  ] as const)("keeps what a %s() under way across dispose() holds told until it ends", async (name, keep, least) => {
-    const [dir] = folders();
-    const blob = git(dir, "hash-object", "-w", "f.txt");
-    runGit(dir, ["update-index", "--index-info"], {
-      env: ENV,
-      input: Array.from({ length: 20_000 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join(""),
-    });
-    const repository = new GitRepository({ root: dir, env: ENV });
-    const before = await external();
-    for (let i = 0; i < 3; ++i) {
-      keep(repository, dir);
-    }
-    const kept = binding.externalMemoryForTests();
-    expect(kept - before, "told when kept").toBeGreaterThanOrEqual(least);
-    const call = name === "status" ? repository.status([`${dir}/f.txt`]) : repository.isIgnored(folderPaths(dir));
-    repository.dispose();
-    near(binding.externalMemoryForTests(), kept, "held by the call right after dispose()");
-    await call;
-    near(binding.externalMemoryForTests(), before, "given back as the call ends");
   });
 
   /** The commits of the branch many in a repository's one pack, `walk`ed: what its objects store keeps of them. */
@@ -2194,17 +2205,5 @@ describe("GitRepository: the memory it tells the GC of", () => {
     const [[walked, inWorker]] = await once(worker, "message");
     expect(walked).toBe(COMMITS);
     near(inWorker, told, "told by the worker's one call, of what the main thread kept"); // alone, a call keeps none
-  });
-
-  it("gives back at dispose() at once, and once only when the finalizer then lets go", async () => {
-    const [dir, paths] = folders();
-    const before = await external();
-    (() => {
-      const repository = new GitRepository({ root: dir, env: ENV });
-      repository.isIgnoredSync(paths);
-      repository.dispose();
-      near(binding.externalMemoryForTests(), before, "at dispose(), the object still held");
-    })();
-    near(await external(), before, "after both");
   });
 });

@@ -144,7 +144,7 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
         "under/becomes-link/x": "x\n",
       };
       for (let i = 0; i < 700; ++i) {
-        files[`many/${i % 30}/${i}`] = `${i}\n`;
+        files[`many/${i % 30}/${i}`] = `${i % 7}\n`; // unlike those beside it
       }
       put(dir, files);
       if (!isWindows) {
