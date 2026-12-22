@@ -10,6 +10,7 @@ import type {
   NativeGitChangesArgs,
   NativeGitConfigFiles,
   NativeGitDiffArgs,
+  NativeGitDiffRecords,
   NativeGitInfo,
   NativeGitLog,
   NativeGitRepository,
@@ -24,7 +25,7 @@ import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
-import { linesOf, refListOf, refsOf, worktreesOf } from "./git-records";
+import { diffRecordsOf, linesOf, refListOf, refsOf, worktreesOf } from "./git-records";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -32,6 +33,8 @@ import type {
   GitConfigOptions,
   GitDiffFormat,
   GitDiffOptions,
+  GitDiffRecords,
+  GitDiffRecordsOptions,
   GitFileStatus,
   GitLogOptions,
   GitObject,
@@ -64,6 +67,8 @@ const {
   gitConfig,
   gitConfigSync,
   gitDiff,
+  gitDiffRecords,
+  gitDiffRecordsSync,
   gitDiffSync,
   gitIgnored,
   gitIgnoredSync,
@@ -113,9 +118,11 @@ const GIT_STATUS_NAMES: readonly GitFileStatus[] = [
   "absent",
 ];
 
+type NativeGitAnswer = string | Buffer | NativeGitDiffRecords | null;
+
 /** Whether a call's answer is a handle to ask again on (GitRepository's #ask), not the answer itself. */
-function isHandle(answer: string | Buffer | null | NativeGitRepository): answer is NativeGitRepository {
-  return answer !== null && typeof answer === "object" && !Buffer.isBuffer(answer);
+function isHandle(answer: NativeGitAnswer | NativeGitRepository): answer is NativeGitRepository {
+  return answer !== null && typeof answer === "object" && !Buffer.isBuffer(answer) && !Array.isArray(answer);
 }
 
 /** GitDiffFormat by the native format code. */
@@ -128,6 +135,10 @@ const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
   "hunks",
   "patch",
 ];
+
+/** The formats of diffRecords() alone, without the text and with it. */
+const NATIVE_RECORDS = 7;
+const NATIVE_RECORDS_TEXT = 8;
 
 /** GitUntrackedMode by the native code. */
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
@@ -311,10 +322,12 @@ function configFilesOf(options: GitConfigOptions | undefined): NativeGitConfigFi
   return local === "worktree" ? 2 : local ? 1 : 0;
 }
 
+type DiffMethod = "diff" | "diffRecords";
+
 /** The statuses a `--diff-filter` lists, empty for all. */
-function diffFilter(filter: string): string {
+function diffFilter(method: DiffMethod, filter: string): string {
   if (!/^[ABCDMRTUX*]*$/i.test(filter)) {
-    throw new TypeError(`diff: no such filter: ${filter}`);
+    throw new TypeError(`${method}: no such filter: ${filter}`);
   }
   const without = filter.replace(/[^a-z]/g, "");
   if (without === "") {
@@ -363,12 +376,21 @@ export class GitRepositoryDamagedError extends Error {
 
 gitRepositoryDamagedError(GitRepositoryDamagedError);
 
+/** The native code of `options.format`. */
+function diffFormat(options: GitDiffOptions | undefined): number {
+  const format = GIT_DIFF_FORMATS.indexOf(options?.format ?? "raw");
+  if (format < 0) {
+    throw new TypeError(`diff: no such format: ${options?.format}`);
+  }
+  return format;
+}
+
 const NATIVE_WORK_TREE = 0;
 const NATIVE_INDEX = 1;
 const NATIVE_REVISION = 2;
 
 /** The new side of a diff by its native number. */
-function diffSide(to: GitDiffOptions["to"] | null): number {
+function diffSide(method: DiffMethod, to: GitDiffOptions["to"] | null): number {
   if (typeof to === "string") {
     return NATIVE_REVISION;
   }
@@ -376,7 +398,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
     return NATIVE_WORK_TREE;
   }
   if (to.index !== true) {
-    throw new TypeError("diff: to must be a revision or { index: true }");
+    throw new TypeError(`${method}: to must be a revision or { index: true }`);
   }
   return NATIVE_INDEX;
 }
@@ -533,7 +555,7 @@ export class GitRepository {
   /** What `call` answers, asked again where a filter's program must tell a file: few repositories have one, so its
    *  environment, the whole one, is read at the first need. A call that met one with none given answers a handle of
    *  its own on the repository it asked, which the call asked again holds, whatever this object lets go meanwhile. */
-  async #ask<A extends unknown[], T extends string | Buffer | null>(
+  async #ask<A extends unknown[], T extends NativeGitAnswer>(
     call: (native: NativeGitRepository, ...args: A) => Promise<T | NativeGitRepository>,
     ...args: A
   ): Promise<T> {
@@ -551,7 +573,7 @@ export class GitRepository {
   }
 
   /** {@link #ask} on the JS thread. */
-  #askSync<A extends unknown[], T extends string | Buffer | null>(
+  #askSync<A extends unknown[], T extends NativeGitAnswer>(
     call: (native: NativeGitRepository, ...args: A) => T | NativeGitRepository,
     ...args: A
   ): T {
@@ -988,12 +1010,52 @@ export class GitRepository {
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async diff(options?: GitDiffOptions): Promise<Buffer | null> {
-    return this.#ask(gitDiff, ...this.#diffArgs(options));
+    return this.#ask(gitDiff, ...this.#diffArgs("diff", options, diffFormat(options)));
   }
 
   /** {@link diff} on the JS thread. */
   public diffSync(options?: GitDiffOptions): Buffer | null {
-    return this.#askSync(gitDiffSync, ...this.#diffArgs(options));
+    return this.#askSync(gitDiffSync, ...this.#diffArgs("diff", options, diffFormat(options)));
+  }
+
+  /**
+   * The files `diff({ format: "patch" })` shows, as records: each file's names, modes and hunks, each hunk's lines
+   * changed, and with `text` the patch itself, made in the same pass, of which a file and a hunk each know their part.
+   * Nothing is quoted or left to parse. A file whose stat alone changed is not there, as in the patch.
+   *
+   * With `renames`, every deleted file is compared with every added one, however many there are: a `diff.renameLimit`
+   * in git's config is not read.
+   *
+   * With a `context` of 1 or more the lines changed are those `--numstat` counts; with 0, those of `-U0`, which git
+   * at times finds elsewhere. Each hunk's `runs` leave the context out, so the default serves for the lines alone.
+   *
+   * `null` where `diff({ format: "patch" })` is, but for a hunk whose heading only git finds, by an expression: its
+   * `heading` is `null` then, and so is `text`; all else is there.
+   *
+   * ```ts
+   * const changed = await repository.diffRecords({ from: "main", renames: true });
+   * for (const { path, hunks } of changed?.files ?? []) {
+   *   const added = hunks.flatMap((hunk) => hunk.runs).filter((run) => run.newCount > 0);
+   *   console.log(path, added.map((run) => `${run.newStart}+${run.newCount}`));
+   * }
+   *
+   * const whole = await repository.diffRecords({ from: "main", text: true });
+   * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
+   * ```
+   * @throws TypeError when a letter of `filter` is none git knows, `from` is no string, `to` neither one,
+   *  `{ index: true }` nor null, `context` no number, `folders` or `pathspecs` no array of strings, or both are given.
+   * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   */
+  public async diffRecords(options?: GitDiffRecordsOptions): Promise<GitDiffRecords | null> {
+    const format = options?.text ? NATIVE_RECORDS_TEXT : NATIVE_RECORDS;
+    return diffRecordsOf(await this.#ask(gitDiffRecords, ...this.#diffArgs("diffRecords", options, format)));
+  }
+
+  /** {@link diffRecords} on the JS thread. */
+  public diffRecordsSync(options?: GitDiffRecordsOptions): GitDiffRecords | null {
+    const format = options?.text ? NATIVE_RECORDS_TEXT : NATIVE_RECORDS;
+    return diffRecordsOf(this.#askSync(gitDiffRecordsSync, ...this.#diffArgs("diffRecords", options, format)));
   }
 
   /**
@@ -1218,24 +1280,20 @@ export class GitRepository {
     return [untracked, folders, options?.renames ?? false, pathspecs];
   }
 
-  #diffArgs(options: GitDiffOptions | undefined): NativeGitDiffArgs {
+  #diffArgs(method: DiffMethod, options: GitDiffRecordsOptions | undefined, format: number): NativeGitDiffArgs {
     const [folders, pathspecs] = askedOf(options);
     const from = options?.from;
     const to = options?.to;
     const mergeBase = options?.mergeBase ?? false;
-    const format = GIT_DIFF_FORMATS.indexOf(options?.format ?? "raw");
-    if (format < 0) {
-      throw new TypeError(`diff: no such format: ${options?.format}`);
-    }
     if (typeof (from ?? "") !== "string") {
-      throw new TypeError("diff: from must be a string");
+      throw new TypeError(`${method}: from must be a string`);
     }
-    const side = diffSide(to);
-    const filter = diffFilter(options?.filter ?? "");
+    const side = diffSide(method, to);
+    const filter = diffFilter(method, options?.filter ?? "");
     const revision = typeof to === "string" ? to : undefined;
     const untracked = options?.untracked ?? false;
     const renames = options?.renames ?? false;
-    const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf("diff", options, "context") ?? 3)));
+    const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf(method, options, "context") ?? 3)));
     return [
       from ?? undefined,
       side,

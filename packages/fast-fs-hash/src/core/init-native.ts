@@ -191,7 +191,16 @@ export type NativeGitChangesArgs = [
   pathspecs: readonly string[] | undefined,
 ];
 
-/** One gitDiff call's. */
+/** What gitDiffRecords gives: the files and their hunks as numbers, the files' names, the hunks' headings, and the
+ *  patch, null where it is not asked for or has a heading not known (git-diff-core.h's GitDiffAnswer). */
+export type NativeGitDiffRecords = readonly [
+  numbers: Uint32Array,
+  names: Buffer,
+  headings: Buffer,
+  text: Buffer | null,
+];
+
+/** One gitDiff or gitDiffRecords call's. */
 export type NativeGitDiffArgs = [
   /** `undefined` = HEAD. */
   from: string | undefined,
@@ -200,7 +209,7 @@ export type NativeGitDiffArgs = [
   to: string | undefined,
   mergeBase: boolean,
   untracked: boolean,
-  /** An index into GIT_DIFF_FORMATS. */
+  /** An index into GIT_DIFF_FORMATS; gitDiffRecords' own: 7, the records, 8, with the text. */
   format: number,
   /** Status letters and `*`, empty for every status. */
   filter: string,
@@ -649,6 +658,16 @@ export interface BindingExportNative {
     repository: NativeGitRepository,
     ...args: NativeGitDiffArgs
   ): Buffer | null | NativeGitRepository;
+  gitDiffRecords(
+    this: void,
+    repository: NativeGitRepository,
+    ...args: NativeGitDiffArgs
+  ): Promise<NativeGitDiffRecords | null | NativeGitRepository>;
+  gitDiffRecordsSync(
+    this: void,
+    repository: NativeGitRepository,
+    ...args: NativeGitDiffArgs
+  ): NativeGitDiffRecords | null | NativeGitRepository;
   /** The id's first digits. */
   gitShortId(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Promise<Buffer | null>;
   gitShortIdSync(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Buffer | null;

@@ -659,7 +659,7 @@ namespace fast_fs_hash {
       }
     }
 
-    bool patch_() const noexcept { return this->options_.format == GIT_DIFF_PATCH; }
+    bool patch_() const noexcept { return git_diff_patches_(this->options_.format); }
 
     /** Whether git, to find renames, hashes every file added. */
     bool pairs_() const noexcept { return this->options_.detect != GitDetect::NONE && this->adds_ && this->deletes_; }

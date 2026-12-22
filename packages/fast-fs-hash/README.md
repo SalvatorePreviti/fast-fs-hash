@@ -668,6 +668,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `refList({ prefix }?)`     | `git for-each-ref`                                   | the refs at and below `prefix`                          |
 | `worktrees()`              | `git worktree list --porcelain`                      | the main work tree, then the linked ones                |
 | `diff(options?)`           | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
+| `diffRecords(options?)`    | `git diff -p`                                        | [files and their hunks](#git-differences-as-records)    |
 | `shortId(rev, options?)`   | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
 | `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
@@ -977,9 +978,39 @@ knows (`*.py diff=python`), or whose driver has a `diff.<driver>.xfuncname` or `
 too where a filter makes a text of an empty file, or its program gave up on some files, where the blob of a binary file
 is replaced, and past the memory there is.
 
+#### Git differences as records
+
+`diffRecords()` tells what the patch shows with nothing to parse: a record a file, with its hunks. It takes the options
+of `diff()` but `format`, and `text: true` for the patch too, made in the same pass, which the records then point into.
+
+```ts
+const changed = await repository.diffRecords({ from: "main", renames: true, text: true });
+for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of changed?.files ?? []) {
+  const patch = changed?.text?.subarray(textStart, textEnd); // the file's part, from "diff --git" on
+  for (const { heading, runs } of hunks) {
+    // each run, the lines changed without those around them: oldStart, oldCount, newStart, newCount
+  }
+}
+```
+
+| Field                  | Meaning                                                                                                         |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, against the index, `U` (unmerged)              |
+| `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                             |
+| `oldMode`, `newMode`   | git's modes (`0o100644`), 0 for no file, `0o160000` for a submodule                                             |
+| `binary`               | git shows no lines of it                                                                                        |
+| `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before |
+| `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                |
+
+A file whose stat alone moved is not listed. Renames are looked for among all the files, however many: a
+`diff.renameLimit` of the config is not read. With `context: 0` the changed lines are those of `git diff -U0`, which at
+times differ from those `--numstat` and any other `context` tell; `runs` leave the context out, so the default serves
+for the changed lines alone. The answer is `null` where the patch is, but for a heading only git finds: that hunk's
+`heading` is `null` then, and so is `text`, and all else is told.
+
 #### Git pathspecs
 
-`tracked()`, `untracked()`, `changes()` and `diff()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+`tracked()`, `untracked()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
 work tree: a file, a folder (all below it) or a pattern, with any magic, long or short. Folders no pathspec
 leads to are not read but, with `ignored`, as git does, `untracked()` reads an ignored folder whose name starts as a
 pathspec does before its first wildcard, or the other way round.

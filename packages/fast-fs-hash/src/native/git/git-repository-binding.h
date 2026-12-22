@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -414,6 +415,28 @@ namespace fast_fs_hash {
     static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }
   };
 
+  /** GitDiffCall of a records' format → [numbers, names, headings, text | null] | null, as GitDiffAnswer has them */
+  struct GitDiffRecordsCall : GitDiffCall {
+    using GitDiffCall::GitDiffCall;
+
+    Napi::Value result(Napi::Env env) {
+      if (!this->told) {
+        return env.Null();
+      }
+      const std::vector<uint32_t> & told = this->answer.numbers;
+      auto numbers = Napi::Uint32Array::New(env, told.size());
+      if (!told.empty()) {
+        std::memcpy(numbers.Data(), told.data(), told.size() * sizeof(uint32_t));
+      }
+      auto out = Napi::Array::New(env, 4);
+      out.Set(0U, numbers);
+      out.Set(1U, git_bytes_to_js_(env, this->answer.names));
+      out.Set(2U, git_bytes_to_js_(env, this->answer.headings));
+      out.Set(3U, this->answer.text ? git_bytes_to_js_(env, this->answer.bytes) : env.Null());
+      return out;
+    }
+  };
+
   /** gitRepositoryCreate(root, env, revalidate, programs) → the handle, which a worker shares; reads no file.
    *  `programs`: whether a filter's program may be started (never on Windows), once bindGitRepositoryPrograms gave it
    *  its environment. */
@@ -622,6 +645,7 @@ namespace fast_fs_hash {
     git_export_<GitUntrackedCall>(exports, "gitUntracked");
     git_export_<GitChangesCall>(exports, "gitChanges");
     git_export_<GitDiffCall>(exports, "gitDiff");
+    git_export_<GitDiffRecordsCall>(exports, "gitDiffRecords");
     git_export_<GitShortIdCall>(exports, "gitShortId");
     git_export_<GitConfigCall>(exports, "gitConfig");
     git_export_<GitRefsCall>(exports, "gitRefs");

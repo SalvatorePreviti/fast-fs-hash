@@ -1,12 +1,13 @@
 /**
- * Native answers' texts as records: refs, worktrees, lines.
+ * Native answers as records: refs, worktrees, lines, a diff's files.
  *
  * @module
  */
 
 import { constants } from "node:buffer";
 
-import type { GitRef, GitWorktree } from "./git-types";
+import type { NativeGitDiffRecords } from "../core/init-native";
+import type { GitDiffFile, GitDiffHunk, GitDiffRecords, GitLineRange, GitRef, GitWorktree } from "./git-types";
 
 const WORKTREE_FIELDS = 5;
 
@@ -94,4 +95,68 @@ export function linesOf(bytes: Buffer | null): string[] | null {
   return bytes.length <= constants.MAX_STRING_LENGTH
     ? bytes.toString("latin1").split("\n").slice(0, -1)
     : recordsOf(bytes, "\n", "latin1");
+}
+
+function rangeAt(numbers: Uint32Array, at: number): GitLineRange {
+  return {
+    oldStart: numbers[at]!,
+    oldCount: numbers[at + 1]!,
+    newStart: numbers[at + 2]!,
+    newCount: numbers[at + 3]!,
+  };
+}
+
+/** diffRecords()'s answer, all of it made at once: it is read more often than not. */
+export function diffRecordsOf(native: NativeGitDiffRecords | null): GitDiffRecords | null {
+  if (native === null) {
+    return null;
+  }
+  const [numbers, nameBytes, headingBytes, text] = native;
+  const names = recordsOf(nameBytes, "\0", "utf8");
+  const headings = recordsOf(headingBytes, "\n", "utf8");
+  const files: GitDiffFile[] = [];
+  let heading = 0;
+  let textAt = 0; // stays 0 with no text; a double, as a patch may pass 4 GiB
+  for (let at = 0; at < numbers.length;) {
+    const file = at;
+    const hunks: GitDiffHunk[] = [];
+    const textStart = textAt;
+    at += 6;
+    for (let left = numbers[file + 5]!; left !== 0; --left) {
+      const hunk = at;
+      const runs: GitLineRange[] = [];
+      at += 8;
+      for (let changes = numbers[hunk + 7]!; changes !== 0; --changes) {
+        runs.push(rangeAt(numbers, at));
+        at += 4;
+      }
+      const start = text === null ? 0 : textAt + numbers[hunk]!;
+      textAt = text === null ? 0 : start + numbers[hunk + 1]!;
+      const found = headings[heading++]!;
+      hunks.push({
+        oldStart: numbers[hunk + 2]!,
+        oldCount: numbers[hunk + 3]!,
+        newStart: numbers[hunk + 4]!,
+        newCount: numbers[hunk + 5]!,
+        heading: numbers[hunk + 6] === 0 ? null : found,
+        runs,
+        textStart: start,
+        textEnd: textAt,
+      });
+    }
+    textAt += text === null ? 0 : numbers[file + 4]!;
+    const name = files.length * 2;
+    files.push({
+      status: String.fromCharCode(numbers[file]!) as GitDiffFile["status"],
+      path: names[name]!,
+      oldPath: names[name + 1] || null,
+      oldMode: numbers[file + 1]!,
+      newMode: numbers[file + 2]!,
+      binary: numbers[file + 3] !== 0,
+      hunks,
+      textStart,
+      textEnd: textAt,
+    });
+  }
+  return { files, text };
 }
