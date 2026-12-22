@@ -1,16 +1,16 @@
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+
+const NAME =
+  process.getuid === undefined ? "fast-fs-hash-tests.noindex" : `fast-fs-hash-tests-${process.getuid()}.noindex`;
+const TMP = realpathSync.native(tmpdir());
 
 /**
- * The folder every fixture root lives in: outside the checkout, so the editors and indexers watching it see none of
- * the fixtures' churn, and `.noindex` keeps Spotlight out. A real path: macOS reaches its temp folder through a link.
- * Per user where the temp folder is shared (Linux's /tmp): another user's folder would refuse this one's roots.
+ * Every fixture root's folder, and by vite.config.ts the temp folder of each test process: outside the checkout, so no
+ * editor watches it; `.noindex`, so Spotlight skips it; per user, as Linux's /tmp is shared; a real path, not a link.
  */
-export const TMP_ROOTS = join(
-  realpathSync.native(tmpdir()),
-  process.getuid === undefined ? "fast-fs-hash-tests.noindex" : `fast-fs-hash-tests-${process.getuid()}.noindex`,
-);
+export const TMP_ROOTS = basename(TMP) === NAME ? TMP : join(TMP, NAME);
 
 /**
  * Fixture root `<TMP_ROOTS>/<name>-<pid>`, scoped to this process.
