@@ -17,7 +17,7 @@ export const SHARED = join(TMP_ROOTS, "shared");
 
 /** The fixtures of _kept.ts, a folder for each text of a test file: the reaper takes one nothing was added to for a
  *  day, and none is read that long. */
-export const KEPT = join(SHARED, "kept");
+export const KEPT = process.env.FFH_KEPT ?? join(SHARED, "kept"); // FFH_KEPT: for runs given a temp folder of their own
 
 /** What a git that makes a repository in a test copies into it (_run-git.ts). */
 export const GIT_TEMPLATE = join(SHARED, "git-template");
