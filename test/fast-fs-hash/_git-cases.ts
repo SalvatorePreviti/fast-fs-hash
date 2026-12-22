@@ -1,4 +1,15 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type {
@@ -20,8 +31,8 @@ import type { Files } from "./_git-import";
 import { commitFirst, dataOf, filesOf, imported, importFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
 import { isKept, keeper, madeIn } from "./_kept";
-import type { Env } from "./_run-git";
-import { askGit, type GitRun, runGit } from "./_run-git";
+import type { Env, GitEnd, GitRun } from "./_run-git";
+import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 /** Where a question is asked: the folder git is started in, default the repository's, and its environment. */
@@ -123,8 +134,13 @@ export class GitCases {
   public readonly env: Env;
   /** The last git {@link ask} gave null for: its arguments, its exit code and what it said. */
   public failure = "";
-  /** A fixture of the row that runs, which only reads it: see _kept.ts. */
-  public readonly kept: <T>(build: () => T) => T;
+  /** The fixtures of the rows, which only read them: see _kept.ts. What git says in one is asked once. */
+  public readonly kept: ReturnType<typeof keeper>["kept"];
+  public readonly next: ReturnType<typeof keeper>["next"];
+  public readonly nextOf: ReturnType<typeof keeper>["nextOf"];
+  public readonly shared: ReturnType<typeof keeper>["shared"];
+  public readonly copied: ReturnType<typeof keeper>["copied"];
+  readonly #answers: ReturnType<typeof keeper>["answers"];
   readonly #dir: string;
   readonly #run: GitRun;
   #made = 0;
@@ -150,7 +166,13 @@ export class GitCases {
       GIT_COMMITTER_DATE: "1700000000 +0000",
     };
     this.#run = { env: this.env, loose, logs };
-    this.kept = keeper(join(import.meta.dirname, `${name}.test.ts`)).kept;
+    const fixtures = keeper(join(import.meta.dirname, `${name}.test.ts`));
+    this.kept = fixtures.kept;
+    this.next = fixtures.next;
+    this.nextOf = fixtures.nextOf;
+    this.shared = fixtures.shared;
+    this.copied = fixtures.copied;
+    this.#answers = fixtures.answers;
     this.clean();
     mkdirSync(`${dir}/home`, { recursive: true });
   }
@@ -171,16 +193,71 @@ export class GitCases {
 
   /** {@link git} reading `input`. */
   public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
-    return runGit(cwd, args, { ...this.#run, input })
-      .toString()
-      .trimEnd();
+    const answers = this.#answers(cwd);
+    const key = answers === undefined ? "" : this.#question(cwd, args, this.env, input?.toString("latin1"));
+    const known = answers?.get(key);
+    const out = known?.out ?? runGit(cwd, args, { ...this.#run, input });
+    if (known === undefined) {
+      answers?.set(key, { code: 0, out, said: "" });
+    }
+    return out.toString().trimEnd();
+  }
+
+  /** All that sets a question to git apart from the others in its fixture, the config of the home too. */
+  #question(cwd: string, args: readonly string[], env: Env, input = "", about = ""): string {
+    const own = Object.entries(env).filter(([name, value]) => value !== undefined && value !== this.env[name]);
+    const gone = Object.keys(this.env).filter((name) => env[name] === undefined);
+    // The one place outside the fixture that git reads with no word of it in the question
+    const home = `${this.#dir}/home`;
+    const config = readdirSync(home, { recursive: true, withFileTypes: true }).map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      return [path, entry.isFile() ? readFileSync(path, "latin1") : entry.isSymbolicLink() && readlinkSync(path)];
+    });
+    return JSON.stringify([config, cwd, args, own.sort(([a], [b]) => (a < b ? -1 : 1)), gone, input, about]).replaceAll(
+      this.#dir,
+      "",
+    );
+  }
+
+  /** How git ends, asked in `cwd`, once for a fixture. */
+  public askSync(cwd: string, args: readonly string[], env: Env = this.env, input?: string): GitEnd {
+    const answers = this.#answers(cwd);
+    const key = answers === undefined ? "" : this.#question(cwd, args, env, input);
+    const known = answers?.get(key);
+    const end = known ?? askGitSync(cwd, args, { env: { ...env, GIT_OPTIONAL_LOCKS: "0" }, input });
+    if (known === undefined) {
+      answers?.set(key, end);
+    }
+    return end;
   }
 
   /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. One that a signal ends
    *  fails the test, so that no state is one git crashes at. */
   public async ask(cwd: string, args: readonly string[], env: Env = this.env, input?: string): Promise<Buffer | null> {
-    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
-    const { code, out, said } = await askGit(cwd, args, { env: own, input });
+    return this.#asked(cwd, args, env, input);
+  }
+
+  /** {@link ask}, by a copy of the index of `by.dir` with its untracked files where asked, else by the index itself. */
+  async #asked(
+    cwd: string,
+    args: readonly string[],
+    env: Env,
+    input?: string,
+    by?: { readonly dir: string; readonly untracked: boolean },
+  ): Promise<Buffer | null> {
+    const answers = this.#answers(cwd);
+    const key = answers === undefined ? "" : this.#question(cwd, args, env, input, by && JSON.stringify(by));
+    let end = answers?.get(key);
+    if (end === undefined) {
+      const copy = by && (await this.#copied(by.dir, env, by.untracked));
+      const own = { ...env, ...(copy === undefined ? {} : { GIT_INDEX_FILE: copy }), GIT_OPTIONAL_LOCKS: "0" };
+      end = await askGit(cwd, args, { env: own, input });
+      if (copy !== undefined && existsSync(copy)) {
+        this.#copies.push(copy);
+      }
+      answers?.set(key, end);
+    }
+    const { code, out, said } = end;
     if (code === 0 || code === 1) {
       return out;
     }
@@ -354,15 +431,11 @@ export class GitCases {
     const others = ["ls-files", "-z", "--others"];
     // git diff writes the stats it read to the index, a copy where that may not change
     const isCopied = isKept(dir) && env["GIT_INDEX_FILE"] === undefined && existsSync(`${dir}/.git/index`);
-    const copy = isCopied ? await this.#copied(dir, env, false) : undefined;
     const [changes, listed, left] = await Promise.all([
-      this.ask(dir, diff, copy === undefined ? env : { ...env, GIT_INDEX_FILE: copy }),
+      this.#asked(dir, diff, env, undefined, isCopied ? { dir, untracked: false } : undefined),
       this.ask(dir, ["ls-files", "-z", "-t", "--cached", "--others"], env), // "? " before the name of an untracked one
       ignored ? this.ask(dir, [...others, "--ignored", "--exclude-standard"], env) : Buffer.alloc(0),
     ]);
-    if (copy !== undefined) {
-      this.#copies.push(copy);
-    }
     if (changes === null || listed === null || left === null) {
       return null;
     }
@@ -555,12 +628,8 @@ export class GitCases {
     if (options.to !== undefined) {
       return (await this.ask(root, diffArgs(options, flags), env))?.toString("latin1") ?? null;
     }
-    const copy = await this.#copied(dir, env, options.untracked === true);
-    const printed = await this.ask(root, diffArgs(options, flags), { ...env, GIT_INDEX_FILE: copy });
-    if (existsSync(copy)) {
-      this.#copies.push(copy);
-    }
-    return printed?.toString("latin1") ?? null;
+    const by = { dir, untracked: options.untracked === true };
+    return (await this.#asked(root, diffArgs(options, flags), env, undefined, by))?.toString("latin1") ?? null;
   }
 
   /** The git directory of `dir`, asked of git where it is neither `dir` nor a folder in it. */
@@ -583,14 +652,22 @@ export class GitCases {
       utimesSync(copy, atime, mtime); // the files as new as the index are told by its time
     }
     const names = untracked
-      ? (await this.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], own))!.toString()
+      ? (await askGit(dir, ["ls-files", "-z", "--others", "--exclude-standard"], { env: own })).out.toString()
       : "";
     if (names !== "") {
       rmSync(`${copy}.lock`, { force: true });
       const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add"];
       const literal = Object.fromEntries(Object.entries(own).filter(([key]) => !key.endsWith("_PATHSPECS")));
-      const added = await this.ask(dir, [...add, "--pathspec-from-file=-", "--pathspec-file-nul"], literal, names);
-      expect(added, "git add --intent-to-add").not.toBeNull();
+      if (isKept(dir)) {
+        // git add makes a folder in the store it writes to, even where it stores nothing
+        const store = await this.ask(dir, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
+        literal["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = store!.toString().trimEnd();
+        literal["GIT_OBJECT_DIRECTORY"] = `${this.dir}/objects`;
+        mkdirSync(literal["GIT_OBJECT_DIRECTORY"], { recursive: true });
+      }
+      const added = [...add, "--pathspec-from-file=-", "--pathspec-file-nul"];
+      const { code, said } = await askGit(dir, added, { env: literal, input: names });
+      expect(code, said).toBe(0);
     }
     writeFileSync(`${copy}.lock`, "");
     return copy;

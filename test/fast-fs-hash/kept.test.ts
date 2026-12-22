@@ -78,6 +78,47 @@ it("builds anew, in a later run, a fixture changed since it was recorded", () =>
   expect(builds).toBe(before + 1);
 });
 
+it("builds the next state on a copy of the one before, which a file in it that names its folder names too", () => {
+  const states = (run: KeptFixtures) => {
+    const first = run.take("state", false, () => {
+      const file = join(madeIn(""), "file");
+      writeFileSync(file, `${madeIn("")}/file`);
+      return { file: file.replaceAll("\\", "/") };
+    });
+    const second = run.next("next", first, (now) => {
+      ++builds;
+      writeFileSync(join(dirname(now.file), "more"), "2");
+      return now;
+    });
+    return [first.file, second.file];
+  };
+  const before = builds;
+  const run = new KeptFixtures(FILE, STORE);
+  const [first, second] = states(run);
+  expect([readFileSync(first!, "utf8"), readFileSync(second!, "utf8")]).toEqual([first, second]);
+  expect(readFileSync(join(dirname(second!), "more"), "utf8")).toBe("2");
+  run.check(); // the first is as it was
+  expect(states(new KeptFixtures(FILE, STORE))).toEqual([first, second]);
+  expect(builds).toBe(before + 1);
+});
+
+it("keeps what git said in a fixture for the next run, and nothing of a folder in none", () => {
+  const run = new KeptFixtures(FILE, STORE);
+  const cwd = dirname(
+    run.take("asked", false, () => {
+      const file = join(madeIn(""), "file");
+      writeFileSync(file, "1");
+      return file;
+    }),
+  );
+  const end = { code: 1, out: Buffer.from([0, 255, 10]), said: "no" };
+  expect(run.answers(cwd)!.get("q")).toBeUndefined();
+  run.answers(cwd)!.set("q", end);
+  run.check();
+  expect(new KeptFixtures(FILE, STORE).answers(cwd)!.get("q")).toEqual(end);
+  expect(run.answers(ROOT)).toBeUndefined();
+});
+
 it("refuses a fixture whose value holds the environment, which its record would give to every run", () => {
   const run = new KeptFixtures(FILE, STORE);
   expect(() => run.take("env", false, () => ({ env: { ...process.env } }))).toThrow("holds the environment");
