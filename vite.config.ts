@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { configDefaults, defineConfig } from "vite-plus";
 
+import { shareRows } from "./test/_share-rows.js";
 import { TMP_ROOTS } from "./test/fast-fs-hash/_tmp-root";
 import style from "./vite.style.js";
 
@@ -44,14 +45,16 @@ export default defineConfig({
     watch: false,
     projects: [
       {
+        plugins: [shareRows()],
         resolve: { alias: fastFsHashAlias },
         test: {
           name: "fast-fs-hash",
           globalSetup,
+          runner: path.resolve(root, "test/_rows-runner.ts"),
           include: [`${FFH}/**/*.test.ts`],
           exclude: [...configDefaults.exclude, ...smokeTests],
-          // A process per file, not a thread: the lease registry is deliberately process-global
-          // across worker_threads, so under `threads` the size-bound tests — which must fill it
+          // A process per file, or per share of a git file, not a thread: the lease registry is deliberately
+          // process-global across worker_threads, so under `threads` the size-bound tests — which must fill it
           // past its 4096 cap to prove the bound — evicted the live claims of whatever prune test
           // happened to be running beside them. Measured at no cost here (65 files, same 11s).
           // Cross-thread sharing is still covered: lease.test.ts spawns real Workers itself.

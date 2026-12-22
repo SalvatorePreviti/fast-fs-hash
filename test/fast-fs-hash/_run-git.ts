@@ -107,7 +107,7 @@ export function askGitSync(
   return { code: status, out: stdout, said: stderr.toString().trimEnd() };
 }
 
-/** The gits of one file that run at once: what a file asks past them waits, as more would only share the cores. */
+/** The gits of one process that run at once: what it asks past them waits, as more would only share the cores. */
 const AT_ONCE = 8;
 
 const line: (() => void)[] = [];
