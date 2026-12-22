@@ -1,17 +1,46 @@
 import { availableParallelism } from "node:os";
 
-import { describe, expect, it, type RunnerTestFile, type RunnerTestSuite, vi } from "vite-plus/test";
+import {
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type RunnerTestFile,
+  type RunnerTestSuite,
+  TestRunner,
+  vi,
+} from "vite-plus/test";
 
 import RowsRunner, { keepShare } from "../_rows-runner";
-import { listShares } from "../_share-rows";
+import { listShares, shareRows } from "../_share-rows";
 
 const INNER = "a file's rows by share/inner/";
 
-/** Copies `suite` and those in it, whose rows stay the same objects. */
-const copy = <Suite extends RunnerTestSuite>(suite: Suite): Suite => ({
-  ...suite,
-  tasks: suite.tasks.map((task) => (task.type === "suite" ? copy(task) : task)),
+/** The hooks of the suites copied, which Vitest has only of those it collected. */
+const copiedHooks = new WeakMap<RunnerTestSuite, ReturnType<typeof TestRunner.getSuiteHooks>>();
+const hooksOf = TestRunner.getSuiteHooks;
+beforeEach(() => {
+  vi.spyOn(TestRunner, "getSuiteHooks").mockImplementation((suite) => copiedHooks.get(suite) ?? hooksOf(suite));
 });
+
+/** Copies `suite` and all in it. */
+function copy<Suite extends RunnerTestSuite>(suite: Suite): Suite {
+  const copied = { ...suite, tasks: suite.tasks.map((task) => (task.type === "suite" ? copy(task) : { ...task })) };
+  copiedHooks.set(copied, TestRunner.getSuiteHooks(suite));
+  return copied;
+}
+
+/** A copy of `file` with every row to run, whatever this run's filter took out. */
+function unfiltered(file: RunnerTestFile): RunnerTestFile {
+  const copied = copy(file);
+  for (const suite of [copied, ...suitesOf(copied)]) {
+    suite.mode = "run";
+    for (const task of suite.tasks) {
+      task.mode = "run";
+    }
+  }
+  return copied;
+}
 
 /** A copy of `file` as it is where it is listed as `name`. */
 function listedAs(name: string, file: RunnerTestFile): RunnerTestFile {
@@ -47,24 +76,36 @@ describe("a file's rows by share", () => {
   });
 
   it("are followed by a suite that never had one, which fails", (context) => {
-    const file = copy(context.task.file);
-    file.tasks.push({ ...suitesOf(file)[0]!, name: "none", tasks: [] });
+    const file = unfiltered(context.task.file);
+    file.tasks.push(Object.assign(copy(suitesOf(file)[0]!), { name: "none", tasks: [] }));
     const last = listedAs("a.test.ts?rows=98of99", file); // past the last row
     expect(namesOf(last)).toEqual(["none/"]);
     expect([last.mode, ...suitesOf(last).map((suite) => suite.mode)]).toEqual(["run", "run"]);
   });
 
   it("build nothing where none runs", (context) => {
-    const file = copy(context.task.file);
+    const file = unfiltered(context.task.file);
     const inner = suitesOf(file)[1]!;
     inner.tasks = inner.tasks.map((task) => ({ ...task, mode: "skip" }));
     const modes = (name: string) => {
       const listed = listedAs(name, file);
       return [listed.mode, ...suitesOf(listed).map((suite) => suite.mode)];
     };
-    expect(modes("a.test.ts?rows=5of99")).toEqual(["skip", "skip", "skip"]);
-    expect(modes("a.test.ts?rows=1of4")).toEqual(["run", "run", "skip", "run"]);
+    expect(modes("a.test.ts?rows=6of99")).toEqual(["skip", "skip", "skip"]);
+    expect(modes("a.test.ts?rows=2of4")).toEqual(["run", "run", "skip", "run", "run"]);
     expect(modes("a.test.ts?rows=98of99")).toEqual(["skip"]);
+  });
+
+  it("are in one share together where their suite builds something before them", (context) => {
+    const file = unfiltered(context.task.file);
+    const inner = suitesOf(file)[1]!;
+    copiedHooks.set(inner, { ...TestRunner.getSuiteHooks(inner), beforeAll: [() => {}] });
+    const parted = [0, 1, 2].map((share) => namesOf(listedAs(`a.test.ts?rows=${share}of3`, file)));
+    expect(parted.map((names) => names.filter((name) => name.startsWith(INNER)))).toContainEqual([
+      `${INNER}b`,
+      `${INNER}c`,
+    ]);
+    expect(parted.flat().sort()).toEqual(namesOf(file).sort());
   });
 
   it("leave out of the run the file of a share with none, and no other", async (context) => {
@@ -74,7 +115,9 @@ describe("a file's rows by share", () => {
     const reported = vi.fn();
     runner.onCollected = reported;
     const file = context.task.file;
-    const [none, some, empty] = ["a?rows=98of99", "a?rows=0of99", "a"].map((filepath) => ({ ...copy(file), filepath }));
+    const [none, some, empty] = ["a?rows=98of99", "a?rows=0of99", "a"].map((filepath) =>
+      Object.assign(unfiltered(file), { filepath }),
+    );
     empty!.tasks = [];
     const files = [none!, some!, empty!];
     await runner.onCollected?.(files);
@@ -112,6 +155,22 @@ describe("the files listed", () => {
     const whole = listShares(glob, true);
     expect((await whole()).testFiles).toEqual(["/t/git-a.test.ts", "/t/b.test.ts"]);
     expect((await whole(["git-a.test.ts?rows=1of5"])).testFiles).toEqual(["/t/git-a.test.ts"]);
+  });
+});
+
+describe("the plugin", () => {
+  it.each([
+    { config: {}, whole: false },
+    { config: { watch: true }, whole: true },
+    { config: { includeTaskLocation: true }, whole: true },
+  ])("lists files whole: $whole, for $config", async ({ config, whole }) => {
+    const project = {
+      globTestFiles: glob,
+      vitest: { config: { includeTaskLocation: false, watch: false, ...config } },
+    };
+    Reflect.apply(shareRows().configureVitest, undefined, [{ project }]);
+    const listed = (await project.globTestFiles(["git-a"])).testFiles;
+    expect(listed.includes("/t/git-a.test.ts")).toBe(whole);
   });
 });
 
