@@ -147,12 +147,12 @@ jobs:
             os: ubuntu-24.04
             use-docker: true
             docker-image: quay.io/pypa/manylinux_2_28_x86_64
-            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-x64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake) && useradd node"
+            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake) && useradd node"
           - target: linux-arm64-gnu
             os: ubuntu-24.04-arm
             use-docker: true
             docker-image: quay.io/pypa/manylinux_2_28_aarch64
-            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.22.2/node-v22.22.2-linux-arm64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake) && useradd node"
+            docker-setup: "curl -fsSLo /tmp/node.tar.xz https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && (command -v cmake >/dev/null || dnf install -y cmake) && useradd node"
 
           #  - Linux musl (build + test in Docker/Alpine on the matching-arch native runner)
           - target: linux-x64-musl
@@ -175,7 +175,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: ${{ !matrix.use-docker }}
         with:
-          node-version: "22.21"
+          node-version: "22.24.0"
           cache: npm
 
       - name: Install dependencies
@@ -216,7 +216,7 @@ jobs:
         if: ${{ matrix.can-test-rosetta }}
         uses: actions/setup-node@v7
         with:
-          node-version: "22.21"
+          node-version: "22.24.0"
           architecture: x64
 
       - name: Reinstall deps for x64 Node

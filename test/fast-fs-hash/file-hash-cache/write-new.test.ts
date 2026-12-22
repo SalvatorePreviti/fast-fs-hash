@@ -624,6 +624,33 @@ describe("FileHashCache.overwrite [native]", () => {
     });
   });
 
+  //  - compressed bodies
+
+  it("reads back a compressed body of a long match followed by bytes that do not compress", async () => {
+    // The open decompresses a body in place, where lz4's copy past the match must not reach the bytes not read yet.
+    // Copied by 32 or by 64 bytes, a match of 129 is the worst: it ends 1 byte into the last copy.
+    let seed = 1;
+    const noise = Uint8Array.from({ length: 2065 }, () => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 16) & 0xff;
+    });
+    const period = noise.subarray(0, 65);
+    const matched = Buffer.concat([period, period, period]).subarray(0, 65 + 129);
+    const unread: number[] = [];
+    for (let tail = 0; tail <= 2000; tail += 50) {
+      const payload = Buffer.concat([matched, noise.subarray(65, 65 + tail)]);
+      const cp = cachePath("long-match");
+      await new FileHashCache({ cachePath: cp, files: [], rootPath: FIXTURE_DIR }).overwrite({
+        compressedPayloads: [payload],
+      });
+      using ctx = await new FileHashCache({ cachePath: cp, files: [], rootPath: FIXTURE_DIR }).open();
+      if (!payload.equals(ctx.compressedPayloads[0] ?? Buffer.alloc(0))) {
+        unread.push(tail);
+      }
+    }
+    expect(unread).toEqual([]);
+  });
+
   //  - creates parent directories
 
   describe("directory creation", () => {

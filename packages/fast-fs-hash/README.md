@@ -896,18 +896,21 @@ const changes = await repository.changes({ untracked: "all", folders: ["packages
 const dirty = changes && changes.length > 0; // null: ask git
 ```
 
-| Option      | Default    | Meaning                                                                                                                                      |
-| ----------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                                                  |
-| `folders`   | everything | only these files and folders, literal names from the work tree's top or absolute ones in it, `.`, `..` and empty parts taken off as git does |
-| `pathspecs` | everything | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                                       |
-| `renames`   | `false`    | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it                                |
+| Option             | Default       | Meaning                                                                                                                                                     |
+| ------------------ | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `untracked`        | `"normal"`    | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                                                                 |
+| `folders`          | everything    | only these files and folders, literal names from the work tree's top or absolute ones in it, `.`, `..` and empty parts taken off as git does                |
+| `pathspecs`        | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                                                      |
+| `ignored`          | `false`       | `true`: also `!! ` entries, what an ignore rule matches, a folder as one, as `git status --ignored=matching`; not with `untracked: "no"`                    |
+| `ignoreSubmodules` | as configured | `"none"`, `"untracked"` or `"dirty"`, as `--ignore-submodules`, whatever is configured: `"none"` tells one's own untracked files with `untracked: "no"` too |
+| `renames`          | `false`       | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it                                               |
 
 An entry is two letters, a space, a name and a NUL. With `renames`, one whose letters have an `R` (renamed) or, under
 `status.renames` `copies`, a `C` (copied) is followed by its old name and a NUL: `R  new\0old\0`.
 
 Of a submodule's changes it leaves out what `diff.ignoreSubmodules`, `submodule.NAME.ignore` and `.gitmodules` have git
-status pass over.
+status pass over, unless `ignoreSubmodules` says what; with `untracked: "no"`, its own untracked files too, but where
+`submodule.NAME.ignore` or `.gitmodules` is `none`.
 
 #### Git differences of a tree
 
@@ -919,15 +922,16 @@ whose stat does not show them unchanged, as git's does. Two commits cost what th
 const branch = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
 const changed = branch?.toString().split("\0").slice(0, -1);
 const staged = await repository.diff({ to: { index: true }, format: "name-status", renames: true });
+const unstaged = await repository.diff({ from: { index: true }, format: "name-only" });
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
 | Option      | Default       | Meaning                                                                                                                                              |
 | ----------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from`      | `"HEAD"`      | the old side, a revision                                                                                                                             |
+| `from`      | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                |
 | `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                 |
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
-| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                                                       |
+| `untracked` | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`                                                 |
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
 | `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
@@ -971,6 +975,10 @@ git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-inde
 ```
 
 A binary file is one line, `Binary files a/<name> and b/<name> differ`: start git with `--binary` where one is found.
+From the index an unmerged file is a `U`, then the change of your side of it, where there is one, with the patch of
+`git diff --ours`: the combined one (`diff --cc`) git shows unasked is not given. With `renames` the answer is `null` where
+a deleted file pairs with an unmerged one.
+
 A hunk is headed as git heads it, by the rule of the language the file's `diff` attribute names (`*.py diff=python`):
 `bash`, `cpp`, `csharp`, `css`, `dts`, `elixir`, `golang`, `html`, `ini`, `java`, `kotlin`, `markdown`, `perl`, `php`,
 `python`, `r`, `ruby`, `rust` and `swift`. The rules are those of git 2.98: an older git, which may not know a language or
@@ -1002,9 +1010,9 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 
 | Field                  | Meaning                                                                                                         |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, against the index, `U` (unmerged)              |
+| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, with the index a side, `U` (unmerged)          |
 | `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                             |
-| `oldMode`, `newMode`   | git's modes (`0o100644`), 0 for no file and as an unmerged one's new mode, `0o160000` for a submodule           |
+| `oldMode`, `newMode`   | git's modes (`0o100644`); 0: no file, or an unmerged one's new side `to` the index; `0o160000`: a submodule     |
 | `binary`               | git shows no lines of a side, taken for binary; the other side of a `T` may have a hunk                         |
 | `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before |
 | `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                |
@@ -2708,7 +2716,7 @@ npm run bench:ffh   # run this package's benchmarks
 
 ### Git submodule (xxHash)
 
-The `deps/xxHash/` directory is a git submodule pointing to [xxHash](https://github.com/Cyan4973/xxHash) v0.8.3.
+The `deps/xxHash/` directory is a git submodule pointing to [xxHash](https://github.com/Cyan4973/xxHash) v0.8.4.
 
 If you cloned without `--recurse-submodules`, initialize the submodule manually:
 

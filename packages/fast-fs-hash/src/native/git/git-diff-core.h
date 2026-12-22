@@ -91,6 +91,7 @@ namespace fast_fs_hash {
   struct GitDiffOptions {
     std::string from;  // empty: HEAD, or nothing where git diff --cached compares with that, before the first commit
     bool fromEmpty = false;  // `from` given as an empty name, which git refuses: no answer (GitDiffCall)
+    bool fromIndex = false;  // the index in place of `from`, against the WORK_TREE alone
     std::string to;  // of a REVISION
     bool fromNothing = false;  // in place of `from`: a HEAD with no commit yet
     GitDiffSide side = GitDiffSide::WORK_TREE;
@@ -1305,6 +1306,11 @@ namespace fast_fs_hash {
     const bool paired = GitRenames::pairs(changes, options.detect);
     if (!git_diff_renames_(repository, objects, options, config.unread, changes, disk)) {
       return false;
+    }
+    if (paired && std::ranges::any_of(changes.list, [](const GitDiffRecord & r) {
+          return r.status == 'U' && r.source != GitDiffRecord::NONE;
+        })) {
+      return false;  // git tells an unmerged file that pairs with a deleted one by the other's name
     }
     if (config.orderUnread && std::ranges::any_of(changes.list, [](const GitDiffRecord & r) {
           return !r.moved;

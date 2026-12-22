@@ -85,6 +85,7 @@ no version.
 
 ```text
 packages/fast-fs-hash/           library source, C++ under src/native/
+packages/typedoc/                TypeDoc for `npm run docs`, with the TypeScript 6 it needs
 npm/                             10 platform-specific binary packages
 test/fast-fs-hash/               library tests, benchmarks and npm smoke test
 scripts/                         build, release and maintenance tooling

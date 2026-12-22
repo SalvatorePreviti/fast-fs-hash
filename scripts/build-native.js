@@ -61,9 +61,11 @@ if (!existsSync(idHeader) || readFileSync(idHeader, "utf8") !== idText) {
 // Not "compile": after a failure that wipes OUT_DIR, the id header too, and builds it all again.
 const args = ["build", "--out", OUT_DIR];
 
-// cmake-js defaults to Release, so debug must be requested explicitly (sets
-// CMAKE_BUILD_TYPE=Debug, which CMakeLists uses to keep symbols + skip LTO/strip).
-args.push(isDebug ? "--debug" : "--release");
+// Release is cmake-js's default, and no option of it. --debug sets CMAKE_BUILD_TYPE=Debug, for which CMakeLists keeps
+// the symbols and skips LTO and strip.
+if (isDebug) {
+  args.push("--debug");
+}
 
 // Pass through any --arch flag (for cross-compilation)
 const archIdx = process.argv.indexOf("--arch");

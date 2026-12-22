@@ -6,7 +6,7 @@ target, no separate static library.
 
 - **Upstream:** https://github.com/lz4/lz4
 - **Author:** Yann Collet.
-- **Version:** 1.10.0.
+- **Version:** 1.11.1.
 - **License:** BSD 2-Clause — see [`LICENSE`](./LICENSE). BSD 2-Clause is
   permissive and compatible with this project's MIT license (retain the
   copyright notice).
@@ -29,6 +29,10 @@ alloc functions). No SIMD intrinsics — relies on compiler auto-vectorization;
 
 ## Updating
 
-Manually re-copy `lz4.c`, `lz4.h`, and `LICENSE` from the desired upstream
-release tag. Kept verbatim (no local modifications) so upstream fixes apply
-cleanly.
+Manually re-copy `lz4.c`, `lz4.h`, and `LICENSE` from `lib/` of the desired upstream
+release tag. Kept verbatim but for one line, so upstream fixes apply cleanly:
+
+- `LZ4_DECOMPRESS_INPLACE_MARGIN` in `lz4.h` is that of
+  https://github.com/lz4/lz4/pull/2104: with upstream's margin up to 1.11.1 a block
+  decompressed in place, as the cache's body is, could fail or come out wrong. It
+  goes with the update to the first release holding that pull request.

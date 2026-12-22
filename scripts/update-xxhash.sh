@@ -61,7 +61,7 @@ update_file() {
   local old_pattern="$2"
   local new_text="$3"
   if [ -f "$file" ]; then
-    if grep -q "$old_pattern" "$file" 2>/dev/null; then
+    if grep -qE "$old_pattern" "$file" 2>/dev/null; then
       sed -i.bak -E "s|$old_pattern|$new_text|g" "$file"
       rm -f "$file.bak"
       echo "  Updated $file"
@@ -69,15 +69,11 @@ update_file() {
   fi
 }
 
-# CMakeLists.txt comments
-update_file "CMakeLists.txt" \
-  "v[0-9]+\.[0-9]+\.[0-9]+" "v${VERSION}"
-
-# NOTICES.md (root and package)
-update_file "NOTICES.md" \
-  "\(v[0-9]+\.[0-9]+\.[0-9]+\)" "(v${VERSION})"
-update_file "packages/fast-fs-hash/NOTICES.md" \
-  "\(v[0-9]+\.[0-9]+\.[0-9]+\)" "(v${VERSION})"
+# After the name alone: the other vendored libraries have versions in these files too.
+for file in CMakeLists.txt NOTICES.md packages/fast-fs-hash/README.md; do
+  update_file "$file" "(xxHash\)? \(?)v[0-9]+\.[0-9]+\.[0-9]+" "\1v${VERSION}"
+done
+node scripts/build-readme.js
 
 echo ""
 echo "Done. xxHash updated to $TARGET_TAG."
