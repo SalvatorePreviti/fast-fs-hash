@@ -253,7 +253,7 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
       cycle: ["a.bak"],
       cycles: ["a.bak"],
     });
-  }, 20_000); // each cycle followed anew at every depth is a million reads
+  });
 
   it("follows includeIf gitdir: and worktree: where the git directory or the work tree matches, as git does", () => {
     const dir = tree({ "work/repo/.git/": "", "other/repo/.git/": "", "home/repo/.git/": "", tmp: "*.tmp\n" });

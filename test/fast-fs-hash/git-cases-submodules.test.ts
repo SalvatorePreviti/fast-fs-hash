@@ -477,6 +477,15 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
     expect(await listed(own, MODULES + modules)).toBeNull();
   });
 
+  it("answers by the last diff.ignoreSubmodules, one git refuses taken back", async () => {
+    const all = "[diff]\n\tignoreSubmodules = all\n";
+    expect(await listed(all, MODULES)).toEqual(["M  staged"]);
+    const alone = cases.repository(dir).changesSync();
+    writeFileSync(`${dir}/.git/config`, config + all.replace("all", "x") + all);
+    expect(await cases.ask(dir, ["status", "--porcelain"])).toBeNull();
+    expect(cases.repository(dir).changesSync()).toEqual(alone);
+  });
+
   it("fails as git on diff.ignoreSubmodules with no submodule, and on .gitmodules only with one asked", async () => {
     const none = cases.repo({ a: "1\n", "in/b": "1\n", ".gitmodules": "<<<\n" });
     cases.puts(none, { a: "2\n" });

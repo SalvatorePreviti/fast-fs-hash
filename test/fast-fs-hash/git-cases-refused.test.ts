@@ -350,6 +350,7 @@ describe("a config value git refuses", () => {
   const COMPARES = DIFFS.filter((name) => name !== "log");
   const WALKS = ["tree", "mergeBases", "isAncestor", "aheadBehind", "mergedInto"];
   const OPENS = but("local", "config");
+  const INDEX = ["tracked", "others", "untracked", "attribute", "status", "changes", "diffIndex", "diff"];
   const SETTINGS = but("local", "config", "ignored");
   const REVISIONS = ["refs", "resolve", "shortId", "read", ...WALKS, ...DIFFS.filter((name) => name !== "status")];
   const HOOKS = ALL.filter((name) =>
@@ -459,6 +460,11 @@ describe("a config value git refuses", () => {
         ["core.trustCtime", OPENS, ["maybe"], ["no"]],
         ["core.useReplaceRefs", SETTINGS, ["maybe"], ["no"]],
         ["diff.autoRefreshIndex", DIFFS, ["maybe"], ["no"]],
+        ["index.threads", INDEX, ["maybe"], ["2", "true"]],
+        // Any command of an older git ends by it
+        ...(gitIs(51) ? ([["core.preloadIndex", ["status", "changes", "diff"], ["maybe"], ["no"]]] as const) : []),
+        ["status.short", ["changes"], ["maybe"], ["no"]],
+        ["column.ui", ["changes"], ["dens", undefined], ["nodense, auto"]],
         ["status.renames", ["changes"], ["maybe"], ["copy"]],
         ["advice.statusHints", OPENS, ["maybe"], []],
         ["advice.unheardOf", [], [], ["maybe"]],
@@ -555,6 +561,7 @@ describe("a config value git refuses", () => {
         ],
         ["diff.color.new", DIFFS, ["rd"], []],
         ["color.diff.unheardOf", [], [], ["rd"]],
+        ["color.status.added", ["changes"], ["rd"], ["normal"]],
         ["color.grep.match", ["log"], ["rd"], ["white"]],
         ["color.grep.unheardOf", ["log"], ["white"], []],
         ["color.grep.x.match", ["log"], ["white"], []],
@@ -569,6 +576,7 @@ describe("a config value git refuses", () => {
         ["diff.orderFile", DIFFS, [undefined], []],
         ["diff.submodule", DIFFS, [undefined], ["log"]],
         ["core.hooksPath", HOOKS, [undefined, "~nouser-x/y"], ["none"]],
+        ["core.fsmonitor", INDEX, ["~nouser-x/y"], [undefined, "no"]],
         ["user.name", OPENS, [undefined], [""]],
         ["core.commentChar", OPENS, ["", "a\nb", undefined], ["ab"]],
         ["diff.external", DIFFS, [undefined], []],
