@@ -118,8 +118,8 @@ export function gitRecords(raw: string, numstat: string, patch: string): GitDiff
 }
 
 /** `records` as they are with no text asked for. */
-export const withoutText = ({ files }: GitDiffRecords): GitDiffRecords => ({
-  files: files.map((file) => ({
+export const withoutText = (records: GitDiffRecords): GitDiffRecords => ({
+  files: records.files.map((file) => ({
     ...file,
     hunks: file.hunks.map((hunk) => ({ ...hunk, textStart: 0, textEnd: 0 })),
     textStart: 0,
