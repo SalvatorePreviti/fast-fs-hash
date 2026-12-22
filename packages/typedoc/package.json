@@ -1,0 +1,10 @@
+{
+  "name": "fast-fs-hash-typedoc",
+  "private": true,
+  "description": "TypeDoc, in a workspace of its own: it needs the JavaScript API of TypeScript 6, which 7 dropped.",
+  "license": "MIT",
+  "devDependencies": {
+    "typedoc": "^0.28.20",
+    "typescript": "^6.0.3"
+  }
+}

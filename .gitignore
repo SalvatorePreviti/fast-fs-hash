@@ -14,7 +14,6 @@ build/
 packages/*/dist/
 *.node
 *.tsbuildinfo
-dist-types-tmp/
 
 # Docs
 docs/

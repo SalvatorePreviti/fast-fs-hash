@@ -24,18 +24,25 @@ const OUT_DIR = path.resolve(PKG_DIR, "build");
 const isDebug = process.argv.includes("--debug");
 const wantType = isDebug ? "Debug" : "Release";
 
-// cmake caches CMAKE_BUILD_TYPE and won't switch it on an existing build tree, and the tree of a copied checkout builds
-// the original's sources; a configure that failed leaves a cache and nothing to build: wipe the build dir for each.
+// Wipe a build tree a build would not mend: cmake keeps its cached CMAKE_BUILD_TYPE and the sources of the checkout it
+// was copied from, cmake-js the headers of the node that configured it, and a failed configure leaves nothing to build.
 try {
   const cache = readFileSync(path.resolve(OUT_DIR, "CMakeCache.txt"), "utf8");
   const cached = /CMAKE_BUILD_TYPE:\w+=(\w+)/.exec(cache)?.[1];
   const madeIn = /^CMAKE_HOME_DIRECTORY:\w+=(.+?)\r?$/m.exec(cache)?.[1];
-  const switched = cached && cached !== wantType;
-  const unfinished = !existsSync(path.resolve(OUT_DIR, "CMakeFiles", "TargetDirectories.txt"));
-  if (switched || unfinished || (madeIn && path.resolve(madeIn) !== ROOT_DIR)) {
-    logInfo(
-      `${switched ? `Switching native build ${cached} → ${wantType}` : unfinished ? "Unfinished configure" : `Build tree made in ${madeIn}`}; clearing ${OUT_DIR}`,
-    );
+  const madeBy = /^CMAKE_JS_INC:\w+=.*?[\\/](v\d+\.\d+\.\d+)[\\/]/m.exec(cache)?.[1];
+  let why = "";
+  if (cached && cached !== wantType) {
+    why = `Switching native build ${cached} → ${wantType}`;
+  } else if (!existsSync(path.resolve(OUT_DIR, "CMakeFiles", "TargetDirectories.txt"))) {
+    why = "Unfinished configure";
+  } else if (madeIn && path.resolve(madeIn) !== ROOT_DIR) {
+    why = `Build tree made in ${madeIn}`;
+  } else if (madeBy && madeBy !== process.version) {
+    why = `Build tree made by node ${madeBy}`;
+  }
+  if (why) {
+    logInfo(`${why}; clearing ${OUT_DIR}`);
     rmSync(OUT_DIR, { recursive: true, force: true });
   }
 } catch {
