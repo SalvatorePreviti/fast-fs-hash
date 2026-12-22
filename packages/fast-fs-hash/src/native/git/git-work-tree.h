@@ -26,16 +26,17 @@ namespace fast_fs_hash {
     // once
     const std::shared_ptr<std::atomic<int64_t>> held = std::make_shared<std::atomic<int64_t>>(0);
 
-    /** The work tree of `gitDir` and `top`, by their real paths (as given where nothing is there): the one kept while
-     *  anything holds it, else a new one. */
-    static std::shared_ptr<GitWorkTree> of(const std::string & gitDir, const std::string & top) {
+    /** The work tree of the git directory `realGitDir` (realOf) and `top`, by its real path: the one kept while
+     * anything holds it, else a new one. */
+    static std::shared_ptr<GitWorkTree> of(const std::string & realGitDir, const std::string & top) {
       static auto * const registry = new GitSharedRegistry<GitWorkTree, std::pair<std::string, std::string>>();
       std::string realTop = realOf(top);
-      return registry->of({realOf(gitDir), realTop}, [&] {
+      return registry->of({realGitDir, realTop}, [&] {
         return new GitWorkTree(std::move(realTop));
       });
     }
 
+    /** `folder`'s real path, as given where nothing is there. */
     static std::string realOf(const std::string & folder) {
       std::string real = git_real_folder_(folder);
       return real.empty() ? folder : real;

@@ -15,6 +15,7 @@
 #include "git/git-config-files.h"
 #include "git/git-damage.h"
 #include "git/git-owner.h"
+#include "git/git-shared-config.h"
 #include "git/git-shared-registry.h"
 #include "git/git-work-tree.h"
 #include "git/git-files.h"
@@ -60,13 +61,14 @@ namespace fast_fs_hash {
     bool dotGit = false;  // gitDir is the .git folder found at or above root, not one a file or GIT_DIR names
     bool treeless = false;  // found from inside its own git directory, not by a work tree's .git
     bool named = false;  // GIT_WORK_TREE names the top: the config has no say
+    GitFileStamp found;  // of the .git at top or of GIT_DIR: a link turned leads to another git directory
     GitReads reads;
 
     /** Whether the config read for `other` is this place's. */
     bool same(const GitPlace & other) const {
       return static_cast<const GitDirs &>(*this) == other && this->root == other.root && this->top == other.top &&
         this->gone == other.gone && this->dotGit == other.dotGit && this->treeless == other.treeless &&
-        this->named == other.named;
+        this->named == other.named && this->found == other.found;
     }
   };
 
@@ -207,6 +209,9 @@ namespace fast_fs_hash {
     size_t oidSize() const noexcept { return this->config.sha256 ? 32 : 20; }
   };
 
+  /** The counts of the bytes kept by each shared state a repository reads (GitRepositoryState::sharedHeld). */
+  using GitSharedHeld = std::array<std::shared_ptr<std::atomic<int64_t>>, 4>;
+
   /** One for any number of calls, at once too: each works on the settings it was given, which never change. */
   /** A file's text as read, with the read, which tells whether it still holds (GitReads::hold). */
   struct GitKeptText {
@@ -272,7 +277,7 @@ namespace fast_fs_hash {
         [](const GitPlace &) {
           return true;
         },
-        [this] {
+        [this](const GitPlace *) {
           return this->find_();
         }
       );
@@ -285,8 +290,8 @@ namespace fast_fs_hash {
         [&place](const GitSettings & held) {
           return held.place == place || held.place->same(*place);
         },
-        [&] {
-          return this->read_(place, files);
+        [&](const GitSettings * moved) {
+          return this->read_(place, files, since, moved == nullptr ? nullptr : moved->record.get());
         },
         place.get()
       );
@@ -374,19 +379,20 @@ namespace fast_fs_hash {
       return this->objectsOf_(folders, oidSize)->packs(relist);
     }
 
-    /** The counts of the bytes kept by this state, the objects store and the work tree it reads, which JS is told of
-     *  once per environment; null for those no call read yet. */
-    std::array<std::shared_ptr<std::atomic<int64_t>>, 3> sharedHeld() {
+    /** The counts of the bytes kept by this state, the objects store, the work tree and the config it reads, which JS
+     * is told of once per environment; null for those no call read yet. */
+    GitSharedHeld sharedHeld() {
       const std::scoped_lock lock(this->objectsMutex_);
       return {
         this->held_,
         this->objects_ != nullptr ? this->objects_->held : nullptr,
         this->work_ != nullptr ? this->work_->held : nullptr,
+        this->config_ != nullptr ? this->config_->held : nullptr,
       };
     }
 
-    /** Forgets all it keeps, and has the objects store and the work tree it reads forget theirs, for every repository
-     *  reading them; calls under way end on what they hold. */
+    /** Forgets all it keeps, and has the objects store, the work tree and the config it reads forget theirs, for every
+     *  repository reading them; calls under way end on what they hold. */
     void clear() {
       std::array<Slot<GitSettings>, 4> settings;  // released past the locks
       Slot<GitPlace> place;
@@ -417,16 +423,21 @@ namespace fast_fs_hash {
       this->index_.clear();
       std::shared_ptr<GitKeptObjects> objects;
       std::shared_ptr<GitWorkTree> work;
+      std::shared_ptr<GitSharedConfig> config;
       {
         const std::scoped_lock lock(this->objectsMutex_);
         objects = this->objects_;
         work = this->work_;
+        config = this->config_;
       }
       if (objects != nullptr) {
         objects->clear();
       }
       if (work != nullptr) {
         work->clear();
+      }
+      if (config != nullptr) {
+        config->clear();
       }
     }
 
@@ -504,8 +515,8 @@ namespace fast_fs_hash {
     };
 
     /** What `slot` holds: as it is where its last look is `since` or newer, else while it `fits` and its reads hold, a
-     *  look too where this call takes one unchecked. Else what `read` gives off the lock (from `source`, if any),
-     *  published by GitReadOrder's rule, or the newer read found then where this call takes it. */
+     *  look too where this call takes one unchecked. Else what `read` (given the part that fits but moved) gives off
+     * the lock, from `source` if any, published by GitReadOrder's rule, or the newer read found then, where taken. */
     template <typename Part, typename Fits, typename Read>
     std::shared_ptr<const Part> current_(
       Slot<Part> & slot, uint64_t since, const Fits & fits, const Read & read, const GitPlace * source = nullptr
@@ -520,7 +531,8 @@ namespace fast_fs_hash {
       if (seen.read && seen.ticket >= since) {
         return seen.part;
       }
-      if (seen.kept && fits(*seen.part) && seen.part->reads.hold()) {
+      const bool fitting = seen.kept && fits(*seen.part);
+      if (fitting && seen.part->reads.hold()) {
         if (since != GitReadOrder::NONE) {
           const std::scoped_lock lock(this->mutex_);
           if (slot.part == seen.part) {
@@ -529,7 +541,7 @@ namespace fast_fs_hash {
         }
         return seen.part;
       }
-      std::shared_ptr<const Part> part = read();
+      std::shared_ptr<const Part> part = read(fitting ? seen.part.get() : nullptr);
       const bool kept = part != nullptr && kept_(part);
       std::shared_ptr<const Part> dropped;  // released past the lock
       const std::scoped_lock lock(this->mutex_);
@@ -550,14 +562,11 @@ namespace fast_fs_hash {
       return part;
     }
 
-    /** The work tree of `gitDir` and `top` by their real paths, as a settings read finds them; the one JS is told of
-     *  from then. */
-    std::shared_ptr<GitWorkTree> workTreeOf_(const std::string & gitDir, const std::string & top) {
-      std::shared_ptr<GitWorkTree> work = GitWorkTree::of(gitDir, top);
-      std::shared_ptr<GitWorkTree> dropped;  // released past the lock
+    /** Holds `now`, the work tree or the config a settings read found, in `held`: the one JS is told of from then. */
+    template <typename Shared>
+    void hold_(std::shared_ptr<Shared> & held, std::shared_ptr<Shared> now) {
       const std::scoped_lock lock(this->objectsMutex_);
-      dropped = std::exchange(this->work_, work);
-      return work;
+      held.swap(now);  // the one before is released past the lock
     }
 
     /** The store of the objects `folders`, as `oidSize` reads them: the one held while each folder asked, and its real
@@ -617,32 +626,33 @@ namespace fast_fs_hash {
     static bool kept_(const std::shared_ptr<const GitPlace> & place) noexcept { return place != nullptr; }
 
     /** About what a kept part holds on the heap: a place's few paths by its size; settings by their config's entries,
-     *  with the settings they lead to. Their ignore records count themselves (GitIgnoreRules). */
+     *  with the settings they lead to. Their ignore records count themselves (GitIgnoreRules), and so does every
+     * entry's read (GitSharedConfig). */
     static int64_t bytesOf_(const GitPlace & /*place*/) noexcept { return sizeof(GitPlace); }
     static int64_t bytesOf_(const GitSettings & settings) noexcept {
-      size_t bytes = sizeof(GitSettings) + (settings.entries.list.capacity() * sizeof(GitConfigEntry));
-      for (const auto & [key, value] : settings.entries.list) {
-        bytes += key.size() + (value ? value->size() : 0);
-      }
-      int64_t led = 0;
+      const bool counted = settings.entries.of == GitConfigFiles::ALL;
+      int64_t led = counted ? 0 : settings.record->bytes();
       for (const GitSettings * const other : {settings.entered.get(), settings.diffed.get()}) {
         led += other != nullptr ? bytesOf_(*other) : 0;
       }
-      return static_cast<int64_t>(bytes) + led;
+      return static_cast<int64_t>(sizeof(GitSettings)) + led;
     }
     static bool kept_(const std::shared_ptr<const GitSettings> & settings) noexcept {
       return settings->parsed() && (settings->entered == nullptr || settings->entered->parsed());
     }
 
-    /** `known`: a read before this one found an include to hang on the branch, and the refs not where, or not as, they
-     *  are without a word of the format's. */
+    /** `since`, `moved`: GitSharedConfig::current's. `known`: a read before this one found an include to hang on the
+     *  branch, and the refs not where, or not as, they are without a word of the format's. */
     std::shared_ptr<const GitSettings> read_(
-      const std::shared_ptr<const GitPlace> & at, GitConfigFiles files, bool known = false, bool inTop = false
+      const std::shared_ptr<const GitPlace> & at,
+      GitConfigFiles files,
+      uint64_t since,
+      const GitConfigRecord * moved = nullptr,
+      bool known = false,
+      bool inTop = false
     ) {
       const GitPlace & place = *at;
       GitReads reads;
-      auto record = std::make_shared<GitConfigRecord>();
-      record->entries.of = files;
       static const GitSystemFiles none;
       GitConfigStart start{
         .linked = place.linked,
@@ -678,8 +688,9 @@ namespace fast_fs_hash {
         return stand().top;
       };
       if (known || this->env.refStorage || this->env.commonDir) [[unlikely]] {
-        start.refs = [this, &at, inTop] {
-          const std::shared_ptr<const GitSettings> format = this->read_(at, GitConfigFiles::FORMAT, false, inTop);
+        start.refs = [this, &at, since, inTop] {
+          const std::shared_ptr<const GitSettings> format =
+            this->read_(at, GitConfigFiles::FORMAT, since, nullptr, false, inTop);
           return !format->parsed() || format->refsFolder().empty()
             ? GitConfigStart::Refs()
             : GitConfigStart::Refs{format->refHomes(), format->reftable, format->config.sha256};
@@ -688,18 +699,25 @@ namespace fast_fs_hash {
       if (files != GitConfigFiles::FORMAT && this->filesMove_()) [[unlikely]] {
         start.folder = inTop || stand().holds ? stand().top : place.root;
       }
-      std::shared_ptr<const GitSystemFiles> system = files == GitConfigFiles::ALL ? this->system() : nullptr;
-      git_read_configs_(
-        this->env,
-        system != nullptr ? *system : none,
-        this->xdgGit,
-        record->values,
-        record->reads,
-        place.gitDir,
-        place.commonDir,
-        &record->entries,
-        &start
-      );
+      std::shared_ptr<const GitConfigRecord> record;
+      std::shared_ptr<const GitSystemFiles> system;
+      std::shared_ptr<GitSharedConfig> shared;
+      if (files == GitConfigFiles::ALL) {
+        system = this->system();
+        shared = GitSharedConfig::of(GitSharedConfig::dirsOf(place.gitDir, place.commonDir, place.linked), this->env);
+        if (!inTop) {
+          this->hold_(this->config_, shared);
+        }
+        const bool apart = inTop || start.refs || start.format != nullptr || !start.folder.empty();
+        record = shared->current(start, system, place.gitDir, place.commonDir, since, moved, apart);
+      } else {
+        auto own = std::make_shared<GitConfigRecord>();
+        own->entries.of = files;
+        git_read_configs_(
+          this->env, none, this->xdgGit, own->values, own->reads, place.gitDir, place.commonDir, &own->entries, &start
+        );
+        record = std::move(own);
+      }
       auto settings = std::make_shared<GitSettings>(std::move(record));
       const GitConfig & config = settings->config;
       settings->place = at;
@@ -719,7 +737,7 @@ namespace fast_fs_hash {
       const bool unforeseen = settings->refs || settings->reftable != settings->entries.branchInTables ||
         (config.sha256 && !settings->reftable);
       if (settings->entries.asksBranch && unforeseen && !start.refs) [[unlikely]] {
-        return this->read_(at, files, true, inTop);
+        return this->read_(at, files, since, nullptr, true, inTop);
       }
       settings->misplaced = config.worktree && !config.bare && last.top.empty();
       settings->top = std::move(last.top);
@@ -731,7 +749,8 @@ namespace fast_fs_hash {
         // A command that goes there reads all again, each relative path from there
         settings->apart = true;
         if (files == GitConfigFiles::ALL) {  // the one openTree asks for
-          settings->entered = this->read_(this->enter_(place, settings->top, settings->reads), files, known, true);
+          settings->entered =
+            this->read_(this->enter_(place, settings->top, settings->reads), files, since, nullptr, known, true);
           settings->reads.add(settings->entered->reads);
         }
       }
@@ -740,7 +759,8 @@ namespace fast_fs_hash {
         GitNameComposer(config.precomposeUnicode).compose(settings->composed);
         settings->spelled = this->spell_(settings->top, settings->composed, *settings, settings->reads);
         if (!settings->top.empty()) {
-          settings->work = this->workTreeOf_(place.gitDir, settings->top);
+          settings->work = GitWorkTree::of(shared->dirs.gitDir, settings->top);
+          this->hold_(this->work_, settings->work);
         }
         settings->rules = std::make_shared<GitIgnoreRules>(
           settings->xdgGit,
@@ -986,6 +1006,7 @@ namespace fast_fs_hash {
       if (this->env.gitDir) {
         const std::string path = inRoot_(place, *this->env.gitDir);
         const GitFileStamp entry = place.reads.entry(path);
+        place.found = entry;
         std::optional<GitDirs> dirs = entry.present ? this->at_(named_(path, entry, place), place) : std::nullopt;
         if (!dirs) {
           return nullptr;
@@ -1085,6 +1106,7 @@ namespace fast_fs_hash {
           static_cast<GitDirs &>(place) = std::move(*dirs);
           place.treeless = treeless;
           place.dotGit = !treeless && entry.folder();
+          place.found = entry;
           place.top = treeless ? std::string() : folder;
           const GitFileStamp known = length == root.size() ? rootStamp : GitFileStamp();
           return this->safe_(place, folder, known, dotGit, entry);
@@ -1134,7 +1156,8 @@ namespace fast_fs_hash {
     GitFileStamp unreplacing_;
     Slot<GitKeptTexts> recordCommonDirs_{.part = std::make_shared<const GitKeptTexts>()};  // part and ticket only
     GitKeptIndex index_;  // of an index file not its work tree's own (GIT_INDEX_FILE)
-    std::mutex objectsMutex_;  // the four below
+    std::mutex objectsMutex_;  // the five below
+    std::shared_ptr<GitSharedConfig> config_;  // the whole config's last read asked it
     std::shared_ptr<GitWorkTree> work_;  // the work tree of the last settings read with one: the one JS is told of
     std::shared_ptr<GitKeptObjects> objects_;  // the store of the folders the last call asked
     std::shared_ptr<const GitSpelling> objectsSpelled_;  // those folders, and objects_->folders, their real paths then
@@ -1158,7 +1181,7 @@ namespace fast_fs_hash {
     const uint64_t since;  // the least look a call takes unchecked: its making's, as clear() makes another
     const std::shared_ptr<GitProgramEnv> programs;
     // JS's thread alone: the sharedHeld() it was last told of as a holder (git_report_held_)
-    std::array<std::shared_ptr<std::atomic<int64_t>>, 3> toldShared;
+    GitSharedHeld toldShared;
 
     GitRepository(
       std::string folder, GitEnv environment, bool checks, std::shared_ptr<GitProgramEnv> programEnv = nullptr
@@ -1208,7 +1231,7 @@ namespace fast_fs_hash {
     std::string spelled(const std::string & top, const std::string & composed, const GitSettings & settings) const {
       return this->state_->spelled(top, composed, settings);
     }
-    std::array<std::shared_ptr<std::atomic<int64_t>>, 3> sharedHeld() { return this->state_->sharedHeld(); }
+    GitSharedHeld sharedHeld() { return this->state_->sharedHeld(); }
 
     /** Has its state forget all it keeps in place, for every repository holding it (GitRepositoryState::clear). */
     void clear() { this->state_->clear(); }

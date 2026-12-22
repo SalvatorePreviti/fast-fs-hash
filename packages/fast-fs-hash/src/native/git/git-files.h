@@ -1084,8 +1084,13 @@ namespace fast_fs_hash {
       return answer.text;
     }
 
-    /** git_realpath_'s. */
-    std::string real(const std::string & path) { return this->answer_(Question::REAL, path).text; }
+    /** git_realpath_'s; of a path asked already, the answer it has. */
+    std::string real(const std::string & path) {
+      const auto asked = std::ranges::find_if(this->asked_, [&path](const Asked & one) {
+        return one.question == Question::REAL && one.path == path;
+      });
+      return asked != this->asked_.end() ? asked->text : this->answer_(Question::REAL, path).text;
+    }
 
     /** git_follow_links_'s, the last name there or not. */
     std::string followed(const std::string & path) { return this->answer_(Question::FOLLOWED, path).text; }

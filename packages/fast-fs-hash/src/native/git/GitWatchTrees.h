@@ -825,7 +825,7 @@ namespace fast_fs_hash {
         this->env_, *this->system_, this->xdgGit_, top.config, reads, gitDir, top.commonDir, nullptr, &start
       );
       reads.addFiles(top.configFiles);
-      return GitWorkTree::of(gitDir, top.top);
+      return GitWorkTree::of(GitWorkTree::realOf(gitDir), top.top);
     }
 
     /** `folder`'s state, whether it holds `.git` asked of the disk when not known yet. */
