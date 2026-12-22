@@ -1849,13 +1849,30 @@ describe("GitRepository: the memory it tells the GC of", () => {
     near(await external(), before, "given back at dispose()");
   }
 
-  /** A path in each of the 2000 folders of folders(). */
-  const folderPaths = (dir: string) => Array.from({ length: 2_000 }, (_, i) => `${dir}/d${i}/x.log`);
+  /** The patterns in each folder of ignoring(): many, as a file for each costs more than a line. */
+  const PATTERNS = 80;
 
-  /** A repository with 2000 folders, each with a .gitignore, and a path in each. */
+  /** Commits 50 folders to `dir`, each with a .gitignore of its own patterns; their names. */
+  function ignoring(dir: string): string[] {
+    const folders = Array.from({ length: 50 }, (_, i) => `ignoring-${i}`);
+    for (const folder of folders) {
+      put(`${dir}/${folder}/.gitignore`, Array.from({ length: PATTERNS }, (_, i) => `*.${folder}-${i}\n`).join(""));
+    }
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "ignoring");
+    return folders;
+  }
+
+  /** The folders of folders(): their records are more than SLACK. */
+  const FOLDERS = 400;
+
+  /** A path in each folder of folders(). */
+  const folderPaths = (dir: string) => Array.from({ length: FOLDERS }, (_, i) => `${dir}/d${i}/x.log`);
+
+  /** A repository with FOLDERS folders, each with a .gitignore, and a path in each. */
   function folders(): [dir: string, paths: string[]] {
     const dir = repo();
-    for (let i = 0; i < 2_000; ++i) {
+    for (let i = 0; i < FOLDERS; ++i) {
       put(`${dir}/d${i}/.gitignore`, "*.log\n");
     }
     return [dir, folderPaths(dir)];
@@ -1954,7 +1971,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
 
   it.each([
     ["status", (repository: GitRepository, dir: string) => repository.statusSync([`${dir}/f.txt`]), 20_000 * 24],
-    ["isIgnored", (repository: GitRepository, dir: string) => repository.isIgnoredSync(folderPaths(dir)), 2_000 * 8],
+    ["isIgnored", (repository: GitRepository, dir: string) => repository.isIgnoredSync(folderPaths(dir)), FOLDERS * 41],
   ] as const)("keeps what a %s() under way across dispose() holds told until it ends", async (name, keep, least) => {
     const [dir] = folders();
     const blob = git(dir, "hash-object", "-w", "f.txt");
@@ -2014,12 +2031,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
 
   it("tells of the index and ignore records two objects on one work tree share once, gives them back with the last", async () => {
     const dir = repo();
-    const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
-    for (const folder of folders) {
-      put(`${dir}/${folder}/.gitignore`, Array.from({ length: 20 }, (_, i) => `*.${folder}-${i}\n`).join(""));
-    }
-    git(dir, "add", ".");
-    git(dir, "commit", "-qm", "ignoring");
+    const folders = ignoring(dir);
     const ask = (repository: GitRepository) => {
       expect(repository.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
         folders.map(() => true),
@@ -2032,8 +2044,8 @@ describe("GitRepository: the memory it tells the GC of", () => {
       ask(first);
     }
     const one = await external();
-    // A folder's record holds its 20 patterns: 20 IgnorePattern at least
-    expect(one - before, "told when kept").toBeGreaterThanOrEqual(folders.length * 20 * 32);
+    // A folder's record holds its patterns: an IgnorePattern each at least
+    expect(one - before, "told when kept").toBeGreaterThanOrEqual(folders.length * PATTERNS * 32);
     const second = new GitRepository({ root: dir, env: ENV });
     for (let i = 0; i < 3; ++i) {
       ask(second);
@@ -2048,12 +2060,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
 
   it("tells once the ignore records git diff of a work tree elsewhere reads where isIgnored() read them", async () => {
     const dir = repo();
-    const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
-    for (const folder of folders) {
-      put(`${dir}/${folder}/.gitignore`, Array.from({ length: 20 }, (_, i) => `*.${folder}-${i}\n`).join(""));
-    }
-    git(dir, "add", ".");
-    git(dir, "commit", "-qm", "ignoring");
+    const folders = ignoring(dir);
     for (const folder of folders) {
       put(`${dir}/${folder}/new`, "x");
     }
@@ -2074,7 +2081,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
       );
     }
     const ignored = await external();
-    expect(ignored - before, "told when kept").toBeGreaterThanOrEqual(folders.length * 20 * 32);
+    expect(ignored - before, "told when kept").toBeGreaterThanOrEqual(folders.length * PATTERNS * 32);
     for (let i = 0; i < 3; ++i) {
       expect(repository.diffSync({ untracked: true, format: "name-only" })?.toString()).toBe(added);
     }
@@ -2086,20 +2093,15 @@ describe("GitRepository: the memory it tells the GC of", () => {
 
   it("gives back at clear() of one of two objects their work tree's index at once, its ignore rules as the other lets them go", async () => {
     const dir = repo();
-    const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
-    for (const folder of folders) {
-      put(`${dir}/${folder}/.gitignore`, Array.from({ length: 20 }, (_, i) => `*.${folder}-${i}\n`).join(""));
-      for (let i = 0; i < 10; ++i) {
-        put(`${dir}/${folder}/file-${i}`, "x");
-      }
-    }
-    git(dir, "add", ".");
-    git(dir, "commit", "-qm", "ignoring");
+    const folders = ignoring(dir);
+    const blob = git(dir, "hash-object", "-w", "f.txt");
+    const input = Array.from({ length: 2_000 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
+    runGit(dir, ["update-index", "--index-info"], { env: ENV, input });
     const ask = (repository: GitRepository) => {
       expect(repository.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
         folders.map(() => true),
       );
-      expect(repository.statusSync([`${dir}/${folders[0]}/file-1`])).toEqual(["clean"]);
+      expect(repository.statusSync([`${dir}/${folders[0]}/.gitignore`])).toEqual(["clean"]);
     };
     const before = await external();
     const first = new GitRepository({ root: dir, env: ENV });
@@ -2114,35 +2116,32 @@ describe("GitRepository: the memory it tells the GC of", () => {
     const cleared = await external();
     // An entry of the index parse holds its name's place, its id's and its stat: 30 bytes at least
     expect(kept - cleared, "the index parse given back at once").toBeGreaterThanOrEqual(2_000 * 30);
-    // A folder's record holds its 20 patterns: 20 IgnorePattern at least, the idle object holding each
-    expect(cleared - before, "the records the idle object holds").toBeGreaterThanOrEqual(folders.length * 20 * 32);
+    // A folder's record holds its patterns: an IgnorePattern each at least, the idle object holding each
+    expect(cleared - before, "the records the idle object holds").toBeGreaterThanOrEqual(
+      folders.length * PATTERNS * 32,
+    );
     ask(idle); // forgets them, reads a fresh set: one set of records, and the work tree's keys of them again
-    expect((await external()) - cleared, "one set, not two").toBeLessThan(folders.length * 20 * 32);
+    expect((await external()) - cleared, "one set, not two").toBeLessThan(folders.length * PATTERNS * 32);
     idle.dispose();
     near(await external(), before, "given back as it lets them go");
   });
 
   it("gives back at clear() at once the ignore rules no other object holds, though another reads the work tree", async () => {
     const dir = repo();
-    const folders = Array.from({ length: 200 }, (_, i) => `ignoring-${i}`);
-    for (const folder of folders) {
-      put(`${dir}/${folder}/.gitignore`, Array.from({ length: 20 }, (_, i) => `*.${folder}-${i}\n`).join(""));
-    }
-    git(dir, "add", ".");
-    git(dir, "commit", "-qm", "ignoring");
+    const folders = ignoring(dir);
     const before = await external();
     const status = new GitRepository({ root: dir, env: ENV }); // reads the work tree, none of its ignore rules
     const ask = () => expect(status.statusSync([`${dir}/${folders[0]}/.gitignore`])).toEqual(["clean"]);
     ask();
     const own = await external();
-    const ignoring = new GitRepository({ root: dir, env: ENV });
+    const other = new GitRepository({ root: dir, env: ENV });
     for (let i = 0; i < 3; ++i) {
-      expect(ignoring.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
+      expect(other.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
         folders.map(() => true),
       );
     }
-    expect((await external()) - own, "told when kept").toBeGreaterThanOrEqual(folders.length * 20 * 32);
-    ignoring.clear();
+    expect((await external()) - own, "told when kept").toBeGreaterThanOrEqual(folders.length * PATTERNS * 32);
+    other.clear();
     near(await external(), own, "given back at once");
     ask();
     near(await external(), own, "as the other's next call leaves it");

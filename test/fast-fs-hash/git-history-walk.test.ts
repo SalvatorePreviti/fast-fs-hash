@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 import type { GitLogOptions } from "fast-fs-hash";
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { beforeAll, afterAll, describe, expect, it } from "vite-plus/test";
 
 import type { History } from "./_git-history-repo";
 import { FORMATS, Git, pairsOf, reach, shape } from "./_git-history-repo";
@@ -117,9 +117,13 @@ describe("questions about pairs of commits", () => {
     ["true clocks", false, []],
     ...FORMATS.map(([name, formats]) => [`skewed clocks, in ${name}`, true, formats] as const),
   ] as const)("with %s", (_, skewed, formats) => {
-    const { dir, history, told } = generated(skewed ? 2 : 1, 30, skewed, formats);
+    let made: ReturnType<typeof generated>;
+    beforeAll(() => {
+      made = generated(skewed ? 2 : 1, 30, skewed, formats);
+    });
 
     it.each(Object.keys(STATES))("are answered as git's full walks tell, with %s", (state) => {
+      const { dir, history, told } = made;
       rmSync(graphs(dir), { recursive: true, force: true });
       STATES[state]!(dir);
       expect(told.some((pair) => pair.bases.length > 1)).toBe(true);
@@ -615,14 +619,26 @@ describe("a history cut or changed", () => {
 });
 
 describe.each(FORMATS)("a commit-graph that cannot be used whole, in %s", (_, formats) => {
-  const { dir, history, told } = generated(8, 4, true, formats);
-  const { ids, parents, times } = history;
-  const idSize = ids[0]!.length / 2;
-  const rowSize = idSize + 16;
-  const file = join(graphs(dir), "commit-graph");
-  git.run(dir, ["commit-graph", "write", "--reachable"]);
-  const whole = readFileSync(file);
-  rmSync(file, { force: true });
+  let dir: string;
+  let history: History;
+  let told: readonly Told[];
+  let ids: History["ids"];
+  let parents: History["parents"];
+  let times: History["times"];
+  let idSize: number;
+  let rowSize: number;
+  let file: string;
+  let whole: Buffer;
+  beforeAll(() => {
+    ({ dir, history, told } = generated(8, 4, true, formats));
+    ({ ids, parents, times } = history);
+    idSize = ids[0]!.length / 2;
+    rowSize = idSize + 16;
+    file = join(graphs(dir), "commit-graph");
+    git.run(dir, ["commit-graph", "write", "--reachable"]);
+    whole = readFileSync(file);
+    rmSync(file, { force: true });
+  });
 
   /** Where the chunk `id` starts. */
   const chunk = (bytes: Buffer, id: string): number => {

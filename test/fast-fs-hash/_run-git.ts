@@ -62,20 +62,35 @@ export class GitKilled extends Error {}
 const killed = (cwd: string, args: readonly string[], signal: string | null) =>
   new GitKilled(failure(cwd, args, `ended by ${signal}`).message);
 
+/** What a git that makes a repository copies into it: `info` alone, not the 17 files and folders git comes with. */
+const TEMPLATE = join(TMP_ROOTS, "git-template");
+mkdirSync(join(TEMPLATE, "info"), { recursive: true });
+const MAKES = new Set(["init", "clone", "submodule"]);
+
+const envOf = (env: Env, args: readonly string[]): Env =>
+  args.some((arg) => MAKES.has(arg)) ? { GIT_TEMPLATE_DIR: TEMPLATE, ...env, LC_ALL: "C" } : { ...env, LC_ALL: "C" };
+
 let inputs = 0;
+/** The input files no git reads now: written again rather than made anew. */
+const free: string[] = [];
+process.once("exit", () => free.forEach((path) => rmSync(path, { force: true })));
 
 /** A git's stdin: a file, as on macOS a child may never be told the end of a pipe spawnSync writes
- *  (nodejs/node#67280). */
-function stdinOf(input: string | Buffer | undefined): number | "ignore" {
+ *  (nodejs/node#67280); `end` is to be called once git has ended. */
+function stdinOf(input: string | Buffer | undefined): { stdin: number | "ignore"; end: () => void } {
   if (!input) {
-    return "ignore";
+    return { stdin: "ignore", end: () => {} };
   }
-  const path = tmpRoot(`git-stdin${inputs++}`);
-  mkdirSync(TMP_ROOTS, { recursive: true });
+  const path = free.pop() ?? tmpRoot(`git-stdin${inputs++}`);
   writeFileSync(path, input);
-  const opened = openSync(path, "r");
-  rmSync(path);
-  return opened;
+  const stdin = openSync(path, "r");
+  return {
+    stdin,
+    end: () => {
+      closeSync(stdin);
+      free.push(path);
+    },
+  };
 }
 
 /** Runs `git args` in `cwd`, whatever its exit code; throws where it has none, stopped at the limit or ended by a
@@ -85,19 +100,17 @@ export function askGitSync(
   args: readonly string[],
   { env = process.env, input, limit = LIMIT }: GitRun = {},
 ): GitEnd {
-  const stdin = stdinOf(input);
+  const { stdin, end } = stdinOf(input);
   const { error, status, signal, stdout, stderr } = spawnSync(gitOf(env), args, {
     argv0: "git",
     cwd,
-    env: { ...env, LC_ALL: "C" },
+    env: envOf(env, args),
     stdio: [stdin, "pipe", "pipe"],
     maxBuffer: 1 << 28,
     timeout: limit,
     killSignal: "SIGKILL",
   });
-  if (stdin !== "ignore") {
-    closeSync(stdin);
-  }
+  end();
   if (error !== undefined) {
     throw failure(cwd, args, "code" in error && error.code === "ETIMEDOUT" ? `no end in ${limit} ms` : error.message);
   }
@@ -144,16 +157,13 @@ function started(
   sink?: (part: Buffer) => void,
 ): Promise<GitEnd> {
   return new Promise((done, failed) => {
-    const stdin = stdinOf(input);
+    const { stdin, end } = stdinOf(input);
     const git = spawn(gitOf(env), args, {
       argv0: "git",
       cwd,
-      env: { ...env, LC_ALL: "C" },
+      env: envOf(env, args),
       stdio: [stdin, "pipe", "pipe"],
     });
-    if (stdin !== "ignore") {
-      closeSync(stdin);
-    }
     const out: Buffer[] = [];
     const said: Buffer[] = [];
     git.stdout!.on("data", sink ?? ((part: Buffer) => out.push(part)));
@@ -168,6 +178,7 @@ function started(
     });
     git.on("close", (code, signal) => {
       clearTimeout(late);
+      end();
       if (code === null) {
         failed(killed(cwd, args, signal));
       } else {

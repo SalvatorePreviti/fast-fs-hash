@@ -397,7 +397,7 @@ describe("GitRepository.untracked", () => {
       ]);
       await cases.expectUntracked(dir);
 
-      unlinkSync(`${dir}/.git/info/exclude`);
+      rmSync(`${dir}/.git/info/exclude`, { force: true });
       expect(await cases.expectIgnored(dir, ["linked", "a/linked"])).toEqual([]); // a .gitignore that is a link is none
       symlinkSync("lnk.target", `${dir}/lnk`);
       cases.puts(dir, { ".gitignore": "lnk/\n" });

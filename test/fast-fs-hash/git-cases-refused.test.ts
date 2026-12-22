@@ -758,7 +758,7 @@ describe("a damaged file", () => {
   it("of rules is left out from 100 MiB on, and ends what reads it where it is no .gitignore", async () => {
     const LIMIT = 100 * 1024 * 1024;
     const dir = cases.repo({ ".gitattributes": "a k=index\n", tracked: "" });
-    cases.puts(dir, { a: "", b: "" });
+    cases.puts(dir, { a: "", b: "", ".git/info/exclude": "" });
     const sized = async (name: string, text: string, size: number) => {
       const whole = readFileSync(`${dir}/${name}`);
       writeFileSync(`${dir}/${name}`, text);

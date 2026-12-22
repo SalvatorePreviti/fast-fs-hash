@@ -28,20 +28,21 @@ export default class RowsRunner extends TestRunner {
 }
 
 /** Takes out of `file` the rows its name does not ask for and the suites left with none; what then has nothing to run
- *  is skipped, its hooks too. */
+ *  is skipped, its hooks too. A suite with a `beforeAll` goes to one share whole: what that builds is built once. */
 export function keepShare(file: RunnerTestFile): void {
   const [, share, shares] = SHARE.exec(file.filepath) ?? [];
   if (shares === undefined) {
     return;
   }
-  let rows = 0;
+  let units = 0;
+  const kept = () => units++ % Number(shares) === Number(share);
   /** Whether `suite` stays: one with no task of its own does, as Vitest fails it. */
   const keep = (suite: RunnerTestSuite): boolean => {
     if (suite.tasks.length === 0) {
       return true;
     }
     suite.tasks = suite.tasks.filter((task) =>
-      task.type === "suite" ? keep(task) : rows++ % Number(shares) === Number(share),
+      task.type === "suite" && TestRunner.getSuiteHooks(task).beforeAll.length === 0 ? keep(task) : kept(),
     );
     if (runs(suite) && !suite.tasks.some(runs)) {
       suite.mode = "skip";

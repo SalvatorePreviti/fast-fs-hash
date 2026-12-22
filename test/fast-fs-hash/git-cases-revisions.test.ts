@@ -188,10 +188,10 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
 
   it("are none for a short id of several objects, but the one core.disambiguate asks for", async () => {
     const dir = cases.repo(FILES, ...init);
-    for (let i = 0; i < 2500; ++i) {
-      writeFileSync(`${dir}/b${i}`, `${i}\n`);
-    }
-    cases.git(dir, "add", "-A");
+    cases.blobs(
+      dir,
+      Array.from({ length: 2500 }, (_, i) => `${i}\n`),
+    );
     const commits = Array.from({ length: 500 }, (_, i) =>
       ["commit refs/heads/more", `committer a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
     );

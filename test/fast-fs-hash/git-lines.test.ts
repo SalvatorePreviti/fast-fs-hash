@@ -222,20 +222,18 @@ const cases = new GitCases("git-lines");
 /** What git tells of each pair, read by one git for the counts and one for the hunks. */
 function gits(pairs: readonly (readonly [Text, Text])[]): Told[] {
   const repo = cases.init();
-  const put = (side: 0 | 1): string => {
-    cases.puts(repo, Object.fromEntries(pairs.map((pair, i) => [String(i), pair[side]])));
-    return cases.commit(repo);
-  };
-  const from = put(0);
-  const to = put(1);
+  const [from, to] = cases.trees(
+    repo,
+    ([0, 1] as const).map((side) => Object.fromEntries(pairs.map((pair, i) => [String(i), pair[side]]))),
+  );
   const counts = new Map<string, readonly [added: string, removed: string]>();
-  for (const line of cases.git(repo, "diff", "--no-renames", "--numstat", from, to).split("\n")) {
+  for (const line of cases.git(repo, "diff", "--no-renames", "--numstat", from!, to!).split("\n")) {
     const [added, removed, name] = line.split("\t");
     counts.set(name!, [added!, removed!]);
   }
   const hunks = new Map<string, string>();
   let name = "";
-  for (const line of cases.git(repo, "diff", "--no-renames", "-U0", from, to).split("\n")) {
+  for (const line of cases.git(repo, "diff", "--no-renames", "-U0", from!, to!).split("\n")) {
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (hunk !== null) {
       hunks.set(name, `${hunks.get(name) ?? ""}${hunk[1]} ${hunk[2] ?? 1} ${hunk[3]} ${hunk[4] ?? 1}\n`);
