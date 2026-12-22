@@ -21,6 +21,7 @@ npm install fast-fs-hash
 
 ```text
 packages/fast-fs-hash/           the hashing library (C++ addon + TypeScript)
+packages/typedoc/                TypeDoc for `npm run docs`, with the TypeScript 6 it needs
 npm/                             10 platform-specific binary packages for the addon
 test/fast-fs-hash/               tests for the library
 scripts/                         build, release and maintenance tooling

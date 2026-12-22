@@ -175,7 +175,7 @@ jobs:
       - uses: actions/setup-node@v7
         if: ${{ !matrix.use-docker }}
         with:
-          node-version: "22.21"
+          node-version: "22.24.0"
           cache: npm
 
       - name: Install dependencies
@@ -216,7 +216,7 @@ jobs:
         if: ${{ matrix.can-test-rosetta }}
         uses: actions/setup-node@v7
         with:
-          node-version: "22.21"
+          node-version: "22.24.0"
           architecture: x64
 
       - name: Reinstall deps for x64 Node
