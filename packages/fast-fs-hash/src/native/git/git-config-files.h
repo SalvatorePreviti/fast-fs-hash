@@ -106,7 +106,7 @@ namespace fast_fs_hash {
     std::string developerDir;  // DEVELOPER_DIR
     std::string pwd;  // PWD
     std::optional<std::string> configFile;  // GIT_CONFIG, which git config alone reads
-    std::optional<std::string> refStorage;  // GIT_REFERENCE_BACKEND
+    std::optional<std::string> refStorage;  // GIT_REF_STORAGE_FORMAT, else GIT_REFERENCE_BACKEND
     std::string ceilings;  // GIT_CEILING_DIRECTORIES (git_ceiling_)
     // The repository the environment names (GitRepository), each none where its variable is not set.
     std::optional<std::string> gitDir;  // GIT_DIR
@@ -386,6 +386,7 @@ namespace fast_fs_hash {
     bool fileMode = true;  // core.fileMode: the executable bit is compared
     bool trustCtime = true;  // core.trustctime
     bool checkStatMinimal = false;  // core.checkStat minimal: mtime seconds, size and mode only
+    bool useNanosec = false;  // core.useNanosec (git 2.98): the nanoseconds of the times count too
     bool symlinks = true;  // core.symlinks
     int8_t autocrlf = -1;  // core.autocrlf: -1 unset, 0 false, 1 true or input
     bool precomposeUnicode = false;  // core.precomposeUnicode
@@ -644,7 +645,7 @@ namespace fast_fs_hash {
       }
       if (key == "extensions.objectstorage") {
         this->needsVersion1 = true;
-        return isOneOf({"files"});  // git's development branch: today's layout, its only one
+        return isOneOf({"files", "files://"});  // git 2.98; one that names a folder is left to git
       }
       if (key == "extensions.compatobjectformat") {
         this->needsVersion1 = true;
@@ -966,6 +967,30 @@ namespace fast_fs_hash {
     return watch_git_match(pattern, branch.c_str());
   }
 
+  /** git-config(1)'s `hostname:` condition (git 2.98), as git's include_by_hostname: this machine's name, as the system
+   *  gives it, matched whole. */
+  inline bool git_include_by_hostname_(std::string_view pattern) {
+#ifdef _WIN32
+    char host[MAX_COMPUTERNAME_LENGTH + 257];
+    DWORD size = sizeof(host);
+    if (!GetComputerNameExA(ComputerNameDnsHostname, host, &size)) {
+      return false;
+    }
+#else
+#  ifdef HOST_NAME_MAX
+    char host[HOST_NAME_MAX + 1];
+#  else
+    char host[257];
+#  endif
+    if (gethostname(host, sizeof(host)) != 0) {
+      return false;
+    }
+    host[sizeof(host) - 1] = '\0';
+#endif
+    std::string norm;
+    return IgnorePattern::normalize(pattern, norm, false) && ::wildmatch(norm.c_str(), host, 0) == WM_MATCH;
+  }
+
   /** Whether an `includeIf` section's condition holds for `scope`, one git does not know never; what it asks of the
    *  disk goes to `reads`. */
   inline bool git_include_condition_(
@@ -983,6 +1008,9 @@ namespace fast_fs_hash {
       return std::ranges::any_of(*scope.remoteUrls, [pattern](const std::string & url) {
         return watch_git_match(pattern, url.c_str());
       });
+    }
+    if (condition.starts_with("hostname:")) {
+      return git_include_by_hostname_(std::string_view(condition).substr(9));
     }
     if (condition.starts_with("onbranch:")) {
       return git_include_by_branch_(condition.substr(9), reads, scope);
@@ -1099,6 +1127,8 @@ namespace fast_fs_hash {
         this->config_.fileMode = truth();
       } else if (this->section_ == Section::CORE && key == "trustctime") {
         this->config_.trustCtime = truth();
+      } else if (this->section_ == Section::CORE && key == "usenanosec") {
+        this->config_.useNanosec = truth();
       } else if (this->section_ == Section::CORE && key == "checkstat" && !bare) {
         this->config_.checkStatMinimal = git_config_is_word_(value, "minimal");
       } else if (this->section_ == Section::CORE && key == "symlinks") {
@@ -1140,8 +1170,8 @@ namespace fast_fs_hash {
       } else if (this->section_ == Section::EXTENSIONS && key == "worktreeconfig") {
         this->config_.worktreeConfig = truth();
       } else if (this->section_ == Section::REMOTE && key == "url" && this->scope_.collectUrls != nullptr) {
-        if ((bare || this->scope_.inIncludeIf) && this->scope_.refuse()) {
-          return false;  // git fails on either
+        if (this->scope_.inIncludeIf && this->scope_.refuse()) {
+          return false;  // git fails on one
         }
         if (!bare) {
           this->scope_.collectUrls->push_back(std::move(value));

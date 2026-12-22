@@ -2,7 +2,7 @@
  * Benchmark runner wrapper.
  *
  * - Sets NO_COLOR=1 when stdout is not a TTY (e.g. Claude Code, CI pipes).
- * - Writes a timestamped JSON report to /tmp/fast-fs-hash-bench/ after each run.
+ * - Writes a timestamped JSON report into REPORT_DIR after each run.
  * - Passes all extra arguments through to `vitest bench`.
  *
  *   node scripts/run-bench.js                                  fast-fs-hash
@@ -16,7 +16,7 @@ import { resolve } from "node:path";
 
 import { benchArgs, benchJsonPath, getPackage, PACKAGE_NAMES, ROOT_DIR } from "./lib/utils.js";
 
-const REPORT_DIR = "/tmp/fast-fs-hash-bench";
+const REPORT_DIR = "/tmp/fast-fs-hash-bench.noindex";
 
 // Disable colors when stdout is not a TTY (pipes, CI, Claude Code).
 if (!process.stdout.isTTY) {

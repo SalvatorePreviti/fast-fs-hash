@@ -295,16 +295,25 @@ namespace fast_fs_hash {
       this->undecided_ = this->asked_;
       const size_t top = watch_below_len(this->top_);
       const size_t name = path.rfind('/') + 1;
+      if (name != this->chainOf_.size() || !path.starts_with(this->chainOf_)) {
+        this->chainOf_.assign(path, 0, name);
+        this->chain_.clear();
+      }
       if (this->decide_(this->info_, path, top, name)) {
         return true;
       }
-      for (size_t base = name;; base = path.rfind('/', base - 2) + 1) {
-        const auto [file, added] = this->folder_(path, base);
+      size_t base = name;
+      for (size_t i = 0;; base = path.rfind('/', base - 2) + 1, ++i) {
+        if (i == this->chain_.size()) {
+          const auto [found, added] = this->folder_(path, base);
+          if (added && !found.onlyGit) {
+            this->parse_(found);
+          }
+          this->chain_.push_back(&found);
+        }
+        const GitAttributeFile & file = *this->chain_[i];
         if (file.onlyGit) {
           return false;
-        }
-        if (added) {
-          this->parse_(file);
         }
         if (this->decide_(file, path, base, name)) {
           return true;
@@ -456,6 +465,8 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, GitAttributeFile> folders_;  // by path
     GitAttributeTree source_;  // the tree the folders' files are read from, if one is named
     std::string key_;
+    std::string chainOf_;  // the folder last asked in, its `/` kept
+    std::vector<const GitAttributeFile *> chain_;  // its file and those above it, as far as a path in it went
     std::unordered_map<std::string, size_t> slotOf_;  // by name
     std::vector<Slot> slots_;
     std::vector<GitAttributeSet> pending_;  // apply_'s
@@ -481,6 +492,9 @@ namespace fast_fs_hash {
     std::string_view encoding;  // the one it is decoded from, valid while the GitConversions lives; empty: none
     GitLineEnds lines = GitLineEnds::KEPT;
     bool ident = false;  // `$Id: …$` becomes `$Id$`
+
+    /** Whether git may change the bytes, as its would_convert_to_git: by what is set, whatever they are. */
+    bool converts() const noexcept { return this->driven || !this->linesOnly() || this->lines != GitLineEnds::KEPT; }
 
     /** Whether at most its line ends change. */
     bool linesOnly() const noexcept {

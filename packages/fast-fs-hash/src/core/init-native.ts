@@ -94,7 +94,8 @@ export interface NativeGitRareEnv {
   commonDir: string | undefined;
   /** GIT_CONFIG, the file `git config` lists alone. */
   configFile: string | undefined;
-  /** GIT_REFERENCE_BACKEND, the format of the refs and the folder they are in. */
+  /** GIT_REF_STORAGE_FORMAT, else GIT_REFERENCE_BACKEND, its name before git 2.98: the format of the refs and the
+   *  folder they are in. */
   refStorage: string | undefined;
   /** GIT_OBJECT_DIRECTORY. */
   objects: string | undefined;

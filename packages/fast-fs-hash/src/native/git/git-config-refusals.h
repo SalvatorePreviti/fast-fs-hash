@@ -120,7 +120,7 @@ namespace fast_fs_hash {
   inline constexpr GitConfigRefusal GIT_CONFIG_REFUSALS[] = {
     {"core.",
      "filemode trustctime quotepath symlinks bare ignorestat fsyncobjectfiles lockfilepid sparsecheckout "
-     "sparsecheckoutcone precomposeunicode protecthfs protectntfs",
+     "sparsecheckoutcone precomposeunicode protecthfs protectntfs usenanosec",
      GIT_READS_DEFAULT,
      GitValueKind::BOOL},
     {"core.", "ignorecase", GIT_READS_DEFAULT, GitValueKind::BOOL},
@@ -147,7 +147,8 @@ namespace fast_fs_hash {
     {"advice.",
      "addembeddedrepo addemptypathspec addignoredfile ambiguousfetchrefspec amworkdir "
      "checkoutambiguousremotebranchname commitbeforemerge defaultbranchname detachedhead diverging "
-     "fetchremoteheadwarn fetchshowforcedupdates forcedeletebranch graftfiledeprecated ignoredhook implicitidentity "
+     "fetchremoteheadwarn fetchshowforcedupdates forcedeletebranch graftfiledeprecated historyupdaterefs ignoredhook "
+     "implicitidentity "
      "mergeconflict nestedtag objectnamewarning pushalreadyexists pushfetchfirst pushneedsforce pushnonffcurrent "
      "pushnonffmatching pushnonfastforward pushrefneedsupdate pushrepolookslikeref pushunqualifiedrefname "
      "pushupdaterejected rebasetodoerror refsyntax resetnorefresh resolveconflict rmhints sequencerinuse "
@@ -217,7 +218,8 @@ namespace fast_fs_hash {
     {"index.", "version", GIT_READS_SETTINGS, GitValueKind::INT},
     {"index.", "maxpathlen", GIT_READS_DEFAULT, GitValueKind::LENGTH},
     {"index.", "threads", GIT_READS_INDEX, GitValueKind::BOOL},
-    {"log.", "abbrevcommit follow mailmap showroot showsignature", GIT_READS_LOG, GitValueKind::BOOL},
+    {"log.", "abbrevcommit mailmap showroot showsignature", GIT_READS_LOG, GitValueKind::BOOL},
+    {"log.", "follow", GIT_READS_LOG, GitValueKind::BOOL, "merges"},
     {"log.", "date", GIT_READS_LOG, GitValueKind::DATE},
     {"log.",
      "diffmerges",
