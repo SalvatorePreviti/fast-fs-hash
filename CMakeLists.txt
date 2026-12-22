@@ -91,22 +91,30 @@ else()
 endif()
 message(STATUS "Target architecture: ${FSH_TARGET_ARCH}")
 
-# ccache, where installed and the caller names no launcher; its base folder makes another checkout's compile a hit.
+# ccache, where installed, its folder writable and no launcher named by the caller, for this machine's own architecture:
+# the base folder makes another checkout's release compile a hit, the check a new compiler behind macOS's cc a miss.
 set(FSH_LTO_CACHE_DIR "")
 if(NOT WIN32 AND FSH_TARGET_ARCH STREQUAL CMAKE_HOST_SYSTEM_PROCESSOR
    AND NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
     find_program(CCACHE ccache)
-    if(CCACHE)
-        set(CMAKE_C_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env "CCACHE_BASEDIR=${CMAKE_SOURCE_DIR}" "${CCACHE}")
-        set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_C_COMPILER_LAUNCHER})
+    execute_process(COMMAND "${CCACHE}" -p OUTPUT_VARIABLE FSH_CCACHE_CONFIG ERROR_QUIET)
+    if(FSH_CCACHE_CONFIG MATCHES "\\) cache_dir = ([^\n]+)")
+        set(FSH_LTO_CACHE_DIR "${CMAKE_MATCH_1}/thinlto")
+        # ccache fails the compile, and ld the link, that cannot write there.
         execute_process(
-            COMMAND "${CCACHE}" --get-config cache_dir
-            OUTPUT_VARIABLE FSH_CCACHE_DIR
-            OUTPUT_STRIP_TRAILING_WHITESPACE
+            COMMAND sh -c "mkdir -p \"$1\" && rm \"$(mktemp \"$1/XXXXXX\")\"" sh "${FSH_LTO_CACHE_DIR}"
+            RESULT_VARIABLE FSH_CACHE_CLOSED
             ERROR_QUIET
         )
-        if(FSH_CCACHE_DIR)
-            set(FSH_LTO_CACHE_DIR "${FSH_CCACHE_DIR}/thinlto")
+        if(FSH_CACHE_CLOSED)
+            set(FSH_LTO_CACHE_DIR "")
+        else()
+            set(CMAKE_C_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env "CCACHE_BASEDIR=${CMAKE_SOURCE_DIR}")
+            if(FSH_CCACHE_CONFIG MATCHES "\\(default\\) compiler_check")
+                list(APPEND CMAKE_C_COMPILER_LAUNCHER "CCACHE_COMPILERCHECK=%compiler% -v")
+            endif()
+            list(APPEND CMAKE_C_COMPILER_LAUNCHER "${CCACHE}")
+            set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_C_COMPILER_LAUNCHER})
         endif()
     endif()
 endif()
@@ -284,8 +292,8 @@ else()
             check_cxx_compiler_flag("-flto=thin" HAS_THIN_LTO)
             if(HAS_THIN_LTO)
                 set(FSH_LTO_FLAG -flto=thin)
-                # ld prunes the entries older than a week, and what goes past 1% of the free disk.
-                if(FSH_LTO_CACHE_DIR)
+                # ld prunes the entries older than a week, and what goes past 1% of the free disk. A comma splits LINKER:.
+                if(FSH_LTO_CACHE_DIR AND NOT FSH_LTO_CACHE_DIR MATCHES ",")
                     foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
                         target_link_options(${T} PRIVATE
                             "LINKER:-cache_path_lto,${FSH_LTO_CACHE_DIR}"
