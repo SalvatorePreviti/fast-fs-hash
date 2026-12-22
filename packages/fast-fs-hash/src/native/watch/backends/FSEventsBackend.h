@@ -63,6 +63,9 @@ namespace fast_fs_hash {
         const uint64_t parsed = std::strtoull(envMs, nullptr, 10);
         this->stallMs_ = parsed != 0 && parsed <= 3600000 ? parsed : this->stallMs_;  // a typo or 0 keeps the default
       }
+      if (const char * hold = ::getenv("FAST_FS_HASH_TEST_HOLD")) {
+        this->holdFile_ = hold;
+      }
       this->stallTimer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, this->queue_);
       if (this->stallTimer_ != nullptr) {
         dispatch_set_context(this->stallTimer_, this);

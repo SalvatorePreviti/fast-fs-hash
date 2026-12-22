@@ -1,4 +1,4 @@
-import { lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
@@ -479,6 +479,58 @@ for (const backend of WATCH_BACKENDS) {
         await w.flush();
 
         expect(netIn(root, batches).sort()).toEqual(["create e/x.txt", "delete d/x.txt"]);
+      },
+    );
+
+    // The fsevents backend reads on its own queue, held here between two reads of one batch (FAST_FS_HASH_TEST_HOLD); a
+    // loop backend reads between JS's calls, so nothing JS does comes between two.
+    it.runIf(backend === "default" && process.platform === "darwin").each([
+      { what: "folder", link: "the root", from: "d", to: "e", gone: "d/x.txt", made: "e/x.txt", root: "P" },
+      { what: "file", link: "the root", from: "a.txt", to: "b.txt", gone: "a.txt", made: "b.txt", root: "P" },
+      {
+        what: "folder",
+        link: "a link above the root",
+        from: "d",
+        to: "e",
+        gone: "d/x.txt",
+        made: "e/x.txt",
+        root: "P/r",
+      },
+    ])(
+      "reports both names of a $what renamed, $link away only between the reads of the two and made again unchanged",
+      async (c) => {
+        const base = freshDir();
+        const target = join(base, "T");
+        const link = join(base, "P");
+        const root = join(base, c.root);
+        const real = join(target, c.root.slice(2));
+        mkdirSync(join(real, "d"), { recursive: true });
+        writeFileSync(join(real, "d", "x.txt"), "1");
+        writeFileSync(join(real, "a.txt"), "1");
+        symlinkSync(target, link);
+        const hold = join(freshDir(), "hold");
+        process.env.FAST_FS_HASH_TEST_HOLD = hold;
+        let batches: WatchBatch[];
+        try {
+          batches = await startCollect(opts({ paths: [root] }));
+        } finally {
+          delete process.env.FAST_FS_HASH_TEST_HOLD;
+        }
+        const w = watchers[watchers.length - 1];
+
+        writeFileSync(hold, "");
+        renameSync(join(real, c.from), join(real, c.to));
+        try {
+          await waitFor(() => existsSync(`${hold}.held`)); // the old name read, the root there
+          rmSync(link);
+        } finally {
+          rmSync(`${hold}.held`, { force: true });
+        }
+        await waitFor(() => has(batches, join(root, c.gone), "delete")); // the new name's read is before it
+        symlinkSync(target, link);
+        await w.flush();
+
+        expect(netIn(root, batches), JSON.stringify(rawOf(batches))).toEqual([`create ${c.made}`, `delete ${c.gone}`]);
       },
     );
 
