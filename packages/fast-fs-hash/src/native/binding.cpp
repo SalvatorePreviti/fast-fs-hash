@@ -23,11 +23,7 @@
 #include "lease/lease-binding.h"
 #include "AddonData_impl.h"  // IWYU pragma: keep
 
-#if __has_include("fsh_build_id.h")
-#  include "fsh_build_id.h"  // IWYU pragma: keep (FSH_BUILD_ID)
-#else
-#  define FSH_BUILD_ID ""  // built without scripts/build-native.js: no id to check
-#endif
+#include "fsh_build_id.h"  // IWYU pragma: keep (FSH_BUILD_ID, written by scripts/build-native.js)
 
 #if defined(__x86_64__) || defined(_M_X64)
 #  include "core/cpu-isa.h"
