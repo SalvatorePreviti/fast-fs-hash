@@ -789,7 +789,8 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
 
   const FOUR = "ONE\nTWO\nTHREE\nFOUR\n";
   const TEN = Array.from({ length: 10 }, (_, i) => `LINE ${i}\n`).join("");
-  const longer = `${TEN.toLowerCase()}more\n`; // renamed from it, once in upper case
+  const lower = TEN.toLowerCase();
+  const longer = `${lower}more\n`; // renamed from it, once in upper case
 
   it.each<
     [
@@ -943,6 +944,12 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
       { a: [null, "N\n", longer], c: ["X\n", "X\n", null], d: [TEN, TEN, null] },
       { format: "name-status" },
       "A\0a\0A\0b\0D\0c\0D\0d\0",
+    ],
+    [
+      "scores a rename by the size its text had filtered",
+      { a: [null, "N\n", `${lower}${"ߐ".repeat(20)}\n`], c: ["X\n", "X\n", null], d: [lower, lower, null] },
+      { format: "name-status" },
+      "R053\0d\0a\0A\0b\0D\0c\0",
     ],
     [
       "gives up as it counts",

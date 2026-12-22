@@ -278,6 +278,21 @@ describe("GitRepository.changes with renames", () => {
     expect(await renamed(dir)).toBe("R  x/a2|x/a");
   });
 
+  it("scores files of each length up to 200 against one another as git, lines shared, cut and past 64 bytes", async () => {
+    const lines = ["}\n", "\n", "  return value;\n", `${"wide ".repeat(13)}\n`, `${"é".repeat(32)}\n`, "x".repeat(130)];
+    const long = Array.from({ length: 60 }, (_, i) => `${i * 7919}${lines[(i * i) % 7] ?? `own ${i}\n`}`).join("");
+    const lengths = Array.from({ length: 201 }, (_, i) => i);
+    const cut = (length: number) => Buffer.from(long).subarray(length * 3, length * 4);
+    const dir = cases.repo(Object.fromEntries(lengths.map((length) => [`old/${length}`, cut(length)])));
+    rmSync(`${dir}/old`, { recursive: true });
+    const edited = (length: number) => Buffer.concat([cut(length).subarray(length >> 3), Buffer.from(`${length}`)]);
+    cases.puts(dir, Object.fromEntries(lengths.map((length) => [`new/n${length}`, edited(length)])));
+    cases.commit(dir);
+    const says = await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", renames: true, format: "name-status" });
+    const scores = new Set(says!.match(/R\d{3}/g));
+    expect(scores.size, "scores").toBeGreaterThan(20);
+  });
+
   it("takes line ends for one another in a file its attributes make text", async () => {
     const dir = cases.repo({ a: text("a"), b: text("b"), ".gitattributes": "b2 -diff\n" });
     for (const name of ["a", "b"]) {

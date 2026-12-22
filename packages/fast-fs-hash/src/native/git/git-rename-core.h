@@ -8,10 +8,12 @@
 
 #include "core/NonCopyable.h"
 #include "git/git-config-files.h"
+#include "git/git-lines-core.h"
 #include "git/git-objects-core.h"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -200,6 +202,18 @@ namespace fast_fs_hash {
       uint32_t bytes;
     };
 
+    /** The bytes a source has in chunks of one hash. */
+    struct Posting {
+      uint32_t from;
+      uint32_t bytes;
+    };
+
+    /** The first source an added file is held against, and the file's size then. */
+    struct First {
+      uint32_t from = GitDiffRecord::NONE;
+      uint64_t size = 0;
+    };
+
     struct File {
       uint32_t record;
       bool regular;
@@ -213,7 +227,7 @@ namespace fast_fs_hash {
       std::string_view base;
       uint64_t size = 0;
       GitObject blob;  // where finding its size read it, until its spans are made
-      std::vector<Span> spans;  // by hash
+      std::vector<Span> spans;
     };
 
     struct Score {
@@ -354,17 +368,26 @@ namespace fast_fs_hash {
       if (pairs == 0 || (this->limit_ != 0 && pairs > uint64_t{this->limit_} * this->limit_)) {
         return true;
       }
+      std::vector<First> firsts(this->added_.size());
+      if (!this->readSimilar_(firsts)) {
+        return false;
+      }
       std::vector<Score> scores(this->added_.size() * KEPT);
+      std::vector<uint32_t> shared(this->sources_.size());
       for (uint32_t to = 0; to < this->added_.size(); ++to) {
+        File & added = this->added_[to];
+        const First first = firsts[to];
+        if (first.from != GitDiffRecord::NONE && !this->share_(added, shared)) {
+          return false;
+        }
         Score * const kept = scores.data() + (to * KEPT);
         for (uint32_t from = 0; from < this->sources_.size(); ++from) {
-          Score score{.from = from, .to = to, .sameName = this->sources_[from].base == this->added_[to].base};
-          File & added = this->added_[to];
-          if (!this->score_(this->sources_[from], added, GIT_SCORE_RENAME, score.score)) {
-            return false;
+          const File & source = this->sources_[from];
+          Score score{.from = from, .to = to, .sameName = source.base == added.base};
+          const uint64_t size = from <= first.from ? first.size : added.size;
+          if (source.regular && fits_(source.size, size, GIT_SCORE_RENAME)) {
+            score.score = static_cast<uint32_t>(uint64_t{shared[from]} * GIT_SCORE_MAX / std::max(source.size, size));
           }
-          added.dropped = true;  // git frees the texts of each pair it held against each other, however it ended
-          this->records_[added.record].likened = true;
           Score * worst = kept;
           for (size_t i = 1; i < KEPT; ++i) {
             worst = *worst < kept[i] ? kept + i : worst;
@@ -373,6 +396,8 @@ namespace fast_fs_hash {
             *worst = score;
           }
         }
+        added.dropped = true;  // git frees the texts of each pair it held against each other, however it ended
+        this->records_[added.record].likened = true;
       }
       for (const File & to : this->added_) {
         this->known_(to) = to.read;  // git then keeps none of them in memory, but what it found of those it read
@@ -393,6 +418,126 @@ namespace fast_fs_hash {
       return true;
     }
 
+    /** Whether two files of these sizes may share `least` of the larger one. */
+    static bool fits_(uint64_t one, uint64_t two, uint32_t least) noexcept {
+      const uint64_t most = std::max(one, two);
+      return most != 0 && most * (GIT_SCORE_MAX - least) >= (most - std::min(one, two)) * GIT_SCORE_MAX;
+    }
+
+    /** Finds each added file's first source of a size to share half with, and reads the sources that are one of any
+     *  added file, their chunks into postings_; false where only git can tell. */
+    bool readSimilar_(std::vector<First> & firsts) {
+      if (std::ranges::none_of(this->sources_, &File::regular) || std::ranges::none_of(this->added_, &File::regular)) {
+        return true;
+      }
+      if (this->unread_) {
+        return false;
+      }
+      for (std::vector<File> * const files : {&this->sources_, &this->added_}) {
+        for (File & file : *files) {
+          if (file.regular && !this->readSize_(file)) {
+            return false;
+          }
+        }
+      }
+      for (size_t to = 0; to < firsts.size(); ++to) {
+        File & added = this->added_[to];
+        if (!added.regular) {
+          continue;
+        }
+        First & first = firsts[to];
+        first.size = added.size;
+        const auto fit = std::ranges::find_if(this->sources_, [&](const File & source) {
+          return source.regular && fits_(source.size, added.size, GIT_SCORE_RENAME);
+        });
+        if (fit == this->sources_.end()) {
+          continue;
+        }
+        first.from = static_cast<uint32_t>(fit - this->sources_.begin());
+        if (this->records_[added.record].disk) {  // converted, it may be of another size for the sources after
+          if (first.from != 0) {  // held against those before, whatever their size
+            added.dropped = true;
+            this->records_[added.record].likened = true;
+          }
+          if (!this->read_(added)) {
+            return false;
+          }
+        }
+      }
+      for (uint32_t from = 0; from < this->sources_.size(); ++from) {
+        File & source = this->sources_[from];
+        for (size_t to = 0; source.regular && !source.read && to < firsts.size(); ++to) {
+          const First & first = firsts[to];
+          const uint64_t size = from <= first.from ? first.size : this->added_[to].size;
+          if (fits_(source.size, size, GIT_SCORE_RENAME) && !this->read_(source)) {
+            return false;
+          }
+        }
+      }
+      this->post_();
+      return true;
+    }
+
+    /** Moves the sources' spans into postings_, by hash, bytesOf_ from here on giving a hash its place in starts_. */
+    void post_() {
+      std::vector<uint32_t> & ids = this->bytesOf_;
+      std::vector<uint32_t> & starts = this->starts_;
+      starts.assign(1, 0);  // no hash has the id 0
+      for (const File & source : this->sources_) {
+        for (const Span & span : source.spans) {
+          uint32_t & id = ids[span.hash];
+          if (id == 0) {
+            id = static_cast<uint32_t>(starts.size());
+            starts.push_back(0);
+          }
+          ++starts[id];
+        }
+      }
+      std::partial_sum(starts.begin(), starts.end(), starts.begin());
+      starts.push_back(starts.back());
+      this->postings_.resize(starts.back());
+      for (size_t from = this->sources_.size(); from-- > 0;) {  // each id's end steps down to its start
+        for (const Span & span : std::exchange(this->sources_[from].spans, {})) {
+          this->postings_[--starts[ids[span.hash]]] = {.from = static_cast<uint32_t>(from), .bytes = span.bytes};
+        }
+      }
+      this->counted_.assign(starts.size(), 0);
+    }
+
+    /** The bytes `added` shares with each source into `shared`; false where only git can tell. */
+    bool share_(File & added, std::vector<uint32_t> & shared) {
+      std::ranges::fill(shared, 0U);
+      const uint32_t * const ids = this->bytesOf_.data();
+      uint32_t * const counted = this->counted_.data();
+      std::vector<uint32_t> & met = this->hashes_;
+      met.clear();
+      const auto tally = [&](uint32_t hash, uint32_t bytes) {
+        const uint32_t id = ids[hash];
+        if (id == 0) {
+          return;  // no source has it
+        }
+        if (counted[id] == 0) {
+          met.push_back(id);
+        }
+        counted[id] += bytes;
+      };
+      if (added.read) {
+        for (const Span & span : std::exchange(added.spans, {})) {
+          tally(span.hash, span.bytes);
+        }
+      } else if (!this->readChunks_(added, tally)) {
+        return false;
+      }
+      for (const uint32_t id : met) {
+        const uint32_t bytes = std::exchange(counted[id], 0U);
+        const Posting * const end = this->postings_.data() + this->starts_[id + 1];
+        for (const Posting * one = this->postings_.data() + this->starts_[id]; one != end; ++one) {
+          shared[one->from] += std::min(one->bytes, bytes);
+        }
+      }
+      return true;
+    }
+
     /** How much of the larger file the two share into `score`, 0 for two whose sizes alone keep them under `least`;
      *  false where only git can tell. */
     bool score_(File & from, File & to, uint32_t least, uint32_t & score) {
@@ -403,14 +548,15 @@ namespace fast_fs_hash {
       if (this->unread_ || !this->readSize_(from) || !this->readSize_(to)) {
         return false;
       }
-      const uint64_t most = std::max(from.size, to.size);
-      const uint64_t apart = most - std::min(from.size, to.size);
-      if (most == 0 || most * (GIT_SCORE_MAX - least) < apart * GIT_SCORE_MAX) {
+      if (!fits_(from.size, to.size, least)) {
         return true;
       }
+      const uint64_t most = std::max(from.size, to.size);
       if (!this->read_(from) || !this->read_(to)) {
         return false;
       }
+      std::ranges::sort(from.spans, {}, &Span::hash);
+      std::ranges::sort(to.spans, {}, &Span::hash);
       uint64_t shared = 0;
       const Span * one = from.spans.data();
       const Span * two = to.spans.data();
@@ -452,11 +598,36 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** The file's spans. */
+    /** The file's spans, in no order. */
     bool read_(File & file) {
-      if (file.read) [[likely]] {
+      if (file.read) {
         return true;
       }
+      if (this->bytesOf_.empty()) {
+        this->bytesOf_.resize(HASHES);
+      }
+      uint32_t * const bytesOf = this->bytesOf_.data();
+      std::vector<uint32_t> & hashes = this->hashes_;
+      hashes.clear();
+      const auto tally = [&](uint32_t hash, uint32_t bytes) {
+        if (bytesOf[hash] == 0) {
+          hashes.push_back(hash);
+        }
+        bytesOf[hash] += bytes;
+      };
+      if (!this->readChunks_(file, tally)) {
+        return false;
+      }
+      file.spans.reserve(hashes.size());
+      for (const uint32_t hash : hashes) {
+        file.spans.push_back({.hash = hash, .bytes = std::exchange(bytesOf[hash], 0U)});
+      }
+      return true;
+    }
+
+    /** Reads the file, each of its chunks to `tally`: its hash and how many bytes it has. */
+    template <typename Tally>
+    bool readChunks_(File & file, const Tally & tally) {
       GitObject blob = std::exchange(file.blob, GitObject());
       const GitDiffRecord & record = this->records_[file.record];
       const bool disk = record.disk && file.oid == record.to;
@@ -476,7 +647,8 @@ namespace fast_fs_hash {
         return false;
       }
       // git counts the bytes in an unsigned int
-      this->split_(blob.text().substr(0, static_cast<uint32_t>(blob.size)), text, file.spans);
+      const std::string_view content = blob.text().substr(0, static_cast<uint32_t>(blob.size));
+      text ? splitText_(content, tally) : split_(content, tally);
       return true;
     }
 
@@ -496,50 +668,105 @@ namespace fast_fs_hash {
       return known != Content::UNKNOWN;
     }
 
-    /** `content` cut at each LF and at 64 bytes, the bytes of each chunk counted under its hash. */
-    void split_(std::string_view content, bool text, std::vector<Span> & spans) {
-      static constexpr uint32_t HASHES = 107927;
-      static constexpr uint32_t CHUNK = 64;
-      if (this->bytesOf_.empty()) {
-        this->bytesOf_.resize(HASHES);
-      }
-      uint32_t * const bytesOf = this->bytesOf_.data();
-      std::vector<uint32_t> & hashes = this->hashes_;
-      hashes.clear();
-      uint32_t low = 0;
-      uint32_t high = 0;
-      uint32_t size = 0;
-      const auto * at = reinterpret_cast<const uint8_t *>(content.data());
-      const uint8_t * const end = at + content.size();
-      const auto close = [&] {
-        const uint32_t hash = (low + (high * 0x61U)) % HASHES;
-        if (bytesOf[hash] == 0) {
-          hashes.push_back(hash);
-        }
-        bytesOf[hash] += size;
-        low = 0;
-        high = 0;
-        size = 0;
+    static constexpr uint32_t HASHES = 107927;
+    static constexpr uint32_t CHUNK = 64;
+
+    /** git's hash of a chunk, from its state after the last byte: two words, the lower half the first. */
+    static uint32_t hashOf_(uint64_t state) noexcept {
+      return (static_cast<uint32_t>(state) + (static_cast<uint32_t>(state >> 32U) * 0x61U)) % HASHES;
+    }
+
+    static FSH_FORCE_INLINE uint64_t step_(uint64_t state, uint8_t byte) noexcept {
+      const uint64_t turned = std::rotl(state, 7);
+      return (turned & 0xFFFFFFFF00000000U) | (static_cast<uint32_t>(turned) + uint32_t{byte});
+    }
+
+    /** `content` cut after each LF and at 64 bytes, each chunk to `tally`, in no order: four are hashed at once, as a
+     *  byte waits for the one before it in its chunk alone. */
+    template <typename Tally>
+    static void split_(std::string_view content, const Tally & tally) {
+      struct Lane {
+        const char * at;
+        uint32_t left;
+        uint32_t size;
+        uint64_t state;
       };
-      while (at != end) {
-        const uint8_t byte = *at++;
-        if (text && byte == '\r' && at != end && *at == '\n') {
+      static constexpr size_t LANES = 4;
+      const char * at = content.data();
+      const char * const end = at + content.size();
+      const auto take = [&](Lane & lane) {
+        const size_t rest = static_cast<size_t>(end - at);
+        if (rest == 0) {
+          return false;
+        }
+        uint32_t size = CHUNK;
+        if (rest >= CHUNK) [[likely]] {
+          const uint64_t lf = git_lf_mask(at);
+          size = lf != 0 ? static_cast<uint32_t>(std::countr_zero(lf)) + 1 : CHUNK;
+        } else {
+          const auto * const lf = static_cast<const char *>(std::memchr(at, '\n', rest));
+          size = static_cast<uint32_t>(lf != nullptr ? lf + 1 - at : end - at);
+        }
+        lane = {.at = at, .left = size, .size = size, .state = 0};
+        at += size;
+        return true;
+      };
+      Lane lanes[LANES];
+      size_t live = 0;
+      while (live < LANES && take(lanes[live])) {
+        ++live;
+      }
+      while (live == LANES) {
+        auto [a, b, c, d] = lanes;
+        const uint32_t run = std::min({a.left, b.left, c.left, d.left});
+        for (uint32_t i = 0; i < run; ++i) {
+          a.state = step_(a.state, static_cast<uint8_t>(a.at[i]));
+          b.state = step_(b.state, static_cast<uint8_t>(b.at[i]));
+          c.state = step_(c.state, static_cast<uint8_t>(c.at[i]));
+          d.state = step_(d.state, static_cast<uint8_t>(d.at[i]));
+        }
+        size_t next = 0;
+        for (Lane lane : {a, b, c, d}) {
+          lane.at += run;
+          lane.left -= run;
+          if (lane.left == 0) {
+            tally(hashOf_(lane.state), lane.size);
+            if (!take(lane)) {
+              continue;
+            }
+          }
+          lanes[next++] = lane;
+        }
+        live = next;
+      }
+      for (size_t i = 0; i < live; ++i) {
+        Lane & lane = lanes[i];
+        for (const char * const stop = lane.at + lane.left; lane.at != stop; ++lane.at) {
+          lane.state = step_(lane.state, static_cast<uint8_t>(*lane.at));
+        }
+        tally(hashOf_(lane.state), lane.size);
+      }
+    }
+
+    /** split_ of a text whose CRLFs count as LFs: a chunk's 64 bytes are those left. */
+    template <typename Tally>
+    static void splitText_(std::string_view content, const Tally & tally) {
+      uint64_t state = 0;
+      uint32_t size = 0;
+      for (size_t at = 0; at < content.size(); ++at) {
+        const char byte = content[at];
+        if (byte == '\r' && at + 1 < content.size() && content[at + 1] == '\n') {
           continue;
         }
-        const uint32_t before = low;
-        low = ((low << 7U) ^ (high >> 25U)) + byte;
-        high = (high << 7U) ^ (before >> 25U);
+        state = step_(state, static_cast<uint8_t>(byte));
         if (++size == CHUNK || byte == '\n') {
-          close();
+          tally(hashOf_(state), size);
+          state = 0;
+          size = 0;
         }
       }
       if (size != 0) {
-        close();
-      }
-      std::ranges::sort(hashes);
-      spans.reserve(hashes.size());
-      for (const uint32_t hash : hashes) {
-        spans.push_back({.hash = hash, .bytes = std::exchange(bytesOf[hash], 0U)});
+        tally(hashOf_(state), size);
       }
     }
 
@@ -556,8 +783,11 @@ namespace fast_fs_hash {
     std::vector<Content> contentOf_;  // each record's, once one must tell
     std::vector<File> sources_;
     std::vector<File> added_;
-    std::vector<uint32_t> bytesOf_;
+    std::vector<uint32_t> bytesOf_;  // by hash, zeros between files; once post_() ran, each hash's id, 0 for none
     std::vector<uint32_t> hashes_;
+    std::vector<Posting> postings_;  // by id
+    std::vector<uint32_t> starts_;  // by id: where its postings start, and where the last ones end
+    std::vector<uint32_t> counted_;  // by id: an added file's bytes, zeros between files
   };
 
 }  // namespace fast_fs_hash
