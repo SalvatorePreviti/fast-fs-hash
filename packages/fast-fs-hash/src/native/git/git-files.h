@@ -1028,9 +1028,6 @@ namespace fast_fs_hash {
     return git_entry_kind_(path) == GitEntryKind::FILE && !git_stamp_(path, true).present;
   }
 
-  /** Files read, each with its stamp as read, in reading order. */
-  using GitStampedFiles = std::vector<std::pair<std::string, GitFileStamp>>;
-
   /** What the disk was asked, each question with its answer. What is kept between calls asks through one of these all
    * it rests on: hold() then leaves none out. */
   class GitReads {
@@ -1143,14 +1140,17 @@ namespace fast_fs_hash {
       this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp = stamp;
     }
 
-    /** Adds the files asked for to `out`, in order, as git_stamp_ stamps them, or git_stat_stamp_ what stat() found no
-     *  regular file. */
-    void addFiles(GitStampedFiles & out) const {
-      for (const Asked & asked : this->asked_) {
-        if (asked.question == Question::FILE || asked.question == Question::ENTRY || asked.question == Question::STAT) {
-          out.emplace_back(asked.path, asked.stamp.folder() ? GitFileStamp() : asked.stamp);
+    /** same() of the files read alone, those found absent too. */
+    bool sameFiles() const {
+      return std::ranges::all_of(this->asked_, [](const Asked & asked) {
+        if (asked.question != Question::FILE && asked.question != Question::STAT) {
+          return true;
         }
-      }
+        GitFileStamp stamp;
+        std::string text;
+        answerNow_(asked.question, asked.path, stamp, text);
+        return asked.stamp.holds(stamp);
+      });
     }
 
    private:

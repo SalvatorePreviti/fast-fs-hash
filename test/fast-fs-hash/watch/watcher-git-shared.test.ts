@@ -450,8 +450,12 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     put(`${dir}/ign`, "*.one\n");
     const w = await watching({ paths: [dir] });
     const repository = keeping(dir);
+    const checking = new GitRepository({ root: dir, env: { ...GIT_ENV, TZ: "UTC-3" } }); // keeps its own answers
+    onTestFinished(() => checking.dispose());
+    expect(checking.isIgnoredSync([`${dir}/x.one`])).toEqual([false]);
     expect(repository.isIgnoredSync([`${dir}/x.one`])).toEqual([false]);
     git(dir, "config", "core.excludesFile", `${dir}/ign`);
+    expect(checking.isIgnoredSync([`${dir}/x.one`]), "one that checks").toEqual([true]);
     await expect.poll(() => w.isIgnored(`${dir}/x.one`)).toBe(true);
     expect(repository.isIgnoredSync([`${dir}/x.one`])).toEqual([false]);
   });
@@ -566,16 +570,20 @@ describe("the memory a Watcher tells JS of", () => {
   const near = (got: number, wanted: number, what: string) =>
     expect(Math.abs(got - wanted), what).toBeLessThan(LINES * 20);
 
-  it("is its ignore records, once with a repository on the tree, given back at close", async () => {
+  it.each([
+    ["ignore records", "sub/.gitignore", "", true],
+    ["config", ".git/config", "[a]\n", false],
+  ])("is its %s, once with a repository on the tree, given back at close", async (_, file, head, ignored) => {
     const dir = repo();
-    put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    put(`${dir}/sub/f.txt`, "f");
+    put(`${dir}/${file}`, head + Array.from({ length: LINES }, (__, i) => `name${i}\n`).join(""));
     await sleep(100); // older than its first read by more than a tick, so that its stamp tells it unchanged
     const before = await external();
     const w = await watching({ paths: [dir] });
     const one = await external();
     expect(one - before, "told").toBeGreaterThan(LINES * 40);
     const repository = new GitRepository({ root: dir, env: GIT_ENV });
-    expect(repository.isIgnoredSync([`${dir}/sub/name7`])).toEqual([true]);
+    expect(repository.isIgnoredSync([`${dir}/sub/name7`])).toEqual([ignored]);
     near(await external(), one, "one copy with the repository's");
     const second = await watching({ paths: [dir] });
     near(await external(), one, "one copy with another watcher's");
