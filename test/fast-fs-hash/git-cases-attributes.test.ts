@@ -68,10 +68,13 @@ const RULES: Readonly<Record<string, Rules>> = {
 
 describe("GitRepository.attribute", () => {
   it("reads every odd line of a .gitattributes as git check-attr does", async () => {
-    const dir = cases.init();
-    const folders = Object.keys(RULES).map((_, i) => `s${i}`);
-    const rules = Object.values(RULES);
-    cases.puts(dir, Object.fromEntries(rules.map(([text], i) => [`${folders[i]}/.gitattributes`, text])));
+    const { dir, folders, rules } = cases.kept(() => {
+      const dir = cases.init();
+      const folders = Object.keys(RULES).map((_, i) => `s${i}`);
+      const rules = Object.values(RULES);
+      cases.puts(dir, Object.fromEntries(rules.map(([text], i) => [`${folders[i]}/.gitattributes`, text])));
+      return { dir, folders, rules };
+    });
     const paths = rules.flatMap(([, names], i) => names.map((name) => `${folders[i]}/${name}`));
     const states = await cases.expectAttributes(dir, paths, "k");
     await cases.expectAttributes(dir, paths, "j");
@@ -116,7 +119,7 @@ describe("GitRepository.attribute", () => {
       "o mac k=own",
       "p k=own mac",
     ].join("\n");
-    const dir = cases.repo({ ".gitattributes": `${text}\n` });
+    const dir = cases.keptRepo({ ".gitattributes": `${text}\n` });
     const paths = ["x", "y", "z", "d", "e", "u", "v", "w", "t", "o", "p", "[attr]q", "a", "b"];
     for (const name of ["k", "j", "m0", `m${depth}`, "me", "r1", "mac"]) {
       const states = await cases.expectAttributes(dir, paths, name);
@@ -127,8 +130,9 @@ describe("GitRepository.attribute", () => {
   });
 
   it("takes a path ending in `/.` or `/..` for the folder it leads to, as with a `/`", async () => {
-    const dir = cases.repo({ ".gitattributes": "* k=name\nall/ k=folder\n" });
-    cases.puts(dir, { "all/b/f": "" });
+    const dir = cases.keptRepo({ ".gitattributes": "* k=name\nall/ k=folder\n" }, (dir) =>
+      cases.puts(dir, { "all/b/f": "" }),
+    );
     expect(await cases.expectAttributes(dir, ["all", "all/", "all/.", "all/b/..", "all/b/../."])).toEqual({
       all: "name",
       "all/": "folder",
@@ -219,15 +223,18 @@ describe("GitRepository.attribute", () => {
   });
 
   it("answers by the repository asked, its own rules alone in one nested, and from a folder below the top", async () => {
-    const dir = cases.init();
-    cases.puts(dir, {
-      ".gitattributes": "/a/x k=1\nx j=1\n* o=outer\n",
-      "a/.gitattributes": "/b/x k=2\n",
-      "a/b/.gitattributes": "y k=3\n",
-      "in/.gitattributes": "x k=inner\n",
+    const dir = cases.kept(() => {
+      const dir = cases.init();
+      cases.puts(dir, {
+        ".gitattributes": "/a/x k=1\nx j=1\n* o=outer\n",
+        "a/.gitattributes": "/b/x k=2\n",
+        "a/b/.gitattributes": "y k=3\n",
+        "in/.gitattributes": "x k=inner\n",
+      });
+      cases.git(dir, "init", "-q", "in");
+      writeFileSync(`${dir}/in/.git/info/attributes`, "y k=info\n");
+      return dir;
     });
-    cases.git(dir, "init", "-q", "in");
-    writeFileSync(`${dir}/in/.git/info/attributes`, "y k=info\n");
     expect(await cases.expectAttributes(`${dir}/a`, ["x", "b/x", "b/y"])).toEqual({ x: "1", "b/x": "2", "b/y": "3" });
     expect(await cases.expectAttributes(`${dir}/a/b`, ["x", "y"], "o")).toEqual({ x: "outer", y: "outer" });
     expect(await cases.expectAttributes(`${dir}/in`, ["x", "y", "z"])).toEqual({

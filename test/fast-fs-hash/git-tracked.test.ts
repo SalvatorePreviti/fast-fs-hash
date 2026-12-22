@@ -19,6 +19,7 @@ import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
+import { keeper, madeIn } from "./_kept";
 import { runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -55,11 +56,12 @@ function answered(root: string, options: GitTrackedOptions & GitRepositoryOption
   return new GitRepository({ env: ENV, root, ...options }).trackedSync({ ...options })?.toString("latin1") ?? null;
 }
 
+const kept = keeper(import.meta.filename).kept;
 let seq = 0;
 
 /** A copy of the template `tree`. */
 function copy(): string {
-  const top = join(TMP_DIR, `w${seq++}`);
+  const top = join(madeIn(TMP_DIR), `w${seq++}`);
   cpSync(join(TMP_DIR, "tree"), top, { recursive: true });
   return top;
 }
@@ -133,11 +135,14 @@ describe("GitRepository.tracked", () => {
   });
 
   it("lists entries to add, skipped and assumed unchanged (version 3)", () => {
-    const top = copy();
-    writeFileSync(join(top, "later"), "");
-    git(top, ["add", "-N", "later"]);
-    git(top, ["update-index", "--skip-worktree", "a/run"]);
-    git(top, ["update-index", "--assume-unchanged", "top"]);
+    const top = kept(() => {
+      const top = copy();
+      writeFileSync(join(top, "later"), "");
+      git(top, ["add", "-N", "later"]);
+      git(top, ["update-index", "--skip-worktree", "a/run"]);
+      git(top, ["update-index", "--assume-unchanged", "top"]);
+      return top;
+    });
     expect(readFileSync(join(top, ".git", "index")).readUInt32BE(4)).toBe(3);
     const list = listed(top, { stage: true });
     expect(list).toContain("\tlater\0");
@@ -202,8 +207,11 @@ describe("GitRepository.tracked", () => {
   });
 
   it.each(["true", "false"])("finds a decomposed folder name as git does, core.precomposeUnicode %s", (compose) => {
-    const top = copy();
-    git(top, ["config", "core.precomposeUnicode", compose]);
+    const top = kept(() => {
+      const top = copy();
+      git(top, ["config", "core.precomposeUnicode", compose]);
+      return top;
+    });
     const folders = ["ét".normalize("NFD")];
     expect(answered(top, { folders })).toBe(listed(top, { folders }));
   });
@@ -246,7 +254,7 @@ describe("GitRepository.tracked", () => {
   });
 
   it("answers for the repository and the index the environment names", () => {
-    const top = copy();
+    const top = kept(() => copy());
     const other = join(TMP_DIR, "unborn");
     const index = join(top, ".git", "index");
     expect(answered(top, { env: { ...ENV, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other } })).toBe("");
@@ -260,8 +268,11 @@ describe("GitRepository.tracked", () => {
   const configure = (text: string) => (top: string) => appendFileSync(join(top, ".git", "config"), text);
 
   it("lists past an index extension git may skip", () => {
-    const top = copy();
-    addIndexExtension(join(top, ".git", "index"), "ZZZZ");
+    const top = kept(() => {
+      const top = copy();
+      addIndexExtension(join(top, ".git", "index"), "ZZZZ");
+      return top;
+    });
     expect(answered(top)).toBe(listed(top));
   });
 
@@ -312,8 +323,11 @@ describe("GitRepository.tracked", () => {
     ...untellable.map(([name, change, set]): (typeof cases)[0] => [`only git can tell: ${name}`, false, change, set]),
   ];
   it.each(cases)("answers null where %s", async (_name, fails, change, set = {}) => {
-    const top = copy();
-    change(top);
+    const top = kept(() => {
+      const top = copy();
+      change(top);
+      return top;
+    });
     if (fails) {
       expect(() => listed(top, set)).toThrow("exit 128:");
     }
@@ -331,8 +345,11 @@ describe("GitRepository.tracked", () => {
     ["an index cut short after its first entry", false, alter((index) => index.subarray(0, 12 + 72 + 20))],
   ];
   it.each(damaged)("throws GitRepositoryDamagedError where %s", async (_name, fails, change) => {
-    const top = copy();
-    change(top);
+    const top = kept(() => {
+      const top = copy();
+      change(top);
+      return top;
+    });
     if (fails) {
       expect(() => listed(top)).toThrow("exit 128:"); // git fails too
     }

@@ -30,6 +30,11 @@ npm run build:linux        # the addon on Linux, in Docker: run it before mergin
 npm run build:linux -- git-status watch/   # then those test files, by vitest's file filter
 ```
 
+Where [ccache](https://ccache.dev) is installed (macOS, Linux) and its folder writable, a release build for this machine's
+own architecture repeats no compile done before in any checkout with the same `node_modules`, nor on macOS the link's
+optimization, kept in `thinlto/` in ccache's folder. That build's addon is the same bytes either way;
+`CMAKE_C_COMPILER_LAUNCHER=env` in the environment turns both off on a fresh build folder (CMake 3.17 or later).
+
 ## Test
 
 ```bash

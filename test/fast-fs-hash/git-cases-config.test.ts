@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { relative } from "node:path";
+import { dirname, relative } from "node:path";
 
 import type { GitConfigEntry, GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -275,52 +275,55 @@ describe("GitRepository.config", () => {
   });
 
   it.skipIf(isWindows)("takes a condition on the git directory as git does, by each name a link gives it", async () => {
-    const top = cases.init();
-    const dir = `${top}/h/Pro.ject/w`;
-    mkdirSync(dir, { recursive: true });
-    renameSync(`${top}/.git`, `${dir}/.git`);
-    symlinkSync("h", `${top}/home-link`);
-    symlinkSync("Pro.ject/w", `${top}/h/tree-link`);
-    cases.git(dir, "commit", "-q", "--allow-empty", "-m", "c");
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${top}/linked`);
-    mkdirSync(`${top}/apart`);
-    symlinkSync(`${dir}/.git`, `${top}/apart/.git`);
-    const patterns = [
-      "Pro.ject/",
-      "Pro.ject/w/",
-      "Pro.ject/w/.git",
-      "Pro.ject/w",
-      "w/.git",
-      ".git",
-      ".git/",
-      "pro.ject/",
-      "~/",
-      "~/Pro.ject/",
-      "~/**/w/.git",
-      "~/*/w/.git",
-      "~/*/.git",
-      "~/tree-link/",
-      "~/Pro.ject/w/.git/",
-      "/**/w/.git",
-      "**/w/**",
-      "Pro?ject/",
-      "Pro[.]ject/",
-      "Pro.jec[a-z]/w/",
-      "*/.git",
-      "/",
-      "h/Pro.ject/**/.git",
-      `${top}/`,
-      `${top}/home-link/`,
-      `//${top}/`,
-      "worktrees/",
-      "worktrees/linked",
-      "**/linked",
-    ];
-    const rows = patterns.flatMap((pattern) => ["gitdir", "gitdir/i"].map((kind) => `${kind}:${pattern}`));
-    const conditions = rows.map((row, i) => `[includeIf "${row}"]\npath = ../in/${i}\n`);
-    cases.puts(top, {
-      ...Object.fromEntries(rows.map((row, i) => [`in/${i}`, `[hit]\nby = "${row}"\n`])),
-      "h/.gitconfig": conditions.join(""),
+    const { top, dir } = cases.kept(() => {
+      const top = cases.init();
+      const dir = `${top}/h/Pro.ject/w`;
+      mkdirSync(dir, { recursive: true });
+      renameSync(`${top}/.git`, `${dir}/.git`);
+      symlinkSync("h", `${top}/home-link`);
+      symlinkSync("Pro.ject/w", `${top}/h/tree-link`);
+      cases.git(dir, "commit", "-q", "--allow-empty", "-m", "c");
+      cases.git(dir, "worktree", "add", "-q", "--detach", `${top}/linked`);
+      mkdirSync(`${top}/apart`);
+      symlinkSync(`${dir}/.git`, `${top}/apart/.git`);
+      const patterns = [
+        "Pro.ject/",
+        "Pro.ject/w/",
+        "Pro.ject/w/.git",
+        "Pro.ject/w",
+        "w/.git",
+        ".git",
+        ".git/",
+        "pro.ject/",
+        "~/",
+        "~/Pro.ject/",
+        "~/**/w/.git",
+        "~/*/w/.git",
+        "~/*/.git",
+        "~/tree-link/",
+        "~/Pro.ject/w/.git/",
+        "/**/w/.git",
+        "**/w/**",
+        "Pro?ject/",
+        "Pro[.]ject/",
+        "Pro.jec[a-z]/w/",
+        "*/.git",
+        "/",
+        "h/Pro.ject/**/.git",
+        `${top}/`,
+        `${top}/home-link/`,
+        `//${top}/`,
+        "worktrees/",
+        "worktrees/linked",
+        "**/linked",
+      ];
+      const rows = patterns.flatMap((pattern) => ["gitdir", "gitdir/i"].map((kind) => `${kind}:${pattern}`));
+      const conditions = rows.map((row, i) => `[includeIf "${row}"]\npath = ../in/${i}\n`);
+      cases.puts(top, {
+        ...Object.fromEntries(rows.map((row, i) => [`in/${i}`, `[hit]\nby = "${row}"\n`])),
+        "h/.gitconfig": conditions.join(""),
+      });
+      return { top, dir };
     });
     for (const home of ["h", "home-link"]) {
       const env = { ...cases.env, HOME: `${top}/${home}` };
@@ -337,7 +340,7 @@ describe("GitRepository.config", () => {
 
     // Asked by the link, git knows its name by PWD alone
     const root = `${top}/h/tree-link`;
-    for (const PWD of [root, dir, cases.dir]) {
+    for (const PWD of [root, dir, dirname(top)]) {
       const hits = valuesOf(await expectConfig(root, { ...cases.env, HOME: `${top}/h`, PWD }), "hit.by");
       expect(hits).toContain("gitdir:Pro.ject/w/.git");
       expect(hits.includes("gitdir:~/tree-link/"), PWD).toBe(PWD === root && !isWindows);
@@ -456,21 +459,24 @@ describe("GitRepository.config", () => {
   });
 
   it("lists the files of the user, the repository and the work tree in git's order", async () => {
-    const dir = cases.repo({ f: "" });
-    const home = `${dir}-home`;
-    cases.puts(home, { ".gitconfig": "[o]\nf = home\n", "xdg/git/config": "[o]\nf = xdg\n" });
-    const env = { ...cases.env, HOME: home, XDG_CONFIG_HOME: `${home}/xdg` };
-    cases.git(dir, "config", "extensions.worktreeConfig", "true");
-    cases.git(dir, "config", "o.f", "local");
-    cases.git(dir, "config", "--worktree", "o.f", "main tree");
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
-    cases.git(`${dir}-l`, "config", "--worktree", "o.f", "linked");
+    const dir = cases.kept(() => {
+      const dir = cases.repo({ f: "" });
+      const home = `${dir}-home`;
+      cases.puts(home, { ".gitconfig": "[o]\nf = home\n", "xdg/git/config": "[o]\nf = xdg\n" });
+      cases.git(dir, "config", "extensions.worktreeConfig", "true");
+      cases.git(dir, "config", "o.f", "local");
+      cases.git(dir, "config", "--worktree", "o.f", "main tree");
+      cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
+      cases.git(`${dir}-l`, "config", "--worktree", "o.f", "linked");
+      return dir;
+    });
+    const env = { ...cases.env, HOME: `${dir}-home`, XDG_CONFIG_HOME: `${dir}-home/xdg` };
     expect(valuesOf(await expectConfig(dir, env), "o.f")).toEqual(["xdg", "home", "local", "main tree"]);
     expect(valuesOf(await expectConfig(`${dir}-l`, env), "o.f")).toEqual(["xdg", "home", "local", "linked"]);
   });
 
   it("takes the entries of GIT_CONFIG_COUNT as git does, odd in form or not", async () => {
-    const dir = cases.init();
+    const dir = cases.kept(() => cases.init());
     const keys: [key: string | undefined, value: string | undefined][] = [
       ["a.b", "v"],
       ["a.b", undefined],
@@ -572,7 +578,7 @@ describe("GitRepository.config", () => {
   });
 
   it("fails whole, as every git command, for what the environment may not say", async () => {
-    const dir = cases.init();
+    const dir = cases.kept(() => cases.init());
     const rows = [
       "include.path=in",
       "include.path=",
@@ -641,9 +647,10 @@ describe("GitRepository.config", () => {
   });
 
   it("takes core.bare from the environment for what info and the work trees tell, not for the work tree", async () => {
-    const dir = cases.repo({ f: "" });
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
-    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
+    const dir = cases.keptRepo({ f: "" }, (dir) => {
+      cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
+      cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
+    });
     const bares: string[][] = [];
     const entries = ["core.bare=true", "core.bare=false", "core.bare", "core.bare=0"];
     for (const root of [dir, `${dir}-l`, `${dir}-b`, `${dir}/.git`]) {
@@ -663,11 +670,12 @@ describe("GitRepository.config", () => {
   });
 
   it("takes onbranch: by an unborn branch below a branch's file, which git finds missing", async () => {
-    const dir = cases.repo({ a: "1\n" });
-    cases.git(dir, "branch", "a");
-    cases.git(dir, "symbolic-ref", "HEAD", "refs/heads/a/b"); // refs/heads/a is a file: a/b is no file below it
-    cases.puts(`${dir}/.git`, { "on-ab": "[on]\nab = 1\n" });
-    cases.git(dir, "config", "includeIf.onbranch:a/b.path", "on-ab");
+    const dir = cases.keptRepo({ a: "1\n" }, (dir) => {
+      cases.git(dir, "branch", "a");
+      cases.git(dir, "symbolic-ref", "HEAD", "refs/heads/a/b"); // refs/heads/a is a file: a/b is no file below it
+      cases.puts(`${dir}/.git`, { "on-ab": "[on]\nab = 1\n" });
+      cases.git(dir, "config", "includeIf.onbranch:a/b.path", "on-ab");
+    });
     const kept = cases.repository(dir);
     kept.configSync();
     const entries = await cases.configEntries(dir);
@@ -752,32 +760,35 @@ describe("GitRepository.config", () => {
   });
 
   it("takes gitdir: as git does where it starts in the git directory itself", async () => {
-    const dir = cases.repo({ f: "" });
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}/l`);
-    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}/b.git`);
-    const patterns = [
-      ".git",
-      ".git/",
-      ".git/*",
-      "**/.git/**",
-      "b.git/",
-      "b.git",
-      "l/",
-      "worktrees/l/",
-      "~",
-      "~/",
-      "/",
-    ].concat(
-      `${dir}/`,
-      `${dir}/.git`,
-      `${dir}/.git/`,
-      "~/.git/",
-      isWindows ? [] : ["~no such user/", "~no such user/.git"],
-    );
-    const rows = patterns.flatMap((pattern) => ["gitdir", "gitdir/i"].map((kind) => `${kind}:${pattern}`));
-    cases.puts(dir, Object.fromEntries(rows.map((row, i) => [`in/${i}`, `[hit]\nby = "${row}"\n`])));
-    const global = `${dir}/global`;
-    cases.puts(dir, { global: rows.map((row, i) => `[includeIf "${row}"]\npath = in/${i}\n`).join("") });
+    const { dir, global } = cases.kept(() => {
+      const dir = cases.repo({ f: "" });
+      cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}/l`);
+      cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}/b.git`);
+      const patterns = [
+        ".git",
+        ".git/",
+        ".git/*",
+        "**/.git/**",
+        "b.git/",
+        "b.git",
+        "l/",
+        "worktrees/l/",
+        "~",
+        "~/",
+        "/",
+      ].concat(
+        `${dir}/`,
+        `${dir}/.git`,
+        `${dir}/.git/`,
+        "~/.git/",
+        isWindows ? [] : ["~no such user/", "~no such user/.git"],
+      );
+      const rows = patterns.flatMap((pattern) => ["gitdir", "gitdir/i"].map((kind) => `${kind}:${pattern}`));
+      cases.puts(dir, Object.fromEntries(rows.map((row, i) => [`in/${i}`, `[hit]\nby = "${row}"\n`])));
+      const global = `${dir}/global`;
+      cases.puts(dir, { global: rows.map((row, i) => `[includeIf "${row}"]\npath = in/${i}\n`).join("") });
+      return { dir, global };
+    });
     const roots = ["", "/.git", "/b.git", "/b.git/refs", "/.git/refs", "/.git/worktrees/l", "/l"];
     const hits = new Map<string, (string | null)[]>();
     for (const home of [dir, `${dir}/.git`]) {
@@ -834,9 +845,10 @@ describe("GitRepository.config", () => {
   });
 
   it("answers nothing where core.worktree leads to no folder, but in a linked work tree", async () => {
-    const dir = cases.repo({ f: "" });
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
-    cases.git(dir, "config", "core.worktree", "../none");
+    const dir = cases.keptRepo({ f: "" }, (dir) => {
+      cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
+      cases.git(dir, "config", "core.worktree", "../none");
+    });
     for (const [root, fails] of [
       [dir, true],
       [`${dir}/.git`, true],

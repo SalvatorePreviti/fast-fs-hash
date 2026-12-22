@@ -289,33 +289,36 @@ describe("GitRepository and what git converts", () => {
   });
 
   it("leaves a file as it is under a filter that names no command", async () => {
-    const root = cases.init();
-    const filters: Readonly<Record<string, readonly string[]>> = {
-      none: [],
-      smudge: ["smudge=tr A-Z a-z"],
-      empty: ["clean="],
-      hidden: ["process=", "clean=tr a-z A-Z"],
-      "with.dot": ["required=false"],
-    };
-    const names = Object.keys(filters);
-    for (const [name, entries] of Object.entries(filters)) {
-      for (const entry of entries) {
-        const at = entry.indexOf("=");
-        cases.git(root, "config", `filter.${name}.${entry.slice(0, at)}`, entry.slice(at + 1));
+    const { root, all } = cases.kept(() => {
+      const root = cases.init();
+      const filters: Readonly<Record<string, readonly string[]>> = {
+        none: [],
+        smudge: ["smudge=tr A-Z a-z"],
+        empty: ["clean="],
+        hidden: ["process=", "clean=tr a-z A-Z"],
+        "with.dot": ["required=false"],
+      };
+      const names = Object.keys(filters);
+      for (const [name, entries] of Object.entries(filters)) {
+        for (const entry of entries) {
+          const at = entry.indexOf("=");
+          cases.git(root, "config", `filter.${name}.${entry.slice(0, at)}`, entry.slice(at + 1));
+        }
       }
-    }
-    cases.puts(root, {
-      ".gitattributes": `${names.map((name) => `${name}-* filter=${name}\n`).join("")}on-* filter\noff-* -filter\n`,
+      cases.puts(root, {
+        ".gitattributes": `${names.map((name) => `${name}-* filter=${name}\n`).join("")}on-* filter\noff-* -filter\n`,
+      });
+      const all = [...names, "on", "off"];
+      cases.stage(
+        root,
+        all.flatMap((name): [string, string, string][] => [
+          [`${name}-same`, "abc\n", "abc\n"],
+          [`${name}-moved`, "abc\n", "abd\n"],
+          [`${name}-up`, "ABC\n", "abc\n"],
+        ]),
+      );
+      return { root, all };
     });
-    const all = [...names, "on", "off"];
-    cases.stage(
-      root,
-      all.flatMap((name): [string, string, string][] => [
-        [`${name}-same`, "abc\n", "abc\n"],
-        [`${name}-moved`, "abc\n", "abd\n"],
-        [`${name}-up`, "ABC\n", "abc\n"],
-      ]),
-    );
     const counted = await cases.expectSame(
       root,
       all.flatMap((name) => [`${name}-same`, `${name}-moved`, `${name}-up`]),
@@ -465,17 +468,20 @@ describe("GitRepository and what git converts", () => {
   });
 
   it("takes a file git converts no more, of another size, for changed in changes(), as git status", async () => {
-    const root = cases.init();
-    cases.git(root, "config", "core.autocrlf", "true");
-    cases.puts(root, { f: "a\r\nb\r\n", driven: "a\r\nb\r\n" });
-    const past = new Date(1e12);
-    for (const name of ["f", "driven"]) {
-      utimesSync(`${root}/${name}`, past, past);
-    }
-    cases.commit(root);
-    cases.git(root, "config", "core.autocrlf", "false");
-    cases.git(root, "config", "filter.none.required", "false"); // of no command: git takes the file for converted
-    cases.puts(root, { ".git/info/attributes": "driven filter=none\n", f: "a\nb\n", driven: "a\nb\n" });
+    const root = cases.kept(() => {
+      const root = cases.init();
+      cases.git(root, "config", "core.autocrlf", "true");
+      cases.puts(root, { f: "a\r\nb\r\n", driven: "a\r\nb\r\n" });
+      const past = new Date(1e12);
+      for (const name of ["f", "driven"]) {
+        utimesSync(`${root}/${name}`, past, past);
+      }
+      cases.commit(root);
+      cases.git(root, "config", "core.autocrlf", "false");
+      cases.git(root, "config", "filter.none.required", "false"); // of no command: git takes the file for converted
+      cases.puts(root, { ".git/info/attributes": "driven filter=none\n", f: "a\nb\n", driven: "a\nb\n" });
+      return root;
+    });
     expect(await cases.expectChanges(root, ["f"])).toEqual([" M f"]);
     const changes = gitIs(98)
       ? await cases.expectChanges(root)

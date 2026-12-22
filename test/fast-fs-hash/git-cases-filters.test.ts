@@ -290,9 +290,11 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
 
   it("gives the program's %f the name in the shell's quotes, at each place", async () => {
     const names = ["a b", "it's!", 'q"', "n\nl", "%f", "\\"];
-    const root = filtered(
-      { "filter.x.clean": "printf '<%%s><%%s>%%%%<%%%%d>f' %f %f; cat >/dev/null" },
-      names.map((name): [string, string, string] => [name, `<${name}><${name}>%<%d>f`, "x\n"]),
+    const root = cases.kept(() =>
+      filtered(
+        { "filter.x.clean": "printf '<%%s><%%s>%%%%<%%%%d>f' %f %f; cat >/dev/null" },
+        names.map((name): [string, string, string] => [name, `<${name}><${name}>%<%d>f`, "x\n"]),
+      ),
     );
     expect(await cases.expectSame(root, names, env)).toEqual({ clean: names.length, modified: 0 });
   });
@@ -591,7 +593,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     ["clear() twice", (repository: GitRepository) => (repository.clear(), repository.clear())],
     ["dispose()", (repository: GitRepository) => repository.dispose()],
   ] as const)("gives a call under way across %s the filter's answer", async (_name, how) => {
-    const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, [["f", "ABC\n", "abc\n"]]);
+    const root = cases.kept(() => filtered({ "filter.x.clean": "tr a-z A-Z" }, [["f", "ABC\n", "abc\n"]]));
     const repository = cases.repository(root, env);
     const pending = repository.status([`${root}/f`]);
     how(repository);
@@ -600,11 +602,14 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
 
   it("asks again for a call that met a filter with no environment, though another call gave it before it ended", async () => {
     const big = "x".repeat(1 << 20);
-    const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, [
-      ["f", "ABC\n", "abc\n"],
-      ...Array.from({ length: 200 }, (_, i): [string, string, string] => [`racy/${i}`, big, big]),
-    ]);
-    cases.puts(root, { ".git/info/attributes": "f filter=x\n" });
+    const root = cases.kept(() => {
+      const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, [
+        ["f", "ABC\n", "abc\n"],
+        ...Array.from({ length: 200 }, (_, i): [string, string, string] => [`racy/${i}`, big, big]),
+      ]);
+      cases.puts(root, { ".git/info/attributes": "f filter=x\n" });
+      return root;
+    });
     const repository = cases.repository(root, env);
     const slow = repository.status([`${root}/f`, ...Array.from({ length: 200 }, (_, i) => `${root}/racy/${i}`)]);
     // real wait: the call under way must meet f before the call between gives the environment; no state shows it
@@ -616,7 +621,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   it.each(["clear", "dispose"] as const)(
     "gives a sync call the filter's answer where reading the environment for its program calls %s()",
     (how) => {
-      const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, [["f", "ABC\n", "abc\n"]]);
+      const root = cases.kept(() => filtered({ "filter.x.clean": "tr a-z A-Z" }, [["f", "ABC\n", "abc\n"]]));
       let armed = false;
       const variables: Record<string, string | undefined> = { ...env };
       Object.defineProperty(variables, "CLEARS", {
@@ -638,11 +643,13 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
 
   it("takes an empty file for an empty one, whatever its filter makes of it, where git diff does", async () => {
     const text = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join("");
-    const root = filtered({ "filter.x.clean": 'cat; i=0; while [ $i -lt 20 ]; do echo "line $i"; i=$((i+1)); done' }, [
-      ["empty", "", ""],
-      ["full", text, ""],
-      ["other", "a\n", ""],
-    ]);
+    const root = cases.kept(() =>
+      filtered({ "filter.x.clean": 'cat; i=0; while [ $i -lt 20 ]; do echo "line $i"; i=$((i+1)); done' }, [
+        ["empty", "", ""],
+        ["full", text, ""],
+        ["other", "a\n", ""],
+      ]),
+    );
     expect(await cases.expectChanges(root, undefined, { env })).toEqual([" M empty", " M other"]);
     await cases.expectStates(root, { empty: "clean", full: "modified", other: "modified" }, { env });
     for (const format of ["raw", "numstat", "hunks"] as const) {
@@ -705,14 +712,17 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   });
 
   it("names an empty file staged empty by its id where git diff HEAD does, its stat the same but for nanoseconds", async () => {
-    const root = filtered({ "filter.x.clean": "exit 1" }, [["f", "A\n", "A\n"]]);
-    utimesSync(`${root}/f`, 1e9, 1e9);
-    cases.puts(root, { f: "" });
-    cases.git(root, "-c", "filter.x.clean=", "-c", "core.trustctime=false", "add", "f");
-    cases.git(root, "config", "core.checkStat", "minimal");
-    const mtimeMs = statSync(`${root}/f`).mtimeMs;
-    const second = Math.floor(mtimeMs / 1000);
-    utimesSync(`${root}/f`, second, second + (mtimeMs / 1000 - second) / 2);
+    const root = cases.kept(() => {
+      const root = filtered({ "filter.x.clean": "exit 1" }, [["f", "A\n", "A\n"]]);
+      utimesSync(`${root}/f`, 1e9, 1e9);
+      cases.puts(root, { f: "" });
+      cases.git(root, "-c", "filter.x.clean=", "-c", "core.trustctime=false", "add", "f");
+      cases.git(root, "config", "core.checkStat", "minimal");
+      const mtimeMs = statSync(`${root}/f`).mtimeMs;
+      const second = Math.floor(mtimeMs / 1000);
+      utimesSync(`${root}/f`, second, second + (mtimeMs / 1000 - second) / 2);
+      return root;
+    });
     const listed = await cases.expectDiff(root, { from: "HEAD" }, { env });
     expect(listed).toContain("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 M");
   });
@@ -990,11 +1000,14 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   });
 
   it("calls a conflict unmerged where its required filter fails, as git status, which asks of none", async () => {
-    const root = arranged({ f: ["F\n", "F\n", "<<<\n"] });
-    const id = cases.git(root, "rev-parse", "HEAD:f").trim();
-    const stages = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\tf\n`).join("");
-    cases.gitIn(root, `0 ${"0".repeat(id.length)}\tf\n${stages}`, "update-index", "--index-info");
-    configure(root, failing);
+    const root = cases.kept(() => {
+      const root = arranged({ f: ["F\n", "F\n", "<<<\n"] });
+      const id = cases.git(root, "rev-parse", "HEAD:f").trim();
+      const stages = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\tf\n`).join("");
+      cases.gitIn(root, `0 ${"0".repeat(id.length)}\tf\n${stages}`, "update-index", "--index-info");
+      configure(root, failing);
+      return root;
+    });
     expect(cases.repository(root, env).statusSync([`${root}/f`])).toEqual(["unmerged"]);
     expect(await cases.expectChanges(root, undefined, { env })).toEqual(["UU f"]);
     expect(await cases.states(root, ["f"], false, env), "git diff").toBeNull();
@@ -1077,11 +1090,14 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     ["only a smudge", { "filter.x.smudge": "cat" }],
     ["an empty clean", { "filter.x.clean": "" }],
   ])("reads a replaced blob, not the file it is of, for a filter of %s", async (_name, config) => {
-    const root = arranged({ f: ["A\n", "B\n"] });
-    cases.puts(root, { other: "1\n2\n3\n4\n" });
-    const other = cases.git(root, "hash-object", "-w", "--no-filters", "other").trim();
-    cases.git(root, "replace", cases.git(root, "rev-parse", ":f").trim(), other);
-    configure(root, config);
+    const root = cases.kept(() => {
+      const root = arranged({ f: ["A\n", "B\n"] });
+      cases.puts(root, { other: "1\n2\n3\n4\n" });
+      const other = cases.git(root, "hash-object", "-w", "--no-filters", "other").trim();
+      cases.git(root, "replace", cases.git(root, "rev-parse", ":f").trim(), other);
+      configure(root, config);
+      return root;
+    });
     expect(await cases.expectDiff(root, { to: { index: true }, format: "numstat" }, { env })).toBe("4\t1\tf\0");
     expect(await cases.expectDiff(root, { format: "numstat" }, { env })).toBe("4\t1\tf\0");
   });
@@ -1097,13 +1113,14 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   });
 
   it("starts none for a file rewritten in the second the index recorded, as git, which compares whole seconds", async () => {
-    const root = cases.repo({ f: "abc\n" });
-    const mtimeMs = statSync(`${root}/f`).mtimeMs;
-    const second = Math.floor(mtimeMs / 1000);
-    cases.puts(root, { ".git/info/attributes": "* filter=x\n", f: "xyz\n" });
-    configure(root, { "filter.x.clean": COUNTED, "core.checkStat": "minimal", "core.trustctime": "false" });
-    utimesSync(`${root}/f`, second, second + (mtimeMs / 1000 - second) / 2);
-    utimesSync(`${root}/.git/index`, second + 5, second + 5);
+    const root = cases.keptRepo({ f: "abc\n" }, (root) => {
+      const mtimeMs = statSync(`${root}/f`).mtimeMs;
+      const second = Math.floor(mtimeMs / 1000);
+      cases.puts(root, { ".git/info/attributes": "* filter=x\n", f: "xyz\n" });
+      configure(root, { "filter.x.clean": COUNTED, "core.checkStat": "minimal", "core.trustctime": "false" });
+      utimesSync(`${root}/f`, second, second + (mtimeMs / 1000 - second) / 2);
+      utimesSync(`${root}/.git/index`, second + 5, second + 5);
+    });
     logged();
     expect(cases.repository(root, env).statusSync([`${root}/f`])).toEqual(["clean"]);
     expect(cases.repository(root, env).changesSync()?.toString()).toBe("");
@@ -1157,13 +1174,16 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   });
 
   it("asks a program of a file of another size where git diff compares it, and not where it was staged as new", async () => {
-    const root = filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]);
-    const past = new Date(1e12);
-    cases.puts(root, { new: "N\n" });
-    cases.git(root, "-c", "filter.x.clean=", "add", "new");
-    utimesSync(`${root}/f`, past, past);
-    cases.git(root, "update-index", "--refresh", "f");
-    cases.puts(root, { new: "longer\n", f: "abcabc\n" });
+    const root = cases.kept(() => {
+      const root = filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]);
+      const past = new Date(1e12);
+      cases.puts(root, { new: "N\n" });
+      cases.git(root, "-c", "filter.x.clean=", "add", "new");
+      utimesSync(`${root}/f`, past, past);
+      cases.git(root, "update-index", "--refresh", "f");
+      cases.puts(root, { new: "longer\n", f: "abcabc\n" });
+      return root;
+    });
     const repository = cases.repository(root, env);
     for (const [format, starts] of [
       ["name-status", 1],
@@ -1178,7 +1198,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   });
 
   it("starts none for another user's repository, nor with `filters` false", async () => {
-    const root = filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]);
+    const root = cases.kept(() => filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]));
     const asked = async (repository: GitRepository) => [
       await repository.status([`${root}/f`]),
       (await repository.changes({ untracked: "no" }))?.toString(),
@@ -1303,9 +1323,11 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   });
 
   it("outlives a program that reads nothing, where SIGPIPE ends the process, and passes its stderr on", () => {
-    const root = filtered({ "filter.x.clean": "echo said >&2; exec <&-; echo A" }, [
-      ["f", "A\n", "0123456789abcde\n".repeat(70_000)],
-    ]);
+    const root = cases.kept(() =>
+      filtered({ "filter.x.clean": "echo said >&2; exec <&-; echo A" }, [
+        ["f", "A\n", "0123456789abcde\n".repeat(70_000)],
+      ]),
+    );
     const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
     const args = JSON.stringify({ mode: "git-filter-pipe", dir: root, name: "f" });
     const child = spawnSync(process.execPath, [helper, args], { encoding: "utf8", env, timeout: 20_000 });
@@ -1323,7 +1345,9 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   });
 
   it("reads a program's environment as the first is needed, and again after clear()", async () => {
-    const root = filtered({ "filter.x.clean": '[ "$CASE" = upper ] && tr a-z A-Z || cat' }, [["f", "ABC\n", "abc\n"]]);
+    const root = cases.kept(() =>
+      filtered({ "filter.x.clean": '[ "$CASE" = upper ] && tr a-z A-Z || cat' }, [["f", "ABC\n", "abc\n"]]),
+    );
     const given = { ...env, CASE: "none" };
     const repository = cases.repository(root, given);
     const file = [`${root}/f`];
@@ -1356,7 +1380,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
 
   it("asks of the names it was given, whatever the caller makes of its array after", async () => {
     const rows = ["a/f", "b/f"].map((name): [string, string, string] => [name, "ABC\n", "abd\n"]);
-    const root = filtered({ "filter.x.clean": "tr a-z A-Z" }, rows);
+    const root = cases.kept(() => filtered({ "filter.x.clean": "tr a-z A-Z" }, rows));
     for (const key of ["folders", "pathspecs"] as const) {
       const names = ["a"];
       const options = { [key]: names, untracked: "no" } as const;
@@ -1375,7 +1399,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     const told = '{"start":true,"pid":%d}\\n';
     const rows = ["a", "b"].map((name): [string, string, string] => [name, "ABC\n", "abc\n"]);
     const command = `printf '${told.replace("%d", "%%d")}' $$ >>"$FILTER_LOG"; ${first}exec sleep 20`;
-    const root = filtered({ "filter.x.clean": command }, rows);
+    const root = cases.kept(() => filtered({ "filter.x.clean": command }, rows));
     const code = `
       import(${JSON.stringify(import.meta.resolve("fast-fs-hash"))}).then(({ GitRepository }) => {
         void new GitRepository({ root: ${JSON.stringify(root)} }).changes();
@@ -1392,7 +1416,9 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
   });
 
   it("gives a program a worker's own environment", async () => {
-    const root = filtered({ "filter.x.clean": 'cat >/dev/null; printf "$FROM_WORKER"' }, [["f", "its own", "x\n"]]);
+    const root = cases.kept(() =>
+      filtered({ "filter.x.clean": 'cat >/dev/null; printf "$FROM_WORKER"' }, [["f", "its own", "x\n"]]),
+    );
     const code = `
       process.env.FROM_WORKER = "its own";
       import(${JSON.stringify(import.meta.resolve("fast-fs-hash"))}).then(({ GitRepository }) => {

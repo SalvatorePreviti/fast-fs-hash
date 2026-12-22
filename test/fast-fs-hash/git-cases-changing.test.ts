@@ -34,12 +34,13 @@ describe("GitRepository, a file of the stat its index entry has", () => {
   });
 
   it("reads one whose entry has a size of 0 but not the empty blob, where the file is emptied", async () => {
-    const dir = cases.repo({ a: "one\n" });
-    cases.git(dir, "config", "core.checkStat", "minimal"); // the times and the size alone
-    // an entry of no stat, as update-index --cacheinfo makes it, and a file of the same: of no size, at time 0
-    cases.git(dir, "update-index", "--cacheinfo", `100644,${cases.git(dir, "rev-parse", "HEAD:a")},a`);
-    writeFileSync(`${dir}/a`, "");
-    utimesSync(`${dir}/a`, 0, 0);
+    const dir = cases.keptRepo({ a: "one\n" }, (dir) => {
+      cases.git(dir, "config", "core.checkStat", "minimal"); // the times and the size alone
+      // an entry of no stat, as update-index --cacheinfo makes it, and a file of the same: of no size, at time 0
+      cases.git(dir, "update-index", "--cacheinfo", `100644,${cases.git(dir, "rev-parse", "HEAD:a")},a`);
+      writeFileSync(`${dir}/a`, "");
+      utimesSync(`${dir}/a`, 0, 0);
+    });
     expect(cases.git(dir, "ls-files", "--debug", "a")).toMatch(/mtime: 0:0\n[^]*size: 0\t/);
     expect(await both(dir)).toEqual([" M a\0", " M a\0"]);
   });

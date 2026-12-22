@@ -16,6 +16,8 @@ export interface GitRun {
   readonly input?: string | Buffer;
   /** A file for each blob `git add` stores, for a claim on such a file, in place of one pack of them. */
   readonly loose?: boolean;
+  /** False: no reflog, which are five files and folders of each repository. */
+  readonly logs?: boolean;
   /** The milliseconds git has, default a minute: no time limit of a test acts while the thread waits for one. */
   readonly limit?: number;
 }
@@ -233,6 +235,18 @@ export function readGit(cwd: string, args: readonly string[], run?: GitRun): Buf
 /** What makes git add stream the blobs it stores into one pack, where each would be four files and folders or more. */
 const PACKED = ["-c", "core.bigFileThreshold=1"];
 
+/** What a push starts in the other repository, which takes none of this git's `-c`. */
+const RECEIVER = `--receive-pack=git ${QUIET.join(" ")} receive-pack`;
+
 /** {@link readGit} for a command that may write: with {@link QUIET}. */
 export const runGit = (cwd: string, args: readonly string[], run?: GitRun): Buffer =>
-  readGit(cwd, [...QUIET, ...(args[0] === "add" && run?.loose !== true ? PACKED : []), ...args], run);
+  readGit(
+    cwd,
+    [
+      ...QUIET,
+      ...(args[0] === "add" && run?.loose !== true ? PACKED : []),
+      ...(run?.logs === false ? ["-c", "core.logAllRefUpdates=false"] : []),
+      ...(args[0] === "push" ? ["push", RECEIVER, ...args.slice(1)] : args),
+    ],
+    run,
+  );

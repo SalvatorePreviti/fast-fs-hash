@@ -765,8 +765,7 @@ export interface BindingExportNative {
   ): Promise<boolean>;
   getCpuFeatures(this: void): { avx2: boolean; avx512: boolean };
   cacheAbiVersion: number;
-  /** The native sources' hash it was built from; empty when built without scripts/build-native.js; absent in an addon
-   *  older than the check. */
+  /** The native sources' hash it was built from; absent in an addon older than the check. */
   buildId: string | undefined;
   cacheAbiStateHeaderSize: number;
   cacheAbiHeaderSize: number;
@@ -876,7 +875,7 @@ declare const __FSH_BUILD_ID__: string;
  *  process), or predates the current JS cache layout (a mismatch silently misreads state-buffer fields). */
 function assertNativeAbi(b: BindingExportNative): void {
   const jsBuildId = typeof __FSH_BUILD_ID__ === "string" ? __FSH_BUILD_ID__ : "";
-  if (jsBuildId !== "" && b.buildId !== "" && b.buildId !== jsBuildId) {
+  if (jsBuildId !== "" && b.buildId !== jsBuildId) {
     throw new Error(
       `fast-fs-hash: the native addon was built from other sources than this JavaScript ` +
         `(addon ${b.buildId ?? "without a build id"}, JavaScript ${jsBuildId}). ` +

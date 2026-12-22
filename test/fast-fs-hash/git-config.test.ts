@@ -16,6 +16,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
+import { keeper, madeIn } from "./_kept";
 import { askGitSync } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -46,6 +47,7 @@ function envOf(dir: string, more: Env = {}): Env {
   return { ...env, HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg"), GIT_CONFIG_NOSYSTEM: "1", ...more };
 }
 
+const kept = keeper(import.meta.filename).kept;
 let dirSeq = 0;
 
 /** A git directory written by hand at dir, as git init is a process. */
@@ -61,7 +63,7 @@ function gitDir(dir: string, config: string | null, head = "ref: refs/heads/main
 
 /** A work tree with that config, and files named from its top; null: no config file. */
 function tree(config: string | null, files: Record<string, string> = {}, head?: string): string {
-  const dir = join(TMP_DIR, `r${dirSeq++}`);
+  const dir = join(madeIn(TMP_DIR), `r${dirSeq++}`);
   gitDir(join(dir, ".git"), config, head);
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -193,7 +195,7 @@ describe("GitRepository.config", () => {
       "both spellings of a subsection": '[A.Bc "De"]\nK = 1\n[A.Bc]\nK = 2\n',
     }),
   )("reads a form as git does: %s", (_name, text) => {
-    const dir = tree(text);
+    const dir = kept(() => tree(text));
     const expected = gitSays(dir);
 
     expect(expected).not.toBeNull();
@@ -210,15 +212,17 @@ describe("GitRepository.config", () => {
     "[a]\nb\r\r",
     "\u{ef}\u{bb}[a]",
   ])("refuses a form git refuses: %j", (text) => {
-    const dir = tree(`${text}\n`);
+    const dir = kept(() => tree(`${text}\n`));
 
     expect({ git: gitSays(dir), answer: ask(dir) }).toEqual({ git: null, answer: null });
   });
 
   it("gives the key as git config spells it, the value unquoted, and null for a key with no =", () => {
-    const dir = tree('[Alias "St.X"]\n\tShort\n\tLong = " a" ; b\n[Core]\n\tBare = false\n', {
-      "home/.gitconfig": "[user]\n\tname = Ada\n",
-    });
+    const dir = kept(() =>
+      tree('[Alias "St.X"]\n\tShort\n\tLong = " a" ; b\n[Core]\n\tBare = false\n', {
+        "home/.gitconfig": "[user]\n\tname = Ada\n",
+      }),
+    );
 
     expect(ask(dir)).toEqual([
       ["user.name", "Ada"],
@@ -229,14 +233,17 @@ describe("GitRepository.config", () => {
   });
 
   it("reads each include where it stands: by a relative, absolute or home path, a missing one skipped", () => {
-    const dir = tree("", {
-      "home/.gitconfig": "[a]\nx = 1\n[include]\npath = sub/inc\npath = ~/other\npath = missing/inc\n[a]\nx = 9\n",
-      "home/sub/inc": "[a]\nx = 2\n[include]\npath = deeper\n",
-      "home/sub/deeper": "[a]\nx = 3\n",
-      "home/other": "[a]\nx = 4\n",
-      abs: "[a]\nx = 5\n",
+    const dir = kept(() => {
+      const dir = tree("", {
+        "home/.gitconfig": "[a]\nx = 1\n[include]\npath = sub/inc\npath = ~/other\npath = missing/inc\n[a]\nx = 9\n",
+        "home/sub/inc": "[a]\nx = 2\n[include]\npath = deeper\n",
+        "home/sub/deeper": "[a]\nx = 3\n",
+        "home/other": "[a]\nx = 4\n",
+        abs: "[a]\nx = 5\n",
+      });
+      writeFileSync(join(dir, ".git/config"), `[include]\npath = ${join(dir, "abs").replaceAll("\\", "/")}\n`);
+      return dir;
     });
-    writeFileSync(join(dir, ".git/config"), `[include]\npath = ${join(dir, "abs").replaceAll("\\", "/")}\n`);
 
     expect(ask(dir)?.map(([key, value]) => (key === "a.x" ? value : key))).toEqual(
       ["1", "path", "2", "path", "3", "path", "4", "path", "9", "path", "5"].map((x) =>
@@ -250,14 +257,14 @@ describe("GitRepository.config", () => {
 
   it("answers null for an include git refuses, or only git resolves", () => {
     const include = (path: string): string => `[include]\n${path}\n`;
-    const git = {
+    const git = kept(() => ({
       "no value": tree(include("path")),
       empty: tree(include("path =")),
       "a folder": tree(include("path = objects")),
       "the home itself": tree(include("path = ~"), { "home/x": "" }),
       "a file git cannot parse": tree(include("path = inc"), { ".git/inc": "[a\n" }),
       itself: tree(include("path = config")),
-    };
+    }));
     const nulls = (names: object): Record<string, null> =>
       Object.fromEntries(Object.keys(names).map((name) => [name, null]));
     expect(Object.fromEntries(Object.entries(git).map(([name, dir]) => [name, gitSays(dir)]))).toEqual(nulls(git));
@@ -333,12 +340,15 @@ describe("GitRepository.config", () => {
       "hasconfig:remote.*.url:https://h/*",
       "hasconfig:remote.*.url:git@h:**",
     ];
-    const dir = tree("", {
-      "home/.gitconfig": conditions.map((c, i) => `[includeIf "${c}"]\npath = c${i}\n`).join(""),
-      ...Object.fromEntries(conditions.map((_, i) => [`home/c${i}`, `${inner}${i}\n`])),
+    const dir = kept(() => {
+      const dir = tree("", {
+        "home/.gitconfig": conditions.map((c, i) => `[includeIf "${c}"]\npath = c${i}\n`).join(""),
+        ...Object.fromEntries(conditions.map((_, i) => [`home/c${i}`, `${inner}${i}\n`])),
+      });
+      gitDir(join(dir, "home/w/.git"), '[remote.O]\nurl = https://h/a/b\n[remote "p"]\nurl = git@h:x/y\n', branch);
+      symlinkSync(join(dir, "home"), join(dir, "link"));
+      return dir;
     });
-    gitDir(join(dir, "home/w/.git"), '[remote.O]\nurl = https://h/a/b\n[remote "p"]\nurl = git@h:x/y\n', branch);
-    symlinkSync(join(dir, "home"), join(dir, "link"));
     const root = join(dir, "home/w");
     const hits = (entries: Entries): string[] =>
       entries!.filter(([key]) => key === "hit.n").map(([, value]) => conditions[Number(value)]!);
@@ -374,8 +384,11 @@ describe("GitRepository.config", () => {
 
   it("answers null with local for a broken config.worktree, which git opens the repository by, not for the user's file", () => {
     const own = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
-    const broken = tree(own, { ".git/config.worktree": "[a\n" });
-    const user = tree(own, { "home/.gitconfig": "[a\n" });
+    const { broken, user } = kept(() => {
+      const broken = tree(own, { ".git/config.worktree": "[a\n" });
+      const user = tree(own, { "home/.gitconfig": "[a\n" });
+      return { broken, user };
+    });
 
     expect(gitSays(broken, envOf(broken), true)).toBeNull();
     expect(gitSays(user, envOf(user, { GIT_CONFIG_GLOBAL: "/dev/null" }), true)).toHaveLength(2);
@@ -397,11 +410,13 @@ describe("GitRepository.config", () => {
     "answers null with local where git fails on config.worktree as it reads the URLs: %s",
     (_name, own, more, path) => {
       const version = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
-      const dir = tree(version + own, {
-        ".git/config.worktree": `${more}[includeIf "hasconfig:remote.*.url:x"]\npath = ${path}\n`,
-        ".git/bad": "[a\n",
-        ".git/url": '[remote "p"]\nurl = y\n',
-      });
+      const dir = kept(() =>
+        tree(version + own, {
+          ".git/config.worktree": `${more}[includeIf "hasconfig:remote.*.url:x"]\npath = ${path}\n`,
+          ".git/bad": "[a\n",
+          ".git/url": '[remote "p"]\nurl = y\n',
+        }),
+      );
 
       expect(gitSays(dir, envOf(dir), true)).toBeNull();
       for (const local of [true, "worktree"] as const) {
@@ -415,7 +430,7 @@ describe("GitRepository.config", () => {
     const bare = '[remote "o"]\nurl\n';
     const plain = { ".git/plain": "[i]\nj = 1\n" };
     const version = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
-    const dir = tree(version + asks, { ...plain, ".git/config.worktree": bare });
+    const dir = kept(() => tree(version + asks, { ...plain, ".git/config.worktree": bare }));
 
     for (const [at, local] of [
       [tree(bare + asks, plain), false],
@@ -440,9 +455,12 @@ describe("GitRepository.config", () => {
       ".git/inc": "[i]\nj = 1\n",
       "home/.gitconfig": "[user]\nname = x\n",
     };
-    const taken = tree(own + asks, files);
-    const untaken = tree(asks, files); // no format version: git takes no extension
-    const noFile = tree(null, files);
+    const { taken, untaken, noFile } = kept(() => {
+      const taken = tree(own + asks, files);
+      const untaken = tree(asks, files); // no format version: git takes no extension
+      const noFile = tree(null, files);
+      return { taken, untaken, noFile };
+    });
     const alone = (dir: string): Env => envOf(dir, { GIT_CONFIG_GLOBAL: "/dev/null" });
 
     expect(ask(taken, envOf(taken), "worktree")).toEqual(gitSays(taken, alone(taken)));
@@ -462,10 +480,12 @@ describe("GitRepository.config", () => {
   });
 
   it("asks a hasconfig condition of the local file's own URLs only with local", () => {
-    const dir = tree('[includeIf "hasconfig:remote.*.url:x"]\npath = inc\n', {
-      ".git/inc": "[i]\nj = 1\n",
-      "home/.gitconfig": '[remote "o"]\nurl = x\n',
-    });
+    const dir = kept(() =>
+      tree('[includeIf "hasconfig:remote.*.url:x"]\npath = inc\n', {
+        ".git/inc": "[i]\nj = 1\n",
+        "home/.gitconfig": '[remote "o"]\nurl = x\n',
+      }),
+    );
 
     expect(ask(dir)).toContainEqual(["i.j", "1"]);
     expect(ask(dir)).toEqual(gitSays(dir));
@@ -475,22 +495,25 @@ describe("GitRepository.config", () => {
 
   it("reads the main repository's config from a linked worktree and a submodule's own, config.worktree with the first", () => {
     const at = (path: string): string => path.replaceAll("\\", "/");
-    const dir = tree("[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig = true\n[m]\nn = main\n");
-    const unversioned = tree("[extensions]\nworktreeConfig = true\n", { ".git/config.worktree": "[m]\nn = own\n" });
-    const top = at(realpathSync(dir));
-    const under = (pattern: string): string => `[includeIf "gitdir:${pattern}/"]\npath = hit\n`;
-    const linked = join(dir, "linked");
-    gitDir(join(dir, ".git/worktrees/w"), null);
-    writeFileSync(join(dir, ".git/worktrees/w/commondir"), "../..\n");
-    writeFileSync(join(dir, ".git/worktrees/w/config.worktree"), "[m]\nn = linked\n");
-    mkdirSync(linked);
-    writeFileSync(join(linked, ".git"), `gitdir: ${top}/.git/worktrees/w\n`);
-    const sub = join(top, "sub");
-    // Git knows a submodule by its folder under .git/modules, never by the one its .git file stands in.
-    gitDir(join(dir, ".git/modules/sub"), under(`${top}/sub`) + under(`${top}/.git/modules`));
-    writeFileSync(join(dir, ".git/modules/sub/hit"), "[hit]\nn = 1\n");
-    mkdirSync(sub);
-    writeFileSync(join(sub, ".git"), "gitdir: ../.git/modules/sub\n");
+    const { unversioned, linked, sub } = kept(() => {
+      const dir = tree("[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig = true\n[m]\nn = main\n");
+      const unversioned = tree("[extensions]\nworktreeConfig = true\n", { ".git/config.worktree": "[m]\nn = own\n" });
+      const top = at(realpathSync(dir));
+      const under = (pattern: string): string => `[includeIf "gitdir:${pattern}/"]\npath = hit\n`;
+      const linked = join(dir, "linked");
+      gitDir(join(dir, ".git/worktrees/w"), null);
+      writeFileSync(join(dir, ".git/worktrees/w/commondir"), "../..\n");
+      writeFileSync(join(dir, ".git/worktrees/w/config.worktree"), "[m]\nn = linked\n");
+      mkdirSync(linked);
+      writeFileSync(join(linked, ".git"), `gitdir: ${top}/.git/worktrees/w\n`);
+      const sub = join(top, "sub");
+      // Git knows a submodule by its folder under .git/modules, never by the one its .git file stands in.
+      gitDir(join(dir, ".git/modules/sub"), under(`${top}/sub`) + under(`${top}/.git/modules`));
+      writeFileSync(join(dir, ".git/modules/sub/hit"), "[hit]\nn = 1\n");
+      mkdirSync(sub);
+      writeFileSync(join(sub, ".git"), "gitdir: ../.git/modules/sub\n");
+      return { unversioned, linked, sub };
+    });
 
     const main: GitConfigEntry[] = [
       ["core.repositoryformatversion", "0"],
@@ -610,7 +633,7 @@ describe("GitRepository.config", () => {
   });
 
   it("lists the entries of GIT_CONFIG_COUNT last, and answers null for those git refuses", () => {
-    const dir = tree("[a]\nb = file\n");
+    const dir = kept(() => tree("[a]\nb = file\n"));
     const counted = (...entries: [key: string | undefined, value: string | undefined][]): Env =>
       envOf(dir, {
         GIT_CONFIG_COUNT: String(entries.length),
@@ -660,14 +683,17 @@ describe("GitRepository.config", () => {
   });
 
   it.skipIf(isWindows)("reads the system's file first, GIT_CONFIG_GLOBAL in place of the user's two", () => {
-    const dir = tree("[o]\nrder = local\n", {
-      "sys/bin/git": "\u{7f}ELF", // a program, where a script may name another git
-      "sys/etc/gitconfig": "[o]\nrder = system\n",
-      "xdg/git/config": "[o]\nrder = xdg\n",
-      "home/.gitconfig": "[o]\nrder = home\n",
-      named: "[o]\nrder = named\n",
+    const dir = kept(() => {
+      const dir = tree("[o]\nrder = local\n", {
+        "sys/bin/git": "\u{7f}ELF", // a program, where a script may name another git
+        "sys/etc/gitconfig": "[o]\nrder = system\n",
+        "xdg/git/config": "[o]\nrder = xdg\n",
+        "home/.gitconfig": "[o]\nrder = home\n",
+        named: "[o]\nrder = named\n",
+      });
+      chmodSync(join(dir, "sys/bin/git"), 0o755);
+      return dir;
     });
-    chmodSync(join(dir, "sys/bin/git"), 0o755);
     const order = (more: Env): unknown => ask(dir, envOf(dir, more))?.map(([, value]) => value);
     const onPath = { GIT_CONFIG_NOSYSTEM: undefined, PATH: join(dir, "sys/bin") };
 
@@ -692,13 +718,19 @@ describe("GitRepository.config", () => {
   });
 
   it.skipIf(isWindows || process.getuid?.() === 0)("skips only the user's own file when it may not be read", () => {
-    const unreadable = (dir: string, name: string): string => {
-      chmodSync(join(dir, name), 0);
-      return dir;
-    };
-    const user = unreadable(tree("[a]\nb = 1\n", { "home/.gitconfig": "[g]\nh = 1\n" }), "home/.gitconfig");
-    const local = unreadable(tree("[a]\nb = 1\n"), ".git/config");
-    const included = unreadable(tree("", { "home/.gitconfig": "[include]\npath = inc\n", "home/inc": "" }), "home/inc");
+    const { user, local, included } = kept(() => {
+      const unreadable = (dir: string, name: string): string => {
+        chmodSync(join(dir, name), 0);
+        return dir;
+      };
+      const user = unreadable(tree("[a]\nb = 1\n", { "home/.gitconfig": "[g]\nh = 1\n" }), "home/.gitconfig");
+      const local = unreadable(tree("[a]\nb = 1\n"), ".git/config");
+      const included = unreadable(
+        tree("", { "home/.gitconfig": "[include]\npath = inc\n", "home/inc": "" }),
+        "home/inc",
+      );
+      return { user, local, included };
+    });
 
     expect([user, local, included].map((dir) => gitSays(dir))).toEqual([[["a.b", "1"]], null, null]);
     expect([user, local, included].map((dir) => ask(dir))).toEqual([[["a.b", "1"]], null, null]);
@@ -739,26 +771,29 @@ describe("GitRepository.config", () => {
     const version = "[core]\nrepositoryformatversion = 0\n";
     const own = `${version}[extensions]\nworktreeConfig = TRUE\n`;
     const worktree = (text: string): Record<string, string> => ({ ".git/config.worktree": text });
-    const failing = {
-      "no value": tree(`${version}worktree\n`),
-      empty: tree(`${version}worktree =\n`),
-      "a missing folder": tree(`${version}worktree = gone\n`),
-      "a file": tree(`${version}worktree = HEAD\n`),
-      "a missing absolute one": tree(`${version}worktree = /gone/gone/x\n`),
-      "config.worktree, no boolean": tree(own, worktree("[core]\nbare = maybe\n")),
-      "config.worktree, no value": tree(own, worktree("[core]\nworktree\n")),
-      "config.worktree, a missing folder": tree(own, worktree("[core]\nworktree = gone\n")),
-    };
-    const opened = {
-      "a folder": tree(`${version}worktree = ../\n`),
-      "no version, so not read": tree("[core]\nworktree = gone\n"),
-      "in an include": tree(`${version}[include]\npath = inc\n`, {
-        ".git/inc": "[core]\nworktree = gone\nbare = maybe\n",
-      }),
-      "the user's": tree(version, { "home/.gitconfig": "[core]\nworktree\n" }),
-      "config.worktree, another version": tree(own, worktree("[core]\nrepositoryformatversion = 9\n")),
-      "config.worktree, a folder": tree(own, worktree("[core]\nworktree = ../\nbare = False\n")),
-    };
+    const { failing, opened } = kept(() => {
+      const failing = {
+        "no value": tree(`${version}worktree\n`),
+        empty: tree(`${version}worktree =\n`),
+        "a missing folder": tree(`${version}worktree = gone\n`),
+        "a file": tree(`${version}worktree = HEAD\n`),
+        "a missing absolute one": tree(`${version}worktree = /gone/gone/x\n`),
+        "config.worktree, no boolean": tree(own, worktree("[core]\nbare = maybe\n")),
+        "config.worktree, no value": tree(own, worktree("[core]\nworktree\n")),
+        "config.worktree, a missing folder": tree(own, worktree("[core]\nworktree = gone\n")),
+      };
+      const opened = {
+        "a folder": tree(`${version}worktree = ../\n`),
+        "no version, so not read": tree("[core]\nworktree = gone\n"),
+        "in an include": tree(`${version}[include]\npath = inc\n`, {
+          ".git/inc": "[core]\nworktree = gone\nbare = maybe\n",
+        }),
+        "the user's": tree(version, { "home/.gitconfig": "[core]\nworktree\n" }),
+        "config.worktree, another version": tree(own, worktree("[core]\nrepositoryformatversion = 9\n")),
+        "config.worktree, a folder": tree(own, worktree("[core]\nworktree = ../\nbare = False\n")),
+      };
+      return { failing, opened };
+    });
     for (const local of [false, true]) {
       for (const [name, dir] of Object.entries(failing)) {
         expect(gitSays(dir, envOf(dir), local), name).toBeNull();
@@ -793,23 +828,29 @@ describe("GitRepository.config", () => {
   });
 
   it.skipIf(isWindows)("takes an onbranch condition of the branch a HEAD that is a symlink names", () => {
-    const dir = tree('[includeIf "onbranch:main"]\npath = main\n', {
-      ".git/main": "[on]\nmain = 1\n",
-      ".git/refs/heads/main": `${"0123456789".repeat(4)}\n`,
+    const dir = kept(() => {
+      const dir = tree('[includeIf "onbranch:main"]\npath = main\n', {
+        ".git/main": "[on]\nmain = 1\n",
+        ".git/refs/heads/main": `${"0123456789".repeat(4)}\n`,
+      });
+      rmSync(join(dir, ".git/HEAD"));
+      symlinkSync("refs/heads/main", join(dir, ".git/HEAD"));
+      return dir;
     });
-    rmSync(join(dir, ".git/HEAD"));
-    symlinkSync("refs/heads/main", join(dir, ".git/HEAD"));
 
     expect(gitSays(dir)).toContainEqual(["on.main", "1"]);
     expect(ask(dir)).toEqual(gitSays(dir));
   });
 
   it.skipIf(isWindows)("matches a gitdir condition on the real path, and on the one PWD spells", () => {
-    const dir = realpathSync(tree("", { "src/file": "" }));
-    const link = join(TMP_DIR, `top${dirSeq++}`);
-    symlinkSync(dir, link);
-    writeFileSync(join(dir, ".git/config"), `[includeIf "gitdir:${link}/"]\npath = hit\n`);
-    writeFileSync(join(dir, ".git/hit"), "[hit]\nn = 1\n");
+    const { dir, link } = kept(() => {
+      const dir = realpathSync(tree("", { "src/file": "" }));
+      const link = join(madeIn(TMP_DIR), `top${dirSeq++}`);
+      symlinkSync(dir, link);
+      writeFileSync(join(dir, ".git/config"), `[includeIf "gitdir:${link}/"]\npath = hit\n`);
+      writeFileSync(join(dir, ".git/hit"), "[hit]\nn = 1\n");
+      return { dir, link };
+    });
     const env = envOf(dir);
 
     expect(ask(join(link, "src"), env)).toHaveLength(1);
@@ -861,8 +902,11 @@ describe("GitRepository.config", () => {
   });
 
   it.skipIf(isWindows)("answers null where the git on PATH is a script, whose system file only it knows", () => {
-    const dir = tree("[a]\nb = 1\n", { "sys/bin/git": '#!/bin/sh\nexec git "$@"\n', system: "[s]\nt = 1\n" });
-    chmodSync(join(dir, "sys/bin/git"), 0o755);
+    const dir = kept(() => {
+      const dir = tree("[a]\nb = 1\n", { "sys/bin/git": '#!/bin/sh\nexec git "$@"\n', system: "[s]\nt = 1\n" });
+      chmodSync(join(dir, "sys/bin/git"), 0o755);
+      return dir;
+    });
     const more = { GIT_CONFIG_NOSYSTEM: undefined, PATH: join(dir, "sys/bin") };
     const env = envOf(dir, more);
 
@@ -930,8 +974,11 @@ describe("GitRepository.config", () => {
   it.skipIf(isWindows)(
     "reads the system's file of the git that exec finds, and answers null for one of a relative folder",
     () => {
-      const dir = tree("[a]\nb = 1\n", { "sys/bin/git": "\u{7f}ELF", "sys/etc/gitconfig": "[s]\nt = 1\n" });
-      chmodSync(join(dir, "sys/bin/git"), 0o755);
+      const dir = kept(() => {
+        const dir = tree("[a]\nb = 1\n", { "sys/bin/git": "\u{7f}ELF", "sys/etc/gitconfig": "[s]\nt = 1\n" });
+        chmodSync(join(dir, "sys/bin/git"), 0o755);
+        return dir;
+      });
       const at = (path: string | undefined) => envOf(dir, { GIT_CONFIG_NOSYSTEM: undefined, PATH: path });
       const sys = join(dir, "sys/bin");
       const read = [
@@ -960,7 +1007,7 @@ describe("GitRepository.config", () => {
   );
 
   it("answers null for an environment git fails under or reads another repository by, with local too", () => {
-    const dir = tree("[a]\nb = 1\n");
+    const dir = kept(() => tree("[a]\nb = 1\n"));
     const gone = join(dir, "gone/gone");
     for (const more of [
       { GIT_CONFIG_NOSYSTEM: "maybe" },
@@ -1005,9 +1052,8 @@ describe("GitRepository.config", () => {
 
   it("asks for every remote's URL at each hasconfig condition, whatever its key", () => {
     const url = { ".git/url": '[remote "p"]\nurl = y\n' };
-    const refused = tree(
-      '[includeIf "gitdir:**"]\npath = url\n[includeIf "hasconfig:remote.*.url:x"]\nother = 1\n',
-      url,
+    const refused = kept(() =>
+      tree('[includeIf "gitdir:**"]\npath = url\n[includeIf "hasconfig:remote.*.url:x"]\nother = 1\n', url),
     );
     expect(gitSays(refused)).toBeNull();
     expect(ask(refused)).toBeNull();
@@ -1019,7 +1065,7 @@ describe("GitRepository.config", () => {
   });
 
   it("answers null for a condition in a home that does not resolve", () => {
-    const dir = tree('[includeIf "gitdir:~/x/"]\npath = x\n');
+    const dir = kept(() => tree('[includeIf "gitdir:~/x/"]\npath = x\n'));
     const env = envOf(dir, { HOME: join(dir, "no/no") });
 
     expect(gitSays(dir, env)).toBeNull();
@@ -1050,8 +1096,11 @@ describe("GitRepository.config", () => {
   });
 
   it.skipIf(isWindows)("takes a user's file that links to the null device for an empty one", () => {
-    const dir = tree("[a]\nb = 1\n", { "home/x": "" });
-    symlinkSync("/dev/null", join(dir, "home/.gitconfig"));
+    const dir = kept(() => {
+      const dir = tree("[a]\nb = 1\n", { "home/x": "" });
+      symlinkSync("/dev/null", join(dir, "home/.gitconfig"));
+      return dir;
+    });
 
     expect(ask(dir)).toEqual([["a.b", "1"]]);
     expect(ask(dir)).toEqual(gitSays(dir));

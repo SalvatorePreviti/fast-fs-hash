@@ -274,12 +274,11 @@ export class SyncTracker {
     return false;
   }
 
-  /**
-   * Compare a JSON file formatted as the project's formatter would.
-   * Same CI/local behavior as syncFile.
-   */
+  /** As syncFile, of an existing JSON file by its data; formatted as the project's formatter would when written. */
   syncJson(destPath, obj) {
-    return this.syncFile(destPath, formatJson(destPath, obj));
+    const existing = fs.readFileSync(destPath, "utf8");
+    const same = JSON.stringify(JSON.parse(existing)) === JSON.stringify(obj);
+    return this.syncFile(destPath, same ? existing : formatJson(destPath, obj));
   }
 }
 

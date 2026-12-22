@@ -8,7 +8,7 @@ import { FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 import { runGit } from "./_run-git";
 
-const cases = new GitCases("git-cases-reflog");
+const cases = new GitCases("git-cases-reflog", { logs: true });
 
 afterAll(() => cases.clean());
 
@@ -53,7 +53,10 @@ const places = (ref: string, of: readonly (string | number)[]): string[] => of.m
 
 describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init) => {
   it("name an entry by its number, counted in 32 bits, or none past the first", async () => {
-    const { dir, ids } = logged(init);
+    const { dir, ids } = cases.kept(() => {
+      const { dir, ids } = logged(init);
+      return { dir, ids };
+    });
     const numbers = [0, 1, 2, 3, 4, 5, 99, "00000000001", "4294967297", "4294967296", "42949672970"];
     for (const ref of ["main", "", "HEAD", "@", "heads/main", "refs/heads/main", "none", "main~1", "main@{0}"]) {
       await expectRevisions(dir, places(ref, numbers));
@@ -61,7 +64,13 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
     const after = ["~1", "^", "^{tree}", "^{commit}", "^{blob}", "^{}", ":", ":none", "x", "}", "-1-gabcdef0", "@{u}"];
     await expectRevisions(dir, [
       ...after.flatMap((rest) => [`main@{1}${rest}`, `@{0}${rest}`, `main@{99}${rest}`]),
-      ...["main@{}", "@{}", "main@{-1}", "main@{1", "main@{1}@{1}", "main@{0^{blob}", "main@{0^{blob}^{commit}"],
+      "main@{}",
+      "@{}",
+      "main@{-1}",
+      "main@{1",
+      "main@{1}@{1}",
+      "main@{0^{blob}",
+      "main@{0^{blob}^{commit}",
     ]);
     const named = cases.repository(dir).resolveSync(["main@{1}", "@{3}", "main@{99}^{blob}", "main@{0}^{blob}"]);
     expect(named).toEqual([ids[2], ids[0], null, ids[3]]);
@@ -85,17 +94,20 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
   });
 
   it("read the first log git's rules lead a name to, one below refs/ too", async () => {
-    const dir = logged(init).dir;
-    const put = (log: "always" | "false", ref: string, to: string) =>
-      cases.git(dir, "-c", `core.logAllRefUpdates=${log}`, "update-ref", ref, to);
-    put("false", "refs/heads/odd", "main~1");
-    put("always", "refs/refs/heads/odd", "main~2");
-    put("always", "refs/refs/heads/nested", "main~2");
-    put("always", "refs/heads/refs/heads/branch", "main~1");
-    put("always", "refs/tags/refs/tag", "main~3");
-    put("always", "refs/remotes/refs/far/HEAD", "main~1");
-    cases.git(dir, "symbolic-ref", "refs/heads/lost", "refs/heads/nothing");
-    put("always", "refs/refs/heads/lost", "main~3");
+    const dir = cases.kept(() => {
+      const dir = logged(init).dir;
+      const put = (log: "always" | "false", ref: string, to: string) =>
+        cases.git(dir, "-c", `core.logAllRefUpdates=${log}`, "update-ref", ref, to);
+      put("false", "refs/heads/odd", "main~1");
+      put("always", "refs/refs/heads/odd", "main~2");
+      put("always", "refs/refs/heads/nested", "main~2");
+      put("always", "refs/heads/refs/heads/branch", "main~1");
+      put("always", "refs/tags/refs/tag", "main~3");
+      put("always", "refs/remotes/refs/far/HEAD", "main~1");
+      cases.git(dir, "symbolic-ref", "refs/heads/lost", "refs/heads/nothing");
+      put("always", "refs/refs/heads/lost", "main~3");
+      return dir;
+    });
     const names = ["heads/odd", "heads/nested", "heads/branch", "tag", "far", "heads/lost", "heads/none"];
     const refs = names.map((name) => `refs/${name}`);
     await cases.expectRefs(dir, refs, []);
@@ -169,15 +181,18 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
   });
 
   it("name what was checked out before", async () => {
-    const { dir, ids } = logged(init);
-    cases.git(dir, "checkout", "-q", "-b", "topic", "HEAD~1");
-    cases.git(dir, "checkout", "-q", "main");
-    cases.git(dir, "checkout", "-q", "--detach", "HEAD~2");
-    cases.git(dir, "checkout", "-q", "-b", "gone");
-    cases.git(dir, "checkout", "-q", "topic");
-    cases.git(dir, "branch", "-qD", "gone");
-    cases.git(dir, "config", "branch.main.remote", ".");
-    cases.git(dir, "config", "branch.main.merge", "refs/heads/topic");
+    const { dir, ids } = cases.kept(() => {
+      const { dir, ids } = logged(init);
+      cases.git(dir, "checkout", "-q", "-b", "topic", "HEAD~1");
+      cases.git(dir, "checkout", "-q", "main");
+      cases.git(dir, "checkout", "-q", "--detach", "HEAD~2");
+      cases.git(dir, "checkout", "-q", "-b", "gone");
+      cases.git(dir, "checkout", "-q", "topic");
+      cases.git(dir, "branch", "-qD", "gone");
+      cases.git(dir, "config", "branch.main.remote", ".");
+      cases.git(dir, "config", "branch.main.merge", "refs/heads/topic");
+      return { dir, ids };
+    });
     const before = [
       1,
       2,
@@ -223,13 +238,16 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
   });
 
   it("read each work tree's own logs", async () => {
-    const dir = logged(init).dir;
-    const linked = `${dir}-linked`;
-    cases.git(dir, "worktree", "add", "-q", "-b", "side", linked, "HEAD~1");
-    cases.git(linked, "checkout", "-q", "-b", "side2", "HEAD~1");
-    cases.git(linked, "update-ref", "--create-reflog", "refs/worktree/w", "HEAD");
-    cases.git(linked, "update-ref", "refs/worktree/w", "main");
-    cases.git(dir, "update-ref", "--create-reflog", "refs/worktree/w", "HEAD~3");
+    const { dir, linked } = cases.kept(() => {
+      const dir = logged(init).dir;
+      const linked = `${dir}-linked`;
+      cases.git(dir, "worktree", "add", "-q", "-b", "side", linked, "HEAD~1");
+      cases.git(linked, "checkout", "-q", "-b", "side2", "HEAD~1");
+      cases.git(linked, "update-ref", "--create-reflog", "refs/worktree/w", "HEAD");
+      cases.git(linked, "update-ref", "refs/worktree/w", "main");
+      cases.git(dir, "update-ref", "--create-reflog", "refs/worktree/w", "HEAD~3");
+      return { dir, linked };
+    });
     const id = linked.slice(linked.lastIndexOf("/") + 1);
     const refs = ["", "HEAD", "main", "side", "side2", "main-worktree/HEAD", `worktrees/${id}/HEAD`, "worktree/w"];
     const asked = [...refs, `worktrees/${id}/refs/worktree/w`, "worktrees/none/HEAD", "refs/worktree/w"];
@@ -277,14 +295,17 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
   });
 
   it("are taken by each method that takes a revision", async () => {
-    const dir = cases.init(...init);
-    const ids = ["1", "2", "3"].map((a, i) => {
-      cases.puts(dir, { a, [`f${i}`]: a });
-      cases.git(dir, "add", "-A");
-      gitAt(dir, START + i * 1000, "commit", "-qm", a);
-      return cases.git(dir, "rev-parse", "HEAD");
+    const { dir, ids } = cases.kept(() => {
+      const dir = cases.init(...init);
+      const ids = ["1", "2", "3"].map((a, i) => {
+        cases.puts(dir, { a, [`f${i}`]: a });
+        cases.git(dir, "add", "-A");
+        gitAt(dir, START + i * 1000, "commit", "-qm", a);
+        return cases.git(dir, "rev-parse", "HEAD");
+      });
+      cases.git(dir, "checkout", "-q", "--detach", "HEAD~1");
+      return { dir, ids };
     });
-    cases.git(dir, "checkout", "-q", "--detach", "HEAD~1");
     const git = cases.repository(dir);
     for (const [name, id] of [
       ["main@{2}", ids[0]!],
@@ -426,13 +447,16 @@ describe("a reflog's file", () => {
   });
 
   it("is not read for a step over an object that does not read, which throws GitRepositoryDamagedError", () => {
-    const dir = logged(FILES).dir;
-    cases.puts(dir, { a: "a" });
-    const top = cases.commit(dir);
-    const tree = cases.git(dir, "rev-parse", `${top}^{tree}`);
-    const object = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
-    rmSync(object);
-    writeFileSync(object, "junk");
+    const { dir, top, tree, object } = cases.kept(() => {
+      const dir = logged(FILES).dir;
+      cases.puts(dir, { a: "a" });
+      const top = cases.commit(dir);
+      const tree = cases.git(dir, "rev-parse", `${top}^{tree}`);
+      const object = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
+      rmSync(object);
+      writeFileSync(object, "junk");
+      return { dir, top, tree, object };
+    });
     // git goes on from a commit to its tree, and ends itself over this one: the repository is damaged
     const repository = cases.repository(dir);
     expect(repository.resolveSync(["main@{0}"])).toEqual([top]);
@@ -444,10 +468,13 @@ describe("a reflog's file", () => {
   });
 
   it.skipIf(isWindows)("is left to git where it would wait for it, and no other revision of the call is", async () => {
-    const { dir, ids } = logged(FILES);
-    const log = `${dir}/.git/logs/refs/heads/main`;
-    rmSync(log);
-    execFileSync("mkfifo", [log]);
+    const { dir, ids } = cases.kept(() => {
+      const { dir, ids } = logged(FILES);
+      const log = `${dir}/.git/logs/refs/heads/main`;
+      rmSync(log);
+      execFileSync("mkfifo", [log]);
+      return { dir, ids };
+    });
     const revisions = ["HEAD~1", "@{0}", "main", "HEAD~1", "main@{0}", "@{1}", "main"];
     const ours = cases.repository(dir).resolveSync(revisions);
     expect(ours).toEqual([ids[2], undefined, ids[3], ids[2], null, undefined, ids[3]]);
@@ -580,7 +607,7 @@ describe("a date in a revision", () => {
   });
 
   it("is none with no number or word git knows, and then nothing of the ref", async () => {
-    const dir = logged(FILES).dir;
+    const dir = cases.kept(() => logged(FILES).dir);
     const ids = await expectRevisions(dir, [
       ...places("main", ["foo", "-", " ", "ago", "days", "monday", "x y", "\n"]),
       "none@{now}",
@@ -589,8 +616,11 @@ describe("a date in a revision", () => {
   });
 
   it.runIf(gitIs(98))("goes back past 31 bits of seconds", async () => {
-    const dir = logged(FILES).dir;
-    putLog(dir, "refs/heads/main", [0, 5, 1e9].map((time, i) => line(i, time, FILES)).join(""));
+    const dir = cases.kept(() => {
+      const dir = logged(FILES).dir;
+      putLog(dir, "refs/heads/main", [0, 5, 1e9].map((time, i) => line(i, time, FILES)).join(""));
+      return dir;
+    });
     const env = { ...cases.env, GIT_TEST_DATE_NOW: "2000000000" };
     const ids = await expectRevisions(
       dir,
@@ -602,7 +632,10 @@ describe("a date in a revision", () => {
   });
 
   it("is left to git where it counts past 31 bits, or the zone asked is not the process's", () => {
-    const { dir, ids } = logged(FILES);
+    const { dir, ids } = cases.kept(() => {
+      const { dir, ids } = logged(FILES);
+      return { dir, ids };
+    });
     const ask = (date: string, env: Env) =>
       cases.repository(dir, { ...cases.env, ...env }).resolveSync([`main@{${date}}`]);
     for (const date of [

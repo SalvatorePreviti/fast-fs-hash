@@ -1,7 +1,7 @@
 import { chmodSync, type Dirent, lstatSync, readdirSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 
-import { SHARED, TMP_ROOTS } from "./fast-fs-hash/_tmp-root";
+import { KEPT, SHARED, TMP_ROOTS } from "./fast-fs-hash/_tmp-root";
 
 /** A fixture root `tmpRoot` names: `<name>-<pid>`. */
 const PID_ROOT = /-(\d+)$/;
@@ -67,4 +67,5 @@ export function reapDeadTmpRoots(roots: string): void {
 
 export default function setup(): void {
   reapDeadTmpRoots(TMP_ROOTS);
+  reapDeadTmpRoots(KEPT);
 }

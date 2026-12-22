@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { diffArgs, INDEX } from "./_git-cases";
 import { numbers } from "./_git-untracked-tree";
 import { gitIs } from "./_git-version";
+import { keeper, madeIn } from "./_kept";
 import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -46,10 +47,11 @@ const git = (cwd: string, args: string[], input?: string | Buffer, env = ENV) =>
 
 const line = (cwd: string, ...args: string[]) => git(cwd, args).toString().trim();
 
+const kept = keeper(import.meta.filename).kept;
 let dirSeq = 0;
 
 function init(...args: string[]): string {
-  const dir = join(TMP_DIR, `r${dirSeq++}`);
+  const dir = join(madeIn(TMP_DIR), `r${dirSeq++}`);
   mkdirSync(dir);
   git(dir, ["init", "-q", "-b", "main", ...args]);
   return realpathSync(dir);
@@ -232,11 +234,14 @@ describe("GitRepository.diff: two trees", () => {
   });
 
   it("takes a commit, a tag of a tag and a tree, in either case", () => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
-    git(dir, ["tag", "-a", "-m", "t", "one", to]);
-    git(dir, ["tag", "-a", "-m", "t", "two", "one"]);
-    const tree = line(dir, "rev-parse", `${from}^{tree}`);
+    const { dir, to, tree } = kept(() => {
+      const dir = init();
+      const { from, to } = two(dir, kinds());
+      git(dir, ["tag", "-a", "-m", "t", "one", to]);
+      git(dir, ["tag", "-a", "-m", "t", "two", "one"]);
+      const tree = line(dir, "rev-parse", `${from}^{tree}`);
+      return { dir, to, tree };
+    });
     const listed = same(dir, { from: tree, to: line(dir, "rev-parse", "two") });
     expect(listed).not.toBe("");
     expect(shown(new GitRepository({ root: dir, env: ENV }).diffSync({ from: tree.toUpperCase(), to }))).toBe(listed);
@@ -290,16 +295,19 @@ describe("GitRepository.diff: two trees", () => {
   });
 
   it("lists a submodule whatever its ignore setting says, as the command documented does", () => {
-    const dir = init();
-    const modules = '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n';
-    const state = (digit: string): Files =>
-      new Map([
-        [".gitmodules", [FILE, modules]],
-        ["sub", [GITLINK, digit.repeat(40)]],
-      ]);
-    const { from, to } = two(dir, [state("1"), state("2")]);
-    writeFileSync(join(dir, ".gitmodules"), modules);
-    git(dir, ["read-tree", to]);
+    const { dir, from, to } = kept(() => {
+      const dir = init();
+      const modules = '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n';
+      const state = (digit: string): Files =>
+        new Map([
+          [".gitmodules", [FILE, modules]],
+          ["sub", [GITLINK, digit.repeat(40)]],
+        ]);
+      const { from, to } = two(dir, [state("1"), state("2")]);
+      writeFileSync(join(dir, ".gitmodules"), modules);
+      git(dir, ["read-tree", to]);
+      return { dir, from, to };
+    });
     expect(line(dir, "diff", "--name-only", from, to)).toBe("");
     expect(same(dir, { from, to, format: "name-only" })).toBe("sub\n");
     expect(same(dir, { from, to: INDEX, format: "name-only" })).toBe("sub\n");
@@ -325,14 +333,17 @@ describe("GitRepository.diff: where objects are", () => {
   const packs = (dir: string) => readdirSync(packsOf(dir)).filter((name) => name.endsWith(".pack"));
 
   it("in loose files", () => {
-    const dir = init();
-    const ids = commit(dir, history(1, 8, 20));
-    const bytes = packs(dir).map((name) => readFileSync(join(packsOf(dir), name)));
-    rmSync(packsOf(dir), { recursive: true });
-    mkdirSync(packsOf(dir));
-    for (const pack of bytes) {
-      git(dir, ["unpack-objects", "-q"], pack);
-    }
+    const { dir, ids } = kept(() => {
+      const dir = init();
+      const ids = commit(dir, history(1, 8, 20));
+      const bytes = packs(dir).map((name) => readFileSync(join(packsOf(dir), name)));
+      rmSync(packsOf(dir), { recursive: true });
+      mkdirSync(packsOf(dir));
+      for (const pack of bytes) {
+        git(dir, ["unpack-objects", "-q"], pack);
+      }
+      return { dir, ids };
+    });
     expect(packs(dir)).toEqual([]);
     check(dir, ids);
   });
@@ -341,10 +352,13 @@ describe("GitRepository.diff: where objects are", () => {
     ["offset deltas", "true"],
     ["deltas that name their base", "false"],
   ])("in one pack of deep chains of %s", (_, byOffset) => {
-    const dir = init();
-    const ids = commit(dir, states);
-    git(dir, ["-c", `repack.useDeltaBaseOffset=${byOffset}`, "repack", "-adfq", "--depth=100", "--window=100"]);
-    const depths = line(dir, "verify-pack", "-v", join(packsOf(dir), packs(dir)[0]!.replace(".pack", ".idx")));
+    const { dir, ids, depths } = kept(() => {
+      const dir = init();
+      const ids = commit(dir, states);
+      git(dir, ["-c", `repack.useDeltaBaseOffset=${byOffset}`, "repack", "-adfq", "--depth=100", "--window=100"]);
+      const depths = line(dir, "verify-pack", "-v", join(packsOf(dir), packs(dir)[0]!.replace(".pack", ".idx")));
+      return { dir, ids, depths };
+    });
     expect(depths).toMatch(/chain length = 1\d: /);
     check(dir, ids);
   });
@@ -368,13 +382,16 @@ describe("GitRepository.diff: where objects are", () => {
   });
 
   it("in a pack whose index keeps offsets in 64 bits", () => {
-    const dir = init();
-    const ids = commit(dir, states);
-    const name = packs(dir)[0]!;
-    const index = join(packsOf(dir), name.replace(".pack", ".idx"));
-    const before = readFileSync(index).length;
-    rmSync(index, { force: true });
-    git(dir, ["index-pack", "--index-version=2,0x40", join(packsOf(dir), name)]);
+    const { dir, ids, index, before } = kept(() => {
+      const dir = init();
+      const ids = commit(dir, states);
+      const name = packs(dir)[0]!;
+      const index = join(packsOf(dir), name.replace(".pack", ".idx"));
+      const before = readFileSync(index).length;
+      rmSync(index, { force: true });
+      git(dir, ["index-pack", "--index-version=2,0x40", join(packsOf(dir), name)]);
+      return { dir, ids, index, before };
+    });
     expect(readFileSync(index).length).toBeGreaterThan(before);
     check(dir, ids);
   });
@@ -443,7 +460,7 @@ describe("GitRepository.diff: where objects are", () => {
     const dir = init();
     const { from, to } = two(dir, kinds());
     git(dir, ["read-tree", from]);
-    const worktree = join(TMP_DIR, `w${dirSeq++}`);
+    const worktree = join(madeIn(TMP_DIR), `w${dirSeq++}`);
     git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", worktree, from]);
     git(worktree, ["read-tree", to]);
     expect(same(worktree, { from, to: INDEX })).not.toBe("");
@@ -460,7 +477,7 @@ describe("GitRepository.diff: where objects are", () => {
     expect(same(sub, { from: one, to: other })).not.toBe("");
     expect(same(sub, { from: one, to: INDEX })).not.toBe("");
 
-    const bare = join(TMP_DIR, `b${dirSeq++}.git`);
+    const bare = join(madeIn(TMP_DIR), `b${dirSeq++}.git`);
     git(dir, ["clone", "-q", "--bare", dir, bare]);
     same(bare, { from, to });
     expect(same(bare, { from, to: INDEX })).not.toBe("");
@@ -526,10 +543,13 @@ describe("GitRepository.diff: a tree and the index", () => {
   });
 
   it("the index GIT_INDEX_FILE names from the work tree's top, wherever it is asked", () => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
-    git(dir, ["read-tree", to]);
-    mkdirSync(join(dir, "some/folder"), { recursive: true });
+    const { dir, from } = kept(() => {
+      const dir = init();
+      const { from, to } = two(dir, kinds());
+      git(dir, ["read-tree", to]);
+      mkdirSync(join(dir, "some/folder"), { recursive: true });
+      return { dir, from };
+    });
     for (const name of [".git/index", "absent"]) {
       const env = { ...ENV, GIT_INDEX_FILE: name };
       const expected = same(dir, { from, to: INDEX }, env);
@@ -541,10 +561,13 @@ describe("GitRepository.diff: a tree and the index", () => {
   });
 
   it.skipIf(process.platform === "win32")("no index git can look for, as below a linked worktree's .git file", () => {
-    const dir = init();
-    const from = commit(dir, kinds())[0]!;
-    const worktree = join(TMP_DIR, `w${dirSeq++}`);
-    git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", worktree, from]);
+    const { from, worktree } = kept(() => {
+      const dir = init();
+      const from = commit(dir, kinds())[0]!;
+      const worktree = join(madeIn(TMP_DIR), `w${dirSeq++}`);
+      git(dir, ["worktree", "add", "-q", "--detach", "--no-checkout", worktree, from]);
+      return { from, worktree };
+    });
     const env = { ...ENV, GIT_INDEX_FILE: ".git/index" };
     expect(askGitSync(worktree, diffArgs({ from, to: INDEX }), { env }).code).not.toBe(0);
     expect(new GitRepository({ root: worktree, env }).diffSync({ from, to: INDEX })).toBeNull();
@@ -581,24 +604,27 @@ describe("GitRepository.diff: a tree and the index", () => {
   });
 
   it("conflicts, and files only meant to be added", () => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
-    git(dir, ["read-tree", from]);
-    const blob = line(dir, "rev-parse", `${from}:a`);
-    const stages = (name: string, ...which: number[]) => which.map((stage) => `100644 ${blob} ${stage}\t${name}`);
-    const info = [
-      `0 ${"0".repeat(40)}\ta.b`,
-      ...stages("a.b", 1, 2, 3),
-      ...stages("deep/1/2/new", 2, 3),
-      ...stages("zz", 1),
-    ];
-    git(dir, ["update-index", "--index-info"], `${info.join("\n")}\n`);
-    mkdirSync(join(dir, "intended"));
-    writeFileSync(join(dir, "intended/x"), "x");
-    writeFileSync(join(dir, "becomes-folder"), "x");
-    git(dir, ["rm", "-q", "-f", "--cached", "becomes-folder"]);
-    writeFileSync(join(dir, "deem"), "x"); // next comes a folder the index has no tree for
-    git(dir, ["add", "-N", "intended/x", "becomes-folder", "deem"]);
+    const { dir, from, to } = kept(() => {
+      const dir = init();
+      const { from, to } = two(dir, kinds());
+      git(dir, ["read-tree", from]);
+      const blob = line(dir, "rev-parse", `${from}:a`);
+      const stages = (name: string, ...which: number[]) => which.map((stage) => `100644 ${blob} ${stage}\t${name}`);
+      const info = [
+        `0 ${"0".repeat(40)}\ta.b`,
+        ...stages("a.b", 1, 2, 3),
+        ...stages("deep/1/2/new", 2, 3),
+        ...stages("zz", 1),
+      ];
+      git(dir, ["update-index", "--index-info"], `${info.join("\n")}\n`);
+      mkdirSync(join(dir, "intended"));
+      writeFileSync(join(dir, "intended/x"), "x");
+      writeFileSync(join(dir, "becomes-folder"), "x");
+      git(dir, ["rm", "-q", "-f", "--cached", "becomes-folder"]);
+      writeFileSync(join(dir, "deem"), "x"); // next comes a folder the index has no tree for
+      git(dir, ["add", "-N", "intended/x", "becomes-folder", "deem"]);
+      return { dir, from, to };
+    });
     const listed = same(dir, { from, to: INDEX });
     expect(listed.match(/ U$/gm)).toHaveLength(3);
     expect(listed).not.toContain("intended");
@@ -611,11 +637,14 @@ describe("GitRepository.diff: a tree and the index", () => {
   });
 
   it.runIf(gitIs(37))("a sparse index", () => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
-    git(dir, ["update-ref", "refs/heads/main", from]);
-    git(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "deep/1"]);
-    git(dir, ["reset", "-q", "--hard", from]);
+    const { dir, from, to } = kept(() => {
+      const dir = init();
+      const { from, to } = two(dir, kinds());
+      git(dir, ["update-ref", "refs/heads/main", from]);
+      git(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "deep/1"]);
+      git(dir, ["reset", "-q", "--hard", from]);
+      return { dir, from, to };
+    });
     expect(line(dir, "ls-files", "-s", "--sparse")).toMatch(/^040000 .*\/$/m);
     expect(same(dir, { from, to: INDEX })).toBe("");
     same(dir, { from: to, to: INDEX, folders: ["deep", "a"] });
@@ -690,8 +719,11 @@ describe("GitRepository.diff: renames", () => {
   }
 
   it.runIf(gitIs(44))("pairs and scores files as git diff -M does, over random trees", () => {
-    const dir = init();
-    const ids = commit(dir, Array.from({ length: 150 }, (_, seed) => moved(seed)).flat());
+    const { dir, ids } = kept(() => {
+      const dir = init();
+      const ids = commit(dir, Array.from({ length: 150 }, (_, seed) => moved(seed)).flat());
+      return { dir, ids };
+    });
     let whole = 0;
     let scored = 0;
     for (let i = 0; i < ids.length; i += 2) {
@@ -751,30 +783,36 @@ describe("GitRepository.diff: renames", () => {
   });
 
   it("reads files stored as a delta of more than 64 KB copied", () => {
-    const dir = init();
-    const { from, to } = two(dir, [
-      new Map([["old", [FILE, numbered(0, 9000)]]]),
-      new Map([["new", [FILE, `${numbered(0, 4000)}between\n${numbered(4000, 9000)}`]]]),
-    ]);
-    git(dir, ["repack", "-adfq"]);
+    const { dir, from, to } = kept(() => {
+      const dir = init();
+      const { from, to } = two(dir, [
+        new Map([["old", [FILE, numbered(0, 9000)]]]),
+        new Map([["new", [FILE, `${numbered(0, 4000)}between\n${numbered(4000, 9000)}`]]]),
+      ]);
+      git(dir, ["repack", "-adfq"]);
+      return { dir, from, to };
+    });
     expect(line(dir, "cat-file", "--batch-all-objects", "--batch-check=%(deltabase)")).toMatch(/[1-9a-f]/);
     expect(same(dir, { from, to, renames: true })).toMatch(/ R0\d\d$/m);
   });
 
   it.each([0, 1, 9])("leaves a file unread whose size alone excludes it, stored at level %i", (level) => {
-    const dir = init();
-    const huge = "ab".repeat(20);
-    const bytes = Buffer.concat([Buffer.from(`blob ${600 * 2 ** 20}\0`), Buffer.alloc(1 << 18, "x")]);
-    mkdirSync(join(dir, ".git/objects/ab"));
-    writeFileSync(join(dir, ".git/objects/ab", huge.slice(2)), deflateSync(bytes, { level }));
-    const tree = (name: string, content: string, ...more: string[]) => {
-      const id = git(dir, ["hash-object", "-w", "--stdin"], content).toString().trim();
-      return git(dir, ["mktree", "--missing"], [`100644 blob ${id}\t${name}`, ...more].join("\n"))
-        .toString()
-        .trim();
-    };
-    const from = tree("old", numbered(0, 200), `100644 blob ${huge}\thuge`);
-    const to = tree("new", numbered(0, 190));
+    const { dir, from, to } = kept(() => {
+      const dir = init();
+      const huge = "ab".repeat(20);
+      const bytes = Buffer.concat([Buffer.from(`blob ${600 * 2 ** 20}\0`), Buffer.alloc(1 << 18, "x")]);
+      mkdirSync(join(dir, ".git/objects/ab"));
+      writeFileSync(join(dir, ".git/objects/ab", huge.slice(2)), deflateSync(bytes, { level }));
+      const tree = (name: string, content: string, ...more: string[]) => {
+        const id = git(dir, ["hash-object", "-w", "--stdin"], content).toString().trim();
+        return git(dir, ["mktree", "--missing"], [`100644 blob ${id}\t${name}`, ...more].join("\n"))
+          .toString()
+          .trim();
+      };
+      const from = tree("old", numbered(0, 200), `100644 blob ${huge}\thuge`);
+      const to = tree("new", numbered(0, 190));
+      return { dir, from, to };
+    });
     for (const ids of [
       { from, to },
       { from: to, to: from },
@@ -883,9 +921,12 @@ describe("GitRepository.diff: where only git can tell", () => {
   }
 
   it("a name of nothing, an id of no tree or of no object", () => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
-    const blob = line(dir, "rev-parse", `${from}:a.b`);
+    const { dir, from, to, blob } = kept(() => {
+      const dir = init();
+      const { from, to } = two(dir, kinds());
+      const blob = line(dir, "rev-parse", `${from}:a.b`);
+      return { dir, from, to, blob };
+    });
     for (const id of ["nowhere", "", "1111", `${from} `, blob, "1".repeat(40), "1".repeat(64)]) {
       expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from: id, to }), id).toBeNull();
       expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to: id }), id).toBeNull();
@@ -893,10 +934,13 @@ describe("GitRepository.diff: where only git can tell", () => {
   });
 
   it("a path in more folders than git reads, 2048", () => {
-    const dir = init();
-    const commit = "commit refs/heads/deep\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
-    git(dir, ["fast-import", "--quiet"], `${commit}M 100644 inline ${"d/".repeat(2049)}f\ndata 1\nx\n`);
-    const from = git(dir, ["mktree"], "").toString().trim();
+    const { dir, from } = kept(() => {
+      const dir = init();
+      const commit = "commit refs/heads/deep\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
+      git(dir, ["fast-import", "--quiet"], `${commit}M 100644 inline ${"d/".repeat(2049)}f\ndata 1\nx\n`);
+      const from = git(dir, ["mktree"], "").toString().trim();
+      return { dir, from };
+    });
     expect(same(dir, { from, to: line(dir, "rev-parse", "deep:d") })).toContain("d/".repeat(2048));
     const to = line(dir, "rev-parse", "deep");
     expect(() => same(dir, { from, to })).toThrow("exit 128:");
@@ -977,7 +1021,7 @@ describe("GitRepository.diff: where only git can tell", () => {
   it("a partial clone without the objects", () => {
     const dir = made().dir;
     git(dir, ["config", "uploadpack.allowFilter", "true"]);
-    const clone = join(TMP_DIR, `p${dirSeq++}`);
+    const clone = join(madeIn(TMP_DIR), `p${dirSeq++}`);
     git(dir, ["clone", "-q", "--bare", "--filter=tree:0", `file://${dir}`, clone]);
     const ids = line(clone, "rev-list", "main").split("\n");
     expect(new GitRepository({ root: clone, env: ENV }).diffSync({ from: ids[0]!, to: ids.at(-1) })).toBeNull();
@@ -985,7 +1029,7 @@ describe("GitRepository.diff: where only git can tell", () => {
 
   it("but not two commits a shallow clone holds", () => {
     const dir = made().dir;
-    const clone = join(TMP_DIR, `s${dirSeq++}`);
+    const clone = join(madeIn(TMP_DIR), `s${dirSeq++}`);
     git(dir, ["clone", "-q", "--bare", "--depth=3", `file://${dir}`, clone]);
     const ids = line(clone, "rev-list", "main").split("\n");
     expect(ids).toHaveLength(3);
@@ -1106,14 +1150,17 @@ describe("GitRepository.diff: where only git can tell", () => {
   });
 
   it("a tree that holds itself", () => {
-    const dir = init();
-    const id = "ab".repeat(20);
-    const empty = git(dir, ["hash-object", "-w", "-t", "tree", "--stdin"], "").toString().trim();
-    const bytes = Buffer.concat([Buffer.from("40000 d\0"), Buffer.from(id, "hex")]);
-    const real = git(dir, ["hash-object", "-w", "-t", "tree", "--literally", "--stdin"], bytes).toString().trim();
-    const objects = join(dir, ".git/objects");
-    mkdirSync(join(objects, id.slice(0, 2)), { recursive: true });
-    cpSync(join(objects, real.slice(0, 2), real.slice(2)), join(objects, id.slice(0, 2), id.slice(2)));
+    const { dir, id, empty } = kept(() => {
+      const dir = init();
+      const id = "ab".repeat(20);
+      const empty = git(dir, ["hash-object", "-w", "-t", "tree", "--stdin"], "").toString().trim();
+      const bytes = Buffer.concat([Buffer.from("40000 d\0"), Buffer.from(id, "hex")]);
+      const real = git(dir, ["hash-object", "-w", "-t", "tree", "--literally", "--stdin"], bytes).toString().trim();
+      const objects = join(dir, ".git/objects");
+      mkdirSync(join(objects, id.slice(0, 2)), { recursive: true });
+      cpSync(join(objects, real.slice(0, 2), real.slice(2)), join(objects, id.slice(0, 2), id.slice(2)));
+      return { dir, id, empty };
+    });
     expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from: id, to: empty })).toBeNull();
   });
 
@@ -1144,8 +1191,11 @@ describe("GitRepository.shortId", () => {
     ids.filter((id, i) => [ids[i - 1], ids[i + 1]].some((next) => next?.startsWith(id.slice(0, 4))));
 
   it("gives the digits git rev-parse --short does", async () => {
-    const dir = init();
-    const ids = commit(dir, history(4, 30));
+    const { dir, ids } = kept(() => {
+      const dir = init();
+      const ids = commit(dir, history(4, 30));
+      return { dir, ids };
+    });
     for (const id of [...ids, "1".repeat(40)]) {
       expect(new GitRepository({ root: dir, env: ENV }).shortIdSync(id)).toBe(short(dir, id));
     }
@@ -1256,20 +1306,26 @@ describe("GitRepository.shortId", () => {
   });
 
   it("gives that of the id asked where objects are replaced", () => {
-    const dir = init();
-    const ids = commit(dir, history(6, 3));
-    git(dir, ["replace", ids[0]!, ids[1]!]);
+    const { dir, ids } = kept(() => {
+      const dir = init();
+      const ids = commit(dir, history(6, 3));
+      git(dir, ["replace", ids[0]!, ids[1]!]);
+      return { dir, ids };
+    });
     const repository = new GitRepository({ root: dir, env: ENV });
     expect(repository.shortIdSync(ids[0]!)).toBe(short(dir, ids[0]!));
     expect(repository.shortIdSync("HEAD")).toBe(short(dir, "HEAD"));
   });
 
   it("gives that of a name, by the refs the environment names too", () => {
-    const dir = init();
-    const id = commit(dir, history(6, 3))[0]!;
-    git(dir, ["tag", "-a", "v1", "-m", "v1", id]);
-    const revisions = ["HEAD", "v1", "v1^{}", "main~1", "HEAD:", "gone", ""];
-    const bare = init("--bare");
+    const { dir, revisions, bare } = kept(() => {
+      const dir = init();
+      const id = commit(dir, history(6, 3))[0]!;
+      git(dir, ["tag", "-a", "v1", "-m", "v1", id]);
+      const revisions = ["HEAD", "v1", "v1^{}", "main~1", "HEAD:", "gone", ""];
+      const bare = init("--bare");
+      return { dir, revisions, bare };
+    });
     for (const env of [ENV, ...(gitIs(56) ? [{ ...ENV, GIT_REFERENCE_BACKEND: `files://${bare}` }] : [])]) {
       const expected = revisions.map((revision) => {
         const said = askGitSync(dir, ["rev-parse", "--short", "--verify", "-q", revision], { env });

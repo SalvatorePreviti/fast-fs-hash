@@ -747,7 +747,7 @@ There is no answer where
   holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `blobIds`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree, and for `attribute` but
+- for `status`, `blobIds`, `isIgnored`, `untracked`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
   in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
   `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow;
@@ -758,7 +758,7 @@ There is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
-  `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `blobIds`, `changes` and `diff` answer all the same where the answer
+  `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
   may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
 
@@ -932,7 +932,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
 | `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                                                       |
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
-| `context`   | `3`           | `-U<n>` for `"patch"`: the unchanged lines shown around each change; `Infinity` for the whole file                                                   |
+| `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                         |
 | `folders`   | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
@@ -1004,8 +1004,8 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 | ---------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, with the index a side, `U` (unmerged)          |
 | `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                             |
-| `oldMode`, `newMode`   | git's modes (`0o100644`), 0 for no file, `0o160000` for a submodule                                             |
-| `binary`               | git shows no lines of it                                                                                        |
+| `oldMode`, `newMode`   | git's modes (`0o100644`), 0 for no file and as an unmerged one's new mode, `0o160000` for a submodule           |
+| `binary`               | git shows no lines of a side, taken for binary; the other side of a `T` may have a hunk                         |
 | `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before |
 | `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                |
 

@@ -7,6 +7,7 @@ import { GitRepository } from "fast-fs-hash";
 
 import { numbers } from "./_git-untracked-tree";
 import { gitIs } from "./_git-version";
+import { madeIn } from "./_kept";
 import type { Env } from "./_run-git";
 import { askGitSync, runGit } from "./_run-git";
 
@@ -73,7 +74,7 @@ export class Git {
   }
 
   public init(args: readonly string[] = []): string {
-    const dir = join(this.root, `r${this.seq++}`);
+    const dir = join(madeIn(this.root), `r${this.seq++}`);
     mkdirSync(dir);
     this.run(dir, ["init", "-q", "-b", "main", ...args]);
     return realpathSync(dir);
@@ -81,7 +82,7 @@ export class Git {
 
   /** A copy of the repository at `dir` in a folder of its own, for a test to change: `dir` stays as made. */
   public copy(dir: string): string {
-    const to = join(this.root, `r${this.seq++}`);
+    const to = join(madeIn(this.root), `r${this.seq++}`);
     cpSync(dir, to, { recursive: true });
     return realpathSync(to);
   }

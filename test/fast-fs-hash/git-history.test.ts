@@ -7,9 +7,11 @@ import { GitRepository, GitRepositoryDamagedError, type GitTreeOptions } from "f
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, Git, shape } from "./_git-history-repo";
+import { keeper } from "./_kept";
 import { tmpRoot } from "./_tmp-root";
 
 const git = new Git(tmpRoot("git-history"));
+const { kept, shared } = keeper(import.meta.filename);
 
 afterAll(() => {
   rmSync(git.root, { recursive: true, force: true });
@@ -27,21 +29,14 @@ interface Names {
   readonly head: string;
 }
 
-const made = new Map<string, Names>();
+/** A repository of two commits, a merge, tags of each kind, a submodule and names that could be ids. */
+const asMade = (formats: readonly string[] = FORMATS[0]![1]): Names =>
+  shared(`names ${formats.join(" ")}`, () => make(formats));
 
-/** A repository of two commits, a merge, tags of each kind, a submodule and names that could be ids: made once per
- *  format (some thirty git processes), each call given a copy of its own to change. */
-function names(formats: readonly string[] = FORMATS[0]![1]): Names {
+/** A copy of {@link asMade}, for a row that changes it. */
+function names(formats: readonly string[]): Names {
   const once = asMade(formats);
   return { ...once, dir: git.copy(once.dir) };
-}
-
-/** The one names() copies, for a test that changes nothing in it. */
-function asMade(formats: readonly string[] = FORMATS[0]![1]): Names {
-  const key = formats.join(" ");
-  const once = made.get(key) ?? make(formats);
-  made.set(key, once);
-  return once;
 }
 
 function make(formats: readonly string[]): Names {
@@ -136,7 +131,7 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
   });
 
   it("gives nothing for a branch with no commit yet, and no answer outside a repository", async () => {
-    const dir = git.init(formats);
+    const dir = kept(() => git.init(formats));
     expect(git.open(dir).resolveSync(["HEAD", "main", "HEAD^"])).toEqual([null, null, null]);
     expect(git.open(dir).resolveSync([])).toEqual([]);
     expect(git.open(git.root).resolveSync(["HEAD"])).toBeNull();
@@ -146,11 +141,14 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
   });
 
   it("takes of the objects a short id starts the one that fits what follows it, as git does", () => {
-    const dir = git.init(formats);
-    const { parents, times } = shape(1, 500, false);
-    git.import(dir, parents, times);
-    const blobs = Array.from({ length: 2000 }, (_, i) => `blob\ndata <<.\n${i}\n.\n\n`);
-    git.run(dir, ["fast-import", "--quiet"], blobs.join(""));
+    const dir = kept(() => {
+      const dir = git.init(formats);
+      const { parents, times } = shape(1, 500, false);
+      git.import(dir, parents, times);
+      const blobs = Array.from({ length: 2000 }, (_, i) => `blob\ndata <<.\n${i}\n.\n\n`);
+      git.run(dir, ["fast-import", "--quiet"], blobs.join(""));
+      return dir;
+    });
     const groups = new Map<string, string[]>();
     for (const line of git.lines(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)")) {
       const digits = line.slice(0, 4);
@@ -180,32 +178,38 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
   });
 
   it("reads a linked work tree and a bare repository, found from a folder in it too", () => {
-    const { dir, first, head } = names(formats);
-    const linked = join(git.root, `linked-${first}`);
-    git.run(dir, ["worktree", "add", "-q", "--detach", linked, first]);
+    const { dir, first, head, linked, bare } = kept(() => {
+      const made = names(formats);
+      const linked = `${made.dir}-linked`;
+      git.run(made.dir, ["worktree", "add", "-q", "--detach", linked, made.first]);
+      const bare = git.init([...formats, "--bare"]);
+      git.run(made.dir, ["push", "-q", bare, "main"]);
+      return { ...made, linked, bare };
+    });
     const entry = parsed(dir, `${first}:a/g`);
     expect(git.open(join(linked, "a")).resolveSync(["HEAD", "main", "HEAD:a/g"])).toEqual([first, head, entry]);
-    const bare = git.init([...formats, "--bare"]);
-    git.run(dir, ["push", "-q", bare, "main"]);
     for (const root of [bare, join(bare, "objects")]) {
       expect(git.open(root).resolveSync(["HEAD", "main~2:a/g"]), root).toEqual([head, entry]);
     }
   });
 
   it("takes a tag and its commit that share a short id for two", () => {
-    const dir = git.init(formats);
-    const commit = git.import(dir, [[]], [5]).ids[0]!;
+    const { dir, commit, tag } = kept(() => {
+      const dir = git.init(formats);
+      const commit = git.import(dir, [[]], [5]).ids[0]!;
+      const digits = commit.slice(0, 4);
+      const tagOf = (i: number) => `object ${commit}\ntype commit\ntag t\ntagger t <t@t> ${i} +0000\n\nt\n`;
+      const idOf = (text: string) =>
+        createHash(commit.length === 40 ? "sha1" : "sha256")
+          .update(`tag ${text.length}\0${text}`)
+          .digest("hex");
+      let seconds = 0;
+      while (!idOf(tagOf(seconds)).startsWith(digits)) {
+        ++seconds;
+      }
+      return { dir, commit, tag: git.write(dir, "tag", tagOf(seconds)) };
+    });
     const digits = commit.slice(0, 4);
-    const tagOf = (i: number) => `object ${commit}\ntype commit\ntag t\ntagger t <t@t> ${i} +0000\n\nt\n`;
-    const idOf = (text: string) =>
-      createHash(commit.length === 40 ? "sha1" : "sha256")
-        .update(`tag ${text.length}\0${text}`)
-        .digest("hex");
-    let seconds = 0;
-    while (!idOf(tagOf(seconds)).startsWith(digits)) {
-      ++seconds;
-    }
-    const tag = git.write(dir, "tag", tagOf(seconds));
     expect(tag.slice(0, 4)).toBe(digits);
     const forms = ["", "^0", "^{commit}", "^{tag}", "^{tree}", ":f0"];
     const revisions = forms.map((form) => digits + form);
@@ -251,10 +255,12 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
 
 describe.each(FORMATS)("GitRepository.read, in %s", (_, formats) => {
   it("gives each object as git cat-file --batch does", async () => {
-    const { dir, first } = names(formats);
     const bytes = Buffer.from([0, 10, 255, 13, 10, 0]);
-    const binary = git.write(dir, "blob", bytes);
-    const large = git.write(dir, "blob", Buffer.alloc(3 << 20, "line\n"));
+    const { dir, first, binary, large } = kept(() => {
+      const made = names(formats);
+      const binary = git.write(made.dir, "blob", bytes);
+      return { ...made, binary, large: git.write(made.dir, "blob", Buffer.alloc(3 << 20, "line\n")) };
+    });
     const revisions = ["HEAD", "v1", "HEAD^{tree}", "HEAD:top", "HEAD:a-b", binary, large, "none", first, "HEAD:none"];
     const read = git.open(dir).readSync(revisions)!;
     for (const [i, revision] of revisions.entries()) {
@@ -339,16 +345,19 @@ describe("GitRepository.tree", () => {
   });
 
   it.each(FORMATS)("gives modes as git prints them, and a tree as deep as it reads one, in %s", async (_, formats) => {
-    const dir = git.init(formats);
-    const blob = git.write(dir, "blob", "x");
-    const entry = (mode: string, name: string, id: string) =>
-      Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);
-    const modes = ["100600", "100644", "100664", "100755", "100775", "120000", "120777", "160000"];
-    const odd = git.write(dir, "tree", Buffer.concat(modes.map((mode, i) => entry(mode, `f${i}`, blob))));
-    expect(same(dir, odd, { recursive: true })).toHaveLength(modes.length);
     const path = `${"d/".repeat(2049)}f`;
-    const commit = "commit refs/heads/deep\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
-    git.run(dir, ["fast-import", "--quiet"], `${commit}M 100644 inline ${path}\ndata 1\nx\n`);
+    const modes = ["100600", "100644", "100664", "100755", "100775", "120000", "120777", "160000"];
+    const { dir, blob, odd } = kept(() => {
+      const dir = git.init(formats);
+      const blob = git.write(dir, "blob", "x");
+      const entry = (mode: string, name: string, id: string) =>
+        Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);
+      const odd = git.write(dir, "tree", Buffer.concat(modes.map((mode, i) => entry(mode, `f${i}`, blob))));
+      const commit = "commit refs/heads/deep\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
+      git.run(dir, ["fast-import", "--quiet"], `${commit}M 100644 inline ${path}\ndata 1\nx\n`);
+      return { dir, blob, odd };
+    });
+    expect(same(dir, odd, { recursive: true })).toHaveLength(modes.length);
     expect(same(dir, "deep:d", { recursive: true })).toEqual([`100644 blob ${blob}\t${path.slice(2)}`]);
     expect(await git.open(dir).tree("deep:d", { recursive: true })).not.toBeNull();
     expect(same(dir, "deep:d", { folders: [path.slice(2)] })).toHaveLength(1);
@@ -381,24 +390,30 @@ describe("GitRepository.tree", () => {
   );
 
   it("gives null for a tree that holds itself", () => {
-    const dir = names().dir;
-    const id = git.line(dir, "rev-parse", "HEAD:a");
-    const entry = Buffer.concat([Buffer.from("40000 d\0"), Buffer.from(id, "hex")]);
-    const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
-    rmSync(path, { force: true });
-    writeFileSync(path, deflateSync(Buffer.concat([Buffer.from(`tree ${entry.length}\0`), entry])));
+    const { dir, id } = kept(() => {
+      const dir = names(FORMATS[0]![1]).dir;
+      const id = git.line(dir, "rev-parse", "HEAD:a");
+      const entry = Buffer.concat([Buffer.from("40000 d\0"), Buffer.from(id, "hex")]);
+      const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
+      rmSync(path, { force: true });
+      writeFileSync(path, deflateSync(Buffer.concat([Buffer.from(`tree ${entry.length}\0`), entry])));
+      return { dir, id };
+    });
     expect(() => same(dir, id, { recursive: true })).toThrow("exit 128:");
     expect(git.open(dir).treeSync(id, { recursive: true })).toBeNull();
   });
 
   it.each(["true", "false"])("composes the names asked as git does, core.precomposeUnicode %s", (compose) => {
-    const dir = git.init(FORMATS[0]![1]);
     const nfc = "\u{e9}";
     const nfd = nfc.normalize("NFD");
-    const commit = "commit refs/heads/main\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
-    const files = [`${nfc}/f`, `${nfd}x/g`, `${nfc}x/h`].map((path) => `M 100644 inline ${path}\ndata 1\nx\n`);
-    git.run(dir, ["fast-import", "--quiet"], Buffer.from(commit + files.join("")));
-    git.run(dir, ["config", "core.precomposeUnicode", compose]);
+    const dir = kept(() => {
+      const dir = git.init(FORMATS[0]![1]);
+      const commit = "commit refs/heads/main\ncommitter t <t@t> 1 +0000\ndata 1\nd\n";
+      const files = [`${nfc}/f`, `${nfd}x/g`, `${nfc}x/h`].map((path) => `M 100644 inline ${path}\ndata 1\nx\n`);
+      git.run(dir, ["fast-import", "--quiet"], Buffer.from(commit + files.join("")));
+      git.run(dir, ["config", "core.precomposeUnicode", compose]);
+      return dir;
+    });
     for (const recursive of [false, true]) {
       for (const name of [nfc, nfd, `${nfd}/`, `${nfd}/f`, `${nfd}x`, `${nfc}x`]) {
         same(dir, "main", { recursive, folders: [name] });
@@ -410,7 +425,7 @@ describe("GitRepository.tree", () => {
     "gives null for names asked where git fails on the global config it reads them by, as git ls-tree does",
     () => {
       const dir = asMade().dir;
-      const global = `${dir}-global`;
+      const global = join(git.root, "global");
       writeFileSync(global, "[core\n");
       const env = { ...git.env, GIT_CONFIG_GLOBAL: global };
       expect(git.ask(dir, ["ls-tree", "HEAD", "--", "a"], env)).toBeNull();

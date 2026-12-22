@@ -852,9 +852,12 @@ describe.each(FORMATS)("GitRepository's walks past the commit where they are set
   };
 
   it("fail where git reads the parents of a common commit it has yet to take", async () => {
-    const repo = made(init);
-    const { dir, ids } = repo;
-    replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+    const { dir, ids } = cases.kept(() => {
+      const repo = made(init);
+      const { dir, ids } = repo;
+      replace(repo, ids[1]!, cases.blob(dir, "no commit\n"));
+      return { dir, ids };
+    });
     expect(
       await expectPairs(dir, [
         ["HEAD", "v1"],

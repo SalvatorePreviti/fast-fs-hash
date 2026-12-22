@@ -4,15 +4,16 @@
  * BUILD_RECIPES entry.
  */
 
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { nativeBuildId } from "./native-build-id.js";
-import { elapsed, getPackage, logInfo, logOk } from "./utils.js";
+import { elapsed, getPackage, logInfo, logOk, ROOT_DIR } from "./utils.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+const TSC = resolve(ROOT_DIR, "node_modules/typescript/bin/tsc");
 
 /** @type {Record<string, object>} */
 export const BUILD_RECIPES = {
@@ -109,7 +110,7 @@ async function generateTypeDeclarations(pkg, recipe) {
   rmSync(tmpDir, { recursive: true, force: true });
 
   try {
-    await execAsync(`npx tsc -p ${JSON.stringify(resolve(pkg.dir, "tsconfig.build.json"))}`, {
+    await execFileAsync(process.execPath, [TSC, "-p", resolve(pkg.dir, "tsconfig.build.json")], {
       cwd: pkg.dir,
     }).catch((err) => {
       const msg = (err.stdout || err.stderr || err.message || "").trim();

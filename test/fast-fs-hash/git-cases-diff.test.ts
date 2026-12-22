@@ -47,20 +47,26 @@ async function expectBothWays(
 
 describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
   it("orders a name that is a file on one side and a folder on the other beside those that sort between", async () => {
-    const dir = cases.init(...init);
-    const from = treeOf(dir, plain(["a", "a-b", "a.c", "b/x", "b-c", "b0"]));
-    const to = treeOf(dir, [...plain(["a/z", "a-b", "a.c", "b", "b-c", "b0"]), ...plain(["a/y/x", "a0"], "2\n")]);
+    const { dir, from, to } = cases.kept(() => {
+      const dir = cases.init(...init);
+      const from = treeOf(dir, plain(["a", "a-b", "a.c", "b/x", "b-c", "b0"]));
+      const to = treeOf(dir, [...plain(["a/z", "a-b", "a.c", "b", "b-c", "b0"]), ...plain(["a/y/x", "a0"], "2\n")]);
+      return { dir, from, to };
+    });
     const folders = [["a"], ["a/"], ["b"], ["b/"], ["b/x"], ["a", "b"], ["a-b", "a"], ["a/y"], ["a/z/"]];
     expect(await expectBothWays(dir, from, to, folders)).toBe("D a A a/y/x A a/z A a0 A b D b/x");
     expect(await cases.expectDiff(dir, { from, to: INDEX })).toContain("a/y/x");
   });
 
   it("takes the folders asked as whole names: a start of one, a file as a folder, a submodule, stars", async () => {
-    const dir = cases.init(...init);
-    const [one, two] = ["1", "2"].map((digit) => digit.repeat(init[0]?.endsWith("sha256") ? 64 : 40));
-    const names = ["p", "p0/a", "p0/q/b", "p0/q2", "p1", "*", "s*/x", "sx/x"];
-    const from = treeOf(dir, [...plain(names), ["160000", one!, "sub"]]);
-    const to = treeOf(dir, [...plain(names, "2\n"), ["160000", two!, "sub"]]);
+    const { dir, from, to } = cases.kept(() => {
+      const dir = cases.init(...init);
+      const [one, two] = ["1", "2"].map((digit) => digit.repeat(init[0]?.endsWith("sha256") ? 64 : 40));
+      const names = ["p", "p0/a", "p0/q/b", "p0/q2", "p1", "*", "s*/x", "sx/x"];
+      const from = treeOf(dir, [...plain(names), ["160000", one!, "sub"]]);
+      const to = treeOf(dir, [...plain(names, "2\n"), ["160000", two!, "sub"]]);
+      return { dir, from, to };
+    });
     const folders = [
       ["p"],
       ["p0"],
@@ -93,18 +99,21 @@ describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
   });
 
   it("compares a root commit, a merge, a tag, a commit with itself, and the empty tree on either side", async () => {
-    const dir = cases.repo({ a: "1\n" }, ...init);
-    const root = cases.git(dir, "rev-parse", "HEAD");
-    cases.git(dir, "checkout", "-q", "-b", "other");
-    cases.puts(dir, { b: "1\n" });
-    const other = cases.commit(dir);
-    cases.git(dir, "checkout", "-q", "main");
-    cases.puts(dir, { a: "2\n" });
-    cases.commit(dir);
-    cases.git(dir, "merge", "-q", "-m", "m", "other");
-    cases.git(dir, "tag", "-a", "-m", "t", "t", root);
-    const [merge, tag] = cases.git(dir, "rev-parse", "HEAD", "t").split("\n");
-    const empty = cases.gitIn(dir, "", "hash-object", "-t", "tree", "--stdin"); // known to git, stored nowhere
+    const { dir, root, other, merge, tag, empty } = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n" }, ...init);
+      const root = cases.git(dir, "rev-parse", "HEAD");
+      cases.git(dir, "checkout", "-q", "-b", "other");
+      cases.puts(dir, { b: "1\n" });
+      const other = cases.commit(dir);
+      cases.git(dir, "checkout", "-q", "main");
+      cases.puts(dir, { a: "2\n" });
+      cases.commit(dir);
+      cases.git(dir, "merge", "-q", "-m", "m", "other");
+      cases.git(dir, "tag", "-a", "-m", "t", "t", root);
+      const [merge, tag] = cases.git(dir, "rev-parse", "HEAD", "t").split("\n");
+      const empty = cases.gitIn(dir, "", "hash-object", "-t", "tree", "--stdin"); // known to git, stored nowhere
+      return { dir, root, other, merge, tag, empty };
+    });
     const rows: [from: string, to: string | undefined, names: string][] = [
       [root, merge!, "M a A b"],
       [other, merge!, "M a"],
@@ -124,30 +133,34 @@ describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
   });
 
   it("finds renames among same names, empty files, links, files cut or changed in part, and by filter", async () => {
-    const dir = cases.init(...init);
-    const lines = (start: string, count: number) => Array.from({ length: count }, (_, i) => `${start}${i}\n`).join("");
-    const from = treeOf(dir, [
-      ...plain(["a"], lines("a", 50)),
-      ...plain(["d/n", "e/n"], lines("b", 50)),
-      ...plain(["z0", "z1"], ""),
-      ...plain(["k"], lines("k", 10)),
-      ...plain(["q"], lines("q", 200)),
-      ...plain(["s"], "x"),
-      ["120000", "some where", "l"],
-      ["100755", lines("x", 30), "x"],
-    ]);
-    const to = treeOf(dir, [
-      ...plain(["a2"], `${lines("a", 45)}other\n`),
-      ...plain(["f/n", "g/m"], lines("b", 50)),
-      ...plain(["y0"], ""),
-      ...plain(["k2"], lines("k", 5) + lines("j", 5)),
-      ...plain(["q"], lines("r", 200)),
-      ...plain(["q2"], lines("q", 200)),
-      ...plain(["s"], "x"),
-      ["120000", "some where", "l2"],
-      ["100644", "some where", "lf"],
-      ["100644", lines("x", 30), "x2"],
-    ]);
+    const { dir, from, to } = cases.kept(() => {
+      const dir = cases.init(...init);
+      const lines = (start: string, count: number) =>
+        Array.from({ length: count }, (_, i) => `${start}${i}\n`).join("");
+      const from = treeOf(dir, [
+        ...plain(["a"], lines("a", 50)),
+        ...plain(["d/n", "e/n"], lines("b", 50)),
+        ...plain(["z0", "z1"], ""),
+        ...plain(["k"], lines("k", 10)),
+        ...plain(["q"], lines("q", 200)),
+        ...plain(["s"], "x"),
+        ["120000", "some where", "l"],
+        ["100755", lines("x", 30), "x"],
+      ]);
+      const to = treeOf(dir, [
+        ...plain(["a2"], `${lines("a", 45)}other\n`),
+        ...plain(["f/n", "g/m"], lines("b", 50)),
+        ...plain(["y0"], ""),
+        ...plain(["k2"], lines("k", 5) + lines("j", 5)),
+        ...plain(["q"], lines("r", 200)),
+        ...plain(["q2"], lines("q", 200)),
+        ...plain(["s"], "x"),
+        ["120000", "some where", "l2"],
+        ["100644", "some where", "lf"],
+        ["100644", lines("x", 30), "x2"],
+      ]);
+      return { dir, from, to };
+    });
     await expectBothWays(dir, from, to);
     const filters = ["R", "D", "A", "M", "ADM", "r", "d", "R*", "T*"];
     await Promise.all([
@@ -160,14 +173,17 @@ describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
   });
 
   it("takes a filter of both cases as git does: the kinds named, less those left out", async () => {
-    const dir = cases.init(...init);
-    const from = treeOf(dir, [...plain(["d", "m"]), ...plain(["ren"], "a\nb\nc\nd\ne\n"), ["120000", "x", "t"]]);
-    const to = treeOf(dir, [
-      ...plain(["m"], "2\n"),
-      ...plain(["new"], "n\n"),
-      ...plain(["ren2"], "a\nb\nc\nd\ne\n"),
-      ...plain(["t"], "x"),
-    ]);
+    const { dir, from, to } = cases.kept(() => {
+      const dir = cases.init(...init);
+      const from = treeOf(dir, [...plain(["d", "m"]), ...plain(["ren"], "a\nb\nc\nd\ne\n"), ["120000", "x", "t"]]);
+      const to = treeOf(dir, [
+        ...plain(["m"], "2\n"),
+        ...plain(["new"], "n\n"),
+        ...plain(["ren2"], "a\nb\nc\nd\ne\n"),
+        ...plain(["t"], "x"),
+      ]);
+      return { dir, from, to };
+    });
     const filters = [
       "Md",
       "dM",
@@ -196,12 +212,15 @@ describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
   });
 
   it("lists names of odd bytes as they are, and modes and kinds that change alone", async () => {
-    const dir = cases.init(...init);
-    const names = ["a\nb", 'a"b', "a\tb", "é", "e\u{301}", "z", "Z", "a b", "a\\b"];
-    const modes = ["100644", "100755", "120000", "100644"];
-    const from = treeOf(dir, [...plain(names), ...modes.map((mode, i): Entry => [mode, "t", `m${i}`])]);
-    const after = ["100755", "100644", "100644", "120000"];
-    const to = treeOf(dir, [...plain(names, "2\n"), ...after.map((mode, i): Entry => [mode, "t", `m${i}`])]);
+    const { dir, from, to } = cases.kept(() => {
+      const dir = cases.init(...init);
+      const names = ["a\nb", 'a"b', "a\tb", "é", "e\u{301}", "z", "Z", "a b", "a\\b"];
+      const modes = ["100644", "100755", "120000", "100644"];
+      const from = treeOf(dir, [...plain(names), ...modes.map((mode, i): Entry => [mode, "t", `m${i}`])]);
+      const after = ["100755", "100644", "100644", "120000"];
+      const to = treeOf(dir, [...plain(names, "2\n"), ...after.map((mode, i): Entry => [mode, "t", `m${i}`])]);
+      return { dir, from, to };
+    });
     expect(await expectBothWays(dir, from, to, [["é"], ["a\nb"], ["Z"], ["a\\b"]])).toBe(
       'M Z M a\tb M a\nb M a b M a"b M a\\b M e\u{301} M m0 M m1 T m2 T m3 M z M é',
     );

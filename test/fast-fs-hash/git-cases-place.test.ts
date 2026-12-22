@@ -115,11 +115,12 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
   });
 
   it.skipIf(isWindows)("takes no path beside the top that starts with its name, asked by either spelling", async () => {
-    const dir = cases.repo(FILES);
-    alter(dir);
-    cases.puts(`${dir}2`, { f: "", "z.log": "" });
-    cases.puts(cases.dir, { [`${basename(dir)}X`]: "" });
-    symlinkSync(dir, `${dir}-l`);
+    const dir = cases.keptRepo(FILES, (dir) => {
+      alter(dir);
+      cases.puts(`${dir}2`, { f: "", "z.log": "" });
+      cases.puts(cases.dir, { [`${basename(dir)}X`]: "" });
+      symlinkSync(dir, `${dir}-l`);
+    });
     const beside = [`${dir}2/f`, `${dir}2/z.log`, `${dir}X`];
     const below = [`${dir}/z.log`, `${dir}/d/x`];
     for (const root of [dir, `${dir}-l`]) {
@@ -381,20 +382,21 @@ async function expectRead(root: string, top: string, env: Env): Promise<GitConfi
 
 describe("GitRepository where the environment names the user's files by relative paths", () => {
   it("reads them from the top of the work tree, wherever in it it is asked", async () => {
-    const dir = cases.repo(FILES);
-    alter(dir);
-    cases.puts(dir, {
-      ".git/info/exclude": "h/\n/.gitconfig\n",
-      "h/.gitconfig": "[by]\nhome = 1\n[core]\nabbrev = 11\n[include]\npath = more\n",
-      "h/more": "[by]\nmore = 1\n",
-      "h/git/config": "[by]\nxdg = 1\n",
-      ".gitconfig": '[includeIf "gitdir:~/"]\npath = h/more\n', // the home's realpath, as its path is relative
-      "h/git/ignore": "left\n",
-      left: "",
-      "h/git/attributes": "f k=xdg\n",
-      "h/.config/git/config": "[by]\ndot = 1\n",
-      "h/.config/git/attributes": "f k=dot\n",
-      "d/h/.gitconfig": "[by]\nbelow = 1\n",
+    const dir = cases.keptRepo(FILES, (dir) => {
+      alter(dir);
+      cases.puts(dir, {
+        ".git/info/exclude": "h/\n/.gitconfig\n",
+        "h/.gitconfig": "[by]\nhome = 1\n[core]\nabbrev = 11\n[include]\npath = more\n",
+        "h/more": "[by]\nmore = 1\n",
+        "h/git/config": "[by]\nxdg = 1\n",
+        ".gitconfig": '[includeIf "gitdir:~/"]\npath = h/more\n', // the home's realpath, as its path is relative
+        "h/git/ignore": "left\n",
+        left: "",
+        "h/git/attributes": "f k=xdg\n",
+        "h/.config/git/config": "[by]\ndot = 1\n",
+        "h/.config/git/attributes": "f k=dot\n",
+        "d/h/.gitconfig": "[by]\nbelow = 1\n",
+      });
     });
     const rows: readonly [env: Env, hits: readonly string[]][] = [
       [{ HOME: "h" }, ["by.home", "by.more"]],
@@ -803,15 +805,16 @@ describe("GitRepository where an include hangs on how git names the git director
 
 describe("GitRepository.config where GIT_CONFIG names a file", () => {
   it("lists that file alone, following no include, or nothing where git fails", async () => {
-    const dir = cases.repo(FILES);
-    cases.puts(dir, {
-      own: "[own]\na = 1\nb\n[include]\npath = more\n[core]\nbare = maybe\nrepositoryFormatVersion = 9\n",
-      more: "[more]\na = 1\n",
-      bad: "[own]\na = 1\n[own\n",
-      none: "",
-      "-": "[dash]\na = 1\n",
-      "d/own": "[below]\na = 1\n",
-    });
+    const dir = cases.keptRepo(FILES, (dir) =>
+      cases.puts(dir, {
+        own: "[own]\na = 1\nb\n[include]\npath = more\n[core]\nbare = maybe\nrepositoryFormatVersion = 9\n",
+        more: "[more]\na = 1\n",
+        bad: "[own]\na = 1\n[own\n",
+        none: "",
+        "-": "[dash]\na = 1\n",
+        "d/own": "[below]\na = 1\n",
+      }),
+    );
     const counted = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "e.nv", GIT_CONFIG_VALUE_0: "1" };
     const rows: readonly [root: string, env: Env, lists: number | null][] = [
       [dir, { GIT_CONFIG: "own" }, 5],
@@ -1415,8 +1418,7 @@ describe("GitRepository where the environment names another repository's parts",
   });
 
   it.runIf(gitIs(56))("answers as before the first commit where a ref storage's folder is a file, as git", async () => {
-    const dir = cases.repo({ f: "1\n" });
-    cases.puts(dir, { f: "2\n", u: "u\n" });
+    const dir = cases.keptRepo({ f: "1\n" }, (dir) => cases.puts(dir, { f: "2\n", u: "u\n" }));
     const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${dir}/.git/HEAD` };
     const repository = cases.repository(dir, env);
     // HEAD is none to git: the index is all added; its packed-refs, in no folder, fails each read of the refs
@@ -1438,7 +1440,7 @@ describe("GitRepository where the environment names another repository's parts",
   });
 
   it.runIf(gitIs(56))("answers nothing for a ref storage git does not know", async () => {
-    const dir = cases.repo(FILES);
+    const dir = cases.keptRepo(FILES);
     for (const storage of ["", "FILES", "no-such", `files:${dir}/.git`]) {
       const env = { ...cases.env, GIT_REFERENCE_BACKEND: storage };
       const repository = cases.repository(dir, env);
