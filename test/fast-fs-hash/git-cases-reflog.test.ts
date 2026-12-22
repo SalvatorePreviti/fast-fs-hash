@@ -459,6 +459,23 @@ describe("a reflog's file", () => {
     await expectRevisions(dir, ["main", "main@{0}", "HEAD~1"]);
   });
 
+  it.runIf(gitIs(98))("reads the zone of a reftable's entry in minutes, as the format has it", async () => {
+    // git warns, with its time, of a last entry that does not lead to what the ref is, and dies on one before 1970
+    for (const [zone, shows] of [
+      ["-0100", true],
+      ["-0200", false],
+    ] as const) {
+      const dir = cases.init("--ref-format=reftable");
+      for (const time of [6000, 8000]) {
+        const env = { ...cases.env, GIT_COMMITTER_DATE: `@${time} ${zone}` };
+        runGit(dir, ["commit", "-q", "--allow-empty", "-m", "c"], { env });
+      }
+      cases.git(dir, "reflog", "delete", "main@{0}");
+      const ids = await expectRevisions(dir, places("main", ["@9000 +0000"]));
+      expect(ids, zone).toEqual([shows ? cases.git(dir, "rev-parse", "main") : null]);
+    }
+  });
+
   it.runIf(gitIs(45))("leaves a damaged table of the stack to git, and no other revision of the call", () => {
     const { dir, ids } = logged(["--ref-format=reftable"]);
     const folder = `${dir}/.git/reftable`;
@@ -570,13 +587,26 @@ describe("a date in a revision", () => {
     expect(ids).toEqual(ids.map(() => null));
   });
 
+  it.runIf(gitIs(98))("goes back past 31 bits of seconds", async () => {
+    const dir = logged(FILES).dir;
+    putLog(dir, "refs/heads/main", [0, 5, 1e9].map((time, i) => line(i, time, FILES)).join(""));
+    const env = { ...cases.env, GIT_TEST_DATE_NOW: "2000000000" };
+    const ids = await expectRevisions(
+      dir,
+      places("main", ["5000 weeks ago", "30000 days ago", "600000 hours ago", "3300 weeks ago"]),
+      env,
+    );
+    // a time before 1970 is among git's largest numbers: later than every entry
+    expect(ids).toEqual([...Array(3).fill(cases.git(dir, "rev-parse", "main")), idOf(1, FILES)]);
+  });
+
   it("is left to git where it counts past 31 bits, or the zone asked is not the process's", () => {
     const { dir, ids } = logged(FILES);
     const ask = (date: string, env: Env) =>
       cases.repository(dir, { ...cases.env, ...env }).resolveSync([`main@{${date}}`]);
     for (const date of [
       "9999999999 days ago",
-      "5000 weeks ago",
+      "3560 mondays ago",
       "9999999999-01-01",
       "999999999999999",
       "4102444799",

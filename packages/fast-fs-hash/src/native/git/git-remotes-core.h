@@ -130,11 +130,12 @@ namespace fast_fs_hash {
           return found;
         }
       }
+      const std::string fetched = of != nullptr && of->remote ? *of->remote
+        : this->remotes_.size() == 1                          ? this->remotes_[0].name
+                                                              : std::string("origin");
       const std::string name = of != nullptr && of->pushRemote ? *of->pushRemote
         : this->pushDefault_                                   ? *this->pushDefault_
-        : of != nullptr && of->remote                          ? *of->remote
-        : this->remotes_.size() == 1                           ? this->remotes_[0].name
-                                                               : std::string("origin");
+                                                               : fetched;
       if (const GitFound found = this->remote_(name, remote); found != GitFound::YES) {
         return found;
       }
@@ -149,6 +150,9 @@ namespace fast_fs_hash {
       if (this->mode_ == Push::NOTHING) {
         return GitFound::NONE;
       }
+      if (this->mode_ == Push::SIMPLE && name != fetched) {
+        return this->tracking_(remote, full, ref);  // as git push, from 2.98 on (branch_get_push_simple)
+      }
       const GitFound found = this->upstream(branch, refs, ref);
       if (found != GitFound::YES || this->mode_ == Push::UPSTREAM) {
         return found;
@@ -158,7 +162,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** push.default: SIMPLE where the two that follow agree. */
+    /** push.default: SIMPLE where the two that follow agree, or SAME_NAME to another remote than the branch's. */
     enum class Push : uint8_t { SIMPLE, UPSTREAM, SAME_NAME, NOTHING };
 
     struct Branch {
@@ -316,7 +320,6 @@ namespace fast_fs_hash {
            "fetch",
            "receivepack",
            "uploadpack",
-           "tagopt",
            "proxy",
            "proxyauthmethod",
            "vcs",

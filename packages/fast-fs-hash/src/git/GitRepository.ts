@@ -378,8 +378,9 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `safe.bareRepository` is `explicit` (git 3's default, not followed): by the config of the system, the user and the
  *   environment, and not where `GIT_DIR` names the repository. {@link config} too, where git lists the user's files;
  * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`), or
- *   `GIT_REFERENCE_BACKEND` names a format of refs git does not know. A folder of the refs it or `refStorage` names is
- *   followed, as git 2.56 does;
+ *   `GIT_REF_STORAGE_FORMAT` (or its older name `GIT_REFERENCE_BACKEND`) names a format of refs git does not know. A
+ *   folder of the refs it or `refStorage` names is followed, as git 2.56 does, one `extensions.objectStorage` names
+ *   is not, and `GIT_OBJECT_STORAGE_FORMAT` (git 2.98) is not read;
  * - `GIT_COMMON_DIR` is relative and git goes from `root` to another folder as it starts, to the top of the work tree
  *   that holds `root` or to the one whose `.git` it found, and reads it from both;
  * - `core.worktree` leads nowhere: a relative one, from the git directory, to no folder, or an absolute one below a
@@ -671,9 +672,10 @@ export class GitRepository {
    * - a pathspec has an empty part (`:(top)a//b`) and the folder before that part is there, where git fails.
    *
    * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
-   * of `folders` lie in. With `ignored`, as git does, an ignored folder (with `directory`) or repository is listed
-   * though `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name
-   * as that. Unlike git, with `directory` an untracked folder holding a linked work tree whose record's `commondir` is
+   * of `folders` lie in. With `ignored` and `directory`, as git does, an ignored folder is listed though
+   * `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name as
+   * that; an ignored repository is listed only where it is asked for whole, `ig` beside `ig/w` not counting (as git
+   * 2.98). Unlike git, with `directory` an untracked folder holding a linked work tree whose record's `commondir` is
    * one git dies on (empty, unreadable, or a path below a missing folder) is listed whole (`in/`), where git dies
    * looking into it: judging it would ask each folder listed whole for a `.git`.
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
@@ -696,10 +698,9 @@ export class GitRepository {
    * is one once `git add --intent-to-add` tells git of it. A submodule counts as git has it, its own untracked files
    * too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass
    * over. `null` as {@link untracked} (but for `indexFile`), and where
-   * - {@link status} says `"unknown"` of a tracked file as long as the index recorded, but for one in a folder the user
-   *   may not enter, which git status passes over. One of another length is ` M`
-   *   whatever its content, one {@link status} calls `"clean"` because it converts to the index's too: git status reads
-   *   no such file;
+   * - {@link status} says `"unknown"` of a tracked file, but for one in a folder the user may not enter, which git
+   *   status passes over, and one nothing converts of another length than the index recorded: that is ` M` whatever its
+   *   content, as git status reads no such file (before git 2.98, none that is converted either);
    * - a submodule cannot be answered for itself: its `.git` is no repository's, or a symlink is in its place;
    * - a submodule is compared and git refuses `submodule.NAME.ignore` or `.gitmodules`;
    * - with `renames`, where files deleted (for copies, or changed) are to be compared with added ones: an added or
@@ -750,7 +751,7 @@ export class GitRepository {
    *   the repository has none;
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
    *   tell where it is installed (never on Windows), or on Windows a `gitdir:` that matches only one spelling of the
-   *   folder. A condition git 2.56 does not know never holds;
+   *   folder. A condition git 2.98 does not know never holds;
    * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
    * - the `git` on `PATH` does not tell where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
    *   unset: it is a script that does more than `exec` another, or a relative or an empty folder comes before it, and
@@ -934,7 +935,8 @@ export class GitRepository {
 
   /**
    * The full id of the object each of `revisions` names, as `git rev-parse --verify` reads one: a ref, a full or short
-   * id, `HEAD~2`, `v1^{commit}`, `main@{upstream}`, `main@{push}`, `v1-2-g1a2b3c4` (as `git describe` names a commit),
+   * id, `HEAD~2`, `v1^{commit}`, `main@{upstream}`, `main@{push}` (`@{p}`; both as
+   * git 2.98), `v1-2-g1a2b3c4` (as `git describe` names a commit),
    * by a reflog `main@{1}`, `main@{2.days.ago}` and `@{-1}` (the branch checked out before), `main:packages/a`,
    * `HEAD:./a` (from `root`), or `:a` and `:2:a`, files of the index ({@link shortId} goes the other way, to an id's
    * first digits). A full id alone stands for itself, its object there or not. Of each, `null`: git names no object by
@@ -949,7 +951,7 @@ export class GitRepository {
    * cannot be read as {@link config} reads it or git refuses a value of it, the first two where the remote is one of
    * `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is
    * read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038)
-   * or later, where it counts back more than 2^31 seconds (68 years) in weeks or less, has a larger number that is no
+   * or later, where it counts back more than 2^31 seconds (68 years) in weekdays, has a larger number that is no
    * time in seconds from 1970 to 2099, or is in the local time zone with `TZ` of `env` not the process's own (on
    * Windows: set).
    *

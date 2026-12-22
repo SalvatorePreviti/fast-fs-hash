@@ -7,6 +7,7 @@ import { type GitDiffOptions, GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
+import { gitIs } from "./_git-version";
 
 const isWindows = process.platform === "win32";
 
@@ -486,7 +487,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     }
   });
 
-  it("starts none where the stat tells, or the size, and one process for a call's files", async () => {
+  it("starts none where the stat tells, and one process for a call's files", async () => {
     const rows = Array.from({ length: 12 }, (_, i): [string, string, string] => [`f${i}`, "ABC\n", "abc\n"]);
     const root = filtered({ "filter.x.process": processOf("ok") }, rows);
     const paths = rows.map(([name]) => `${root}/${name}`);
@@ -522,9 +523,45 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await ask(() => repository.diff({ format: "numstat" }))).toEqual(["", 0, 0]);
 
     cases.puts(root, { f3: "abcd\n" });
-    expect(await ask(() => cases.ask(root, status, env)), "git, at another size").toEqual([" M f3\0", 0, 0]);
-    expect(await ask(() => repository.changes({ untracked: "no" }))).toEqual([" M f3\0", 0, 0]);
+    const says = await ask(() => cases.ask(root, status, env));
+    expect(says, "git, at another size").toEqual([" M f3\0", ...(gitIs(98) ? [1, 1] : [0, 0])]);
+    expect(await ask(() => repository.changes({ untracked: "no" }))).toEqual([" M f3\0", 1, 1]);
     expect(await ask(() => repository.status(paths))).toEqual([states("f3"), 1, 1]);
+  });
+
+  it("starts one for a file of other nanoseconds under core.useNanosec alone", async () => {
+    const status = ["status", "--porcelain", "-z", "-uno"];
+    for (const nanosec of gitIs(98) ? ["false", "true"] : ["false"]) {
+      const root = filtered({ "filter.x.process": processOf("ok") }, [["f", "ABC\n", "abc\n"]]);
+      cases.git(root, "config", "core.trustCtime", "false");
+      cases.git(root, "config", "core.useNanosec", nanosec);
+      const seconds = 1e9;
+      utimesSync(`${root}/f`, seconds, seconds);
+      await cases.ask(root, ["update-index", "--refresh"], env);
+      utimesSync(`${root}/f`, seconds, seconds + 0.25);
+      const repository = cases.repository(root, env);
+      logged();
+      expect(String(await repository.changes({ untracked: "no" }))).toBe("");
+      expect(startsOf(logged()), nanosec).toBe(nanosec === "true" ? 1 : 0);
+      expect(String(await cases.ask(root, ["--no-optional-locks", ...status], env))).toBe("");
+      expect(startsOf(logged()), `git, ${nanosec}`).toBe(nanosec === "true" ? 1 : 0);
+    }
+  });
+
+  it("reads no file as new as the index in seconds, older in nanoseconds, under core.useNanosec", async () => {
+    for (const nanosec of gitIs(98) ? ["false", "true"] : ["false"]) {
+      const root = cases.repo({ f: "a\r\n" });
+      cases.git(root, "config", "core.useNanosec", nanosec);
+      const seconds = 1e9;
+      utimesSync(`${root}/f`, seconds, seconds + 0.25);
+      cases.git(root, "update-index", "--refresh");
+      utimesSync(`${root}/.git/index`, seconds, seconds + 0.5);
+      cases.puts(root, { ".git/info/attributes": "f text\n" }); // git would convert it, were it to read it
+      const trusted = nanosec === "true";
+      expect(await cases.expectChanges(root), nanosec).toEqual(trusted ? [] : [" M f"]);
+      expect(await cases.expectDiff(root, { format: "name-status" }), nanosec).toBe(trusted ? "" : "M\0f\0");
+      await cases.expectStates(root, { f: trusted ? "clean" : "modified" });
+    }
   });
 
   it("gives a program no file descriptor but its own three, another program's pipes open too", async () => {
@@ -1133,6 +1170,30 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     const byDefault = new GitRepository({ root, env, filters: undefined });
     expect(await asked(byDefault), "by default").toEqual([["clean"], "", "", 3]);
     expect(await asked(off), "off, beside one that started them").toEqual(none);
+  });
+
+  it("answers null in changes() with `filters` false for a filtered file of another size, in a submodule too", async () => {
+    const root = filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]);
+    const above = cases.repo({ top: "1\n" });
+    cases.git(above, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", root, "sub");
+    cases.commit(above);
+    cases.git(`${above}/sub`, "config", "filter.x.clean", COUNTED);
+    cases.git(`${above}/sub`, "config", "core.attributesFile", `${root}/.git/info/attributes`);
+    const past = new Date(1e12);
+    for (const [asked, at] of [
+      [root, root],
+      [above, `${above}/sub`],
+    ] as const) {
+      utimesSync(`${at}/f`, past, past);
+      cases.git(at, "update-index", "--refresh", "f");
+      const off = new GitRepository({ root: asked, env, filters: false });
+      const changes = () => off.changesSync({ untracked: "no" })?.toString();
+      logged();
+      expect(changes(), "its stat tells").toBe("");
+      cases.puts(at, { f: "longer\n" });
+      expect(changes(), asked).toBeUndefined();
+      expect(startsOf(logged())).toBe(0);
+    }
   });
 
   it("finds the filter in every home of git's config, and sees it change on a kept object", async () => {

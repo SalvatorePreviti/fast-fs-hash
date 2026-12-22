@@ -320,9 +320,10 @@ namespace fast_fs_hash {
       return git_parse_oid_(line.substr(0, this->oidSize_ * 2), this->oidSize_, oid) ? GitFound::YES : GitFound::NONE;
     }
 
-    /** The `@{upstream}`, `@{u}` or `@{push}` `text` starts with, in any letters, as written here; empty: none. */
+    /** The `@{upstream}`, `@{u}`, `@{push}` or `@{p}` (git 2.98) `text` starts with, in any letters, as written here;
+     * empty: none. */
     static std::string_view markOf_(std::string_view text) {
-      for (const std::string_view mark : {"@{upstream}", "@{u}", "@{push}"}) {
+      for (const std::string_view mark : {"@{upstream}", "@{u}", "@{push}", "@{p}"}) {
         if (git_config_is_word_(text.substr(0, mark.size()), mark)) {
           return mark;
         }
@@ -499,7 +500,7 @@ namespace fast_fs_hash {
         return GitFound::NONE;
       }
       full = true;
-      return this->tracked_(std::string(branch), mark == "@{push}", ref);
+      return this->tracked_(std::string(branch), mark == "@{push}" || mark == "@{p}", ref);
     }
 
     /** The full name of the ref that tracks `branch`'s upstream, or what it is pushed to, into `ref`. */

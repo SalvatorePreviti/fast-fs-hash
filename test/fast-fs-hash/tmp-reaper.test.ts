@@ -5,7 +5,8 @@
 
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 
 import { expect, it } from "vite-plus/test";
 
@@ -42,6 +43,15 @@ it("reaps the fixture roots' folder from the global setup", () => {
   } finally {
     rmSync(dead, { recursive: true, force: true });
   }
+});
+
+it("gives a test and its child processes a temp folder Spotlight skips", () => {
+  const child = spawnSync(process.execPath, ["-p", "os.tmpdir()"], { encoding: "utf8" }).stdout.trim();
+  const skipped = /^ffh(-\d+)?\.noindex$/;
+  expect([tmpdir(), child].map((dir) => basename(dir))).toEqual([
+    expect.stringMatching(skipped),
+    expect.stringMatching(skipped),
+  ]);
 });
 
 it("reaps nothing, and throws nothing, before any run has made a fixture root", () => {

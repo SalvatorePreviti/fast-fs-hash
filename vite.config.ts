@@ -1,8 +1,10 @@
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 
 import { configDefaults, defineConfig } from "vite-plus";
 
 import { shareRows } from "./test/_share-rows.js";
+import { TMP_ROOTS } from "./test/fast-fs-hash/_tmp-root";
 import style from "./vite.style.js";
 
 const root = import.meta.dirname;
@@ -30,6 +32,12 @@ const smokeTests = [`${FFH}/smoke-test/**`];
 // A fork reads these at its start, before `test.env` applies: prune-compile-cache.test.ts enables its own cache.
 delete process.env.NODE_COMPILE_CACHE;
 delete process.env.NODE_DISABLE_COMPILE_CACHE;
+
+// The temp folder of every test, bench, child process and git: what they make there stays out of Spotlight.
+mkdirSync(TMP_ROOTS, { recursive: true });
+for (const name of process.platform === "win32" ? ["TEMP", "TMP"] : ["TMPDIR"]) {
+  process.env[name] = TMP_ROOTS;
+}
 
 export default defineConfig({
   ...style,
