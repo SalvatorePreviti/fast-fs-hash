@@ -7,6 +7,7 @@
 #define _FAST_FS_HASH_GIT_PATCH_CORE_H
 
 #include "core/NonCopyable.h"
+#include "git/git-headings-core.h"
 #include "git/git-lines-core.h"
 #include "git/git-objects-core.h"
 
@@ -186,8 +187,8 @@ namespace fast_fs_hash {
    public:
     /** The change of `from` to `to` into `out` (null: no text), empty where git writes nothing of it, and what it tells
      *  added to `facts` (null: none). `percent`: how alike a rename's sides are, else 0; `binary`: no line is shown;
-     *  `driven`: an expression finds the headings, which without `facts` only git can tell: then false, as past a
-     * limit. */
+     *  `rule`: what finds the headings, null for git's default. False past a limit, and where only git can tell a
+     *  heading and there are no `facts` to say so in. */
     bool print(
       const GitPatchSide & from,
       const GitPatchSide & to,
@@ -195,7 +196,7 @@ namespace fast_fs_hash {
       bool binary,
       GitLineDiff & lines,
       uint32_t context,
-      bool driven,
+      GitHeadingRule rule,
       GitPatchText * out,
       GitPatchFacts * facts
     ) {
@@ -207,7 +208,7 @@ namespace fast_fs_hash {
       if (!binary) {
         if (
           !lines.run(from.text, to.text, context == 0 ? GitLinesFor::HUNKS : GitLinesFor::CONTEXT) ||
-          !this->collect_(from.text, to.text, lines, context, driven, facts)
+          !this->collect_(from.text, to.text, lines, context, rule, facts)
         ) {
           return false;
         }
@@ -269,11 +270,12 @@ namespace fast_fs_hash {
       std::string_view to,
       GitLineDiff & lines,
       uint32_t context,
-      bool driven,
+      GitHeadingRule rule,
       GitPatchFacts * facts
     ) {
       const std::vector<GitHunk> & changes = lines.hunks;
       std::string_view heading;  // the last one found, which stays until one is nearer
+      bool told = true;  // it is known
       uint32_t searched = 0;  // where the hunk before begins
       for (size_t i = 0; i < changes.size();) {
         const size_t first = i;
@@ -282,11 +284,12 @@ namespace fast_fs_hash {
         const uint32_t firstNew = before_(changes[i].newStart, changes[i].newCount);
         const uint32_t lead = std::min(context, firstOld);
         const uint32_t begin = lead == firstOld ? 0 : linesUp_(from, lines.offsetOf(false, firstOld), lead);
-        const bool told = !driven || begin == 0;
-        if (!told && facts == nullptr) {
-          return false;
-        }
-        if (const std::string_view found = heading_(from, searched, begin); !found.empty()) {
+        if (rule != nullptr) {
+          ruled_(rule, from, searched, begin, heading, told);
+          if (!told && facts == nullptr) {
+            return false;
+          }
+        } else if (const std::string_view found = heading_(from, searched, begin); !found.empty()) {
           heading = found;
         }
         searched = begin;
@@ -369,10 +372,67 @@ namespace fast_fs_hash {
       return at;
     }
 
+    /** The size of the UTF-8 `text` starts with. */
+    static size_t utf8_(std::string_view text) noexcept {
+      size_t kept = 0;
+      for (size_t size = 1; size != 0 && kept < text.size(); kept += size) {
+        size = git_utf8_size_(text.substr(kept));
+      }
+      return kept;
+    }
+
+    /** What git shows of a line that heads a hunk: of its first 80 bytes, without the blanks at their end, those before
+     *  one that is no UTF-8. */
+    static std::string_view shown_(std::string_view line) noexcept {
+      line = line.substr(0, 80);
+      line = line.substr(0, line.find_last_not_of(" \t\r") + 1);
+      return line.substr(0, utf8_(line));
+    }
+
+    /** Sets `heading` to what the last line of text[from, to), whole lines, that `rule` takes is headed with; and
+     *  `told`, false where git's answer for that line depends on its locale and its platform's expressions, or a NUL is
+     *  in a line reached: git may end the line there. */
+    static void ruled_(
+      GitHeadingRule rule, std::string_view text, uint32_t from, uint32_t to, std::string_view & heading, bool & told
+    ) noexcept {
+      if (rule == git_heading_untold_) {
+        told = told && from == to;
+        return;
+      }
+      while (to != from) {
+        const uint32_t end = to - 1;  // its line end
+        to = linesUp_(text, to, 1);
+        const std::string_view line = text.substr(to, end - to - (end != to && text[end - 1] == '\r' ? 1 : 0));
+        if (line.find('\0') != std::string_view::npos) {
+          told = false;
+          return;
+        }
+        GitHeadingLine read{.text = line, .wide = 0};
+        const bool found = rule(read);
+        bool any = found;
+        bool same = true;  // however it is read
+        if (!line.starts_with("\xef\xbb\xbf") && std::ranges::any_of(line, [](char c) {
+              return static_cast<uint8_t>(c) >= 0x80;
+            })) {
+          for (const uint32_t wide : {GitHeadingLine::LOCAL, GitHeadingLine::SPACE}) {
+            GitHeadingLine other{.text = line, .wide = wide};
+            const bool also = rule(other);
+            same = same && also == found && (!found || (other.begin == read.begin && other.end == read.end));
+            any = any || also;
+          }
+          same = same && (!any || utf8_(line) == line.size());
+        }
+        if (any) {
+          told = same;
+          heading = shown_(line.substr(read.begin, read.end - read.begin));
+          return;
+        }
+      }
+    }
+
     /** What git heads a hunk with: the last line of text[from, to), whole lines, that starts with a letter, _ or $, or
-     *  nothing. Of its first 80 bytes, without the blanks at their end, those before one that is no UTF-8. */
+     *  nothing. */
     static std::string_view heading_(std::string_view text, uint32_t from, uint32_t to) noexcept {
-      static constexpr size_t MOST = 80;
       const auto heads = [text](uint32_t at) {
         const auto c = static_cast<uint8_t>(text[at]);
         return static_cast<uint8_t>((c | 0x20) - 'a') < 26 || c == '_' || c == '$';
@@ -400,14 +460,8 @@ namespace fast_fs_hash {
           found = true;
         }
       }
-      std::string_view line = text.substr(at, std::min<size_t>(MOST, to - at));
-      line = line.substr(0, line.find('\n'));
-      line = line.substr(0, line.find_last_not_of(" \t\r") + 1);
-      size_t kept = 0;
-      for (size_t size = 1; size != 0 && kept < line.size(); kept += size) {
-        size = git_utf8_size_(line.substr(kept));
-      }
-      return line.substr(0, kept);
+      const std::string_view line = text.substr(at, std::min<size_t>(80, to - at));
+      return shown_(line.substr(0, line.find('\n')));
     }
 
     /** All git writes of a change before its lines' labels. */

@@ -348,8 +348,8 @@ export interface GitLineRange {
 
 /** A hunk of a {@link GitDiffFile}: the lines its `@@` line has, the unchanged ones around a change among them. */
 export interface GitDiffHunk extends GitLineRange {
-  /** What git writes after the second `@@`, `""` for nothing; `null`: only git can tell, by an expression of the
-   *  file's diff driver. */
+  /** What git writes after the second `@@`, `""` for nothing; `null`: only git can tell, see
+   *  {@link GitRepository.diff}. */
   readonly heading: string | null;
   /** The lines changed alone, in order: removed on the old side, added on the new one. */
   readonly runs: readonly GitLineRange[];

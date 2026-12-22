@@ -985,11 +985,17 @@ From the index an unmerged file is a `U`, then the change of your side of it, wh
 `git diff --ours`: the combined one (`diff --cc`) git shows unasked is not given. With `renames` the answer is `null` where
 a deleted file pairs with an unmerged one.
 
-`"patch"` is `null`, beside where the formats that count lines are, where git looks for the heading of a hunk by an
-expression, which is not covered yet: in a file edited past its first lines whose `diff` attribute names a language git
-knows (`*.py diff=python`), or whose driver has a `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and
-`context: Infinity`, need no heading and have an answer, though git would refuse the driver's expression. It is `null`
-too where a filter makes a text of an empty file, or its program gave up on some files, where the blob of a binary file
+A hunk is headed as git heads it, by the rule of the language the file's `diff` attribute names (`*.py diff=python`):
+`bash`, `cpp`, `csharp`, `css`, `dts`, `elixir`, `golang`, `html`, `ini`, `java`, `kotlin`, `markdown`, `perl`, `php`,
+`python`, `r`, `ruby`, `rust` and `swift`. The rules are those of git 2.98.
+
+`"patch"` is `null`, beside where the formats that count lines are, where only git can tell the heading of a hunk, looked
+for in a file edited past its first lines: the `diff` attribute names another of git's languages (`ada`, `bibtex`,
+`fortran`, `fountain`, `matlab`, `objc`, `pascal`, `scheme`, `tex`); the driver has a `diff.<driver>.xfuncname` or
+`funcname`, one of a language above too; the line a language's rule finds has bytes that are no UTF-8, or letters or
+spaces past ASCII where the rule asks for one, which git reads by its locale; or a line the rule is asked of has a NUL.
+Files added or deleted, and `context: Infinity`, need no heading and have an answer, though git would refuse the driver's
+expression. It is `null` too where a filter makes a text of an empty file, or its program gave up on some files, where the blob of a binary file
 is replaced, and past the memory there is.
 
 #### Git differences as records

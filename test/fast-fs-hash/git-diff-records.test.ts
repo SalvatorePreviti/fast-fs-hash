@@ -203,7 +203,7 @@ describe.each(FORMATS)("the records of a diff are git's, in %s:", (_, format) =>
     const late = (last: string) => "name\n" + changed(20) + last;
     const both = (last: string): Tree => ({ "f.x": late(last), "g.cpp": late(last) });
     const { from, to } = between(both("a\n"), { ...both("b\n"), "new.cpp": "1\n" });
-    cases.puts(dir, { ".git/info/attributes": "*.cpp diff=cpp\n" });
+    cases.puts(dir, { ".git/info/attributes": "*.cpp diff=tex\n" });
     cases.git(dir, "read-tree", to);
     const options = { from, to: INDEX };
     const repository = cases.repository(dir);

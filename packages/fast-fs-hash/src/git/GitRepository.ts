@@ -1003,10 +1003,14 @@ export class GitRepository {
    *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
    *   1023 MiB, where git fails too; for `"hunks"` and `"patch"`, `diff.indentHeuristic` is false; for `"hunks"`, a
    *   submodule is counted and the last value of `diff.submodule` git knows is `diff`;
-   * - for `"patch"`, a hunk starts after line 1 and git finds its heading by an expression: that of the language the
-   *   file's `diff` attribute names (`cpp`, `python`, `rust` and the others of git), or of
-   *   `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and a `context` of the whole file, need no
-   *   heading and have an answer, though git would refuse the driver's expression;
+   * - for `"patch"`, a hunk starts after line 1 and only git can tell its heading: the file's `diff` attribute names a
+   *   language whose rule is not known here (`ada`, `bibtex`, `fortran`, `fountain`, `matlab`, `objc`, `pascal`,
+   *   `scheme`, `tex`); `diff.<driver>.xfuncname` or `funcname` is set, for a language too; the line found by the rule
+   *   of a language has bytes that are no UTF-8, or letters or spaces past ASCII where the rule asks for one, which
+   *   git reads by its locale; or a line the rule is asked of has a NUL. The rules known, of `bash`, `cpp`, `csharp`,
+   *   `css`, `dts`, `elixir`, `golang`, `html`, `ini`, `java`, `kotlin`, `markdown`, `perl`, `php`, `python`, `r`,
+   *   `ruby`, `rust` and `swift`, are those of git 2.98. Files added or deleted, and a `context` of the whole file,
+   *   need no heading and have an answer, though git would refuse the driver's expression;
    * - for `"patch"`, the blob of a binary file is replaced, or there is no memory for the text;
    * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by its
    *   size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever it
@@ -1067,7 +1071,7 @@ export class GitRepository {
    * With a `context` of 1 or more the lines changed are those `--numstat` counts; with 0, those of `-U0`, which git
    * at times finds elsewhere. Each hunk's `runs` leave the context out, so the default serves for the lines alone.
    *
-   * `null` where `diff({ format: "patch" })` is, but for a hunk whose heading only git finds, by an expression: its
+   * `null` where `diff({ format: "patch" })` is, but for a hunk whose heading only git can tell: its
    * `heading` is `null` then, and so is `text`; all else is there.
    *
    * ```ts
