@@ -1552,9 +1552,10 @@ describe("GitRepository.status", () => {
     });
     const told = { "a.log": "ignored", "a.txt": "untracked", "t.log": "clean" };
     const none = { "a.log": "unknown", "a.txt": "unknown", "t.log": "unknown" };
-    const ask = (dir: string, options: GitStatusOptions & GitRepositoryOptions = {}) => {
+    // `rules`: they alone are untold, which counts where ignored files are asked for
+    const ask = (dir: string, options: GitStatusOptions & GitRepositoryOptions = {}, rules = false) => {
       const answer = statuses(dir, names, { ...options, ignored: true });
-      const nothing = answer["t.log"] === "unknown";
+      const nothing = answer["t.log"] === "unknown" && !rules;
       expect(statuses(dir, names, options)).toEqual(nothing ? none : { ...told, "a.log": "untracked" });
       return answer;
     };
@@ -1577,13 +1578,13 @@ describe("GitRepository.status", () => {
     expect(gitRules(plain, names, byEnv)).toEqual({ "a.log": "ignored", "a.txt": "ignored" });
     expect(refused.map(([dir, with_]) => askGitSync(dir, ["status"], { env: with_ }).code)).toEqual([128, 128, 128]);
     expect({
-      refused: refused.map(([dir, with_]) => ask(dir, { env: with_ })),
-      optionalNoHome: ask(make(["core.excludesFile", ":(optional)~/rules"]), { env: noHome }),
+      refused: refused.map(([dir, with_], i) => ask(dir, { env: with_ }, i !== 1)),
+      optionalNoHome: ask(make(["core.excludesFile", ":(optional)~/rules"]), { env: noHome }, true),
       told: ask(plain),
       otherEnv: ask(plain, { env: env(["color.ui", "never"]) }),
       byEnv: ask(plain, { env: byEnv }),
       byCommandLine: ask(plain, { env: { ...GIT_ENV, GIT_CONFIG_PARAMETERS: "'core.excludesFile'='/x'" } }),
-      otherHome: ask(make(["core.excludesFile", "~nobody/rules"])),
+      otherHome: ask(make(["core.excludesFile", "~nobody/rules"]), {}, isWindows),
       laterFormat: ask(make(["core.repositoryFormatVersion", "1"], ["extensions.later", "true"])),
       bare: ask(make(["core.bare", "true"])),
       elsewhere: ask(make(["core.worktree", "../../gone"])),

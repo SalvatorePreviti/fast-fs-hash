@@ -1276,7 +1276,7 @@ namespace fast_fs_hash {
       return;
     }
     const std::shared_ptr<const GitSettings> settings =
-      repository.openTree(GitConfigFiles::ALL, GIT_DIFF_FILES | GIT_LS_OTHERS);
+      repository.openTree(GitConfigFiles::ALL, ignored ? GIT_DECIDES_STATUS | GitDecides::IGNORES : GIT_DECIDES_STATUS);
     if (settings == nullptr || !settings->hasTree() || settings->refsFolder().empty()) {
       return;
     }

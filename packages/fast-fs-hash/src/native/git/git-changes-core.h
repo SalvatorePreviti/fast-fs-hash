@@ -64,7 +64,7 @@ namespace fast_fs_hash {
 
     GitStatusConfig() = default;
 
-    /** `settings`: ones opened for GIT_STATUS. */
+    /** `settings`: ones opened for GIT_DECIDES_CHANGES. */
     explicit GitStatusConfig(const GitSettings & settings) {
       for (const auto & [key, value] : settings.entries.list) {
         if (key == "diff.orderfile") {
@@ -363,7 +363,7 @@ namespace fast_fs_hash {
       // git status goes to the top before it reads the config; git diff after
       const std::shared_ptr<const GitSettings> settings = this->forDiff_
         ? this->repository_.openDiffTree(0)
-        : this->repository_.openTree(GitConfigFiles::ALL, GIT_STATUS);
+        : this->repository_.openTree(GitConfigFiles::ALL, GIT_DECIDES_CHANGES);
       if (settings == nullptr || !settings->hasTree()) {
         return false;
       }
@@ -779,7 +779,8 @@ namespace fast_fs_hash {
         this->options_.onlyAt = this->commit_;
       }
       if (this->ask_.ignore == GitSubmoduleIgnore::NONE) {
-        const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_STATUS);
+        const std::shared_ptr<const GitSettings> settings =
+          repository.openWhole(GitConfigFiles::ALL, GIT_DECIDES_CHANGES);
         if (settings == nullptr) {
           return nullptr;
         }

@@ -76,6 +76,9 @@ namespace fast_fs_hash {
     OBJECTS = 1 << 3,  // which objects are read, and how deep
     ATTRIBUTES = 1 << 4,  // the attributes of a file
     LINES = 1 << 5,  // the line ends of a file with none
+    STATS = 1 << 6,  // what the stat of a file tells
+    ORDER = 1 << 7,  // the order of the changes, and a file git fails to read
+    CHANGES = 1 << 8,  // what git status lists: renames, untracked files, submodules
   };
   constexpr GitDecides operator|(GitDecides one, GitDecides other) noexcept {
     return static_cast<GitDecides>(static_cast<uint16_t>(one) | static_cast<uint16_t>(other));
@@ -287,12 +290,21 @@ namespace fast_fs_hash {
     {"core.", "attributesfile", GitDecides::ATTRIBUTES},
     {"core.", "autocrlf", GitDecides::LINES},
     {"attr.", "tree", GitDecides::ATTRIBUTES},
+    {"core.", "filemode symlinks trustctime checkstat usenanosec", GitDecides::STATS},
+    {"diff.", "orderfile", GitDecides::ORDER},
+    {"diff.", "ignoresubmodules renames renamelimit", GitDecides::CHANGES},
+    {"status.", "renames renamelimit showuntrackedfiles", GitDecides::CHANGES},
   };
 
   /** What an attribute of a file rests on. */
   inline constexpr GitDecides GIT_DECIDES_ATTRIBUTE = GitDecides::NAMES | GitDecides::OBJECTS | GitDecides::ATTRIBUTES;
   /** What a list of the index's files, or of those beside them, rests on. */
   inline constexpr GitDecides GIT_DECIDES_FILES = GIT_DECIDES_ATTRIBUTE | GitDecides::SPARSE;
+  /** What the status of a file rests on, its content judged. */
+  inline constexpr GitDecides GIT_DECIDES_STATUS =
+    GIT_DECIDES_FILES | GitDecides::LINES | GitDecides::STATS | GitDecides::ORDER;
+  /** What git status rests on. */
+  inline constexpr GitDecides GIT_DECIDES_CHANGES = GIT_DECIDES_STATUS | GitDecides::IGNORES | GitDecides::CHANGES;
 
   /** Cuts the first word off `words`, up to one of `ends`. */
   constexpr std::string_view git_cut_word_(std::string_view & words, std::string_view ends = " ") noexcept {
@@ -652,7 +664,10 @@ namespace fast_fs_hash {
           continue;
         }
         const bool refused = git_config_refuses_(*known.row, value, env);
-        if (known.decides != GitDecides::NONE) {
+        const bool limit = key == "renamelimit";
+        const bool shared = readers == GIT_READS_RENAMES;  // git status reads it until that or its own has told it
+        bool & told = limit ? this->limitTold_ : this->renamesTold_;
+        if (known.decides != GitDecides::NONE && !(shared && told)) {
           std::erase(this->untold_, &known);
           if (refused) {
             this->untold_.push_back(&known);
@@ -665,9 +680,6 @@ namespace fast_fs_hash {
           }
           continue;
         }
-        const bool limit = key == "renamelimit";
-        const bool shared = readers == GIT_READS_RENAMES;  // git status reads it until that or its own has told it
-        bool & told = limit ? this->limitTold_ : this->renamesTold_;
         if (refused) {
           this->every_ |= shared && !told ? readers | GIT_READS_STATUS : readers;
         } else if (limit || key == "renames") {

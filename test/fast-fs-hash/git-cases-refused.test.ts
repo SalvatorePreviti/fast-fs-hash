@@ -361,12 +361,33 @@ describe("a config value git refuses", () => {
   const NAMES = ["core.ignoreCase", "core.precomposeUnicode"];
   const ATTRIBUTE = [...NAMES, "core.commitGraph", "core.useReplaceRefs", "core.maxTreeDepth", "core.attributesFile"];
   const FILES = [...ATTRIBUTE, "core.sparseCheckout"];
+  const STATUS = [
+    ...FILES,
+    "core.autocrlf",
+    "core.fileMode",
+    "core.symlinks",
+    "core.trustCtime",
+    "core.checkStat",
+    "core.useNanosec",
+    "diff.orderFile",
+  ];
   const RESTS: Readonly<Record<string, readonly string[]>> = {
     ignored: ["core.excludesFile", ...NAMES],
     tracked: FILES,
     others: FILES,
     untracked: ["core.excludesFile", ...FILES],
     attribute: ATTRIBUTE,
+    status: STATUS,
+    changes: [
+      ...STATUS,
+      "core.excludesFile",
+      "diff.ignoreSubmodules",
+      "diff.renames",
+      "diff.renameLimit",
+      "status.renames",
+      "status.renameLimit",
+      "status.showUntrackedFiles",
+    ],
   };
   /** Those of `names`, on which git fails for a value of `key`, that GitRepository gives no answer to either. */
   const unanswered = (names: readonly string[], key: string) =>
@@ -569,6 +590,7 @@ describe("a config value git refuses", () => {
       ["[core]\nfileMode = maybe\nfileMode\n", OPENS],
       ["[core]\nexcludesFile\nexcludesFile = none\n", OPENS],
       ["[core]\nexcludesFile = none\nexcludesFile\n", OPENS, "core.excludesFile"],
+      ["[diff]\nignoreSubmodules = x\nignoreSubmodules = all\n", DIFFS],
       ["[index]\nsparse = maybe\nsparse = true\n", []],
       ["[index]\nsparse = true\nSparse = maybe\n", SETTINGS],
       ["[index]\nsparse = maybe\n[core]\nfileMode = true\n", SETTINGS],
@@ -578,7 +600,7 @@ describe("a config value git refuses", () => {
       ["[diff]\nrenames = true\nrenames = maybe\n", DIFFS.filter((name) => name !== "changes")],
       ["[status]\nrenames = true\n[diff]\nrenames = maybe\n", DIFFS.filter((name) => name !== "changes")],
       ["[diff]\nrenames = maybe\nrenames = true\n", DIFFS],
-      ["[diff]\nrenameLimit = -1\nrenameLimit = maybe\n", DIFFS],
+      ["[diff]\nrenameLimit = -1\nrenameLimit = maybe\n", DIFFS, "diff.renameLimit"],
       ["[diff]\nrenameLimit = 5\nrenameLimit = maybe\n", DIFFS.filter((name) => name !== "changes")],
       ['[remote "x"]\npromisor = maybe\npromisor = true\n', COMPARES],
       ["[log]\ndate = nosuch\ndate = iso\n", []],
@@ -623,7 +645,10 @@ describe("a config value git refuses", () => {
     }
     write("");
     writeFileSync(global, bad);
-    expect(await refused(dir, whole), "the user's").toEqual([whole, unanswered(whole, "core.fileMode")]);
+    expect(await refused(dir, whole), "the user's, set right by the repository's").toEqual([
+      whole,
+      unanswered(whole, ""),
+    ]);
     // A line that does not parse ends git config too; the rest still reads the repository's own files alone (README)
     const parsed = ALL.filter((name) => [...whole, "config"].includes(name));
     writeFileSync(global, "[core\n");
@@ -634,7 +659,7 @@ describe("a config value git refuses", () => {
       OPENS,
       unanswered(
         ALL.filter((name) => whole.includes(name)),
-        "core.fileMode",
+        "",
       ),
     ]);
     cases.puts(dir, { ".git/good-log": "[log]\ndate = iso\n" });

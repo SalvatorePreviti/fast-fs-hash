@@ -108,7 +108,7 @@ namespace fast_fs_hash {
   inline std::shared_ptr<const GitSettings> git_diff_settings_(
     GitRepository & repository, GitDiffSide side, bool status
   ) {
-    return status                      ? repository.openTree(GitConfigFiles::ALL, GIT_STATUS)
+    return status                      ? repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_CHANGES)
       : side == GitDiffSide::WORK_TREE ? repository.openDiffTree(GIT_DIFF_WORK_TREE)
                                        : repository.openWhole(GitConfigFiles::ALL, git_diff_command_(side));
   }

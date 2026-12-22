@@ -459,7 +459,6 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
 
   it.each([
     ["diff.ignoreSubmodules of no value git knows", "[diff]\n\tignoreSubmodules = All\n", ""],
-    ["one taken back", "[diff]\n\tignoreSubmodules = x\n\tignoreSubmodules = all\n", ""],
     ["a bare diff.ignoreSubmodules", "[diff]\n\tignoreSubmodules\n", ""],
     ["a submodule's ignore of no value git knows", ignore("x"), ""],
     ["a submodule's bare ignore", '[submodule "clean"]\n\tignore\n', ""],

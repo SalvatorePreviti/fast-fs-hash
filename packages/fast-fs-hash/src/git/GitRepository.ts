@@ -399,9 +399,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   (all but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
  *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
  *   {@link config} with `local` judges included ones, and not the user's, though git config fails where it does not
- *   parse. {@link isIgnored}, {@link attribute}, {@link tracked} and {@link untracked} answer whatever value is
- *   refused, unless it is the last of a key the answer rests on: the `core.` ones of ignored files, of names
- *   (`core.ignoreCase`), of objects, of attributes and of a sparse checkout, each where the method reads it. A
+ *   parse. {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status} and
+ *   {@link changes} answer whatever value is refused, unless it is the last of a key the answer rests on: as each
+ *   method needs them, the keys of ignored files, of names (`core.ignoreCase`), of objects, of attributes and line
+ *   ends, of a sparse checkout, of what a stat tells (`core.fileMode`), of renames and submodules. A
  *   `filter.*` git refuses counts where git reads it: for `status`, `changes` and `diff`, at the first file whose
  *   content must tell, under that filter or not. A `core.bigFileThreshold` git refuses counts where git reads it: for
  *   `status`, `changes` and `diff`, where git hashes a file of the work tree (one racy, or whose stat changed for
