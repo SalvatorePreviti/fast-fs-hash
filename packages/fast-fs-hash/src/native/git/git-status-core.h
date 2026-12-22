@@ -1440,7 +1440,7 @@ namespace fast_fs_hash {
       );
     }
     GitIgnoreRules & rules = indexed ? *indexed : *settings->rules;
-    const GitIgnoreCall call = rules.begin(repository.revalidate);
+    const GitIgnoreCall call = rules.begin(repository.since);
     // A path with no entry of its own: untracked, absent, tracked (entries below it) or unknown, by the index and disk
     const auto unlisted = [&](const std::string & path, const std::string & rel) {
       for (size_t slash = rel.find('/'); slash != std::string::npos; slash = rel.find('/', slash + 1)) {

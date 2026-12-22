@@ -26,6 +26,7 @@
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-index-entries.h"
+#include "git/git-shared-told.h"
 #include "io/path-spelling.h"
 #include "watch/WatchGitIgnore.h"
 #include "watch/WatchGitState.h"
@@ -658,6 +659,7 @@ namespace fast_fs_hash {
       uv_timer_stop(&this->presenceTimer_);
       this->pending_.clear();
       this->detachRefs();
+      this->tellKept_({});
       if (this->starting_()) {
         // The pool task still uses the backend: finishStart_ stops it. Its walk may end at the next folder (an atomic
         // flag), as nothing it gathers is delivered.
@@ -683,6 +685,7 @@ namespace fast_fs_hash {
       this->closing_ = true;
       this->teardownClosing_ = true;  // onHandleClosed notifies AddonData when this one is gone
       this->barriers_.clear();  // no JS may run at teardown: their promises (closeDone_'s too) go with the env
+      this->tellKept_({});
       uv_timer_stop(&this->debounceTimer_);
       uv_timer_stop(&this->presenceTimer_);
       if (this->starting_()) {
@@ -1000,6 +1003,16 @@ namespace fast_fs_hash {
     /** Stat every root; let the backend rewatch every root that moved (onPresenceChanged), which reports what
      *  changed, the root's own path included. Defined in Watcher_impl.h. */
     void checkPresence_(bool barrier);
+
+    using KeptBytes = std::vector<std::shared_ptr<std::atomic<int64_t>>>;
+
+    /** Tells JS what `now` (GitWatchTrees::keptBytes; empty: nothing any more) keeps, in place of kept_. */
+    void tellKept_(KeptBytes now) {
+      const size_t size = std::max(now.size(), this->kept_.size());
+      now.resize(size);
+      this->kept_.resize(size);
+      git_report_shared_(this->env_, this->kept_, now, 0);
+    }
 
     /** Each root rootAway() named is moved by this check, but one recorded absent: its return moves it, and a root
      *  still missing would else be rebuilt at every check. */
@@ -1530,6 +1543,7 @@ namespace fast_fs_hash {
     bool waitForGit_ = false;  // hold a due burst while a gitTrees_ index.lock exists
     bool gitState_ = false;  // report a move of gitTrees_' git state
     std::shared_ptr<GitWatchTrees> treesOwner_;  // git's rules, holding the work trees; null: rootTrees_
+    KeptBytes kept_;  // loop thread: what JS was last told treesOwner_ keeps
     GitRootTrees rootTrees_;  // without git's rules: the work trees, the config's env (WatchNativeConfig.git)
     std::mutex rootTreesMu_;
     bool gitTracked_ = false;  // watch tracked_ as listed files

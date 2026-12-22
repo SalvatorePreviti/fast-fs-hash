@@ -175,7 +175,7 @@ namespace fast_fs_hash {
     const GitKeptTextsLook kept = repository.recordCommonDirs();
     auto keep = std::make_shared<GitKeptTexts>();
     const auto read = [&](const std::string & path, std::string & text) {
-      return git_read_kept_(path, text, *kept.texts, *keep, repository.revalidate);
+      return git_read_kept_(path, text, *kept.texts, *keep, kept.checks);
     };
     std::optional<GitRefHomes> listedMain = settings->listedHomes(commonDir, std::string(), true, read);
     if (!listedMain) {
