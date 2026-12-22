@@ -263,6 +263,10 @@ export type NativeGitLog = [
   maxParents: number | undefined,
   /** Seconds since 1970. */
   before: number | undefined,
+  since: number | undefined,
+  ancestryPath: boolean,
+  /** 0, the ids alone, a line each; 1, each commit's changed names too, as logRecordsOf reads them; 2, with renames. */
+  names: number,
 ];
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).

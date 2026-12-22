@@ -678,8 +678,11 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `isAncestor(a, b)`         | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
 | `aheadBehind(left, right)` | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
 | `log(options?)`            | `git log --format=%H`                                | the commits' ids                                        |
-| `log({ maxParents: 0 })`   | `git log --format=%H --max-parents=0`                | those of the commits with no parent; 1: no merges       |
+| `log({ maxParents: 0 })`   | `git log --format=%H --max-parents=0`                | those of the commits with no parent; 1: `--no-merges`   |
 | `log({ before })`          | `git log --format=%H --before=<date>`                | those committed by then, in ms since 1970               |
+| `log({ since })`           | `git log --format=%H --since=<date>`                 | those from then on, past no older one                   |
+| `log({ ancestryPath })`    | `git log --format=%H --ancestry-path`                | of a range, those that descend from a commit of `not`   |
+| `logRecords(options?)`     | `git log --name-status`                              | `{ id, files }` per commit, the files it changed        |
 | `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
 
 Objects asked the same `root` with the same environment share one state in the process, in any thread, each with its
@@ -774,7 +777,7 @@ system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on w
 repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
 them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
 `config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
-where git config fails on a line there that does not parse. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
+where git config fails on a line there that does not parse. `shortId`, `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
 nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
 replaced.
 

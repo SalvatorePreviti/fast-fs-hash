@@ -10,6 +10,7 @@
 #include "core/napi-args.h"
 #include "git/GitRepository.h"
 #include "git/git-config-core.h"
+#include "git/git-diff-core.h"
 #include "git/git-history-core.h"
 #include "git/git-objects-core.h"
 #include "git/git-refs-core.h"
@@ -215,24 +216,28 @@ namespace fast_fs_hash {
     return told;
   }
 
-  /** (…, from[], not[], firstParent, limit, message, maxParents, before (a second), the last four or undefined): an id
-   * a line. */
+  /** (…, from[], not[], firstParent, limit, message, maxParents, before, since (seconds), the last five or undefined,
+   *  ancestryPath, names): an id a line; with names 1, or 2 for renames too, git_log_names_' bytes. */
   static GitHistoryQuery git_log_call_(const Napi::CallbackInfo & info) {
     const Napi::Value limit = info[GIT_HISTORY_ASKED + 3];
     const Napi::Value message = info[GIT_HISTORY_ASKED + 4];
     const Napi::Value maxParents = info[GIT_HISTORY_ASKED + 5];
     const Napi::Value before = info[GIT_HISTORY_ASKED + 6];
+    const Napi::Value since = info[GIT_HISTORY_ASKED + 7];
     return [from = git_texts_(info[GIT_HISTORY_ASKED]),
             without = git_texts_(info[GIT_HISTORY_ASKED + 1]),
             firstParent = arg_true_(info[GIT_HISTORY_ASKED + 2]),
             limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX,
             maxParents = maxParents.IsNumber() ? maxParents.As<Napi::Number>().Uint32Value() : UINT32_MAX,
             before = before.IsNumber() ? arg_max_(before) : UINT64_MAX,
+            since = arg_max_(since),
+            ancestryPath = arg_true_(info[GIT_HISTORY_ASKED + 8]),
+            names = git_number_(info[GIT_HISTORY_ASKED + 9]),
             searched = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
       std::optional<std::string> encoding;
       std::string text = message;
-      if (searched && !git.logEncoding(encoding, text)) {
+      if ((searched && !git.logEncoding(encoding, text)) || (names != 0 && git.whole() == nullptr)) {
         return false;
       }
       GitMessageFilter filter(text, std::move(encoding));
@@ -241,14 +246,20 @@ namespace fast_fs_hash {
         .limit = limit,
         .maxParents = maxParents,
         .before = before,
+        .since = since,
         .message = searched ? &filter : nullptr,
       };
       std::vector<uint32_t> commits;
       if (
         !git.commitsOf(from, options.from, GitRevisions::For::FROM) ||
-        !git.commitsOf(without, options.without, GitRevisions::For::NOT) || !git_log_(git.commits(), options, commits)
+        !git.commitsOf(without, options.without, GitRevisions::For::NOT) ||
+        !(ancestryPath ? git_log_ancestry_ : git_log_)(git.commits(), options, commits)
       ) {
         return false;
+      }
+      if (names != 0) {
+        const GitDetect detect = names == 2 ? GitDetect::RENAMES : GitDetect::NONE;
+        return git_log_names_(git.repository(), git.commits(), commits, firstParent, detect, out);
       }
       git_append_commits_(git, commits, out);
       return true;

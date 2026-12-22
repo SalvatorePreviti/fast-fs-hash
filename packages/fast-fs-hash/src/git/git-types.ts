@@ -443,17 +443,52 @@ export interface GitLogOptions {
   /** Follow the first parent of a merge alone. Default `false`. */
   firstParent?: boolean | undefined;
   /** Only commits with at most this many parents, as `--max-parents`: `0`, those with none (the first commits of the
-   *  history, and in a shallow clone the ones it was cut at); `1`, no merges. Each parent counts, with `firstParent`
-   *  too. Below 0, any. Default any. */
+   *  history, and in a shallow clone the ones it was cut at); `1`, no merges, as `--no-merges`. Each parent counts,
+   *  with `firstParent` too. Below 0, any. Default any. */
   maxParents?: number | undefined;
   /** Only commits committed at this time or earlier, in milliseconds since 1970 (as `Date.now()`), as `--before`. git
    *  dates a commit to the second, and one of the second this time is in is given; the author's date is not looked at.
    *  Older commits are found behind newer ones too. A time before 1970 is taken as 1970 itself. Default any. */
   before?: number | undefined;
+  /** Only commits committed at this time or later, in milliseconds since 1970, to the second as `before`, and no way
+   *  through an older one, as `--since`: a newer commit only older ones lead to is not given, and with `not` or
+   *  `ancestryPath` none an older one leads to is, whatever else does. The history before that is not read, but with
+   *  `not` as for {@link GitRepository.aheadBehind}. Default any. */
+  since?: number | undefined;
+  /** Of the commits `not` leaves, only those that descend from a commit of `not`, as `--ancestry-path`: through any
+   *  parent, with `firstParent` too, by commits `before` and `since` leave. So a `since` later than the first commits
+   *  after `not` leaves nothing, as in git. No answer without a commit in `not`. Default `false`. */
+  ancestryPath?: boolean | undefined;
   /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
    *  Default all. */
   limit?: number | undefined;
   /** Only commits whose message holds this text, each letter as written. A line end parts texts of which one is enough,
    *  as for git. */
   message?: string | undefined;
+}
+
+/** Options for {@link GitRepository.logRecords}: those of {@link GitRepository.log}, and how a rename is told. */
+export interface GitLogRecordsOptions extends GitLogOptions {
+  /** As in {@link GitDiffOptions}: a deleted and an added file at least half alike are one change, `R`. Default
+   *  `false`. */
+  renames?: boolean | undefined;
+}
+
+/** A file a commit changed. */
+export interface GitLogFile {
+  /** Added, deleted, modified, renamed, or of another kind (`T`: a file made a link). */
+  readonly status: "A" | "D" | "M" | "R" | "T";
+  /** Its name, a deleted file's last one: from the top, `/`-separated, never quoted, U+FFFD for a byte that is no
+   *  UTF-8. */
+  readonly path: string;
+  /** What a renamed file was named; `null` for any other. */
+  readonly oldPath: string | null;
+}
+
+/** A commit {@link GitRepository.logRecords} gives. */
+export interface GitLogRecord {
+  /** Its whole id, 40 or 64 hex digits. */
+  readonly id: string;
+  /** What it changed; empty for a merge, but with `firstParent`, and for a commit of no change. */
+  readonly files: readonly GitLogFile[];
 }

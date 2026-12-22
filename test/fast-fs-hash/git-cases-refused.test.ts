@@ -203,12 +203,13 @@ describe("a repository of another owner", () => {
       refused.readSync([head]),
       refused.treeSync(head),
       refused.logSync(),
+      refused.logRecordsSync(),
       refused.worktreesSync(),
       refused.refListSync(),
       refused.shortIdSync(head),
       refused.configSync({ local: true }),
       refused.infoSync(),
-    ]).toEqual([["unknown"], [null], [null], ...Array.from({ length: 14 }, () => null)]);
+    ]).toEqual([["unknown"], [null], [null], ...Array.from({ length: 15 }, () => null)]);
     expect(cases.repository(dir, configured("[safe]\ndirectory = *\n")).statusSync(asked)).toEqual(["modified"]);
   });
 

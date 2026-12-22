@@ -1496,7 +1496,7 @@ namespace fast_fs_hash {
         }
         std::memcpy(first.to.oid.data(), to, this->store_->oidSize());
         setTree_(first.to);
-        same = this->sameOid_(from, to);
+        same = !options.fromNothing && this->sameOid_(from, to);
       }
       bool shallow = false;
       if (commits && !git_read_shallow_(this->objects_.shallow, this->store_->oidSize(), shallow, [](const uint8_t *) {
@@ -1775,6 +1775,51 @@ namespace fast_fs_hash {
     GitDiffWriter * writer_ = nullptr;  // where the changes go, or
     GitDiffRecords * changes_ = nullptr;
   };
+
+  /** What each of `shown` changed, as git log --name-status tells it: of a first commit all it has, of a merge
+   *  nothing, or with `firstParent` what differs from its first parent. For each its id, the name-status fields of
+   *  its changes and an empty field, each ended by a NUL, into `out`; false where only git can tell. */
+  inline bool git_log_names_(
+    GitRepository & repository,
+    GitCommitTable & commits,
+    const std::vector<uint32_t> & shown,
+    bool firstParent,
+    GitDetect detect,
+    std::string & out
+  ) {
+    const std::optional<GitDiffConfig> config = git_diff_config_(repository, GitDiffSide::REVISION);
+    GitRepositoryObjects objects;
+    if (!config || !objects.open(repository, repository.open(GitConfigFiles::WORKTREE), config->maxTreeDepth)) {
+      return false;
+    }
+    objects.shallow.clear();  // read once by `commits`, not again for each diff
+    GitDiffOptions options{.side = GitDiffSide::REVISION, .format = GIT_DIFF_NAME_STATUS, .detect = detect};
+    GitDiffAnswer answer;  // of them all: a diff's bytes follow those there
+    for (const uint32_t commit : shown) {
+      uint32_t parents = 0;
+      uint32_t first = commit;
+      options.from.clear();
+      if (!commits.eachParent(commit, [&](uint32_t parent) {
+            if (parents++ == 0) {
+              first = parent;
+              git_append_hex_(options.from, commits.id(parent), objects.oidSize);
+            }
+          })) [[unlikely]] {
+        return false;
+      }
+      options.fromNothing = parents == 0;
+      options.to.clear();
+      git_append_hex_(options.to, commits.id(commit), objects.oidSize);
+      answer.bytes.append(options.to) += '\0';
+      if ((parents < 2 || firstParent) && !GitTreeDiff(repository, objects, options).run(answer, nullptr, *config)) {
+        commits.load(first);  // a parent the walk stopped before: told as damage where the walk would
+        return false;
+      }
+      answer.bytes += '\0';
+    }
+    out = std::move(answer.bytes);
+    return true;
+  }
 
 }  // namespace fast_fs_hash
 
