@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -350,8 +351,8 @@ namespace fast_fs_hash {
     options.length = git_number_(info[2]);
   }
 
-  /** A call whose answer is the bytes `Run` writes → Buffer | null */
-  template <typename Options, auto Run, bool walk>
+  /** A call whose answer is the bytes `Run` writes → Buffer | null; of another `Answer`, its own `result` */
+  template <typename Options, auto Run, bool walk, typename Answer = std::string>
   struct GitBytesCall : GitCall {
     static bool walks(const GitBytesCall & /*call*/) noexcept { return walk; }
 
@@ -369,18 +370,18 @@ namespace fast_fs_hash {
           return;
         }
       }
-      if constexpr (std::is_invocable_v<decltype(Run), GitRepository &, const Options &, ThreadPool *, std::string &>) {
-        this->told = Run(repository, this->options, pool, this->bytes);
+      if constexpr (std::is_invocable_v<decltype(Run), GitRepository &, const Options &, ThreadPool *, Answer &>) {
+        this->told = Run(repository, this->options, pool, this->answer);
       } else {
-        this->told = Run(repository, this->options, this->bytes);
+        this->told = Run(repository, this->options, this->answer);
       }
     }
 
-    Napi::Value result(Napi::Env env) { return this->told ? git_bytes_to_js_(env, this->bytes) : env.Null(); }
+    Napi::Value result(Napi::Env env) { return this->told ? git_bytes_to_js_(env, this->answer) : env.Null(); }
 
     Options options;
     GitFolderNames names;  // what places options.folders, for a call that has them
-    std::string bytes;
+    Answer answer;
     bool told = false;
   };
 
@@ -397,7 +398,7 @@ namespace fast_fs_hash {
       return info[1].IsString() ? nullptr : GIT_REVISION_REFUSAL;
     }
   };
-  struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false> {
+  struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false, GitDiffAnswer> {
     using GitBytesCall::GitBytesCall;
     static constexpr bool RETRIES = true;  // git_retries_
 
@@ -408,8 +409,32 @@ namespace fast_fs_hash {
       }
     }
 
+    Napi::Value result(Napi::Env env) { return this->told ? git_bytes_to_js_(env, this->answer.bytes) : env.Null(); }
+
     /** Against the work tree it walks as changes() does; two trees or a tree and the index read no folder. */
     static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }
+  };
+
+  /** GitDiffCall of a records' format → [numbers, names, headings, text | null] | null, as GitDiffAnswer has them */
+  struct GitDiffRecordsCall : GitDiffCall {
+    using GitDiffCall::GitDiffCall;
+
+    Napi::Value result(Napi::Env env) {
+      if (!this->told) {
+        return env.Null();
+      }
+      const std::vector<uint32_t> & told = this->answer.numbers;
+      auto numbers = Napi::Uint32Array::New(env, told.size());
+      if (!told.empty()) {
+        std::memcpy(numbers.Data(), told.data(), told.size() * sizeof(uint32_t));
+      }
+      auto out = Napi::Array::New(env, 4);
+      out.Set(0U, numbers);
+      out.Set(1U, git_bytes_to_js_(env, this->answer.names));
+      out.Set(2U, git_bytes_to_js_(env, this->answer.headings));
+      out.Set(3U, this->answer.text ? git_bytes_to_js_(env, this->answer.bytes) : env.Null());
+      return out;
+    }
   };
 
   /** gitRepositoryCreate(root, env, revalidate, programs) → the handle, which a worker shares; reads no file.
@@ -620,6 +645,7 @@ namespace fast_fs_hash {
     git_export_<GitUntrackedCall>(exports, "gitUntracked");
     git_export_<GitChangesCall>(exports, "gitChanges");
     git_export_<GitDiffCall>(exports, "gitDiff");
+    git_export_<GitDiffRecordsCall>(exports, "gitDiffRecords");
     git_export_<GitShortIdCall>(exports, "gitShortId");
     git_export_<GitConfigCall>(exports, "gitConfig");
     git_export_<GitRefsCall>(exports, "gitRefs");

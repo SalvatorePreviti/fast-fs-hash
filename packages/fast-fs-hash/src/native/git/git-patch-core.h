@@ -17,8 +17,10 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -143,12 +145,49 @@ namespace fast_fs_hash {
     }
   };
 
+  /** What a change's patch tells: its hunks as numbers, and where each is in the text, if that is written. */
+  struct GitPatchFacts {
+    /** Of each hunk: the text's bytes between the hunk before and this one, its own, its range, 1 for a heading known
+     *  or 0, how many changes it shows, then the range of each. A side of 1023 MiB, git's most, keeps all in 32 bits.
+     */
+    std::vector<uint32_t> numbers;
+    std::string headings;  // one a hunk, empty for one not known, each ended by a LF
+    uint32_t hunks = 0;
+    uint32_t after = 0;  // the text's bytes past its last hunk
+    bool shown = false;  // git writes something of the change
+    bool untold = false;  // a heading is not known
+
+    void hunk(
+      uint64_t size, const GitHunk & range, bool told, std::string_view heading, std::span<const GitHunk> changes
+    ) {
+      const auto put = [this](const GitHunk & of) {
+        this->numbers.insert(this->numbers.end(), {of.oldStart, of.oldCount, of.newStart, of.newCount});
+      };
+      this->numbers.insert(this->numbers.end(), {0, static_cast<uint32_t>(size)});
+      put(range);
+      this->numbers.insert(this->numbers.end(), {told ? 1U : 0U, static_cast<uint32_t>(changes.size())});
+      std::ranges::for_each(changes, put);
+      this->headings.append(told ? heading : std::string_view()).append("\n");
+      this->hunks += 1;
+      this->untold = this->untold || !told;
+    }
+
+    /** `size` bytes stand before the hunks from numbers[at] on. */
+    void head(size_t at, size_t size) {
+      this->after += static_cast<uint32_t>(size);
+      if (at != this->numbers.size()) {
+        this->numbers[at] = std::exchange(this->after, 0);
+      }
+    }
+  };
+
   /** Writes changes one at a time, and keeps its memory between them. */
   class GitPatchPrinter : NonCopyable {
    public:
-    /** The change of `from` to `to` into `out`, empty where git writes nothing of it. `percent`: how alike a rename's
-     *  sides are, 0 for none; `binary`: git tells that they differ, no more; `driven`: an expression finds the
-     *  headings. False where only git can tell: for such a heading, past its size, and where there is no memory. */
+    /** The change of `from` to `to` into `out` (null: no text), empty where git writes nothing of it, and what it tells
+     *  added to `facts` (null: none). `percent`: how alike a rename's sides are, else 0; `binary`: no line is shown;
+     *  `driven`: an expression finds the headings, which without `facts` only git can tell: then false, as past a
+     * limit. */
     bool print(
       const GitPatchSide & from,
       const GitPatchSide & to,
@@ -157,8 +196,10 @@ namespace fast_fs_hash {
       GitLineDiff & lines,
       uint32_t context,
       bool driven,
-      GitPatchText & out
+      GitPatchText * out,
+      GitPatchFacts * facts
     ) {
+      const size_t hunks = facts != nullptr ? facts->numbers.size() : 0;
       this->parts_.clear();
       this->ranges_.clear();
       this->bodySize_ = 0;
@@ -166,12 +207,18 @@ namespace fast_fs_hash {
       if (!binary) {
         if (
           !lines.run(from.text, to.text, context == 0 ? GitLinesFor::HUNKS : GitLinesFor::CONTEXT) ||
-          !this->collect_(from.text, to.text, lines, context, driven)
+          !this->collect_(from.text, to.text, lines, context, driven, facts)
         ) {
           return false;
         }
       }
       if (from.mode == to.mode && percent == 0 && this->parts_.empty() && !(binary && differs)) {
+        return true;
+      }
+      if (facts != nullptr) {
+        facts->shown = true;
+      }
+      if (out == nullptr) {
         return true;
       }
       this->tellHead_(from, to, percent, differs);
@@ -182,16 +229,19 @@ namespace fast_fs_hash {
         this->tellLabel_("--- ", from, this->labels_[0]);
         this->tellLabel_("+++ ", to, this->labels_[1]);
       }
+      if (facts != nullptr) {
+        facts->head(hunks, this->head_.size());
+      }
       const uint64_t size = this->head_.size() + this->bodySize_;
       if (size >= SIZE_MAX) {
         return false;
       }
-      out.size = static_cast<size_t>(size);
-      out.bytes = git_new_piece_(out.size);
-      if (!out.bytes) {
+      out->size = static_cast<size_t>(size);
+      out->bytes = git_new_piece_(out->size);
+      if (!out->bytes) {
         return false;
       }
-      this->fill_(reinterpret_cast<char *>(out.bytes.get()));
+      this->fill_(reinterpret_cast<char *>(out->bytes.get()));
       return true;
     }
 
@@ -214,16 +264,26 @@ namespace fast_fs_hash {
     }
 
     /** The hunks: changes at most twice `context` lines apart are in one. */
-    bool collect_(std::string_view from, std::string_view to, GitLineDiff & lines, uint32_t context, bool driven) {
+    bool collect_(
+      std::string_view from,
+      std::string_view to,
+      GitLineDiff & lines,
+      uint32_t context,
+      bool driven,
+      GitPatchFacts * facts
+    ) {
       const std::vector<GitHunk> & changes = lines.hunks;
       std::string_view heading;  // the last one found, which stays until one is nearer
       uint32_t searched = 0;  // where the hunk before begins
       for (size_t i = 0; i < changes.size();) {
+        const size_t first = i;
+        const uint64_t before = this->bodySize_;
         const uint32_t firstOld = before_(changes[i].oldStart, changes[i].oldCount);
         const uint32_t firstNew = before_(changes[i].newStart, changes[i].newCount);
         const uint32_t lead = std::min(context, firstOld);
         const uint32_t begin = lead == firstOld ? 0 : linesUp_(from, lines.offsetOf(false, firstOld), lead);
-        if (driven && begin != 0) {
+        const bool told = !driven || begin == 0;
+        if (!told && facts == nullptr) {
           return false;
         }
         if (const std::string_view found = heading_(from, searched, begin); !found.empty()) {
@@ -258,10 +318,16 @@ namespace fast_fs_hash {
         const size_t rangesSize = this->ranges_.size();
         const uint32_t oldCount = pastOld + trail - (firstOld - lead);
         const uint32_t newCount = pastNew + trail - (firstNew - lead);
+        const GitHunk range{
+          .oldStart = firstOld - lead + (oldCount != 0 ? 1 : 0),
+          .oldCount = oldCount,
+          .newStart = firstNew - lead + (newCount != 0 ? 1 : 0),
+          .newCount = newCount,
+        };
         this->ranges_ += "@@ -";
-        git_diff_range_(this->ranges_, firstOld - lead + (oldCount != 0 ? 1 : 0), oldCount);
+        git_diff_range_(this->ranges_, range.oldStart, oldCount);
         this->ranges_ += " +";
-        git_diff_range_(this->ranges_, firstNew - lead + (newCount != 0 ? 1 : 0), newCount);
+        git_diff_range_(this->ranges_, range.newStart, newCount);
         this->ranges_ += " @@";
         if (!heading.empty()) {
           this->ranges_.append(" ").append(heading);
@@ -269,6 +335,9 @@ namespace fast_fs_hash {
         this->ranges_ += '\n';
         this->parts_[head].size = static_cast<uint32_t>(this->ranges_.size() - rangesSize);
         this->bodySize_ += this->parts_[head].size;
+        if (facts != nullptr) {
+          facts->hunk(this->bodySize_ - before, range, told, heading, std::span(changes).subspan(first, i - first));
+        }
       }
       return true;
     }

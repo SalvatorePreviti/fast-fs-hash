@@ -6,47 +6,15 @@ import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import type { Tree } from "./_git-trees";
+import { changed, indented, link, program, submodule, text, treesIn } from "./_git-trees";
 import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-patch");
 
 afterAll(() => cases.clean());
 
-type Content = string | Buffer;
-
-/** Each file's text; of another mode, that and its text; of a submodule, that and its commit. */
-type Tree = Readonly<Record<string, Content | { readonly mode: string; readonly text: Content }>>;
-
-const link = (text: string) => ({ mode: "120000", text });
-const program = (text: Content) => ({ mode: "100755", text });
-const submodule = (text: string) => ({ mode: "160000", text });
-
-/** The ids of trees that hold these files, in one pack and none on disk. */
-function trees(dir: string, ...states: Tree[]): string[] {
-  const rows = states.map((files) =>
-    Object.entries(files).map(([name, file]) =>
-      typeof file === "string" || Buffer.isBuffer(file) ? { name, mode: "100644", text: file } : { name, ...file },
-    ),
-  );
-  const blobs = rows.flat().filter((file) => file.mode !== "160000");
-  const ids = cases.blobs(dir, ["", ...blobs.map((file) => file.text)]).slice(1);
-  const idOf = new Map(blobs.map((blob, i) => [blob, ids[i]]));
-  return rows.map((row) => {
-    const entries = row.map((file) =>
-      file.mode === "160000"
-        ? `160000 commit ${file.text.toString()}\t${file.name}\0`
-        : `${file.mode} blob ${idOf.get(file)}\t${file.name}\0`,
-    );
-    return cases.gitIn(dir, entries.join(""), "mktree", "-z", "--missing");
-  });
-}
-
-const text = (lines: readonly string[]): string => lines.map((line) => line + "\n").join("");
-const indented = (n: number): string[] => Array.from({ length: n }, (_, i) => "  " + i);
-
-/** `n` indented lines, those at `at` changed. */
-const changed = (n: number, ...at: number[]): string =>
-  text(indented(n).map((line, i) => (at.includes(i) ? "  new" + i : line)));
+const trees = (dir: string, ...states: Tree[]): string[] => treesIn(cases, dir, ...states);
 
 /** Expects git's patch, and gives it. */
 async function patchOf(dir: string, options: GitDiffOptions = {}): Promise<string> {

@@ -281,15 +281,15 @@ export interface GitDiffOptions {
   untracked?: boolean | undefined;
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;
-  /** `-U<n>`, for `"patch"` alone: how many unchanged lines are shown before and after each change, a fraction cut off;
-   *  `Infinity`, the whole file, below 0, none. Default 3. */
+  /** `-U<n>`, for `"patch"` and {@link GitRepository.diffRecords} alone: how many unchanged lines are shown before and
+   *  after each change, a fraction cut off; `Infinity`, the whole file, below 0, none. Default 3. */
   context?: number | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
    *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
    *  Default every change. */
   filter?: string | undefined;
   /** `-M -l0`: a deleted and an added file at least half alike are one change, `R` and its score, the old name before
-   *  the new one, however many files that compares. Default `false`. */
+   *  the new one, however many files that compares: `diff.renameLimit` is not read. Default `false`. */
   renames?: boolean | undefined;
   /** Files and folders to list, literal names from the work tree's top or absolute ones in it (`"packages/a"`,
    *  `/`-separated; `.`, `..` and empty parts taken off as git does); one ending in `/` is a folder alone. None (`[]`)
@@ -300,6 +300,66 @@ export interface GitDiffOptions {
    *  everything. A rename is told only where both its names are asked for. Not beside `folders`. Default everything.
    *  See {@link GitRepository.diff} for what has no answer, and {@link GitRepository.changes} for a sparse index. */
   pathspecs?: readonly string[] | undefined;
+}
+
+/** Options for {@link GitRepository.diffRecords}: those of {@link GitRepository.diff}, with no format. */
+export interface GitDiffRecordsOptions extends Omit<GitDiffOptions, "format"> {
+  /** Give the patch's text too, that of `diff({ format: "patch" })`, which the records then point into. It is the
+   *  most of the memory a large change takes. Default `false`. */
+  text?: boolean | undefined;
+}
+
+/** Lines of both sides, numbered from 1. A side with a count of 0 has none: its start is the line before them, 0 at the
+ *  file's start. */
+export interface GitLineRange {
+  readonly oldStart: number;
+  readonly oldCount: number;
+  readonly newStart: number;
+  readonly newCount: number;
+}
+
+/** A hunk of a {@link GitDiffFile}: the lines its `@@` line has, the unchanged ones around a change among them. */
+export interface GitDiffHunk extends GitLineRange {
+  /** What git writes after the second `@@`, `""` for nothing; `null`: only git can tell, by an expression of the
+   *  file's diff driver. */
+  readonly heading: string | null;
+  /** The lines changed alone, in order: removed on the old side, added on the new one. */
+  readonly runs: readonly GitLineRange[];
+  /** Where it is in {@link GitDiffRecords.text}, from its `@@` line on; 0 and 0 with no text. */
+  readonly textStart: number;
+  readonly textEnd: number;
+}
+
+/** A changed file. */
+export interface GitDiffFile {
+  /** Added, deleted, modified, renamed, of another kind (`T`: a file made a link), or unmerged, against the index
+   *  alone. `C`, a copy, is git's: no option here has it looked for. */
+  readonly status: "A" | "C" | "D" | "M" | "R" | "T" | "U";
+  /** Its name, a deleted file's last one: from the work tree's top, `/`-separated, never quoted, U+FFFD for a byte that
+   *  is no UTF-8. */
+  readonly path: string;
+  /** What a renamed or copied file was named; `null` for any other. */
+  readonly oldPath: string | null;
+  /** Git's mode, `0o100644`; 0: no file on that side, or an unmerged one's new side; `0o160000`: a submodule. */
+  readonly oldMode: number;
+  readonly newMode: number;
+  /** Git shows no lines of a side, taking it for binary. With a `T`, the other side may have a hunk. */
+  readonly binary: boolean;
+  /** None where no line changed (the mode or the name alone, an empty file), for a binary file or an unmerged one. With a `T`, the old file's,
+   *  deleted, then the new one's, added. */
+  readonly hunks: readonly GitDiffHunk[];
+  /** Where it is in {@link GitDiffRecords.text}, from its `diff --git` line on, a `T`'s two parts together, or its
+   *  `* Unmerged path` line; 0 and 0 with no text. */
+  readonly textStart: number;
+  readonly textEnd: number;
+}
+
+/** What {@link GitRepository.diffRecords} gives. */
+export interface GitDiffRecords {
+  /** In the patch's order. */
+  readonly files: readonly GitDiffFile[];
+  /** The patch; `null`: not asked for, or a hunk's heading is `null`. */
+  readonly text: Buffer | null;
 }
 
 /** Options for {@link GitRepository.shortId}. */
