@@ -44,6 +44,10 @@ it("removes a dead process's fixture root, an unreadable folder in it too, and k
     mkdirSync(dir, { recursive: true });
   }
   chmodSync(join(dead, "locked"), 0o000); // as a watcher test killed before its restore leaves it
+  if (process.platform === "darwin") {
+    mkdirSync(join(dead, "listed/in"), { recursive: true });
+    spawnSync("/bin/chmod", ["+a", "everyone deny list,search,readattr", join(dead, "listed")]);
+  }
   try {
     reapDeadTmpRoots(roots);
     expect([dead, live, notARoot].map((d) => existsSync(d))).toEqual([false, true, true]);
