@@ -989,7 +989,10 @@ export function diffArgs(options: GitDiffOptions, flags = FLAGS[options.format ?
 
 /** `args` of a patch, with the lines moved in reverse. */
 const movedArgs = (args: readonly string[]): string[] => [
-  ...["-c", "color.diff.oldMoved=reverse", "-c", "color.diff.newMoved=reverse"],
+  "-c",
+  "color.diff.oldMoved=reverse",
+  "-c",
+  "color.diff.newMoved=reverse",
   ...args.flatMap((arg) =>
     arg === "--no-color"
       ? ["--color", "--color-moved=blocks", "--color-moved-ws=allow-indentation-change", "--ws-error-highlight=none"]
