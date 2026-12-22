@@ -970,7 +970,7 @@ namespace fast_fs_hash {
         return true;
       }
       const GitFileStamp after = git_stamp_(path, true);
-      if (!after.present || after.size != size || after != before || after.ctime != before.ctime) {
+      if (after.size != size || after != before || after.ctime != before.ctime) {
         this->moved_.store(true, std::memory_order_relaxed);
         return false;
       }
