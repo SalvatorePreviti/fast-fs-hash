@@ -235,6 +235,9 @@ export function readGit(cwd: string, args: readonly string[], run?: GitRun): Buf
 /** What makes git add stream the blobs it stores into one pack, where each would be four files and folders or more. */
 const PACKED = ["-c", "core.bigFileThreshold=1"];
 
+/** What a push starts in the other repository, which takes none of this git's `-c`. */
+const RECEIVER = `--receive-pack=git ${QUIET.join(" ")} receive-pack`;
+
 /** {@link readGit} for a command that may write: with {@link QUIET}. */
 export const runGit = (cwd: string, args: readonly string[], run?: GitRun): Buffer =>
   readGit(
@@ -243,7 +246,7 @@ export const runGit = (cwd: string, args: readonly string[], run?: GitRun): Buff
       ...QUIET,
       ...(args[0] === "add" && run?.loose !== true ? PACKED : []),
       ...(run?.logs === false ? ["-c", "core.logAllRefUpdates=false"] : []),
-      ...args,
+      ...(args[0] === "push" ? ["push", RECEIVER, ...args.slice(1)] : args),
     ],
     run,
   );
