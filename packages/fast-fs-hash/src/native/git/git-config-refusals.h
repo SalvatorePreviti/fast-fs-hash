@@ -30,7 +30,9 @@ namespace fast_fs_hash {
   inline std::optional<bool> git_config_truth_(const std::optional<std::string> & value);
   inline bool git_config_refuses_path_(const std::string & value, const GitEnv & env);
 
-  // What of git reads a row's key, as bits: a command is the sum of those it runs.
+  // What of git reads a row's key, as bits: a command is the sum of those it runs. Those git status and the index read
+  // alone are left out: no answer hangs on them.
+  inline constexpr uint16_t GIT_READS_NONE = 0;  // no command asked here, but an answer hangs on it (GIT_DECIDING_KEYS)
   inline constexpr uint16_t GIT_READS_DEFAULT = 1 << 0;  // git_default_config: every command but git config
   inline constexpr uint16_t GIT_READS_SETTINGS = 1 << 1;  // repo-settings.c, and what opens the objects
   inline constexpr uint16_t GIT_READS_REVISION = 1 << 2;  // a name given as a revision
@@ -38,15 +40,11 @@ namespace fast_fs_hash {
   inline constexpr uint16_t GIT_READS_DRIVERS = 1 << 4;  // userdiff.c
   inline constexpr uint16_t GIT_READS_DIFF = 1 << 5;  // git_diff_ui_config
   inline constexpr uint16_t GIT_READS_RENAMES = 1 << 6;  // those of it git status reads by itself
-  inline constexpr uint16_t GIT_READS_STATUS = 1 << 7;  // git_status_config
-  inline constexpr uint16_t GIT_READS_INDEX = 1 << 8;
-  inline constexpr uint16_t GIT_READS_WORK_TREE = 1 << 9;  // the files on disk compared with the index
-  inline constexpr uint16_t GIT_READS_LOG = 1 << 10;  // git_log_config
-  inline constexpr uint16_t GIT_READS_WORKTREES = 1 << 11;  // git_worktree_config
-  inline constexpr uint16_t GIT_READS_PROMISORS = 1 << 12;  // promisor-remote.c, before any list of changes
+  inline constexpr uint16_t GIT_READS_LOG = 1 << 7;  // git_log_config
+  inline constexpr uint16_t GIT_READS_WORKTREES = 1 << 8;  // git_worktree_config
+  inline constexpr uint16_t GIT_READS_PROMISORS = 1 << 9;  // promisor-remote.c, before any list of changes
   /** Those whose last value alone is read: git refuses no other. */
-  inline constexpr uint16_t GIT_READS_LAST =
-    GIT_READS_SETTINGS | GIT_READS_REVISION | GIT_READS_PATHS | GIT_READS_INDEX | GIT_READS_WORK_TREE;
+  inline constexpr uint16_t GIT_READS_LAST = GIT_READS_SETTINGS | GIT_READS_REVISION | GIT_READS_PATHS;
 
   // The commands.
   inline constexpr uint16_t GIT_FOR_EACH_REF = GIT_READS_DEFAULT | GIT_READS_SETTINGS;
@@ -82,7 +80,6 @@ namespace fast_fs_hash {
   enum class GitValueKind : uint8_t {
     BOOL,  // or one of the words
     BOOL_ANY,  // or one of the words, in any letters
-    BOOL_PATH,  // or a path git expands
     WORD,  // one of the words
     WORD_ANY,  // in any letters
     INT,
@@ -95,7 +92,6 @@ namespace fast_fs_hash {
     LINE,  // some text with no line end
     PATH,
     COLOR,
-    COLUMN,
     SPACE,  // core.whitespace
     MOVED_SPACE,  // diff.colorMovedWS
     ERROR_SPACE,  // diff.wsErrorHighlight
@@ -123,8 +119,6 @@ namespace fast_fs_hash {
     "plain context meta frag old new commit whitespace func oldmoved oldmovedalternative oldmoveddimmed "
     "oldmovedalternativedimmed newmoved newmovedalternative newmoveddimmed newmovedalternativedimmed contextdimmed "
     "olddimmed newdimmed contextbold oldbold newbold";
-  inline constexpr std::string_view GIT_STATUS_SLOTS =
-    "added header updated changed untracked nobranch unmerged localbranch remotebranch branch";
   inline constexpr std::string_view GIT_RENAME_WORDS = "copies copy";
   inline constexpr std::string_view GIT_COLOR_WORDS = "never always auto";
 
@@ -153,8 +147,6 @@ namespace fast_fs_hash {
     {"core.", "deltabasecachelimit packedgitwindowsize packedgitlimit", GIT_READS_SETTINGS, GitValueKind::ULONG},
     {"core.", "warnambiguousrefs", GIT_READS_REVISION, GitValueKind::BOOL},
     {"core.", "hookspath", GIT_READS_PATHS, GitValueKind::PATH},
-    {"core.", "fsmonitor", GIT_READS_INDEX, GitValueKind::BOOL_PATH},
-    {"core.", "preloadindex", GIT_READS_WORK_TREE, GitValueKind::BOOL},
     {"advice.",
      "addembeddedrepo addemptypathspec addignoredfile ambiguousfetchrefspec amworkdir "
      "checkoutambiguousremotebranchname commitbeforemerge defaultbranchname detachedhead diverging "
@@ -175,7 +167,6 @@ namespace fast_fs_hash {
     {"color.", "advice", GIT_READS_DEFAULT, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
     {"color.", "pager", GIT_READS_DEFAULT, GitValueKind::BOOL},
     {"color.", "diff ui", GIT_READS_DIFF, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
-    {"color.", "status", GIT_READS_STATUS, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
     {"color.", "grep", GIT_READS_LOG, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
     {"color.advice.", "hint reset", GIT_READS_DEFAULT, GitValueKind::COLOR},
     {"color.decorate.", "branch remotebranch tag stash head grafted", GIT_READS_LOG, GitValueKind::COLOR},
@@ -185,8 +176,6 @@ namespace fast_fs_hash {
      "match context filename function linenumber column matchcontext matchselected selected separator",
      GIT_READS_LOG,
      GitValueKind::COLOR},
-    {"color.status.", GIT_STATUS_SLOTS, GIT_READS_STATUS, GitValueKind::COLOR},
-    {"column.", "ui status", GIT_READS_STATUS, GitValueKind::COLUMN},
     {"commitgraph.", "readchangedpaths", GIT_READS_SETTINGS, GitValueKind::BOOL},
     {"commitgraph.", "generationversion changedpathsversion", GIT_READS_SETTINGS, GitValueKind::INT},
     {"committer.", "name email", GIT_READS_DEFAULT, GitValueKind::TEXT},
@@ -228,7 +217,6 @@ namespace fast_fs_hash {
     {"index.", "sparse skiphash", GIT_READS_SETTINGS, GitValueKind::BOOL},
     {"index.", "version", GIT_READS_SETTINGS, GitValueKind::INT},
     {"index.", "maxpathlen", GIT_READS_DEFAULT, GitValueKind::LENGTH},
-    {"index.", "threads", GIT_READS_INDEX, GitValueKind::BOOL},
     {"log.", "abbrevcommit mailmap showroot showsignature", GIT_READS_LOG, GitValueKind::BOOL},
     {"log.", "follow", GIT_READS_LOG, GitValueKind::BOOL, "merges"},
     {"log.", "date", GIT_READS_LOG, GitValueKind::DATE},
@@ -251,15 +239,9 @@ namespace fast_fs_hash {
     {"remote.", "promisor", GIT_READS_PROMISORS, GitValueKind::BOOL},  // of any remote, as the next
     {"remote.", "partialclonefilter", GIT_READS_PROMISORS, GitValueKind::TEXT},
     {"sparse.", "expectfilesoutsideofpatterns", GIT_READS_DEFAULT, GitValueKind::BOOL},
-    {"status.",
-     "aheadbehind branch displaycommentprefix relativepaths short showstash submodulesummary",
-     GIT_READS_STATUS,
-     GitValueKind::BOOL},
-    {"status.", "color", GIT_READS_STATUS, GitValueKind::BOOL_ANY, GIT_COLOR_WORDS},
-    {"status.", "renames", GIT_READS_STATUS, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
-    {"status.", "renamelimit", GIT_READS_STATUS, GitValueKind::INT},
-    {"status.", "showuntrackedfiles", GIT_READS_STATUS, GitValueKind::BOOL, "normal all"},
-    {"status.color.", GIT_STATUS_SLOTS, GIT_READS_STATUS, GitValueKind::COLOR},
+    {"status.", "renames", GIT_READS_NONE, GitValueKind::BOOL_ANY, GIT_RENAME_WORDS},
+    {"status.", "renamelimit", GIT_READS_NONE, GitValueKind::INT},
+    {"status.", "showuntrackedfiles", GIT_READS_NONE, GitValueKind::BOOL, "normal all"},
     {"user.", "name email", GIT_READS_DEFAULT, GitValueKind::TEXT},
     {"user.", "useconfigonly", GIT_READS_DEFAULT, GitValueKind::BOOL},
     {"worktree.", "guessremote userelativepaths", GIT_READS_WORKTREES, GitValueKind::BOOL},
@@ -412,17 +394,6 @@ namespace fast_fs_hash {
         word.remove_prefix(word.starts_with("no-") ? 3 : 2);
       }
       if (!git_is_one_of_("bold dim italic ul blink reverse strike", word, false)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  /** Whether `value` is the options of a column.* entry. */
-  inline bool git_is_column_(std::string_view value) {
-    while (!value.empty()) {
-      const std::string_view word = git_cut_word_(value, " ,");
-      if (!word.empty() && !git_is_one_of_("always never auto plain column row dense nodense", word, false)) {
         return false;
       }
     }
@@ -597,9 +568,6 @@ namespace fast_fs_hash {
     if (row.kind == GitValueKind::BOOL || row.kind == GitValueKind::BOOL_ANY) {
       return !git_config_truth_(value) && !git_is_one_of_(row.words, *value, any);
     }
-    if (row.kind == GitValueKind::BOOL_PATH) {
-      return !git_config_truth_(value) && git_config_refuses_path_(*value, env);
-    }
     if (!value) {
       return true;
     }
@@ -620,7 +588,6 @@ namespace fast_fs_hash {
       case GitValueKind::LINE: return value->empty() || value->find('\n') != std::string::npos;
       case GitValueKind::PATH: return git_config_refuses_path_(*value, env);
       case GitValueKind::COLOR: return !git_is_color_(*value);
-      case GitValueKind::COLUMN: return !git_is_column_(*value);
       case GitValueKind::SPACE: return !git_is_space_(*value);
       case GitValueKind::MOVED_SPACE: return !git_is_moved_space_(*value);
       case GitValueKind::ERROR_SPACE: return !git_is_error_space_(*value);
@@ -675,7 +642,7 @@ namespace fast_fs_hash {
           continue;
         }
         if (refused) {
-          this->every_ |= shared && !told ? readers | GIT_READS_STATUS : readers;
+          this->every_ |= readers;
         } else if (limit || key == "renames") {
           told = (shared && told) || !limit || git_config_int_(*value) != -1;
         }

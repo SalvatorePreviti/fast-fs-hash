@@ -346,7 +346,6 @@ describe("a config value git refuses", () => {
   };
   const ALL = Object.keys(QUESTIONS);
   const but = (...names: string[]) => ALL.filter((name) => !names.includes(name));
-  const INDEX = ["tracked", "others", "untracked", "attribute", "status", "changes", "diffIndex", "diff"];
   const DIFFS = ["log", "status", "changes", "diffTrees", "diffIndex", "diff"];
   const COMPARES = DIFFS.filter((name) => name !== "log");
   const WALKS = ["tree", "mergeBases", "isAncestor", "aheadBehind", "mergedInto"];
@@ -452,9 +451,6 @@ describe("a config value git refuses", () => {
         ["color.advice", OPENS, ["maybe"], ["NEVER"]],
         ["index.sparse", SETTINGS, ["maybe"], ["no"]],
         ["core.commitGraph", SETTINGS, ["maybe"], ["no"]],
-        ["index.threads", INDEX, ["maybe"], ["2", "true"]],
-        // Any command of an older git ends by it
-        ...(gitIs(51) ? ([["core.preloadIndex", ["status", "changes", "diff"], ["maybe"], ["no"]]] as const) : []),
         ["core.warnAmbiguousRefs", REVISIONS, ["maybe"], ["no"]],
         ["diff.x.binary", [...DIFFS, "read"], ["maybe"], ["AUTO"]],
         ["diff.noPrefix", DIFFS, ["maybe"], ["no"]],
@@ -462,7 +458,6 @@ describe("a config value git refuses", () => {
         ["diff.colorMoved", DIFFS, ["Zebra"], ["zebra", undefined]],
         ["color.ui", DIFFS, ["maybe"], ["Always"]],
         ["status.showUntrackedFiles", ["changes"], ["Normal"], ["normal", "0"]],
-        ["status.short", ["changes"], ["maybe"], ["no"]],
         ["remote.x.promisor", COMPARES, ["maybe"], [undefined, "no"]],
         ["remote.promisor", COMPARES, ["maybe"], ["no"]],
         ["diff.color.binary", [...DIFFS, "read"], ["maybe"], ["auto"]],
@@ -527,7 +522,6 @@ describe("a config value git refuses", () => {
           [undefined, "tab-in-indent,indent-with-non-tab", "tab,indent", "-indent,tab,ind"],
           ["tab-in-indent,-indent", "junk", "tabwidth=99", "tab , indent", "-,tab,indent", "-tab,indent", ""],
         ],
-        ["column.ui", ["changes"], ["dens", undefined], ["nodense, auto"]],
       ],
     ],
     [
@@ -542,7 +536,6 @@ describe("a config value git refuses", () => {
         ],
         ["diff.color.new", DIFFS, ["rd"], []],
         ["color.diff.unheardOf", [], [], ["rd"]],
-        ["color.status.added", ["changes"], ["rd"], ["normal"]],
         ["color.grep.match", ["log"], ["rd"], ["white"]],
         ["color.grep.unheardOf", ["log"], ["white"], []],
         ["color.grep.x.match", ["log"], ["white"], []],
@@ -553,7 +546,6 @@ describe("a config value git refuses", () => {
       [
         ["core.excludesFile", OPENS, [undefined, "~nouser-x/y"], ["none", ":(optional)none"]],
         ["core.hooksPath", HOOKS, [undefined, "~nouser-x/y"], ["none"]],
-        ["core.fsmonitor", INDEX, ["~nouser-x/y"], [undefined, "no"]],
         ["user.name", OPENS, [undefined], [""]],
         ["core.commentChar", OPENS, ["", "a\nb", undefined], ["ab"]],
         ["diff.external", DIFFS, [undefined], []],
