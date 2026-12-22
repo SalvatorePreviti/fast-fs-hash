@@ -674,10 +674,10 @@ export class GitRepository {
    * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
    * of `folders` lie in. With `ignored` and `directory`, as git does, an ignored folder is listed though
    * `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name as
-   * that; an ignored repository is listed only where it is asked for whole (as git 2.98). Unlike git, with `directory`
-   * an untracked folder holding a linked work tree whose record's `commondir` is one git dies on (empty, unreadable,
-   * or a path below a missing folder) is listed whole (`in/`), where git dies looking into it: judging it would ask
-   * each folder listed whole for a `.git`.
+   * that; an ignored repository is listed only where it is asked for whole, `ig` beside `ig/w` not counting (as git
+   * 2.98). Unlike git, with `directory` an untracked folder holding a linked work tree whose record's `commondir` is
+   * one git dies on (empty, unreadable, or a path below a missing folder) is listed whole (`in/`), where git dies
+   * looking into it: judging it would ask each folder listed whole for a `.git`.
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index is damaged (as {@link GitRepositoryDamagedError} lists).
    */
