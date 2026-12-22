@@ -777,7 +777,7 @@ system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on w
 repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
 them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
 `config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
-where git config fails on a line there that does not parse. `shortId`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
+where git config fails on a line there that does not parse. `shortId`, `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
 nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
 replaced.
 

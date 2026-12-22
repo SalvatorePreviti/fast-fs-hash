@@ -237,7 +237,7 @@ namespace fast_fs_hash {
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
       std::optional<std::string> encoding;
       std::string text = message;
-      if (searched && !git.logEncoding(encoding, text)) {
+      if ((searched && !git.logEncoding(encoding, text)) || (names != 0 && git.whole() == nullptr)) {
         return false;
       }
       GitMessageFilter filter(text, std::move(encoding));

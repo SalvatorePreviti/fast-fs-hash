@@ -455,8 +455,9 @@ function diffSide(method: DiffMethod, { from, to, mergeBase, untracked }: GitDif
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `log`, a last
  *   `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for `log`,
  *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
- *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
- *   own files and the environment's entries alone, not the user's, the system's nor an included file's: there a value
+ *   `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says
+ *   the type of, judge the repository's own files and the environment's entries alone, not the user's, the system's
+ *   nor an included file's: there a value
  *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository (all
  *   but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
  *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call; {@link
@@ -1282,7 +1283,8 @@ export class GitRepository {
    * --ignore-submodules=untracked` tells them, or with `renames` `-M -l0`: of a commit with no parent (one a shallow
    * clone was cut at too) every file, added; of a merge none, but with `firstParent` what differs from its first
    * parent. Files are in the order of {@link diff}, by `diff.orderFile` too; the rest of git's `log.*` and `diff.*`
-   * config changes nothing but by a value git refuses. It costs a {@link diff} of two trees for each commit given.
+   * config changes nothing but by a value git refuses, in the user's files too. It costs a {@link diff} of two trees
+   * for each commit given.
    *
    * `null` as {@link log}, and where {@link diff} between a commit given and its parent is.
    *

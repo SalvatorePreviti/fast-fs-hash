@@ -1810,6 +1810,14 @@ namespace fast_fs_hash {
       git_append_hex_(options.to, commits.id(commit), objects.oidSize);
       answer.bytes.append(options.to) += '\0';
       if ((parents < 2 || firstParent) && !GitTreeDiff(repository, objects, options).run(answer, nullptr, *config)) {
+        // The diff takes both for the caller's own names; a commit or the commit-graph names them
+        for (const std::string & id : {options.from, options.to}) {
+          uint8_t oid[GIT_OID_MAX];
+          GitObject object;
+          if (objects.id(id, oid) && !objects.store->read(oid, object)) {
+            objects.store->lost(oid, false);
+          }
+        }
         return false;
       }
       answer.bytes += '\0';

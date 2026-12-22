@@ -723,6 +723,14 @@ describe("GitRepository.logRecords", () => {
     const ordered = named(dir, "--no-renames", `-O${order}`);
     expect(ordered).not.toEqual(none);
     expect(new GitRepository({ root: dir, env }).logRecordsSync()).toEqual(ordered);
+    // But a value git refuses, in the user's config too
+    const config = join(git.root, "refused-config");
+    const user = { ...git.env, GIT_CONFIG_GLOBAL: config };
+    for (const refused of ["[log]\nshowRoot = maybe\n", "[diff]\nrenames = foo\n", "[core]\nabbrev = 2\n"]) {
+      writeFileSync(config, refused);
+      expect(git.ask(dir, ["log", "--name-status"], user), refused).toBeNull();
+      expect(new GitRepository({ root: dir, env: user }).logRecordsSync(), refused).toBeNull();
+    }
   });
 });
 
@@ -910,6 +918,15 @@ describe("a history cut or changed", () => {
     const parsed = asked.map((revision) => lines("rev-parse", "--verify", "-q", revision)?.[0] ?? null);
     expect(repository.resolveSync(asked)).toEqual(parsed);
     expect(repository.logSync({ from: "b1" })).toEqual(lines("rev-list", "b1"));
+    // the last commit given names it, which log() has no need to read
+    const graphed = kept(() => cut(formats, "a commit-graph").dir);
+    for (const root of [dir, graphed]) {
+      expect(git.open(root).logSync({ from: "b3", limit: 2 }), root).toEqual([ids[3], ids[2]]);
+      expect(git.open(root).logRecordsSync({ from: "b3", limit: 1 }), root).toEqual([
+        { id: ids[3], files: [{ status: "A", path: "f3", oldPath: null }] },
+      ]);
+      expect(() => git.open(root).logRecordsSync({ from: "b3", limit: 2 }), root).toThrow(damaged);
+    }
   });
 
   it.each(FORMATS)("is read at each call: a commit made, HEAD moved, revalidated or not, in %s", (_, formats) => {
