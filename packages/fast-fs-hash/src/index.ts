@@ -121,6 +121,7 @@ export type {
   GitStatusOptions,
   GitTrackedOptions,
   GitTreeOptions,
+  GitIgnoreSubmodules,
   GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,

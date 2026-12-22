@@ -182,10 +182,23 @@ export interface GitUntrackedOptions {
  *  as one entry, or none. */
 export type GitUntrackedMode = "all" | "normal" | "no";
 
+/** What {@link GitRepository.changes} passes over in a submodule, as git's `--ignore-submodules`: nothing, its own
+ *  untracked files, or all but another commit checked out. */
+export type GitIgnoreSubmodules = "none" | "untracked" | "dirty";
+
 /** Options for {@link GitRepository.changes}. */
 export interface GitChangesOptions {
   /** Default `"normal"`, git's own: `status.showUntrackedFiles` changes nothing but by a value git refuses. */
   untracked?: GitUntrackedMode | undefined;
+  /** `--ignored=matching`: after the untracked files, `!! name` for each file and folder an ignore rule matches, a
+   *  folder as one entry (`!! dist/`), whether `untracked` is `"all"` or `"normal"`: one in an untracked folder too.
+   *  `null` with `"no"`, which git refuses. Default `false`. */
+  ignored?: boolean | undefined;
+  /** `--ignore-submodules`, for every submodule, in place of `diff.ignoreSubmodules`, `submodule.NAME.ignore` and
+   *  `.gitmodules`. `"none"` tells one with untracked files of its own with `untracked: "no"` too, where git by itself
+   *  passes over it unless `submodule.NAME.ignore` or `.gitmodules` is `none`, but for one whose own
+   *  `status.showUntrackedFiles` is `no`. Default: as those say. */
+  ignoreSubmodules?: GitIgnoreSubmodules | undefined;
   /** Files and folders to compare, literal names from the work tree's top or absolute ones in it (`"packages/a"`,
    *  `/`-separated; `.`, `..` and empty parts taken off as git does). None (`[]`) compares nothing. Default
    *  everything. */
@@ -270,9 +283,11 @@ export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "r
 
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {
-  /** The old side: a revision, a commit's, a tag's or a tree's. Default `"HEAD"`; where that has no commit yet,
-   *  `to: { index: true }` without `mergeBase` lists all the index holds as added, and other sides have no answer. */
-  from?: string | undefined;
+  /** The old side: a revision, a commit's, a tag's or a tree's, or `{ index: true }`: the index against the work tree,
+   *  as `git diff` with no revision, which takes no `to`, `mergeBase` or `untracked`. Default `"HEAD"`; where that has
+   *  no commit yet, `to: { index: true }` without `mergeBase` lists all the index holds as added, and any other side
+   *  has no answer. */
+  from?: string | { readonly index: true } | undefined;
   /** `--merge-base`: the old side is the best common ancestor of `from` and of `to`, or `HEAD` where `to` is no
    *  revision. Default `false`. */
   mergeBase?: boolean | undefined;
@@ -286,7 +301,7 @@ export interface GitDiffOptions {
       }
     | undefined;
   /** In the work tree: the files git neither tracks nor ignores are added ones, as after `git add --intent-to-add` of
-   *  them. Default `false`. */
+   *  them. Not from `{ index: true }`. Default `false`. */
   untracked?: boolean | undefined;
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;
@@ -346,15 +361,17 @@ export interface GitDiffHunk extends GitLineRange {
 
 /** A changed file. */
 export interface GitDiffFile {
-  /** Added, deleted, modified, renamed, of another kind (`T`: a file made a link), or unmerged, against the index
-   *  alone. `C`, a copy, is git's: no option here has it looked for. */
+  /** Added, deleted, modified, renamed, of another kind (`T`: a file made a link), or unmerged, against the index or
+   *  from it; from it, our side of the file may follow as a change of its own. `C`, a copy, is git's: no option here
+   *  has it looked for. */
   readonly status: "A" | "C" | "D" | "M" | "R" | "T" | "U";
   /** Its name, a deleted file's last one: from the work tree's top, `/`-separated, never quoted, U+FFFD for a byte that
    *  is no UTF-8. */
   readonly path: string;
   /** What a renamed or copied file was named; `null` for any other. */
   readonly oldPath: string | null;
-  /** Git's mode, `0o100644`; 0: no file on that side, or an unmerged one's new side; `0o160000`: a submodule. */
+  /** Git's mode, `0o100644`; 0: no file on that side, or an unmerged one's new side against the index, which from
+   *  the index has the mode of what is on disk; `0o160000`: a submodule. */
   readonly oldMode: number;
   /** As `oldMode`, on the new side. */
   readonly newMode: number;

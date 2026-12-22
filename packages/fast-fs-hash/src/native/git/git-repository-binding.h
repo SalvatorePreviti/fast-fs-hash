@@ -319,7 +319,7 @@ namespace fast_fs_hash {
     options.pathspecs = git_texts_(info[6]);
   }
 
-  /** (handle, untracked, folders, renames, pathspecs) */
+  /** (handle, untracked, folders, renames, pathspecs, ignored, ignoreSubmodules) */
   static void git_options_from_js_(
     const Napi::CallbackInfo & info, GitChangesOptions & options, GitFolderNames & names
   ) {
@@ -327,13 +327,17 @@ namespace fast_fs_hash {
     names = git_folder_names_(info[2], true);
     options.renames = arg_true_(info[3]);
     options.pathspecs = git_texts_(info[4]);
+    options.ignored = arg_true_(info[5]);
+    options.submodules = git_submodule_ignore_(git_text_(info[6]));
   }
 
   /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs, context) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options, GitFolderNames & names) {
     options.from = git_text_(info[1]);
     options.fromEmpty = info[1].IsString() && options.from.empty();
-    options.side = static_cast<GitDiffSide>(git_number_(info[2]));
+    const uint32_t side = git_number_(info[2]);
+    options.fromIndex = side == 3;
+    options.side = options.fromIndex ? GitDiffSide::WORK_TREE : static_cast<GitDiffSide>(side);
     options.to = git_text_(info[3]);
     options.mergeBase = arg_true_(info[4]);
     options.untracked = arg_true_(info[5]);
