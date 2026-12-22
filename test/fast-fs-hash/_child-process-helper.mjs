@@ -1,6 +1,6 @@
 /** Child processes of the tests, each a `mode` described at its code. Plain .mjs, which fork() loads as it is. */
 
-import { appendFileSync, closeSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 import { cloneTree, digestFile, FileHashCache, GitRepository, threadPoolTrim, watch } from "fast-fs-hash";
 
@@ -388,16 +388,12 @@ if (args.mode === "poll-threads") {
   writeSync(1, `${JSON.stringify({ tick, flush })}\n`);
 }
 
-// Prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE; with `closeStderr`, fd 2
-// closed first.
+// Prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE.
 if (args.mode === "git-filter-pipe") {
   // Node ignores the signal, until a listener is taken off: then it ends the process
   const ignore = () => {};
   process.on("SIGPIPE", ignore);
   process.off("SIGPIPE", ignore);
-  if (args.closeStderr) {
-    closeSync(2);
-  }
   const repository = new GitRepository({ root: args.dir, filters: true });
   const file = [`${args.dir}/${args.name}`];
   console.log(JSON.stringify([repository.statusSync(file), await repository.status(file)]));
