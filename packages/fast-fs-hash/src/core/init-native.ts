@@ -209,6 +209,8 @@ export type NativeGitDiffArgs = [
   folders: readonly string[] | undefined,
   /** As {@link NativeGitChangesArgs}'. */
   pathspecs: readonly string[] | undefined,
+  /** 0 to 2^31 - 1. */
+  context: number,
 ];
 
 /** One gitShortId call's. */
@@ -543,16 +545,18 @@ export interface BindingExportNative {
     isDir: boolean | undefined,
     follow: boolean,
   ): boolean;
-  /** The lines two texts differ in as git diff tells them, null for one past git's size; `hunks`: four numbers each. */
+  /** The lines two texts differ in as git diff tells them, null for one past git's size; `hunks`: four numbers each,
+   *  those of -U0 or, with `context`, one for each change that -U1 and up shows. */
   gitLines(
     this: void,
     from: Uint8Array,
     to: Uint8Array,
     hunks: boolean,
+    context?: boolean,
   ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
   /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
-   *  filter kept, read, text string, diff held, lines, start, thread object) to a positive integer; the limits in
-   *  force, in that order. */
+   *  filter kept, read, text string, diff held, lines, start, thread object, diff room) to a positive
+   *  integer; the limits in force, in that order. */
   gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
   /** Tests alone: the small files (config, ignore rules, .git, HEAD, commondir) read whole for git's answers so far. */
   gitReadsForTests(this: void): number;

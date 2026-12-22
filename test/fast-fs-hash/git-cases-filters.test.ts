@@ -980,6 +980,10 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
         cases.puts(root, { ".git/info/attributes": "* filter=x\nb filter=y\n" });
       }
       expect(await cases.expectDiff(root, { ...options, renames: true }, { env })).toBe(gits);
+      if (options.format === "numstat") {
+        // git shows the id of the file as it is, at times beside the text the program had made
+        expect(cases.repository(root, env).diffSync({ format: "patch", renames: true })).toBeNull();
+      }
     },
   );
 

@@ -31,6 +31,7 @@ const DIFF_HELD = 4;
 const LINES = 5;
 const START = 6;
 const THREAD_OBJECT = 7;
+const DIFF_ROOM = 8;
 
 /** The limit `which` at `size` in the rows of the describe it is called in. */
 function limited(which: number, size: number): void {
@@ -48,7 +49,17 @@ const digest = (bytes: Buffer | string | null) =>
   bytes === null ? null : { hash: createHash("sha256").update(bytes).digest("hex"), bytes: Buffer.byteLength(bytes) };
 
 it("ships the limits git-limits.h names", () => {
-  expect(SHIPPED).toEqual([64 * MiB, 64 * MiB, 512 * MiB, 2 ** 28 - 16, 32 * MiB, 1023 * MiB, 16 * MiB, 4 * MiB]);
+  expect(SHIPPED).toEqual([
+    64 * MiB,
+    64 * MiB,
+    512 * MiB,
+    2 ** 28 - 16,
+    32 * MiB,
+    1023 * MiB,
+    16 * MiB,
+    4 * MiB,
+    128 * MiB,
+  ]);
 });
 
 describe("an answer past the bytes copied into a Buffer", () => {
@@ -344,6 +355,7 @@ describe("a blob past the size whose start is read alone", () => {
     const to = cases.commit(dir);
     const counted = `-\t-\tbin\x001\t1\tlate\x001\t1\ttext\x00-\t-\ttobin\0`;
     expect(await cases.expectDiff(dir, { from, to, format: "numstat" })).toBe(counted);
+    await cases.expectDiff(dir, { from, to, format: "patch" });
     // The older of each a delta of the newer, read whole, no start of it read alone; but bin's, a base kept whole
     cases.git(dir, "repack", "-a", "-d", "-f", "-q");
     const olds = ["text", "bin", "late", "tobin"].map((name) => cases.git(dir, "rev-parse", `${from}:${name}`));
@@ -372,8 +384,10 @@ describe("a blob past the size whose start is read alone", () => {
     const tree = (mode: string, bytes: Buffer) =>
       cases.gitIn(dir, `${mode} blob ${cases.blob(dir, bytes)}\tx\n`, "mktree");
     const [file, link] = [tree("100644", text()), tree("120000", text(5, NUL))];
-    expect(await cases.expectDiff(dir, { from: file, to: link, format: "hunks" })).not.toBeNull();
-    expect(await cases.expectDiff(dir, { from: link, to: file, format: "hunks" })).not.toBeNull();
+    for (const format of ["hunks", "patch"] as const) {
+      expect(await cases.expectDiff(dir, { from: file, to: link, format })).not.toBeNull();
+      expect(await cases.expectDiff(dir, { from: link, to: file, format })).not.toBeNull();
+    }
   });
 
   // git status hashes a file against the id its index names, as git diff does only where the stat is the index's, in
@@ -458,5 +472,59 @@ describe("a packed text past what a thread counting lines reads by itself", () =
         expect((await repository.diff(options))?.toString("latin1")).toBe(said);
       }
     }
+  });
+});
+
+describe("a patch past the bytes copied into a Buffer, of objects past those kept from weighing", () => {
+  const LIMIT = 64 * KiB;
+  limited(COPY, LIMIT);
+  limited(DIFF_HELD, KiB);
+
+  it("is git's, its pieces in git's order whichever is made first, awaited too", async () => {
+    const lines = (n: number, end: string) => Array.from({ length: n }, (_, i) => `${i} of ${n}\n`).join("") + end;
+    const files = (end: string) =>
+      Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`f${i}`, lines(1 + ((i * 7919) % 2000), end)]));
+    const dir = cases.init();
+    const [from, to] = cases.trees(dir, [files("old\n"), files("new")]);
+    const options = { from: from!, to: to!, format: "patch", context: Infinity } as const;
+    const patch = await cases.expectDiff(dir, options);
+    expect(patch!.length).toBeGreaterThan(LIMIT);
+    expect((await cases.repository(dir).diff(options))?.toString("latin1")).toBe(patch);
+  });
+
+  it("is git's of files of more than a MiB, added, deleted and edited", async () => {
+    const lines = "a line of a file that is long\n".repeat(40_000);
+    const files: Record<string, string>[] = [
+      { deleted: lines, edited: lines + "old\n" },
+      { added: lines, edited: lines + "new\n" },
+    ];
+    const dir = cases.init();
+    const [from, to] = cases.trees(dir, files);
+    const patch = await cases.expectDiff(dir, { from: from!, to: to!, format: "patch", context: Infinity });
+    expect(patch!.length).toBeGreaterThan(3 * MiB);
+  });
+});
+
+describe("changes past the room of those whose lines are counted at once", () => {
+  const ROOM = 64 * KiB;
+  limited(DIFF_ROOM, ROOM);
+
+  it("are git's, each counted once: larger than the room, waiting for some, and small", async () => {
+    const side = (end: string) => {
+      const sizes = [3 * ROOM, 2 * ROOM, ...Array<number>(9).fill(ROOM / 3), ...Array<number>(60).fill(ROOM / 64)];
+      return Object.fromEntries(
+        sizes.map((size, i) => ["f" + i, "same\n".repeat(9) + `${i} ${end}\n`.repeat(size / 8)]),
+      );
+    };
+    const dir = cases.init();
+    const [from, to] = cases.trees(dir, [side("old"), side("new")]);
+    const forms = (["patch", "numstat", "hunks"] as const).map((format) => ({ format }));
+    const options = { from: from!, to: to! };
+    const says = await cases.expectForms(dir, options, forms);
+    const awaited = await Promise.all(forms.map((form) => cases.repository(dir).diff({ ...options, ...form })));
+    expect(awaited.map((text) => text?.toString("latin1"))).toEqual(says);
+    // f0 is left to git, which ends the wait of the others
+    cases.puts(dir, { ".git/info/attributes": "f0 diff=python\n" });
+    expect(cases.repository(dir).diffSync({ ...options, format: "patch" })).toBeNull();
   });
 });

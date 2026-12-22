@@ -126,6 +126,7 @@ const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
   "numstat",
   "raw-numstat",
   "hunks",
+  "patch",
 ];
 
 /** GitUntrackedMode by the native code. */
@@ -241,11 +242,15 @@ function askedPath(path: string): string {
   return asksFolder ? `${toAbsPosix(path)}/` : toAbsPosix(path);
 }
 
-/** `options.maxParents` or `options.before`: a wrong type would silently stand for a limit of 0, or for none. */
-function numberOf(options: GitLogOptions | undefined, key: "maxParents" | "before"): number | undefined {
+/** `options[key]` of a `method`'s: a wrong type would silently stand for 0, or for the default. */
+function numberOf<Key extends string>(
+  method: string,
+  options: { readonly [K in Key]?: number | undefined } | undefined,
+  key: Key,
+): number | undefined {
   const given = options?.[key] ?? undefined;
   if (given !== undefined && (typeof given !== "number" || Number.isNaN(given))) {
-    throw new TypeError(`log: ${key} must be a number`);
+    throw new TypeError(`${method}: ${key} must be a number`);
   }
   return given;
 }
@@ -405,29 +410,29 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the
  *   config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
- *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `log`,
- *   a last `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for
- *   `log`, `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
+ *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `log`, a last
+ *   `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for `log`,
+ *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
  *   own files and the environment's entries alone, not the user's, the system's nor an included file's: there a value
- *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository
- *   (all but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
- *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
- *   {@link config} with `local` judges included ones, and not the user's, though git config fails where it does not
- *   parse. {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status}, {@link blobIds},
- *   {@link changes} and {@link diff} answer whatever value is refused, but where an object is replaced, unless it is
- *   the last of a key the answer rests on, or any of `diff.orderFile`: as each method needs them, the keys of ignored
- *   files, of names (`core.ignoreCase`), of objects, of attributes and line ends, of a sparse checkout, of what a stat
- *   tells (`core.fileMode`), and, for `changes` alone, of renames, of untracked files and of `diff.ignoreSubmodules`.
- *   `diff` takes the others whatever it compares, with `diff.submodule`, `diff.autoRefreshIndex`, `core.hooksPath`
- *   where a revision walks (`HEAD~1`), `diff.algorithm` and `diff.*.binary` for the formats that count lines, and
- *   `diff.indentHeuristic` for `"hunks"`. A `filter.*` git refuses counts where git reads it: for `status`, `changes`
- *   and `diff`, at the first file whose content must tell, under that filter or not; for `blobIds`, at every file. A
- *   `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where git hashes
- *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`), and for `blobIds`; for
- *   `diff`, see there. A `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with
- *   a change; for `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git
- *   fails at (`:(optional)` through a file) counts for every tracked path.
+ *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository (all
+ *   but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
+ *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call; {@link
+ *   config} with `local` judges included ones, and not the user's, though git config fails where it does not parse.
+ *   {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status}, {@link blobIds}, {@link
+ *   changes} and {@link diff} answer whatever value is refused, but where an object is replaced, unless it is the last
+ *   of a key the answer rests on, or any of `diff.orderFile`: as each method needs them, the keys of ignored files, of
+ *   names (`core.ignoreCase`), of objects, of attributes and line ends, of a sparse checkout, of what a stat tells
+ *   (`core.fileMode`), and, for `changes` alone, of renames, of untracked files and of `diff.ignoreSubmodules`. `diff`
+ *   takes the others whatever it compares, with `diff.submodule`, `diff.autoRefreshIndex`, `core.hooksPath` where a
+ *   revision walks (`HEAD~1`), `diff.algorithm` and `diff.*.binary` for the formats that count lines, and
+ *   `diff.indentHeuristic` for `"hunks"` and `"patch"`. A `filter.*` git refuses counts where git reads it: for
+ *   `status`, `changes` and `diff`, at the first file whose content must tell, under that filter or not; for `blobIds`,
+ *   at every file. A `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`,
+ *   where git hashes a file of the work tree (one racy, or whose stat changed for `status` and `changes`), and for
+ *   `blobIds`; for `diff`, see there. A `diff.orderFile` git cannot read counts where something changed: for `status`,
+ *   at a path with a change; for `changes`, at any change but an untracked file, a submodule's own counting in it. One
+ *   whose entry git fails at (`:(optional)` through a file) counts for every tracked path.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
@@ -904,6 +909,17 @@ export class GitRepository {
    * as folders equal on both sides are not read; the index is read whole, and against the work tree each file it has is
    * asked for its stat. Counting lines reads both sides of each change listed, on several threads.
    *
+   * `"patch"` is the text of one command run without `GIT_DIFF_OPTS`, whatever the config says of how a patch is shown:
+   *
+   * ```text
+   * git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
+   *   --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff
+   *   --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
+   * ```
+   *
+   * Its names and lines are the bytes git has, UTF-8 or not. A binary file is one line, `Binary files a/<name> and
+   * b/<name> differ` (`/dev/null` for no file), which only git's `--binary` says more of.
+   *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
    * one on disk; a submodule is changed by another commit checked out, or by changes in it but for untracked files.
@@ -923,22 +939,27 @@ export class GitRepository {
    * - for the index: it cannot be opened, or holds what this library does not know;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
-   * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
-   *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
-   *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
+   * - counting lines, where a file is counted: `binary`, `funcname` or `xfuncname` of the driver `default` is set (for
+   *   `renames` too, where it reads them); one counted, or the source of one renamed, whose `diff` attribute
+   *   {@link attribute} cannot tell; for the index, there is no work tree; `diff.algorithm`, or that of the driver
+   *   named for a file counted, the old path of one renamed, or an unmerged one, is other than `myers` or `default`,
    *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
-   *   1023 MiB, where git fails too; for `"hunks"`,
-   *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
-   *   `diff`;
-   * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by
-   *   its size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever
-   *   it says; the new side only where the old one is not binary, but for `"hunks"` both sides of a file that changed
-   *   kind; and where git hashes a file of the work tree: a racy one, one it counts, or, with `renames` or counting
-   *   lines, a racy one it reads in place of a blob (of the index's stat and id, converted by nothing): counted, for a
-   *   binary file only where its two ids differ, and for `"hunks"` where the other side was read for its content
-   *   (not one its `diff` attribute calls text, nor one read for a rename) or either is no regular file;
-   *   and in any format against the work tree where git drops a change of the stat alone, then refreshes the index
-   *   it can lock and hashes a file whose stat changed there.
+   *   1023 MiB, where git fails too; for `"hunks"` and `"patch"`, `diff.indentHeuristic` is false; for `"hunks"`, a
+   *   submodule is counted and the last value of `diff.submodule` git knows is `diff`;
+   * - for `"patch"`, a hunk starts after line 1 and git finds its heading by an expression: that of the language the
+   *   file's `diff` attribute names (`cpp`, `python`, `rust` and the others of git), or of
+   *   `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and a `context` of the whole file, need no
+   *   heading and have an answer, though git would refuse the driver's expression;
+   * - for `"patch"`, the blob of a binary file is replaced, or there is no memory for the text;
+   * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by its
+   *   size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever it
+   *   says; the new side only where the old one is not binary, but for `"hunks"` and `"patch"` both sides of a file
+   *   that changed kind; and where git hashes a file of the work tree: a racy one, one it counts, or, with `renames` or
+   *   counting lines, a racy one it reads in place of a blob (of the index's stat and id, converted by nothing):
+   *   counted, for a binary file only where its two ids differ, and for `"hunks"` and `"patch"` where the other side
+   *   was read for its content (not one its `diff` attribute calls text, nor one read for a rename) or either is no
+   *   regular file; and in any format against the work tree where git drops a change of the stat alone, then refreshes
+   *   the index it can lock and hashes a file whose stat changed there.
    *
    * Against the work tree, `null` as {@link changes} too but for what is configured of `status` and of submodules,
    * which this git diff does not read, and where
@@ -948,8 +969,9 @@ export class GitRepository {
    *   another is deleted; and, counting lines, each one listed;
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
    *   git diff has it;
-   * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
-   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`);
+   * - counting lines: a file listed is so converted, or a FIFO is listed;
+   * - for `"patch"`: a filter makes a text of an empty file, which git shows empty beside that text's id, or its
+   *   program gave up on a file after it had filtered one listed, whose id git may show as it is;
    * - a pathspec is one git refuses, or not covered: those {@link changes} names, but for one with an empty
    *   part, read by the same environment and as there in a sparse index.
    *
@@ -958,9 +980,10 @@ export class GitRepository {
    * const list = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
    * const changed = list?.toString().split("\0").slice(0, -1);
    * const staged = await repository.diff({ to: { index: true } });
+   * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, `folders` or `pathspecs` no array of strings, or both are given.
+   *  `{ index: true }` nor null, `context` no number, `folders` or `pathspecs` no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1212,7 +1235,20 @@ export class GitRepository {
     const revision = typeof to === "string" ? to : undefined;
     const untracked = options?.untracked ?? false;
     const renames = options?.renames ?? false;
-    return [from ?? undefined, side, revision, mergeBase, untracked, format, filter, renames, folders, pathspecs];
+    const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf("diff", options, "context") ?? 3)));
+    return [
+      from ?? undefined,
+      side,
+      revision,
+      mergeBase,
+      untracked,
+      format,
+      filter,
+      renames,
+      folders,
+      pathspecs,
+      context,
+    ];
   }
 
   #shortIdArgs(revision: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
@@ -1236,8 +1272,8 @@ export class GitRepository {
 
   #logArgs(options: GitLogOptions | undefined): NativeGitLog {
     refusePath(options, "from");
-    const maxParents = Math.trunc(numberOf(options, "maxParents") ?? -1);
-    const before = numberOf(options, "before");
+    const maxParents = Math.trunc(numberOf("log", options, "maxParents") ?? -1);
+    const before = numberOf("log", options, "before");
     const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
     return [
       this.#native,

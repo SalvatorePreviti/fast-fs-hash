@@ -927,7 +927,8 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                 |
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
 | `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                                                       |
-| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed) or `"hunks"`                                            |
+| `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
+| `context`   | `3`           | `-U<n>` for `"patch"`: the unchanged lines shown around each change; `Infinity` for the whole file                                                   |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
 | `renames`   | `false`       | `-M -l0`: pair deleted and added files at least half alike, with git's score                                                                         |
 | `folders`   | everything    | files and folders, literal names from the top or absolute ones in the work tree, `.`, `..` and empty parts taken off as git does; `[]` lists nothing |
@@ -942,17 +943,39 @@ the blob the index has of a changed file is replaced, where against the work tre
 `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
 `mergeBase`, which then compares the index with nothing, and against the work tree where `changes()` is (but for what is configured of `status` and of submodules, and for a pathspec with an empty part), or where the content of a
 file would decide that `status()` calls `"unknown"`, as only git can tell what it converts to, or where `core.bigFileThreshold` is a value git refuses, git drops a change of the stat alone and then refreshes the index it can lock, hashing a file whose stat changed. The formats that count lines, as `git diff --numstat`, and `"hunks"`, which lists each file's changed lines as
-`git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, in a repository with
-no work tree, where `diff.algorithm` is other than `myers` or `default` or the diff driver of a file counted (of a
-renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is a
+`git diff -U0` heads its hunks (`@@ -1,2 +1,3 @@`), are also `null`, where a file is counted, for the index of a repository with
+no work tree, where `diff.default.binary`, `funcname` or `xfuncname` is set, where `diff.algorithm` is other than
+`myers` or `default` or the diff driver of a file counted (of a renamed one, its old path's; an unmerged one's too) names another algorithm, where `core.bigFileThreshold` is a
 value git refuses and git reads it (against the index or the work tree, where git may fail as it hashes a racy file;
 between revisions, at a side judged binary by its size, which no `diff` attribute decides), where a side counted is
 over 1023 MiB (git fails there too), where the `git` on `PATH` does not tell where the system's config is (a script that does more than `exec` another, or a relative or empty folder of `PATH` before it; never told on Windows; `GIT_CONFIG_SYSTEM` and
-`GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), for
-a file so converted, and for a submodule checked out at the old side's commit where the index has anything else (git counts nothing of it, and
-lists it for `"hunks"`);
-`"hunks"` also where `diff.indentHeuristic` is false, and for a submodule where the last value of
+`GIT_CONFIG_NOSYSTEM` unset: the other formats then read no `diff.*` entry of that file), and for
+a file so converted;
+`"hunks"` and `"patch"` also where `diff.indentHeuristic` is false, and `"hunks"` for a submodule where the last value of
 `diff.submodule` git knows is `diff` (under `log` a submodule has no hunks).
+
+`"patch"` is the text `git diff -p` prints, in a Buffer as a file's bytes may be no UTF-8:
+
+```ts
+const patch = await repository.diff({ from: "main", format: "patch", context: 1, renames: true });
+```
+
+It is byte for byte that of one command run without `GIT_DIFF_OPTS`, however the user's config has git show a patch (prefixes, context, colours,
+external programs, `textconv`):
+
+```text
+git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
+  --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff
+  --no-textconv --ignore-submodules=untracked (-M -l0 | --no-renames) <sides> -- <paths>
+```
+
+A binary file is one line, `Binary files a/<name> and b/<name> differ`: start git with `--binary` where one is found.
+`"patch"` is `null`, beside where the formats that count lines are, where git looks for the heading of a hunk by an
+expression, which is not covered yet: in a file edited past its first lines whose `diff` attribute names a language git
+knows (`*.py diff=python`), or whose driver has a `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and
+`context: Infinity`, need no heading and have an answer, though git would refuse the driver's expression. It is `null`
+too where a filter makes a text of an empty file, or its program gave up on some files, where the blob of a binary file
+is replaced, and past the memory there is.
 
 #### Git pathspecs
 

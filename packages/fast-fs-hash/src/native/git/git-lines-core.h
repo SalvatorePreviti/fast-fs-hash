@@ -1,6 +1,6 @@
 /**
  * git-lines-core.h — the lines two texts differ in, as git diff's default algorithm finds them: the counts of
- * --numstat and the hunks of -U0.
+ * --numstat, the hunks of -U0 and the changes in those of -U1 and up.
  *
  * Myers, "An O(ND) Difference Algorithm and Its Variations" (1986), in linear space, with what git's figures show
  * beyond it: lines left out of the search, a cost limit on it, and the indent heuristic for a hunk that can slide.
@@ -36,6 +36,13 @@ namespace fast_fs_hash {
     uint32_t oldCount;
     uint32_t newStart;
     uint32_t newCount;
+  };
+
+  /** What a comparison is for, as git compares other parts of the texts' equal ends for each. */
+  enum class GitLinesFor : uint8_t {
+    COUNTS,  // --numstat's
+    HUNKS,  // -U0's hunks, and the counts of these
+    CONTEXT,  // the changes -U1 and up shows with lines around them: found as COUNTS finds them
   };
 
   /** Which of the 64 bytes at `at` are LFs, the first one's bit the lowest. */
@@ -156,17 +163,19 @@ namespace fast_fs_hash {
 
     /**
      * Counts the lines of `from` that `to` lacks into `removed`, those it adds into `added`: git diff --numstat's.
-     * With `wanted`, the hunks too and the counts are those of git diff -U0, which compares less of the texts' equal
-     * ends and so differs from the first now and then. False past GIT_LIMIT_LINES.
+     * For HUNKS, the hunks too and the counts are those of git diff -U0, which compares less of the texts' equal ends
+     * and so differs from the first now and then; for CONTEXT, a hunk for each change. False past GIT_LIMIT_LINES.
      */
-    bool run(std::string_view from, std::string_view to, bool wanted) {
+    bool run(std::string_view from, std::string_view to, GitLinesFor what) {
       this->removed = 0;
       this->added = 0;
       this->hunks.clear();
       if (const size_t most = git_size_limit_(GIT_LIMIT_LINES); from.size() > most || to.size() > most) [[unlikely]] {
         return false;
       }
+      const bool wanted = what != GitLinesFor::COUNTS;
       this->wanted_ = wanted;
+      this->trims_ = what == GitLinesFor::HUNKS;
       Side & a = this->sides_[0];
       Side & b = this->sides_[1];
       a.data = from.data();
@@ -202,6 +211,19 @@ namespace fast_fs_hash {
         this->tell_();
       }
       return true;
+    }
+
+    /** Where a line of a text (`to`: the new one) begins, by its number from 0, that past the last one at the text's
+     *  end: after a run that found hunks, its texts still there. */
+    uint32_t offsetOf(bool to, uint32_t number) {
+      const Side & side = this->sides_[to ? 1 : 0];
+      const auto i = static_cast<int32_t>(number - this->head_);
+      if (i >= 0 && static_cast<uint32_t>(i) <= side.lines) [[likely]] {
+        return side.starts[i];
+      }
+      // Both texts have what the last side settled has around the compared lines, and as many bytes before them
+      const std::string_view line = this->line_(side, i);
+      return line.empty() ? side.size : static_cast<uint32_t>(line.data() - side.data);
     }
 
    private:
@@ -280,8 +302,8 @@ namespace fast_fs_hash {
       if (head == a.size && head == b.size) {
         return false;
       }
-      uint32_t tail = git_same_tail(a.data + a.size, b.data + b.size, this->wanted_ ? least : least - head);
-      if (this->wanted_) {
+      uint32_t tail = git_same_tail(a.data + a.size, b.data + b.size, this->trims_ ? least : least - head);
+      if (this->trims_) {
         // git diff -U0 drops the whole KiBs of the equal end, but for their first line.
         const uint32_t dropped = tail / 1024 * 1024;
         const char * const from = a.data + a.size - dropped;
@@ -917,6 +939,7 @@ namespace fast_fs_hash {
       const std::vector<Group> & olds = this->sides_[0].groups;
       const std::vector<Group> & news = this->sides_[1].groups;
       const uint32_t head = git_count_lines(this->sides_[0].data, 0, this->sides_[0].begin);
+      this->head_ = head;
       uint32_t oldSum = 0;
       uint32_t newSum = 0;
       for (size_t i = 0, j = 0; i < olds.size() || j < news.size();) {
@@ -938,6 +961,8 @@ namespace fast_fs_hash {
 
     Side sides_[2];
     bool wanted_ = false;  // the hunks are
+    bool trims_ = false;  // as git -U0, of the equal end
+    uint32_t head_ = 0;  // the lines before the first compared one, once the hunks are told
     std::vector<Line> lines_;  // by id
     std::vector<Slot> slots_;
     std::vector<uint64_t> filter_;  // a bit per key_ of a known line

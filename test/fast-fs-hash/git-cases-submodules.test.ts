@@ -46,6 +46,7 @@ async function expectDiffs(dir: string, formats: readonly GitDiffFormat[] = ["ra
   for (const format of formats) {
     says.push(await cases.expectDiff(dir, { format }));
   }
+  await cases.expectDiff(dir, { format: "patch" });
   return says;
 }
 
@@ -235,12 +236,17 @@ describe("GitRepository: a submodule's own entry", () => {
     }
   });
 
-  it("has the line a change inside it makes of its commit, unless git lists the commits", async () => {
+  it("has the line a change inside it makes of its commit, its hunk unless git lists the commits", async () => {
     const dir = withSubmodules(["s"]);
     cases.puts(dir, { "s/f": "2\n" });
     expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0@@ -1 +1 @@\n");
+    const id = cases.git(`${dir}/s`, "rev-parse", "HEAD");
+    const lines = `@@ -1 +1 @@\n-Subproject commit ${id}\n+Subproject commit ${id}-dirty\n`;
+    const patch = `diff --git a/s b/s\n--- a/s\n+++ b/s\n${lines}`;
+    expect(await cases.expectDiff(dir, { format: "patch" })).toBe(patch);
     cases.git(dir, "config", "diff.submodule", "log");
     expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0");
+    expect(await cases.expectDiff(dir, { format: "patch" })).toBe(patch);
   });
 
   it.runIf(gitIs(56))(

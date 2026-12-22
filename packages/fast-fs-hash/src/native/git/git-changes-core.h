@@ -902,7 +902,7 @@ namespace fast_fs_hash {
         continue;
       }
       // git diff's is asked for by name, then no config has a say
-      GitSubmoduleAsk ask{.ignore = GitSubmoduleIgnore::UNTRACKED, .always = this->diff_.format == GIT_DIFF_HUNKS};
+      GitSubmoduleAsk ask{.ignore = GitSubmoduleIgnore::UNTRACKED, .always = git_diff_shows_(this->diff_.format)};
       if (!this->forDiff_) {
         ask = {.ignore = this->config_.ignore, .always = !entry.intended()};
         if (this->options_.untracked == GIT_UNTRACKED_NO) {

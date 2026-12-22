@@ -259,7 +259,7 @@ export class GitCases {
     this.puts(dir, Object.fromEntries(rows.map(([name, , onDisk]) => [name, onDisk])));
   }
 
-  /** Expects git's status of `names`, and its hunks for what changes; gives how many are of each status. */
+  /** Expects git's status of `names`, and its hunks and patch for what changes; gives how many are of each status. */
   public async expectSame(dir: string, names: readonly string[], env: Env = this.env) {
     const index = readFileSync(`${dir}/.git/index`);
     const ours = this.repository(dir, env).statusSync(names.map((name) => `${dir}/${name}`));
@@ -273,6 +273,7 @@ export class GitCases {
     const wrong = names.flatMap((name, i) => (ours[i] === says[i] ? [] : [[name, says[i], ours[i]]]));
     expect(wrong, "[name, git's, ours]").toEqual([]);
     await this.expectDiff(dir, { format: "hunks" }, { env });
+    await this.expectDiff(dir, { format: "patch" }, { env });
     const count = (state: string) => says.filter((each) => each === state).length;
     return { clean: count("clean"), modified: count("modified") };
   }
@@ -492,7 +493,7 @@ export class GitCases {
   }
 
   /** {@link expectDiff} of `options` with each of `forms`: one git answers for those that differ in their format alone,
-   *  and each has its own where that one fails. */
+   *  and each has its own where that one fails, a patch always. */
   public async expectForms(
     dir: string,
     options: GitDiffOptions,
@@ -501,12 +502,12 @@ export class GitCases {
   ): Promise<(string | null)[]> {
     const rows = forms.map((form) => {
       const { format = "raw", ...others } = { ...options, ...form };
-      return { format, others, key: JSON.stringify(others) };
+      return { format, others, key: `${JSON.stringify(others)}${format === "patch" ? " patch" : ""}` };
     });
     const joint = new Map<string, Promise<string | null>>();
     for (const { others, key } of rows) {
       const formats = rows.filter((row) => row.key === key).map((row) => row.format);
-      if (formats.length > 1 && !joint.has(key)) {
+      if (formats.length > 1 && formats[0] !== "patch" && !joint.has(key)) {
         // Every answer but the counts and the patch is told by --raw
         const flags = new Set([
           "--raw",
@@ -934,14 +935,25 @@ const FLAGS: Readonly<Record<GitDiffFormat, readonly string[]>> = {
   numstat: ["--numstat"],
   "raw-numstat": ["--raw", "--numstat"],
   hunks: ["--raw", ...PATCH],
+  patch: [], // of a command of its own
 };
 
+/** The command whose text the patch format has, up to its sides: 1e9 lines are git's whole file on every platform. */
+const patchArgs = ({ context = 3, renames }: GitDiffOptions): string[] =>
+  (
+    `-c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U${Math.min(context, 1e9)} ` +
+    "--inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --submodule=short --no-color --no-ext-diff --no-textconv " +
+    `--ignore-submodules=untracked ${renames ? "-M -l0" : "--no-renames"}`
+  ).split(" ");
+
 export function diffArgs(options: GitDiffOptions, flags = FLAGS[options.format ?? "raw"]): string[] {
-  const { from = "HEAD", mergeBase, to, filter, renames, folders, pathspecs } = options;
-  const args = ["diff", ...flags, "--no-abbrev", "-z"];
-  args.push("--no-ext-diff", "--no-textconv", "--ignore-submodules=untracked");
+  const { from = "HEAD", mergeBase, to, filter, renames, folders, pathspecs, format } = options;
+  const args = format === "patch" ? patchArgs(options) : ["diff", ...flags, "--no-abbrev", "-z"];
+  if (format !== "patch") {
+    args.push("--no-ext-diff", "--no-textconv", "--ignore-submodules=untracked");
+    args.push(...(renames ? ["-M", "-l0"] : ["--no-renames"]));
+  }
   args.push(...(mergeBase ? ["--merge-base"] : []));
-  args.push(...(renames ? ["-M", "-l0"] : ["--no-renames"]));
   if (filter !== undefined) {
     args.push(`--diff-filter=${filter}`);
   }
@@ -989,6 +1001,8 @@ function inFormat(text: string, format: GitDiffFormat): string {
       return text.slice(counts, at);
     case "hunks":
       return withHunks(records, text.slice(at + 1));
+    case "patch":
+      return text;
   }
 }
 

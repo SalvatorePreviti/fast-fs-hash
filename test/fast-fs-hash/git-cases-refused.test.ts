@@ -584,7 +584,8 @@ describe("a config value git refuses", () => {
         ["diff.orderFile", DIFFS, [undefined], []],
         ["diff.submodule", DIFFS, [undefined], ["log"]],
         ["core.hooksPath", HOOKS, [undefined, "~nouser-x/y"], ["none"]],
-        ["core.fsmonitor", INDEX, ["~nouser-x/y"], [undefined, "no"]],
+        // Never a true value: git would start a daemon that outlives the folder
+        ["core.fsmonitor", INDEX, ["~nouser-x/y"], ["no"]],
         ["user.name", OPENS, [undefined], [""]],
         ["core.commentChar", OPENS, ["", "a\nb", undefined], ["ab"]],
         ["diff.external", DIFFS, [undefined], []],
