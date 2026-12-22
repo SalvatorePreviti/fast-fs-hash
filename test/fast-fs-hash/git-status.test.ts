@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   unlinkSync,
@@ -145,7 +147,15 @@ async function gitSays(
   };
   const [fields, ...listed] = await Promise.all([
     run(envs[0]!, "check-attr", "-z", "filter", "--", ...names),
-    ...envs.map((env) => run(env, "--no-optional-locks", "diff", "--name-only", "-z")),
+    // An index each, as old as the repository's: git diff writes back to it what it finds clean, which the others would read
+    ...envs.map((env, i) => {
+      const own = join(dir, `.git/index-${i}`);
+      const index = join(dir, ".git/index");
+      const { atime, mtime } = statSync(index);
+      copyFileSync(index, own);
+      utimesSync(own, atime, mtime);
+      return run({ ...env, GIT_INDEX_FILE: own }, "diff", "--name-only", "-z");
+    }),
   ]);
   return listed.map((modified) =>
     Object.fromEntries(
