@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Any object: the index is never checked against one. */
@@ -123,9 +123,8 @@ export function fillTree(top: string, seed: number): UntrackedTree {
   return { index: Array.from(entries, ([name, mode]) => `${mode} ${OID}\t${name}\0`).join(""), names };
 }
 
-/** Copies the empty work tree `template` to `top`, its rules outside the tree and its config those of `seed`. */
-export function emptyTree(template: string, top: string, seed: number, config: string): void {
-  cpSync(template, top, { recursive: true });
+/** Gives the empty work tree `top` the rules outside the tree and the config of `seed`. */
+export function configureTree(top: string, seed: number, config: string): void {
   writeFileSync(join(top, ".git", "info", "exclude"), seed % 3 === 0 ? "ab\n" : "");
   writeFileSync(join(top, ".git", "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${config}`);
 }

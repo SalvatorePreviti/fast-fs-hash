@@ -7,7 +7,8 @@ import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
-import { emptyTree, fillTree, numbers } from "./_git-untracked-tree";
+import { configureTree, fillTree, numbers } from "./_git-untracked-tree";
+import { keeper, madeIn } from "./_kept";
 import { askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -48,7 +49,7 @@ function listed(top: string, options: GitUntrackedOptions & GitRepositoryOptions
   if (options.directory) {
     args.push("--directory");
   }
-  return split(git(top, [...args, "--", ...(options.folders ?? [])]));
+  return split(git(top, [...args, "--", ...(options.folders ?? [])], "", { ...ENV, ...options.env }));
 }
 
 function split(list: Buffer | null): string[] {
@@ -56,31 +57,43 @@ function split(list: Buffer | null): string[] {
   return list!.toString().split("\0");
 }
 
+const { kept, shared } = keeper(import.meta.filename);
 let seq = 0;
 
-/** A copy of the template `name`. */
-function copy(name: string): string {
-  const top = join(TMP_DIR, `w${seq++}`);
-  cpSync(join(TMP_DIR, name), top, { recursive: true });
+/** A repository of no commit. */
+const empty = (...args: string[]) => {
+  const top = join(madeIn(TMP_DIR), `w${seq++}`);
+  mkdirSync(top);
+  git(top, ["init", "-q", ...args]);
   return top;
-}
+};
+
+let commit = "";
+
+/** A copy of the one repository with a commit, that `change` changes. */
+const copy = (change: (top: string) => void) =>
+  kept(() => {
+    const top = join(madeIn(TMP_DIR), `w${seq++}`);
+    cpSync(commit, top, { recursive: true });
+    change(top);
+    return top;
+  });
 
 beforeAll(() => {
-  rmSync(TMP_DIR, { recursive: true, force: true });
   mkdirSync(join(TMP_DIR, "home"), { recursive: true });
-  const top = join(TMP_DIR, "empty");
-  git(TMP_DIR, ["init", "-q", "empty"]);
-  cpSync(top, join(TMP_DIR, "commit"), { recursive: true });
-  const commit = join(TMP_DIR, "commit");
-  for (const name of ["a/.gitignore", "a/in.txt", "b/in.txt"]) {
-    mkdirSync(join(commit, name, ".."), { recursive: true });
-    writeFileSync(join(commit, name), "*.log\n");
-  }
-  git(commit, ["add", "-A"]);
-  git(commit, ["commit", "-qm", "c"]);
-  for (const name of ["a/new.txt", "a/new.log", "b/new.log"]) {
-    writeFileSync(join(commit, name), "");
-  }
+  commit = shared("commit", () => {
+    const top = empty();
+    for (const name of ["a/.gitignore", "a/in.txt", "b/in.txt"]) {
+      mkdirSync(join(top, name, ".."), { recursive: true });
+      writeFileSync(join(top, name), "*.log\n");
+    }
+    git(top, ["add", "-A"]);
+    git(top, ["commit", "-qm", "c"]);
+    for (const name of ["a/new.txt", "a/new.log", "b/new.log"]) {
+      writeFileSync(join(top, name), "");
+    }
+    return top;
+  });
 });
 
 afterAll(() => {
@@ -106,11 +119,13 @@ describe("GitRepository.untracked", () => {
     let top = "";
     let names: string[] = [];
     beforeAll(() => {
-      top = join(TMP_DIR, `seed${seed}`);
-      emptyTree(join(TMP_DIR, "empty"), top, seed, core);
-      const tree = fillTree(top, seed);
-      names = tree.names;
-      git(top, ["update-index", "-z", "--add", "--replace", "--index-info"], tree.index);
+      ({ top, names } = shared(`tree ${seed}`, () => {
+        const top = empty();
+        configureTree(top, seed, core);
+        const { index, names } = fillTree(top, seed);
+        git(top, ["update-index", "-z", "--add", "--replace", "--index-info"], index);
+        return { top, names };
+      }));
     });
 
     it.each(sets)("lists what git lists, with %o", async (set) => {
@@ -135,7 +150,7 @@ describe("GitRepository.untracked", () => {
 
   /** Work trees git's walk is asked about alone: what each holds, and the options. */
   const walks: [string, (top: string) => void, GitUntrackedOptions?][] = [
-    ["a file core.excludesFile leaves out", () => writeFileSync(join(ENV.HOME, "git", "ignore"), "a/new.txt\n")],
+    ["a file core.excludesFile leaves out", (top) => writeFileSync(join(top, "../git/ignore"), "a/new.txt\n")],
     [
       "more folders than are listed ahead at once",
       (top) => {
@@ -239,30 +254,28 @@ describe("GitRepository.untracked", () => {
   }
 
   it.each(walks)("lists what git lists: %s", (_name, fill, set = {}) => {
-    const top = copy("commit");
-    mkdirSync(join(ENV.HOME, "git"), { recursive: true });
-    try {
+    const top = copy((top) => {
+      mkdirSync(join(top, "../git"));
       fill(top);
-      const list = split(new GitRepository({ ...set, root: top, env: ENV }).untrackedSync({ ...set }));
-      expect(list).toEqual(listed(top, set));
-    } finally {
-      rmSync(join(ENV.HOME, "git"), { recursive: true });
-    }
+    });
+    const env = { ...ENV, XDG_CONFIG_HOME: join(top, "..") };
+    const list = split(new GitRepository({ ...set, root: top, env }).untrackedSync({ ...set }));
+    expect(list).toEqual(listed(top, { ...set, env }));
   });
 
   it.skipIf(isWindows)("follows as many links to a folder's .git as git does, and fails past them as git dies", () => {
-    const top = copy("commit");
-    const links = join(TMP_DIR, `w${seq++}`);
-    mkdirSync(links);
-    for (let i = 1; i <= 33; ++i) {
-      symlinkSync(i === 1 ? join(top, ".git") : String(i - 1), join(links, String(i)));
-    }
-    mkdirSync(join(top, "b", "own"));
-    writeFileSync(join(top, "b", "own", "f"), "");
     const answers: (string[] | null)[] = [];
     for (const count of [32, 33]) {
-      rmSync(join(top, "b", "own", ".git"), { force: true });
-      symlinkSync(join(links, String(count)), join(top, "b", "own", ".git")); // one link more
+      const top = copy((top) => {
+        const links = join(top, "../links");
+        mkdirSync(links);
+        for (let i = 1; i <= count; ++i) {
+          symlinkSync(i === 1 ? join(top, ".git") : String(i - 1), join(links, String(i)));
+        }
+        mkdirSync(join(top, "b", "own"));
+        writeFileSync(join(top, "b", "own", "f"), "");
+        symlinkSync(join(links, String(count)), join(top, "b", "own", ".git")); // one link more
+      });
       const says = askGitSync(top, ["ls-files", "-z", "--others", "--exclude-standard"], { env: ENV });
       const ours = new GitRepository({ root: top, env: ENV }).untrackedSync();
       expect(ours && split(ours), `${count + 1} links`).toEqual(says.code === 0 ? split(says.out) : null);
@@ -272,12 +285,14 @@ describe("GitRepository.untracked", () => {
   });
 
   it("answers for the work tree holding root, a linked one by its own index", () => {
-    const top = copy("commit");
-    const linked = join(TMP_DIR, `w${seq++}`);
-    git(top, ["worktree", "add", "-q", linked]);
-    writeFileSync(join(linked, "a", "only.txt"), "");
-    appendFileSync(join(top, ".git", "info", "exclude"), "\n/left-out\n"); // read from the common git directory
-    writeFileSync(join(linked, "left-out"), "");
+    const top = copy((top) => {
+      const linked = join(top, "../linked");
+      git(top, ["worktree", "add", "-q", linked]);
+      writeFileSync(join(linked, "a", "only.txt"), "");
+      appendFileSync(join(top, ".git", "info", "exclude"), "\n/left-out\n"); // read from the common git directory
+      writeFileSync(join(linked, "left-out"), "");
+    });
+    const linked = join(top, "../linked");
     expect(split(new GitRepository({ root: join(linked, "a"), env: ENV }).untrackedSync())).toEqual(["a/only.txt", ""]);
     expect(listed(linked)).toEqual(["a/only.txt", ""]);
     expect(split(new GitRepository({ root: join(top, "b"), env: ENV }).untrackedSync())).toEqual([
@@ -288,41 +303,41 @@ describe("GitRepository.untracked", () => {
   });
 
   it("lists in a submodule, whose own config names its work tree", () => {
-    const top = copy("commit");
+    const top = copy((top) => {
+      git(top, ["init", "-q", "--separate-git-dir", join(top, ".git", "module"), "module"]);
+      git(join(top, "module"), ["config", "core.worktree", "../../module"]);
+      writeFileSync(join(top, "module", "within"), "");
+    });
     const module = join(top, "module");
-    git(top, ["init", "-q", "--separate-git-dir", join(top, ".git", "module"), "module"]);
-    git(module, ["config", "core.worktree", "../../module"]);
-    writeFileSync(join(module, "within"), "");
     expect(split(new GitRepository({ root: module, env: ENV }).untrackedSync())).toEqual(["within", ""]);
     expect(listed(module)).toEqual(["within", ""]);
   });
 
   it("answers for the work tree root leads to through a symlink, null for one that leads nowhere", () => {
-    const top = copy("commit");
-    const other = copy("commit");
-    writeFileSync(join(other, "a", "other.txt"), "");
-    const inside = join(top, "a", "link.log");
-    const outside = join(TMP_DIR, `w${seq++}`);
-    const nowhere = join(top, "a", "gone.log");
-    symlinkSync(join(other, "a"), inside, "junction");
-    symlinkSync(join(other, "a"), outside, "junction");
-    symlinkSync(join(other, "gone"), nowhere, "junction");
+    const other = copy((top) => writeFileSync(join(top, "a", "other.txt"), ""));
+    const top = copy((top) => {
+      symlinkSync(join(other, "a"), join(top, "a", "link.log"), "junction");
+      symlinkSync(join(other, "a"), join(top, "../outside"), "junction");
+      symlinkSync(join(other, "gone"), join(top, "a", "gone.log"), "junction");
+    });
     const list = ["a/new.txt", "a/other.txt", "b/new.log", ""];
-    expect(split(new GitRepository({ root: inside, env: ENV }).untrackedSync())).toEqual(list);
-    expect(split(new GitRepository({ root: outside, env: ENV }).untrackedSync())).toEqual(list);
-    expect(new GitRepository({ root: nowhere, env: ENV }).untrackedSync()).toBeNull();
+    expect(split(new GitRepository({ root: join(top, "a", "link.log"), env: ENV }).untrackedSync())).toEqual(list);
+    expect(split(new GitRepository({ root: join(top, "../outside"), env: ENV }).untrackedSync())).toEqual(list);
+    expect(new GitRepository({ root: join(top, "a", "gone.log"), env: ENV }).untrackedSync()).toBeNull();
   });
 
   it.skipIf(isWindows)("finds a linked work tree's common directory through a .git that is a symlink", () => {
-    const top = copy("commit");
-    const linked = join(top, ".git", "worktrees", "w");
-    mkdirSync(linked, { recursive: true });
-    writeFileSync(join(linked, "HEAD"), "ref: refs/heads/w\n");
-    writeFileSync(join(linked, "commondir"), "../..\n");
+    const top = copy((top) => {
+      const linked = join(top, ".git", "worktrees", "w");
+      mkdirSync(linked, { recursive: true });
+      writeFileSync(join(linked, "HEAD"), "ref: refs/heads/w\n");
+      writeFileSync(join(linked, "commondir"), "../..\n");
+      const nested = join(top, "b", "nested");
+      mkdirSync(nested);
+      writeFileSync(join(nested, "f"), "");
+      symlinkSync(linked, join(nested, ".git"));
+    });
     const nested = join(top, "b", "nested");
-    mkdirSync(nested);
-    writeFileSync(join(nested, "f"), "");
-    symlinkSync(linked, join(nested, ".git"));
     expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync())).toEqual([
       "a/new.txt",
       "b/nested/",
@@ -335,26 +350,29 @@ describe("GitRepository.untracked", () => {
   });
 
   it("reads the index of a SHA-256 repository", () => {
-    const name = `w${seq++}`;
-    const top = join(TMP_DIR, name);
-    git(TMP_DIR, ["init", "-q", "--object-format=sha256", name]);
-    for (const file of ["in.txt", "new.txt"]) {
-      writeFileSync(join(top, file), "");
-    }
-    git(top, ["add", "in.txt"]);
+    const top = kept(() => {
+      const top = empty("--object-format=sha256");
+      for (const file of ["in.txt", "new.txt"]) {
+        writeFileSync(join(top, file), "");
+      }
+      git(top, ["add", "in.txt"]);
+      return top;
+    });
     expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync())).toEqual(["new.txt", ""]);
   });
 
   it("lists nothing for no folders, where git given none lists everything", () => {
-    expect(split(new GitRepository({ root: copy("commit"), env: ENV }).untrackedSync({ folders: [] }))).toEqual([""]);
+    expect(split(new GitRepository({ root: commit, env: ENV }).untrackedSync({ folders: [] }))).toEqual([""]);
   });
 
   it("reads indexFile in place of the work tree's index, one that does not exist as holding nothing", () => {
-    const top = copy("commit");
+    const top = copy((top) =>
+      git(top, ["update-index", "--add", "a/new.txt"], "", { ...ENV, GIT_INDEX_FILE: join(top, ".git", "other") }),
+    );
     const indexFile = join(top, ".git", "other");
     const all = ["a/.gitignore", "a/in.txt", "a/new.txt", "b/in.txt", "b/new.log", ""];
-    expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync({ indexFile }))).toEqual(all);
-    git(top, ["update-index", "--add", "a/new.txt"], "", { ...ENV, GIT_INDEX_FILE: indexFile });
+    const none = join(top, ".git", "none");
+    expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync({ indexFile: none }))).toEqual(all);
     expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync({ indexFile }))).toEqual(
       all.filter((n) => n !== "a/new.txt"),
     );
@@ -402,8 +420,7 @@ describe("GitRepository.untracked", () => {
     ],
   ])("answers null, as tracked() does, where git stops at %s", (_, prepare, set) => {
     const env = set?.env ?? ENV;
-    const root = copy("commit");
-    prepare(root);
+    const root = copy(prepare);
     expect(askGitSync(root, ["ls-files", "--others"], { env }).code).toBe(128);
     const repository = new GitRepository({ root, env });
     expect({
@@ -426,13 +443,12 @@ describe("GitRepository.untracked", () => {
   ])(
     "lists what does not rest on it, as tracked() does, where git stops at a core.excludesFile %s",
     (_, text, ruled, env = ENV) => {
-      const root = copy("commit");
       const told = {
-        rules: ruled ? listed(root) : null,
-        noRules: listed(root, { excludeStandard: false }),
-        tracked: split(askGitSync(root, ["ls-files", "-z"], { env: ENV }).out),
+        rules: ruled ? listed(commit) : null,
+        noRules: listed(commit, { excludeStandard: false }),
+        tracked: split(askGitSync(commit, ["ls-files", "-z"], { env: ENV }).out),
       };
-      configure(`[core]\n${text}`)(root);
+      const root = copy(configure(`[core]\n${text}`));
       expect(askGitSync(root, ["ls-files", "--others"], { env }).code).toBe(128);
       const repository = new GitRepository({ root, env });
       const rules = repository.untrackedSync();
@@ -445,8 +461,7 @@ describe("GitRepository.untracked", () => {
   );
 
   it("lists without the standard rules where only git can tell which file holds them", () => {
-    const top = copy("commit");
-    configure("[core]\n\texcludesFile = %(prefix)/ignore\n")(top);
+    const top = copy(configure("[core]\n\texcludesFile = %(prefix)/ignore\n"));
     const env = { ...ENV, PATH: "", GIT_CONFIG_NOSYSTEM: "1" };
     expect(new GitRepository({ root: top, env }).untrackedSync()).toBeNull();
     expect(split(new GitRepository({ root: top, env }).untrackedSync({ excludeStandard: false }))).toEqual(
@@ -476,28 +491,24 @@ describe("GitRepository.untracked", () => {
       },
     ],
   ])("lists what git lists, which does not count %s", (_name, change) => {
-    const top = copy("commit");
-    change(top);
+    const top = copy(change);
     const list = split(new GitRepository({ root: top, env: ENV }).untrackedSync());
     expect(list).toEqual(listed(top));
     expect(list).toContain("a/new.txt");
   });
 
   it.each(untellable)("answers null: %s", async (_name, change, set = {}) => {
-    const top = copy("commit");
-    const options = { env: ENV, ...set, root: top };
-    expect(new GitRepository({ root: top, env: ENV }).untrackedSync()).not.toBeNull();
-    change(top);
+    expect(new GitRepository({ root: commit, env: ENV }).untrackedSync()).not.toBeNull();
+    const options = { env: ENV, ...set, root: copy(change) };
     expect(new GitRepository(options).untrackedSync(options)).toBeNull();
     expect(await new GitRepository(options).untracked(options)).toBeNull();
   });
 
   it("throws GitRepositoryDamagedError where the index is none", async () => {
-    const top = copy("commit");
+    const top = copy((top) => writeFileSync(join(top, ".git", "index"), "DIRC, or not"));
     const options = { env: ENV, root: top };
-    expect(new GitRepository(options).untrackedSync()).not.toBeNull();
+    expect(new GitRepository({ root: commit, env: ENV }).untrackedSync()).not.toBeNull();
     const index = join(top, ".git", "index");
-    writeFileSync(index, "DIRC, or not");
     const expected = expect.objectContaining({
       code: "EDAMAGED",
       path: index.replaceAll("\\", "/"),
@@ -508,8 +519,7 @@ describe("GitRepository.untracked", () => {
   });
 
   it("reads a .gitignore marked skip-worktree with the standard rules and without", () => {
-    const top = copy("commit");
-    update("--skip-worktree", "a/.gitignore")(top);
+    const top = copy(update("--skip-worktree", "a/.gitignore"));
     for (const options of [{ excludeStandard: false }, {}]) {
       expect(split(new GitRepository({ ...options, root: top, env: ENV }).untrackedSync({ ...options }))).toEqual(
         listed(top, options),
@@ -518,16 +528,12 @@ describe("GitRepository.untracked", () => {
   });
 
   it.skipIf(isWindows || process.getuid?.() === 0)("passes over a folder it may not open, asked for or not", () => {
-    const top = copy("commit");
-    const closed = join(top, "b", "closed");
-    mkdirSync(closed);
-    chmodSync(closed, 0);
-    try {
-      for (const options of [{}, { folders: ["b/closed"] }, { folders: ["a"] }, { directory: true }]) {
-        expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync(options))).toEqual(listed(top, options));
-      }
-    } finally {
-      chmodSync(closed, 0o755);
+    const top = copy((top) => {
+      mkdirSync(join(top, "b", "closed"));
+      chmodSync(join(top, "b", "closed"), 0);
+    });
+    for (const options of [{}, { folders: ["b/closed"] }, { folders: ["a"] }, { directory: true }]) {
+      expect(split(new GitRepository({ root: top, env: ENV }).untrackedSync(options))).toEqual(listed(top, options));
     }
   });
 });

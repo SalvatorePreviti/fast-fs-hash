@@ -1,0 +1,176 @@
+/** Fixtures that are only read: each built once for every run on this machine, then read in place by them all. */
+
+import { createHash, randomUUID } from "node:crypto";
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, TestRunner } from "vite-plus/test";
+
+import { runGit } from "./_run-git";
+import { KEPT, TMP_ROOTS, tmpRoot } from "./_tmp-root";
+
+type Entry = readonly [name: string, state: string];
+
+interface Fixture<T = unknown> {
+  /** Its own folder, never another's: what git wrote in it may name it. */
+  readonly root: string;
+  readonly entries: readonly Entry[];
+  readonly value: T;
+}
+
+const sha = (parts: readonly (string | Buffer)[]): string => {
+  const hash = createHash("sha256");
+  parts.forEach((part) => hash.update(part).update("\0"));
+  return hash.digest("hex").slice(0, 20);
+};
+
+/** All below `root`, itself too, by what changes with it: a folder's time tells a file made there and removed. */
+function entriesOf(root: string, name = ""): Entry[] {
+  const stat = lstatSync(join(root, name));
+  const own: Entry = [name, `${stat.mode} ${stat.isDirectory() ? "" : stat.size} ${stat.mtimeMs}`];
+  if (!stat.isDirectory()) {
+    return [own];
+  }
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(root, name)).sort();
+  } catch {
+    // one a fixture closed
+  }
+  return [own, ...names.flatMap((child) => entriesOf(root, join(name, child)))];
+}
+
+/** The first entry of `fixture` that is not as it was built, null for none. */
+function changeOf({ root, entries }: Fixture): string | null {
+  let now: readonly Entry[] = [];
+  try {
+    now = entriesOf(root);
+  } catch {
+    // gone, or going
+  }
+  const built = new Map(entries);
+  const states = new Map(now);
+  const name = [...built.keys(), ...states.keys()].find((name) => built.get(name) !== states.get(name));
+  return name === undefined ? null : `${join(root, name)}: ${built.get(name)} -> ${states.get(name)}`;
+}
+
+let building: string | undefined;
+
+/** Where a fixture is made: the folder of the one being built, else `dir`. */
+export const madeIn = (dir: string): string => building ?? dir;
+
+/** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file and of the
+ *  helpers beside this one, and by git's version, so what made it is always what would make it now. */
+export class KeptFixtures {
+  readonly #set: string;
+  /** Each whose rows may still read it, by its record: a row's own until the row ends. */
+  readonly #used = new Map<string, { readonly fixture: Fixture; readonly isShared: boolean }>();
+
+  public constructor(file: string, store = KEPT) {
+    const helpers = readdirSync(import.meta.dirname).filter((name) => /^_.*\.ts$/.test(name));
+    const sources = [file.replace(/\?.*$/, ""), ...helpers.sort().map((name) => join(import.meta.dirname, name))];
+    const set = join(store, sha([runGit(".", ["version"]), ...sources.map((path) => readFileSync(path))]));
+    mkdirSync(set, { recursive: true });
+    const now = new Date();
+    if (now.getTime() - lstatSync(set).mtimeMs > 3_600_000) {
+      utimesSync(set, now, now); // in use, for _reap-tmp.ts
+    }
+    this.#set = set;
+  }
+
+  /** What `build` made for `name`, now or in an earlier run: it makes its files below {@link madeIn}, and gives plain
+   *  data. One no row but the present one reads is not `isShared`. */
+  public take<T>(name: string, isShared: boolean, build: () => T): T {
+    if (building !== undefined) {
+      return build(); // a part of the one being built
+    }
+    const record = join(this.#set, `${sha([name])}.json`);
+    const fixture = whole<T>(record) ?? this.#built(record, build);
+    this.#used.set(record, { fixture, isShared });
+    return fixture.value;
+  }
+
+  /** Throws where one in use is not as it was built, which is built anew at its next use. */
+  public check(): void {
+    for (const [record, { fixture, isShared }] of this.#used) {
+      const change = changeOf(fixture);
+      if (change !== null || !isShared) {
+        this.#used.delete(record);
+      }
+      if (change !== null) {
+        rmSync(record, { force: true });
+        throw new Error(`A kept fixture was changed, by this row or one beside it: ${change}`);
+      }
+    }
+  }
+
+  #built<T>(record: string, build: () => T): Fixture<T> {
+    const root = join(this.#set, randomUUID().slice(0, 13)).replaceAll("\\", "/");
+    mkdirSync(root);
+    building = root;
+    let value: T;
+    try {
+      value = build();
+    } finally {
+      building = undefined;
+    }
+    const fixture = { root, entries: entriesOf(root), value };
+    const text = JSON.stringify(fixture);
+    // -<pid>/, in the path of each folder of this process alone
+    const own = `${tmpRoot("").slice(TMP_ROOTS.length + 1)}/`;
+    if (text.includes(own) || fixture.entries.some(([name]) => textOf(join(root, name)).includes(own))) {
+      throw new Error(`A kept fixture names a folder of this process, *${own}: ${root}`);
+    }
+    writeFileSync(`${root}.json`, text);
+    renameSync(`${root}.json`, record); // at once: another run may build it too, and the last one's stays
+    return fixture;
+  }
+}
+
+/** The fixture of `record`, null where none is there as it was built: the system's cleaner takes old files. */
+function whole<T>(record: string): Fixture<T> | null {
+  let text: string;
+  try {
+    text = readFileSync(record, "utf8");
+  } catch {
+    return null;
+  }
+  const fixture: Fixture<T> = JSON.parse(text);
+  return changeOf(fixture) === null ? fixture : null;
+}
+
+/** What the file `path` holds, nothing of what is none or cannot be read. */
+function textOf(path: string): Buffer {
+  try {
+    return lstatSync(path).isFile() ? readFileSync(path) : Buffer.alloc(0);
+  } catch {
+    return Buffer.alloc(0);
+  }
+}
+
+/** {@link KeptFixtures.take} for the rows of `file`, a row that changes one failing: `kept` for the row that runs,
+ *  `shared` for what rows share, by its name in the file. */
+export function keeper(file: string) {
+  const fixtures = new KeptFixtures(file);
+  const calls = new Map<string, number>();
+  afterEach(() => fixtures.check());
+  return {
+    kept: <T>(build: () => T): T => {
+      // By its place in the file, which no other row has: a title may be another's too
+      const row = TestRunner.getCurrentTest()!.id.replace(/^-?\d+/, "");
+      const call = calls.get(row) ?? 0;
+      calls.set(row, call + 1);
+      return fixtures.take(`${row} ${call}`, false, build);
+    },
+    shared: <T>(name: string, build: () => T): T => fixtures.take(name, true, build),
+  };
+}
