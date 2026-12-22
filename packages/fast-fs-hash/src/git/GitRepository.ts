@@ -1087,9 +1087,10 @@ export class GitRepository {
    * `folders`, `pathspecs` or `filter` leave out moved nowhere.
    *
    * `null` where `diff({ format: "patch" })` is, but for a hunk whose heading only git can tell: its
-   * `heading` is `null` then, and so is `text`; all else is there. With `moved`, `null` too where how wide git takes a
-   * tab to be cannot be told: on Windows, of a file whose `whitespace` attribute no file of the repository or the user
-   * sets, as git's system attributes are not known there.
+   * `heading` is `null` then, and so is `text`; all else is there. With `moved`, `null` too where git refuses
+   * `core.whitespace` or a changed file's `whitespace` attribute, and where how wide git takes a tab to be cannot be
+   * told: on Windows, of a changed line indented by one, where no file of the repository or the user sets that
+   * attribute, as git's system attributes are not known there.
    *
    * ```ts
    * const changed = await repository.diffRecords({ from: "main", renames: true });

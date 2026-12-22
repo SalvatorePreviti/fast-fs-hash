@@ -371,7 +371,7 @@ namespace fast_fs_hash {
     GitRenames::Content binary = GitRenames::Content::UNKNOWN;  // AUTO: the content tells
     bool otherAlgorithm = true;  // it may set one but git's default
     GitHeadingRule rule = git_heading_untold_;  // what finds the headings of its hunks, null for git's default
-    std::optional<uint8_t> tab;  // the width of one, 0 for core.whitespace's
+    uint8_t tab = GIT_TAB_UNKNOWN;
   };
 
   /** The driver of each name, of a regular file: no other kind has one. */
@@ -465,9 +465,9 @@ namespace fast_fs_hash {
           const bool words = rule != nullptr && rule != GIT_ATTRIBUTE_SET.data() &&
             rule != GIT_ATTRIBUTE_UNSET.data() && rule != GIT_ATTRIBUTE_UNSPECIFIED.data();
           if (words) {
-            out[i].tab = git_tab_width_(space);
+            out[i].tab = git_is_space_(space) ? git_tab_width_(space) : GIT_TAB_REFUSED;
           } else if (rule != nullptr || !values.attributesUnknown()) {
-            out[i].tab = 0;
+            out[i].tab = GIT_TAB_CONFIGURED;
           }
         }
       }
@@ -951,11 +951,11 @@ namespace fast_fs_hash {
       GitHeadingRule rule = ruleOf(source, record.fromMode);  // git asks the new name where the old one has none
       rule = rule != nullptr ? rule : ruleOf(at, record.toMode);
       if (this->options_.moved) {
-        const std::optional<uint8_t> tab = this->drivers_[at].tab;  // the new name's, for the old side too
-        if (!tab) {
+        const uint8_t tab = this->drivers_[at].tab;  // the new name's, for the old side too
+        if (tab == GIT_TAB_REFUSED) {
           return false;
         }
-        this->shown_.facts[at].moved.tab = *tab != 0 ? *tab : this->config_.tab;
+        this->shown_.facts[at].moved.tab = tab == GIT_TAB_CONFIGURED ? this->config_.tab : tab;
       }
       const auto print = [&](const GitPatchSide & a, const GitPatchSide & b, bool binary) {
         return this->printers_[thread].print(
@@ -1036,9 +1036,10 @@ namespace fast_fs_hash {
 
   /** The config git diff of `side` reads; nullopt where git fails at an entry (a value it refuses, an `:(optional)`
    *  path whose stat fails) or only git can tell (`~`, `%(prefix)/`). */
-  inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository, GitDiffSide side) {
+  inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository, const GitDiffOptions & options) {
+    const GitDiffSide side = options.side;
     const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, side, false);
-    if (settings == nullptr) {
+    if (settings == nullptr || (options.moved && settings->entries.refusals.untold(GitDecides::TABS))) {
       return std::nullopt;
     }
     GitDiffConfig config{.bigFile = settings->config.bigFileThreshold, .maxTreeDepth = settings->config.maxTreeDepth};
@@ -1316,17 +1317,26 @@ namespace fast_fs_hash {
     }
   }
 
-  /** Which lines of the changes `listed` were moved, among them all, into `out`. */
-  inline void git_diff_moved_(
+  /** Which lines of the changes `listed` were moved, among them all, into `out`; false where only git can tell. */
+  inline bool git_diff_moved_(
     std::span<const uint32_t> listed, std::vector<GitPatchFacts> & facts, std::vector<uint32_t> & out
   ) {
-    GitMovedSide removed;
-    GitMovedSide added;
-    for (const uint32_t i : listed) {
-      removed.take(facts[i].moved.removed);
-      added.take(facts[i].moved.added);
+    const auto all = [&](GitMovedSide GitMovedLines::* of) {
+      size_t size = 0;
+      for (const uint32_t i : listed) {
+        size += (facts[i].moved.*of).size();
+      }
+      GitMovedSide side;
+      for (const uint32_t i : listed) {
+        side.take(facts[i].moved.*of, size);
+      }
+      return side;
+    };
+    GitMovedSide removed = all(&GitMovedLines::removed);
+    GitMovedSide added = all(&GitMovedLines::added);
+    if (!removed.match(added)) {
+      return false;
     }
-    removed.match(added);
     size_t removedAt = 0;
     size_t addedAt = 0;
     for (const uint32_t i : listed) {
@@ -1350,6 +1360,7 @@ namespace fast_fs_hash {
         at += 8 + size_t{changes} * 4;
       }
     }
+    return true;
   }
 
   /** Reads the files of changes, in git's order of writing them, before their lines are counted; false where only git
@@ -1416,8 +1427,8 @@ namespace fast_fs_hash {
     }
     if (git_diff_patches_(options.format)) {
       if (!shown.facts.empty()) {
-        if (options.moved) {
-          git_diff_moved_(listed, shown.facts, out.moved);
+        if (options.moved && !git_diff_moved_(listed, shown.facts, out.moved)) {
+          return false;
         }
         git_diff_tell_(changes, listed, shown.facts, out);
       }

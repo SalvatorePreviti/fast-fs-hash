@@ -20,57 +20,72 @@
 
 namespace fast_fs_hash {
 
+  // A file's width of a tab, beside those git takes, 1 to 63
+  inline constexpr uint8_t GIT_TAB_CONFIGURED = 0;  // core.whitespace's
+  inline constexpr uint8_t GIT_TAB_REFUSED = 254;  // git fails at its whitespace attribute
+  inline constexpr uint8_t GIT_TAB_UNKNOWN = 255;
+
   /** The width of a tab a core.whitespace or a whitespace attribute of `value` sets, git's 8 where it sets none. */
-  inline uint8_t git_tab_width_(std::string_view value) noexcept {
-    static constexpr std::string_view NAME = "tabwidth=";
-    static constexpr std::string_view BLANKS = " \t\n\r";
-    uint32_t width = 8;
-    while (!value.empty()) {
-      std::string_view word = git_cut_word_(value, ",");
-      word.remove_prefix(std::min(word.find_first_not_of(BLANKS), word.size()));
-      word.remove_prefix(word.starts_with('-') ? 1 : 0);
+  inline uint8_t git_tab_width_(std::string_view value) {
+    uint8_t width = 8;
+    git_each_space_rule_(value, [&width](std::string_view word, bool /*without*/) {
+      static constexpr std::string_view NAME = "tabwidth=";
       if (word.starts_with(NAME)) {
         word.remove_prefix(NAME.size());
-        word.remove_prefix(std::min(word.find_first_not_of(BLANKS), word.size()));
+        word.remove_prefix(std::min(word.find_first_not_of(" \t\n\r"), word.size()));
         word.remove_prefix(word.starts_with('+') ? 1 : 0);
         uint32_t number = 0;
         std::from_chars(word.data(), word.data() + word.size(), number);
-        width = number >= 1 && number <= 63 ? number : width;  // git warns of another and keeps the last
+        width = number >= 1 && number <= 63 ? static_cast<uint8_t>(number) : width;  // of another git warns
       }
-    }
-    return static_cast<uint8_t>(width);
+    });
+    return width;
   }
 
   /** The removed or the added lines of a diff, each as git compares it with the other side's to find those moved. */
   class GitMovedSide {
    public:
-    /** Adds the lines of `text`, side by side in a patch, the next ones not beside them; `tab`: the width of one. */
-    void add(std::string_view text, uint32_t tab) {
+    /** Adds the `count` lines of `text`, side by side in a patch, the next ones not beside them; `tab`: the width of
+     *  one, or GIT_TAB_UNKNOWN. */
+    void add(std::string_view text, uint32_t count, uint8_t tab) {
+      const size_t size = this->lines_.size() + count + 1;
+      if (size > this->lines_.capacity()) {
+        this->lines_.reserve(std::max(size, this->lines_.capacity() + this->lines_.capacity() / 2));
+      }
       git_each_line(text.data(), 0, static_cast<uint32_t>(text.size()), [&](uint32_t begin, uint32_t end) {
-        this->lines_.push_back(lineOf_(text.substr(begin, end - begin), tab));
+        this->lines_.push_back(this->lineOf_(text.substr(begin, end - begin), tab));
       });
       this->lines_.push_back({.kind = Kind::BREAK});
     }
 
-    /** Moves the lines of `other` after these. */
-    void take(GitMovedSide & other) {
-      if (this->lines_.empty()) {
+    size_t size() const noexcept { return this->lines_.size(); }
+
+    /** Moves the lines of `other` after these, `all` being how many come here. */
+    void take(GitMovedSide & other, size_t all) {
+      this->untold_ = this->untold_ || other.untold_;
+      if (other.lines_.size() == all) {
         this->lines_.swap(other.lines_);
-      } else {
-        this->lines_.insert(this->lines_.end(), other.lines_.begin(), other.lines_.end());
-        std::vector<Line>().swap(other.lines_);
+        return;
       }
+      this->lines_.reserve(all);
+      this->lines_.insert(this->lines_.end(), other.lines_.begin(), other.lines_.end());
+      std::vector<Line>().swap(other.lines_);
     }
 
     /** Marks the lines moved, of these and of `other`. A block that is marked begins with the fewest lines that hold
-     *  LETTERS, so only the places where the other side has those are compared with it. */
-    void match(GitMovedSide & other) {
+     *  LETTERS, so only the places where the other side has those are compared with it. False where only git can
+     *  tell: a line is indented by a tab of a width not known. */
+    bool match(GitMovedSide & other) {
       if (this->lines_.empty() || other.lines_.empty()) {
-        return;
+        return true;
+      }
+      if (this->untold_ || other.untold_) {
+        return false;
       }
       const std::vector<uint32_t> places = this->index_();
       this->mark_(other.lines_, other.index_());
       other.mark_(this->lines_, places);
+      return true;
     }
 
     /** Calls `each` with the first, from 0, and the count of the lines moved side by side among the `count` from `at`
@@ -102,12 +117,12 @@ namespace fast_fs_hash {
       XXH128_hash_t text{};  // of what follows the indentation, its blanks at the end too
       uint64_t start = 0;  // of the fewest lines from this one on that hold LETTERS; 0: there are not as many
       uint32_t width = 0;  // the indentation's
-      uint8_t letters = 0;  // LETTERS for more
+      uint8_t letters = 0;  // those before a NUL, LETTERS for more
       Kind kind = Kind::TEXT;
       bool moved = false;
     };
 
-    static Line lineOf_(std::string_view text, uint32_t tab) noexcept {
+    Line lineOf_(std::string_view text, uint8_t tab) noexcept {
       text.remove_suffix(text.ends_with('\n') ? 1 : 0);
       Line line;
       size_t at = 0;
@@ -118,13 +133,15 @@ namespace fast_fs_hash {
       for (; at < text.size() && (text[at] == ' ' || text[at] == '\t'); ++at) {
         line.width += text[at] == ' ' ? 1 : tab - line.width % tab;
       }
+      const std::string_view indentation = text.substr(0, at);
       text.remove_prefix(at);
       if (text.find_first_not_of(" \t\r") == std::string_view::npos) {
         line.kind = Kind::BLANK;
         return line;
       }
+      this->untold_ = this->untold_ || (tab == GIT_TAB_UNKNOWN && indentation.find('\t') != std::string_view::npos);
       line.text = XXH3_128bits(text.data(), text.size());
-      for (size_t i = 0; i < text.size() && line.letters < LETTERS; ++i) {
+      for (size_t i = 0; i < text.size() && text[i] != '\0' && line.letters < LETTERS; ++i) {  // git stops at a NUL
         const auto c = static_cast<uint8_t>(text[i]);
         line.letters += static_cast<uint8_t>((c | 0x20) - 'a') < 26 || static_cast<uint8_t>(c - '0') < 10 ? 1 : 0;
       }
@@ -220,13 +237,14 @@ namespace fast_fs_hash {
     }
 
     std::vector<Line> lines_;  // each add()'s, then a BREAK
+    bool untold_ = false;  // one is indented by a tab of GIT_TAB_UNKNOWN
   };
 
   /** Both sides of a change, or of all of them. */
   struct GitMovedLines {
     GitMovedSide removed;
     GitMovedSide added;
-    uint8_t tab = 0;  // the width of one in the file; 0: its lines are not asked for
+    uint8_t tab = 0;  // the width of one in the file, or GIT_TAB_UNKNOWN; 0: its lines are not asked for
   };
 
 }  // namespace fast_fs_hash

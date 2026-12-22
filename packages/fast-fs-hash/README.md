@@ -1026,7 +1026,9 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 
 `moved` has the lines `git diff --color-moved=blocks --color-moved-ws=allow-indentation-change` marks: blocks of at least 20
 letters and digits that were taken out in one place and put in at another, reindented or not, in any of the files the
-call lists, those of `untracked` too. Each side is told by its own match.
+call lists, those of `untracked` too. Each side is told by its own match. With `moved` the answer is also `null` where git refuses
+`core.whitespace` or a changed file's `whitespace` attribute, and, on Windows, where a changed line is indented by a tab
+and no file of the repository or the user sets that attribute: git's system attributes are not known there.
 
 A file whose stat alone moved is not listed. Renames are looked for among all the files, however many: a
 `diff.renameLimit` of the config is not read. With `context: 0` the changed lines are those of `git diff -U0`, which at

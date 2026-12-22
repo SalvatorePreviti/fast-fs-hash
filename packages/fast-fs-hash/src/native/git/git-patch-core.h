@@ -313,14 +313,14 @@ namespace fast_fs_hash {
           this->add_('-', from, oldAt, at, change.oldCount);
           const bool compared = facts != nullptr && facts->moved.tab != 0;
           if (compared && change.oldCount != 0) {
-            facts->moved.removed.add(from.substr(oldAt, at - oldAt), facts->moved.tab);
+            facts->moved.removed.add(from.substr(oldAt, at - oldAt), change.oldCount, facts->moved.tab);
           }
           if (change.newCount != 0) {
             const uint32_t nowAt = lines.offsetOf(true, now);
             const uint32_t nowEnd = lines.offsetOf(true, pastNew);
             this->add_('+', to, nowAt, nowEnd, change.newCount);
             if (compared) {
-              facts->moved.added.add(to.substr(nowAt, nowEnd - nowAt), facts->moved.tab);
+              facts->moved.added.add(to.substr(nowAt, nowEnd - nowAt), change.newCount, facts->moved.tab);
             }
           }
           between = i < changes.size() ? before_(changes[i].oldStart, changes[i].oldCount) - pastOld : 0;

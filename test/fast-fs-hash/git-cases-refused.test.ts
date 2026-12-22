@@ -352,14 +352,15 @@ describe("a config value git refuses", () => {
     diffTrees: [["diff", "--raw", "HEAD~1", "HEAD"], (git) => git.diffSync({ from: "HEAD~1", to: "HEAD" })],
     diffIndex: [["diff", "--raw", "--cached", "HEAD"], (git) => git.diffSync({ from: "HEAD", to: { index: true } })],
     diff: [["diff", "--raw", "HEAD"], (git) => git.diffSync()],
+    moved: [["diff", "--color-moved", "HEAD"], (git) => git.diffRecordsSync({ moved: true })],
   };
   const ALL = Object.keys(QUESTIONS);
   const but = (...names: string[]) => ALL.filter((name) => !names.includes(name));
-  const DIFFS = ["log", "status", "changes", "diffTrees", "diffIndex", "diff"];
+  const DIFFS = ["log", "status", "changes", "diffTrees", "diffIndex", "diff", "moved"];
   const COMPARES = DIFFS.filter((name) => name !== "log");
   const WALKS = ["tree", "mergeBases", "isAncestor", "aheadBehind", "mergedInto"];
   const OPENS = but("local", "config");
-  const INDEX = ["tracked", "others", "untracked", "attribute", "status", "changes", "diffIndex", "diff"];
+  const INDEX = ["tracked", "others", "untracked", "attribute", "status", "changes", "diffIndex", "diff", "moved"];
   const SETTINGS = but("local", "config", "ignored");
   const REVISIONS = ["refs", "resolve", "shortId", "read", ...WALKS, ...DIFFS.filter((name) => name !== "status")];
   const HOOKS = ALL.filter((name) =>
@@ -399,6 +400,7 @@ describe("a config value git refuses", () => {
     diffTrees: [...DIFF, "core.hooksPath"], // HEAD~1 is asked for as resolve asks for it
     diffIndex: DIFF,
     diff: DIFF,
+    moved: [...DIFF, "core.whitespace"],
     changes: [
       ...RULED,
       "diff.ignoreSubmodules",
@@ -472,7 +474,9 @@ describe("a config value git refuses", () => {
         ["diff.autoRefreshIndex", DIFFS, ["maybe"], ["no"]],
         ["index.threads", INDEX, ["maybe"], ["2", "true"]],
         // Any command of an older git ends by it
-        ...(gitIs(51) ? ([["core.preloadIndex", ["status", "changes", "diff"], ["maybe"], ["no"]]] as const) : []),
+        ...(gitIs(51)
+          ? ([["core.preloadIndex", ["status", "changes", "diff", "moved"], ["maybe"], ["no"]]] as const)
+          : []),
         ["status.short", ["changes"], ["maybe"], ["no"]],
         ["column.ui", ["changes"], ["dens", undefined], ["nodense, auto"]],
         ["status.renames", ["changes"], ["maybe"], ["copy"]],
@@ -799,7 +803,7 @@ describe("a config value git refuses", () => {
     const across = { ...cases.env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "08" };
     expect(await refused(dir, ALL, across), "looking for a .git").toEqual([ALL, ALL]);
     expect(await refused(dir, ALL, { ...across, GIT_DIR: ".git" }), "told where it is").toEqual([[], []]);
-    const reading = ["attribute", "status", "changes", "diff"];
+    const reading = ["attribute", "status", "changes", "diff", "moved"];
     const system = { ...cases.env, GIT_ATTR_NOSYSTEM: "1kb" };
     expect(await refused(dir, ALL, system), "attributes").toEqual([reading, reading]);
   });

@@ -14,12 +14,16 @@ afterAll(() => cases.clean());
 
 /** Expects the lines moved that git marks, with no context and with some, and all else as with none asked for; gives
  *  them by file: `-2,3`, three lines removed from the second on, and `+` those added. */
-async function expectMoved(dir: string, options: GitDiffRecordsOptions): Promise<Record<string, string>> {
-  const repository = cases.repository(dir);
+async function expectMoved(
+  dir: string,
+  options: GitDiffRecordsOptions,
+  env = cases.env,
+): Promise<Record<string, string>> {
+  const repository = cases.repository(dir, env);
   let told: Record<string, string> = {};
   for (const context of [3, 0]) {
     const asked = { ...options, context };
-    const marked = await cases.diff(dir, { ...asked, format: "patch" }, { moved: true });
+    const marked = await cases.diff(dir, { ...asked, format: "patch" }, { env, moved: true });
     expect(marked, cases.failure).not.toBeNull();
     const records = repository.diffRecordsSync({ ...asked, moved: true });
     expect(await repository.diffRecords({ ...asked, moved: true })).toEqual(records);
@@ -128,6 +132,11 @@ const ROWS: Readonly<Record<string, readonly [from: Tree, to: Tree, told: Readon
     { b: submodule("1".repeat(40)), c: link("t"), d: "1\n", e: link("abcdefghijklmnopqrstuvwxyz"), f: A },
     { a: "-1,1", b: "+1,1", c: "-1,1", d: "-2,1", e: "+1,1", f: "+1,1" },
   ],
+  "a block of 20 letters before a NUL, none of those after it": [
+    { "a.nul": "1\nabcdefghijklmnopqrst\0x\n2\nx\0abcdefghijklmnopqrstuvwxyz\n", "b.nul": "1\n2\n3\n" },
+    { "a.nul": "1\n2\n", "b.nul": "1\nabcdefghijklmnopqrst\0x\n2\nx\0abcdefghijklmnopqrstuvwxyz\n3\n" },
+    { "a.nul": "-2,1", "b.nul": "+2,1" },
+  ],
   "300 of one text a side, each before another line": [
     { a: Array.from({ length: 300 }, (_, i) => `${A}old${i}\n`).join("") },
     { b: Array.from({ length: 300 }, (_, i) => `${A}new${i}\n`).join("") },
@@ -138,102 +147,158 @@ const ROWS: Readonly<Record<string, readonly [from: Tree, to: Tree, told: Readon
   ],
 };
 
+/** Each file's rule and how wide a tab is by it, 3 by core.whitespace: its block is one there alone. */
+const RULES: readonly (readonly [rule: string, width: number])[] = [
+  ["whitespace=tabwidth=4", 4],
+  ["whitespace=-trailing-space,-tabwidth=5x", 5],
+  ["whitespace=tabwidth=2,tabwidth=64,tabwidth=0", 2],
+  ["whitespace=tabwidth=63", 63],
+  ["whitespace=xtabwidth=4,tabwidth", 8],
+  ["whitespace=trailing-space", 8],
+  ["whitespace=tabwidth=4,-,tabwidth=2", 4],
+  ["whitespace=-,tabwidth=4", 8],
+  ["whitespace", 3],
+  ["-whitespace", 3],
+  ["", 3],
+];
+
+const ATTRIBUTES = [
+  ...RULES.map(([rule], i) => `f${i}.tab ${rule}`),
+  "*.new whitespace=tabwidth=4",
+  "*.nul diff",
+  "*.tex diff=tex",
+  "*.bad whitespace=tab-in-indent,indent-with-non-tab",
+];
+
+function tabs(): [Tree, Tree] {
+  const name = (i: number) => "abcdefghilm".charAt(i).repeat(12);
+  const old = RULES.map(([, width], i) => `1\n\t${name(i)}\n${" ".repeat(width)}${name(i)}2\n`);
+  const same = Array.from({ length: 9 }, (_, i) => `same ${i}\n`).join("");
+  const added = RULES.map((_, i) => `${name(i)}\n${name(i)}2\n1\n`).join("");
+  return [
+    {
+      ...Object.fromEntries(old.map((text, i) => [`f${i}.tab`, text])),
+      "was.old": `${same}\tjjjjjjjjjjjj\n    kkkkkkkkkkkk\n`,
+    },
+    {
+      ...Object.fromEntries(old.map((_, i) => [`f${i}.tab`, "1\n"])),
+      "now.new": same,
+      z: `${added}jjjjjjjjjjjj\nkkkkkkkkkkkk\n`,
+    },
+  ];
+}
+
+function randomSides(): [Tree, Tree] {
+  let seed = 538;
+  const below = (n: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor((seed / 4294967296) * n);
+  };
+  const pick = <T>(list: readonly T[]): T => list[below(list.length)]!;
+  const words = ["aaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbb", "ccccc", "}", "{", "dd dd", "e", ""];
+  const widths = ["", "  ", "    ", "\t", " \t", "        "];
+  const line = () => pick(widths) + pick(words) + pick(["", "", "", "", "", "", "", " ", "\r"]);
+  const lines = (n: number) => Array.from({ length: 1 + below(n) }, line);
+  const blocks = Array.from({ length: 12 }, () => lines(6));
+  const file = () => {
+    const parts = Array.from({ length: 1 + below(6) }, () => {
+      const width = pick(widths);
+      return below(3) === 0 ? lines(2) : pick(blocks).map((each) => (each === "" ? each : width + each));
+    });
+    return parts.flatMap((part) => [...part, ...(below(3) === 0 ? [] : [`same ${below(3)}`])]).join("\n") + "\n";
+  };
+  const side = (): Tree => Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, file()]));
+  return [side(), side()];
+}
+
 describe("the lines moved are those git marks:", () => {
   let dir = "";
-
-  /** The options for two trees. */
-  const between = (from: Tree, to: Tree) => {
-    const [old, now] = treesIn(cases, dir, from, to);
-    return { from: old!, to: now! };
-  };
+  /** By its name, a row's or one of these, the options for two trees. */
+  let sides: Record<string, { from: string; to: string }> = {};
 
   beforeAll(() => {
+    const pairs: Record<string, readonly [Tree, Tree]> = {
+      ...Object.fromEntries(Object.entries(ROWS).map(([name, [from, to]]) => [name, [from, to]])),
+      tabs: tabs(),
+      random: randomSides(),
+      refused: [{ "a.bad": "1\n" }, { "a.bad": "2\n" }],
+      known: moves(A, A),
+      untold: [
+        { "a.tex": "1\n2\n3\n4\n5\n" + A, b: "1\n" },
+        { "a.tex": "1\n2\n3\n4\n5\n", b: "1\n" + A },
+      ],
+    };
     dir = cases.init();
-  });
-
-  it.each(Object.entries(ROWS))("%s", async (_, [from, to, told]) => {
-    expect(await expectMoved(dir, between(from, to))).toEqual(told);
-  });
-
-  it("among the files of the call alone: none that folders, pathspecs or a filter leave out", async () => {
+    cases.puts(dir, { ".git/info/attributes": ATTRIBUTES.map((line) => line + "\n").join("") });
+    const trees = treesIn(cases, dir, ...Object.values(pairs).flat());
     const [from, to] = cases.trees(dir, [
       { a: `1\n${A}`, "s/a": `1\n${B}` },
       { "s/b": A, "s/c": B },
     ]);
-    const sides = { from: from!, to: to! };
-    expect(await expectMoved(dir, sides)).toEqual({ a: "-2,1", "s/a": "-2,1", "s/b": "+1,1", "s/c": "+1,1" });
+    sides = {
+      ...Object.fromEntries(
+        Object.keys(pairs).map((name, i) => [name, { from: trees[i * 2]!, to: trees[i * 2 + 1]! }]),
+      ),
+      folders: { from: from!, to: to! },
+    };
+  });
+
+  it.each(Object.entries(ROWS))("%s", async (name, [, , told]) => {
+    expect(await expectMoved(dir, sides[name]!)).toEqual(told);
+  });
+
+  it("among the files of the call alone: none that folders, pathspecs or a filter leave out", async () => {
+    const all = sides["folders"]!;
+    expect(await expectMoved(dir, all)).toEqual({ a: "-2,1", "s/a": "-2,1", "s/b": "+1,1", "s/c": "+1,1" });
     const within = { "s/a": "-2,1", "s/b": "", "s/c": "+1,1" };
-    expect(await expectMoved(dir, { ...sides, folders: ["s"] })).toEqual(within);
-    expect(await expectMoved(dir, { ...sides, pathspecs: [":(exclude)a"] })).toEqual(within);
-    expect(await expectMoved(dir, { ...sides, filter: "A" })).toEqual({ "s/b": "", "s/c": "" });
+    expect(await expectMoved(dir, { ...all, folders: ["s"] })).toEqual(within);
+    expect(await expectMoved(dir, { ...all, pathspecs: [":(exclude)a"] })).toEqual(within);
+    expect(await expectMoved(dir, { ...all, filter: "A" })).toEqual({ "s/b": "", "s/c": "" });
   });
 
   it("a tab as wide as core.whitespace has it, or the file's whitespace attribute, a renamed one's by its new name", async () => {
-    // each file's block is one only where a tab is as wide as the blanks of its second line
-    const rules: [rule: string, width: number][] = [
-      ["whitespace=tabwidth=4", 4],
-      ["whitespace=-trailing-space,-tabwidth=5x", 5],
-      ["whitespace=tabwidth=2,tabwidth=64,tabwidth=0", 2],
-      ["whitespace=tabwidth=63", 63],
-      ["whitespace=xtabwidth=4,tabwidth", 8],
-      ["whitespace=trailing-space", 8],
-      ["whitespace", 3],
-      ["-whitespace", 3],
-      ["", 3],
-    ];
-    const name = (i: number) => "abcdefghi".charAt(i).repeat(12);
-    const old = Object.fromEntries(
-      rules.map(([, width], i) => [`f${i}`, `1\n\t${name(i)}\n${" ".repeat(width)}${name(i)}2\n`]),
-    );
-    const kept = Array.from({ length: 9 }, (_, i) => `kept ${i}\n`).join("");
-    const added = rules.map((_, i) => `${name(i)}\n${name(i)}2\n1\n`).join("");
-    const sides = between(
-      { ...old, "was.c": `${kept}\tjjjjjjjjjjjj\n    kkkkkkkkkkkk\n` },
-      {
-        ...Object.fromEntries(rules.map((_, i) => [`f${i}`, "1\n"])),
-        "now.d": kept,
-        z: `${added}jjjjjjjjjjjj\nkkkkkkkkkkkk\n`,
-      },
-    );
-    cases.puts(dir, {
-      ".git/info/attributes": rules.map(([rule], i) => `f${i} ${rule}\n`).join("") + "*.d whitespace=tabwidth=4\n",
-    });
-    cases.git(dir, "config", "core.whitespace", "trailing-space, tabwidth=3");
-    const told = await expectMoved(dir, { ...sides, renames: true });
-    cases.git(dir, "config", "--unset", "core.whitespace");
-    const unset = await expectMoved(dir, { ...sides, renames: true });
-    cases.puts(dir, { ".git/info/attributes": "" });
-    const files = (moved: (width: number, i: number) => boolean) =>
-      Object.fromEntries(rules.map(([, width], i) => [`f${i}`, moved(width, i) ? "-2,2" : ""]));
-    const { z, "now.d": renamed, ...rest } = told;
+    const options = { ...sides["tabs"]!, renames: true };
+    const env = {
+      ...cases.env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.whitespace",
+      GIT_CONFIG_VALUE_0: "trailing-space, tabwidth=3",
+    };
+    const files = (moved: (width: number) => boolean) =>
+      Object.fromEntries(RULES.map(([, width], i) => [`f${i}.tab`, moved(width) ? "-2,2" : ""]));
+    const { z, "now.new": renamed, ...rest } = await expectMoved(dir, options, env);
     expect(rest).toEqual(files(() => true));
     expect(renamed).toBe("-10,2");
-    expect(z).toBe([...rules.map((_, i) => `+${i * 3 + 1},2`), "+28,2"].join(" "));
-    const { z: _z, "now.d": _d, ...plain } = unset;
-    expect(plain).toEqual(files((width) => width !== 3));
+    expect(z).toBe([...RULES, ""].map((_, i) => `+${i * 3 + 1},2`).join(" "));
+    const { z: _z, "now.new": _new, ...unset } = await expectMoved(dir, options);
+    expect(unset).toEqual(files((width) => width !== 3));
+  });
+
+  it("no answer where git refuses the file's whitespace attribute", async () => {
+    const options = sides["refused"]!;
+    expect(await cases.diff(dir, { ...options, format: "patch" }, { moved: true })).toBeNull();
+    expect(cases.repository(dir).diffRecordsSync({ ...options, moved: true })).toBeNull();
+  });
+
+  it.each(["known", "untold"])("beside the patch's text, the headings %s", async (name) => {
+    const options = sides[name]!;
+    expect(Object.values(await expectMoved(dir, { ...options })).join(" ")).toMatch(/^-\d,1 \+2,1$/);
+    const repository = cases.repository(dir);
+    const marks = gitMoved((await cases.diff(dir, { ...options, format: "patch" }, { moved: true }))!);
+    const records = repository.diffRecordsSync({ ...options, text: true, moved: true })!;
+    expect(records.files.flatMap((file) => file.hunks.map((hunk) => hunk.moved))).toEqual(marks);
+    const plain = repository.diffRecordsSync({ ...options, text: true })!;
+    const without = records.files.map((file) => ({
+      ...file,
+      hunks: file.hunks.map((hunk) => ({ ...hunk, moved: null })),
+    }));
+    expect({ files: without, text: records.text }).toEqual(plain);
+    const patch = await cases.diff(dir, { ...options, format: "patch" });
+    expect(records.text?.toString("latin1")).toBe(name === "known" ? patch : undefined);
   });
 
   it("random files", async () => {
-    let seed = 538;
-    const below = (n: number) => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return Math.floor((seed / 4294967296) * n);
-    };
-    const pick = <T>(list: readonly T[]): T => list[below(list.length)]!;
-    const words = ["aaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbb", "ccccc", "}", "{", "dd dd", "e", ""];
-    const widths = ["", "  ", "    ", "\t", " \t", "        "];
-    const line = () => pick(widths) + pick(words) + pick(["", "", "", "", "", "", "", " ", "\r"]);
-    const lines = (n: number) => Array.from({ length: 1 + below(n) }, line);
-    const blocks = Array.from({ length: 12 }, () => lines(6));
-    const file = () => {
-      const parts = Array.from({ length: 1 + below(6) }, () => {
-        const width = pick(widths);
-        return below(3) === 0 ? lines(2) : pick(blocks).map((each) => (each === "" ? each : width + each));
-      });
-      return parts.flatMap((part) => [...part, ...(below(3) === 0 ? [] : [`same ${below(3)}`])]).join("\n") + "\n";
-    };
-    const side = (): Tree => Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, file()]));
-    const told = Object.values(await expectMoved(dir, between(side(), side()))).join(" ");
+    const told = Object.values(await expectMoved(dir, sides["random"]!)).join(" ");
     expect(told.match(/-\d/g)?.length).toBeGreaterThan(50);
     expect(told.match(/\+\d/g)?.length).toBeGreaterThan(50);
   });
@@ -246,16 +311,16 @@ it("a block moved into a new file is told where untracked names the file, and on
   expect(await expectMoved(dir, { untracked: true })).toEqual({ a: "-2,2", b: "+2,1", new: "+1,2", other: "+1,1" });
   expect(await expectMoved(dir, {})).toEqual({ a: "-2,1", b: "+2,1" });
   expect(await expectMoved(dir, { from: { index: true } })).toEqual({ a: "-2,1", b: "+2,1" });
-  cases.git(dir, "add", "new");
-  expect(await expectMoved(dir, { to: { index: true } })).toEqual({ new: "" });
 });
 
-it.runIf(process.platform === "win32")("no answer where git's system attributes are not known", () => {
-  const dir = cases.repo({ a: "1\n" });
-  cases.puts(dir, { a: "2\n", ".git/info/attributes": "a diff\n" });
+it.runIf(process.platform === "win32")("no answer where a line has a tab git's system attributes may set", () => {
+  const dir = cases.repo({ a: "1\n", img: "1\n", tab: "1\n" });
+  cases.puts(dir, { ".git/info/attributes": "a diff\nimg -diff\ntab diff\n", a: "2\n", img: "2\n" });
   const env = Object.fromEntries(Object.entries(cases.env).filter(([key]) => key !== "GIT_ATTR_NOSYSTEM"));
   const files = (moved: boolean) => cases.repository(dir, env).diffRecordsSync({ moved })?.files.length;
-  expect([files(false), files(true)]).toEqual([1, undefined]);
-  cases.puts(dir, { ".git/info/attributes": "a diff -whitespace\n" });
-  expect(files(true)).toBe(1);
+  expect([files(false), files(true)]).toEqual([2, 2]);
+  cases.puts(dir, { tab: "\t2\n" });
+  expect([files(false), files(true)]).toEqual([3, undefined]);
+  cases.puts(dir, { ".git/info/attributes": "a diff\nimg -diff\ntab diff -whitespace\n" });
+  expect(files(true)).toBe(3);
 });

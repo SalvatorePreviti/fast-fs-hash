@@ -68,6 +68,7 @@ namespace fast_fs_hash {
     ORDER = 1 << 7,  // the order of the changes, and a file git fails to read
     CHANGES = 1 << 8,  // what git status lists: renames, untracked files, submodules
     LINKS = 1 << 9,  // what git diff alone says of a submodule and of a file of another stat
+    TABS = 1 << 10,  // how wide a tab is, for the lines moved
   };
   constexpr GitDecides operator|(GitDecides one, GitDecides other) noexcept {
     return static_cast<GitDecides>(static_cast<uint16_t>(one) | static_cast<uint16_t>(other));
@@ -262,6 +263,7 @@ namespace fast_fs_hash {
     {"core.", "commitgraph usereplacerefs maxtreedepth", GitDecides::OBJECTS},
     {"core.", "attributesfile", GitDecides::ATTRIBUTES},
     {"core.", "autocrlf", GitDecides::LINES},
+    {"core.", "whitespace", GitDecides::TABS},
     {"attr.", "tree", GitDecides::ATTRIBUTES},
     {"core.", "filemode symlinks trustctime checkstat usenanosec", GitDecides::STATS},
     {"diff.", "orderfile", GitDecides::ORDER},
@@ -400,6 +402,22 @@ namespace fast_fs_hash {
     return true;
   }
 
+  /** Calls `each` with each rule of `value`, a core.whitespace or a whitespace attribute, and whether a `-` was before
+   *  it, up to an empty one, where git reads no further. */
+  template <typename Fn>
+  inline void git_each_space_rule_(std::string_view value, Fn each) {
+    for (;;) {
+      value.remove_prefix(std::min(value.find_first_not_of(", \t\n\r"), value.size()));
+      std::string_view word = git_cut_word_(value, ",");
+      const bool without = word.starts_with('-');
+      word.remove_prefix(without ? 1 : 0);
+      if (word.empty()) {
+        return;
+      }
+      each(word, without);
+    }
+  }
+
   /** Whether `value` is a core.whitespace: each rule by any start of its name, two of them ruling each other out. */
   inline bool git_is_space_(std::string_view value) {
     static constexpr std::string_view RULES[] = {
@@ -413,21 +431,15 @@ namespace fast_fs_hash {
       "incomplete-line"
     };
     bool on[std::size(RULES)] = {};
-    for (;;) {
-      value.remove_prefix(std::min(value.find_first_not_of(", \t\n\r"), value.size()));
-      std::string_view word = git_cut_word_(value, ",");
-      const bool without = word.starts_with('-');
-      word.remove_prefix(without ? 1 : 0);
-      if (word.empty()) {  // git reads no further
-        return !on[2] || !on[6];
-      }
+    git_each_space_rule_(value, [&on](std::string_view word, bool without) {
       const auto * const rule = std::ranges::find_if(RULES, [word](std::string_view name) {
         return name.starts_with(word);
       });
       if (rule != std::end(RULES)) {
         on[rule - RULES] = !without;
       }
-    }
+    });
+    return !on[2] || !on[6];
   }
 
   /** Whether `value` is a diff.colorMovedWS: allow-indentation-change rules the others out, and `no` all before it. */
