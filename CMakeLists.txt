@@ -122,22 +122,19 @@ endif()
 # - Node.js / N-API headers
 
 # cmake-js sets these variables automatically:
-#   CMAKE_JS_INC  — Node.js + N-API + node-addon-api include dirs
+#   CMAKE_JS_INC  — Node.js + N-API include dirs
 #   CMAKE_JS_LIB  — Link libraries (Windows only)
 #   CMAKE_JS_SRC  — Source files to compile (Windows delay-load hook)
 
 include_directories(${CMAKE_JS_INC})
 
-# node-addon-api: resolve from the project root's node_modules.
-# cmake-js already adds this but we make it explicit for clarity.
-execute_process(
-    COMMAND node -p "require('node-addon-api').include"
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    OUTPUT_VARIABLE NODE_ADDON_API_DIR
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-string(REPLACE "\"" "" NODE_ADDON_API_DIR ${NODE_ADDON_API_DIR})
-include_directories(${NODE_ADDON_API_DIR})
+# node-addon-api, where npm hoists it. Named by the checkout, not by node's require(), which follows links: ccache would
+# miss in a checkout whose node_modules are links, as the real path is outside its base folder.
+set(NODE_ADDON_API_DIR "${CMAKE_SOURCE_DIR}/node_modules/node-addon-api")
+if(NOT EXISTS "${NODE_ADDON_API_DIR}/napi.h")
+    message(FATAL_ERROR "node-addon-api is not in ${NODE_ADDON_API_DIR}: run npm ci")
+endif()
+include_directories("${NODE_ADDON_API_DIR}")
 
 # Native C++ headers
 include_directories(${NATIVE_SRC_DIR})
