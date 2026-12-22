@@ -57,6 +57,8 @@ const {
   gitAheadBehindSync,
   gitAttribute,
   gitAttributeSync,
+  gitBlobIds,
+  gitBlobIdsSync,
   gitChanges,
   gitChangesSync,
   gitConfig,
@@ -162,6 +164,10 @@ const nothingOf = (line: string) => (line === "" ? null : undefined);
 
 function idsOf(bytes: Buffer | null): (string | null | undefined)[] | null {
   return linesOf(bytes)?.map((line) => (line.length > 1 ? line : nothingOf(line))) ?? null;
+}
+
+function blobIdsOf(bytes: Buffer): (string | null)[] {
+  return linesOf(bytes)!.map((line) => line || null);
 }
 
 function objectsOf(parts: readonly Buffer[] | null): (GitObject | null | undefined)[] | null {
@@ -363,7 +369,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
 
 /**
  * The git repository a folder is in, read without a git process: the one program it may start is that of a `filter`
- * attribute, for a touched file ({@link GitRepositoryOptions.filters}).
+ * attribute, for a file whose content must tell ({@link GitRepositoryOptions.filters}).
  *
  * Each method answers as the git command it names, started in `root`, or `null` where git would fail or only git can
  * tell, never a guess. Nothing is read before the first call; where the repository is, its config and its ignore rules
@@ -390,7 +396,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the
  *   config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
- *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
+ *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `log`,
  *   a last `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for
  *   `log`, `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
@@ -399,13 +405,20 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   (all but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
  *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
  *   {@link config} with `local` judges included ones, and not the user's, though git config fails where it does not
- *   parse. A
- *   `filter.*` git refuses counts where git reads it: for `status`, `changes` and `diff`, at the first file whose
- *   content must tell, under that filter or not. A `core.bigFileThreshold` git refuses counts where git reads it: for
- *   `status`, `changes` and `diff`, where git hashes a file of the work tree (one racy, or whose stat changed for
- *   `status` and `changes`); for `diff`, see there. A `diff.orderFile` git cannot read counts where something
- *   changed: for `status`, at a path with a change; for `changes`, at any change but an untracked file, a submodule's
- *   own counting in it. One whose entry git fails at (`:(optional)` through a file) counts for every tracked path.
+ *   parse. {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status}, {@link blobIds},
+ *   {@link changes} and {@link diff} answer whatever value is refused, but where an object is replaced, unless it is
+ *   the last of a key the answer rests on, or any of `diff.orderFile`: as each method needs them, the keys of ignored
+ *   files, of names (`core.ignoreCase`), of objects, of attributes and line ends, of a sparse checkout, of what a stat
+ *   tells (`core.fileMode`), and, for `changes` alone, of renames, of untracked files and of `diff.ignoreSubmodules`.
+ *   `diff` takes the others whatever it compares, with `diff.submodule`, `diff.autoRefreshIndex`, `core.hooksPath`
+ *   where a revision walks (`HEAD~1`), `diff.algorithm` and `diff.*.binary` for the formats that count lines, and
+ *   `diff.indentHeuristic` for `"hunks"`. A `filter.*` git refuses counts where git reads it: for `status`, `changes`
+ *   and `diff`, at the first file whose content must tell, under that filter or not; for `blobIds`, at every file. A
+ *   `core.bigFileThreshold` git refuses counts where git reads it: for `status`, `changes` and `diff`, where git hashes
+ *   a file of the work tree (one racy, or whose stat changed for `status` and `changes`), and for `blobIds`; for
+ *   `diff`, see there. A `diff.orderFile` git cannot read counts where something changed: for `status`, at a path with
+ *   a change; for `changes`, at any change but an untracked file, a submodule's own counting in it. One whose entry git
+ *   fails at (`:(optional)` through a file) counts for every tracked path.
  * - a small file the method reads is over 512 MiB: a config file, `commondir`, a work tree's `gitdir` or
  *   `locked`, `info/grafts`, `shallow`, `.gitmodules`, `info/alternates` (then only for an object not found). Git
  *   names no limit for these, nor for a line of `packed-refs` or of a reflog, of which 16 MiB are read. The index and
@@ -413,16 +426,17 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   1 MiB, and passes over a `.gitignore` or `.gitattributes` of 100 MiB or more. `worktrees` is null too where a
  *   work tree's path or lock reason is longer than 2^28 − 16 bytes, V8's longest string on 32 bits.
  *
- * The methods on the work tree (`status`, `attribute`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
+ * The methods on the work tree (`status`, `blobIds`, `isIgnored`, `untracked`, `changes`, `diff` against it) also
  * where there is none: a bare repository, `root` in the git directory with no `core.worktree` set, or one named where
- * no folder is. `core.worktree` and `GIT_WORK_TREE` may put it anywhere, asked from wherever git finds the repository.
- * Asked outside it, they read what a relative path names (the user's files, `GIT_COMMON_DIR`) and how a `gitdir:`
- * include spells the folder as git does, which goes to the top first: the config read there too, but for `untracked`
- * and `diff`, which read it where they start.
+ * no folder is; {@link attribute} too, but in a bare repository. `core.worktree` and `GIT_WORK_TREE` may put it
+ * anywhere, asked from wherever git finds the repository. Asked outside it, they read what a relative path names (the
+ * user's files, `GIT_COMMON_DIR`) and how a `gitdir:` include spells the folder as git does, which goes to the top
+ * first: the config read there too, but for `untracked` and `diff`, which read it where they start.
  *
- * A path given to `status`, `attribute` and `isIgnored` may lead to the work tree's top in any way git follows: through
- * a link, in other letters under `core.ignoreCase`, or in another Unicode form under `core.precomposeUnicode`. Through
- * a link to a folder below the top it is outside, as it is to git.
+ * A path given to `status`, `blobIds`, `attribute` and `isIgnored` may lead to the work tree's top in any way git
+ * follows: through a link, in other letters under `core.ignoreCase`, or in another Unicode form under
+ * `core.precomposeUnicode`. Through a link beside the work tree to a folder below the top it is outside, as it is to
+ * git; a linked folder in the work tree `blobIds` follows, as git does.
  *
  * Replaced objects (`git replace`), grafts and shallow clones are followed as git follows them, also by the config
  * `core.useReplaceRefs` and the variables `GIT_NO_REPLACE_OBJECTS`, `GIT_REPLACE_REF_BASE`, `GIT_GRAFT_FILE` and
@@ -600,6 +614,40 @@ export class GitRepository {
   /** {@link attribute} on the JS thread. */
   public attributeSync(paths: readonly string[], name: string): (string | null)[] {
     return gitAttributeSync(this.#native, paths.map(askedPath), name);
+  }
+
+  /**
+   * The id of the blob git makes of each of `paths` (relative: against the working directory), files on disk, tracked
+   * or not, as `git hash-object` prints it for the path from the work tree's top: of the content its `filter`,
+   * `working-tree-encoding`, line ends and `ident` convert to, in the repository's object format. Nothing is written
+   * to the repository. A link gives the id of the file it leads to, converted as the link's own name asks; a file in a
+   * submodule is taken as this repository's.
+   *
+   * As `git hash-object`, it does not read the index: under `text=auto` or `core.autocrlf` it converts the CRLFs of a
+   * file whose copy in the index has some, which `git add` keeps (as {@link status} answers), and a `.gitattributes`
+   * gone from disk does not count. `core.safecrlf` changes no id.
+   *
+   * `null` for a path git has no id for (none there, a folder or a submodule, a link that leads to none or to a folder,
+   * a file that cannot be read, a required filter that fails), and for one outside the work tree, a device, a FIFO or a
+   * socket, one that changes at each read, one only the program of its filter can tell where
+   * {@link GitRepositoryOptions.filters} is `false`, and on Windows a link or a path through a symlinked folder. Every
+   * path is `null` where a config file cannot be read or parsed, or has an include only git
+   * can follow.
+   * @throws GitRepositoryDamagedError where the store of an object it reads (the tree `GIT_ATTR_SOURCE` names, else
+   *  `attr.tree`) is damaged (as {@link GitRepositoryDamagedError} lists).
+   *
+   * @example
+   * ```ts
+   * const [id] = await repository.blobIds(["/repo/src/a.ts"]); // "5f1c…"
+   * ```
+   */
+  public async blobIds(paths: readonly string[]): Promise<(string | null)[]> {
+    return blobIdsOf(await this.#ask(gitBlobIds, paths.map(askedPath)));
+  }
+
+  /** {@link blobIds} on the JS thread. */
+  public blobIdsSync(paths: readonly string[]): (string | null)[] {
+    return blobIdsOf(this.#askSync(gitBlobIdsSync, paths.map(askedPath)));
   }
 
   /**
@@ -841,11 +889,11 @@ export class GitRepository {
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
-   * patterns order the changes as git's, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
-   * `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for `"hunks"`
-   * `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs, as folders equal on both sides
-   * are not read; the index is read whole, and against the work tree each file it has is asked for its stat. Counting
-   * lines reads both sides of each change listed, on several threads.
+   * patterns order the changes as git's, against the work tree `diff.autoRefreshIndex`, `diff.<driver>.binary` and, by
+   * the formats that count, `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default
+   * algorithm, and for `"hunks"` `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs,
+   * as folders equal on both sides are not read; the index is read whole, and against the work tree each file it has is
+   * asked for its stat. Counting lines reads both sides of each change listed, on several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -921,7 +969,8 @@ export class GitRepository {
    * `core.abbrev` asks (unset: as git 2.56 takes for the number of packed objects, 7 at least), and more while another
    * object of the repository starts with them. The object of a full id need not exist. `null` where {@link resolve}
    * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
-   * {@link config} reads it, or an objects folder cannot be read.
+   * {@link config} reads it (the system's, not found, counts where neither `length` nor another file's `core.abbrev`
+   * tells the digits), or an objects folder cannot be read.
    * @throws TypeError when `revision` is no string.
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {

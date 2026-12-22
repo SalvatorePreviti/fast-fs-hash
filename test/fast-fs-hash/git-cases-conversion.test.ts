@@ -259,6 +259,10 @@ describe("GitRepository and what git converts", () => {
         rows.map(([name]) => name),
       );
       expect([counted.clean > 15, counted.modified >= 52]).toEqual([true, true]); // not every iconv has all seven
+      await cases.expectBlobIds(
+        root,
+        rows.map(([name]) => name),
+      );
     });
 
     it("has its lines counted as git does", async () => {
@@ -381,6 +385,21 @@ describe("GitRepository and what git converts", () => {
       rmSync(`${root}/long.bin`);
       const text = await cases.expectDiff(root, { untracked: true, renames: true, format: "raw-numstat" }, { env });
       expect(text).toContain("new.bin");
+    });
+
+    it("has the id of its pointer from blobIds, with no program started", async () => {
+      const root = repository().root;
+      const kinds = Object.keys(contents);
+      const paths = kinds.map((name) => `${root}/${name}.bin`);
+      const own = (name: string) => name === "empty" || name.endsWith("pointer");
+      const blobs = kinds.map((name) => (own(name) ? contents[name]! : pointer(contents[name]!)));
+      const ids = await new GitRepository({ root, env, filters: false }).blobIds(paths);
+      expect(ids).toEqual(blobs.map((text) => cases.blob(root, text)));
+      expect(await cases.expectBlobIds(root, ["text.bin", "empty.bin", "old-pointer.bin"], env)).toEqual([
+        ids[kinds.indexOf("text")],
+        ids[kinds.indexOf("empty")],
+        ids[kinds.indexOf("old-pointer")],
+      ]);
     });
 
     it("starts git-lfs where the filter does more, or only it can tell a content", async () => {

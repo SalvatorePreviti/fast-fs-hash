@@ -283,6 +283,8 @@ describe("GitRepository.config", () => {
     symlinkSync("Pro.ject/w", `${top}/h/tree-link`);
     cases.git(dir, "commit", "-q", "--allow-empty", "-m", "c");
     cases.git(dir, "worktree", "add", "-q", "--detach", `${top}/linked`);
+    mkdirSync(`${top}/apart`);
+    symlinkSync(`${dir}/.git`, `${top}/apart/.git`);
     const patterns = [
       "Pro.ject/",
       "Pro.ject/w/",
@@ -322,7 +324,7 @@ describe("GitRepository.config", () => {
     });
     for (const home of ["h", "home-link"]) {
       const env = { ...cases.env, HOME: `${top}/${home}` };
-      for (const root of [dir, `${top}/linked`]) {
+      for (const root of [dir, `${top}/linked`, `${top}/apart`]) {
         const hits = valuesOf(await expectConfig(root, env), "hit.by");
         const isLinked = root.endsWith("/linked");
         expect([hits.includes("gitdir:Pro.ject/"), hits.includes("gitdir:pro.ject/")]).toEqual([true, false]);

@@ -117,14 +117,17 @@ namespace fast_fs_hash {
       this->section_ = sub ? name + "." + subsection : name;
     }
 
-    bool take(const std::string & key, std::string value, bool bare) {
+    void take(const std::string & key, std::string value, bool bare) {
+      if (this->failed_ || this->refused_) {
+        return;  // git reads no further
+      }
       // To git a name or a value ends at a NUL: a subsection that holds one is of no key it knows
       if (!this->section_.starts_with(SECTION) || this->section_.find('\0') != std::string::npos) {
-        return true;
+        return;
       }
       const std::string name = this->section_.substr(SECTION.size());
       if (suspicious_(name)) {
-        return true;
+        return;
       }
       value.resize(std::min(value.find('\0'), value.size()));
       Module & module = this->modules_[name];
@@ -146,7 +149,6 @@ namespace fast_fs_hash {
         this->names_[value] = name;
         module.path = std::move(value);
       }
-      return !this->failed_ && !this->refused_;
     }
 
    private:
@@ -217,7 +219,7 @@ namespace fast_fs_hash {
     GitRepository & repository, std::vector<std::string> paths, std::vector<std::optional<std::string>> & out
   ) {
     out.assign(paths.size(), std::nullopt);
-    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_LS_OTHERS);
+    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_ATTRIBUTE);
     if (paths.empty() || settings == nullptr || !settings->hasTree()) {
       return;
     }

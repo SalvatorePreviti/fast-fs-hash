@@ -16,13 +16,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <array>
 #include <utility>
 
 namespace fast_fs_hash {
-
-  /** The shared states a repository reads (GitRepository::sharedHeld): its own, the objects store and the work tree. */
-  using GitSharedHeld = std::array<std::shared_ptr<std::atomic<int64_t>>, 3>;
 
   /** Tells JS of the change in what the shared states `repository` reads keep. */
   inline void git_report_held_(Napi::Env env, GitRepository & repository) {

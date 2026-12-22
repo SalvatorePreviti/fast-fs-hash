@@ -12,6 +12,7 @@
 #include "git/GitRepository.h"
 #include "git/GitRepositoryWorker.h"
 #include "git/git-attribute-core.h"
+#include "git/git-blob-ids-core.h"
 #include "git/git-submodule-core.h"
 #include "git/git-changes-core.h"
 #include "git/git-config-core.h"
@@ -230,6 +231,23 @@ namespace fast_fs_hash {
     };
     return Napi::Buffer<char>::New(env, held->data(), held->size(), drop, held);
   }
+
+  /** (handle, paths[]) → Buffer, a line per path: its blob's id, or nothing */
+  struct GitBlobIdsCall : GitCall {
+    static constexpr bool RETRIES = true;  // git_retries_
+    static bool walks(const GitBlobIdsCall & /*call*/) noexcept { return true; }
+
+    explicit GitBlobIdsCall(const Napi::CallbackInfo & info) : paths(git_texts_(info[1])) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      git_blob_ids_run(repository, std::move(this->paths), this->ids);
+    }
+
+    Napi::Value result(Napi::Env env) { return git_bytes_to_js_(env, this->ids); }
+
+    std::vector<std::string> paths;
+    std::string ids;
+  };
 
   /** A call whose answer is text → string | null; Buffer where no string holds it, as of a large repository's refs */
   struct GitTextCall : GitCall {
@@ -575,8 +593,18 @@ namespace fast_fs_hash {
     return Napi::Number::New(info.Env(), static_cast<double>(total));
   }
 
+  /** () → the small files read whole (git_read_) in this process so far, by every thread: what a kept answer reads. */
+  static Napi::Value bindGitReadsForTests(const Napi::CallbackInfo & info) {
+    uint64_t reads = 0;
+    for (const GitReadCount & count : git_read_counts_) {
+      reads += count.reads.load(std::memory_order_relaxed);
+    }
+    return Napi::Number::New(info.Env(), static_cast<double>(reads));
+  }
+
   static void git_repository_exports(Napi::Object & exports) {
     exports.Set("gitLimitsForTests", Napi::Function::New(exports.Env(), bindGitLimitsForTests));
+    exports.Set("gitReadsForTests", Napi::Function::New(exports.Env(), bindGitReadsForTests));
     exports.Set("externalMemoryForTests", Napi::Function::New(exports.Env(), bindExternalMemoryForTests));
     exports.Set("gitRepositoryCreate", Napi::Function::New(exports.Env(), bindGitRepositoryCreate));
     exports.Set("gitRepositoryPrograms", Napi::Function::New(exports.Env(), bindGitRepositoryPrograms));
@@ -586,6 +614,7 @@ namespace fast_fs_hash {
     git_export_<GitStatusCall>(exports, "gitStatus");
     git_export_<GitIgnoredCall>(exports, "gitIgnored");
     git_export_<GitAttributeCall>(exports, "gitAttribute");
+    git_export_<GitBlobIdsCall>(exports, "gitBlobIds");
     git_export_<GitTrackedCall>(exports, "gitTracked");
     git_export_<GitUntrackedCall>(exports, "gitUntracked");
     git_export_<GitChangesCall>(exports, "gitChanges");

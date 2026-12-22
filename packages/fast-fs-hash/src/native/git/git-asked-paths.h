@@ -27,8 +27,12 @@ namespace fast_fs_hash {
     GitAskedPaths(const std::string & top, const std::string & spelled, bool fold, bool precompose) :
       top_(top), spelled_(spelled), fold_(fold), composer_(precompose) {}
 
-    /** Spells the top on `path`'s way as asked to; false where none is, and git fails. */
+    /** Spells the top on `path`'s way as asked to; false where none is, and git fails, or for a path that holds a NUL:
+     *  none on disk does, and a system call would take the one it is cut to. */
     bool take(std::string & path) {
+      if (path.find('\0') != std::string::npos) [[unlikely]] {
+        return false;
+      }
       if (!watch_root_covers(this->spelled_, path)) [[unlikely]] {
         const size_t len = this->topOn(path);
         if (len == 0) {

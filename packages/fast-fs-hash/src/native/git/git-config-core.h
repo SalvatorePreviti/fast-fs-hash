@@ -54,9 +54,8 @@ namespace fast_fs_hash {
       this->prefix = name + (sub ? "." + subsection : "") + ".";
     }
 
-    bool take(const std::string & key, std::string value, bool bare) {
+    void take(const std::string & key, std::string value, bool bare) {
       this->list.emplace_back(this->prefix + key, bare ? std::nullopt : std::optional(std::move(value)));
-      return true;
     }
   };
 

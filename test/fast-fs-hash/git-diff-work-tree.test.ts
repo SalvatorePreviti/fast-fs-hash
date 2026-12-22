@@ -567,7 +567,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(await cases.expectDiff(dir, two), "a bare key").toBeNull();
   });
 
-  it("has no answer in any format where git diff refuses a value of its config, and reads past text no key of its own", async () => {
+  it("has no answer where git diff refuses a value of its config the answer rests on, and reads past text no key of its own", async () => {
     const dir = made(texts("a"), init);
     const every = [...FORMS, { format: "hunks" } as const];
     cases.git(dir, "config", "diff.orderFile", ".git/none");
@@ -583,6 +583,10 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     };
     await refused("diff.orderFile=.git/none, a change found");
     cases.git(dir, "config", "--unset", "diff.orderFile");
+    const sound = await cases.expectForms(dir, {}, every);
+    // The algorithm tells the lines alone
+    const uncounted = sound.map((answer, i) => (/numstat|hunks/.test(every[i].format ?? "") ? null : answer));
+    const answers = () => every.map((form) => cases.repository(dir).diffSync(form)?.toString() ?? null);
     cases.puts(dir, { ".git/ord": "a\n" });
     for (const earlier of [":(optional)a/x", "~nosuchuserxyz/ord"]) {
       cases.git(dir, "config", "diff.orderFile", earlier);
@@ -595,13 +599,24 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     await refused("an earlier bare diff.orderFile");
     cases.git(dir, "config", "--unset-all", "diff.orderFile");
     cases.git(dir, "config", "diff.algorithm", "foo");
+    expect(() => cases.git(dir, "diff", "--raw")).toThrow(/diff\.algorithm/);
+    expect(answers(), "diff.algorithm=foo").toEqual(uncounted);
     cases.git(dir, "config", "--add", "diff.algorithm", "myers"); // git dies on the first, wherever it stands
-    await refused("diff.algorithm=foo");
+    expect(() => cases.git(dir, "diff", "--raw")).toThrow(/diff\.algorithm/);
+    expect(answers(), "set right later").toEqual(sound);
     cases.git(dir, "config", "--unset-all", "diff.algorithm");
     cases.git(dir, "config", "diff.algorithm", "Patience"); // git reads its name in any case
     expect(await cases.expectDiff(dir, {})).toContain("a");
     cases.git(dir, "config", "--unset", "diff.algorithm");
-    for (const key of ["submodule", "algorithm", "orderFile"]) {
+    appendFileSync(join(dir, ".git", "config"), "[diff]\n\talgorithm\n");
+    expect(answers(), "a bare diff.algorithm").toEqual(uncounted);
+    cases.git(dir, "config", "--unset-all", "diff.algorithm");
+    cases.puts(dir, { ".git/info/attributes": "a diff=x\n" });
+    appendFileSync(join(dir, ".git", "config"), '[diff "x"]\n\tbinary = maybe\n[diff "y"]\n\tbinary = true\n');
+    expect(answers(), "a diff.*.binary that is no boolean").toEqual(uncounted);
+    cases.git(dir, "config", "--unset", "diff.x.binary");
+    rmSync(join(dir, ".git", "info", "attributes"));
+    for (const key of ["submodule", "orderFile"]) {
       appendFileSync(join(dir, ".git", "config"), `[diff]\n\t${key}\n`);
       await refused(`a bare diff.${key}`);
       cases.git(dir, "config", "--unset-all", `diff.${key}`);
@@ -639,6 +654,21 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       expect(unknown.diffSync(form), `system config unknown: ${JSON.stringify(form)}`).toEqual(
         form.format === "numstat" || form.format === "raw-numstat" || form.format === "hunks" ? null : known,
       );
+    }
+    // The user's diff.algorithm is read after the system's file, but a core.bigFileThreshold there still counts
+    const long = "123456789012\n";
+    cases.puts(dir, {
+      a: long,
+      ".git/user": "[diff]\n\talgorithm = myers\n",
+      ".git/system": "[core]\n\tbigFileThreshold = 10\n",
+      ".git/tools/git": `#!/bin/sh\nexport GIT_CONFIG_SYSTEM="${dir}/.git/system"\nexec git "$@"\n`,
+    });
+    const user = { ...cases.env, GIT_CONFIG_NOSYSTEM: undefined, GIT_CONFIG_GLOBAL: `${dir}/.git/user` };
+    const said = await cases.ask(dir, ["diff", "--numstat"], { ...user, GIT_CONFIG_SYSTEM: `${dir}/.git/system` });
+    expect(said?.toString()).toBe("-\t-\ta\n");
+    const set = new GitRepository({ root: dir, env: { ...user, PATH: tools } });
+    for (const format of ["numstat", "raw-numstat", "hunks"] as const) {
+      expect(set.diffSync({ format }), `a system config unknown that sets more: ${format}`).toBeNull();
     }
   });
 

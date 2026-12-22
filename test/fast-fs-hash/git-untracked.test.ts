@@ -394,24 +394,55 @@ describe("GitRepository.untracked", () => {
       },
     ],
     ["an include under an unknown user's home", configure("[include]\n\tpath = ~no-such-user/more\n")],
-    ["a core.excludesFile with no value", configure("[core]\n\texcludesFile\n")],
     ["a core.ignoreCase that is no boolean", configure("[core]\n\tignoreCase = maybe\n")],
     [
-      "rules under an unknown user's home, set again later",
-      configure("[core]\n\texcludesFile = ~no-such-user/ignore\n\texcludesFile = /gone\n"),
+      "a core.bare of the environment that is no boolean, beside its other entries",
+      () => {},
+      { env: { ...ENV, GIT_CONFIG_PARAMETERS: "'core.bare=maybe' 'core.excludesFile=/gone'" } },
     ],
-    ["rules under the home, which is not set", configure("[core]\n\texcludesFile = ~/ignore\n"), { env: NO_HOME }],
   ])("answers null, as tracked() does, where git stops at %s", (_, prepare, set) => {
     const env = set?.env ?? ENV;
     const root = copy("commit");
     prepare(root);
     expect(askGitSync(root, ["ls-files", "--others"], { env }).code).toBe(128);
+    const repository = new GitRepository({ root, env });
     expect({
-      rules: new GitRepository({ root, env }).untrackedSync(),
-      noRules: new GitRepository({ root, env }).untrackedSync({ excludeStandard: false }),
-      tracked: new GitRepository({ root, env }).trackedSync(),
-    }).toEqual({ rules: null, noRules: null, tracked: null });
+      rules: repository.untrackedSync(),
+      noRules: repository.untrackedSync({ excludeStandard: false }),
+      tracked: repository.trackedSync(),
+      ignored: repository.isIgnoredSync([join(root, "gone")]),
+    }).toEqual({ rules: null, noRules: null, tracked: null, ignored: [null] });
   });
+
+  it.each<[string, string, boolean, NodeJS.ProcessEnv?]>([
+    ["with no value", "\texcludesFile\n", false],
+    ["under an unknown user's home", "\texcludesFile = ~no-such-user/ignore\n", false],
+    [
+      "under an unknown user's home, set again later",
+      "\texcludesFile = ~no-such-user/ignore\n\texcludesFile = /gone\n",
+      true,
+    ],
+    ["under the home, which is not set", "\texcludesFile = ~/ignore\n", false, NO_HOME],
+  ])(
+    "lists what does not rest on it, as tracked() does, where git stops at a core.excludesFile %s",
+    (_, text, ruled, env = ENV) => {
+      const root = copy("commit");
+      const told = {
+        rules: ruled ? listed(root) : null,
+        noRules: listed(root, { excludeStandard: false }),
+        tracked: split(askGitSync(root, ["ls-files", "-z"], { env: ENV }).out),
+      };
+      configure(`[core]\n${text}`)(root);
+      expect(askGitSync(root, ["ls-files", "--others"], { env }).code).toBe(128);
+      const repository = new GitRepository({ root, env });
+      const rules = repository.untrackedSync();
+      expect({
+        rules: rules && split(rules),
+        noRules: split(repository.untrackedSync({ excludeStandard: false })),
+        tracked: split(repository.trackedSync()),
+      }).toEqual(told);
+    },
+  );
 
   it("lists without the standard rules where only git can tell which file holds them", () => {
     const top = copy("commit");

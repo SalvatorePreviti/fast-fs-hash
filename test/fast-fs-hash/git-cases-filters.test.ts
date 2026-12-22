@@ -501,6 +501,8 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     };
     const states = (changed: string) => paths.map((path) => (path.endsWith(changed) ? "modified" : "clean")).join();
     expect(await ask(() => repository.status(paths))).toEqual([states("none"), 1, 12]);
+    const ids = paths.map(() => cases.blob(root, "ABC\n")).join();
+    expect(await ask(() => repository.blobIds(paths))).toEqual([ids, 1, 12]);
     expect(await ask(() => repository.changes({ untracked: "no" }))).toEqual(["", 1, 12]);
     expect(await ask(() => repository.diff({ format: "numstat" }))).toEqual(["", 1, 12]);
     const others = () => [

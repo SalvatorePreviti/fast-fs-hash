@@ -13,6 +13,7 @@
 #include "git/git-config-files.h"
 #include "git/git-files.h"
 #include "git/git-owner.h"
+#include "git/git-shared-config.h"
 #include "git/git-work-tree.h"
 #include "io/path-spelling.h"
 
@@ -23,7 +24,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -408,11 +408,13 @@ namespace fast_fs_hash {
     bool checkRuleFiles(const std::vector<std::string> & treeRoots, std::vector<std::string> & governed) {
       enum class Kind : uint8_t { GIT, FILES, CONFIG, EXCLUDES, REAL };
       struct Check {
-        std::string path;  // Kind::CONFIG, Kind::EXCLUDES: the file; Kind::REAL: the top's real path
+        std::string path;  // Kind::EXCLUDES: the file; Kind::REAL: the top's real path
         std::string folder;  // Kind::GIT: the folder holding `.git`; Kind::FILES: itself; Kind::CONFIG, REAL: the top
-        GitFileStamp was;  // Kind::GIT: present when a top; Kind::CONFIG, Kind::EXCLUDES: as read
+        GitFileStamp was;  // Kind::GIT: present when a top; Kind::EXCLUDES: as read
         std::shared_ptr<const GitFolderFiles> files;  // Kind::FILES: as kept
         std::string skip;  // Kind::FILES: a watched top's .gitignore, which its tree's events report
+        std::shared_ptr<const GitReads> place;  // Kind::CONFIG: the top's, as this and its
+        std::shared_ptr<const GitConfigRecord> record;
         Kind kind;
       };
       std::vector<Check> checks;
@@ -465,9 +467,9 @@ namespace fast_fs_hash {
             continue;
           }
           checks.push_back(Check{.path = state.top->work->top(), .folder = path, .kind = Kind::REAL});
-          for (const auto & file : state.top->configFiles) {
-            checks.push_back(Check{.path = file.first, .folder = path, .was = file.second, .kind = Kind::CONFIG});
-          }
+          checks.push_back(
+            Check{.folder = path, .place = state.top->place, .record = state.top->record, .kind = Kind::CONFIG}
+          );
           if (seen.contains(path)) {
             continue;  // a root's parent, its files checked above
           }
@@ -507,9 +509,8 @@ namespace fast_fs_hash {
         } else if (check.kind == Kind::REAL) {
           same = GitWorkTree::realOf(check.folder) == check.path;
         } else {
-          same = check.was.holds(
-            check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path) : git_stamp_(check.path, false)
-          );
+          // A file that did not open, for want of descriptors perhaps, is asked for again until it does
+          same = !check.record->entries.unread && check.place->same() && check.record->reads.sameFiles();
         }
         if (!same) [[unlikely]] {
           changed.push_back(&check);
@@ -543,7 +544,7 @@ namespace fast_fs_hash {
             continue;  // read again since, or no top any more
           }
           // Git writes its config for much (a branch's upstream, a remote): what the rules read may be the same.
-          auto now = std::make_unique<WatchTop>(check->folder, *this);
+          auto now = std::make_unique<WatchTop>(check->folder, *this, check->record.get());
           const bool same = now->ruledAs(*it->second.top);
           it->second.top = std::move(now);
           if (same) {
@@ -561,17 +562,18 @@ namespace fast_fs_hash {
       return any;
     }
 
-    /** The counts of the bytes kept here and by each top's work tree, which JS is told of; none while another thread
-     *  has the lock, which it may hold over a disk read. */
+    /** The counts of the bytes kept here and by each top's work tree and config, which JS is told of; none while
+     * another thread has the lock, which it may hold over a disk read. */
     std::vector<std::shared_ptr<std::atomic<int64_t>>> keptBytes() {
       std::vector<std::shared_ptr<std::atomic<int64_t>>> kept;
       const std::unique_lock lk(this->mu_, std::try_to_lock);
       if (lk.owns_lock()) [[likely]] {
-        kept.reserve(this->tops_.size() + 1);
+        kept.reserve((2 * this->tops_.size()) + 1);
         kept.push_back(this->held_);
         for (const std::string & path : this->tops_) {
           if (const auto it = this->folders_.find(path); it != this->folders_.end() && it->second.top != nullptr) {
             kept.push_back(it->second.top->work->held);
+            kept.push_back(it->second.top->shared->held);
           }
         }
       }
@@ -579,34 +581,37 @@ namespace fast_fs_hash {
     }
 
    private:
-    /** A top's config, the work tree it shares with the repositories on it, and the rules read by both. */
+    /** A top's config and work tree, which it shares with the repositories on it, and the rules read by both. */
     struct WatchTop : NonCopyable {
       std::string top;
       std::string commonDir;
-      GitConfig config;
-      GitStampedFiles configFiles;  // the files its config was read from: `.git`, commondir, the config files...
+      std::shared_ptr<const GitReads> place;  // what tells its git directories: `.git`, commondir
+      std::shared_ptr<GitSharedConfig> shared;
+      std::shared_ptr<const GitConfigRecord> record;  // shared's, or read alike for this top alone
       std::shared_ptr<GitWorkTree> work;
       GitIgnoreRules rules;
 
-      WatchTop(std::string at, GitWatchTrees & trees) :
+      /** `moved`: the record of the read before, no longer the disk's. */
+      WatchTop(std::string at, GitWatchTrees & trees, const GitConfigRecord * moved = nullptr) :
         top(std::move(at)),
-        work(trees.readTop_(*this)),
+        work(trees.readTop_(*this, moved)),
         rules(
           trees.xdgGit_,
           this->top,
           this->commonDir,
-          this->config,
+          this->record->values,
           trees.held_,
           {},
           this->work->folders(this->work),
           &trees.shared_
         ) {}
 
-      /** Whether the rules are `other`'s, as far as the config decides them. */
+      /** Whether the rules are `other`'s, as far as the git directory and the config decide them. */
       bool ruledAs(const WatchTop & other) const {
-        return this->commonDir == other.commonDir && this->config.ignoreCase == other.config.ignoreCase &&
-          this->config.hasExcludesFile == other.config.hasExcludesFile &&
-          this->config.excludesFile == other.config.excludesFile;
+        const GitConfig & mine = this->record->values;
+        const GitConfig & theirs = other.record->values;
+        return this->work == other.work && this->commonDir == other.commonDir && mine.ignoreCase == theirs.ignoreCase &&
+          mine.hasExcludesFile == theirs.hasExcludesFile && mine.excludesFile == theirs.excludesFile;
       }
     };
 
@@ -809,23 +814,29 @@ namespace fast_fs_hash {
       return held;
     }
 
-    /** Reads `top`'s config, the common directory and the files it was read from: what git reads, where git fails on
-     *  the repository too, as a watcher has no other answer. Its work tree. */
-    std::shared_ptr<GitWorkTree> readTop_(WatchTop & top) {
-      if (!this->system_) [[unlikely]] {
-        this->system_ = git_system_files_(this->env_);  // at the first top read: not the JS thread making the watcher
+    /** Finds `top`'s config, read as a repository's: its values stand where git fails on it too, as a watcher has no
+     *  other answer. Its work tree. */
+    std::shared_ptr<GitWorkTree> readTop_(WatchTop & top, const GitConfigRecord * moved) {
+      if (this->system_ == nullptr) [[unlikely]] {
+        // At the first top read: not the JS thread making the watcher
+        this->system_ = std::make_shared<const GitSystemFiles>(git_system_files_(this->env_));
       }
-      GitReads reads;
+      auto place = std::make_shared<GitReads>();
       std::string gitDir;
-      git_top_dirs_(top.top, reads, gitDir, top.commonDir);
+      git_top_dirs_(top.top, *place, gitDir, top.commonDir);
+      // Which folders the names lead to, a link on their way turned: a commondir's own stamp tells it of gitDir's
+      if (top.commonDir == gitDir && gitDir != watch_child_path(top.top, ".git")) {
+        place->entry(gitDir);
+      } else if (!git_common_above_(top.commonDir, gitDir)) {
+        place->entry(top.commonDir);
+      }
+      top.place = std::move(place);
       const GitConfigStart start{.workTree = [&top](GitReads & asked) {
         return asked.real(top.top);
       }};
-      git_read_configs_(
-        this->env_, *this->system_, this->xdgGit_, top.config, reads, gitDir, top.commonDir, nullptr, &start
-      );
-      reads.addFiles(top.configFiles);
-      return GitWorkTree::of(gitDir, top.top);
+      top.shared = GitSharedConfig::of(GitSharedConfig::dirsOf(gitDir, top.commonDir, false), this->env_);
+      top.record = top.shared->current(start, this->system_, gitDir, top.commonDir, GitReadOrder::NONE, moved);
+      return GitWorkTree::of(top.shared->dirs.gitDir, top.top);
     }
 
     /** `folder`'s state, whether it holds `.git` asked of the disk when not known yet. */
@@ -908,7 +919,7 @@ namespace fast_fs_hash {
     GitRootTrees rootTops_;  // the work tree git finds for each root, under mu_
     const GitEnv env_;
     const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_: the stores refer to it
-    std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
+    std::shared_ptr<const GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
     // About the heap bytes of folders_, of the records in it that no work tree counts and of shared_'s rules
     const std::shared_ptr<std::atomic<int64_t>> held_ = std::make_shared<std::atomic<int64_t>>(0);
     std::mutex mu_;

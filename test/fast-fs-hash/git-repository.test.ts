@@ -484,7 +484,6 @@ describe("GitRepository: the folders it goes by", () => {
     ["a version git does not know", "[core]\nrepositoryformatversion = 9\n"],
     ["a config git cannot parse", "[core\n"],
     ["a core.ignoreCase that is no boolean", "[core]\nignoreCase = maybe\n"],
-    ["a core.excludesFile with no value", "[core]\nexcludesFile\n"],
   ])("has no state and no attribute of any path, where git refuses the repository: %s", async (_name, config) => {
     const dir = repo();
     put(`${dir}/.git/config`, config);
@@ -1804,6 +1803,16 @@ describe("GitRepository objects on one path and environment: one state in the pr
       filtered: ["modified"],
     });
     expect(answers({})).toEqual({ shortId: null, upstream: [undefined], renamed: null, filtered: ["unknown"] });
+    // But for what a length asked, or a core.abbrev read after the system's, decides
+    const short = () => {
+      const env = { ...ENV, GIT_CONFIG_NOSYSTEM: undefined, PATH: `${bin}:/usr/bin:/bin` };
+      const repository = new GitRepository({ root: dir, env });
+      return [repository.shortIdSync("HEAD", { length: 9 }), repository.shortIdSync("HEAD")];
+    };
+    const asked = git(dir, "rev-parse", "--short=9", "HEAD");
+    expect(short()).toEqual([asked, null]);
+    git(dir, "config", "core.abbrev", "11");
+    expect(short()).toEqual([asked, git(dir, "rev-parse", "--short", "HEAD")]);
   });
 
   it("forgets at clear() of one object for every object on its path and environment, revalidate:false ones too", () => {

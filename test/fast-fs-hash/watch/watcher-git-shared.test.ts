@@ -1,15 +1,28 @@
 import { once } from "node:events";
-import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 
-import type { Watcher, WatchOptions } from "fast-fs-hash";
-import { GitRepository } from "fast-fs-hash";
+import type { WatchOptions } from "fast-fs-hash";
+import { GitRepository, Watcher } from "fast-fs-hash";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { binding } from "../../../packages/fast-fs-hash/src/core/init-native";
+import { askGitSync } from "../_run-git";
 import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, git, GIT_ENV } from "./_git-repo";
 import { collect, FAST, freshDir, seenIn, sleep, useWatchFolders, WINDOWS } from "./_watcher-kit";
@@ -438,11 +451,198 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     put(`${dir}/ign`, "*.one\n");
     const w = await watching({ paths: [dir] });
     const repository = keeping(dir);
+    const checking = new GitRepository({ root: dir, env: { ...GIT_ENV, TZ: "UTC-3" } }); // keeps its own answers
+    onTestFinished(() => checking.dispose());
+    expect(checking.isIgnoredSync([`${dir}/x.one`])).toEqual([false]);
     expect(repository.isIgnoredSync([`${dir}/x.one`])).toEqual([false]);
     git(dir, "config", "core.excludesFile", `${dir}/ign`);
+    expect(checking.isIgnoredSync([`${dir}/x.one`]), "one that checks").toEqual([true]);
     await expect.poll(() => w.isIgnored(`${dir}/x.one`)).toBe(true);
     expect(repository.isIgnoredSync([`${dir}/x.one`])).toEqual([false]);
   });
+
+  // git, started through a link, spells its folder by PWD alone; a watcher as its root is given
+  it.skipIf(WINDOWS).each([["the watcher's"], ["the repository's"]])(
+    "answers each by its own spelling of the root under includeIf gitdir:, %s read first",
+    (first) => {
+      const dir = repo();
+      const link = `${dir}-link`;
+      symlinkSync(dir, link);
+      put(`${dir}-home/ign`, "*.log\n");
+      put(`${dir}-home/inc`, `[core]\n\texcludesFile = ${dir}-home/ign\n`);
+      put(`${dir}-home/cfg`, `[includeIf "gitdir:${link}/"]\n\tpath = inc\n`);
+      const answers = [
+        { root: link, PWD: link },
+        { root: link, PWD: undefined },
+        { root: dir, PWD: dir },
+        { root: dir, PWD: undefined },
+      ].map(({ root, PWD }) => {
+        const env = { ...GIT_ENV, GIT_CONFIG_GLOBAL: `${dir}-home/cfg`, PWD };
+        const watcher = (): unknown => {
+          const w = new Watcher({ paths: [root], gitignore: true, env });
+          onTestFinished(() => w.close());
+          return w.isIgnored(join(root, "x.log"));
+        };
+        const repository = (): unknown => {
+          const asked = new GitRepository({ root, env });
+          onTestFinished(() => asked.dispose());
+          return asked.isIgnoredSync([join(root, "x.log")])?.[0];
+        };
+        const watcherFirst = first === "the watcher's" ? watcher() : undefined;
+        const answer = repository();
+        const said = askGitSync(root, ["check-ignore", "x.log"], { env }).code === 0;
+        return { watcher: watcherFirst ?? watcher(), repository: answer, git: said };
+      });
+      expect(answers).toEqual([
+        { watcher: true, repository: true, git: true },
+        { watcher: true, repository: false, git: false },
+        { watcher: false, repository: false, git: false },
+        { watcher: false, repository: false, git: false },
+      ]);
+    },
+  );
+
+  it.skipIf(WINDOWS)(
+    "answers by the system file of the git now on PATH, not by the one another found before",
+    async () => {
+      const dir = repo();
+      const bin = realpathSync(freshDir());
+      const install = (name: string) => {
+        put(`${bin}/${name}/ign`, `*.${name}\n`);
+        put(`${bin}/${name}/etc/gitconfig`, `[core]\n\texcludesFile = ${bin}/${name}/ign\n`);
+        put(`${bin}/${name}/bin/git`, "\u{7f}ELF"); // a program, never run
+        chmodSync(`${bin}/${name}/bin/git`, 0o755);
+      };
+      const { GIT_CONFIG_NOSYSTEM: _, ...rest } = GIT_ENV;
+      const env = { ...rest, PATH: `${bin}/new/bin:${bin}/old/bin` };
+      const at = (root: string) => {
+        const repository = new GitRepository({ root, env });
+        onTestFinished(() => repository.dispose());
+        return repository;
+      };
+      const asked = (repository: GitRepository) => repository.isIgnoredSync([`${dir}/x.old`, `${dir}/x.new`]);
+      install("old");
+      await sleep(50); // a config read within the file system's tick of its write is read again, whatever git is on PATH
+      const before = at(dir);
+      expect(asked(before)).toEqual([true, false]);
+      install("new");
+      mkdirSync(`${dir}/sub`);
+      expect(asked(at(`${dir}/sub`)), "made since").toEqual([false, true]);
+      expect(asked(before), "as found").toEqual([true, false]);
+      before.clear();
+      expect(asked(before), "cleared").toEqual([false, true]);
+    },
+  );
+
+  it.skipIf(WINDOWS).each<[string, own: boolean, dotGit: string | null, commondir?: string]>([
+    ["a .git link", false, null],
+    ["a link the path in a .git file goes through", false, "cur"],
+    ["a link the path in a commondir goes through", true, "own", "cur"],
+    ["a link GIT_COMMON_DIR goes through", true, "own"],
+  ])("answers by the repository %s was turned to, whose config looks the same", async (_, own, dotGit, commondir) => {
+    const dir = repo();
+    const stamp = new Date(1_700_000_000_000);
+    for (const name of ["one", "two"]) {
+      cpSync(`${dir}/.git`, `${dir}-${name}`, { recursive: true });
+      put(`${dir}/ign-${name}`, `*.${name}\n`);
+      git(dir, "--git-dir", `${dir}-${name}`, "config", "core.excludesFile", `${dir}/ign-${name}`);
+      utimesSync(`${dir}-${name}/config`, stamp, stamp);
+    }
+    if (own) {
+      mkdirSync(`${dir}-own`);
+      cpSync(`${dir}/.git/HEAD`, `${dir}-own/HEAD`);
+    }
+    if (commondir) {
+      put(`${dir}-own/commondir`, `${dir}-${commondir}\n`);
+    }
+    rmSync(`${dir}/.git`, { recursive: true });
+    const link = dotGit === null ? `${dir}/.git` : `${dir}-cur`;
+    symlinkSync(`${dir}-one`, link);
+    if (dotGit !== null) {
+      put(`${dir}/.git`, `gitdir: ${dir}-${dotGit}\n`);
+    }
+    await sleep(50); // a file read within the file system's tick of its write is read again, whatever it is
+    const byEnv = own && !commondir;
+    const env = byEnv ? { ...GIT_ENV, GIT_COMMON_DIR: `${dir}-cur` } : GIT_ENV;
+    const repository = new GitRepository({ root: dir, env });
+    onTestFinished(() => repository.dispose());
+    const w = byEnv ? null : await watching({ paths: [dir], backend: "poll" }); // which takes no GIT_COMMON_DIR
+    const asked = [`${dir}/x.one`, `${dir}/x.two`];
+    const judged = () => w && asked.map((path) => w.isIgnored(path));
+    const check = (answer: boolean[]) => {
+      const said = askGitSync(dir, ["check-ignore", ...asked], { env }).out;
+      expect(asked.map((path) => said.includes(path))).toEqual(answer);
+      expect(repository.isIgnoredSync(asked), "the repository's").toEqual(answer);
+    };
+    check([true, false]);
+    expect(judged()).toEqual(w && [true, false]);
+    symlinkSync(`${dir}-two`, `${dir}-turned`);
+    renameSync(`${dir}-turned`, link);
+    check([false, true]);
+    await expect.poll(judged).toEqual(w && [false, true]);
+  });
+
+  // A root check asks whose the git directory a .git file names is (safe.directory), by that file and the commondir
+  it.each([
+    ["a main work tree", 0],
+    ["a linked one", 2],
+    ["a submodule", 2],
+  ])(
+    "reads nothing for a call that finds all as it was, nor the config again for a root check: %s",
+    async (kind, asked) => {
+      const main = repo();
+      let dir = main;
+      if (kind === "a linked one") {
+        dir = `${main}-linked`;
+        git(main, "worktree", "add", "-q", "--detach", dir);
+      } else if (kind === "a submodule") {
+        dir = `${main}/sub`;
+        mkdirSync(`${main}/.git/modules`);
+        mkdirSync(dir);
+        git(dir, "init", "-q", "--separate-git-dir", "../.git/modules/sub");
+        put(`${dir}/.git`, "gitdir: ../.git/modules/sub\n"); // as git submodule writes it
+      }
+      await sleep(50); // past the file system's tick, within which a file read is read again
+      const repository = new GitRepository({ root: dir, env: GIT_ENV });
+      onTestFinished(() => repository.dispose());
+      const w = await watching({ paths: [dir] });
+      const ask = () => [w.isIgnored(`${dir}/x`), ...repository.isIgnoredSync([`${dir}/x`])];
+      const answer = ask();
+      const before = binding.gitReadsForTests();
+      expect(before).toBeGreaterThan(0);
+      expect(ask()).toEqual(answer);
+      expect(binding.gitReadsForTests() - before, "a kept call").toBe(0);
+      const start = performance.now();
+      await sleep(1200); // two root checks
+      const checks = Math.ceil((performance.now() - start) / 500);
+      expect(binding.gitReadsForTests() - before, "the root checks").toBeLessThanOrEqual(asked * checks);
+    },
+  );
+
+  it("reads a config git fails on by its text once, and no more at a root check", async () => {
+    const dir = repo();
+    appendFileSync(`${dir}/.git/config`, "[broken\n");
+    await sleep(50); // past the file system's tick, within which a file read is read again
+    const w = await watching({ paths: [dir] });
+    expect(w.isIgnored(`${dir}/x`)).toBe(false);
+    const before = binding.gitReadsForTests();
+    expect(before).toBeGreaterThan(0);
+    await sleep(1200); // two root checks
+    expect(binding.gitReadsForTests()).toBe(before);
+  });
+});
+
+it.skipIf(WINDOWS || process.getuid?.() === 0)("reads an included config file again until it opens", async () => {
+  const dir = repo();
+  put(`${dir}/ign`, "*.x\n");
+  put(`${dir}/inc`, `[core]\n\texcludesFile = ${dir}/ign\n`);
+  git(dir, "config", "include.path", `${dir}/inc`);
+  chmodSync(`${dir}/inc`, 0);
+  await sleep(50); // past the file system's tick, within which a file read is read again
+  const w = await watching({ paths: [dir], backend: "poll" });
+  expect(w.isIgnored(`${dir}/a.x`)).toBe(false);
+  chmodSync(`${dir}/inc`, 0o644); // its stamp but for the ctime, which a root check leaves out
+  await expect.poll(() => w.isIgnored(`${dir}/a.x`)).toBe(true);
 });
 
 describe("the memory a Watcher tells JS of", () => {
@@ -459,16 +659,20 @@ describe("the memory a Watcher tells JS of", () => {
   const near = (got: number, wanted: number, what: string) =>
     expect(Math.abs(got - wanted), what).toBeLessThan(LINES * 20);
 
-  it("is its ignore records, once with a repository on the tree, given back at close", async () => {
+  it.each([
+    ["ignore records", "sub/.gitignore", "", true],
+    ["config", ".git/config", "[a]\n", false],
+  ])("is its %s, once with a repository on the tree, given back at close", async (_, file, head, ignored) => {
     const dir = repo();
-    put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    put(`${dir}/sub/f.txt`, "f");
+    put(`${dir}/${file}`, head + Array.from({ length: LINES }, (__, i) => `name${i}\n`).join(""));
     await sleep(100); // older than its first read by more than a tick, so that its stamp tells it unchanged
     const before = await external();
     const w = await watching({ paths: [dir] });
     const one = await external();
     expect(one - before, "told").toBeGreaterThan(LINES * 40);
     const repository = new GitRepository({ root: dir, env: GIT_ENV });
-    expect(repository.isIgnoredSync([`${dir}/sub/name7`])).toEqual([true]);
+    expect(repository.isIgnoredSync([`${dir}/sub/name7`])).toEqual([ignored]);
     near(await external(), one, "one copy with the repository's");
     const second = await watching({ paths: [dir] });
     near(await external(), one, "one copy with another watcher's");

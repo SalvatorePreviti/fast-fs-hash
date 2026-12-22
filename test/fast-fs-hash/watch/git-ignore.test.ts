@@ -242,6 +242,7 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
       }),
       missing: verdict(`[include]\n\tpath = absent\n[core]\n\texcludesFile = ${posix("bak")}\n`, {}),
       cycle: verdict(`[core]\n\texcludesFile = ${posix("bak")}\n[include]\n\tpath = cfg\n`, {}),
+      cycles: verdict(`[core]\n\texcludesFile = ${posix("bak")}\n${"[include]\n\tpath = cfg\n".repeat(4)}`, {}),
     }).toEqual({
       relative: ["a.tmp"],
       home: ["a.bak"],
@@ -250,6 +251,7 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
       includedLaterWins: ["a.tmp"],
       missing: ["a.bak"],
       cycle: ["a.bak"],
+      cycles: ["a.bak"],
     });
   });
 

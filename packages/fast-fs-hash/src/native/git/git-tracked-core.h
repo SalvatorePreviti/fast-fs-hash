@@ -107,7 +107,7 @@ namespace fast_fs_hash {
 
   /** options' answer into `out`; false where only git can tell. */
   inline bool git_tracked_run(GitRepository & repository, const GitTrackedOptions & options, std::string & out) {
-    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_LS_FILES);
+    const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, GIT_DECIDES_FILES);
     GitTrackedFolders folders;
     GitPathspecs specs;
     const GitPathspecs * pathspecs = nullptr;

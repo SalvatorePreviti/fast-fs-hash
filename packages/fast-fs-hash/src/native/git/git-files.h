@@ -13,6 +13,7 @@
 #include "git/git-limits.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -255,12 +256,16 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** git_stamp_ of what `path` leads to, a folder too; its owner is a link's own, the one git asks for. */
-  inline GitFileStamp git_entry_stamp_(const std::string & path) {
+  /** git_stamp_ of what `path` leads to, a folder too; its owner is a link's own, the one git asks for. `plain`: set to
+   *  whether it is known to be no link. */
+  inline GitFileStamp git_entry_stamp_(const std::string & path, bool * plain = nullptr) {
 #ifndef _WIN32
     struct stat st;
     if (::lstat(path.c_str(), &st) != 0) {
       return GitFileStamp();
+    }
+    if (plain != nullptr) {
+      *plain = !S_ISLNK(st.st_mode);
     }
     if (!S_ISDIR(st.st_mode)) {
       GitFileStamp stamp = S_ISLNK(st.st_mode) ? git_stamp_(path, false, true) : git_stamp_of_(st);
@@ -302,6 +307,17 @@ namespace fast_fs_hash {
   /** The index's copy of the file `name`, from the top, into `text` when READ. */
   using GitInIndex = std::function<GitIndexCopy(const std::string & name, std::string & text)>;
 
+  /** How often git_read_ was called, by thread, 64 at most apart, for gitReadsForTests. */
+  struct alignas(128) GitReadCount {
+    std::atomic<uint64_t> reads{0};
+  };
+  inline GitReadCount git_read_counts_[64];
+  inline void git_count_read_() noexcept {
+    static std::atomic<size_t> threads{0};
+    thread_local GitReadCount & own = git_read_counts_[threads.fetch_add(1, std::memory_order_relaxed) % 64];
+    own.reads.fetch_add(1, std::memory_order_relaxed);
+  }
+
   /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened). `noFollow`: git reads a
    *  tree's `.gitignore` only when it is a regular file. POSIX, given `folderFd`: `path` is relative to that folder. */
   inline GitFileRead git_read_(
@@ -311,6 +327,7 @@ namespace fast_fs_hash {
     GitFileStamp * stamp = nullptr,
     [[maybe_unused]] int folderFd = -1
   ) {
+    git_count_read_();
     out.clear();
 #ifdef _WIN32
     const GitFileStamp s = git_stamp_(path, noFollow, !noFollow);
@@ -1028,9 +1045,6 @@ namespace fast_fs_hash {
     return git_entry_kind_(path) == GitEntryKind::FILE && !git_stamp_(path, true).present;
   }
 
-  /** Files read, each with its stamp as read, in reading order. */
-  using GitStampedFiles = std::vector<std::pair<std::string, GitFileStamp>>;
-
   /** What the disk was asked, each question with its answer. What is kept between calls asks through one of these all
    * it rests on: hold() then leaves none out. */
   class GitReads {
@@ -1066,8 +1080,14 @@ namespace fast_fs_hash {
       return this->answer_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp;
     }
 
-    /** The stamp of what `path` leads to, a folder's too. */
-    GitFileStamp entry(const std::string & path) { return this->answer_(Question::ENTRY, path).stamp; }
+    /** The stamp of what `path` leads to, a folder's too. `plain`: as git_entry_stamp_'s. */
+    GitFileStamp entry(const std::string & path, bool * plain = nullptr) {
+      const Asked & asked = this->answer_(Question::ENTRY, path);
+      if (plain != nullptr) {
+        *plain = !asked.text.empty();
+      }
+      return asked.stamp;
+    }
 
     /** git_stat_'s. */
     GitStat stat(const std::string & path) {
@@ -1084,8 +1104,13 @@ namespace fast_fs_hash {
       return answer.text;
     }
 
-    /** git_realpath_'s. */
-    std::string real(const std::string & path) { return this->answer_(Question::REAL, path).text; }
+    /** git_realpath_'s; of a path asked already, the answer it has. */
+    std::string real(const std::string & path) {
+      const auto asked = std::ranges::find_if(this->asked_, [&path](const Asked & one) {
+        return one.question == Question::REAL && one.path == path;
+      });
+      return asked != this->asked_.end() ? asked->text : this->answer_(Question::REAL, path).text;
+    }
 
     /** git_follow_links_'s, the last name there or not. */
     std::string followed(const std::string & path) { return this->answer_(Question::FOLLOWED, path).text; }
@@ -1138,14 +1163,17 @@ namespace fast_fs_hash {
       this->ask_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp = stamp;
     }
 
-    /** Adds the files asked for to `out`, in order, as git_stamp_ stamps them, or git_stat_stamp_ what stat() found no
-     *  regular file. */
-    void addFiles(GitStampedFiles & out) const {
-      for (const Asked & asked : this->asked_) {
-        if (asked.question == Question::FILE || asked.question == Question::ENTRY || asked.question == Question::STAT) {
-          out.emplace_back(asked.path, asked.stamp.folder() ? GitFileStamp() : asked.stamp);
+    /** same() of the files read alone, those found absent too. */
+    bool sameFiles() const {
+      return std::ranges::all_of(this->asked_, [](const Asked & asked) {
+        if (asked.question != Question::FILE && asked.question != Question::STAT) {
+          return true;
         }
-      }
+        GitFileStamp stamp;
+        std::string text;
+        answerNow_(asked.question, asked.path, stamp, text);
+        return asked.stamp.holds(stamp);
+      });
     }
 
    private:
@@ -1180,6 +1208,7 @@ namespace fast_fs_hash {
           (question == Question::FILE || question == Question::ENTRY) && last.path == path
         ) {
           last.question = question;
+          last.text.clear();  // an entry()'s, which no other question's answer has
           return last;
         }
       }
@@ -1198,7 +1227,12 @@ namespace fast_fs_hash {
       switch (question) {
         case Question::FILE: stamp = git_stamp_(path, false); break;
         case Question::OWN_FILE: stamp = git_stamp_(path, true); break;
-        case Question::ENTRY: stamp = git_entry_stamp_(path); break;
+        case Question::ENTRY: {
+          bool plain = false;
+          stamp = git_entry_stamp_(path, &plain);
+          text = plain ? "plain" : "";
+          break;
+        }
         case Question::STAT: stamp = git_stat_stamp_(path); break;
         case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
         case Question::REAL: text = git_realpath_(path); break;

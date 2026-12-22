@@ -40,7 +40,9 @@ namespace fast_fs_hash {
     GitRepositoryObjects objects;
     uint8_t oid[GIT_OID_MAX];
     const std::shared_ptr<const GitSettings> settings = repository.openWhole(GitConfigFiles::ALL, 0);
-    if (settings == nullptr || !settings->systemKnown) {
+    if (
+      settings == nullptr || !(settings->systemKnown || options.length != 0 || settings->entries.sets("core.abbrev"))
+    ) {
       return false;
     }
     const bool full = git_parse_oid_(options.revision, settings->oidSize(), oid);

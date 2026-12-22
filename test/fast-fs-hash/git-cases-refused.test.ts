@@ -346,16 +346,63 @@ describe("a config value git refuses", () => {
   };
   const ALL = Object.keys(QUESTIONS);
   const but = (...names: string[]) => ALL.filter((name) => !names.includes(name));
-  const INDEX = ["tracked", "others", "untracked", "attribute", "status", "changes", "diffIndex", "diff"];
   const DIFFS = ["log", "status", "changes", "diffTrees", "diffIndex", "diff"];
   const COMPARES = DIFFS.filter((name) => name !== "log");
   const WALKS = ["tree", "mergeBases", "isAncestor", "aheadBehind", "mergedInto"];
   const OPENS = but("local", "config");
+  const INDEX = ["tracked", "others", "untracked", "attribute", "status", "changes", "diffIndex", "diff"];
   const SETTINGS = but("local", "config", "ignored");
   const REVISIONS = ["refs", "resolve", "shortId", "read", ...WALKS, ...DIFFS.filter((name) => name !== "status")];
   const HOOKS = ALL.filter((name) =>
     [...WALKS, ...DIFFS, "resolve", "local", "ignored", "untracked", "attribute"].includes(name),
   );
+
+  /** The questions answered whatever value git refuses, but of the keys the answer rests on: those. */
+  const NAMES = ["core.ignoreCase", "core.precomposeUnicode"];
+  const ATTRIBUTE = [
+    ...NAMES,
+    "core.commitGraph",
+    "core.useReplaceRefs",
+    "core.maxTreeDepth",
+    "core.attributesFile",
+    "attr.tree",
+  ];
+  const FILES = [...ATTRIBUTE, "core.sparseCheckout", "core.sparseCheckoutCone", "sparse.expectFilesOutsideOfPatterns"];
+  const STATUS = [
+    ...FILES,
+    "core.autocrlf",
+    "core.fileMode",
+    "core.symlinks",
+    "core.trustCtime",
+    "core.checkStat",
+    "core.useNanosec",
+    "diff.orderFile",
+  ];
+  const RULED = [...STATUS, "core.excludesFile"];
+  const DIFF = [...RULED, "diff.submodule", "diff.autoRefreshIndex"];
+  const RESTS: Readonly<Record<string, readonly string[]>> = {
+    ignored: ["core.excludesFile", ...NAMES],
+    tracked: FILES,
+    others: FILES,
+    untracked: ["core.excludesFile", ...FILES],
+    attribute: ATTRIBUTE,
+    status: STATUS,
+    diffTrees: [...DIFF, "core.hooksPath"], // HEAD~1 is asked for as resolve asks for it
+    diffIndex: DIFF,
+    diff: DIFF,
+    changes: [
+      ...RULED,
+      "diff.ignoreSubmodules",
+      "diff.renames",
+      "diff.renameLimit",
+      "status.renames",
+      "status.renameLimit",
+      "status.showUntrackedFiles",
+    ],
+  };
+  /** Those of `names`, on which git fails for a value of `key`, that GitRepository gives no answer to either. */
+  const unanswered = (names: readonly string[], key: string) =>
+    names.filter((name) => !(name in RESTS) || RESTS[name].includes(key));
 
   /** The names of the questions git fails on, and those GitRepository gives no answer to, of `asked`. */
   async function refused(dir: string, asked: readonly string[] = ALL, env: Env = cases.env): Promise<string[][]> {
@@ -405,6 +452,20 @@ describe("a config value git refuses", () => {
       [
         ["core.fileMode", OPENS, ["maybe", "1 ", "99999999999"], [undefined, "", "YES", "010", "-1", "1k"]],
         ["core.ignoreCase", OPENS, ["maybe"], ["off"]],
+        ["core.precomposeUnicode", OPENS, ["maybe"], ["no"]],
+        ["core.sparseCheckout", OPENS, ["maybe"], ["no"]],
+        ["core.sparseCheckoutCone", OPENS, ["maybe"], ["no"]],
+        ["sparse.expectFilesOutsideOfPatterns", OPENS, ["maybe"], ["no"]],
+        ["core.symlinks", OPENS, ["maybe"], ["yes"]],
+        ["core.trustCtime", OPENS, ["maybe"], ["no"]],
+        ["core.useReplaceRefs", SETTINGS, ["maybe"], ["no"]],
+        ["diff.autoRefreshIndex", DIFFS, ["maybe"], ["no"]],
+        ["index.threads", INDEX, ["maybe"], ["2", "true"]],
+        // Any command of an older git ends by it
+        ...(gitIs(51) ? ([["core.preloadIndex", ["status", "changes", "diff"], ["maybe"], ["no"]]] as const) : []),
+        ["status.short", ["changes"], ["maybe"], ["no"]],
+        ["column.ui", ["changes"], ["dens", undefined], ["nodense, auto"]],
+        ["status.renames", ["changes"], ["maybe"], ["copy"]],
         ["advice.statusHints", OPENS, ["maybe"], []],
         ["advice.unheardOf", [], [], ["maybe"]],
         ["core.autocrlf", OPENS, ["inputs"], ["INPUT"]],
@@ -413,9 +474,6 @@ describe("a config value git refuses", () => {
         ["color.advice", OPENS, ["maybe"], ["NEVER"]],
         ["index.sparse", SETTINGS, ["maybe"], ["no"]],
         ["core.commitGraph", SETTINGS, ["maybe"], ["no"]],
-        ["index.threads", INDEX, ["maybe"], ["2", "true"]],
-        // Any command of an older git ends by it
-        ...(gitIs(51) ? ([["core.preloadIndex", ["status", "changes", "diff"], ["maybe"], ["no"]]] as const) : []),
         ["core.warnAmbiguousRefs", REVISIONS, ["maybe"], ["no"]],
         ["diff.x.binary", [...DIFFS, "read"], ["maybe"], ["AUTO"]],
         ["diff.noPrefix", DIFFS, ["maybe"], ["no"]],
@@ -423,7 +481,6 @@ describe("a config value git refuses", () => {
         ["diff.colorMoved", DIFFS, ["Zebra"], ["zebra", undefined]],
         ["color.ui", DIFFS, ["maybe"], ["Always"]],
         ["status.showUntrackedFiles", ["changes"], ["Normal"], ["normal", "0"]],
-        ["status.short", ["changes"], ["maybe"], ["no"]],
         ["remote.x.promisor", COMPARES, ["maybe"], [undefined, "no"]],
         ["remote.promisor", COMPARES, ["maybe"], ["no"]],
         ["diff.color.binary", [...DIFFS, "read"], ["maybe"], ["auto"]],
@@ -464,6 +521,8 @@ describe("a config value git refuses", () => {
         ["core.packedGitLimit", SETTINGS, ["-1"], ["1m"]],
         ["diff.context", DIFFS, ["-1", "2147483648"], ["1g"]],
         ["diff.renameLimit", DIFFS, ["x"], ["-5"]],
+        ["status.renameLimit", ["changes"], ["x"], ["5"]],
+        ["core.maxTreeDepth", SETTINGS, ["x"], ["100"]],
       ],
     ],
     [
@@ -488,7 +547,6 @@ describe("a config value git refuses", () => {
           [undefined, "tab-in-indent,indent-with-non-tab", "tab,indent", "-indent,tab,ind"],
           ["tab-in-indent,-indent", "junk", "tabwidth=99", "tab , indent", "-,tab,indent", "-tab,indent", ""],
         ],
-        ["column.ui", ["changes"], ["dens", undefined], ["nodense, auto"]],
       ],
     ],
     [
@@ -513,6 +571,10 @@ describe("a config value git refuses", () => {
       "a path or a text",
       [
         ["core.excludesFile", OPENS, [undefined, "~nouser-x/y"], ["none", ":(optional)none"]],
+        ["core.attributesFile", OPENS, [undefined, "~nouser-x/y"], ["none"]],
+        ["attr.tree", OPENS, [undefined], []],
+        ["diff.orderFile", DIFFS, [undefined], []],
+        ["diff.submodule", DIFFS, [undefined], ["log"]],
         ["core.hooksPath", HOOKS, [undefined, "~nouser-x/y"], ["none"]],
         ["core.fsmonitor", INDEX, ["~nouser-x/y"], [undefined, "no"]],
         ["user.name", OPENS, [undefined], [""]],
@@ -523,8 +585,11 @@ describe("a config value git refuses", () => {
         ["remote.x.partialCloneFilter", COMPARES, [undefined], [""]],
       ],
     ],
-  ])("of %s ends what reads it, and nothing else", async (_, rows) => {
+  ])("of %s ends what reads it, but what does not rest on it, and nothing else", async (_, rows) => {
     const [dir, write] = configured();
+    const answers = (names: readonly string[]) => names.map((name) => QUESTIONS[name][1](cases.repository(dir), dir));
+    const right = Object.keys(RESTS);
+    const sound = answers(right);
     // One good value of each key at a time: of some the last alone counts
     for (let i = 0; rows.some(([, , , good]) => i < good.length); ++i) {
       const text = rows.map(([key, , , good]) => (i < good.length ? entry(key, good[i]) : "")).join("");
@@ -537,16 +602,21 @@ describe("a config value git refuses", () => {
         write(entry(key, value));
         const asked = i === 0 ? ALL : names.slice(-3);
         const ends = asked.filter((name) => names.includes(name));
-        expect(await refused(dir, asked), `${key} = ${value}`).toEqual([ends, ends]);
+        expect(await refused(dir, asked), `${key} = ${value}`).toEqual([ends, unanswered(ends, key)]);
+        const given = right.filter((name) => !unanswered(names, key).includes(name));
+        expect(answers(given), `${key} = ${value}`).toEqual(sound.filter((__, at) => given.includes(right[at])));
       }
     }
   });
 
   it("counts at each entry or at the last one alone, as git reads the key", async () => {
     const [dir, write] = configured();
-    const rows: readonly (readonly [text: string, by: readonly string[]])[] = [
+    const rows: readonly (readonly [text: string, by: readonly string[], key?: string])[] = [
       ["[core]\nfileMode = maybe\nfileMode = true\n", OPENS],
       ["[core]\nfileMode = maybe\nfileMode\n", OPENS],
+      ["[core]\nexcludesFile\nexcludesFile = none\n", OPENS],
+      ["[core]\nexcludesFile = none\nexcludesFile\n", OPENS, "core.excludesFile"],
+      ["[diff]\nignoreSubmodules = x\nignoreSubmodules = all\n", DIFFS],
       ["[index]\nsparse = maybe\nsparse = true\n", []],
       ["[index]\nsparse = true\nSparse = maybe\n", SETTINGS],
       ["[index]\nsparse = maybe\n[core]\nfileMode = true\n", SETTINGS],
@@ -556,7 +626,7 @@ describe("a config value git refuses", () => {
       ["[diff]\nrenames = true\nrenames = maybe\n", DIFFS.filter((name) => name !== "changes")],
       ["[status]\nrenames = true\n[diff]\nrenames = maybe\n", DIFFS.filter((name) => name !== "changes")],
       ["[diff]\nrenames = maybe\nrenames = true\n", DIFFS],
-      ["[diff]\nrenameLimit = -1\nrenameLimit = maybe\n", DIFFS],
+      ["[diff]\nrenameLimit = -1\nrenameLimit = maybe\n", DIFFS, "diff.renameLimit"],
       ["[diff]\nrenameLimit = 5\nrenameLimit = maybe\n", DIFFS.filter((name) => name !== "changes")],
       ['[remote "x"]\npromisor = maybe\npromisor = true\n', COMPARES],
       ["[log]\ndate = nosuch\ndate = iso\n", []],
@@ -573,10 +643,11 @@ describe("a config value git refuses", () => {
       ["[format]\npretty = medium\n[pretty]\nmedium = nosuch\nm = short\n", []],
       ["[format]\npretty = Mine\n[pretty]\nMINE = %H\n", []],
     ];
-    for (const [text, by] of rows) {
+    // `key`: whose last value is refused, where an answer rests on it
+    for (const [text, by, key = ""] of rows) {
       write(text);
       const names = ALL.filter((name) => by.includes(name));
-      expect(await refused(dir), text).toEqual([names, names]);
+      expect(await refused(dir), text).toEqual([names, unanswered(names, key)]);
     }
   });
 
@@ -589,18 +660,21 @@ describe("a config value git refuses", () => {
     const whole = ["shortId", "ignored", "tracked", "others", "untracked", "attribute", ...COMPARES];
 
     write("[include]\npath = bad\n");
-    expect(await refused(dir, whole), "included").toEqual([whole, whole]);
+    expect(await refused(dir, whole), "included").toEqual([whole, unanswered(whole, "core.fileMode")]);
     write(`${last}[include]\npath = good\n`);
     expect(await refused(dir), "a good one included after").toEqual([[], []]);
     for (const include of ["[include]\npath = none\n", '[includeIf "gitdir:/nowhere/"]\npath = good\n']) {
       write(`${last}${include}`);
-      expect(await refused(dir), include).toEqual([SETTINGS, SETTINGS]);
+      expect(await refused(dir), include).toEqual([SETTINGS, unanswered(SETTINGS, "index.sparse")]);
       write(`[core]\nhooksPath\n${include}`);
-      expect(await refused(dir), include).toEqual([HOOKS, HOOKS]);
+      expect(await refused(dir), include).toEqual([HOOKS, unanswered(HOOKS, "core.hooksPath")]);
     }
     write("");
     writeFileSync(global, bad);
-    expect(await refused(dir, whole), "the user's").toEqual([whole, whole]);
+    expect(await refused(dir, whole), "the user's, set right by the repository's").toEqual([
+      whole,
+      unanswered(whole, ""),
+    ]);
     // A line that does not parse ends git config too; the rest still reads the repository's own files alone (README)
     const parsed = ALL.filter((name) => [...whole, "config"].includes(name));
     writeFileSync(global, "[core\n");
@@ -609,7 +683,10 @@ describe("a config value git refuses", () => {
     const { GIT_CONFIG_NOSYSTEM: _, ...system } = cases.env;
     expect(await refused(dir, ALL, { ...system, GIT_CONFIG_SYSTEM: `${dir}/.git/bad` }), "the system's").toEqual([
       OPENS,
-      ALL.filter((name) => whole.includes(name)),
+      unanswered(
+        ALL.filter((name) => whole.includes(name)),
+        "",
+      ),
     ]);
     cases.puts(dir, { ".git/good-log": "[log]\ndate = iso\n" });
     write("[log]\ndate = nosuch\n[include]\npath = good-log\n");
@@ -626,10 +703,13 @@ describe("a config value git refuses", () => {
       GIT_CONFIG_KEY_0: key,
       GIT_CONFIG_VALUE_0: value,
     });
-    expect(await refused(dir, ALL, command("core.fileMode", "maybe")), "the environment's").toEqual([OPENS, OPENS]);
+    expect(await refused(dir, ALL, command("core.fileMode", "maybe")), "the environment's").toEqual([
+      OPENS,
+      unanswered(OPENS, "core.fileMode"),
+    ]);
     expect(await refused(dir, ALL, { ...cases.env, GIT_CONFIG_PARAMETERS: "'core.checkstat'" }), "-c").toEqual([
       OPENS,
-      OPENS,
+      unanswered(OPENS, "core.checkStat"),
     ]);
     write(last);
     expect(await refused(dir, ALL, command("index.sparse", "true")), "a good one of it").toEqual([[], []]);
@@ -637,7 +717,7 @@ describe("a config value git refuses", () => {
     write("[extensions]\nworktreeConfig = true\n");
     cases.git(dir, "worktree", "add", "-q", `${dir}-linked`);
     writeFileSync(`${dir}/.git/worktrees/${dir.slice(dir.lastIndexOf("/") + 1)}-linked/config.worktree`, bad);
-    expect(await refused(`${dir}-linked`), "a linked work tree's").toEqual([OPENS, OPENS]);
+    expect(await refused(`${dir}-linked`), "a linked work tree's").toEqual([OPENS, unanswered(OPENS, "core.fileMode")]);
     expect(await refused(dir), "another work tree's").toEqual([[], []]);
   });
 
@@ -708,7 +788,7 @@ describe("a config value git refuses", () => {
     const repository = cases.repository(dir);
     const answers = () => [repository.infoSync() !== null, repository.trackedSync() !== null];
     expect(answers()).toEqual([true, true]);
-    write("[core]\nfileMode = maybe\n");
+    write("[core]\nignoreCase = maybe\n");
     expect(answers()).toEqual([false, false]);
     write("");
     expect(answers()).toEqual([true, true]);

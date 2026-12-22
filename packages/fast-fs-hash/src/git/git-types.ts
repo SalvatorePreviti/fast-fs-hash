@@ -10,7 +10,8 @@ export interface GitRepositoryOptions {
    *  one git would be started in. Default the working directory. */
   root?: string | undefined;
   /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}; what a
-   *  filter's program gets of it, as the first one is needed after that. Default `process.env`. */
+   *  filter's program gets of it, as the first one is needed after that, or at the first `blobIds` where the config
+   *  names one. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
    *  for many questions on one moment, never one before the object was made: it stays as first read until
@@ -33,12 +34,13 @@ export interface GitRepositoryOptions {
    *
    *  A repository's own config can name any command. git, and this, take no config of a repository another user owns
    *  (`safe.directory`), but one unpacked or copied as your own runs what its `.git/config` says. `false`, for a
-   *  repository not trusted: no program is started, and a touched file under such a filter has no answer, `"unknown"`
-   *  or a `null` for the whole call. One of Git LFS is told without its program in both cases, unless only that can
-   *  tell it. On Windows none is started, as by `false`. The object's own: another on the same repository that may
-   *  start them does not make this one start any.
+   *  repository not trusted: no program is started, and a touched file under such a filter has no answer, `"unknown"`,
+   *  a `null` of its own (`blobIds`) or one for the whole call. One of Git LFS is told without its program in both
+   *  cases, unless only that can tell it. On Windows none is started, as by `false`. The object's own: another on the
+   *  same repository that may start them does not make this one start any.
    *
-   *  One is started only where git would, for a file whose stat the index does not settle: once a call, unless the file
+   *  One is started only where git would, for a file whose stat the index does not settle (for `blobIds`, which asks
+   *  no index, for each): once a call, unless the file
    *  changes meanwhile or what the programs gave the call passes 64 MiB. One run of a `process` serves the call's files
    *  and ends with it. One that fails leaves the file as it is on disk; where `filter.<name>.required` is set the
    *  file, or the whole call, has no answer. What git asks only to refresh its index, its answer already given, is not

@@ -693,8 +693,10 @@ namespace fast_fs_hash {
 
     /** The answer into `out`; false where only git can tell. */
     bool run(std::string & out) {
-      std::shared_ptr<const GitSettings> settings =
-        this->repository_.openWhole(GitConfigFiles::ALL, this->options_.excludeStandard ? GIT_LS_OTHERS : GIT_LS_FILES);
+      std::shared_ptr<const GitSettings> settings = this->repository_.openWhole(
+        GitConfigFiles::ALL,
+        this->options_.excludeStandard ? GIT_DECIDES_FILES | GitDecides::IGNORES : GIT_DECIDES_FILES
+      );
       const GitPathspecs * pathspecs = nullptr;
       if (
         settings == nullptr ||
