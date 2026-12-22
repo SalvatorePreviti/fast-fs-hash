@@ -62,7 +62,7 @@ namespace fast_fs_hash {
   struct GitDiffConfig {
     std::vector<std::string> order;  // diff.orderFile's patterns as wildmatch reads them, empty: none
     bool orderUnread = false;  // diff.orderFile names a file git fails to read, once a change is listed
-    bool countsDefault = true;  // diff.algorithm myers or default, the system file known
+    bool countsDefault = true;  // diff.algorithm myers or default, as a file read or a known system file says
     std::optional<uint64_t> bigFile;  // GitConfig's bigFileThreshold
     int maxTreeDepth = 0;  // GitConfig's
     bool indentHeuristic = true;
@@ -872,7 +872,8 @@ namespace fast_fs_hash {
       // between revisions it converts none
       config.unread = config.unread || (side != GitDiffSide::REVISION && git_filter_refused_(key, value));
     }
-    config.countsDefault = settings->systemKnown && myers;
+    config.countsDefault = myers && (settings->systemKnown || settings->entries.sets("diff.algorithm"));
+    config.indentHeuristic = config.indentHeuristic && settings->systemKnown;  // and diff.submodule
     if (order.path) {
       git_diff_order_(*order.path, config);
     }

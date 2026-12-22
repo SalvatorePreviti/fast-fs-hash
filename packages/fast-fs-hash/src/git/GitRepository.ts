@@ -873,7 +873,8 @@ export class GitRepository {
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
    *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
-   *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
+   *   or, where no other file sets it or for `"hunks"`, {@link config} cannot tell where the system's config is, by the
+   *   `git` on `PATH`; a side counted is over
    *   1023 MiB, where git fails too; for `"hunks"`,
    *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
    *   `diff`;
@@ -925,7 +926,8 @@ export class GitRepository {
    * `core.abbrev` asks (unset: as git 2.56 takes for the number of packed objects, 7 at least), and more while another
    * object of the repository starts with them. The object of a full id need not exist. `null` where {@link resolve}
    * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
-   * {@link config} reads it, or an objects folder cannot be read.
+   * {@link config} reads it (the system's, not found, counts where neither `length` nor another file's `core.abbrev`
+   * tells the digits), or an objects folder cannot be read.
    * @throws TypeError when `revision` is no string.
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {

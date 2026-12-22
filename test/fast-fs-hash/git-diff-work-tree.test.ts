@@ -655,6 +655,18 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
         form.format === "numstat" || form.format === "raw-numstat" || form.format === "hunks" ? null : known,
       );
     }
+    // Read after the system's, whatever that says: the hunks alone hang on more of it
+    cases.puts(dir, { ".git/user": "[diff]\n\talgorithm = myers\n" });
+    const told = new GitRepository({
+      root: dir,
+      env: { ...cases.env, PATH: tools, GIT_CONFIG_NOSYSTEM: undefined, GIT_CONFIG_GLOBAL: `${dir}/.git/user` },
+    });
+    for (const form of every) {
+      const known = cases.repository(dir).diffSync(form);
+      expect(told.diffSync(form), `the user's diff.algorithm: ${JSON.stringify(form)}`).toEqual(
+        form.format === "hunks" ? null : known,
+      );
+    }
   });
 
   it("has all the index holds as added before the first commit, and no answer for the work tree", async () => {

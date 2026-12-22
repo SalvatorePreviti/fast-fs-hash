@@ -636,6 +636,11 @@ namespace fast_fs_hash {
 
     bool formatOnly() const noexcept { return this->of == GitConfigFiles::FORMAT; }
 
+    /** Whether an entry sets `key`, of a `list` of every file: then the system's file, unknown or not, does not. */
+    bool sets(std::string_view key) const {
+      return std::ranges::find(this->list, key, &GitConfigEntry::first) != this->list.end();
+    }
+
     /** Takes an entry git opens the repository by, from its own config file or (`worktreeFile`) config.worktree: false
      *  where git fails on it. */
     bool takeFormat(const GitConfigEntry & entry, bool worktreeFile) {
