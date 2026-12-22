@@ -100,11 +100,11 @@ namespace fast_fs_hash {
 
     /** Goes past `open`, `least` bytes or more that are none of `but`, and `but`'s first. */
     bool group(char open, std::string_view but, size_t least = 1) noexcept {
+      if (!this->is(0, {&open, 1})) {
+        return false;  // before the search, which may read the whole line
+      }
       const size_t past = this->text.find_first_of(but, this->at + 1);
-      if (
-        !this->is(0, {&open, 1}) || past == std::string_view::npos || past - this->at <= least ||
-        this->text[past] != but[0]
-      ) {
+      if (past == std::string_view::npos || past - this->at <= least || this->text[past] != but[0]) {
         return false;
       }
       this->at = past + 1;

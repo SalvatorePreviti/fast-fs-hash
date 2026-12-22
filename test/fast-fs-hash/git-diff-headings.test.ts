@@ -250,9 +250,6 @@ const LANGUAGES: Record<string, Rule> = {
   },
 };
 
-/** The release of git 2 that has the languages of late, by its notes. */
-const SINCE = new Map(Object.entries({ ini: 50, r: 51, swift: 56 }));
-
 /** `lines`, each with a line that changes after it: a hunk a line. */
 const FROM = (lines: readonly string[]): string => text(lines.flatMap((line) => [line, "}"]));
 const TO = (lines: readonly string[]): string => text(lines.flatMap((line) => [line, "}}"]));
@@ -266,7 +263,6 @@ const headingsOf = (file: GitDiffFile | undefined) => file?.hunks.map((hunk) => 
 
 describe("the heading of a hunk where the file's diff attribute names a language", () => {
   const names = Object.keys(LANGUAGES);
-  const known = names.filter((name) => gitIs(SINCE.get(name) ?? 0));
   let dir = "";
   let files = new Map<string, GitDiffFile>();
   let options = { from: "", to: "", context: 0 };
@@ -287,9 +283,8 @@ describe("the heading of a hunk where the file's diff attribute names a language
     expect(headingsOf(files.get(name))).toEqual([...shown, ...not.map(() => shown.at(-1))]);
   });
 
-  it("is git's, of each language it knows", async () => {
-    await cases.expectDiff(dir, { ...options, folders: known, format: "patch" });
-    expect(cases.repository(dir).diffSync({ ...options, folders: names, format: "patch" })).not.toBeNull();
+  it.runIf(gitIs(98))("is git's", async () => {
+    expect(await cases.expectDiff(dir, { ...options, format: "patch" })).not.toBeNull();
   });
 });
 
@@ -327,8 +322,9 @@ describe("the heading of a hunk by a language's rule", () => {
       ["# " + LONG + "x", "# " + LONG, "# é"],
       ["sub f {", "sub f {"],
     ]);
-    const known = ["cpp", "css", "markdown", "perl", ...(gitIs(50) ? ["ini"] : [])];
-    await cases.expectDiff(dir, { ...options, folders: known, format: "patch" });
+    if (gitIs(98)) {
+      await cases.expectDiff(dir, { ...options, format: "patch" });
+    }
   });
 
   it("is null, until one is nearer, where git's depends on its locale: a byte that is no UTF-8, a letter past ASCII", async () => {
@@ -349,6 +345,33 @@ describe("the heading of a hunk by a language's rule", () => {
     ]);
     expect(found!.text).toBeNull();
     expect(cases.repository(dir).diffSync({ ...options, format: "patch" })).toBeNull();
+  });
+
+  it("is null, until one is nearer, where the search reaches a line with a NUL, whether the rule takes it or not", async () => {
+    const options = changeOf({
+      cpp: ["a", "private:\0", "int b"],
+      java: ["class A", "  public A(int a) {\0 x;", "int f("],
+      perl: ["# " + "a".repeat(8000), "sub a {", "sub f {\0 1;", "sub b {"],
+    });
+    const binary = ["diff.cpp.binary", "diff.java.binary"]; // perl's NUL is past the bytes git looks for one in
+    binary.forEach((key) => cases.git(dir, "config", key, "false"));
+    const found = await cases.repository(dir).diffRecords(options);
+    expect(found!.files.map(headingsOf)).toEqual([
+      ["a", null, "int b"],
+      ["class A", null, "int f("],
+      ["", "sub a {", null, "sub b {"],
+    ]);
+    expect(cases.repository(dir).diffSync({ ...options, format: "patch" })).toBeNull();
+    binary.forEach((key) => cases.git(dir, "config", "--unset", key));
+  });
+
+  it("is found in time that grows with the line, not its square: 400 KB of swift attributes", () => {
+    const options = changeOf({ swift: ["func f()", "@a ".repeat(400_000 / 3)] });
+    const repository = cases.repository(dir);
+    const start = performance.now();
+    const found = repository.diffRecordsSync(options);
+    expect(performance.now() - start).toBeLessThan(3000); // the square takes 8 s
+    expect(found!.files.map(headingsOf)).toEqual([["func f()", "func f()"]]);
   });
 
   it("is null where the config has an expression of its own for the language, and git's where it sets another key", async () => {

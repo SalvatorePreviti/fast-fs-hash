@@ -390,7 +390,8 @@ namespace fast_fs_hash {
     }
 
     /** Sets `heading` to what the last line of text[from, to), whole lines, that `rule` takes is headed with; and
-     *  `told`, false where git's answer for that line depends on its locale and its platform's expressions. */
+     *  `told`, false where git's answer for that line depends on its locale and its platform's expressions, or a NUL is
+     *  in a line reached: git may end the line there. */
     static void ruled_(
       GitHeadingRule rule, std::string_view text, uint32_t from, uint32_t to, std::string_view & heading, bool & told
     ) noexcept {
@@ -402,6 +403,10 @@ namespace fast_fs_hash {
         const uint32_t end = to - 1;  // its line end
         to = linesUp_(text, to, 1);
         const std::string_view line = text.substr(to, end - to - (end != to && text[end - 1] == '\r' ? 1 : 0));
+        if (line.find('\0') != std::string_view::npos) {
+          told = false;
+          return;
+        }
         GitHeadingLine read{.text = line, .wide = 0};
         const bool found = rule(read);
         bool any = found;

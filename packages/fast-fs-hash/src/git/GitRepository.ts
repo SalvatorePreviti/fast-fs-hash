@@ -992,12 +992,12 @@ export class GitRepository {
    *   submodule is counted and the last value of `diff.submodule` git knows is `diff`;
    * - for `"patch"`, a hunk starts after line 1 and only git can tell its heading: the file's `diff` attribute names a
    *   language whose rule is not known here (`ada`, `bibtex`, `fortran`, `fountain`, `matlab`, `objc`, `pascal`,
-   *   `scheme`, `tex`); `diff.<driver>.xfuncname` or `funcname` is set, for a language too; or the line found by the
-   *   rule of a language has bytes that are no UTF-8, or letters or spaces past ASCII where the rule asks for one,
-   *   which git reads by its locale. The rules known, of `bash`, `cpp`, `csharp`, `css`, `dts`, `elixir`, `golang`,
-   *   `html`, `ini`, `java`, `kotlin`, `markdown`, `perl`, `php`, `python`, `r`, `ruby`, `rust` and `swift`, are those
-   *   of git 2.98, and an older git may print another heading. Files added or deleted, and a `context` of the whole
-   *   file, need no heading and have an answer, though git would refuse the driver's expression;
+   *   `scheme`, `tex`); `diff.<driver>.xfuncname` or `funcname` is set, for a language too; the line found by the rule
+   *   of a language has bytes that are no UTF-8, or letters or spaces past ASCII where the rule asks for one, which
+   *   git reads by its locale; or a line the rule is asked of has a NUL. The rules known, of `bash`, `cpp`, `csharp`,
+   *   `css`, `dts`, `elixir`, `golang`, `html`, `ini`, `java`, `kotlin`, `markdown`, `perl`, `php`, `python`, `r`,
+   *   `ruby`, `rust` and `swift`, are those of git 2.98. Files added or deleted, and a `context` of the whole file,
+   *   need no heading and have an answer, though git would refuse the driver's expression;
    * - for `"patch"`, the blob of a binary file is replaced, or there is no memory for the text;
    * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by its
    *   size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever it
