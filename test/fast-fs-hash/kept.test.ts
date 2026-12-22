@@ -119,6 +119,43 @@ it("keeps what git said in a fixture for the next run, and nothing of a folder i
   expect(run.answers(ROOT)).toBeUndefined();
 });
 
+it("keeps what git said in a copy for the copies of later runs, by the state it was asked in", async () => {
+  let copies = 0;
+  /** What `name` keeps of the question "q <its folder>" in a new copy, after `set`, where one is given. */
+  const asked = async (run: KeptFixtures, name: string, set?: (cwd: string) => string) => {
+    const kept = run.take("copied", false, () => {
+      const dir = `${madeIn("")}/repo`;
+      mkdirSync(dir);
+      return dir;
+    });
+    const dir = run.copy(kept, `${ROOT.replaceAll("\\", "/")}/c${copies++}-`);
+    expect(run.answers(dir)).toBeUndefined(); // no state: a row changes it
+    return run.keepAnswers(name, async () => {
+      const answers = run.answers(dir)!;
+      const question = answers.asKept(`q ${dir}`);
+      if (set !== undefined) {
+        answers.set(question, { code: 0, out: Buffer.from(set(dir)), said: dir });
+      }
+      const end = answers.get(question);
+      return end && [end.out.toString() === `in ${dir}`, end.said === dir];
+    });
+  };
+  const run = new KeptFixtures(FILE, STORE);
+  expect(await asked(run, "one")).toBeUndefined();
+  expect(await asked(run, "one", (dir) => `in ${dir}`)).toEqual([true, true]);
+  expect(await asked(run, "two")).toBeUndefined();
+  const later = new KeptFixtures(FILE, STORE);
+  expect(await asked(later, "one")).toEqual([true, true]);
+  expect(await asked(later, "two")).toBeUndefined();
+
+  const changing = asked(later, "three", (dir) => {
+    writeFileSync(`${dir}/more`, "");
+    return "";
+  });
+  await expect(changing).rejects.toThrow("A copy was changed while git's answers in it were kept");
+  expect(await asked(new KeptFixtures(FILE, STORE), "three")).toBeUndefined();
+});
+
 it("refuses a fixture whose value holds the environment, which its record would give to every run", () => {
   const run = new KeptFixtures(FILE, STORE);
   expect(() => run.take("env", false, () => ({ env: { ...process.env } }))).toThrow("holds the environment");

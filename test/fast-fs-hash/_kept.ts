@@ -1,6 +1,7 @@
 /** Fixtures that are only read: each built once for every run on this machine, then read in place by them all. */
 
 import { createHash, randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import {
   existsSync,
   lstatSync,
@@ -17,9 +18,9 @@ import { basename, dirname, join } from "node:path";
 import { cloneTreeSync } from "fast-fs-hash";
 import { afterEach, TestRunner } from "vite-plus/test";
 
+import { GIT_VERSION } from "./_git-version";
 import { ownIndex } from "./_index-stats";
 import type { GitEnd } from "./_run-git";
-import { runGit } from "./_run-git";
 import { KEPT, TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
 type Entry = readonly [name: string, state: string];
@@ -43,7 +44,16 @@ function entriesOf(root: string): Entry[] {
   const names = [""]; // by a list, as folders may be nested deeper than the stack
   for (let name = names.pop(); name !== undefined; name = names.pop()) {
     const path = join(root, name);
-    const stat = lstatSync(path);
+    let stat: Stats;
+    try {
+      stat = lstatSync(path);
+    } catch (e) {
+      if (!(e instanceof Error && "code" in e && e.code === "EACCES")) {
+        throw e;
+      }
+      entries.push([name, "in a folder that tells its names alone"]);
+      continue;
+    }
     const isFolder = stat.isDirectory();
     entries.push([name, `${stat.mode} ${isFolder ? "" : stat.size} ${stat.mtimeMs}`]);
     if (isFolder) {
@@ -59,14 +69,24 @@ function entriesOf(root: string): Entry[] {
   return entries;
 }
 
-/** The first entry of `fixture` that is not as it was built, null for none. */
-function changeOf({ root, entries }: Fixture): string | null {
-  let now: readonly Entry[] = [];
+/** {@link entriesOf} all whose names start with `copy`. */
+function entriesOfCopy(copy: string): Entry[] {
+  const [dir, start] = [dirname(copy), basename(copy)];
+  const names = readdirSync(dir).filter((name) => name.startsWith(start));
+  return names.flatMap((name) => entriesOf(join(dir, name)).map(([of, is]): Entry => [join(name, of), is]));
+}
+
+/** What of a fixture is there now. */
+function entriesNow(root: string): readonly Entry[] {
   try {
-    now = entriesOf(root);
+    return entriesOf(root);
   } catch {
-    // gone, or going
+    return []; // gone, or going
   }
+}
+
+/** The first entry of `fixture` that is not as it was built, null for none. */
+function changeOf({ root, entries }: Fixture, now = entriesNow(root)): string | null {
   const built = new Map(entries);
   const states = new Map(now);
   const name = [...built.keys(), ...states.keys()].find((name) => built.get(name) !== states.get(name));
@@ -77,32 +97,59 @@ let building: string | undefined;
 
 const STORE = `${KEPT.replaceAll("\\", "/")}/`;
 
-/** Whether `path` is in a kept fixture, which nothing may write in. */
-export const isKept = (path: string): boolean => path.startsWith(STORE);
+/** By what a copy's names start with. */
+type Asked = Map<string, { readonly was: Fixture; readonly answers: Answers }>;
+
+/** The fixture each copy is of, by what the copy's names start with. */
+const copies = new Map<string, string>();
+
+/** What {@link KeptFixtures.keepAnswers} asks now: of each copy asked, what it held before and what git says in it. */
+let state: Asked | undefined;
+let stateName = "";
+
+const copyOf = (path: string): string | undefined => [...copies.keys()].find((to) => path.startsWith(to));
+
+/** Whether `path` is where nothing may write: in a kept fixture, or a copy whose answers are kept now. */
+export const isKept = (path: string): boolean =>
+  path.startsWith(STORE) || (state !== undefined && copyOf(path) !== undefined);
 
 /** Where a fixture is made: the folder of the one being built, else `dir`. */
 export const madeIn = (dir: string): string => building ?? dir;
 
-/** What git said in a fixture, by the question: the one does not change, so nor does the other. A file beside the
- *  fixture keeps it. */
-class Answers {
+/** What git said in a fixture, or in one state of its copies, by the question: the one does not change, so nor does the
+ *  other. A file beside the fixture keeps it. */
+export class Answers {
   readonly #path: string;
   /** Each end's stdout as latin1. */
   readonly #ends: Map<string, readonly [code: number, out: string, said: string]>;
+  readonly #root: string;
+  readonly #copy: string;
   #isNew = false;
 
-  public constructor(root: string) {
-    this.#path = `${root}.answers`;
+  /** `copy`: what the names of the copy start with, its fixture's folder standing for it in what is kept. */
+  public constructor(root: string, name = "", copy = `${root}/`) {
+    this.#path = `${root}${name}.answers`;
     this.#ends = new Map(existsSync(this.#path) ? JSON.parse(readFileSync(this.#path, "utf8")) : []);
+    this.#root = `${root}/`;
+    this.#copy = copy;
+  }
+
+  /** `text` as every run has it. */
+  public asKept(text: string): string {
+    return text.replaceAll(this.#copy, this.#root);
+  }
+
+  #asHere(text: string): string {
+    return text.replaceAll(this.#root, this.#copy);
   }
 
   public get(key: string): GitEnd | undefined {
     const end = this.#ends.get(key);
-    return end && { code: end[0], out: Buffer.from(end[1], "latin1"), said: end[2] };
+    return end && { code: end[0], out: Buffer.from(this.#asHere(end[1]), "latin1"), said: this.#asHere(end[2]) };
   }
 
   public set(key: string, { code, out, said }: GitEnd): void {
-    this.#ends.set(key, [code, out.toString("latin1"), said]);
+    this.#ends.set(key, [code, this.asKept(out.toString("latin1")), this.asKept(said)]);
     this.#isNew = true;
   }
 
@@ -160,7 +207,7 @@ export class KeptFixtures {
     const halfDay = String(Math.floor(Date.now() / 43_200_000));
     this.#set = join(
       store,
-      sha([halfDay, runGit(".", ["version"]), ...Array.from(sources, (path) => readFileSync(path))]),
+      sha([halfDay, GIT_VERSION, ...Array.from(sources, (path) => readFileSync(path))]),
     ).replaceAll("\\", "/");
     mkdirSync(this.#set, { recursive: true });
   }
@@ -193,18 +240,64 @@ export class KeptFixtures {
       throw new Error(`In no kept fixture: ${text}`);
     }
     copyAll(root, to);
+    if (building === undefined) {
+      copies.set(to, root);
+    }
     return JSON.parse(text.replaceAll(`${root}/`, to));
   }
 
-  /** What git said in the fixture the folder `cwd` is in, in this run and earlier ones; undefined outside of one. */
+  /** What git said in the fixture the folder `cwd` is in, or in the copy {@link keepAnswers} asks in, in this run and
+   *  earlier ones; undefined outside of one. */
   public answers(cwd: string): Answers | undefined {
-    const root = building === undefined ? this.#rootIn(`${cwd}/`) : undefined;
+    if (building !== undefined) {
+      return undefined;
+    }
+    const copy = state && copyOf(cwd);
+    if (state !== undefined && copy !== undefined) {
+      let asked = state.get(copy);
+      if (asked === undefined) {
+        // Two copies of one fixture are told apart by which is asked first
+        const name = `.${sha([stateName, String(state.size)])}`;
+        asked = {
+          was: { root: copy, entries: entriesOfCopy(copy), value: undefined },
+          answers: new Answers(copies.get(copy)!, name, copy),
+        };
+        state.set(copy, asked);
+      }
+      return asked.answers;
+    }
+    const root = this.#rootIn(`${cwd}/`);
     if (root === undefined) {
       return undefined;
     }
     const answers = this.#answers.get(root) ?? new Answers(root);
     this.#answers.set(root, answers);
     return answers;
+  }
+
+  /** What `ask` gives, what git says in it of a copy being kept under `name`: the copy is as every run has it there,
+   *  and `ask` changes nothing in it. */
+  public async keepAnswers<T>(name: string, ask: () => Promise<T>): Promise<T> {
+    if (state !== undefined) {
+      throw new Error("One keepAnswers in another");
+    }
+    const asked: Asked = new Map();
+    state = asked;
+    stateName = name;
+    let given: T;
+    try {
+      given = await ask();
+    } finally {
+      state = undefined;
+    }
+    for (const [copy, { was, answers }] of asked) {
+      const change = changeOf(was, entriesOfCopy(copy));
+      if (change !== null) {
+        throw new Error(`A copy was changed while git's answers in it were kept: ${change}`);
+      }
+      answers.save();
+    }
+    return given;
   }
 
   /** The folder of the fixture `text` names. */
@@ -286,12 +379,12 @@ function textOf(path: string): Buffer {
 
 /** {@link KeptFixtures} for the rows of `file`, one that changes a fixture failing. `kept`: for the row that runs.
  *  `next`: its next state; `nextOf`: with what the change gives. `shared`: for more rows, by its name in the file.
- *  `copied`: a copy for a row to change. */
+ *  `copied`: a copy for a row to change; `keepAnswers`: asks git but once of what each run makes of one. */
 export function keeper(file: string) {
   const fixtures = new KeptFixtures(file);
   const own = tmpRoot(basename(file.replace(/\?.*$/, ""), ".test.ts")).replaceAll("\\", "/");
   const calls = new Map<string, number>();
-  let copies = 0;
+  let made = 0;
   afterEach(() => fixtures.check());
   /** By its place in the file, which no other row has: a title may be another's too. */
   const place = (): string => {
@@ -309,7 +402,8 @@ export function keeper(file: string) {
       }),
     nextOf: <T, U>(was: T, change: (now: T) => U): U => fixtures.next(place(), was, change),
     shared: <T>(name: string, build: () => T): T => fixtures.take(name, true, build),
-    copied: <T>(was: T): T => fixtures.copy(was, `${own}/c${copies++}-`),
+    copied: <T>(was: T): T => fixtures.copy(was, `${own}/c${made++}-`),
+    keepAnswers: <T>(ask: () => Promise<T>): Promise<T> => fixtures.keepAnswers(place(), ask),
     answers: (cwd: string) => fixtures.answers(cwd),
   };
 }

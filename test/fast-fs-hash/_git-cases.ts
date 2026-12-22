@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -11,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 import type {
   GitConfigEntry,
@@ -30,6 +32,7 @@ import { expect } from "vite-plus/test";
 import type { Files } from "./_git-import";
 import { commitFirst, dataOf, filesOf, imported, importFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
+import type { Answers } from "./_kept";
 import { isKept, keeper, madeIn } from "./_kept";
 import type { Env, GitEnd, GitRun } from "./_run-git";
 import { askGit, askGitSync, runGit } from "./_run-git";
@@ -140,6 +143,7 @@ export class GitCases {
   public readonly nextOf: ReturnType<typeof keeper>["nextOf"];
   public readonly shared: ReturnType<typeof keeper>["shared"];
   public readonly copied: ReturnType<typeof keeper>["copied"];
+  public readonly keepAnswers: ReturnType<typeof keeper>["keepAnswers"];
   readonly #answers: ReturnType<typeof keeper>["answers"];
   readonly #dir: string;
   readonly #run: GitRun;
@@ -176,6 +180,7 @@ export class GitCases {
     this.nextOf = fixtures.nextOf;
     this.shared = fixtures.shared;
     this.copied = fixtures.copied;
+    this.keepAnswers = fixtures.keepAnswers;
     this.#answers = anew ? () => undefined : fixtures.answers;
     this.clean();
     mkdirSync(`${dir}/home`, { recursive: true });
@@ -198,7 +203,7 @@ export class GitCases {
   /** {@link git} reading `input`. */
   public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
     const answers = this.#answers(cwd);
-    const key = answers === undefined ? "" : this.#question(cwd, args, this.env, input?.toString("latin1"));
+    const key = this.#question(answers, cwd, args, this.env, input?.toString("latin1"));
     const known = answers?.get(key);
     const out = known?.out ?? runGit(cwd, args, { ...this.#run, input });
     if (known === undefined) {
@@ -207,26 +212,35 @@ export class GitCases {
     return out.toString().trimEnd();
   }
 
-  /** All that sets a question to git apart from the others in its fixture, the config of the home too. */
-  #question(cwd: string, args: readonly string[], env: Env, input = "", about = ""): string {
+  /** All that sets a question to git apart from the others `answers` keeps, the config of the home too; "" for none. */
+  #question(
+    answers: Answers | undefined,
+    cwd: string,
+    args: readonly string[],
+    env: Env,
+    input = "",
+    about = "",
+  ): string {
+    if (answers === undefined) {
+      return "";
+    }
     const own = Object.entries(env).filter(([name, value]) => value !== undefined && value !== this.env[name]);
     const gone = Object.keys(this.env).filter((name) => env[name] === undefined);
     // The one place outside the fixture that git reads with no word of it in the question
     const home = `${this.#dir}/home`;
-    const config = readdirSync(home, { recursive: true, withFileTypes: true }).map((entry) => {
+    const isEmpty = readdirSync(home).length === 0; // as nearly always, and a tenth of the cost of the look below it
+    const config = (isEmpty ? [] : readdirSync(home, { recursive: true, withFileTypes: true })).map((entry) => {
       const path = join(entry.parentPath, entry.name);
       return [path, entry.isFile() ? readFileSync(path, "latin1") : entry.isSymbolicLink() && readlinkSync(path)];
     });
-    return JSON.stringify([config, cwd, args, own.sort(([a], [b]) => (a < b ? -1 : 1)), gone, input, about]).replaceAll(
-      this.#dir,
-      "",
-    );
+    const question = [config, cwd, args, own.sort(([a], [b]) => (a < b ? -1 : 1)), gone, input, about];
+    return answers.asKept(JSON.stringify(question)).replaceAll(this.#dir, "");
   }
 
   /** How git ends, asked in `cwd`, once for a fixture. */
   public askSync(cwd: string, args: readonly string[], env: Env = this.env, input?: string): GitEnd {
     const answers = this.#answers(cwd);
-    const key = answers === undefined ? "" : this.#question(cwd, args, env, input);
+    const key = this.#question(answers, cwd, args, env, input);
     const known = answers?.get(key);
     const end = known ?? askGitSync(cwd, args, { env: { ...env, GIT_OPTIONAL_LOCKS: "0" }, input });
     if (known === undefined) {
@@ -250,7 +264,7 @@ export class GitCases {
     by?: { readonly dir: string; readonly untracked: boolean },
   ): Promise<Buffer | null> {
     const answers = this.#answers(cwd);
-    const key = answers === undefined ? "" : this.#question(cwd, args, env, input, by && JSON.stringify(by));
+    const key = this.#question(answers, cwd, args, env, input, by && JSON.stringify(by));
     let end = answers?.get(key);
     if (end === undefined) {
       const copy = by && (await this.#copied(by.dir, env, by.untracked));
@@ -667,7 +681,12 @@ export class GitCases {
         const store = await this.ask(dir, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
         literal["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = store!.toString().trimEnd();
         literal["GIT_OBJECT_DIRECTORY"] = `${this.dir}/objects`;
-        mkdirSync(literal["GIT_OBJECT_DIRECTORY"], { recursive: true });
+        // Nor may it date anew the empty blob of the other store, which it does where its own has none
+        const empty = deflateSync("blob 0\0");
+        for (const algorithm of ["sha1", "sha256"]) {
+          const id = createHash(algorithm).update("blob 0\0").digest("hex");
+          this.puts(literal["GIT_OBJECT_DIRECTORY"], { [`${id.slice(0, 2)}/${id.slice(2)}`]: empty });
+        }
       }
       const added = [...add, "--pathspec-from-file=-", "--pathspec-file-nul"];
       const { code, said } = await askGit(dir, added, { env: literal, input: names });
