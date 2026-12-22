@@ -2,7 +2,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, mkdirSync, openSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
@@ -71,9 +71,10 @@ const envOf = (env: Env, args: readonly string[]): Env =>
   args.some((arg) => MAKES.has(arg)) ? { GIT_TEMPLATE_DIR: TEMPLATE, ...env, LC_ALL: "C" } : { ...env, LC_ALL: "C" };
 
 let inputs = 0;
+/** Removed by the reaper of the next run, as Vitest ends a worker by a signal: no exit event comes. */
+const INPUTS = tmpRoot("git-stdin");
 /** The input files no git reads now: written again rather than made anew. */
 const free: string[] = [];
-process.once("exit", () => free.forEach((path) => rmSync(path, { force: true })));
 
 /** A git's stdin: a file, as on macOS a child may never be told the end of a pipe spawnSync writes
  *  (nodejs/node#67280); `end` is to be called once git has ended. */
@@ -81,7 +82,8 @@ function stdinOf(input: string | Buffer | undefined): { stdin: number | "ignore"
   if (!input) {
     return { stdin: "ignore", end: () => {} };
   }
-  const path = free.pop() ?? tmpRoot(`git-stdin${inputs++}`);
+  const path = free.pop() ?? join(INPUTS, String(inputs++));
+  mkdirSync(INPUTS, { recursive: true });
   writeFileSync(path, input);
   const stdin = openSync(path, "r");
   return {

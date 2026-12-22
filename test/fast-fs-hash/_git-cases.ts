@@ -204,10 +204,10 @@ export class GitCases {
     return this.gitIn(dir, text, "hash-object", "-w", "--no-filters", "--stdin");
   }
 
-  /** Stores `texts` as blobs in one pack, no file for each, and gives their ids. */
-  public blobs(dir: string, texts: readonly (string | Buffer)[]): string[] {
+  /** Stores `texts` as blobs in one pack, no file for each, or `loose`, and gives their ids. */
+  public blobs(dir: string, texts: readonly (string | Buffer)[], loose = false): string[] {
     const parts = texts.flatMap((text, i) => [`blob\nmark :${i + 1}\n`, ...dataOf(text), `get-mark :${i + 1}\n`]);
-    return this.#imported(dir, parts);
+    return this.#imported(dir, parts, loose ? texts.length + 1 : 0);
   }
 
   /** Commits each of `states`, a work tree's files, in one pack and none of them on disk; the commits' ids. */
@@ -220,9 +220,9 @@ export class GitCases {
     return this.#imported(dir, parts);
   }
 
-  #imported(dir: string, parts: readonly (string | Buffer)[]): string[] {
+  #imported(dir: string, parts: readonly (string | Buffer)[], unpackLimit = 0): string[] {
     const input = Buffer.concat(parts.map((part) => Buffer.from(part)));
-    return this.gitIn(dir, input, "-c", "fastimport.unpackLimit=1", "fast-import", "--quiet").split("\n");
+    return this.gitIn(dir, input, "-c", `fastimport.unpackLimit=${unpackLimit}`, "fast-import", "--quiet").split("\n");
   }
 
   /** Puts `rows` on disk and in the index, with no stat git could trust, and commits the index. */

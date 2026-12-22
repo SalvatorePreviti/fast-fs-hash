@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -188,10 +189,6 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
 
   it("are none for a short id of several objects, but the one core.disambiguate asks for", async () => {
     const dir = cases.repo(FILES, ...init);
-    cases.blobs(
-      dir,
-      Array.from({ length: 2500 }, (_, i) => `${i}\n`),
-    );
     const commits = Array.from({ length: 500 }, (_, i) =>
       ["commit refs/heads/more", `committer a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
     );
@@ -200,11 +197,25 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     );
     writeFileSync(`${dir}/.git/stream`, commits.join("") + tags.join(""));
     cases.git(dir, "-c", "alias.import=!git fast-import --quiet <.git/stream", "import");
+    const objects = () => {
+      const listed = cases.git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)");
+      return listed.split("\n").map((line) => line.split(" "));
+    };
+    // Some ids are of a packed object and a loose one, which are listed apart: the blobs that share digits are loose
+    const packed = new Set(objects().map(([id]) => id!.slice(0, 4)));
+    const texts = Array.from({ length: 2500 }, (_, i) => `${i}\n`);
+    const hash = createHash.bind(undefined, cases.git(dir, "rev-parse", "--show-object-format"));
+    const shares = (text: string) =>
+      packed.has(hash().update(`blob ${text.length}\0${text}`).digest("hex").slice(0, 4));
+    expect(cases.blobs(dir, texts.filter(shares), true)).not.toEqual([""]);
+    cases.blobs(
+      dir,
+      texts.filter((text) => !shares(text)),
+    );
     const groups = new Map<string, string[]>();
-    const listed = cases.git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)");
-    for (const line of listed.split("\n")) {
-      const digits = line.slice(0, 4);
-      groups.set(digits, [...(groups.get(digits) ?? []), line.split(" ")[1]!]);
+    for (const [id, type] of objects()) {
+      const digits = id!.slice(0, 4);
+      groups.set(digits, [...(groups.get(digits) ?? []), type!]);
     }
     const shared = [...groups].filter(([, types]) => types.length > 1);
     const pairs = ["blob,commit", "blob,tag", "commit,tag"].map((pair) =>

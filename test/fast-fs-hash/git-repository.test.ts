@@ -1971,7 +1971,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
 
   it.each([
     ["status", (repository: GitRepository, dir: string) => repository.statusSync([`${dir}/f.txt`]), 20_000 * 24],
-    ["isIgnored", (repository: GitRepository, dir: string) => repository.isIgnoredSync(folderPaths(dir)), FOLDERS * 41],
+    ["isIgnored", (repository: GitRepository, dir: string) => repository.isIgnoredSync(folderPaths(dir)), SLACK + 1],
   ] as const)("keeps what a %s() under way across dispose() holds told until it ends", async (name, keep, least) => {
     const [dir] = folders();
     const blob = git(dir, "hash-object", "-w", "f.txt");
