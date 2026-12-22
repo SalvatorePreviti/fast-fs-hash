@@ -202,31 +202,35 @@ export class GitCases {
 
   /** {@link git} reading `input`. */
   public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
-    const answers = this.#answers(cwd);
-    const key = this.#question(answers, cwd, args, this.env, input?.toString("latin1"));
-    const known = answers?.get(key);
+    const kept = this.#keptAt(cwd, args, this.env, input?.toString("latin1"));
+    const known = kept?.answers.get(kept.key);
     const out = known?.out ?? runGit(cwd, args, { ...this.#run, input });
     if (known === undefined) {
-      answers?.set(key, { code: 0, out, said: "" });
+      kept?.answers.set(kept.key, { code: 0, out, said: "" });
     }
     return out.toString().trimEnd();
   }
 
-  /** All that sets a question to git apart from the others `answers` keeps, the config of the home too; "" for none. */
-  #question(
-    answers: Answers | undefined,
+  /** Where git's answer is kept: with all that sets the question apart from the others there, the config of the home
+   *  too. Undefined where the answer hangs on what no question holds. */
+  #keptAt(
     cwd: string,
     args: readonly string[],
     env: Env,
     input = "",
     about = "",
-  ): string {
-    if (answers === undefined) {
-      return "";
+  ): { readonly answers: Answers; readonly key: string } | undefined {
+    const answers = this.#answers(cwd);
+    if (
+      answers === undefined ||
+      // It reads the machine's own config
+      env["GIT_CONFIG_NOSYSTEM"] !== this.env["GIT_CONFIG_NOSYSTEM"] ||
+      env["GIT_ATTR_NOSYSTEM"] !== this.env["GIT_ATTR_NOSYSTEM"]
+    ) {
+      return undefined;
     }
     const own = Object.entries(env).filter(([name, value]) => value !== undefined && value !== this.env[name]);
     const gone = Object.keys(this.env).filter((name) => env[name] === undefined);
-    // The one place outside the fixture that git reads with no word of it in the question
     const home = `${this.#dir}/home`;
     const isEmpty = readdirSync(home).length === 0; // as nearly always, and a tenth of the cost of the look below it
     const config = (isEmpty ? [] : readdirSync(home, { recursive: true, withFileTypes: true })).map((entry) => {
@@ -234,17 +238,18 @@ export class GitCases {
       return [path, entry.isFile() ? readFileSync(path, "latin1") : entry.isSymbolicLink() && readlinkSync(path)];
     });
     const question = [config, cwd, args, own.sort(([a], [b]) => (a < b ? -1 : 1)), gone, input, about];
-    return answers.asKept(JSON.stringify(question)).replaceAll(this.#dir, "");
+    const key = answers.asKept(JSON.stringify(question)).replaceAll(home, "/home");
+    // One that names another file of this run, whose text it does not hold
+    return key.includes(this.#dir) ? undefined : { answers, key };
   }
 
   /** How git ends, asked in `cwd`, once for a fixture. */
   public askSync(cwd: string, args: readonly string[], env: Env = this.env, input?: string): GitEnd {
-    const answers = this.#answers(cwd);
-    const key = this.#question(answers, cwd, args, env, input);
-    const known = answers?.get(key);
+    const kept = this.#keptAt(cwd, args, env, input);
+    const known = kept?.answers.get(kept.key);
     const end = known ?? askGitSync(cwd, args, { env: { ...env, GIT_OPTIONAL_LOCKS: "0" }, input });
     if (known === undefined) {
-      answers?.set(key, end);
+      kept?.answers.set(kept.key, end);
     }
     return end;
   }
@@ -263,9 +268,8 @@ export class GitCases {
     input?: string,
     by?: { readonly dir: string; readonly untracked: boolean },
   ): Promise<Buffer | null> {
-    const answers = this.#answers(cwd);
-    const key = this.#question(answers, cwd, args, env, input, by && JSON.stringify(by));
-    let end = answers?.get(key);
+    const kept = this.#keptAt(cwd, args, env, input, by && JSON.stringify(by));
+    let end = kept?.answers.get(kept.key);
     if (end === undefined) {
       const copy = by && (await this.#copied(by.dir, env, by.untracked));
       const own = { ...env, ...(copy === undefined ? {} : { GIT_INDEX_FILE: copy }), GIT_OPTIONAL_LOCKS: "0" };
@@ -273,7 +277,7 @@ export class GitCases {
       if (copy !== undefined && existsSync(copy)) {
         this.#copies.push(copy);
       }
-      answers?.set(key, end);
+      kept?.answers.set(kept.key, end);
     }
     const { code, out, said } = end;
     if (code === 0 || code === 1) {

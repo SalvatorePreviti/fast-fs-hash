@@ -1,8 +1,20 @@
 /** Tests: the fixtures kept between runs, which no row may change (_kept.ts). */
 
-import { chmodSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 
 import { KeptFixtures, madeIn } from "./_kept";
@@ -154,6 +166,63 @@ it("keeps what git said in a copy for the copies of later runs, by the state it 
   });
   await expect(changing).rejects.toThrow("A copy was changed while git's answers in it were kept");
   expect(await asked(new KeptFixtures(FILE, STORE), "three")).toBeUndefined();
+});
+
+it.each([
+  ["a helper", 'import { a } from "./_a";\n', "_a.ts"],
+  ["a helper of a helper", 'import { b } from "./_b";\n', "_a.ts"],
+  ["a module in another folder, all on lines of their own", 'import {\n  a,\n} from "./in/a.mjs";\n', "in/a.mjs"],
+  ["a module imported as the test runs", 'const { a } = await import("./in/a.mjs");\n', "in/a.mjs"],
+  ["a module for its effects", 'import "./in/a.mjs";\n', "in/a.mjs"],
+])("shares no fixture between two texts of %s", (_title, text, name) => {
+  mkdirSync(join(ROOT, "in"), { recursive: true });
+  writeFileSync(join(ROOT, "_b.ts"), 'export { a as b } from "./_a";\n');
+  writeFileSync(FILE, text);
+  const paths = ["1", "2", "1"].map((value) => {
+    writeFileSync(join(ROOT, name), `export const a = ${value};\n`);
+    return taken(new KeptFixtures(FILE, STORE), value);
+  });
+  expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(["1", "2", "1"]);
+  expect(paths[2]).toBe(paths[0]);
+});
+
+it("refuses a test file whose import it cannot follow", () => {
+  writeFileSync(FILE, 'import { a } from "./none";\n');
+  expect(() => new KeptFixtures(FILE, STORE)).toThrow("No file a kept fixture may be made by: ./none");
+  writeFileSync(FILE, "5");
+});
+
+it("refuses a fixture whose build asks GitRepository, which later answers as ever", () => {
+  const run = new KeptFixtures(FILE, STORE);
+  const repository = new GitRepository({ root: ROOT });
+  const ask = () => repository.statusSync([ROOT]);
+  const before = ask();
+  expect(() => run.take("product", false, ask)).toThrow("A kept fixture's build calls GitRepository.statusSync");
+  expect(ask()).toEqual(before);
+});
+
+it.skipIf(process.platform === "win32")("copies a fixture with its links, its modes and its times", () => {
+  const run = new KeptFixtures(FILE, STORE);
+  const kept = run.take("all kinds", false, () => {
+    const dir = `${madeIn("")}/d`;
+    mkdirSync(`${dir}/in`, { recursive: true });
+    writeFileSync(`${dir}/in/file`, "text");
+    symlinkSync("in", `${dir}/link`);
+    chmodSync(`${dir}/in/file`, 0o755);
+    chmodSync(`${dir}/in`, 0o500);
+    lutimesSync(`${dir}/link`, 1e9, 1e9);
+    [`${dir}/in/file`, `${dir}/in`, dir].forEach((path, i) => utimesSync(path, 1e9, 1e9 + i));
+    return dir;
+  });
+  const copy = run.copy(kept, `${ROOT.replaceAll("\\", "/")}/all-`);
+  const told = (dir: string) =>
+    ["", "/in", "/in/file", "/link"].map((name) => {
+      const { mode, size, mtimeMs } = lstatSync(dir + name);
+      return [name, mode, name === "/in/file" && size, mtimeMs];
+    });
+  expect(told(copy)).toEqual(told(kept));
+  expect([readlinkSync(`${copy}/link`), readFileSync(`${copy}/link/file`, "utf8")]).toEqual(["in", "text"]);
+  [kept, copy].forEach((dir) => chmodSync(`${dir}/in`, 0o755)); // for the folders to be removed
 });
 
 it("refuses a fixture whose value holds the environment, which its record would give to every run", () => {

@@ -2,7 +2,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants, mkdirSync, openSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, mkdirSync, openSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { GIT_TEMPLATE, tmpRoot } from "./_tmp-root";
@@ -49,6 +49,16 @@ const GIT =
         ?.split(delimiter)
         .map((folder) => join(folder, "git"))
         .find(isProgram) ?? "git");
+
+/** The git the tests start, by its file: two may say one version. */
+export function gitProgram(): string {
+  try {
+    const { size, mtimeMs } = statSync(GIT);
+    return `${realpathSync(GIT)} ${size} ${mtimeMs}`;
+  } catch {
+    return GIT; // on Windows a name alone
+  }
+}
 
 /** What to start for `git` in `env`, the git of another PATH being looked for there. */
 const gitOf = (env: Env): string => (env["PATH"] === process.env["PATH"] ? GIT : "git");

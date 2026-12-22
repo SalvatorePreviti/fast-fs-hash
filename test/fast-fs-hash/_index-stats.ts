@@ -66,6 +66,8 @@ function ownStat(index: Buffer, at: number, from: BigIntStats | undefined, to: B
   };
   own(0, changedAt(from) / SECOND, changedAt(to) / SECOND);
   own(4, changedAt(from) % SECOND, changedAt(to) % SECOND);
+  own(8, from.mtimeNs / SECOND, to.mtimeNs / SECOND); // a copy's may be some nanoseconds off
+  own(12, from.mtimeNs % SECOND, to.mtimeNs % SECOND);
   own(16, from.dev, to.dev);
   own(20, from.ino, to.ino);
 }

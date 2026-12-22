@@ -3,24 +3,30 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import {
+  chmodSync,
+  constants,
+  copyFileSync,
   existsSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
-import { cloneTreeSync } from "fast-fs-hash";
+import { GitRepository } from "fast-fs-hash";
 import { afterEach, TestRunner } from "vite-plus/test";
 
 import { GIT_VERSION } from "./_git-version";
 import { ownIndex } from "./_index-stats";
 import type { GitEnd } from "./_run-git";
+import { gitProgram } from "./_run-git";
 import { KEPT, TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
 type Entry = readonly [name: string, state: string];
@@ -37,6 +43,10 @@ const sha = (parts: readonly (string | Buffer)[]): string => {
   parts.forEach((part) => hash.update(part).update("\0"));
   return hash.digest("hex").slice(0, 20);
 };
+
+/** What git dates anew where it changes nothing: the objects' folder, by a folder of its own there while it runs, and
+ *  a shared index it reads. */
+const DATED = /(^|[\\/])(objects|sharedindex\.[0-9a-f]+)$/;
 
 /** All below `root`, itself too, by what changes with it: a folder's time tells a file made there and removed. */
 function entriesOf(root: string): Entry[] {
@@ -55,12 +65,15 @@ function entriesOf(root: string): Entry[] {
       continue;
     }
     const isFolder = stat.isDirectory();
-    entries.push([name, `${stat.mode} ${isFolder ? "" : stat.size} ${stat.mtimeMs}`]);
+    const time = DATED.test(name) ? "" : stat.mtimeMs;
+    entries.push([name, `${stat.mode} ${isFolder ? "" : stat.size} ${time}`]);
     if (isFolder) {
       try {
-        for (const child of readdirSync(path)) {
-          names.push(join(name, child));
-        }
+        names.push(
+          ...readdirSync(path)
+            .filter((child) => !child.startsWith("tmp_objdir-"))
+            .map((child) => join(name, child)),
+        );
       } catch {
         // one a fixture closed
       }
@@ -162,12 +175,32 @@ export class Answers {
   }
 }
 
+/** Copies the file, link or folder `from`, its mode and its times too, by Node alone: what the code under test made of
+ *  a fixture, a fault in it too, would be kept for every other version of that code. */
+function copyTree(from: string, to: string): void {
+  const stat = lstatSync(from, { bigint: true });
+  if (stat.isDirectory()) {
+    mkdirSync(to);
+    for (const name of readdirSync(from)) {
+      copyTree(`${from}/${name}`, `${to}/${name}`);
+    }
+    chmodSync(to, Number(stat.mode) & 0o7777);
+  } else if (stat.isSymbolicLink()) {
+    symlinkSync(readlinkSync(from), to);
+  } else {
+    copyFileSync(from, to, constants.COPYFILE_FICLONE);
+  }
+  if (lstatSync(to, { bigint: true }).mtimeNs !== stat.mtimeNs) {
+    lutimesSync(to, Number(stat.atimeNs) / 1e9, Number(stat.mtimeNs) / 1e9); // a clone has it to the nanosecond
+  }
+}
+
 /** Copies all in the folder `from` to where `to` takes the place of its path and "/": the index of a repository is told
  *  the files are its own, and a file that names `from` names the copy. */
 function copyAll(from: string, to: string): void {
   const moved = (text: string) => text.replaceAll(`${from}/`, to);
   for (const name of readdirSync(from)) {
-    cloneTreeSync(`${from}/${name}`, to + name);
+    copyTree(`${from}/${name}`, to + name);
   }
   for (const [name] of entriesOf(from)) {
     const path = `${from}/${name.replaceAll("\\", "/")}`;
@@ -182,8 +215,61 @@ function copyAll(from: string, to: string): void {
   }
 }
 
+const PRODUCT = resolve(import.meta.dirname, "../../packages") + sep;
+
+/** The file `path` and all it reaches by its relative imports, but for the product: what a build may be made by. */
+function sourcesOf(path: string): Set<string> {
+  const sources = new Set([path]);
+  for (const source of sources) {
+    const text = readFileSync(source, "utf8");
+    for (const [, name] of text.matchAll(/(?:^(?:import|export|\} from)\b[^"'\n]*|\bimport\()["'](\.[^"']+)["']/gm)) {
+      const at = resolve(dirname(source), name!);
+      const found = [at, `${at}.ts`].find((each) => existsSync(each));
+      if (at.startsWith(PRODUCT)) {
+        continue; // no build may call it: see #built
+      }
+      if (found === undefined) {
+        throw new Error(`No file a kept fixture may be made by: ${name} of ${source}`);
+      }
+      sources.add(found); // read in its turn, as a set gives what is added
+    }
+  }
+  return sources;
+}
+
+/** What a build may see of this process and machine beside the sources, on which what git makes and says may hang. */
+const surroundings = (): string =>
+  JSON.stringify([
+    GIT_VERSION,
+    gitProgram(),
+    process.umask(),
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
+    Object.entries(process.env)
+      .filter(([name]) => name.startsWith("GIT_"))
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  ]);
+
+const METHODS = Object.entries(Object.getOwnPropertyDescriptors(GitRepository.prototype)).filter(
+  ([name, { value }]) => name !== "constructor" && typeof value === "function",
+);
+
+/** Runs `build` with no method of GitRepository to call: a fixture that code had a part in would outlive that code. */
+function withoutProduct<T>(build: () => T): T {
+  for (const [name, method] of METHODS) {
+    const value = (): never => {
+      throw new Error(`A kept fixture's build calls GitRepository.${name}`);
+    };
+    Object.defineProperty(GitRepository.prototype, name, { ...method, value });
+  }
+  try {
+    return build();
+  } finally {
+    METHODS.forEach(([name, method]) => Object.defineProperty(GitRepository.prototype, name, method));
+  }
+}
+
 /** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file and of the
- *  helpers it reaches by its imports, and by git's version, so what made it is always what would make it now, and by
+ *  helpers it reaches by its imports, by {@link surroundings}, so what made it is always what would make it now, and by
  *  the half day it was made in. */
 export class KeptFixtures {
   readonly #set: string;
@@ -196,18 +282,13 @@ export class KeptFixtures {
 
   public constructor(file: string, store = KEPT) {
     const source = file.replace(/\?.*$/, "");
-    const sources = new Set([source, import.meta.filename]);
-    for (const path of sources) {
-      for (const [, helper] of readFileSync(path, "utf8").matchAll(/ from "\.\/(_[\w-]+)"/g)) {
-        sources.add(join(import.meta.dirname, `${helper}.ts`)); // read in its turn, as a set gives what is added
-      }
-    }
+    const sources = new Set([...sourcesOf(source), ...sourcesOf(import.meta.filename)]);
     this.#own = tmpRoot(basename(source, ".test.ts"));
     // None is read for a day, past which git writes to a linked work tree's folder again, and _reap-tmp.ts removes it
     const halfDay = String(Math.floor(Date.now() / 43_200_000));
     this.#set = join(
       store,
-      sha([halfDay, GIT_VERSION, ...Array.from(sources, (path) => readFileSync(path))]),
+      sha([halfDay, surroundings(), ...Array.from(sources, (path) => readFileSync(path))]),
     ).replaceAll("\\", "/");
     mkdirSync(this.#set, { recursive: true });
   }
@@ -309,6 +390,7 @@ export class KeptFixtures {
 
   /** Throws where one in use is not as it was built, which is built anew at its next use. */
   public check(): void {
+    const changes: string[] = [];
     for (const [record, { fixture, isShared }] of this.#used) {
       const change = changeOf(fixture);
       if (change !== null || !isShared) {
@@ -316,8 +398,12 @@ export class KeptFixtures {
       }
       if (change !== null) {
         rmSync(record, { force: true });
-        throw new Error(`A kept fixture was changed, by this row or one beside it: ${change}`);
+        changes.push(change);
       }
+    }
+    if (changes.length > 0) {
+      this.#answers.clear();
+      throw new Error(`A kept fixture was changed, by this row or one beside it: ${changes.join("\n")}`);
     }
     this.#answers.forEach((answers) => answers.save());
     this.#answers.clear();
@@ -331,7 +417,7 @@ export class KeptFixtures {
     building = root;
     let value: T;
     try {
-      value = build();
+      value = withoutProduct(build);
     } finally {
       building = undefined;
     }
