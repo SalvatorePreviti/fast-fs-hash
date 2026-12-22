@@ -345,8 +345,8 @@ export interface GitDiffFile {
   readonly newMode: number;
   /** Git shows no lines of a side, taking it for binary. With a `T`, the other side may have a hunk. */
   readonly binary: boolean;
-  /** None where no line changed (the mode or the name alone, an empty file), for a binary file or an unmerged one. With a `T`, the old file's,
-   *  deleted, then the new one's, added. */
+  /** None where no line changed (the mode or the name alone, an empty file), for a binary file or an unmerged one.
+   *  With a `T`, the old file's, deleted, then the new one's, added. */
   readonly hunks: readonly GitDiffHunk[];
   /** Where it is in {@link GitDiffRecords.text}, from its `diff --git` line on, a `T`'s two parts together, or its
    *  `* Unmerged path` line; 0 and 0 with no text. */
