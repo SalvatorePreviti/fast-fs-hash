@@ -1,7 +1,7 @@
 import { mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases, INDEX } from "./_git-cases";
 import { gitIs } from "./_git-version";
@@ -78,106 +78,219 @@ async function expectAll(
 }
 
 describe("pathspecs of GitRepository.changes and diff", () => {
-  it("are read and matched as git does, in every form", async () => {
-    const made = tree();
-    const snaps = ["a/b/h.snap", "src/sub/deep/z.snap"];
-    const sorted = [...NAMES].sort();
-    const without = (...names: string[]) => sorted.filter((name) => !names.includes(name));
-    const told: [pathspecs: string[], names: readonly string[]][] = [
-      [[], sorted],
-      [["."], sorted],
-      [[":"], sorted],
-      [[":/"], sorted],
-      [[":(glob)"], sorted],
-      [[":()a/b"], ["a/b/g.ts", "a/b/h.snap"]],
-      [[".", ":(glob,exclude)**/*.snap"], without(...snaps)],
-      [
-        [":(glob,exclude)**/*.snap", ":(top,glob,exclude)**/yarn.lock"],
-        without(...snaps, "yarn.lock", "pkg/yarn.lock"),
-      ],
-      [[":(glob)**/*.ts"], ["a/b/g.ts", "a/f.ts", "src/x.ts"]],
-      [[":(glob)*.ts"], []],
-      [["*.ts"], ["a/b/g.ts", "a/f.ts", "src/x.ts"]],
-      [["src/*.snap"], ["src/sub/deep/z.snap"]],
-      [[":(glob)src/*.snap"], []],
-      [[":(glob)a/**"], ["a/b/g.ts", "a/b/h.snap", "a/f.ts"]],
-      [[":(glob)a**/g.ts"], ["a/b/g.ts"]],
-      [[":(glob)*/*/?.ts"], ["a/b/g.ts"]],
-      [[":(glob)a[/]f.ts"], []],
-      [["a[/]f.ts"], ["a/f.ts"]],
-      [[":(literal)*.ts"], []],
-      [[":(icase)README"], ["Readme"]],
-      [
-        [":(icase,glob)**/*.TS", ":(icase)YARN*"],
-        ["a/b/g.ts", "a/f.ts", "src/x.ts", "yarn.lock"],
-      ],
-      [[":!a", ":^src/"], without("a/b/g.ts", "a/b/h.snap", "a/f.ts", "src/x.ts", "src/sub/deep/z.snap")],
-      [[":!!/:a"], without("a/b/g.ts", "a/b/h.snap", "a/f.ts")],
-      [["a", "a", ":!a/b"], ["a/f.ts"]],
-      [["a", ":!a"], []],
-      [[":!"], []],
-      [["a/"], ["a/b/g.ts", "a/b/h.snap", "a/f.ts"]],
-      [["a/f.ts/"], []],
-      [["*.ts/"], []],
-      [
-        ["a/../src/./x.ts", "a//f.ts"],
-        ["a/f.ts", "src/x.ts"],
-      ],
-      [["a/..", "*.ts"], sorted],
-      [[":(top)a//f.ts"], []],
-      [[":(top)./a"], []],
-      [[":(top)../a"], []],
-      [[":(prefix:2)a/f.ts"], ["a/f.ts"]],
-      [[":(prefix:0,icase)A/F.TS"], ["a/f.ts"]],
-      [
-        [":(prefix:-1)a//f.ts", ":(prefix:)a-b"],
-        ["a-b", "a/f.ts"],
-      ],
-      [["[[:upper:]]*"], ["Readme"]],
-      [["[[:bad:]]*", "a["], []],
-      [["*.d"], ["top.d"]],
-    ];
-    await Promise.all(
-      told.map(async ([pathspecs, names]) => {
-        expect(await expectAll(made, pathspecs), pathspecs.join(" ")).toEqual(names);
-      }),
-    );
-  });
+  describe("over one work tree", () => {
+    let made: { dir: string; from: string };
 
-  it("have git status open an untracked folder or tell it as one entry, as each matches it", async () => {
-    const made = tree();
-    await Promise.all(
-      [
-        ["new"],
-        ["new/"],
-        ["new/*"],
-        [":(glob)new/*"],
-        ["new/*/c*"],
-        ["new*"],
-        ["*.d"],
-        [".", "new/a*"],
-        ["new", "new/b*"],
-        ["n*", "new/b*"],
-        [":!new/a*"],
-        [".", "new/[[:bad:]]"],
-        [":(literal)a/..", "ne[w]/x/*"],
-        ["only", ":!*.snap"],
-        ["only/*", ":!only/y"],
-        ["new/deep/c.snap"],
-        ["a/i.log", "*.log"],
-        [":(glob)**/", ":!*[!a-z]"],
-        ["*[!a-z]"],
-      ].map(async (pathspecs) => {
-        await expectAll(made, pathspecs);
-      }),
-    );
-    const of = (pathspecs: string[]) => cases.expectChanges(made.dir, undefined, { pathspecs });
-    expect(await of(["new", "new/b*"])).toEqual([
-      "?? new/a.ts",
-      "?? new/b.snap",
-      "?? new/deep/c.snap",
-      "?? new/nest3/",
-    ]);
+    beforeAll(() => {
+      made = tree();
+    });
+
+    it("are read and matched as git does, in every form", async () => {
+      const snaps = ["a/b/h.snap", "src/sub/deep/z.snap"];
+      const sorted = [...NAMES].sort();
+      const without = (...names: string[]) => sorted.filter((name) => !names.includes(name));
+      const told: [pathspecs: string[], names: readonly string[]][] = [
+        [[], sorted],
+        [["."], sorted],
+        [[":"], sorted],
+        [[":/"], sorted],
+        [[":(glob)"], sorted],
+        [[":()a/b"], ["a/b/g.ts", "a/b/h.snap"]],
+        [[".", ":(glob,exclude)**/*.snap"], without(...snaps)],
+        [
+          [":(glob,exclude)**/*.snap", ":(top,glob,exclude)**/yarn.lock"],
+          without(...snaps, "yarn.lock", "pkg/yarn.lock"),
+        ],
+        [[":(glob)**/*.ts"], ["a/b/g.ts", "a/f.ts", "src/x.ts"]],
+        [[":(glob)*.ts"], []],
+        [["*.ts"], ["a/b/g.ts", "a/f.ts", "src/x.ts"]],
+        [["src/*.snap"], ["src/sub/deep/z.snap"]],
+        [[":(glob)src/*.snap"], []],
+        [[":(glob)a/**"], ["a/b/g.ts", "a/b/h.snap", "a/f.ts"]],
+        [[":(glob)a**/g.ts"], ["a/b/g.ts"]],
+        [[":(glob)*/*/?.ts"], ["a/b/g.ts"]],
+        [[":(glob)a[/]f.ts"], []],
+        [["a[/]f.ts"], ["a/f.ts"]],
+        [[":(literal)*.ts"], []],
+        [[":(icase)README"], ["Readme"]],
+        [
+          [":(icase,glob)**/*.TS", ":(icase)YARN*"],
+          ["a/b/g.ts", "a/f.ts", "src/x.ts", "yarn.lock"],
+        ],
+        [[":!a", ":^src/"], without("a/b/g.ts", "a/b/h.snap", "a/f.ts", "src/x.ts", "src/sub/deep/z.snap")],
+        [[":!!/:a"], without("a/b/g.ts", "a/b/h.snap", "a/f.ts")],
+        [["a", "a", ":!a/b"], ["a/f.ts"]],
+        [["a", ":!a"], []],
+        [[":!"], []],
+        [["a/"], ["a/b/g.ts", "a/b/h.snap", "a/f.ts"]],
+        [["a/f.ts/"], []],
+        [["*.ts/"], []],
+        [
+          ["a/../src/./x.ts", "a//f.ts"],
+          ["a/f.ts", "src/x.ts"],
+        ],
+        [["a/..", "*.ts"], sorted],
+        [[":(top)a//f.ts"], []],
+        [[":(top)./a"], []],
+        [[":(top)../a"], []],
+        [[":(prefix:2)a/f.ts"], ["a/f.ts"]],
+        [[":(prefix:0,icase)A/F.TS"], ["a/f.ts"]],
+        [
+          [":(prefix:-1)a//f.ts", ":(prefix:)a-b"],
+          ["a-b", "a/f.ts"],
+        ],
+        [["[[:upper:]]*"], ["Readme"]],
+        [["[[:bad:]]*", "a["], []],
+        [["*.d"], ["top.d"]],
+      ];
+      await Promise.all(
+        told.map(async ([pathspecs, names]) => {
+          expect(await expectAll(made, pathspecs), pathspecs.join(" ")).toEqual(names);
+        }),
+      );
+    });
+
+    it("have git status open an untracked folder or tell it as one entry, as each matches it", async () => {
+      await Promise.all(
+        [
+          ["new"],
+          ["new/"],
+          ["new/*"],
+          [":(glob)new/*"],
+          ["new/*/c*"],
+          ["new*"],
+          ["*.d"],
+          [".", "new/a*"],
+          ["new", "new/b*"],
+          ["n*", "new/b*"],
+          [":!new/a*"],
+          [".", "new/[[:bad:]]"],
+          [":(literal)a/..", "ne[w]/x/*"],
+          ["only", ":!*.snap"],
+          ["only/*", ":!only/y"],
+          ["new/deep/c.snap"],
+          ["a/i.log", "*.log"],
+          [":(glob)**/", ":!*[!a-z]"],
+          ["*[!a-z]"],
+        ].map(async (pathspecs) => {
+          await expectAll(made, pathspecs);
+        }),
+      );
+      const of = (pathspecs: string[]) => cases.expectChanges(made.dir, undefined, { pathspecs });
+      expect(await of(["new", "new/b*"])).toEqual([
+        "?? new/a.ts",
+        "?? new/b.snap",
+        "?? new/deep/c.snap",
+        "?? new/nest3/",
+      ]);
+    });
+
+    it("take a submodule, or a repository of its own, by its name alone, with and without a slash", async () => {
+      await Promise.all(
+        ["sub", "nest", "new/nest3"].map(async (name) => {
+          const last = name.slice(-3);
+          await Promise.all(
+            [name, `${name}/`, `${name}/f`, `*${last}`, `*${last}/`, `*${last}*`, `${name}/*`].map(async (asked) => {
+              await expectAll(made, [asked]);
+              await expectAll(made, [`:!${asked}`]);
+            }),
+          );
+        }),
+      );
+    });
+
+    it("are refused where git fails, and for what is not covered", async () => {
+      const bad = [
+        [""],
+        ["a", ""],
+        [".."],
+        ["a/../../x"],
+        ["a", ":!../x"],
+        ["/nowhere"],
+        [`${made.dir}x`],
+        [":(glob,literal)a"],
+        [":(bad)a"],
+        [":(TOP)a"],
+        [":( top)a"],
+        [":(top"],
+        [":(top\\,glob)a"],
+        [":(prefix:x)a"],
+        [":(attr:)a"],
+        ...Array.from("\"#%&',-;<=>@_`~", (mark) => [`:${mark}a`]),
+      ];
+      const repository = cases.repository(made.dir);
+      for (const pathspecs of bad) {
+        expect(await expectAll(made, pathspecs), pathspecs.join()).toEqual([]);
+        expect(cases.failure).not.toBe("");
+        expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
+      }
+      for (const pathspecs of [[":(prefix:2)*/f.ts"], [":(prefix:2,icase)a/F.TS"], ["a\0"]]) {
+        expect([repository.diffSync({ pathspecs }), repository.changesSync({ pathspecs })]).toEqual([null, null]);
+        expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
+      }
+    });
+
+    it("that git leaves with an empty part end git status alone, where a folder lies on their way", async () => {
+      await Promise.all(
+        [[":(top)a//b"], [":(top)new//a.ts"], [":(top)gone//b"], [":(top)/"], [":(top)/a/f"], [":/a/./nd/q.ts"]].map(
+          async (pathspecs) => {
+            await expectAll(made, pathspecs);
+          },
+        ),
+      );
+      const repository = cases.repository(made.dir);
+      // git lists nothing for the second: null all the same, as for any of which `a` is there
+      for (const pathspecs of [[":(top)a//b"], [":(top)a//gone"]]) {
+        expect(repository.changesSync({ pathspecs })).toBeNull();
+      }
+      expect(repository.changesSync({ pathspecs: [":(top)a//b"], untracked: "no" })?.toString()).toBe("");
+      expect(repository.diffSync({ pathspecs: [":(top)a//b"] })?.toString()).toBe("");
+    });
+
+    it("are read as GIT_*_PATHSPECS have git read them", async () => {
+      const rows: [env: Record<string, string>, names: readonly string[]][] = [
+        [{ GIT_LITERAL_PATHSPECS: "1" }, []],
+        [{ GIT_LITERAL_PATHSPECS: "0", GIT_GLOB_PATHSPECS: "" }, ["a/b/g.ts", "a/f.ts", "src/x.ts"]],
+        [{ GIT_GLOB_PATHSPECS: "yes" }, []],
+        [{ GIT_NOGLOB_PATHSPECS: "on" }, []],
+        [{ GIT_ICASE_PATHSPECS: "1" }, ["a/b/g.ts", "a/f.ts", "src/x.ts"]],
+        [{ GIT_ICASE_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" }, []],
+        [{ GIT_LITERAL_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" }, []],
+        [{ GIT_GLOB_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" }, []],
+        [{ GIT_LITERAL_PATHSPECS: "1", GIT_ICASE_PATHSPECS: "1" }, []],
+        [{ GIT_LITERAL_PATHSPECS: "1", GIT_GLOB_PATHSPECS: "1" }, []],
+        [{ GIT_ICASE_PATHSPECS: "bad" }, []],
+      ];
+      await Promise.all(
+        rows.map(async ([set, names]) => {
+          const env = { ...cases.env, ...set };
+          expect(await expectAll(made, ["*.ts"], env), JSON.stringify(set)).toEqual(names);
+          await Promise.all(
+            [["A"], [":(glob)**/*.ts"], [":(literal)a"], [":!A"], ["./a/../src"], []].map(async (pathspecs) => {
+              await expectAll(made, pathspecs, env);
+            }),
+          );
+        }),
+      );
+    });
+
+    it("lead to the work tree from anywhere, by an absolute path", async () => {
+      symlinkSync(made.dir, `${made.dir}-by`, "junction");
+      symlinkSync(`${made.dir}/a`, `${made.dir}-in`, "junction");
+      await Promise.all(
+        [made.dir, `${made.dir}-by`, `${made.dir}/a/../`].map(async (top) => {
+          expect(await expectAll(made, [`${top}/a/b/`, `:(glob)${top}/*/x.ts`])).toEqual([
+            "a/b/g.ts",
+            "a/b/h.snap",
+            "src/x.ts",
+          ]);
+        }),
+      );
+      expect(await expectAll(made, [made.dir])).toEqual([...NAMES].sort());
+      expect(await expectAll(made, [`:(top)${made.dir}/a`])).toEqual([]);
+      expect(await expectAll(made, [`${made.dir}-in/f.ts`])).toEqual([]);
+      expect(cases.failure).not.toBe("");
+    });
   });
 
   it("have git status look for untracked files beside a folder gone that they do not ask for", async () => {
@@ -240,21 +353,6 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     );
   });
 
-  it("take a submodule, or a repository of its own, by its name alone, with and without a slash", async () => {
-    const made = tree();
-    await Promise.all(
-      ["sub", "nest", "new/nest3"].map(async (name) => {
-        const last = name.slice(-3);
-        await Promise.all(
-          [name, `${name}/`, `${name}/f`, `*${last}`, `*${last}/`, `*${last}*`, `${name}/*`].map(async (asked) => {
-            await expectAll(made, [asked]);
-            await expectAll(made, [`:!${asked}`]);
-          }),
-        );
-      }),
-    );
-  });
-
   it("take a submodule the index no longer has, or has as a file, as the index has it", async () => {
     const dir = changed(["x"]).dir;
     for (const name of ["gone", "file", "moved"]) {
@@ -305,38 +403,6 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     // git diff leaves out the tree's side too, git status only a pair by the index's
     expect(await cases.expectDiff(dir, options)).toBe("A\0file\0D\0gone\0M\0moved\0D\0x\0");
     expect(await cases.expectChanges(dir, undefined, { pathspecs: [":!file/"] })).toContain("T  file");
-  });
-
-  it("are refused where git fails, and for what is not covered", async () => {
-    const made = tree();
-    const bad = [
-      [""],
-      ["a", ""],
-      [".."],
-      ["a/../../x"],
-      ["a", ":!../x"],
-      ["/nowhere"],
-      [`${made.dir}x`],
-      [":(glob,literal)a"],
-      [":(bad)a"],
-      [":(TOP)a"],
-      [":( top)a"],
-      [":(top"],
-      [":(top\\,glob)a"],
-      [":(prefix:x)a"],
-      [":(attr:)a"],
-      ...Array.from("\"#%&',-;<=>@_`~", (mark) => [`:${mark}a`]),
-    ];
-    const repository = cases.repository(made.dir);
-    for (const pathspecs of bad) {
-      expect(await expectAll(made, pathspecs), pathspecs.join()).toEqual([]);
-      expect(cases.failure).not.toBe("");
-      expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
-    }
-    for (const pathspecs of [[":(prefix:2)*/f.ts"], [":(prefix:2,icase)a/F.TS"], ["a\0"]]) {
-      expect([repository.diffSync({ pathspecs }), repository.changesSync({ pathspecs })]).toEqual([null, null]);
-      expect([repository.trackedSync({ pathspecs }), repository.untrackedSync({ pathspecs })]).toEqual([null, null]);
-    }
   });
 
   it("of attributes have GitRepository.tracked list what git ls-files does", async () => {
@@ -539,71 +605,6 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     for (const untracked of ["all", "normal", "no"] as const) {
       expect(repository.changesSync({ pathspecs, untracked })).toBeNull();
     }
-  });
-
-  it("that git leaves with an empty part end git status alone, where a folder lies on their way", async () => {
-    const made = tree();
-    await Promise.all(
-      [[":(top)a//b"], [":(top)new//a.ts"], [":(top)gone//b"], [":(top)/"], [":(top)/a/f"], [":/a/./nd/q.ts"]].map(
-        async (pathspecs) => {
-          await expectAll(made, pathspecs);
-        },
-      ),
-    );
-    const repository = cases.repository(made.dir);
-    // git lists nothing for the second: null all the same, as for any of which `a` is there
-    for (const pathspecs of [[":(top)a//b"], [":(top)a//gone"]]) {
-      expect(repository.changesSync({ pathspecs })).toBeNull();
-    }
-    expect(repository.changesSync({ pathspecs: [":(top)a//b"], untracked: "no" })?.toString()).toBe("");
-    expect(repository.diffSync({ pathspecs: [":(top)a//b"] })?.toString()).toBe("");
-  });
-
-  it("are read as GIT_*_PATHSPECS have git read them", async () => {
-    const made = tree();
-    const rows: [env: Record<string, string>, names: readonly string[]][] = [
-      [{ GIT_LITERAL_PATHSPECS: "1" }, []],
-      [{ GIT_LITERAL_PATHSPECS: "0", GIT_GLOB_PATHSPECS: "" }, ["a/b/g.ts", "a/f.ts", "src/x.ts"]],
-      [{ GIT_GLOB_PATHSPECS: "yes" }, []],
-      [{ GIT_NOGLOB_PATHSPECS: "on" }, []],
-      [{ GIT_ICASE_PATHSPECS: "1" }, ["a/b/g.ts", "a/f.ts", "src/x.ts"]],
-      [{ GIT_ICASE_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" }, []],
-      [{ GIT_LITERAL_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" }, []],
-      [{ GIT_GLOB_PATHSPECS: "1", GIT_NOGLOB_PATHSPECS: "1" }, []],
-      [{ GIT_LITERAL_PATHSPECS: "1", GIT_ICASE_PATHSPECS: "1" }, []],
-      [{ GIT_LITERAL_PATHSPECS: "1", GIT_GLOB_PATHSPECS: "1" }, []],
-      [{ GIT_ICASE_PATHSPECS: "bad" }, []],
-    ];
-    await Promise.all(
-      rows.map(async ([set, names]) => {
-        const env = { ...cases.env, ...set };
-        expect(await expectAll(made, ["*.ts"], env), JSON.stringify(set)).toEqual(names);
-        await Promise.all(
-          [["A"], [":(glob)**/*.ts"], [":(literal)a"], [":!A"], ["./a/../src"], []].map(async (pathspecs) => {
-            await expectAll(made, pathspecs, env);
-          }),
-        );
-      }),
-    );
-  });
-
-  it("lead to the work tree from anywhere, by an absolute path", async () => {
-    const made = tree();
-    symlinkSync(made.dir, `${made.dir}-by`, "junction");
-    symlinkSync(`${made.dir}/a`, `${made.dir}-in`, "junction");
-    await Promise.all(
-      [made.dir, `${made.dir}-by`, `${made.dir}/a/../`].map(async (top) => {
-        expect(await expectAll(made, [`${top}/a/b/`, `:(glob)${top}/*/x.ts`])).toEqual([
-          "a/b/g.ts",
-          "a/b/h.snap",
-          "src/x.ts",
-        ]);
-      }),
-    );
-    expect(await expectAll(made, [made.dir])).toEqual([...NAMES].sort());
-    expect(await expectAll(made, [`:(top)${made.dir}/a`])).toEqual([]);
-    expect(await expectAll(made, [`${made.dir}-in/f.ts`])).toEqual([]);
-    expect(cases.failure).not.toBe("");
   });
 
   it("name an untracked folder as the disk finds it, in other letters or with its accents apart", async () => {
