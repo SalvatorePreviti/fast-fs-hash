@@ -185,6 +185,10 @@ export type GitUntrackedMode = "all" | "normal" | "no";
 export interface GitChangesOptions {
   /** Default `"normal"`, git's own: `status.showUntrackedFiles` changes nothing but by a value git refuses. */
   untracked?: GitUntrackedMode | undefined;
+  /** `--ignored=matching`: after the untracked files, `!! name` for each file and folder an ignore rule matches, a
+   *  folder as one entry (`!! dist/`), whether `untracked` is `"all"` or `"normal"`: one in an untracked folder too.
+   *  `null` with `"no"`, which git refuses. Default `false`. */
+  ignored?: boolean | undefined;
   /** Files and folders to compare, literal names from the work tree's top or absolute ones in it (`"packages/a"`,
    *  `/`-separated; `.`, `..` and empty parts taken off as git does). None (`[]`) compares nothing. Default
    *  everything. */

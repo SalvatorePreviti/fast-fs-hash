@@ -901,6 +901,7 @@ const dirty = changes && changes.length > 0; // null: ask git
 | `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                                                  |
 | `folders`   | everything | only these files and folders, literal names from the work tree's top or absolute ones in it, `.`, `..` and empty parts taken off as git does |
 | `pathspecs` | everything | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                                       |
+| `ignored`   | `false`    | `true`: also `!! ` entries, what an ignore rule matches, a folder as one, as `git status --ignored=matching`; not with `untracked: "no"`     |
 | `renames`   | `false`    | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it                                |
 
 An entry is two letters, a space, a name and a NUL. With `renames`, one whose letters have an `R` (renamed) or, under

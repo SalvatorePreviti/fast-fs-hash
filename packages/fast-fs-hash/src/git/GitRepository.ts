@@ -792,11 +792,12 @@ export class GitRepository {
   /**
    * What became of the work tree, byte for byte as `git status --porcelain -z --no-renames --untracked-files=normal`
    * prints it: for each path that changed two letters, `HEAD` against the index and the index against the work tree, a
-   * space, its name from the top and a NUL; then `?? ` before each untracked name. With `renames`, as without
-   * `--no-renames`: a renamed entry (`R  new`) is followed by its old name and a NUL, and a file renamed on disk alone
-   * is one once `git add --intent-to-add` tells git of it. A submodule counts as git has it, its own untracked files
-   * too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass
-   * over. `null` as {@link untracked} (but for `indexFile`), and where
+   * space, its name from the top and a NUL; then `?? ` before each untracked name, and with `ignored` `!! ` before
+   * each ignored one. With `renames`, as without `--no-renames`: a renamed entry (`R  new`) is followed by its old
+   * name and a NUL, and a file renamed on disk alone is one once `git add --intent-to-add` tells git of it. A
+   * submodule counts as git has it, its own untracked files too, but for what `diff.ignoreSubmodules`,
+   * `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass over. `null` as {@link untracked} (but for
+   * `indexFile`), and where
    * - {@link status} says `"unknown"` of a tracked file, but for one in a folder the user may not enter, which git
    *   status passes over, and one nothing converts of another length than the index recorded: that is ` M` whatever its
    *   content, as git status reads no such file (before git 2.98, none that is converted either);
@@ -811,6 +812,7 @@ export class GitRepository {
    *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by a `prefix:` that
    *   goes past its first wildcard or stands with `icase`, or by `attr:` as {@link tracked} does not cover;
+   * - `ignored` is asked with `untracked: "no"`, which git refuses;
    * - untracked files are asked for by a pathspec left with an empty part (`:(top)a//b`) and the folder before that
    *   part is there: git status fails of it, or lists nothing.
    *
@@ -1297,7 +1299,7 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const [folders, pathspecs] = askedOf(options);
-    return [untracked, folders, options?.renames ?? false, pathspecs];
+    return [untracked, folders, options?.renames ?? false, pathspecs, options?.ignored ?? false];
   }
 
   #diffArgs(method: DiffMethod, options: GitDiffRecordsOptions | undefined, format: number): NativeGitDiffArgs {

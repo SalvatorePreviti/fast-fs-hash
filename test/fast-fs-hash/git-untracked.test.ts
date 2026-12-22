@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { GitRepositoryOptions, GitUntrackedOptions } from "fast-fs-hash";
+import type { GitChangesOptions, GitRepositoryOptions, GitUntrackedOptions } from "fast-fs-hash";
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -130,6 +130,28 @@ describe("GitRepository.untracked", () => {
         .map((name, i) => (i % 2 === 0 ? name : `${name}/`)); // a file's, git matches nothing
       expect(folders.length).toBeGreaterThan(2);
       expect(split(answered(folders))).toEqual(listed(top, { ...set, folders }));
+    });
+
+    it("gives changes() the ignored entries git status has, beside the untracked ones", () => {
+      const pick = numbers(seed);
+      const some = () => Array.from({ length: 3 }, () => names[pick(names.length)]!);
+      const repository = new GitRepository({ root: top, env: ENV });
+      const asked: GitChangesOptions[] = [
+        {},
+        { folders: some() },
+        { folders: some() },
+        { pathspecs: some() },
+        { pathspecs: ["*.log"] },
+        { pathspecs: [":(glob)a/**", ":!*.log"] },
+      ];
+      for (const options of asked.flatMap((ask) => [ask, { ...ask, untracked: "all" as const }])) {
+        const { folders, pathspecs, untracked = "normal" } = options;
+        const literal = folders ? ["--literal-pathspecs"] : [];
+        const status = ["status", "--porcelain", "-z", "--no-renames", "--ignored=matching"];
+        const args = [...literal, ...status, `--untracked-files=${untracked}`, "--", ...(folders ?? pathspecs ?? [])];
+        const says = split(git(top, args));
+        expect(split(repository.changesSync({ ...options, ignored: true })), JSON.stringify(options)).toEqual(says);
+      }
     });
   });
 

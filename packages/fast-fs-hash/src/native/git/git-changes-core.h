@@ -48,6 +48,7 @@ namespace fast_fs_hash {
     std::vector<std::string> folders;  // names from the top
     std::vector<std::string> pathspecs;  // as GitDiffOptions'
     bool renames = false;  // those git status finds by the config, else none
+    bool ignored = false;  // what an ignore rule matches is told too
     /** A submodule's look where git looks inside only at the index's commit, in hex: at another, its HEAD alone is
      *  read. */
     std::string onlyAt;
@@ -170,6 +171,7 @@ namespace fast_fs_hash {
         .empty = false,
         .everything = options.everything,
         .folders = options.folders,
+        .matching = options.ignored,
         .added = tree != nullptr,
       },
       walk_(repository, others_, &pool) {}
@@ -257,11 +259,15 @@ namespace fast_fs_hash {
       for (; staged.letter != 0; staged.next()) {
         append_(out, staged.letter, ' ', staged.name, staged.source);
       }
-      for (std::string_view left = this->untracked_; !left.empty();) {
-        const std::string_view name = left.substr(0, left.find('\0'));
-        append_(out, '?', '?', name, {});
-        left.remove_prefix(name.size() + 1);
-      }
+      const auto others = [&out](std::string_view left, char letter) {
+        while (!left.empty()) {
+          const std::string_view name = left.substr(0, left.find('\0'));
+          append_(out, letter, letter, name, {});
+          left.remove_prefix(name.size() + 1);
+        }
+      };
+      others(this->untracked_, '?');
+      others(this->ignored_, '!');
     }
     GitFilterPrograms & programs() noexcept { return *this->programs_; }
     /** For one thread of a crew, and one crew at a time. */
@@ -277,7 +283,7 @@ namespace fast_fs_hash {
       switch (task.kind) {
         case Task::START: this->start_(); break;
         case Task::HEAD: told = this->head_(); break;
-        case Task::UNTRACKED: told = this->walk_.list(nullptr, this->untracked_); break;
+        case Task::UNTRACKED: told = this->walk_.list(nullptr, this->untracked_, &this->ignored_); break;
         case Task::FOLDERS: this->full_->ask(this->settings_().top, task.low, task.high); break;
         case Task::FILES: told = this->files_(this->judge_(thread), task.low, task.high); break;
       }
@@ -361,6 +367,9 @@ namespace fast_fs_hash {
 
     /** All that comes before the work tree: the settings, the index, HEAD's commit. */
     bool read_() {
+      if (this->options_.ignored && this->options_.untracked == GIT_UNTRACKED_NO) {
+        return false;  // git refuses the two together
+      }
       // git status goes to the top before it reads the config; git diff after
       const std::shared_ptr<const GitSettings> settings = this->forDiff_
         ? this->repository_.openDiffTree(GIT_DECIDES_DIFF)
@@ -722,6 +731,7 @@ namespace fast_fs_hash {
     GitDiffAnswer staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it, or
     GitDiffRecords records_;
     std::string untracked_;
+    std::string ignored_;  // what GitChangesOptions::ignored asks for
   };
 
   /** A submodule compared with its index entry: by its folder and, where that does not tell, by what git status started
@@ -872,7 +882,7 @@ namespace fast_fs_hash {
       }
       if (told && at->full_) {  // the untracked files that waited
         at->full_->settle();
-        told = at->walk_.list(&*at->full_, at->untracked_);
+        told = at->walk_.list(&*at->full_, at->untracked_, &at->ignored_);
       }
       told = told && at->ordered_();  // its own level gathered whole, the letters of its submodules told
       if (looks.empty()) {

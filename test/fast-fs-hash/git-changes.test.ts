@@ -309,6 +309,26 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
       expect(changed(dir, options)).toEqual(printed(dir, options));
     });
 
+    it("lists what an ignore rule matches after the untracked files, a folder as one", () => {
+      const status = ["status", "--porcelain", "-z", "--no-renames", "--ignored=matching"];
+      const ignored = [
+        "a.log",
+        "ignored/",
+        "new-ignored/a.log",
+        "new-ignored/ignored/",
+        "new-mixed/1/a.log",
+        "new/a.log",
+      ];
+      ignored.push("rules/below/a.log", "rules/below/a.tmp");
+      for (const untracked of ["all", "normal"] as const) {
+        const says = [...printed(dir, { untracked }).slice(0, -1), ...ignored.map((name) => `!! ${name}`), ""];
+        expect(lines(git(dir, [...status, `--untracked-files=${untracked}`]))).toEqual(says);
+        expect(changed(dir, { ignored: true, untracked })).toEqual(says);
+      }
+      expect(() => git(dir, [...status, "--untracked-files=no"])).toThrow("Unsupported combination");
+      expect(changed(dir, { ignored: true, untracked: "no" })).toBeNull();
+    });
+
     it("lists no untracked folder that holds no untracked file, and nothing for no folders", () => {
       const list = changed(dir);
       expect(list).toContain("?? new-mixed/");
