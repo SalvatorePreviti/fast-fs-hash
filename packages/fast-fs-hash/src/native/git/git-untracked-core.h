@@ -59,7 +59,16 @@ namespace fast_fs_hash {
     bool matching =
       false;  // told beside the others: what a rule matches, a folder as one (git status --ignored=matching)
     bool added = false;  // these match as git diff matches what git add --intent-to-add made of the files
+    bool indexed = false;  // with added: `folders` too, else as git add matches them
   };
+
+  class GitUntrackedIndex;
+
+  /** The letters git add gives the folder `last` of `above` (`/` at its end; empty: the top): those `index` has it in;
+   *  empty where it has none, and for a null one. */
+  inline std::string_view git_held_letters_(
+    const GitUntrackedIndex * index, std::string_view above, std::string_view last
+  );
 
   /** `name`, a file's or with a `/` at its end a folder's, composed as git reads it; false when it is no name from the
    *  top. */
@@ -307,15 +316,17 @@ namespace fast_fs_hash {
     }
 
     /** In place of a listing of `out.abs`, the folder `folder` above names asked (empty: the top): the entries git
-     *  goes by there, those leading to one and, with `ignored`, the folders starting as one does. */
-    void list(std::string_view folder, GitUntrackedListing & out) const {
+     *  goes by there, those leading to one and, with `ignored`, the folders starting as one does. `index`: the names
+     *  asked, and `folder`, are as git add into it would have them; null: as the disk has them. */
+    void list(std::string_view folder, GitUntrackedListing & out, const GitUntrackedIndex * index) const {
       out.clear();
       out.hasGit = out.hasGitignore = true;  // each is asked by its name
       std::string name(folder);
       name += folder.empty() ? "" : "/";
       const size_t base = name.size();
       const std::string in = out.abs + (out.abs.ends_with('/') ? "" : "/");
-      if (base < this->within_.size()) {
+      const bool onWay = base < this->within_.size();
+      if (onWay && index == nullptr) {
         git_list_way_(this->within_, base, out);
         return;
       }
@@ -324,6 +335,11 @@ namespace fast_fs_hash {
         std::erase_if(out.entries, [&](const GitUntrackedListing::Entry & entry) {
           name.resize(base);
           name.append(out.names, entry.name, entry.size);
+          if (entry.kind != GitEntryKind::FILE) {
+            const std::string_view all = name;
+            const std::string_view held = git_held_letters_(index, all.substr(0, base), all.substr(base));
+            name.replace(base, held.size(), held);
+          }
           return !this->takes_(name, entry.kind) &&
             !(this->ignored_ && entry.kind != GitEntryKind::FILE && this->starts_(name));
         });
@@ -332,7 +348,7 @@ namespace fast_fs_hash {
         listed();
         return;
       }
-      if (!out.opens()) {
+      if (!onWay && !out.opens()) {
         return;
       }
       GitNameComposer composer(this->precompose_);
@@ -340,7 +356,7 @@ namespace fast_fs_hash {
            it != this->names_.end() && it->starts_with(std::string_view(name).substr(0, base));) {
         name.assign(*it, 0, it->find('/', base));
         const std::string_view last = std::string_view(name).substr(base);
-        const GitEntryKind kind = this->spelled_(in + std::string(last), last, composer);
+        const GitEntryKind kind = this->spelled_(in + std::string(last), name, base, index, composer);
         if (kind == GitEntryKind::UNREADABLE) {
           listed();
           return;
@@ -387,21 +403,40 @@ namespace fast_fs_hash {
       });
     }
 
-    /** git_entry_kind_'s of `path`, `name` its last; GONE where the disk spells it otherwise, UNREADABLE where only the
-     *  listing of its folder tells. */
-    static GitEntryKind spelled_(const std::string & path, std::string_view name, GitNameComposer & composer) {
+    /** git_entry_kind_'s of `path`, `name` from the top and its last from `base` on; GONE where that is spelled
+     *  otherwise, by `index` where it has the folder, else by the disk; UNREADABLE where only the listing of its folder
+     *  tells. */
+    static GitEntryKind spelled_(
+      const std::string & path,
+      std::string_view name,
+      size_t base,
+      const GitUntrackedIndex * index,
+      GitNameComposer & composer
+    ) {
+      const std::string_view above = name.substr(0, base);
+      const std::string_view last = name.substr(base);
 #ifdef FSOPT_NOFOLLOW_ANY
       struct stat st{};
       std::string found;
       uint32_t names = 0;
       if (git_lstat_apple_(path.c_str(), st, found, names) == 0) {
-        return !composer.compose(found) ? GitEntryKind::UNREADABLE
-          : found != name               ? GitEntryKind::GONE
-                                        : git_mode_kind_(st.st_mode);
+        if (!composer.compose(found)) {
+          return GitEntryKind::UNREADABLE;
+        }
+        const GitEntryKind kind = git_mode_kind_(st.st_mode);
+        const std::string_view held =
+          kind == GitEntryKind::FOLDER ? git_held_letters_(index, above, found) : std::string_view();
+        return (held.empty() ? std::string_view(found) : held) == last ? kind : GitEntryKind::GONE;
       }
       return git_failed_kind_(errno) == GitEntryKind::GONE ? GitEntryKind::GONE : GitEntryKind::UNREADABLE;
 #else
       const GitEntryKind kind = git_entry_kind_(path);
+      if (kind == GitEntryKind::FOLDER || kind == GitEntryKind::JUNCTION) {
+        const std::string_view held = git_held_letters_(index, above, last);
+        if (!held.empty()) {
+          return held == last ? kind : GitEntryKind::GONE;
+        }
+      }
       return kind == GitEntryKind::GONE || (kind != GitEntryKind::DENIED && git_realpath_(path) == path)
         ? kind
         : GitEntryKind::UNREADABLE;
@@ -580,6 +615,18 @@ namespace fast_fs_hash {
     std::vector<Folder> folders_;
     std::vector<uint32_t> above_;  // each entry's folder
   };
+
+  inline std::string_view git_held_letters_(
+    const GitUntrackedIndex * index, std::string_view above, std::string_view last
+  ) {
+    if (index == nullptr) [[likely]] {
+      return {};
+    }
+    bool exact = false;
+    const GitUntrackedIndex::Held held = index->at(std::string(above).append(last), exact);
+    return held.folder == GitUntrackedIndex::NONE ? std::string_view()
+                                                  : index->folders()[held.folder].name.substr(above.size());
+  }
 
   /** Which folders hold on disk the names the index has in them and no other, so nothing untracked: the walk need not
    *  open those. Told by a folder's number of names where the volume keeps it, and by every entry found in its place
@@ -780,6 +827,8 @@ namespace fast_fs_hash {
         return false;
       }
       this->index_ = std::make_unique<GitUntrackedIndex>(this->fold_);
+      const bool limited = pathspecs != nullptr || !this->options_.everything;
+      this->letters_ = this->options_.indexed && this->fold_ && limited ? this->index_.get() : nullptr;
       this->index_->read(index, this->lsFiles_ ? std::string_view(this->within_()) : std::string_view());
       if (this->options_.excludeStandard) {
         this->ignore_ = this->settings_->rules.get();
@@ -833,6 +882,7 @@ namespace fast_fs_hash {
 
     struct Folder {
       std::string abs;  // until listed
+      std::string added;  // where letters_ has it otherwise than the disk: its name from the top so, `/` at its end
       Judge at;
       uint32_t parent = 0;
       uint32_t item = NONE;  // its own in items_
@@ -974,6 +1024,19 @@ namespace fast_fs_hash {
       return this->options_.added ? TOP : this->pathspecs_->within();
     }
 
+    /** The name git diff matches for the entry `name` of `in`, `last` its last: git add's, kept in added_ where it is
+     *  another. */
+    const char * addedAs_(const Folder & in, const char * name, std::string_view last, bool isFolder) {
+      const std::string_view above(name, std::strlen(name) - last.size());
+      const std::string_view held = isFolder ? git_held_letters_(this->letters_, above, last) : std::string_view();
+      if (in.added.empty() && (held.empty() || held == last)) {
+        return name;
+      }
+      this->added_ = in.added.empty() ? above : std::string_view(in.added);
+      this->added_ += held.empty() ? last : held;
+      return this->added_.c_str();
+    }
+
     /** How much of `name`, not a file the index has, the pathspecs ask for. */
     GitPathspecs::Share share_(const char * name, bool isFolder, bool tracked) {
       using Share = GitPathspecs::Share;
@@ -1002,9 +1065,12 @@ namespace fast_fs_hash {
         return true;
       }
       const bool tracked = (held.flags & GitUntrackedIndex::FOLDER) != 0;
+      const char * const asked = this->letters_ == nullptr
+        ? name
+        : this->addedAs_(this->folders_[parent], name, std::string_view(path).substr(base), isFolder);
       const GitPathspecs * const pathspecs = this->pathspecs_;
       GitPathspecs::Share share =
-        pathspecs == nullptr ? GitPathspecs::Share::ALL : this->share_(name, isFolder, tracked);
+        pathspecs == nullptr ? GitPathspecs::Share::ALL : this->share_(asked, isFolder, tracked);
       const bool ignored = this->options_.ignored;
       const bool matching = this->options_.matching;
       // git enters a folder the index has whatever is asked, and lists what the rules leave out unmatched (dir.c's
@@ -1033,9 +1099,9 @@ namespace fast_fs_hash {
         return true;
       }
       const bool above = isFolder && this->folders_[parent].above &&
-        (pathspecs == nullptr ? !this->asked_.holds(name) : std::strlen(name) + 1 < this->way_().size());
+        (pathspecs == nullptr ? !this->asked_.holds(asked) : std::strlen(name) + 1 < this->way_().size());
       const bool part = isFolder &&
-        (pathspecs == nullptr ? (above || this->asked_.nests()) && this->asked_.leads(name)
+        (pathspecs == nullptr ? (above || this->asked_.nests()) && this->asked_.leads(asked)
                               : share != GitPathspecs::Share::ALL);
       const bool leads = part && !excluded;
       // an ignored repository of its own what is asked does not take whole: not listed, from git 2.98 on
@@ -1077,6 +1143,10 @@ namespace fast_fs_hash {
       }
       Folder & folder = this->folders_.emplace_back();
       folder.abs = path;
+      if (asked != name) [[unlikely]] {
+        folder.added = asked;
+        folder.added += '/';
+      }
       folder.at = Judge{.frames = at.frames, .tracked = tracked, .excluded = excluded};
       folder.parent = parent;
       folder.item = item;
@@ -1119,7 +1189,8 @@ namespace fast_fs_hash {
               own.hasGit = own.hasGitignore = true;  // each is asked by its name
               git_list_way_(this->way_(), name.size() + (name.empty() ? 0 : 1), own);
             } else if (above) {
-              this->asked_.list(name, own);
+              const std::string_view added = this->folders_[next].added;
+              this->asked_.list(added.empty() ? name : added.substr(0, added.size() - 1), own, this->letters_);
             } else {
               own.list();
             }
@@ -1306,6 +1377,9 @@ namespace fast_fs_hash {
     GitIndexObjects * objects_ = nullptr;  // the caller's
     std::optional<GitUncheckedEntries> unchecked_;
     std::unique_ptr<GitUntrackedIndex> index_;
+    const GitUntrackedIndex * letters_ =
+      nullptr;  // index_ where what is asked goes by its letters (options' `indexed`)
+    std::string added_;  // addedAs_'s
     const GitFullFolders * full_ = nullptr;
     GitIgnoreRules * ignore_ = nullptr;  // the repository's, settings_' own; null: no rules
     GitIgnoreCall call_;  // this call's, of ignore_

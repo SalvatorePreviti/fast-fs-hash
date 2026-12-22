@@ -178,6 +178,7 @@ namespace fast_fs_hash {
         .folders = options.named ? options.names : options.folders,
         .matching = options.ignored,
         .added = tree != nullptr,
+        .indexed = tree != nullptr && !options.named,
       },
       walk_(repository, others_, &pool) {}
 
