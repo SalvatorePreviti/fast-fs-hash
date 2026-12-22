@@ -485,26 +485,37 @@ for (const backend of WATCH_BACKENDS) {
     // The fsevents backend reads on its own queue, held here between two reads of one batch (FAST_FS_HASH_TEST_HOLD); a
     // loop backend reads between JS's calls, so nothing JS does comes between two.
     it.runIf(backend === "default" && process.platform === "darwin").each([
-      { what: "folder", link: "the root", from: "d", to: "e", gone: "d/x.txt", made: "e/x.txt", root: "P" },
-      { what: "file", link: "the root", from: "a.txt", to: "b.txt", gone: "a.txt", made: "b.txt", root: "P" },
+      { what: "folder", from: "d", gone: "d/x.txt", made: "e/x.txt", root: "h/P", away: "its link removed" },
+      { what: "file", from: "a.txt", gone: "a.txt", made: "e", root: "h/P", away: "its link removed" },
+      { what: "folder", from: "d", gone: "d/x.txt", made: "e/x.txt", root: "h/P/r", away: "a link above it removed" },
+      { what: "folder", from: "d", gone: "d/x.txt", made: "e/x.txt", root: "h/P", away: "its link's folder renamed" },
       {
         what: "folder",
-        link: "a link above the root",
         from: "d",
-        to: "e",
         gone: "d/x.txt",
         made: "e/x.txt",
-        root: "P/r",
+        root: "h/P",
+        away: "its link's folder, a file made there once back, renamed",
+      },
+      {
+        what: "folder",
+        from: "d",
+        gone: "d/x.txt",
+        made: "e/x.txt",
+        root: "h/P",
+        away: "its link, a root check waiting on the reads, removed",
       },
     ])(
-      "reports both names of a $what renamed, $link away only between the reads of the two and made again unchanged",
+      "reports both names of a $what renamed in a link root, $away after the first name's read and back unchanged after the second's",
       async (c) => {
         const base = freshDir();
         const target = join(base, "T");
-        const link = join(base, "P");
+        const folder = join(base, "h");
+        const link = join(folder, "P");
         const root = join(base, c.root);
-        const real = join(target, c.root.slice(2));
+        const real = join(target, c.root.slice(4));
         mkdirSync(join(real, "d"), { recursive: true });
+        mkdirSync(folder);
         writeFileSync(join(real, "d", "x.txt"), "1");
         writeFileSync(join(real, "a.txt"), "1");
         symlinkSync(target, link);
@@ -517,17 +528,34 @@ for (const backend of WATCH_BACKENDS) {
           delete process.env.FAST_FS_HASH_TEST_HOLD;
         }
         const w = watchers[watchers.length - 1];
+        const moves = c.away.endsWith("renamed");
+        let checked: Promise<unknown> | undefined;
 
         writeFileSync(hold, "");
-        renameSync(join(real, c.from), join(real, c.to));
+        renameSync(join(real, c.from), join(real, "e"));
         try {
           await waitFor(() => existsSync(`${hold}.held`)); // the old name read, the root there
-          rmSync(link);
+          if (c.away.includes("a root check")) {
+            checked = w.flush();
+          }
+          if (moves) {
+            renameSync(folder, `${folder}2`);
+          } else {
+            rmSync(link);
+          }
         } finally {
           rmSync(`${hold}.held`, { force: true });
         }
-        await waitFor(() => has(batches, join(root, c.gone), "delete")); // the new name's read is before it
-        symlinkSync(target, link);
+        pause(50); // the new name read, and no root check until the root is back
+        if (moves) {
+          renameSync(`${folder}2`, folder);
+        } else {
+          symlinkSync(target, link);
+        }
+        if (c.away.includes("a file made")) {
+          writeFileSync(join(folder, "beside.txt"), "1");
+        }
+        await checked;
         await w.flush();
 
         expect(netIn(root, batches), JSON.stringify(rawOf(batches))).toEqual([`create ${c.made}`, `delete ${c.gone}`]);
