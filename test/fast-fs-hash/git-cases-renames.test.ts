@@ -294,6 +294,7 @@ describe("GitRepository.changes with renames", () => {
     const edited = (length: number) => Buffer.concat([cut(length).subarray(length >> 3), Buffer.from(`${length}`)]);
     cases.puts(dir, Object.fromEntries(lengths.map((length) => [`new/n${length}`, edited(length)])));
     cases.commit(dir);
+    await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", renames: true, format: "patch" });
     const says = await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", renames: true, format: "name-status" });
     const scores = new Set(says!.match(/R\d{3}/g));
     expect(scores.size, "scores").toBeGreaterThan(20);

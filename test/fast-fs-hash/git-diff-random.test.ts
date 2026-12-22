@@ -15,7 +15,7 @@ import { join } from "node:path";
 import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { GitCases } from "./_git-cases";
+import { diffArgs, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-random");
@@ -268,6 +268,16 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
       }
       for (const [options, sideArgs, index] of sides) {
         for (const renames of [false, true]) {
+          const patch = { ...options, renames, format: "patch", context: 1 } as const;
+          rows.push(
+            cases
+              .ask(dir, diffArgs(patch), env(index))
+              .then((git) => [
+                diffArgs(patch).join(" "),
+                git?.toString("latin1") ?? null,
+                repository.diffSync(patch)?.toString("latin1") ?? null,
+              ]),
+          );
           for (const format of ["raw-numstat", "hunks"] as const) {
             const args = [
               "diff",

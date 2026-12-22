@@ -11,7 +11,7 @@ const isWindows = process.platform === "win32";
 afterAll(() => cases.clean());
 
 /** What lists a change each in its way, and the one that reads the files. */
-const LISTS = [{ format: "raw" }, { format: "name-status" }, { format: "numstat" }, { format: "hunks" }] as const;
+const LISTS = (["raw", "name-status", "numstat", "hunks", "patch"] as const).map((format) => ({ format }));
 
 const CLOSED = ["t", "shut", "ig", "u/shut", "nest", "p"];
 

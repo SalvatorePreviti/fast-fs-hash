@@ -1,5 +1,5 @@
 /**
- * git-lines-binding.h — gitLines(from, to, hunks): the line comparison on two buffers, for its tests.
+ * git-lines-binding.h — gitLines(from, to, hunks, context): the line comparison on two buffers, for its tests.
  */
 
 #ifndef _FAST_FS_HASH_GIT_LINES_BINDING_H
@@ -16,7 +16,8 @@
 
 namespace fast_fs_hash {
 
-  /** (from, to, hunks) → { binary, removed, added, hunks: four numbers each } | null where only git can tell */
+  /** (from, to, hunks, context) → { binary, removed, added, hunks: four numbers each } | null where only git can tell
+   */
   static Napi::Value bindGitLines(const Napi::CallbackInfo & info) {
     const Napi::Env env = info.Env();
     uint8_t * from = nullptr;
@@ -32,7 +33,10 @@ namespace fast_fs_hash {
     const std::string_view a(reinterpret_cast<char *>(from), fromSize);
     const std::string_view b(reinterpret_cast<char *>(to), toSize);
     GitLineDiff diff;
-    if (!diff.run(a, b, arg_bool_(info, 2))) [[unlikely]] {
+    const GitLinesFor what = !arg_bool_(info, 2) ? GitLinesFor::COUNTS
+      : arg_bool_(info, 3)                       ? GitLinesFor::CONTEXT
+                                                 : GitLinesFor::HUNKS;
+    if (!diff.run(a, b, what)) [[unlikely]] {
       return env.Null();
     }
     auto hunks = Napi::Uint32Array::New(env, diff.hunks.size() * 4);

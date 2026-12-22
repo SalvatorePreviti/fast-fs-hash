@@ -1121,7 +1121,7 @@ describe("GitRepository.diff: where only git can tell", () => {
     const dir = made().dir;
     const options = { root: dir, env: ENV, from: "1".repeat(40), to: "1".repeat(40) };
     expect(() => new GitRepository({ ...options }).diffSync({ ...options, filter: "Q" })).toThrow(TypeError);
-    expect(() => new GitRepository({ ...options }).diffSync({ ...options, format: JSON.parse('"patch"') })).toThrow(
+    expect(() => new GitRepository({ ...options }).diffSync({ ...options, format: JSON.parse('"stat"') })).toThrow(
       TypeError,
     );
     for (const to of ["5", "{}", "false"]) {

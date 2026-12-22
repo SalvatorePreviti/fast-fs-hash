@@ -38,6 +38,10 @@ namespace fast_fs_hash {
     /** The largest object or delta that each thread counting lines reads by itself, beside the others: past it they are
      *  read one at a time, as each thread holds what it makes one of. */
     GIT_LIMIT_THREAD_OBJECT,
+    /** The bytes, both sides', of the changes whose lines threads count at once, but for small ones, up to a 16th of
+     * it: past it a change waits, a larger one to be alone. Eight of 37 MB: 128 MiB takes 30 MB more than 64, which
+     * made the call 1.3 to 1.4 times longer, and is as fast as 256. */
+    GIT_LIMIT_DIFF_ROOM,
     GIT_LIMIT_COUNT,
   };
 
@@ -51,6 +55,7 @@ namespace fast_fs_hash {
     uint64_t{1023} << 20,
     uint64_t{16} << 20,
     uint64_t{4} << 20,
+    uint64_t{128} << 20,
   };
 
   /** The limits in force: the shipped ones but in a test, which sets them small (gitLimitsForTests, in a process of
@@ -64,8 +69,9 @@ namespace fast_fs_hash {
     GIT_LIMITS_SHIPPED[5],
     GIT_LIMITS_SHIPPED[6],
     GIT_LIMITS_SHIPPED[7],
+    GIT_LIMITS_SHIPPED[8],
   };
-  static_assert(GIT_LIMIT_COUNT == 8, "git_limits_ starts each at its shipped value");
+  static_assert(GIT_LIMIT_COUNT == 9, "git_limits_ starts each at its shipped value");
 
   /** The limit `which` in force. */
   inline uint64_t git_limit_(GitLimit which) noexcept { return git_limits_[which].load(std::memory_order_relaxed); }

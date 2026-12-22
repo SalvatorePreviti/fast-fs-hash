@@ -16,6 +16,7 @@ const FORMS: readonly GitDiffOptions[] = [
   { format: "numstat" },
   { format: "raw-numstat" },
   { format: "hunks" },
+  { format: "patch" },
 ];
 
 /** Every file of `dir` but git's own as old as `seconds`: git then trusts the stat its index takes of it. */
@@ -157,11 +158,11 @@ describe("GitRepository.diff against the work tree: a submodule's text", () => {
     cases.git(dir, "update-index", "--cacheinfo", `160000,${first},s`);
     const raw = (await every(dir))[0];
     expect(raw).toMatch(/^:160000 160000 \w+ 0{40} M\0s\0$/);
-    expect(await every(dir)).toEqual([raw, "M\0s\0", "", raw, "M\0s\0"]);
+    expect(await every(dir)).toEqual([raw, "M\0s\0", "", raw, "M\0s\0", ""]);
     cases.puts(dir, { "s/x": "dirty\n" });
     // each form asked of git alone: beside -p, git --numstat counts the patch's -dirty line
     const alone = await Promise.all(FORMS.map((form) => cases.expectDiff(dir, form)));
-    expect(alone).toEqual([raw, "M\0s\0", "", raw, "M\0s\0@@ -1 +1 @@\n"]);
+    expect(alone).toEqual([raw, "M\0s\0", "", raw, "M\0s\0@@ -1 +1 @@\n", expect.stringMatching(/-dirty\n$/)]);
   });
 
   it("ends the text of one with changes of its own in -dirty, against which git counts a file of that text", async () => {

@@ -248,7 +248,7 @@ export interface GitWorktree {
   readonly prunable: boolean;
 }
 
-/** How {@link GitRepository.diff} lists a change, each field ended by a NUL, as `git diff -z` prints it:
+/** How {@link GitRepository.diff} lists a change, each field ended by a NUL, but in `"patch"`, as `git diff -z` prints:
  *  - `"raw"`: `:<mode> <mode> <id> <id> <status>`, the ids in full, then the name (`--raw --no-abbrev`);
  *  - `"name-only"`: the name;
  *  - `"name-status"`: the status, then the name;
@@ -258,8 +258,12 @@ export interface GitWorktree {
  *  - `"hunks"`: each `"name-status"` change, then a line for each hunk as `git diff -U0 --inter-hunk-context=0`
  *    heads it, up to the function name: `@@ -<start>[,<count>] +<start>[,<count>] @@\n`. None for a binary file, a
  *    mode alone or an unmerged one in the index; a type change has those of the old file deleted, then of the new one
- *    added. */
-export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks";
+ *    added;
+ *  - `"patch"`: the text of `git diff -p`, with {@link GitDiffOptions.context} lines around each change, which
+ *    `git apply` takes, with `--unidiff-zero` for a `context` of 0, but where a line of it is `Binary files <a> and
+ *    <b> differ`. {@link GitRepository.diff} has the whole command: how the user's config has git show a patch changes
+ *    nothing in it. */
+export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks" | "patch";
 
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {
@@ -277,6 +281,9 @@ export interface GitDiffOptions {
   untracked?: boolean | undefined;
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;
+  /** `-U<n>`, for `"patch"` alone: how many unchanged lines are shown before and after each change, a fraction cut off;
+   *  `Infinity`, the whole file, below 0, none. Default 3. */
+  context?: number | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
    *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
    *  Default every change. */

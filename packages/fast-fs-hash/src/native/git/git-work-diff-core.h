@@ -572,7 +572,10 @@ namespace fast_fs_hash {
       this->readAnew_(0);
       const bool told = this->readFiles_(Step::COUNT, std::move(files));
       this->readAnew_(UINT32_MAX);
-      return told;
+      // Once a program gave up git shows the ids of files as they are, some beside the text it had made before
+      return told && !(this->patch_() && std::ranges::any_of(written, [this](uint32_t record) {
+                         return this->outlived_(this->changes_.list[record]);
+                       }));
     }
 
     /** Whether git can open the files the count asked no bytes of: it hashes those too, and fails at one it cannot. */
@@ -656,6 +659,8 @@ namespace fast_fs_hash {
       }
     }
 
+    bool patch_() const noexcept { return this->options_.format == GIT_DIFF_PATCH; }
+
     /** Whether git, to find renames, hashes every file added. */
     bool pairs_() const noexcept { return this->options_.detect != GitDetect::NONE && this->adds_ && this->deletes_; }
 
@@ -722,10 +727,10 @@ namespace fast_fs_hash {
       if (this->step_ == Step::COUNT && file.counted) {
         return true;  // read before: only git's hash of it was asked
       }
-      // Its id shows nowhere (one NAME gave an id to does, empty then): a file to count as it is gets none, and
-      // readBlob_ alone opens it
+      // Its id shows nowhere but in a patch (one NAME gave an id to does, empty then): a file to count as it is gets
+      // none, and readBlob_ alone opens it
       if (
-        this->step_ == Step::COUNT && record.unnamed && !st.link && st.size != 0 &&
+        this->step_ == Step::COUNT && !this->patch_() && record.unnamed && !st.link && st.size != 0 &&
         GitEntryJudge::converts(*by) == false
       ) {
         record.size = st.size;
@@ -738,6 +743,9 @@ namespace fast_fs_hash {
         GitEntryJudge::Blob asked;  // its count asks that all the same, and fails where it does
         if (this->step_ == Step::COUNT ? !judge.blob(path, st, *by, asked) : judge.refuses()) {
           return false;
+        }
+        if (this->patch_() && this->step_ == Step::COUNT && std::memcmp(asked.oid, blob.oid, oidSize) != 0) {
+          return false;  // git shows the id of what the filter made, of a file it shows empty
         }
       } else if (!judge.blob(path, st, *by, blob)) {
         // git keeps a pair whose file it cannot open as changed (diff_filespec_check_stat_unmatch), to fail at a count
