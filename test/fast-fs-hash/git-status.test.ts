@@ -27,12 +27,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { commitFirst } from "./_git-import";
 import { addIndexExtension, setFirstIndexedSize } from "./_git-index";
 import { gitIs } from "./_git-version";
+import { keeper, madeIn } from "./_kept";
 import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 const TMP_DIR = tmpRoot("git-status");
 const isWindows = process.platform === "win32";
 
+const kept = keeper(import.meta.filename).kept;
 let dirSeq = 0;
 
 beforeEach(() => {
@@ -69,7 +71,7 @@ const ANCIENT = new Date("1850-01-01T00:00:00Z");
 
 /** A work tree committing each of `files` (written with an mtime a minute ago, so the index is written after them). */
 function repo(files: Record<string, string>, init: readonly string[] = []): string {
-  const dir = join(TMP_DIR, `r${dirSeq++}`);
+  const dir = join(madeIn(TMP_DIR), `r${dirSeq++}`);
   mkdirSync(dir, { recursive: true });
   git(dir, "init", "-q", "-b", "main", ...init);
   for (const [name, text] of Object.entries(files)) {
@@ -337,50 +339,53 @@ describe("GitRepository.status", () => {
   );
 
   it("tells each named file's state against the index, as git diff and ls-files do, in the order asked", async () => {
-    const dir = repo({
-      "clean.txt": "one\n",
-      "touched.txt": "one\n",
-      "ctime.txt": "one\n",
-      "same-size.txt": "one\n",
-      "other-size.txt": "one\n",
-      "deleted.txt": "one\n",
-      "now-folder.txt": "one\n",
-      "now-link.txt": "one\n",
-      "exec.txt": "one\n",
-      "assumed.txt": "one\n",
-      "skipped.txt": "one\n",
-      "staged.txt": "one\n",
-      "deep/er/f.txt": "one\n",
-      ".gitignore": "*.log\n",
-    });
-    symlinkSync("clean.txt", join(dir, "link"));
-    git(dir, "add", "link");
-    git(dir, "commit", "-qm", "link");
-    git(dir, "update-index", "--assume-unchanged", "assumed.txt");
-    git(dir, "update-index", "--skip-worktree", "skipped.txt");
-    git(dir, "update-index", "--add", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD")},sub`);
-    writeFileSync(join(dir, "ita.txt"), "x");
-    git(dir, "add", "-N", "ita.txt");
-    writeFileSync(join(dir, "staged.txt"), "ONE\n"); // its mtime moved, so git add reads the new bytes
-    git(dir, "add", "staged.txt");
+    const dir = kept(() => {
+      const dir = repo({
+        "clean.txt": "one\n",
+        "touched.txt": "one\n",
+        "ctime.txt": "one\n",
+        "same-size.txt": "one\n",
+        "other-size.txt": "one\n",
+        "deleted.txt": "one\n",
+        "now-folder.txt": "one\n",
+        "now-link.txt": "one\n",
+        "exec.txt": "one\n",
+        "assumed.txt": "one\n",
+        "skipped.txt": "one\n",
+        "staged.txt": "one\n",
+        "deep/er/f.txt": "one\n",
+        ".gitignore": "*.log\n",
+      });
+      symlinkSync("clean.txt", join(dir, "link"));
+      git(dir, "add", "link");
+      git(dir, "commit", "-qm", "link");
+      git(dir, "update-index", "--assume-unchanged", "assumed.txt");
+      git(dir, "update-index", "--skip-worktree", "skipped.txt");
+      git(dir, "update-index", "--add", "--cacheinfo", `160000,${git(dir, "rev-parse", "HEAD")},sub`);
+      writeFileSync(join(dir, "ita.txt"), "x");
+      git(dir, "add", "-N", "ita.txt");
+      writeFileSync(join(dir, "staged.txt"), "ONE\n"); // its mtime moved, so git add reads the new bytes
+      git(dir, "add", "staged.txt");
 
-    utimesSync(join(dir, "touched.txt"), new Date(), new Date());
-    chmodSync(join(dir, "ctime.txt"), 0o600);
-    chmodSync(join(dir, "ctime.txt"), 0o644);
-    writeFileSync(join(dir, "same-size.txt"), "ONE\n");
-    writeFileSync(join(dir, "other-size.txt"), "one more\n");
-    unlinkSync(join(dir, "deleted.txt"));
-    unlinkSync(join(dir, "now-folder.txt"));
-    mkdirSync(join(dir, "now-folder.txt"));
-    unlinkSync(join(dir, "now-link.txt"));
-    symlinkSync("clean.txt", join(dir, "now-link.txt"));
-    unlinkSync(join(dir, "link"));
-    symlinkSync("touched.txt", join(dir, "link"));
-    chmodSync(join(dir, "exec.txt"), 0o755);
-    writeFileSync(join(dir, "assumed.txt"), "ONE\n");
-    writeFileSync(join(dir, "skipped.txt"), "ONE\n");
-    writeFileSync(join(dir, "new.txt"), "x");
-    writeFileSync(join(dir, "x.log"), "x");
+      utimesSync(join(dir, "touched.txt"), new Date(), new Date());
+      chmodSync(join(dir, "ctime.txt"), 0o600);
+      chmodSync(join(dir, "ctime.txt"), 0o644);
+      writeFileSync(join(dir, "same-size.txt"), "ONE\n");
+      writeFileSync(join(dir, "other-size.txt"), "one more\n");
+      unlinkSync(join(dir, "deleted.txt"));
+      unlinkSync(join(dir, "now-folder.txt"));
+      mkdirSync(join(dir, "now-folder.txt"));
+      unlinkSync(join(dir, "now-link.txt"));
+      symlinkSync("clean.txt", join(dir, "now-link.txt"));
+      unlinkSync(join(dir, "link"));
+      symlinkSync("touched.txt", join(dir, "link"));
+      chmodSync(join(dir, "exec.txt"), 0o755);
+      writeFileSync(join(dir, "assumed.txt"), "ONE\n");
+      writeFileSync(join(dir, "skipped.txt"), "ONE\n");
+      writeFileSync(join(dir, "new.txt"), "x");
+      writeFileSync(join(dir, "x.log"), "x");
+      return dir;
+    });
     const outside = mkdtempSync(join(tmpdir(), "ffh-git-status-"));
 
     const names = [
@@ -463,16 +468,19 @@ describe("GitRepository.status", () => {
   });
 
   it("follows core.fileMode false: answers clean for a file made executable", () => {
-    const modes = repo({ "exec.txt": "one\n" });
-    git(modes, "config", "core.fileMode", "false");
-    chmodSync(join(modes, "exec.txt"), 0o755);
+    const modes = kept(() => {
+      const modes = repo({ "exec.txt": "one\n" });
+      git(modes, "config", "core.fileMode", "false");
+      chmodSync(join(modes, "exec.txt"), 0o755);
+      return modes;
+    });
 
     expect(statuses(modes, ["exec.txt"])).toEqual({ "exec.txt": "clean" });
   });
 
   it("follows an index entry whose stat git trusts or cannot: racy, smudged, written before 1901", () => {
     // core.trustctime off: a rewrite with its mtime put back leaves the stat git compares equal.
-    const racy = join(TMP_DIR, `r${dirSeq++}`);
+    const racy = join(madeIn(TMP_DIR), `r${dirSeq++}`);
     mkdirSync(racy);
     git(racy, "init", "-q");
     git(racy, "config", "core.trustctime", "false");
@@ -505,21 +513,27 @@ describe("GitRepository.status", () => {
   });
 
   it("compares a file now empty whose size git recorded as 0, not its own, but trusts an empty file's", () => {
-    const dir = repo({ "a.txt": "one\n", "empty.txt": "" });
-    git(dir, "config", "core.trustctime", "false");
-    setFirstIndexedSize(join(dir, ".git", "index"), 0);
-    truncateSync(join(dir, "a.txt"));
-    utimesSync(join(dir, "a.txt"), PAST, PAST);
+    const dir = kept(() => {
+      const dir = repo({ "a.txt": "one\n", "empty.txt": "" });
+      git(dir, "config", "core.trustctime", "false");
+      setFirstIndexedSize(join(dir, ".git", "index"), 0);
+      truncateSync(join(dir, "a.txt"));
+      utimesSync(join(dir, "a.txt"), PAST, PAST);
+      return dir;
+    });
 
     expect(git(dir, "diff-files", "--name-only")).toBe("a.txt");
     expect(statuses(dir, ["a.txt", "empty.txt"])).toEqual({ "a.txt": "modified", "empty.txt": "clean" });
   });
 
   it("follows core.autocrlf: answers clean for a CRLF git converts back, modified for another content", () => {
-    const crlf = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" });
-    git(crlf, "config", "core.autocrlf", "true");
-    writeFileSync(join(crlf, "a.txt"), "one\r\n");
-    writeFileSync(join(crlf, "c.txt"), "one more\n");
+    const crlf = kept(() => {
+      const crlf = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n" });
+      git(crlf, "config", "core.autocrlf", "true");
+      writeFileSync(join(crlf, "a.txt"), "one\r\n");
+      writeFileSync(join(crlf, "c.txt"), "one more\n");
+      return crlf;
+    });
 
     expect(statuses(crlf, ["a.txt", "b.txt", "c.txt"])).toEqual({
       "a.txt": "clean",
@@ -529,16 +543,19 @@ describe("GitRepository.status", () => {
   });
 
   it("follows .gitattributes: converts a CRLF back, and answers unknown for a filter whose program may not start", () => {
-    const attributed = repo({
-      "a.txt": "one\n",
-      "b.txt": "one\n",
-      ".gitattributes": "* text=auto eol=lf\n",
-      "f/c.txt": "one\n",
-      "f/.gitattributes": "*.txt filter=x\n",
+    const attributed = kept(() => {
+      const attributed = repo({
+        "a.txt": "one\n",
+        "b.txt": "one\n",
+        ".gitattributes": "* text=auto eol=lf\n",
+        "f/c.txt": "one\n",
+        "f/.gitattributes": "*.txt filter=x\n",
+      });
+      writeFileSync(join(attributed, "a.txt"), "ONE\n");
+      writeFileSync(join(attributed, "b.txt"), "one\r\n");
+      writeFileSync(join(attributed, "f/c.txt"), "ONE\n");
+      return attributed;
     });
-    writeFileSync(join(attributed, "a.txt"), "ONE\n");
-    writeFileSync(join(attributed, "b.txt"), "one\r\n");
-    writeFileSync(join(attributed, "f/c.txt"), "ONE\n");
 
     expect(statuses(attributed, ["a.txt", "b.txt", "f/c.txt"])).toEqual({
       "a.txt": "modified",
@@ -583,7 +600,7 @@ describe("GitRepository.status", () => {
       "autocrlf = Input", // a word git reads in any letters
       "eol = crlf\nautocrlf = false",
     ].map((line, i) => {
-      const config = join(TMP_DIR, `config${i}`);
+      const config = join(madeIn(TMP_DIR), `config${i}`);
       const head = `[core]\nattributesFile = ${user.replaceAll("\\", "/")}\nsafecrlf = false\n`;
       writeFileSync(config, `${head}${line}\n`);
       return { env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: config }, line };
@@ -647,9 +664,12 @@ describe("GitRepository.status", () => {
   });
 
   it("answers the files no filter line matches, and the matched ones whose stat git trusts", () => {
-    const dir = kinds().dir;
-    writeFileSync(join(dir, ".gitattributes"), "*.psd filter=x\n*.zip filter=set\nlonger.txt filter=set\n");
-    git(dir, "config", "filter.set.clean", "cat");
+    const dir = kept(() => {
+      const dir = kinds().dir;
+      writeFileSync(join(dir, ".gitattributes"), "*.psd filter=x\n*.zip filter=set\nlonger.txt filter=set\n");
+      git(dir, "config", "filter.set.clean", "cat");
+      return dir;
+    });
 
     expect(statuses(dir, ["kept.psd", "touched.psd", "other.psd", "touched.txt", "other.txt", "longer.txt"])).toEqual({
       "kept.psd": "clean",
@@ -674,30 +694,36 @@ describe("GitRepository.status", () => {
   });
 
   it("reads a conflict", () => {
-    const conflict = repo({ "a.txt": "one\n" });
-    git(conflict, "checkout", "-qb", "x");
-    writeFileSync(join(conflict, "a.txt"), "x\n");
-    git(conflict, "commit", "-qam", "x");
-    git(conflict, "checkout", "-q", "main");
-    writeFileSync(join(conflict, "a.txt"), "y\n");
-    git(conflict, "commit", "-qam", "y");
-    try {
-      git(conflict, "merge", "-q", "x");
-    } catch {
-      // the conflict this row wants
-    }
+    const conflict = kept(() => {
+      const conflict = repo({ "a.txt": "one\n" });
+      git(conflict, "checkout", "-qb", "x");
+      writeFileSync(join(conflict, "a.txt"), "x\n");
+      git(conflict, "commit", "-qam", "x");
+      git(conflict, "checkout", "-q", "main");
+      writeFileSync(join(conflict, "a.txt"), "y\n");
+      git(conflict, "commit", "-qam", "y");
+      try {
+        git(conflict, "merge", "-q", "x");
+      } catch {
+        // the conflict this row wants
+      }
+      return conflict;
+    });
 
     expect(statuses(conflict, ["a.txt"])).toEqual({ "a.txt": "unmerged" });
   });
 
   it("reads a split index, its split part over the shared entries", () => {
-    const split = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n", "d.txt": "one\n" });
-    git(split, "update-index", "--split-index");
-    writeFileSync(join(split, "b.txt"), "ONE\n");
-    writeFileSync(join(split, "c.txt"), "TWO\n");
-    writeFileSync(join(split, "d.txt"), "TWO\n");
-    git(split, "add", "c.txt", "d.txt"); // the split part replaces their shared entries
-    writeFileSync(join(split, "d.txt"), "one\n");
+    const split = kept(() => {
+      const split = repo({ "a.txt": "one\n", "b.txt": "one\n", "c.txt": "one\n", "d.txt": "one\n" });
+      git(split, "update-index", "--split-index");
+      writeFileSync(join(split, "b.txt"), "ONE\n");
+      writeFileSync(join(split, "c.txt"), "TWO\n");
+      writeFileSync(join(split, "d.txt"), "TWO\n");
+      git(split, "add", "c.txt", "d.txt"); // the split part replaces their shared entries
+      writeFileSync(join(split, "d.txt"), "one\n");
+      return split;
+    });
 
     expect(statuses(split, ["a.txt", "b.txt", "c.txt", "d.txt"])).toEqual({
       "a.txt": "clean",
@@ -735,50 +761,59 @@ describe("GitRepository.status", () => {
   });
 
   it("answers deleted for a file meant to be added and gone from disk, as git does", () => {
-    const dir = repo({ "kept.txt": "one\n" });
-    const names = ["gone.txt", "folder.txt", "in/gone.txt", "here.txt"];
-    mkdirSync(join(dir, "in"));
-    for (const name of names) {
-      writeFileSync(join(dir, name), "new\n");
-    }
-    git(dir, "add", "-N", ".");
-    rmSync(join(dir, "gone.txt"));
-    rmSync(join(dir, "in"), { recursive: true });
-    rmSync(join(dir, "folder.txt"));
-    mkdirSync(join(dir, "folder.txt"));
-    const letters: Record<string, string> = { A: "added", D: "deleted" };
-    const gitSays = git(dir, "diff", "--name-status")
-      .split("\n")
-      .map((line) => line.split("\t"))
-      .map(([letter, name]) => [name, letters[letter!]]);
+    const { dir, names, gitSays } = kept(() => {
+      const dir = repo({ "kept.txt": "one\n" });
+      const names = ["gone.txt", "folder.txt", "in/gone.txt", "here.txt"];
+      mkdirSync(join(dir, "in"));
+      for (const name of names) {
+        writeFileSync(join(dir, name), "new\n");
+      }
+      git(dir, "add", "-N", ".");
+      rmSync(join(dir, "gone.txt"));
+      rmSync(join(dir, "in"), { recursive: true });
+      rmSync(join(dir, "folder.txt"));
+      mkdirSync(join(dir, "folder.txt"));
+      const letters: Record<string, string> = { A: "added", D: "deleted" };
+      const gitSays = git(dir, "diff", "--name-status")
+        .split("\n")
+        .map((line) => line.split("\t"))
+        .map(([letter, name]) => [name, letters[letter!]]);
+      return { dir, names, gitSays };
+    });
 
     expect(gitSays).toHaveLength(names.length);
     expect(statuses(dir, names)).toEqual(Object.fromEntries(gitSays));
   });
 
   it("tells a tracked file where a nested repository is now, whose commit git compares", () => {
-    const dir = repo({ "committed.txt": "one\n" });
-    writeFileSync(join(dir, "meant.txt"), "new\n");
-    git(dir, "add", "-N", "meant.txt");
-    const names = ["committed.txt", "meant.txt"];
-    for (const name of names) {
-      rmSync(join(dir, name));
-      mkdirSync(join(dir, name));
-      git(join(dir, name), "init", "-q");
-      git(join(dir, name), "commit", "-q", "--allow-empty", "-m", "c");
-    }
+    const { dir, names } = kept(() => {
+      const dir = repo({ "committed.txt": "one\n" });
+      writeFileSync(join(dir, "meant.txt"), "new\n");
+      git(dir, "add", "-N", "meant.txt");
+      const names = ["committed.txt", "meant.txt"];
+      for (const name of names) {
+        rmSync(join(dir, name));
+        mkdirSync(join(dir, name));
+        git(join(dir, name), "init", "-q");
+        git(join(dir, name), "commit", "-q", "--allow-empty", "-m", "c");
+      }
+      return { dir, names };
+    });
 
     expect(git(dir, "diff", "--name-status").split("\n")).toEqual(["T\tcommitted.txt", "A\tmeant.txt"]);
     expect(statuses(dir, names)).toEqual({ "committed.txt": "modified", "meant.txt": "added" });
   });
 
   it("takes a size git records as 0x80000000, a multiple of 4 GiB, for unchanged", () => {
-    const dir = repo({ "big.bin": "one\n" });
-    const big = join(dir, "big.bin");
-    git(dir, "config", "core.checkStat", "minimal"); // the size and mtime alone, as the index is written here
-    truncateSync(big, 2 ** 32);
-    utimesSync(big, PAST, PAST);
-    setFirstIndexedSize(join(dir, ".git", "index"), 0x80000000);
+    const dir = kept(() => {
+      const dir = repo({ "big.bin": "one\n" });
+      const big = join(dir, "big.bin");
+      git(dir, "config", "core.checkStat", "minimal"); // the size and mtime alone, as the index is written here
+      truncateSync(big, 2 ** 32);
+      utimesSync(big, PAST, PAST);
+      setFirstIndexedSize(join(dir, ".git", "index"), 0x80000000);
+      return dir;
+    });
 
     if (gitIs(43)) {
       expect(git(dir, "diff", "--name-only")).toBe(""); // an older git records 0, and reads the file each time
@@ -787,20 +822,26 @@ describe("GitRepository.status", () => {
   });
 
   it("reads a SHA-256 repository", () => {
-    const sha256 = repo({ "a.txt": "one\n", "b.txt": "one\n" }, ["--object-format=sha256"]);
-    utimesSync(join(sha256, "a.txt"), new Date(), new Date());
-    writeFileSync(join(sha256, "b.txt"), "ONE\n");
+    const sha256 = kept(() => {
+      const sha256 = repo({ "a.txt": "one\n", "b.txt": "one\n" }, ["--object-format=sha256"]);
+      utimesSync(join(sha256, "a.txt"), new Date(), new Date());
+      writeFileSync(join(sha256, "b.txt"), "ONE\n");
+      return sha256;
+    });
 
     expect(statuses(sha256, ["a.txt", "b.txt"])).toEqual({ "a.txt": "clean", "b.txt": "modified" });
   });
 
   it("reads a case-folding repository, its names sorted as git folds them", () => {
     // B.txt and C.txt sort before a.txt bytewise, after it folded
-    const folding = repo({ "Name.txt": "one\n", "B.txt": "one\n", "C.txt": "one\n", "a.txt": "one\n" });
-    git(folding, "config", "core.ignoreCase", "true");
+    const { folding, found } = kept(() => {
+      const folding = repo({ "Name.txt": "one\n", "B.txt": "one\n", "C.txt": "one\n", "a.txt": "one\n" });
+      git(folding, "config", "core.ignoreCase", "true");
 
-    // tracked in any case; on a disk that tells cases apart, no file of that name
-    const found = existsSync(join(folding, "NAME.TXT")) ? "clean" : "deleted";
+      // tracked in any case; on a disk that tells cases apart, no file of that name
+      const found = existsSync(join(folding, "NAME.TXT")) ? "clean" : "deleted";
+      return { folding, found };
+    });
     expect(statuses(folding, ["NAME.TXT", "A.txt", "b.txt"])).toEqual({
       "NAME.TXT": found,
       "A.txt": found,
@@ -809,7 +850,7 @@ describe("GitRepository.status", () => {
   });
 
   it("answers untracked with no index yet, unknown with no work tree, and throws GitRepositoryDamagedError for an index that does not parse", async () => {
-    const fresh = join(TMP_DIR, `r${dirSeq++}`);
+    const fresh = join(madeIn(TMP_DIR), `r${dirSeq++}`);
     mkdirSync(fresh);
     git(fresh, "init", "-q");
     git(fresh, "config", "core.precomposeUnicode", "true");
@@ -848,12 +889,15 @@ describe("GitRepository.status", () => {
 
   it("hashes content past many blocks in both object formats", () => {
     const big = "x".repeat(200_000);
-    const sha1 = repo({ "big.txt": big, "edited.txt": big });
-    const sha256 = repo({ "big.txt": big, "edited.txt": big }, ["--object-format=sha256"]);
-    for (const dir of [sha1, sha256]) {
-      utimesSync(join(dir, "big.txt"), new Date(), new Date());
-      writeFileSync(join(dir, "edited.txt"), `${big.slice(0, -1)}y`);
-    }
+    const { sha1, sha256 } = kept(() => {
+      const sha1 = repo({ "big.txt": big, "edited.txt": big });
+      const sha256 = repo({ "big.txt": big, "edited.txt": big }, ["--object-format=sha256"]);
+      for (const dir of [sha1, sha256]) {
+        utimesSync(join(dir, "big.txt"), new Date(), new Date());
+        writeFileSync(join(dir, "edited.txt"), `${big.slice(0, -1)}y`);
+      }
+      return { sha1, sha256 };
+    });
 
     expect({
       sha1: statuses(sha1, ["big.txt", "edited.txt"]),
@@ -865,19 +909,22 @@ describe("GitRepository.status", () => {
   });
 
   it("reads a symlink git keeps as a file under core.symlinks false", () => {
-    const links = repo({ "a.txt": "one\n" });
-    symlinkSync("a.txt", join(links, "l"));
-    symlinkSync("a.txt", join(links, "m"));
-    git(links, "add", "l", "m");
-    git(links, "commit", "-qm", "links");
-    git(links, "config", "core.symlinks", "false");
-    for (const [name, text] of [
-      ["l", "a.txt"],
-      ["m", "b.txt"],
-    ]) {
-      unlinkSync(join(links, name));
-      writeFileSync(join(links, name), text); // git writes a link's target as a plain file under core.symlinks false
-    }
+    const links = kept(() => {
+      const links = repo({ "a.txt": "one\n" });
+      symlinkSync("a.txt", join(links, "l"));
+      symlinkSync("a.txt", join(links, "m"));
+      git(links, "add", "l", "m");
+      git(links, "commit", "-qm", "links");
+      git(links, "config", "core.symlinks", "false");
+      for (const [name, text] of [
+        ["l", "a.txt"],
+        ["m", "b.txt"],
+      ]) {
+        unlinkSync(join(links, name));
+        writeFileSync(join(links, name), text); // git writes a link's target as a plain file under core.symlinks false
+      }
+      return links;
+    });
 
     expect(statuses(links, ["l", "m"])).toEqual({ l: "clean", m: "modified" });
   });
@@ -885,8 +932,11 @@ describe("GitRepository.status", () => {
   it("composes a name under core.precomposeUnicode, as git for macOS does; untracked, as git lists it, where the index holds another normalization of it", () => {
     const nfc = `${String.fromCharCode(0xe9)}.txt`;
     const nfd = nfc.normalize("NFD");
-    const unicode = repo({ [nfc]: "one\n", "f/g.txt": "one\n" });
-    git(unicode, "config", "core.precomposeUnicode", "true");
+    const unicode = kept(() => {
+      const unicode = repo({ [nfc]: "one\n", "f/g.txt": "one\n" });
+      git(unicode, "config", "core.precomposeUnicode", "true");
+      return unicode;
+    });
     // git composes on macOS alone: elsewhere no file on disk has that name
     const composed = process.platform === "darwin" ? "clean" : "absent";
 
@@ -909,17 +959,20 @@ describe("GitRepository.status", () => {
   it.skipIf(isWindows)(
     "answers tracked for a path with index entries below it, as git ls-files lists them: a folder, a symlink over one, one gone; names fold as for files; unknown for a folder with none",
     () => {
-      const dir = repo({ "a/b.txt": "1", "c/z.txt": "1", "e/f/g.txt": "1", "gone/h.txt": "1", "file/k.txt": "1" });
-      mkdirSync(join(dir, "d"));
-      writeFileSync(join(dir, "d", "u.txt"), "1"); // untracked
-      writeFileSync(join(dir, "u.txt"), "1");
-      execFileSync("mv", [join(dir, "a"), join(dir, "a-real")]);
-      symlinkSync("a-real", join(dir, "a")); // a link where git tracks a folder
-      rmSync(join(dir, "gone"), { recursive: true });
-      rmSync(join(dir, "file"), { recursive: true });
-      writeFileSync(join(dir, "file"), "1"); // a file where git tracks a folder: answered as a file
-      const folding = repo({ "c/z.txt": "1" });
-      git(folding, "config", "core.ignoreCase", "true");
+      const { dir, folding } = kept(() => {
+        const dir = repo({ "a/b.txt": "1", "c/z.txt": "1", "e/f/g.txt": "1", "gone/h.txt": "1", "file/k.txt": "1" });
+        mkdirSync(join(dir, "d"));
+        writeFileSync(join(dir, "d", "u.txt"), "1"); // untracked
+        writeFileSync(join(dir, "u.txt"), "1");
+        execFileSync("mv", [join(dir, "a"), join(dir, "a-real")]);
+        symlinkSync("a-real", join(dir, "a")); // a link where git tracks a folder
+        rmSync(join(dir, "gone"), { recursive: true });
+        rmSync(join(dir, "file"), { recursive: true });
+        writeFileSync(join(dir, "file"), "1"); // a file where git tracks a folder: answered as a file
+        const folding = repo({ "c/z.txt": "1" });
+        git(folding, "config", "core.ignoreCase", "true");
+        return { dir, folding };
+      });
 
       expect(statuses(folding, ["C"])).toEqual({ C: "tracked" }); // names fold, as the file answers do
       expect(statuses(dir, ["a", "c", "c/z.txt", "d", "e", "e/f", "gone", "file", "u.txt", "a-real"])).toEqual({
@@ -938,32 +991,38 @@ describe("GitRepository.status", () => {
   );
 
   it("reads a case-sensitive index", () => {
-    const caseful = repo({ "a.txt": "one\n" });
-    git(caseful, "config", "core.ignoreCase", "false");
-    const blob = git(caseful, "rev-parse", ":a.txt");
-    git(caseful, "rm", "-q", "--cached", "a.txt");
-    git(caseful, "update-index", "--add", "--cacheinfo", `100644,${blob},A.txt`);
+    const { caseful, found } = kept(() => {
+      const caseful = repo({ "a.txt": "one\n" });
+      git(caseful, "config", "core.ignoreCase", "false");
+      const blob = git(caseful, "rev-parse", ":a.txt");
+      git(caseful, "rm", "-q", "--cached", "a.txt");
+      git(caseful, "update-index", "--add", "--cacheinfo", `100644,${blob},A.txt`);
 
-    const found = existsSync(join(caseful, "A.txt")) ? "clean" : "deleted";
+      const found = existsSync(join(caseful, "A.txt")) ? "clean" : "deleted";
+      return { caseful, found };
+    });
     expect(statuses(caseful, ["a.txt", "A.txt"])).toEqual({ "a.txt": "untracked", "A.txt": found });
   });
 
   it("reads a symlink made again, and a file now a symlink", () => {
-    const links = repo({ "a.txt": "one\n", "b.txt": "two\n", "t.txt": "a.txt" });
-    unlinkSync(join(links, "t.txt"));
-    symlinkSync("a.txt", join(links, "t.txt")); // a file now a link whose target is the file's content: another type
-    git(links, "config", "core.fileMode", "false"); // a link's exec bit tells nothing then
-    symlinkSync("a.txt", join(links, "l"));
-    symlinkSync("a.txt", join(links, "m"));
-    git(links, "add", "l", "m");
-    git(links, "commit", "-qm", "links");
-    for (const [name, target] of [
-      ["l", "a.txt"],
-      ["m", "b.txt"],
-    ]) {
-      unlinkSync(join(links, name));
-      symlinkSync(target, join(links, name)); // a new link: its stat no longer the index's, its target the same length
-    }
+    const links = kept(() => {
+      const links = repo({ "a.txt": "one\n", "b.txt": "two\n", "t.txt": "a.txt" });
+      unlinkSync(join(links, "t.txt"));
+      symlinkSync("a.txt", join(links, "t.txt")); // a file now a link whose target is the file's content: another type
+      git(links, "config", "core.fileMode", "false"); // a link's exec bit tells nothing then
+      symlinkSync("a.txt", join(links, "l"));
+      symlinkSync("a.txt", join(links, "m"));
+      git(links, "add", "l", "m");
+      git(links, "commit", "-qm", "links");
+      for (const [name, target] of [
+        ["l", "a.txt"],
+        ["m", "b.txt"],
+      ]) {
+        unlinkSync(join(links, name));
+        symlinkSync(target, join(links, name)); // a new link: its stat no longer the index's, its target the same length
+      }
+      return links;
+    });
 
     expect(statuses(links, ["l", "m", "t.txt"])).toEqual(
       // a link over a link: git for Windows compares the target's length, which it reads by its readlink
@@ -974,10 +1033,13 @@ describe("GitRepository.status", () => {
   });
 
   it("answers deleted for tracked files under a folder that is now a symlink, unknown for an untracked one", () => {
-    const dir = repo({ "a/x.txt": "one\n", "a/b/y.txt": "two\n", "kept/z.txt": "three\n" });
-    renameSync(join(dir, "a"), join(dir, "moved"));
-    writeFileSync(join(dir, "moved", "new.txt"), "x");
-    symlinkSync("moved", join(dir, "a"), "dir");
+    const dir = kept(() => {
+      const dir = repo({ "a/x.txt": "one\n", "a/b/y.txt": "two\n", "kept/z.txt": "three\n" });
+      renameSync(join(dir, "a"), join(dir, "moved"));
+      writeFileSync(join(dir, "moved", "new.txt"), "x");
+      symlinkSync("moved", join(dir, "a"), "dir");
+      return dir;
+    });
 
     const names = ["a/x.txt", "a/b/y.txt", "a/new.txt", "kept/z.txt", "moved/x.txt"];
     expect({
@@ -996,11 +1058,14 @@ describe("GitRepository.status", () => {
   });
 
   it("answers the same for a work tree named through a symlink above it", () => {
-    const dir = repo({ "a/x.txt": "one\n", "b/y.txt": "two\n" });
-    renameSync(join(dir, "b"), join(dir, "moved"));
-    symlinkSync("moved", join(dir, "b"), "dir");
-    const link = join(TMP_DIR, `l${dirSeq++}`);
-    symlinkSync(dir, link, "dir");
+    const link = kept(() => {
+      const dir = repo({ "a/x.txt": "one\n", "b/y.txt": "two\n" });
+      renameSync(join(dir, "b"), join(dir, "moved"));
+      symlinkSync("moved", join(dir, "b"), "dir");
+      const link = join(madeIn(TMP_DIR), `l${dirSeq++}`);
+      symlinkSync(dir, link, "dir");
+      return link;
+    });
 
     expect(statuses(link, ["a/x.txt", "b/y.txt"])).toEqual({ "a/x.txt": "clean", "b/y.txt": "deleted" });
   });
@@ -1023,8 +1088,11 @@ describe("GitRepository.status", () => {
   });
 
   it("answers unknown for an index holding an extension git must not skip", () => {
-    const later = repo({ "a.txt": "one\n" });
-    addIndexExtension(join(later, ".git", "index"), "zzzz");
+    const later = kept(() => {
+      const later = repo({ "a.txt": "one\n" });
+      addIndexExtension(join(later, ".git", "index"), "zzzz");
+      return later;
+    });
     expect(statuses(later, ["a.txt"])).toEqual({ "a.txt": "unknown" });
   });
 
@@ -1079,16 +1147,22 @@ describe("GitRepository.status", () => {
   );
 
   it("reads attributes from a core.attributesFile relative to the work tree's top", () => {
-    const relative = changed();
-    writeFileSync(join(relative, "attrs"), FILTER);
-    git(relative, "config", "core.attributesFile", "attrs"); // against the work tree's top, as core.excludesFile
+    const relative = kept(() => {
+      const relative = changed();
+      writeFileSync(join(relative, "attrs"), FILTER);
+      git(relative, "config", "core.attributesFile", "attrs"); // against the work tree's top, as core.excludesFile
+      return relative;
+    });
 
     expect(statuses(relative, ["a.txt"])).toEqual({ "a.txt": "unknown" });
   });
 
   it("reads attributes from .git/info/attributes", () => {
-    const info = changed();
-    writeFileSync(join(info, ".git", "info", "attributes"), FILTER);
+    const info = kept(() => {
+      const info = changed();
+      writeFileSync(join(info, ".git", "info", "attributes"), FILTER);
+      return info;
+    });
 
     expect(statuses(info, ["a.txt"])).toEqual({ "a.txt": "unknown" });
   });
@@ -1104,18 +1178,24 @@ describe("GitRepository.status", () => {
   });
 
   it("reads a .gitattributes git keeps only in the index", () => {
-    const indexOnly = changed({ ".gitattributes": FILTER });
-    git(indexOnly, "update-index", "--skip-worktree", ".gitattributes");
-    unlinkSync(join(indexOnly, ".gitattributes"));
+    const indexOnly = kept(() => {
+      const indexOnly = changed({ ".gitattributes": FILTER });
+      git(indexOnly, "update-index", "--skip-worktree", ".gitattributes");
+      unlinkSync(join(indexOnly, ".gitattributes"));
+      return indexOnly;
+    });
 
     expect(statuses(indexOnly, ["a.txt"])).toEqual({ "a.txt": "unknown" });
   });
 
   it("reads a folder's .gitattributes git keeps only in the index, the folder asked too", () => {
-    const indexOnlySub = repo({ "sub/a.txt": "one\n", "sub/.gitattributes": FILTER });
-    git(indexOnlySub, "update-index", "--skip-worktree", "sub/.gitattributes");
-    unlinkSync(join(indexOnlySub, "sub", ".gitattributes"));
-    writeFileSync(join(indexOnlySub, "sub", "a.txt"), "two more\n");
+    const indexOnlySub = kept(() => {
+      const indexOnlySub = repo({ "sub/a.txt": "one\n", "sub/.gitattributes": FILTER });
+      git(indexOnlySub, "update-index", "--skip-worktree", "sub/.gitattributes");
+      unlinkSync(join(indexOnlySub, "sub", ".gitattributes"));
+      writeFileSync(join(indexOnlySub, "sub", "a.txt"), "two more\n");
+      return indexOnlySub;
+    });
 
     expect({
       indexOnlySub: statuses(indexOnlySub, ["sub/a.txt"]),
@@ -1154,11 +1234,14 @@ describe("GitRepository.status", () => {
   });
 
   it("follows core.checkStat minimal with core.autocrlf: answers modified for another size", () => {
-    const minimalCrlf = repo({ "a.txt": "one\n" });
-    git(minimalCrlf, "config", "core.autocrlf", "true");
-    git(minimalCrlf, "config", "core.checkStat", "minimal");
-    writeFileSync(join(minimalCrlf, "a.txt"), "two more\n"); // another size, the mtime the index holds
-    utimesSync(join(minimalCrlf, "a.txt"), PAST, PAST);
+    const minimalCrlf = kept(() => {
+      const minimalCrlf = repo({ "a.txt": "one\n" });
+      git(minimalCrlf, "config", "core.autocrlf", "true");
+      git(minimalCrlf, "config", "core.checkStat", "minimal");
+      writeFileSync(join(minimalCrlf, "a.txt"), "two more\n"); // another size, the mtime the index holds
+      utimesSync(join(minimalCrlf, "a.txt"), PAST, PAST);
+      return minimalCrlf;
+    });
 
     expect(statuses(minimalCrlf, ["a.txt"])).toEqual({ "a.txt": "modified" });
   });
@@ -1166,7 +1249,7 @@ describe("GitRepository.status", () => {
   it("reads a repository's object format from its own config, not the global one", () => {
     const globalConfig = join(TMP_DIR, "global-sha256");
     writeFileSync(globalConfig, "[extensions]\n\tobjectFormat = sha256\n");
-    const sha1 = repo({ "a.txt": "one\n" });
+    const sha1 = kept(() => repo({ "a.txt": "one\n" }));
 
     expect(
       new GitRepository({ root: sha1, env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: globalConfig } }).statusSync([
@@ -1176,17 +1259,23 @@ describe("GitRepository.status", () => {
   });
 
   it("reads a repository's object format from its own config file, not one it includes", () => {
-    const includedSha256 = repo({ "a.txt": "one\n" });
-    writeFileSync(join(includedSha256, ".git", "format.inc"), "[extensions]\n\tobjectFormat = sha256\n");
-    git(includedSha256, "config", "include.path", "format.inc"); // git reads extensions from the repository's own file
+    const includedSha256 = kept(() => {
+      const includedSha256 = repo({ "a.txt": "one\n" });
+      writeFileSync(join(includedSha256, ".git", "format.inc"), "[extensions]\n\tobjectFormat = sha256\n");
+      git(includedSha256, "config", "include.path", "format.inc"); // git reads extensions from the repository's own file
+      return includedSha256;
+    });
 
     expect(statuses(includedSha256, ["a.txt"])).toEqual({ "a.txt": "clean" });
   });
 
   it("reads a repository's object format from its own config, not its config.worktree", () => {
-    const worktreeSha256 = repo({ "a.txt": "one\n" });
-    git(worktreeSha256, "config", "extensions.worktreeConfig", "true");
-    writeFileSync(join(worktreeSha256, ".git", "config.worktree"), "[extensions]\n\tobjectFormat = sha256\n");
+    const worktreeSha256 = kept(() => {
+      const worktreeSha256 = repo({ "a.txt": "one\n" });
+      git(worktreeSha256, "config", "extensions.worktreeConfig", "true");
+      writeFileSync(join(worktreeSha256, ".git", "config.worktree"), "[extensions]\n\tobjectFormat = sha256\n");
+      return worktreeSha256;
+    });
 
     expect(statuses(worktreeSha256, ["a.txt"])).toEqual({ "a.txt": "clean" });
   });
@@ -1227,11 +1316,14 @@ describe("GitRepository.status", () => {
   });
 
   it("reads a repository's object format from [extensions] alone", () => {
-    const otherSectionSha256 = repo({ "a.txt": "one\n" }); // objectFormat outside [extensions]: git reads SHA-1
-    writeFileSync(
-      join(otherSectionSha256, ".git", "config"),
-      `${readFileSync(join(otherSectionSha256, ".git", "config"), "utf8")}[extensions "sub"]\n\tobjectFormat = sha256\n[other]\n\tobjectFormat = sha256\n`,
-    );
+    const otherSectionSha256 = kept(() => {
+      const otherSectionSha256 = repo({ "a.txt": "one\n" }); // objectFormat outside [extensions]: git reads SHA-1
+      writeFileSync(
+        join(otherSectionSha256, ".git", "config"),
+        `${readFileSync(join(otherSectionSha256, ".git", "config"), "utf8")}[extensions "sub"]\n\tobjectFormat = sha256\n[other]\n\tobjectFormat = sha256\n`,
+      );
+      return otherSectionSha256;
+    });
 
     expect(statuses(otherSectionSha256, ["a.txt"])).toEqual({ "a.txt": "clean" });
   });
@@ -1240,9 +1332,12 @@ describe("GitRepository.status", () => {
     const globalWorktreeConfig = join(TMP_DIR, "global-worktree-config");
     // A global extensions.worktreeConfig: git reads no config.worktree
     writeFileSync(globalWorktreeConfig, "[extensions]\n\tworktreeConfig = true\n");
-    const worktreeMode = repo({ "a.txt": "one\n" });
-    writeFileSync(join(worktreeMode, ".git", "config.worktree"), "[core]\n\tfileMode = false\n");
-    chmodSync(join(worktreeMode, "a.txt"), 0o755);
+    const worktreeMode = kept(() => {
+      const worktreeMode = repo({ "a.txt": "one\n" });
+      writeFileSync(join(worktreeMode, ".git", "config.worktree"), "[core]\n\tfileMode = false\n");
+      chmodSync(join(worktreeMode, "a.txt"), 0o755);
+      return worktreeMode;
+    });
 
     expect(
       new GitRepository({
@@ -1332,9 +1427,12 @@ describe("GitRepository.status", () => {
   });
 
   it("answers ignored, when asked, for an untracked file the rules leave out, as git status --ignored and check-ignore", async () => {
-    const dir = repo({ "kept.txt": "1" });
-    const names = layRules(dir);
-    git(dir, "config", "core.ignoreCase", "false");
+    const { dir, names } = kept(() => {
+      const dir = repo({ "kept.txt": "1" });
+      const names = layRules(dir);
+      git(dir, "config", "core.ignoreCase", "false");
+      return { dir, names };
+    });
     const plain = statuses(dir, names);
     const answers = statuses(dir, names, { ignored: true });
     const paths = [...names, "a.log"].map((name) => join(dir, name));
@@ -1498,13 +1596,16 @@ describe("GitRepository.status", () => {
   });
 
   it("answers as git, asked for ignored, below a folder whose .gitignore git reads from the index", () => {
-    const dir = repo({ "in/a.txt": "1", "out/.gitignore": "*.gen\n", "out/sub/a.txt": "1" });
-    git(dir, "update-index", "--skip-worktree", "out/.gitignore");
-    rmSync(join(dir, "out", ".gitignore"));
-    const names = ["in/b.gen", "out/b.gen", "out/sub/b.gen", "out/sub/b.txt"];
-    for (const name of names) {
-      writeFileSync(join(dir, name), "1");
-    }
+    const { dir, names } = kept(() => {
+      const dir = repo({ "in/a.txt": "1", "out/.gitignore": "*.gen\n", "out/sub/a.txt": "1" });
+      git(dir, "update-index", "--skip-worktree", "out/.gitignore");
+      rmSync(join(dir, "out", ".gitignore"));
+      const names = ["in/b.gen", "out/b.gen", "out/sub/b.gen", "out/sub/b.txt"];
+      for (const name of names) {
+        writeFileSync(join(dir, name), "1");
+      }
+      return { dir, names };
+    });
 
     expect({
       git: gitRules(dir, names),
@@ -1659,7 +1760,7 @@ describe("GitRepository.status", () => {
   );
 
   it("answers ignored, as git for macOS composes it, for a non-ASCII name under core.precomposeUnicode with no index", () => {
-    const dir = join(TMP_DIR, `r${dirSeq++}`);
+    const dir = join(madeIn(TMP_DIR), `r${dirSeq++}`);
     mkdirSync(dir);
     git(dir, "init", "-q");
     git(dir, "config", "core.precomposeUnicode", "true");

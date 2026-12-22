@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 import type { GitRef, GitWorktree } from "fast-fs-hash";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "./_git-version";
+import { keeper, madeIn } from "./_kept";
 import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -100,11 +101,12 @@ afterAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
 });
 
+const { kept, shared } = keeper(import.meta.filename);
 let dirSeq = 0;
 
 /** A repository with one commit on main, and that commit. */
 function repo(...init: string[]): { dir: string; git: string; oid: string } {
-  const dir = join(TMP_DIR, `r${dirSeq++}`);
+  const dir = join(madeIn(TMP_DIR), `r${dirSeq++}`);
   git(TMP_DIR, "init", "-q", "-b", "main", ...init, dir);
   git(dir, "commit", "-q", "--allow-empty", "-m", "one");
   return { dir, git: join(dir, ".git"), oid: git(dir, "rev-parse", "HEAD") };
@@ -213,52 +215,56 @@ if (gitIs(45)) {
   STORES.push(["reftable, SHA-256", "--ref-format=reftable", "--object-format=sha256"]);
 }
 
-describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...init) => {
+describe.each(STORES)("a repository's refs in %s, as git gives them", (name, ...init) => {
   let dir = "";
-  const linked: string[] = [];
+  let linked: string[] = [];
 
   beforeAll(() => {
-    dir = repo(...init).dir;
-    git(dir, "commit", "-q", "--allow-empty", "-m", "two");
-    const update = (name: string, at = "main"): string => git(dir, "update-ref", name, at);
-    for (const name of ["refs/heads/feat/a", "refs/heads/feat/b", "refs/heads/packed-then-deleted"]) {
-      update(name);
-    }
-    update("refs/heads/packed-then-loose", "main~1");
-    git(dir, "tag", "v1", "-m", "annotated");
-    git(dir, "tag", "light", "main~1");
-    git(dir, "tag", "both", "main~1");
-    update("refs/heads/both");
-    update("refs/remotes/origin/main", "main~1");
-    git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-    git(dir, "pack-refs", "--all");
-    update("refs/heads/feat-x");
-    update("refs/heads/packed-then-loose");
-    git(dir, "update-ref", "-d", "refs/heads/packed-then-deleted");
-    update("refs/stash", "main~1");
-    update("ORIG_HEAD", "main~1");
-    update("refs/worktree/w");
-    update("refs/bisect/bad");
-    git(dir, "symbolic-ref", "refs/heads/dangling", "refs/heads/nowhere");
-    put(join(dir, ".git/FETCH_HEAD"), `${git(dir, "rev-parse", "main")}\t\tbranch 'main' of x\n`);
-    put(join(dir, "sub/folder/file"), "");
+    ({ dir, linked } = shared(name, () => {
+      const linked: string[] = [];
+      const dir = repo(...init).dir;
+      git(dir, "commit", "-q", "--allow-empty", "-m", "two");
+      const update = (name: string, at = "main"): string => git(dir, "update-ref", name, at);
+      for (const name of ["refs/heads/feat/a", "refs/heads/feat/b", "refs/heads/packed-then-deleted"]) {
+        update(name);
+      }
+      update("refs/heads/packed-then-loose", "main~1");
+      git(dir, "tag", "v1", "-m", "annotated");
+      git(dir, "tag", "light", "main~1");
+      git(dir, "tag", "both", "main~1");
+      update("refs/heads/both");
+      update("refs/remotes/origin/main", "main~1");
+      git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      git(dir, "pack-refs", "--all");
+      update("refs/heads/feat-x");
+      update("refs/heads/packed-then-loose");
+      git(dir, "update-ref", "-d", "refs/heads/packed-then-deleted");
+      update("refs/stash", "main~1");
+      update("ORIG_HEAD", "main~1");
+      update("refs/worktree/w");
+      update("refs/bisect/bad");
+      git(dir, "symbolic-ref", "refs/heads/dangling", "refs/heads/nowhere");
+      put(join(dir, ".git/FETCH_HEAD"), `${git(dir, "rev-parse", "main")}\t\tbranch 'main' of x\n`);
+      put(join(dir, "sub/folder/file"), "");
 
-    const tree = (name: string, ...args: string[]): string => {
-      const path = join(TMP_DIR, `${dirSeq++}-${name}`, "lk");
-      git(dir, "worktree", "add", "-q", ...args.map((arg) => (arg === "PATH" ? path : arg)));
-      linked.push(path);
-      return path;
-    };
-    const first = tree("Zed", "-b", "linked", "PATH", "main~1");
-    git(first, "update-ref", "refs/worktree/w", "main~1");
-    git(first, "update-ref", "refs/bisect/only-here", "main~1");
-    git(dir, "worktree", "lock", "--reason", " why \n not ", tree("abe", "--detach", "PATH", "main"));
-    git(dir, "worktree", "lock", tree("no-reason", "--detach", "PATH", "main"));
-    rmSync(tree("gone", "--detach", "PATH", "main"), { recursive: true });
-    if (gitIs(48)) {
-      tree("near", "--relative-paths", "--detach", "PATH", "main");
-      rmSync(tree("near-gone", "--relative-paths", "--detach", "PATH", "main"), { recursive: true });
-    }
+      const tree = (name: string, ...args: string[]): string => {
+        const path = join(madeIn(TMP_DIR), `${dirSeq++}-${name}`, "lk");
+        git(dir, "worktree", "add", "-q", ...args.map((arg) => (arg === "PATH" ? path : arg)));
+        linked.push(path);
+        return path;
+      };
+      const first = tree("Zed", "-b", "linked", "PATH", "main~1");
+      git(first, "update-ref", "refs/worktree/w", "main~1");
+      git(first, "update-ref", "refs/bisect/only-here", "main~1");
+      git(dir, "worktree", "lock", "--reason", " why \n not ", tree("abe", "--detach", "PATH", "main"));
+      git(dir, "worktree", "lock", tree("no-reason", "--detach", "PATH", "main"));
+      rmSync(tree("gone", "--detach", "PATH", "main"), { recursive: true });
+      if (gitIs(48)) {
+        tree("near", "--relative-paths", "--detach", "PATH", "main");
+        rmSync(tree("near-gone", "--relative-paths", "--detach", "PATH", "main"), { recursive: true });
+      }
+      return { dir, linked };
+    }));
   });
 
   it("in the main work tree, a folder of it and its git directory", async () => {
@@ -278,8 +284,11 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
   });
 
   it("with no ref but an unborn HEAD", () => {
-    const empty = join(TMP_DIR, `r${dirSeq++}`);
-    git(TMP_DIR, "init", "-q", "-b", "born/later", ...init, empty);
+    const empty = kept(() => {
+      const dir = join(madeIn(TMP_DIR), `r${dirSeq++}`);
+      git(TMP_DIR, "init", "-q", "-b", "born/later", ...init, dir);
+      return dir;
+    });
 
     expect(new GitRepository({ root: empty, env: ENV }).refsSync(["HEAD", "born/later"])).toEqual([
       { name: "HEAD", oid: null, target: "refs/heads/born/later" },
@@ -290,10 +299,10 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
   });
 
   it("in a bare repository and a work tree linked to it", async () => {
-    const bare = join(TMP_DIR, `r${dirSeq++}.git`);
+    const bare = join(madeIn(TMP_DIR), `r${dirSeq++}.git`);
     git(TMP_DIR, "init", "-q", "--bare", "-b", "main", ...init, bare);
     git(dir, "push", "-q", bare, "main", "feat/a", "v1");
-    const path = join(TMP_DIR, `${dirSeq++}-of-bare`);
+    const path = join(madeIn(TMP_DIR), `${dirSeq++}-of-bare`);
     git(bare, "worktree", "add", "-q", path, "feat/a");
 
     await expectAsGit(bare);
@@ -301,7 +310,7 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
   });
 
   it("where .git is a file: a separate git directory, a submodule", async () => {
-    const apart = join(TMP_DIR, `r${dirSeq++}`);
+    const apart = join(madeIn(TMP_DIR), `r${dirSeq++}`);
     git(TMP_DIR, "init", "-q", "-b", "main", ...init, "--separate-git-dir", `${apart}.sep`, apart);
     git(apart, "commit", "-q", "--allow-empty", "-m", "x");
     await expectAsGit(apart, ENV, ["HEAD", "main"], ["refs/"]);
@@ -317,7 +326,7 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
     const own = join(GIT_DIR, "worktrees/lk");
     for (const more of [
       { GIT_DIR },
-      { GIT_DIR: `../${GIT_DIR.slice(TMP_DIR.length + 1)}` },
+      { GIT_DIR: relative(elsewhere, GIT_DIR) },
       { GIT_DIR: join(linked[0]!, ".git") },
       { GIT_DIR: own },
       { GIT_DIR: own, GIT_COMMON_DIR: GIT_DIR },
@@ -332,16 +341,22 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
   });
 
   it("of several thousand names", () => {
-    const many = repo(...init);
-    const names = Array.from({ length: 4000 }, (_unused, at) => `refs/heads/${at % 7}/${at % 3 ? "x-" : "x/"}${at}`);
-    if (init.includes("--ref-format=reftable")) {
-      const input = names.map((name) => `create ${name} ${many.oid}\n`).join("");
-      runGit(many.dir, ["update-ref", "--stdin"], { env: ENV, input });
-    } else {
-      // git makes a file and a lock per ref before it packs them: minutes on a busy disk
-      const lines = [...names].sort().map((name) => `${many.oid} ${name}\n`);
-      writeFileSync(join(many.git, "packed-refs"), `# pack-refs with: peeled fully-peeled sorted \n${lines.join("")}`);
-    }
+    const { many, names } = kept(() => {
+      const many = repo(...init);
+      const names = Array.from({ length: 4000 }, (_unused, at) => `refs/heads/${at % 7}/${at % 3 ? "x-" : "x/"}${at}`);
+      if (init.includes("--ref-format=reftable")) {
+        const input = names.map((name) => `create ${name} ${many.oid}\n`).join("");
+        runGit(many.dir, ["update-ref", "--stdin"], { env: ENV, input });
+      } else {
+        // git makes a file and a lock per ref before it packs them: minutes on a busy disk
+        const lines = [...names].sort().map((name) => `${many.oid} ${name}\n`);
+        writeFileSync(
+          join(many.git, "packed-refs"),
+          `# pack-refs with: peeled fully-peeled sorted \n${lines.join("")}`,
+        );
+      }
+      return { many, names };
+    });
 
     const listed = new GitRepository({ root: many.dir, env: ENV }).refListSync();
     expect(listed).toHaveLength(names.length + 1);
@@ -394,7 +409,7 @@ describe.each(STORES)("a repository's refs in %s, as git gives them", (_, ...ini
 
 describe("GitRepository.refs, refList and worktrees", () => {
   it("answer the same on the pool as their Sync variants", async () => {
-    const root = repo().dir;
+    const root = kept(() => repo().dir);
     const options = { root, env: ENV };
 
     expect(await new GitRepository(options).refs(["HEAD", "none"])).toEqual(
@@ -407,18 +422,21 @@ describe("GitRepository.refs, refList and worktrees", () => {
   });
 
   it("look a refs/ name up by each rule, and take an expression and an object id for no ref", () => {
-    const { dir, oid } = repo();
-    git(dir, "update-ref", "refs/heads/refs/heads/deep", oid);
-    git(dir, "update-ref", `refs/heads/${oid}`, oid);
-    const names = [
-      "refs/heads/deep",
-      "refs/heads/none",
-      "main~0",
-      "main^{commit}",
-      oid,
-      "refs/heads/refs/heads/deep",
-      `heads/${oid}`,
-    ];
+    const { dir, oid, names } = kept(() => {
+      const { dir, oid } = repo();
+      git(dir, "update-ref", "refs/heads/refs/heads/deep", oid);
+      git(dir, "update-ref", `refs/heads/${oid}`, oid);
+      const names = [
+        "refs/heads/deep",
+        "refs/heads/none",
+        "main~0",
+        "main^{commit}",
+        oid,
+        "refs/heads/refs/heads/deep",
+        `heads/${oid}`,
+      ];
+      return { dir, oid, names };
+    });
 
     expect(new GitRepository({ root: dir, env: ENV }).refsSync(names)!.map((ref) => ref?.name ?? null)).toEqual([
       "refs/heads/refs/heads/deep",
@@ -487,38 +505,47 @@ describe("GitRepository.refs, refList and worktrees", () => {
   });
 
   it.skipIf(isWindows)("read a ref that is a link as git does", async () => {
-    const { dir, git: gitDir } = repo();
-    git(dir, "update-ref", "refs/heads/packed", "main");
-    git(dir, "pack-refs", "--all");
-    git(dir, "update-ref", "refs/heads/loose", "main");
-    for (const [name, to] of Object.entries({ a: "refs/heads/packed", b: "loose", c: "none", d: "refs/heads/a b" })) {
-      symlinkSync(to, join(gitDir, "refs/heads", name));
-    }
-    rmSync(join(gitDir, "HEAD"));
-    symlinkSync("refs/heads/loose", join(gitDir, "HEAD"));
+    const dir = kept(() => {
+      const { dir, git: gitDir } = repo();
+      git(dir, "update-ref", "refs/heads/packed", "main");
+      git(dir, "pack-refs", "--all");
+      git(dir, "update-ref", "refs/heads/loose", "main");
+      for (const [name, to] of Object.entries({ a: "refs/heads/packed", b: "loose", c: "none", d: "refs/heads/a b" })) {
+        symlinkSync(to, join(gitDir, "refs/heads", name));
+      }
+      rmSync(join(gitDir, "HEAD"));
+      symlinkSync("refs/heads/loose", join(gitDir, "HEAD"));
+      return dir;
+    });
 
     await expectAsGit(dir, ENV, ["HEAD", "a", "b", "c", "d"], ["refs/"]);
   });
 
   it("hide a packed ref behind its loose one, broken or not", async () => {
-    const { dir, git: gitDir } = repo();
-    for (const name of ["broken", "plain", "folder"]) {
-      git(dir, "update-ref", `refs/heads/${name}`, "main");
-    }
-    git(dir, "pack-refs", "--all");
-    put(join(gitDir, "refs/heads/broken"), "garbage");
-    mkdirSync(join(gitDir, "refs/heads/folder"), { recursive: true });
+    const dir = kept(() => {
+      const { dir, git: gitDir } = repo();
+      for (const name of ["broken", "plain", "folder"]) {
+        git(dir, "update-ref", `refs/heads/${name}`, "main");
+      }
+      git(dir, "pack-refs", "--all");
+      put(join(gitDir, "refs/heads/broken"), "garbage");
+      mkdirSync(join(gitDir, "refs/heads/folder"), { recursive: true });
+      return dir;
+    });
 
     await expectAsGit(dir, ENV, ["broken", "plain", "folder", "main"], ["refs/"]);
   });
 
   it("list a packed ref whose folder is on disk in other letters", async () => {
-    const dir = repo().dir;
-    git(dir, "update-ref", "refs/heads/Feat/a", "main");
-    git(dir, "update-ref", "refs/heads/Solo", "main");
-    git(dir, "pack-refs", "--all");
-    git(dir, "update-ref", "refs/heads/feat/b", "main");
-    git(dir, "update-ref", "refs/heads/solo", "main");
+    const dir = kept(() => {
+      const dir = repo().dir;
+      git(dir, "update-ref", "refs/heads/Feat/a", "main");
+      git(dir, "update-ref", "refs/heads/Solo", "main");
+      git(dir, "pack-refs", "--all");
+      git(dir, "update-ref", "refs/heads/feat/b", "main");
+      git(dir, "update-ref", "refs/heads/solo", "main");
+      return dir;
+    });
     const prefixes = ["Feat", "Feat/", "Feat/a", "feat", "feat/b", "FEAT", "Solo", "solo", "SOLO", ""];
 
     await expectAsGit(
@@ -753,7 +780,7 @@ describe("GitRepository.refs, refList and worktrees", () => {
   it("list work trees as git where a record is odd, and the main one bare where a config says so", () => {
     const { dir, git: gitDir } = repo();
     const record = join(gitDir, "worktrees/lk");
-    const path = join(TMP_DIR, `${dirSeq++}-odd`, "lk");
+    const path = join(madeIn(TMP_DIR), `${dirSeq++}-odd`, "lk");
     git(dir, "worktree", "add", "-q", path);
     const same = (note: string, root = dir): void => {
       expect([note, new GitRepository({ root, env: ENV }).worktreesSync()]).toEqual([note, gitTrees(root)]);
@@ -812,7 +839,7 @@ describe("GitRepository.refs, refList and worktrees", () => {
 
   it.skipIf(isWindows)("order work trees as core.ignoreCase says, wherever a config sets it", () => {
     const { dir, git: gitDir } = repo();
-    const parent = join(TMP_DIR, `${dirSeq++}-order`);
+    const parent = join(madeIn(TMP_DIR), `${dirSeq++}-order`);
     for (const name of ["B", "a", "C", "b-"]) {
       git(dir, "worktree", "add", "-q", "--detach", join(parent, name));
     }
@@ -874,16 +901,19 @@ describe("GitRepository.refs, refList and worktrees", () => {
     ["blocks of 1024 bytes", 1024, 4000, 64],
     ["blocks of 4096 bytes", 4096, 5000, 64],
   ])("find each ref of a reftable by its index: %s", (_, blockSize, count, length) => {
-    const { dir, git: gitDir, oid } = repo("--ref-format=reftable");
-    git(dir, "config", "reftable.blockSize", String(blockSize));
-    const names = Array.from({ length: count }, (_unused, at) => {
-      const hash = createHash("sha256").update(String(at)).digest("hex");
-      return `refs/heads/${hash.repeat(2).slice(0, length)}`;
+    const { dir, gitDir, tables } = kept(() => {
+      const { dir, git: gitDir, oid } = repo("--ref-format=reftable");
+      git(dir, "config", "reftable.blockSize", String(blockSize));
+      const names = Array.from({ length: count }, (_unused, at) => {
+        const hash = createHash("sha256").update(String(at)).digest("hex");
+        return `refs/heads/${hash.repeat(2).slice(0, length)}`;
+      });
+      const input = names.map((name) => `create ${name} ${oid}\n`).join("");
+      runGit(dir, ["update-ref", "--stdin"], { env: ENV, input });
+      git(dir, "pack-refs", "--all");
+      const tables = readFileSync(join(gitDir, "reftable/tables.list"), "utf8").trimEnd().split("\n");
+      return { dir, gitDir, tables };
     });
-    const input = names.map((name) => `create ${name} ${oid}\n`).join("");
-    runGit(dir, ["update-ref", "--stdin"], { env: ENV, input });
-    git(dir, "pack-refs", "--all");
-    const tables = readFileSync(join(gitDir, "reftable/tables.list"), "utf8").trimEnd().split("\n");
     expect(tables).toHaveLength(1);
     expect(readFileSync(join(gitDir, "reftable", tables[0]!)).readUIntBE(5, 3)).toBe(blockSize);
     const options = { root: dir, env: ENV };

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { addIndexExtension } from "./_git-index";
 import { gitIs } from "./_git-version";
+import { keeper, madeIn } from "./_kept";
 import { askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -35,6 +36,7 @@ function envOf(dir: string): Env {
   };
 }
 
+const kept = keeper(import.meta.filename).kept;
 let dirSeq = 0;
 
 /** `path` made a repository holding one commit; returns it. */
@@ -49,7 +51,7 @@ function committed(path: string, env: Env): string {
 
 /** A work tree holding files (named from its top), its .git written by hand: git init is a process. */
 function tree(files: Record<string, string>, config = ""): string {
-  const dir = join(TMP_DIR, `r${dirSeq++}`);
+  const dir = join(madeIn(TMP_DIR), `r${dirSeq++}`);
   const all = {
     ".git/HEAD": "ref: refs/heads/main\n",
     ".git/config": `[core]\n\trepositoryformatversion = 0\n${config}`,
@@ -201,9 +203,11 @@ describe("GitRepository.attribute", () => {
       '"[\\001-\\377]b"',
     ];
     const attributes = patterns.map((_, i) => `p${i}`);
-    const dir = tree(
-      { ".gitattributes": patterns.map((pattern, i) => `${pattern} p${i}\n`).join("") },
-      `\tignorecase = ${ignoreCase}\n`,
+    const dir = kept(() =>
+      tree(
+        { ".gitattributes": patterns.map((pattern, i) => `${pattern} p${i}\n`).join("") },
+        `\tignorecase = ${ignoreCase}\n`,
+      ),
     );
     const names =
       "a b c z A B Z _ ^ @ ~ Ab ab aB xb f] 0 x0b ba a.b .b a] [a] [ a[ [a - a/b a/a a/b/b a/x/b a/x/y/b x/a x/a/b ab/b axb/y/b a/xb a/x/yb".split(
@@ -216,13 +220,15 @@ describe("GitRepository.attribute", () => {
   });
 
   it("takes info/attributes first, then the nearest folder's file up to the top's, then core.attributesFile", () => {
-    const dir = tree({
-      ".git/info/attributes": "info x=info\n",
-      "a/b/.gitattributes": "info x=b\nnear x=b\n",
-      "a/.gitattributes": "info x=a\nnear x=a\nmid x=a\n",
-      ".gitattributes": "* x=first\n* x=top\nglobal !x\n",
-      "xdg/git/attributes": "* x=global y=global\n",
-    });
+    const dir = kept(() =>
+      tree({
+        ".git/info/attributes": "info x=info\n",
+        "a/b/.gitattributes": "info x=b\nnear x=b\n",
+        "a/.gitattributes": "info x=a\nnear x=a\nmid x=a\n",
+        ".gitattributes": "* x=first\n* x=top\nglobal !x\n",
+        "xdg/git/attributes": "* x=global y=global\n",
+      }),
+    );
 
     expect(ask(dir, ["a/b/info", "a/b/near", "a/b/mid", "a/b/far", "a/b/global"], "x")).toEqual([
       "info",
@@ -236,11 +242,13 @@ describe("GitRepository.attribute", () => {
   });
 
   it("expands binary and [attr] macros, only where set, and takes none from a file below the top", () => {
-    const dir = tree({
-      ".gitattributes":
-        "[attr]gen -diff linguist=yes\n*.png binary\n*.js gen\n*.txt gen=set\n*.off -gen\n*.keep diff=x binary\n",
-      "sub/.gitattributes": "[attr]mine diff\n*.m mine\n",
-    });
+    const dir = kept(() =>
+      tree({
+        ".gitattributes":
+          "[attr]gen -diff linguist=yes\n*.png binary\n*.js gen\n*.txt gen=set\n*.off -gen\n*.keep diff=x binary\n",
+        "sub/.gitattributes": "[attr]mine diff\n*.m mine\n",
+      }),
+    );
 
     expect(
       askAll(dir, ["a.png", "a.js", "a.txt", "a.off", "a.keep", "sub/a.m"], ["diff", "binary", "linguist"]),
@@ -252,15 +260,17 @@ describe("GitRepository.attribute", () => {
   });
 
   it("reads ** beside a letter as *, as git does now and older versions (2.47) did not", () => {
-    const dir = tree({ ".gitattributes": "a**/b x\n" });
+    const dir = kept(() => tree({ ".gitattributes": "a**/b x\n" }));
     expect(ask(dir, ["ab/b", "a/b", "a/x/b", "ab"], "x")).toEqual(["set", "set", "unspecified", "unspecified"]);
   });
 
   it("follows macros defined in any order, the last definition of a file, a line up to a NUL, none naming a reserved attribute", () => {
-    const dir = tree({
-      ".gitattributes":
-        "[attr]m3 m2\n[attr]m2 m1\n[attr]m1 x=old\n[attr]m1 x=new\na m3\nb x\0y\nc x builtin_objectmode\n",
-    });
+    const dir = kept(() =>
+      tree({
+        ".gitattributes":
+          "[attr]m3 m2\n[attr]m2 m1\n[attr]m1 x=old\n[attr]m1 x=new\na m3\nb x\0y\nc x builtin_objectmode\n",
+      }),
+    );
     const names = ["a", "b", "c"];
 
     expect(ask(dir, names, "x")).toEqual(["new", "set", "unspecified"]);
@@ -270,14 +280,17 @@ describe("GitRepository.attribute", () => {
 
   it("finds core.attributesFile from the home, the top or the root, and the default one under XDG_CONFIG_HOME or .config", () => {
     const named = (file: string): string => `\tattributesFile = ${file}\n`;
-    const home = tree({ "home/attrs": "* x=home\n" }, named("~/attrs"));
-    const relative = tree({ "conf/attrs": "* x=top\n" }, named("conf/attrs"));
-    const absolute = tree({}, named(join(home, "home", "attrs").replaceAll("\\", "/")));
-    const config = tree({ "home/.config/git/attributes": "* x=config\n" });
-    const optional = tree({ attrs: "* x=optional\n" }, named(":(optional)attrs"));
-    const missing = tree({ "xdg/git/attributes": "* x=default\n" }, named(":(optional)attrs")); // as if unset
-    const installed = tree({ "sys/bin/git": "\u{7f}ELF", "sys/attrs": "* x=prefix\n" }, named("%(prefix)/attrs"));
-    chmodSync(join(installed, "sys/bin/git"), 0o755);
+    const { home, relative, absolute, config, optional, missing, installed } = kept(() => {
+      const home = tree({ "home/attrs": "* x=home\n" }, named("~/attrs"));
+      const relative = tree({ "conf/attrs": "* x=top\n" }, named("conf/attrs"));
+      const absolute = tree({}, named(join(home, "home", "attrs").replaceAll("\\", "/")));
+      const config = tree({ "home/.config/git/attributes": "* x=config\n" });
+      const optional = tree({ attrs: "* x=optional\n" }, named(":(optional)attrs"));
+      const missing = tree({ "xdg/git/attributes": "* x=default\n" }, named(":(optional)attrs")); // as if unset
+      const installed = tree({ "sys/bin/git": "\u{7f}ELF", "sys/attrs": "* x=prefix\n" }, named("%(prefix)/attrs"));
+      chmodSync(join(installed, "sys/bin/git"), 0o755);
+      return { home, relative, absolute, config, optional, missing, installed };
+    });
 
     expect({
       home: ask(home, ["a"], "x"),
@@ -303,12 +316,15 @@ describe("GitRepository.attribute", () => {
   });
 
   it.skipIf(isWindows)("reads the system file of the git on PATH last, unless GIT_ATTR_NOSYSTEM", () => {
-    const dir = tree({
-      ".gitattributes": "b x=top\n",
-      "sys/bin/git": "",
-      "sys/etc/gitattributes": "[attr]m x=macro\na m\nb x=system\n",
+    const dir = kept(() => {
+      const dir = tree({
+        ".gitattributes": "b x=top\n",
+        "sys/bin/git": "",
+        "sys/etc/gitattributes": "[attr]m x=macro\na m\nb x=system\n",
+      });
+      chmodSync(join(dir, "sys/bin/git"), 0o755);
+      return dir;
     });
-    chmodSync(join(dir, "sys/bin/git"), 0o755);
     const env = { ...envOf(dir), PATH: join(dir, "sys/bin") };
 
     expect(ask(dir, ["a", "b"], "x", { ...env, GIT_ATTR_NOSYSTEM: undefined })).toEqual(["macro", "top"]);
@@ -342,19 +358,22 @@ describe("GitRepository.attribute", () => {
 
   // Before, git told no attribute from a folder held as one entry.
   it.runIf(gitIs(43))("reads the .gitattributes of a folder a sparse index collapses", () => {
-    const dir = tree({
-      "in/a": "",
-      "out/b": "",
-      "out/sub/c": "",
-      "out/d/.gitattributes/f": "",
-      "out/.gitattributes": "* x=tree\n",
-      "out/sub/.gitattributes": "c x=sub\n",
-      ".git/info/attributes": "info x=info\n",
+    const dir = kept(() => {
+      const dir = tree({
+        "in/a": "",
+        "out/b": "",
+        "out/sub/c": "",
+        "out/d/.gitattributes/f": "",
+        "out/.gitattributes": "* x=tree\n",
+        "out/sub/.gitattributes": "c x=sub\n",
+        ".git/info/attributes": "info x=info\n",
+      });
+      const env = envOf(dir);
+      gitAdd(dir, "in", "out");
+      runGit(dir, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"], { env });
+      runGit(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "in"], { env });
+      return dir;
     });
-    const env = envOf(dir);
-    gitAdd(dir, "in", "out");
-    runGit(dir, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"], { env });
-    runGit(dir, ["sparse-checkout", "set", "--cone", "--sparse-index", "in"], { env });
 
     const names = ["in/a", "out/b", "out/sub/c", "out/sub/e", "out/info", "out/d/x"];
     expect(ask(dir, names, "x")).toEqual(["unspecified", "tree", "sub", "tree", "info", "tree"]);
@@ -364,10 +383,13 @@ describe("GitRepository.attribute", () => {
   it.each(["~no such user/attrs", "%(prefix)/attrs"])(
     "leaves status() unknown under core.attributesFile %s",
     (file) => {
-      const dir = tree({ "a.txt": "one\n" });
-      gitAdd(dir, "a.txt"); // before the config: git stops at a home it cannot find
-      appendFileSync(join(dir, ".git/config"), `\tattributesFile = ${file}\n`);
-      writeFileSync(join(dir, "a.txt"), "two more\n");
+      const dir = kept(() => {
+        const dir = tree({ "a.txt": "one\n" });
+        gitAdd(dir, "a.txt"); // before the config: git stops at a home it cannot find
+        appendFileSync(join(dir, ".git/config"), `\tattributesFile = ${file}\n`);
+        writeFileSync(join(dir, "a.txt"), "two more\n");
+        return dir;
+      });
 
       const env = { ...envOf(dir), PATH: "" }; // no git there to tell its prefix
       expect(new GitRepository({ root: dir, env }).statusSync([join(dir, "a.txt")])).toEqual(["unknown"]);
@@ -375,9 +397,12 @@ describe("GitRepository.attribute", () => {
   );
 
   it("takes the macros of the top's .gitattributes that is only in the index", () => {
-    const dir = tree({ ".gitattributes": "[attr]m x=macro\n", ".git/info/attributes": "* x=line m\n" });
-    gitAdd(dir, ".gitattributes");
-    unlinkSync(join(dir, ".gitattributes"));
+    const dir = kept(() => {
+      const dir = tree({ ".gitattributes": "[attr]m x=macro\n", ".git/info/attributes": "* x=line m\n" });
+      gitAdd(dir, ".gitattributes");
+      unlinkSync(join(dir, ".gitattributes"));
+      return dir;
+    });
 
     expect(ask(dir, ["a", "b/c"], "x")).toEqual(["macro", "macro"]);
   });
@@ -581,20 +606,23 @@ describe("GitRepository.attribute", () => {
   });
 
   it("reads the folders' files from the tree GIT_ATTR_SOURCE names, over attr.tree, and is null where git fails on the name", () => {
-    const dir = tree({});
-    const git = (...args: string[]) => runGit(dir, args, { env: envOf(dir) }).toString();
-    const put = (files: Record<string, string>) => {
-      for (const [name, text] of Object.entries(files)) {
-        mkdirSync(dirname(join(dir, name)), { recursive: true });
-        writeFileSync(join(dir, name), text);
-      }
-    };
-    const paths = ["a", "sub/s"];
-    put({ a: "1\n", "sub/s": "1\n", ".gitattributes": "a x=head\n", "sub/.gitattributes": "s x=sub\n" });
-    git("add", ".");
-    git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1");
-    put({ ".gitattributes": "a x=disk\n" });
-    put({ ".git/refs/heads/lost": `${"1".repeat(git("rev-parse", "HEAD").trim().length)}\n` });
+    const { dir, paths } = kept(() => {
+      const dir = tree({});
+      const git = (...args: string[]) => runGit(dir, args, { env: envOf(dir) }).toString();
+      const put = (files: Record<string, string>) => {
+        for (const [name, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(dir, name)), { recursive: true });
+          writeFileSync(join(dir, name), text);
+        }
+      };
+      const paths = ["a", "sub/s"];
+      put({ a: "1\n", "sub/s": "1\n", ".gitattributes": "a x=head\n", "sub/.gitattributes": "s x=sub\n" });
+      git("add", ".");
+      git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1");
+      put({ ".gitattributes": "a x=disk\n" });
+      put({ ".git/refs/heads/lost": `${"1".repeat(git("rev-parse", "HEAD").trim().length)}\n` });
+      return { dir, paths };
+    });
     const fromTree = ["head", "sub"];
     const rows: readonly (readonly [source: string, states: readonly (string | null)[]])[] = [
       ["HEAD", fromTree],
@@ -647,7 +675,7 @@ describe("GitRepository.attribute", () => {
     const work = tree({ a: "1\n", "sub/s": "1\n", ".gitattributes": "a x=head\n", "sub/.gitattributes": "s x=sub\n" });
     runGit(work, ["add", "."], { env: envOf(work) });
     runGit(work, ["-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1"], { env: envOf(work) });
-    const dir = join(TMP_DIR, `r${dirSeq++}.git`);
+    const dir = join(madeIn(TMP_DIR), `r${dirSeq++}.git`);
     runGit(TMP_DIR, ["clone", "-q", "--bare", work, dir], { env: envOf(work) });
     writeFileSync(join(dir, ".gitattributes"), "a x=stray\n"); // in no work tree: never read
     const paths = ["a", "sub/s"];
@@ -684,7 +712,7 @@ describe("GitRepository.attribute", () => {
   });
 
   it("follows the environment's own config, and answers null where GIT_ATTR_SOURCE names nothing yet", () => {
-    const dir = tree({ more: "*.txt x\n" });
+    const dir = kept(() => tree({ more: "*.txt x\n" }));
     const set = (key: string, value: string) => ({
       ...envOf(dir),
       GIT_CONFIG_COUNT: "1",
@@ -721,21 +749,24 @@ describe("GitRepository.attribute", () => {
   });
 
   it("reads a linked worktree's info/attributes from the common directory", () => {
-    const main = tree({
-      ".git/info/attributes": "* x=common\n",
-      ".git/worktrees/w/HEAD": "ref: refs/heads/w\n",
-      ".git/worktrees/w/commondir": "../..\n",
-      ".git/worktrees/w/info/attributes": "* x=own\n",
+    const linked = kept(() => {
+      const main = tree({
+        ".git/info/attributes": "* x=common\n",
+        ".git/worktrees/w/HEAD": "ref: refs/heads/w\n",
+        ".git/worktrees/w/commondir": "../..\n",
+        ".git/worktrees/w/info/attributes": "* x=own\n",
+      });
+      const linked = join(madeIn(TMP_DIR), `r${dirSeq++}`);
+      mkdirSync(linked);
+      writeFileSync(join(linked, ".git"), `gitdir: ${join(main, ".git/worktrees/w").replaceAll("\\", "/")}\n`);
+      return linked;
     });
-    const linked = join(TMP_DIR, `r${dirSeq++}`);
-    mkdirSync(linked);
-    writeFileSync(join(linked, ".git"), `gitdir: ${join(main, ".git/worktrees/w").replaceAll("\\", "/")}\n`);
 
     expect(ask(linked, ["a"], "x")).toEqual(["common"]);
   });
 
   it("resolves to what attributeSync() returns, and answers no path with no state", async () => {
-    const dir = tree({ ".gitattributes": "*.png binary\n" });
+    const dir = kept(() => tree({ ".gitattributes": "*.png binary\n" }));
     const paths = [join(dir, "logo.png"), join(dir, "src", "b.ts"), dirname(dir)];
     const options = { root: dir, env: envOf(dir) };
 

@@ -17,9 +17,11 @@ import { beforeAll, afterAll, describe, expect, it } from "vite-plus/test";
 import type { History } from "./_git-history-repo";
 import { FORMATS, Git, pairsOf, reach, shape } from "./_git-history-repo";
 import { IN_ONE_TICK } from "./_in-one-tick";
+import { keeper } from "./_kept";
 import { tmpRoot } from "./_tmp-root";
 
 const git = new Git(tmpRoot("git-history-walk"));
+const kept = keeper(import.meta.filename).kept;
 
 afterAll(() => {
   rmSync(git.root, { recursive: true, force: true });
@@ -186,11 +188,14 @@ describe("questions about pairs of commits", () => {
   it.each(FORMATS)(
     "take tags for their commits and tell no common history from no answer, in %s",
     async (_, formats) => {
-      const dir = git.init(formats);
-      const ids = git.import(dir, [[], [0], [0], [1, 2], []], [10, 20, 30, 40, 50]).ids;
-      git.run(dir, ["tag", "-a", "-m", "t", "v1", "b1"]);
-      git.run(dir, ["tag", "-a", "-m", "t", "v1-again", "v1"]);
-      git.run(dir, ["tag", "-a", "-m", "t", "of-tree", "b1^{tree}"]);
+      const { dir, ids } = kept(() => {
+        const dir = git.init(formats);
+        const ids = git.import(dir, [[], [0], [0], [1, 2], []], [10, 20, 30, 40, 50]).ids;
+        git.run(dir, ["tag", "-a", "-m", "t", "v1", "b1"]);
+        git.run(dir, ["tag", "-a", "-m", "t", "v1-again", "v1"]);
+        git.run(dir, ["tag", "-a", "-m", "t", "of-tree", "b1^{tree}"]);
+        return { dir, ids };
+      });
       expect(git.open(dir).mergeBasesSync("v1-again", "b2")).toEqual([ids[0]]);
       expect(git.open(dir).mergeBasesSync("b1", "b1")).toEqual([ids[1]]);
       expect(git.open(dir).mergeBasesSync("b3", "b4")).toEqual([]);
@@ -214,9 +219,12 @@ describe("questions about pairs of commits", () => {
 describe("GitRepository.log", () => {
   it.each(FORMATS)("starts at HEAD or at several revisions, and stops at the limit, in %s", async (_, formats) => {
     const { parents, times } = shape(4, 120, true);
-    const dir = git.init(formats);
-    git.import(dir, parents, times);
-    git.run(dir, ["update-ref", "HEAD", "b119"]);
+    const dir = kept(() => {
+      const dir = git.init(formats);
+      git.import(dir, parents, times);
+      git.run(dir, ["update-ref", "HEAD", "b119"]);
+      return dir;
+    });
     const same = (options: GitLogOptions, ...args: string[]) => {
       const expected = git.lines(dir, "log", "--format=%H", ...args);
       expect(git.open(dir).logSync(options), args.join(" ")).toEqual(expected);
@@ -271,8 +279,11 @@ describe("GitRepository.log", () => {
   });
 
   it("takes a time before 1970 as 1970 itself", () => {
-    const dir = git.init();
-    const root = git.import(dir, [[], [0]], [0, 10]).ids[0];
+    const { dir, root } = kept(() => {
+      const dir = git.init();
+      const root = git.import(dir, [[], [0]], [0, 10]).ids[0];
+      return { dir, root };
+    });
     const repository = git.open(dir);
     for (const before of [0, -1, -5000, Number.NEGATIVE_INFINITY]) {
       expect(repository.logSync({ from: "b1", before }), `${before}`).toEqual([root]);
@@ -362,11 +373,14 @@ describe("GitRepository.log", () => {
   });
 
   it.each(["true", "false"])("composes the text as core.precomposeUnicode %j has git do", (value) => {
-    const dir = git.init();
-    const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n\n`;
-    const texts = ["caf\u{e9}", "cafe\u{301}"];
-    const from = texts.map((text) => git.write(dir, "commit", `${head}${text}\n`));
-    git.run(dir, ["config", "core.precomposeUnicode", value]);
+    const { dir, texts, from } = kept(() => {
+      const dir = git.init();
+      const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n\n`;
+      const texts = ["caf\u{e9}", "cafe\u{301}"];
+      const from = texts.map((text) => git.write(dir, "commit", `${head}${text}\n`));
+      git.run(dir, ["config", "core.precomposeUnicode", value]);
+      return { dir, texts, from };
+    });
     for (const message of [...texts, "\u{301}"]) {
       const expected = git.lines(dir, "rev-list", "-F", `--grep=${message}`, ...from);
       expect(git.open(dir).logSync({ from, message }), message).toEqual(expected);
@@ -440,9 +454,12 @@ describe("GitRepository.log", () => {
     });
 
     it("goes by the user's config too, and has no answer where git refuses that", () => {
-      const dir = git.init();
-      const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
-      const id = git.write(dir, "commit", `${head}\ncaf\u{e9}\n`);
+      const { dir, id } = kept(() => {
+        const dir = git.init();
+        const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
+        const id = git.write(dir, "commit", `${head}\ncaf\u{e9}\n`);
+        return { dir, id };
+      });
       const config = join(git.root, "user-config");
       const env = { ...git.env, GIT_CONFIG_GLOBAL: config };
       const repository = new GitRepository({ root: dir, env });
@@ -458,15 +475,18 @@ describe("GitRepository.log", () => {
   it.skipIf(process.platform === "win32")(
     "has no answer for a message where the system's config, not known, may name its encoding, but in ASCII",
     () => {
-      const dir = git.init();
-      const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
-      const plain = git.write(dir, "commit", `${head}\nplain word\n`);
-      const accent = git.write(dir, "commit", `${head}\ncaf\u{e9} word\n`);
-      const encoded = git.write(dir, "commit", `${head}encoding UTF-8\n\nplain word\n`);
-      const tools = join(dir, ".git", "tools"); // a script, which may run any git
-      mkdirSync(tools);
-      writeFileSync(join(tools, "git"), "#!/bin/sh\nexit 1\n");
-      chmodSync(join(tools, "git"), 0o755);
+      const { dir, plain, accent, encoded, tools } = kept(() => {
+        const dir = git.init();
+        const head = `tree ${git.write(dir, "tree", "")}\nauthor t <t@t> 5 +0000\ncommitter t <t@t> 5 +0000\n`;
+        const plain = git.write(dir, "commit", `${head}\nplain word\n`);
+        const accent = git.write(dir, "commit", `${head}\ncaf\u{e9} word\n`);
+        const encoded = git.write(dir, "commit", `${head}encoding UTF-8\n\nplain word\n`);
+        const tools = join(dir, ".git", "tools"); // a script, which may run any git
+        mkdirSync(tools);
+        writeFileSync(join(tools, "git"), "#!/bin/sh\nexit 1\n");
+        chmodSync(join(tools, "git"), 0o755);
+        return { dir, plain, accent, encoded, tools };
+      });
       const unknown = new GitRepository({
         root: dir,
         env: { ...git.env, PATH: tools, GIT_CONFIG_NOSYSTEM: undefined },
@@ -480,30 +500,33 @@ describe("GitRepository.log", () => {
   );
 
   it("orders commits whose time is no plain number as git does", () => {
-    const dir = git.init();
-    const tree = git.write(dir, "tree", "");
-    const commit = (rest: string) => git.write(dir, "commit", `tree ${tree}\n${rest}\nmsg\n`);
-    const dated = [
-      "1",
-      "-5",
-      "abc",
-      "",
-      "99999999999",
-      "17179869184",
-      "99999999999999999999999",
-      " 5",
-      "5x",
-      "+6",
-      "0",
-    ];
-    const from = [
-      ...dated.map((time) => commit(`author t <t@t> 1 +0000\ncommitter t <t@t> ${time} +0000\n`)),
-      commit("author t <t@t> 8 +0000\n"),
-      commit("committer t <t@t> 9 +0000\n"),
-      commit(""),
-      commit("author t <t@t> 1 +0000\ncommitter t 7 +0000\n"),
-      commit("author t <t@t> 1 +0000\ncommitter a>b <t@t> 4 +0000\n"),
-    ];
+    const { dir, from } = kept(() => {
+      const dir = git.init();
+      const tree = git.write(dir, "tree", "");
+      const commit = (rest: string) => git.write(dir, "commit", `tree ${tree}\n${rest}\nmsg\n`);
+      const dated = [
+        "1",
+        "-5",
+        "abc",
+        "",
+        "99999999999",
+        "17179869184",
+        "99999999999999999999999",
+        " 5",
+        "5x",
+        "+6",
+        "0",
+      ];
+      const from = [
+        ...dated.map((time) => commit(`author t <t@t> 1 +0000\ncommitter t <t@t> ${time} +0000\n`)),
+        commit("author t <t@t> 8 +0000\n"),
+        commit("committer t <t@t> 9 +0000\n"),
+        commit(""),
+        commit("author t <t@t> 1 +0000\ncommitter t 7 +0000\n"),
+        commit("author t <t@t> 1 +0000\ncommitter a>b <t@t> 4 +0000\n"),
+      ];
+      return { dir, from };
+    });
     for (const order of [from, [...from].reverse()]) {
       expect(git.open(dir).logSync({ from: order })).toEqual(git.lines(dir, "rev-list", ...order));
     }
@@ -666,7 +689,10 @@ describe("a history cut or changed", () => {
   });
 
   it.each(FORMATS)("throws GitRepositoryDamagedError where an object leads to a gone one, in %s", (_, formats) => {
-    const { dir, ids } = cut(formats, "no commit-graph");
+    const { dir, ids } = kept(() => {
+      const { dir, ids } = cut(formats, "no commit-graph");
+      return { dir, ids };
+    });
     const gone = ids[1]!;
     const lines = (...args: string[]) => git.ask(dir, args)?.split("\n").filter(Boolean) ?? null;
     const repository = git.open(dir);
@@ -738,15 +764,21 @@ describe("a history cut or changed", () => {
   });
 
   it("gives as many commits as the limit asks for before a gone one, then throws GitRepositoryDamagedError, where git fails", () => {
-    const { dir, ids } = cut([], "no commit-graph");
+    const { dir, ids } = kept(() => {
+      const { dir, ids } = cut([], "no commit-graph");
+      return { dir, ids };
+    });
     expect(git.ask(dir, ["rev-list", "-2", "b3"])).toBeNull();
     expect(git.open(dir).logSync({ from: "b3", limit: 2 })).toEqual([ids[3], ids[2]]);
     expect(() => git.open(dir).logSync({ from: "b3", limit: 3 })).toThrow(GitRepositoryDamagedError);
   });
 
   it("throws GitRepositoryDamagedError for an object that does not read, where git fails, not answering as for one that is gone", async () => {
-    const { dir, ids, path } = cut([], "no commit-graph"); // a graph that lists the commit answers without its file
-    writeFileSync(path, "no object");
+    const { dir, ids, path } = kept(() => {
+      const { dir, ids, path } = cut([], "no commit-graph"); // a graph that lists the commit answers without its file
+      writeFileSync(path, "no object");
+      return { dir, ids, path };
+    });
     const asked = ["b1^{object}", `${ids[1]}^{object}`, "b1^{commit}", "b1^0"];
     expect(asked.map((revision) => git.ask(dir, ["rev-parse", "--verify", "-q", revision]) || null)).toEqual(
       asked.map(() => null),

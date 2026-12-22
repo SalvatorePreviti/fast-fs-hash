@@ -31,6 +31,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
 import { commitFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
+import { keeper, madeIn } from "./_kept";
 import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
@@ -80,11 +81,12 @@ if (gitIs(45)) {
   FORMATS.push(["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]]);
 }
 
+const { kept: keep, shared } = keeper(import.meta.filename);
 let dirSeq = 0;
 
 /** A repository whose every answer names it: a file committed and changed, one staged, one untracked, its own rules. */
-function repo(name = `r${dirSeq++}`, init: readonly string[] = [], parent = TMP_DIR): string {
-  const dir = `${parent}/${name}`;
+function repo(name = `r${dirSeq++}`, init: readonly string[] = []): string {
+  const dir = `${madeIn(TMP_DIR)}/${name}`;
   git(TMP_DIR, "init", "-q", "-b", name, ...init, dir);
   git(dir, "config", "own.name", name);
   const files = {
@@ -217,22 +219,44 @@ function ownAnswers(root: string, env: Env, file: string, id: string): Answers {
   };
 }
 
-describe.each(FORMATS)("GitRepository: the variables git finds a repository by, %s", (_name, init) => {
-  const PARENT = `${TMP_DIR}/variables${dirSeq++}`;
+describe.each(FORMATS)("GitRepository: the variables git finds a repository by, %s", (name, init) => {
+  // The rows name their paths before the fixture is there: `at` gives the fixture's
+  const PARENT = `${TMP_DIR}/variables`;
+  let made = "";
+  const at = (path: string) => path.replaceAll(PARENT, made);
   const A = `${PARENT}/a`;
   const B = `${PARENT}/b`;
   const LINKED = `${PARENT}/linked`;
   const BARE = `${PARENT}/bare.git`;
 
   beforeAll(() => {
-    repo("a", init, PARENT);
-    repo("b", init, PARENT);
-    git(A, "worktree", "add", "-q", "-b", "side", LINKED);
-    git(TMP_DIR, "clone", "-q", "--bare", ...init.filter((option) => option.startsWith("--ref")), A, BARE);
-    copyFileSync(`${B}/.git/index`, `${A}/.git/other-index`);
-    put(`${PARENT}/rules`, "*.b\n");
-    put(`${PARENT}/attrs`, "* mark=every other=1\n");
-    put(`${PARENT}/more`, `[own]\n\tname = more\n[core]\n\texcludesFile = ${PARENT}/rules\n`);
+    made = shared(`variables, ${name}`, () => {
+      const parent = madeIn(TMP_DIR);
+      const [a, b] = [repo("a", init), repo("b", init)];
+      git(a, "worktree", "add", "-q", "-b", "side", `${parent}/linked`);
+      git(
+        parent,
+        "clone",
+        "-q",
+        "--bare",
+        ...init.filter((option) => option.startsWith("--ref")),
+        a,
+        `${parent}/bare.git`,
+      );
+      copyFileSync(`${b}/.git/index`, `${a}/.git/other-index`);
+      // git diff takes the lock of an index whose stats differ, and writes to its folder by that
+      const indexes = [
+        `${a}/.git/index`,
+        `${a}/.git/other-index`,
+        `${a}/.git/worktrees/linked/index`,
+        `${b}/.git/index`,
+      ];
+      indexes.forEach((index) => put(`${index}.lock`, ""));
+      put(`${parent}/rules`, "*.b\n");
+      put(`${parent}/attrs`, "* mark=every other=1\n");
+      put(`${parent}/more`, `[own]\n\tname = more\n[core]\n\texcludesFile = ${parent}/rules\n`);
+      return parent;
+    });
   });
 
   type Row = [name: string, root: string, env: Env, top: string, nulls?: readonly (keyof Answers)[]];
@@ -268,7 +292,7 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     ["GIT_OBJECT_DIRECTORY", A, { GIT_OBJECT_DIRECTORY: `${A}/.git/objects` }, A],
     ["GIT_OBJECT_DIRECTORY, relative", A, { GIT_OBJECT_DIRECTORY: ".git/objects" }, A],
     ["GIT_OBJECT_DIRECTORY naming no folder", A, { GIT_OBJECT_DIRECTORY: `${A}/none` }, A, ["config"]],
-    ["GIT_CEILING_DIRECTORIES above the top", `${A}`, { GIT_CEILING_DIRECTORIES: TMP_DIR }, A],
+    ["GIT_CEILING_DIRECTORIES above the top", A, { GIT_CEILING_DIRECTORIES: PARENT }, A],
     [
       "GIT_CONFIG_COUNT with a key no list reads",
       A,
@@ -300,11 +324,15 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
       { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "include.path", GIT_CONFIG_VALUE_0: "more" },
       A,
     ],
-  ])("answers as git does, or not at all: %s", async (_name, root, more, top, nulls = []) => {
-    const env = { ...ENV, ...more };
-    const file = `${top}/f.txt`;
+  ])("answers as git does, or not at all: %s", async (_name, rowRoot, more, top, nulls = []) => {
+    const root = at(rowRoot);
+    const env = { ...ENV };
+    for (const [variable, value] of Object.entries(more)) {
+      env[variable] = at(value!);
+    }
+    const file = `${at(top)}/f.txt`;
     const expected = await gitAnswers(root, env, file);
-    const id = expected.head ?? git(A, "rev-parse", "HEAD");
+    const id = expected.head ?? git(at(A), "rev-parse", "HEAD");
 
     expect(ownAnswers(root, env, file, id)).toEqual({
       ...expected,
@@ -313,26 +341,28 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
   });
 
   it("gives no index to list where GIT_INDEX_FILE is empty, and one the caller names", () => {
-    const repository = new GitRepository({ root: A, env: { ...ENV, GIT_INDEX_FILE: "" } });
-    const own = `${A}/.git/index`;
+    const [a, b] = [at(A), at(B)];
+    const repository = new GitRepository({ root: a, env: { ...ENV, GIT_INDEX_FILE: "" } });
+    const own = `${a}/.git/index`;
 
     expect([repository.trackedSync(), repository.untrackedSync()]).toEqual([null, null]);
     expect(repository.trackedSync({ indexFile: own })?.toString()).toContain("staged-a\0");
     expect(
-      new GitRepository({ root: A, env: { ...ENV, GIT_INDEX_FILE: own } })
-        .trackedSync({ indexFile: `${B}/.git/index` })
+      new GitRepository({ root: a, env: { ...ENV, GIT_INDEX_FILE: own } })
+        .trackedSync({ indexFile: `${b}/.git/index` })
         ?.toString(),
     ).toContain("staged-b\0");
   });
 
   it("keeps the index, the refs and the config where GIT_WORK_TREE names no folder", async () => {
-    const env = { ...ENV, GIT_WORK_TREE: `${A}/none` };
-    const repository = new GitRepository({ root: A, env });
+    const a = at(A);
+    const env = { ...ENV, GIT_WORK_TREE: `${a}/none` };
+    const repository = new GitRepository({ root: a, env });
 
-    expect(repository.trackedSync()?.toString()).toBe((await said(A, env, "ls-files", "-z")).out);
-    expect(repository.infoSync()).toEqual(await gitInfo(A, env));
-    expect([repository.untrackedSync(), repository.statusSync([`${A}/f.txt`])]).toEqual([null, ["unknown"]]);
-    expect(new GitRepository({ root: A, env: { ...ENV, GIT_WORK_TREE: "/none/none" } }).configSync()).toBeNull();
+    expect(repository.trackedSync()?.toString()).toBe((await said(a, env, "ls-files", "-z")).out);
+    expect(repository.infoSync()).toEqual(await gitInfo(a, env));
+    expect([repository.untrackedSync(), repository.statusSync([`${a}/f.txt`])]).toEqual([null, ["unknown"]]);
+    expect(new GitRepository({ root: a, env: { ...ENV, GIT_WORK_TREE: "/none/none" } }).configSync()).toBeNull();
     expect(repository.refsSync(["HEAD"])?.[0]?.target).toBe("refs/heads/a");
     expect(repository.configSync({ local: true })).toContainEqual(["own.name", "a"]);
   });
@@ -373,18 +403,21 @@ describe.each(FORMATS)("GitRepository: how a repository is set up, %s", (_name, 
     "finds what git finds from the top, below it and in the git directory: %s",
     async (_name, on) => {
       const [file, worktree, bare, gitDir, workTree] = on;
-      const dir = `${TMP_DIR}/set${dirSeq++}`;
-      const other = `${dir}-other`;
-      const found = file ? `${dir}-git` : `${dir}/.git`;
-      git(TMP_DIR, "init", "-q", ...init, ...(file ? [`--separate-git-dir=${found}`] : []), dir);
-      mkdirSync(`${dir}/sub`);
-      mkdirSync(other);
-      if (worktree) {
-        git(dir, "config", "core.worktree", relative(found, other).replaceAll("\\", "/"));
-      }
-      if (bare) {
-        git(dir, "config", "core.bare", "true");
-      }
+      const { dir, found } = keep(() => {
+        const dir = `${madeIn(TMP_DIR)}/set`;
+        const other = `${dir}-other`;
+        const found = file ? `${dir}-git` : `${dir}/.git`;
+        git(TMP_DIR, "init", "-q", ...init, ...(file ? [`--separate-git-dir=${found}`] : []), dir);
+        mkdirSync(`${dir}/sub`);
+        mkdirSync(other);
+        if (worktree) {
+          git(dir, "config", "core.worktree", relative(found, other).replaceAll("\\", "/"));
+        }
+        if (bare) {
+          git(dir, "config", "core.bare", "true");
+        }
+        return { dir, found };
+      });
       const env = {
         ...ENV,
         GIT_DIR: gitDir ? found : undefined,
@@ -405,11 +438,15 @@ describe.each(FORMATS)("GitRepository: how a repository is set up, %s", (_name, 
     ["core.bare, under extensions.worktreeConfig", "core.bare", "true", true],
     ["core.worktree, under extensions.worktreeConfig", "core.worktree", "../../../../home", true],
   ])("opens a linked work tree as git does, set in the shared config: %s", async (_name, key, value, own) => {
-    const main = repo(undefined, init);
+    const main = keep(() => {
+      const main = repo("main", init);
+      mkdirSync(`${dirname(main)}/home`);
+      git(main, "worktree", "add", "-q", `${main}-linked`);
+      git(main, "config", "extensions.worktreeConfig", `${own}`);
+      git(main, "config", key, value);
+      return main;
+    });
     const linked = `${main}-linked`;
-    git(main, "worktree", "add", "-q", linked);
-    git(main, "config", "extensions.worktreeConfig", `${own}`);
-    git(main, "config", key, value);
     const roots = [linked, `${linked}/sub`, main, `${main}/.git/worktrees/${basename(linked)}`];
 
     expect(roots.map((root) => new GitRepository({ root, env: ENV }).infoSync())).toEqual(
@@ -418,12 +455,15 @@ describe.each(FORMATS)("GitRepository: how a repository is set up, %s", (_name, 
   });
 
   it("finds a bare repository from below it too, and fails as git where a moved one is asked", async () => {
-    const main = repo(undefined, init);
+    const main = keep(() => {
+      const main = repo("main", init);
+      git(main, "init", "-q", "--bare", ...init, `${main}-bare`);
+      git(main, "init", "-q", ...init, `--separate-git-dir=${main}-git`, `${main}-moved`);
+      renameSync(`${main}-git`, `${main}-gone`);
+      return main;
+    });
     const bare = `${main}-bare`;
-    git(TMP_DIR, "init", "-q", "--bare", ...init, bare);
     const moved = `${main}-moved`;
-    git(TMP_DIR, "init", "-q", ...init, `--separate-git-dir=${moved}-git`, moved);
-    renameSync(`${moved}-git`, `${moved}-gone`);
     const roots = [main, `${main}/.git/refs`, bare, `${bare}/objects`, moved, TMP_DIR];
     const env = { ...ENV, GIT_CEILING_DIRECTORIES: dirname(TMP_DIR) };
     const infos = roots.map((root) => new GitRepository({ root, env }).infoSync());
