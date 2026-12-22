@@ -16,6 +16,7 @@ import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { diffArgs, GitCases } from "./_git-cases";
+import { gitRecords, withoutText } from "./_git-diff-records";
 import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-random");
@@ -269,15 +270,16 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
       for (const [options, sideArgs, index] of sides) {
         for (const renames of [false, true]) {
           const patch = { ...options, renames, format: "patch", context: 1 } as const;
+          const patched = cases.ask(dir, diffArgs(patch), env(index)).then((git) => git?.toString("latin1") ?? null);
           rows.push(
-            cases
-              .ask(dir, diffArgs(patch), env(index))
-              .then((git) => [
-                diffArgs(patch).join(" "),
-                git?.toString("latin1") ?? null,
-                repository.diffSync(patch)?.toString("latin1") ?? null,
-              ]),
+            patched.then((git) => [
+              diffArgs(patch).join(" "),
+              git,
+              repository.diffSync(patch)?.toString("latin1") ?? null,
+            ]),
           );
+          const { format: _patch, ...asked } = patch;
+          const records = repository.diffRecordsSync(asked);
           for (const format of ["raw-numstat", "hunks"] as const) {
             const args = [
               "diff",
@@ -293,9 +295,19 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
             ];
             const said = repository.diffSync({ ...options, renames, format })?.toString("latin1") ?? null;
             const ours = said !== null && format === "hunks" ? heads(said.replaceAll("\0", "\n")) : said;
+            const answer = cases.ask(dir, args, env(index)).then((git) => git?.toString("latin1") ?? null);
+            if (format === "raw-numstat") {
+              rows.push(
+                Promise.all([answer, patched]).then(([listed, text]) => {
+                  const [raw = "", ...counts] = listed?.split(/(?<![^\0])(?=(?:\d+|-)\t)/) ?? [];
+                  const failed = listed === null || text === null;
+                  const says = failed ? null : withoutText(gitRecords(raw, counts.join(""), text));
+                  return [`records of ${args.join(" ")}`, JSON.stringify(says), JSON.stringify(records)];
+                }),
+              );
+            }
             rows.push(
-              cases.ask(dir, args, env(index)).then((git) => {
-                const text = git?.toString("latin1") ?? null;
+              answer.then((text) => {
                 return [args.join(" "), text !== null && format === "hunks" ? heads(text) : text, ours];
               }),
             );

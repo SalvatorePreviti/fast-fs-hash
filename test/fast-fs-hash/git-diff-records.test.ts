@@ -1,5 +1,7 @@
 /** diffRecords() against what git prints for the same sides. */
 
+import { existsSync, rmSync, utimesSync } from "node:fs";
+
 import type { GitDiffFile, GitDiffRecords, GitDiffRecordsOptions } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -212,6 +214,46 @@ describe.each(FORMATS)("the records of a diff are git's, in %s:", (_, format) =>
     cases.git(dir, "config", "--unset", "diff.default.xfuncname");
     cases.puts(dir, { ".git/info/attributes": "" });
   });
+
+  it("the work tree's: untracked, gone, converted, and none whose stat alone changed", async () => {
+    const rules = ".gitattributes";
+    const made = cases.repo(
+      { [rules]: "*.txt text eol=crlf\n", edited: changed(20), gone: "1\n", stat: "1\n", "to.txt": changed(20) },
+      ...format,
+    );
+    rmSync(`${made}/gone`);
+    const crlf = changed(20, 3).replaceAll("\n", "\r\n");
+    cases.puts(made, { edited: changed(20, 3), "to.txt": crlf, untracked: changed(20, 5) });
+    const later = new Date(Date.now() + 5000);
+    utimesSync(`${made}/stat`, later, later);
+    for (const refresh of ["true", "false"]) {
+      cases.git(made, "config", "diff.autoRefreshIndex", refresh);
+      for (const renames of [false, true]) {
+        const files = await expectRecords(made, { untracked: true, renames });
+        expect(files.map((file) => file.path)).toEqual(["edited", "gone", "to.txt", "untracked"]);
+      }
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "the work tree's, of a file a filter converts and one changed meanwhile",
+    async () => {
+      const made = cases.repo({ ".gitattributes": "*.x filter=x\n", a: "1\n" }, ...format);
+      const changes = "if [ -e .git/go ]; then rm .git/go; rm a; ln -s none a; fi; tr a-z A-Z";
+      cases.git(made, "config", "filter.x.clean", changes);
+      cases.puts(made, { "z.x": "z\n" });
+      cases.git(made, "add", "--intent-to-add", "z.x");
+      cases.puts(made, { a: "2\n", ".git/go": "" });
+      const during = cases.repository(made).diffRecordsSync({ text: true });
+      expect(existsSync(`${made}/.git/go`), "the change is still to come").toBe(false);
+      expect(during).toEqual(await git(made, {}));
+      const files = await expectRecords(made, {});
+      expect(files.map((file) => [file.status, file.path])).toEqual([
+        ["T", "a"],
+        ["A", "z.x"],
+      ]);
+    },
+  );
 });
 
 it("refuses a wrong option under its own name", async () => {
