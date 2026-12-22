@@ -358,8 +358,15 @@ describe("a config value git refuses", () => {
 
   /** The questions answered whatever value git refuses, but of the keys the answer rests on: those. */
   const NAMES = ["core.ignoreCase", "core.precomposeUnicode"];
-  const ATTRIBUTE = [...NAMES, "core.commitGraph", "core.useReplaceRefs", "core.maxTreeDepth", "core.attributesFile"];
-  const FILES = [...ATTRIBUTE, "core.sparseCheckout"];
+  const ATTRIBUTE = [
+    ...NAMES,
+    "core.commitGraph",
+    "core.useReplaceRefs",
+    "core.maxTreeDepth",
+    "core.attributesFile",
+    "attr.tree",
+  ];
+  const FILES = [...ATTRIBUTE, "core.sparseCheckout", "core.sparseCheckoutCone", "sparse.expectFilesOutsideOfPatterns"];
   const STATUS = [
     ...FILES,
     "core.autocrlf",
@@ -370,7 +377,8 @@ describe("a config value git refuses", () => {
     "core.useNanosec",
     "diff.orderFile",
   ];
-  const DIFF = [...STATUS, "core.excludesFile"];
+  const RULED = [...STATUS, "core.excludesFile"];
+  const DIFF = [...RULED, "diff.submodule", "diff.autoRefreshIndex"];
   const RESTS: Readonly<Record<string, readonly string[]>> = {
     ignored: ["core.excludesFile", ...NAMES],
     tracked: FILES,
@@ -382,7 +390,7 @@ describe("a config value git refuses", () => {
     diffIndex: DIFF,
     diff: DIFF,
     changes: [
-      ...DIFF,
+      ...RULED,
       "diff.ignoreSubmodules",
       "diff.renames",
       "diff.renameLimit",
@@ -443,6 +451,15 @@ describe("a config value git refuses", () => {
       [
         ["core.fileMode", OPENS, ["maybe", "1 ", "99999999999"], [undefined, "", "YES", "010", "-1", "1k"]],
         ["core.ignoreCase", OPENS, ["maybe"], ["off"]],
+        ["core.precomposeUnicode", OPENS, ["maybe"], ["no"]],
+        ["core.sparseCheckout", OPENS, ["maybe"], ["no"]],
+        ["core.sparseCheckoutCone", OPENS, ["maybe"], ["no"]],
+        ["sparse.expectFilesOutsideOfPatterns", OPENS, ["maybe"], ["no"]],
+        ["core.symlinks", OPENS, ["maybe"], ["yes"]],
+        ["core.trustCtime", OPENS, ["maybe"], ["no"]],
+        ["core.useReplaceRefs", SETTINGS, ["maybe"], ["no"]],
+        ["diff.autoRefreshIndex", DIFFS, ["maybe"], ["no"]],
+        ["status.renames", ["changes"], ["maybe"], ["copy"]],
         ["advice.statusHints", OPENS, ["maybe"], []],
         ["advice.unheardOf", [], [], ["maybe"]],
         ["core.autocrlf", OPENS, ["inputs"], ["INPUT"]],
@@ -498,6 +515,8 @@ describe("a config value git refuses", () => {
         ["core.packedGitLimit", SETTINGS, ["-1"], ["1m"]],
         ["diff.context", DIFFS, ["-1", "2147483648"], ["1g"]],
         ["diff.renameLimit", DIFFS, ["x"], ["-5"]],
+        ["status.renameLimit", ["changes"], ["x"], ["5"]],
+        ["core.maxTreeDepth", SETTINGS, ["x"], ["100"]],
       ],
     ],
     [
@@ -545,6 +564,10 @@ describe("a config value git refuses", () => {
       "a path or a text",
       [
         ["core.excludesFile", OPENS, [undefined, "~nouser-x/y"], ["none", ":(optional)none"]],
+        ["core.attributesFile", OPENS, [undefined, "~nouser-x/y"], ["none"]],
+        ["attr.tree", OPENS, [undefined], []],
+        ["diff.orderFile", DIFFS, [undefined], []],
+        ["diff.submodule", DIFFS, [undefined], ["log"]],
         ["core.hooksPath", HOOKS, [undefined, "~nouser-x/y"], ["none"]],
         ["user.name", OPENS, [undefined], [""]],
         ["core.commentChar", OPENS, ["", "a\nb", undefined], ["ab"]],

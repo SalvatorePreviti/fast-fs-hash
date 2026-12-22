@@ -501,33 +501,37 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     },
   );
 
-  it.skipIf(WINDOWS)("answers by the system file of the git now on PATH, not by the one another found before", () => {
-    const dir = repo();
-    const bin = realpathSync(freshDir());
-    const install = (name: string) => {
-      put(`${bin}/${name}/ign`, `*.${name}\n`);
-      put(`${bin}/${name}/etc/gitconfig`, `[core]\n\texcludesFile = ${bin}/${name}/ign\n`);
-      put(`${bin}/${name}/bin/git`, "\u{7f}ELF"); // a program, never run
-      chmodSync(`${bin}/${name}/bin/git`, 0o755);
-    };
-    const { GIT_CONFIG_NOSYSTEM: _, ...rest } = GIT_ENV;
-    const env = { ...rest, PATH: `${bin}/new/bin:${bin}/old/bin` };
-    const at = (root: string) => {
-      const repository = new GitRepository({ root, env });
-      onTestFinished(() => repository.dispose());
-      return repository;
-    };
-    const asked = (repository: GitRepository) => repository.isIgnoredSync([`${dir}/x.old`, `${dir}/x.new`]);
-    install("old");
-    const before = at(dir);
-    expect(asked(before)).toEqual([true, false]);
-    install("new");
-    mkdirSync(`${dir}/sub`);
-    expect(asked(at(`${dir}/sub`)), "made since").toEqual([false, true]);
-    expect(asked(before), "as found").toEqual([true, false]);
-    before.clear();
-    expect(asked(before), "cleared").toEqual([false, true]);
-  });
+  it.skipIf(WINDOWS)(
+    "answers by the system file of the git now on PATH, not by the one another found before",
+    async () => {
+      const dir = repo();
+      const bin = realpathSync(freshDir());
+      const install = (name: string) => {
+        put(`${bin}/${name}/ign`, `*.${name}\n`);
+        put(`${bin}/${name}/etc/gitconfig`, `[core]\n\texcludesFile = ${bin}/${name}/ign\n`);
+        put(`${bin}/${name}/bin/git`, "\u{7f}ELF"); // a program, never run
+        chmodSync(`${bin}/${name}/bin/git`, 0o755);
+      };
+      const { GIT_CONFIG_NOSYSTEM: _, ...rest } = GIT_ENV;
+      const env = { ...rest, PATH: `${bin}/new/bin:${bin}/old/bin` };
+      const at = (root: string) => {
+        const repository = new GitRepository({ root, env });
+        onTestFinished(() => repository.dispose());
+        return repository;
+      };
+      const asked = (repository: GitRepository) => repository.isIgnoredSync([`${dir}/x.old`, `${dir}/x.new`]);
+      install("old");
+      await sleep(50); // a config read within the file system's tick of its write is read again, whatever git is on PATH
+      const before = at(dir);
+      expect(asked(before)).toEqual([true, false]);
+      install("new");
+      mkdirSync(`${dir}/sub`);
+      expect(asked(at(`${dir}/sub`)), "made since").toEqual([false, true]);
+      expect(asked(before), "as found").toEqual([true, false]);
+      before.clear();
+      expect(asked(before), "cleared").toEqual([false, true]);
+    },
+  );
 
   it.skipIf(WINDOWS)("answers by the repository a .git link was turned to, whose config looks the same", async () => {
     const dir = repo();
