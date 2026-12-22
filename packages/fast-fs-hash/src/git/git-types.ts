@@ -65,6 +65,7 @@ export interface GitRepositoryInfo {
   /** The one a main work tree and its linked ones share; `gitDir` but in a linked one, or where `GIT_COMMON_DIR` leads
    *  to another. */
   readonly commonDir: string;
+  /** `git rev-parse --is-bare-repository`: a repository with no work tree. */
   readonly bare: boolean;
   /** What its object ids are. */
   readonly objectFormat: "sha1" | "sha256";
@@ -240,7 +241,9 @@ export interface GitWorktree {
   readonly head: string | null;
   /** The whole name of the branch checked out; `null`: detached, bare, or a `HEAD` that cannot be read. */
   readonly branch: string | null;
+  /** It is a bare repository's own entry, with no work tree. */
   readonly bare: boolean;
+  /** Its `HEAD` names a commit, not a branch. */
   readonly detached: boolean;
   /** Why it is locked, empty when no reason was given; `null`: it is not. */
   readonly locked: string | null;
@@ -275,7 +278,13 @@ export interface GitDiffOptions {
   mergeBase?: boolean | undefined;
   /** The new side: a revision, as `from`, or `{ index: true }`, what is staged, as `git diff --cached`. Default the
    *  work tree. */
-  to?: string | { readonly index: true } | undefined;
+  to?:
+    | string
+    | {
+        /** The index is the new side. */
+        readonly index: true;
+      }
+    | undefined;
   /** In the work tree: the files git neither tracks nor ignores are added ones, as after `git add --intent-to-add` of
    *  them. Default `false`. */
   untracked?: boolean | undefined;
@@ -312,9 +321,13 @@ export interface GitDiffRecordsOptions extends Omit<GitDiffOptions, "format"> {
 /** Lines of both sides, numbered from 1. A side with a count of 0 has none: its start is the line before them, 0 at the
  *  file's start. */
 export interface GitLineRange {
+  /** The first of them on the old side. */
   readonly oldStart: number;
+  /** How many there are on the old side. */
   readonly oldCount: number;
+  /** The first of them on the new side. */
   readonly newStart: number;
+  /** How many there are on the new side. */
   readonly newCount: number;
 }
 
@@ -327,6 +340,7 @@ export interface GitDiffHunk extends GitLineRange {
   readonly runs: readonly GitLineRange[];
   /** Where it is in {@link GitDiffRecords.text}, from its `@@` line on; 0 and 0 with no text. */
   readonly textStart: number;
+  /** The offset after its last byte there. */
   readonly textEnd: number;
 }
 
@@ -342,6 +356,7 @@ export interface GitDiffFile {
   readonly oldPath: string | null;
   /** Git's mode, `0o100644`; 0: no file on that side, or an unmerged one's new side; `0o160000`: a submodule. */
   readonly oldMode: number;
+  /** As `oldMode`, on the new side. */
   readonly newMode: number;
   /** Git shows no lines of a side, taking it for binary. With a `T`, the other side may have a hunk. */
   readonly binary: boolean;
@@ -351,6 +366,7 @@ export interface GitDiffFile {
   /** Where it is in {@link GitDiffRecords.text}, from its `diff --git` line on, a `T`'s two parts together, or its
    *  `* Unmerged path` line; 0 and 0 with no text. */
   readonly textStart: number;
+  /** The offset after its last byte there. */
   readonly textEnd: number;
 }
 
@@ -370,7 +386,9 @@ export interface GitShortIdOptions {
 
 /** An object of a repository, as {@link GitRepository.read} gives it. */
 export interface GitObject {
+  /** Its whole id, 40 or 64 hex digits. */
   readonly id: string;
+  /** What kind of object it is. */
   readonly type: "commit" | "tree" | "blob" | "tag";
   /** As git stores it. Objects read in one call share their memory. */
   readonly data: Buffer;

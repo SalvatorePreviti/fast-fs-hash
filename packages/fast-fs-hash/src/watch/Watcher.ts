@@ -811,10 +811,10 @@ export class Watcher {
   }
 
   /**
-   * The changes delivered after `clock` (one {@link clock} read earlier from this watcher), merged per path, and the
-   * clock to pass next: see {@link WatchChanges}. Answers from what was delivered, so `await flush()` first for every
-   * change on disk. `fresh` is true, with no events, for a clock it cannot answer (another watcher's, not a clock,
-   * or older than the last 100 000 events kept): rescan then. Answers after {@link close} too.
+   * The changes delivered after `clock` (one {@link Watcher.clock} read earlier from this watcher), merged per path,
+   * and the clock to pass next: see {@link WatchChanges}. Answers from what was delivered, so `await flush()` first
+   * for every change on disk. `fresh` is true, with no events, for a clock it cannot answer (another watcher's, not a
+   * clock, or older than the last 100 000 events kept): rescan then. Answers after {@link close} too.
    */
   public changesSince(clock: string): WatchChanges {
     const now = this.clock;
