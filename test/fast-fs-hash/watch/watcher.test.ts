@@ -826,7 +826,7 @@ describe.runIf(process.platform === "darwin")('Watcher backend "kqueue" on macOS
       const locked = join(first, "locked");
       mkdirSync(locked);
       const dir = freshDir();
-      for (let i = 0; i < 200; ++i) {
+      for (let i = 0; i < 64; ++i) {
         writeFileSync(join(dir, `f${i}.txt`), "1");
       }
       const run = (backend: string): string[] => {

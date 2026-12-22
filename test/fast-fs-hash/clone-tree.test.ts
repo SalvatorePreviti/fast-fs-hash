@@ -37,6 +37,7 @@ import { basename, join, relative } from "node:path";
 import { type CloneTreeOptions, cloneTree, cloneTreeSync } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { manyEmptyFolders } from "./_shared-tree";
 import { tmpRoot } from "./_tmp-root";
 
 const CHILD_SCRIPT = join(import.meta.dirname, "_child-process-helper.mjs");
@@ -904,10 +905,7 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
     "changes nothing outside the copy when its folders are swapped for links during its removal",
     async () => {
       const dir = freshDir();
-      const from = join(dir, "from");
-      for (let i = 0; i < 3000; ++i) {
-        mkdirSync(join(from, String(i)), { recursive: true });
-      }
+      const from = manyEmptyFolders();
       put(dir, "outside/file");
       const before = read(join(dir, "outside"));
       const to = join(dir, "to");
@@ -937,7 +935,7 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
         // a link made once the removal has passed its name is all that can stay
         const late = existsSync(copy) ? listed(copy) : [];
         expect(late).toEqual(late.length === 0 ? [] : [last]);
-        expect(beside(dir)).toEqual([...(late.length === 0 ? [] : [basename(copy)]), "from", "outside", "to"]);
+        expect(beside(dir)).toEqual([...(late.length === 0 ? [] : [basename(copy)]), "outside", "to"]);
         rmSync(copy, { recursive: true, force: true });
         rmdirSync(to);
       }

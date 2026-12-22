@@ -939,7 +939,12 @@ for (const backend of WATCH_BACKENDS) {
 
     it.skipIf(WINDOWS).each([
       { name: "a root's parent", away: "p", files: 1, after: 0 },
-      { name: "a folder of a root", away: "p/root/in", files: 1000, after: 2 },
+      // away while its files are opened, where the backend opens each; else while it is listed, at once
+      {
+        name: "a folder of a root",
+        away: "p/root/in",
+        ...(EVENTS_ON_LOOP ? { files: 1000, after: 2 } : { files: 60, after: 0 }),
+      },
     ])("reports a write in $name that was away while start() walked it", async ({ away, files, after }) => {
       const base = freshDir();
       const root = join(base, "p", "root");
@@ -958,7 +963,7 @@ for (const backend of WATCH_BACKENDS) {
       await w.flush();
       step(); // creates for what the walk missed
       const written: string[] = [];
-      for (let i = 0; i < files; i += 50) {
+      for (let i = 0; i < files; i += Math.ceil(files / 20)) {
         writeFileSync(join(root, "in", `${i}.txt`), "22");
         written.push(`update p/root/in/${i}.txt`);
       }
