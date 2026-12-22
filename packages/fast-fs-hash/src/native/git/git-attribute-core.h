@@ -482,6 +482,9 @@ namespace fast_fs_hash {
     GitLineEnds lines = GitLineEnds::KEPT;
     bool ident = false;  // `$Id: …$` becomes `$Id$`
 
+    /** Whether git may change the bytes, as its would_convert_to_git: by what is set, whatever they are. */
+    bool converts() const noexcept { return this->driven || !this->linesOnly() || this->lines != GitLineEnds::KEPT; }
+
     /** Whether at most its line ends change. */
     bool linesOnly() const noexcept {
       return this->told && !this->pointer && this->filter == nullptr && this->encoding.empty() && !this->ident;

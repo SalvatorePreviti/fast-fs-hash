@@ -360,6 +360,18 @@ describe("GitRepository.config", () => {
     await cases.expectStates(dir, { f: "clean" });
   });
 
+  it.runIf(gitIs(98))("takes hostname: by the name the system gives this machine, a * for any part of it", async () => {
+    const dir = cases.repo({ f: "" });
+    const host = cases.git(dir, "var", "GIT_HOSTNAME");
+    const named = [host, "*", `${host.slice(0, 1)}*`, "**", `[!/]${host.slice(1).replaceAll(/./g, "?")}`];
+    const others = ["", `${host}x`, host.slice(0, -1), `**/${host}`, `${host}/`, "?", "[a"];
+    including(
+      `${dir}/.git/config`,
+      [...named, ...others].map((pattern) => `hostname:${pattern}`),
+    );
+    expect(valuesOf(await expectConfig(dir), "hit.by")).toEqual(named.map((pattern) => `hostname:${pattern}`));
+  });
+
   it.skipIf(!gitIs(56))("takes worktree: by the real path of the work tree git runs in", async () => {
     const dir = cases.repo({ "sub/f": "" });
     const name = dir.slice(dir.lastIndexOf("/") + 1);

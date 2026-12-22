@@ -320,7 +320,8 @@ namespace fast_fs_hash {
       if (!varint_(at, end, this->entry_.time) || end - at < 2) {
         return false;
       }
-      this->entry_.zone = static_cast<int16_t>((at[0] << 8U) | at[1]);
+      const int minutes = static_cast<int16_t>((at[0] << 8U) | at[1]);  // hhmm as git wrote it before 2.98, which reads
+      this->entry_.zone = (minutes / 60 * 100) + (minutes % 60);  // it as minutes too
       at += 2;
       if (!varint_(at, end, size) || size > static_cast<uint64_t>(end - at)) {
         return false;

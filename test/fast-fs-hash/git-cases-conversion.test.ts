@@ -15,6 +15,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
+import { gitIs } from "./_git-version";
 
 const isWindows = process.platform === "win32";
 
@@ -442,7 +443,7 @@ describe("GitRepository and what git converts", () => {
     });
   });
 
-  it("tells a file whose size moved with its content the same: changes() as git status, diff() as git diff", async () => {
+  it.runIf(gitIs(98))("tells a file whose size moved by what git makes of it, where git converts it", async () => {
     const root = cases.init();
     cases.git(root, "config", "core.autocrlf", "true");
     cases.puts(root, {
@@ -458,10 +459,32 @@ describe("GitRepository and what git converts", () => {
     }
     cases.commit(root);
     cases.puts(root, { crlf: "a\nb\n", lf: "a\r\nb\r\n", i: `$${"Id"}: 1 $\n`, same: "a\nb\r\n" });
-    expect(await cases.expectChanges(root)).toEqual([" M crlf", " M i", " M lf"]);
+    expect(await cases.expectChanges(root)).toEqual([]);
     expect(await cases.expectDiff(root, { format: "name-status" })).toBe("");
     await cases.expectStates(root, { crlf: "clean", lf: "clean", i: "clean", same: "clean" });
+
+    cases.puts(root, { crlf: "a\nc\n", i: `$${"Id"}: 1 $\nx\n` });
+    expect(await cases.expectChanges(root)).toEqual([" M crlf", " M i"]);
   });
+
+  it.runIf(gitIs(98))(
+    "takes a file git converts no more, of another size, for changed in changes(), as git status",
+    async () => {
+      const root = cases.init();
+      cases.git(root, "config", "core.autocrlf", "true");
+      cases.puts(root, { f: "a\r\nb\r\n", driven: "a\r\nb\r\n" });
+      const past = new Date(1e12);
+      for (const name of ["f", "driven"]) {
+        utimesSync(`${root}/${name}`, past, past);
+      }
+      cases.commit(root);
+      cases.git(root, "config", "core.autocrlf", "false");
+      cases.git(root, "config", "filter.none.required", "false"); // of no command: git takes the file for converted
+      cases.puts(root, { ".git/info/attributes": "driven filter=none\n", f: "a\nb\n", driven: "a\nb\n" });
+      expect(await cases.expectChanges(root)).toEqual([" M f"]);
+      await cases.expectStates(root, { driven: "clean" });
+    },
+  );
 
   it("reads our side of a conflict for the line ends the index has", async () => {
     const root = cases.repo({ ".gitattributes": "", crlf: "0\n", lf: "0\n" });

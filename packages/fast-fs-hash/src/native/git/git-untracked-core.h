@@ -967,6 +967,13 @@ namespace fast_fs_hash {
                                                : std::min(pathspecs.below(asked), Share::SOME);
     }
 
+    /** Whether what is asked takes all of the untracked `folder`, of absolute `path`. */
+    bool takes_(const Folder & folder, const std::string & path) {
+      return this->pathspecs_ == nullptr
+        ? !folder.above
+        : this->share_(path.c_str() + this->relative_(), true, false) == GitPathspecs::Share::ALL;
+    }
+
     /** An entry of folder `parent`, judged by `at` as git's treat_path does; `path` absolute, its item's name from
      *  `base` on. False where only git can tell. */
     bool entry_(uint32_t parent, const Judge & at, const std::string & path, size_t base, GitEntryKind kind) {
@@ -1017,6 +1024,15 @@ namespace fast_fs_hash {
       }
       const bool whole = this->options_.directory && !tracked && !leads;
       const std::string_view own = std::string_view(path).substr(base);
+      // a repository of its own not asked for whole is not listed, from 2.98 on: the others are, unopened
+      if (
+        whole && excluded && this->options_.empty && (pathspecs == nullptr ? above : share != GitPathspecs::Share::ALL)
+      ) {
+        const GitNested nested = this->nested_(path);
+        if (nested != GitNested::NO) {
+          return nested == GitNested::YES;
+        }
+      }
       if (!isFolder || (whole && excluded == ignored && this->options_.empty)) {
         uint8_t & state = this->folders_[parent].state;
         state = std::max(state, excluded ? EXCLUDED : UNTRACKED);
@@ -1131,6 +1147,10 @@ namespace fast_fs_hash {
       if (nested == GitNested::YES) {
         if (folder.leads) {
           return true;  // git lists nothing of one a name asked lies in
+        }
+        if (folder.at.excluded && !this->takes_(folder, path)) {
+          folder.whole = false;
+          return true;  // nor, from 2.98 on, of an ignored one not asked for whole
         }
         if (folder.probe != NONE) {
           this->found_(folder.probe);

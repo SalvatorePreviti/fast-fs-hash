@@ -7,6 +7,7 @@ import { type GitDiffOptions, GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
+import { gitIs } from "./_git-version";
 
 const isWindows = process.platform === "win32";
 
@@ -486,7 +487,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     }
   });
 
-  it("starts none where the stat tells, or the size, and one process for a call's files", async () => {
+  it.runIf(gitIs(98))("starts none where the stat tells, and one process for a call's files", async () => {
     const rows = Array.from({ length: 12 }, (_, i): [string, string, string] => [`f${i}`, "ABC\n", "abc\n"]);
     const root = filtered({ "filter.x.process": processOf("ok") }, rows);
     const paths = rows.map(([name]) => `${root}/${name}`);
@@ -522,9 +523,28 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await ask(() => repository.diff({ format: "numstat" }))).toEqual(["", 0, 0]);
 
     cases.puts(root, { f3: "abcd\n" });
-    expect(await ask(() => cases.ask(root, status, env)), "git, at another size").toEqual([" M f3\0", 0, 0]);
-    expect(await ask(() => repository.changes({ untracked: "no" }))).toEqual([" M f3\0", 0, 0]);
+    expect(await ask(() => cases.ask(root, status, env)), "git, at another size").toEqual([" M f3\0", 1, 1]);
+    expect(await ask(() => repository.changes({ untracked: "no" }))).toEqual([" M f3\0", 1, 1]);
     expect(await ask(() => repository.status(paths))).toEqual([states("f3"), 1, 1]);
+  });
+
+  it.runIf(gitIs(98))("starts one for a file of other nanoseconds under core.useNanosec alone", async () => {
+    const status = ["status", "--porcelain", "-z", "-uno"];
+    for (const nanosec of ["false", "true"]) {
+      const root = filtered({ "filter.x.process": processOf("ok") }, [["f", "ABC\n", "abc\n"]]);
+      cases.git(root, "config", "core.trustCtime", "false");
+      cases.git(root, "config", "core.useNanosec", nanosec);
+      const seconds = 1e9;
+      utimesSync(`${root}/f`, seconds, seconds);
+      await cases.ask(root, ["update-index", "--refresh"], env);
+      utimesSync(`${root}/f`, seconds, seconds + 0.25);
+      const repository = cases.repository(root, env);
+      logged();
+      expect(String(await repository.changes({ untracked: "no" }))).toBe("");
+      expect(startsOf(logged()), nanosec).toBe(nanosec === "true" ? 1 : 0);
+      expect(String(await cases.ask(root, ["--no-optional-locks", ...status], env))).toBe("");
+      expect(startsOf(logged()), `git, ${nanosec}`).toBe(nanosec === "true" ? 1 : 0);
+    }
   });
 
   it("gives a program no file descriptor but its own three, another program's pipes open too", async () => {

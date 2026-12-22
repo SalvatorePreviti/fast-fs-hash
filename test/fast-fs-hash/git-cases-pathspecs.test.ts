@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases, INDEX } from "./_git-cases";
+import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-cases-pathspecs");
 const isWindows = process.platform === "win32";
@@ -882,5 +883,36 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
     // Those that exclude alone leave all the rest, so what is listed unasked
     const [, , , whole] = await cases.expectUntracked(dir);
     expect((await cases.expectUntracked(dir, undefined, { pathspecs: [":(exclude)x.ts"] }))[3]).toEqual(whole);
+  });
+
+  it.runIf(gitIs(98))("list an ignored repository in the work tree where they match it, as git ls-files", async () => {
+    const dir = cases.repo({ ".gitignore": "ig*/\n", "t/f": "" });
+    cases.puts(dir, { "t/ig/a": "", "t/igs/a": "" });
+    for (const nested of ["ig", "igs/in", "t/ig/nest", "t/ignored"]) {
+      cases.git(dir, "init", "-q", nested);
+    }
+    const lists = [
+      ["ig"],
+      ["ig/"],
+      ["ig/x"],
+      ["i*"],
+      ["igs"],
+      ["igs/i"],
+      ["igs/in"],
+      ["*/in"],
+      ["*/in/"],
+      ["t"],
+      ["t/ig"],
+    ];
+    const more = [["t/ign*"], ["t/f"], ["*.ts"], [":(glob)**/nest"], [".", ":(exclude)ig"], [".", ":(exclude)*/in"]];
+    for (const pathspecs of [...lists, ...more]) {
+      await cases.expectUntracked(dir, undefined, { pathspecs });
+    }
+    for (const folders of [["ig"], ["ig/x"], ["igs"], ["t/ig"], ["t/f"]]) {
+      await cases.expectUntracked(dir, folders);
+    }
+    // of the ignored files, one by one
+    const [, , files] = await cases.expectUntracked(dir, undefined, { pathspecs: ["t/ig", "ig"] });
+    expect(files).toEqual(["ig/", "t/ig/a", "t/ig/nest/"]);
   });
 });

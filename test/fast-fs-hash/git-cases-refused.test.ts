@@ -427,7 +427,13 @@ describe("a config value git refuses", () => {
         ["remote.x.promisor", COMPARES, ["maybe"], [undefined, "no"]],
         ["remote.promisor", COMPARES, ["maybe"], ["no"]],
         ["diff.color.binary", [...DIFFS, "read"], ["maybe"], ["auto"]],
-        ["log.follow", ["log"], ["maybe"], ["no"]],
+        ["log.follow", ["log"], ["maybe"], ["no", ...(gitIs(98) ? ["merges"] : [])]],
+        ...(gitIs(98)
+          ? ([
+              ["core.useNanosec", OPENS, ["maybe"], ["yes", undefined]],
+              ["advice.historyUpdateRefs", OPENS, ["maybe"], ["no"]],
+            ] as const)
+          : []),
       ],
     ],
     [

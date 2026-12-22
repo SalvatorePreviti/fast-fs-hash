@@ -607,13 +607,6 @@ namespace fast_fs_hash {
       this->parts_.tm_min = this->parts_.tm_sec = 0;
     }
 
-    /** `count` of `seconds` back, left to git where an int does not hold them. */
-    void backBy_(int64_t count, int64_t seconds) {
-      const int64_t all = count * seconds;
-      this->untold_ = this->untold_ || all > INT32_MAX || all < INT32_MIN;
-      this->back_(all);
-    }
-
     /** Whether the word says something of a date, as git takes it. */
     bool looseWord_(const Word & word) {
       std::tm & parts = this->parts_;
@@ -664,10 +657,12 @@ namespace fast_fs_hash {
         return false;
       }
       if (word.kind == Kind::UNIT) {
-        this->backBy_(count, word.value);
+        this->back_(int64_t{count} * word.value);
       } else if (word.kind == Kind::WEEKDAY) {
         const int days = parts.tm_wday - word.value;  // of now, or of the time gone back to
-        this->backBy_(days + (int64_t{7} * (days <= 0 ? count : int64_t{count} - 1)), DAY);
+        const int64_t back = (days + (int64_t{7} * (days <= 0 ? count : int64_t{count} - 1))) * DAY;
+        this->untold_ = this->untold_ || back > INT32_MAX;  // git refuses it
+        this->back_(back);
       } else {
         this->back_(0);
         const int months = word.kind == Kind::MONTHS ? count : 0;

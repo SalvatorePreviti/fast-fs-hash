@@ -592,7 +592,7 @@ later ones winning. None of these entries applies where git fails whatever it is
 quoting, or on a `core.bare` among them or a `GIT_CONFIG_NOSYSTEM` that is no boolean), nor where one is not UTF-8; a
 relative `include.path` among them, where git fails too, is skipped alone. Each `include.path` is read where it stands, a relative path from
 its file's folder, `~/` the home (an include 10 levels deep is the last followed, where git stops with an error), and
-so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `worktree:`, `worktree/i:` (both as git 2.56 and later), `onbranch:` or `hasconfig:remote.*.url:` condition holds for the
+so is each `includeIf` whose `gitdir:`, `gitdir/i:`, `worktree:`, `worktree/i:` (both as git 2.56 and later), `onbranch:`, `hostname:` (git 2.98 and later) or `hasconfig:remote.*.url:` condition holds for the
 work tree, as git decides it (a `gitdir:` pattern matches the git directory's real path or the spelling the watcher
 was given; another condition never holds). An included file is checked as the other config files are, and so is
 `HEAD` when an `onbranch:` condition read it: a checkout applies the other branch's config. `ignoreRules` outrank git's files, so `"!dist/"` is an exception to the
@@ -709,7 +709,7 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 
 The `env` option (default `process.env`, read at the construction and at `clear()`; what the programs of
 [git filters](#git-filters) get of it, at the first need of one) is the environment git would run with. `GIT_DIR`,
-`GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REFERENCE_BACKEND`, `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+`GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REF_STORAGE_FORMAT` (`GIT_REFERENCE_BACKEND` before git 2.98, still read), `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_BASENAME_FACTOR`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
 (what `git -c` hands the commands it runs) add to the files'. Objects replaced by `git replace`, grafts and shallow
@@ -731,7 +731,7 @@ There is no answer where
   `safe.bareRepository` is `explicit` (git 3's default, not followed), as git judges both: by the system's, the user's and
   the environment's config, never the repository's own, and not where `GIT_DIR` names it;
 - `GIT_COMMON_DIR` is relative and git goes from `root` to another folder as it starts (the top of the work tree that
-  holds `root`, or the folder of the `.git` it found), `GIT_REFERENCE_BACKEND` names no format git knows,
+  holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
 - for `status`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
@@ -803,9 +803,10 @@ and later, which read its `.gitattributes`.
 
 A file is read only when its size and time cannot tell, and compared as git would store it: line ends (`text`, `eol`,
 `core.autocrlf`), `ident`, `working-tree-encoding` and Git LFS's pointer are worked out here, another `filter` by its
-program. What only git can tell the JSDoc of `GitFileStatus` lists under `"unknown"`. `changes()` calls a file of
-another length than the index recorded modified without reading it, as `git status` does, also where `status()` and
-`diff()`, as `git diff`, find that it converts to the index's content.
+program. What only git can tell the JSDoc of `GitFileStatus` lists under `"unknown"`. `changes()` calls a file that nothing
+converts, of another length than the index recorded, modified without reading it, as `git status` does. One that is
+converted it reads, as git 2.98 and later: an older `git status` lists it for its length alone, though it converts to
+the index's content.
 
 Paths given to `status`, `attribute` and `isIgnored` may lead
 to the top of the work tree through a link, as git takes them; through a link to a folder below it they are outside.
@@ -813,7 +814,8 @@ to the top of the work tree through a link, as git takes them; through a link to
 #### Git filters
 
 A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it.
-`status()`, `changes()` and `diff()` start that program as git does, for a file whose size and time do not tell, once a
+`status()`, `changes()` and `diff()` start that program as git 2.98 does, for a file whose size or time is not the
+index's (an older `git status` starts none where the size moved), once a
 call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
 files of a call and ends with it. It is the only thing ever started: no smudge filter, diff driver, `textconv` or hook.
 A filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the question with no
