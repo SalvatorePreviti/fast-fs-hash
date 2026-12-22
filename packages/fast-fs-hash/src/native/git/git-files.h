@@ -255,12 +255,16 @@ namespace fast_fs_hash {
 #endif
   }
 
-  /** git_stamp_ of what `path` leads to, a folder too; its owner is a link's own, the one git asks for. */
-  inline GitFileStamp git_entry_stamp_(const std::string & path) {
+  /** git_stamp_ of what `path` leads to, a folder too; its owner is a link's own, the one git asks for. `plain`: set to
+   *  whether it is known to be no link. */
+  inline GitFileStamp git_entry_stamp_(const std::string & path, bool * plain = nullptr) {
 #ifndef _WIN32
     struct stat st;
     if (::lstat(path.c_str(), &st) != 0) {
       return GitFileStamp();
+    }
+    if (plain != nullptr) {
+      *plain = !S_ISLNK(st.st_mode);
     }
     if (!S_ISDIR(st.st_mode)) {
       GitFileStamp stamp = S_ISLNK(st.st_mode) ? git_stamp_(path, false, true) : git_stamp_of_(st);
@@ -1063,8 +1067,14 @@ namespace fast_fs_hash {
       return this->answer_(noFollow ? Question::OWN_FILE : Question::FILE, path).stamp;
     }
 
-    /** The stamp of what `path` leads to, a folder's too. */
-    GitFileStamp entry(const std::string & path) { return this->answer_(Question::ENTRY, path).stamp; }
+    /** The stamp of what `path` leads to, a folder's too. `plain`: as git_entry_stamp_'s. */
+    GitFileStamp entry(const std::string & path, bool * plain = nullptr) {
+      const Asked & asked = this->answer_(Question::ENTRY, path);
+      if (plain != nullptr) {
+        *plain = !asked.text.empty();
+      }
+      return asked.stamp;
+    }
 
     /** git_stat_'s. */
     GitStat stat(const std::string & path) {
@@ -1203,7 +1213,12 @@ namespace fast_fs_hash {
       switch (question) {
         case Question::FILE: stamp = git_stamp_(path, false); break;
         case Question::OWN_FILE: stamp = git_stamp_(path, true); break;
-        case Question::ENTRY: stamp = git_entry_stamp_(path); break;
+        case Question::ENTRY: {
+          bool plain = false;
+          stamp = git_entry_stamp_(path, &plain);
+          text = plain ? "plain" : "";
+          break;
+        }
         case Question::STAT: stamp = git_stat_stamp_(path); break;
         case Question::FOLDER: text = git_real_folder_(path, &stamp); break;
         case Question::REAL: text = git_realpath_(path); break;

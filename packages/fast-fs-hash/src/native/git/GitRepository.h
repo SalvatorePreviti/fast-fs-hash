@@ -61,6 +61,7 @@ namespace fast_fs_hash {
     bool dotGit = false;  // gitDir is the .git folder found at or above root, not one a file or GIT_DIR names
     bool treeless = false;  // found from inside its own git directory, not by a work tree's .git
     bool named = false;  // GIT_WORK_TREE names the top: the config has no say
+    std::string real;  // gitDir with its links followed, where finding it told so; else empty
     GitFileStamp found;  // of the .git at top or of GIT_DIR: a link turned leads to another git directory
     GitReads reads;
 
@@ -719,7 +720,9 @@ namespace fast_fs_hash {
       std::shared_ptr<GitSharedConfig> shared;
       if (files == GitConfigFiles::ALL) {
         system = this->system();
-        shared = GitSharedConfig::of(GitSharedConfig::dirsOf(place.gitDir, place.commonDir, place.linked), this->env);
+        shared = GitSharedConfig::of(
+          GitSharedConfig::dirsOf(place.gitDir, place.commonDir, place.linked, place.real), this->env
+        );
         if (!inTop) {
           this->hold_(this->config_, shared);
         }
@@ -1028,6 +1031,9 @@ namespace fast_fs_hash {
         }
         static_cast<GitDirs &>(place) = std::move(*dirs);
         place.top = place.root;
+        if (*this->env.gitDir == ".") {  // what git gives the hooks of a bare repository
+          place.real = place.root;
+        }
       } else if (!this->discover_(place, root)) {
         return nullptr;
       }
@@ -1108,7 +1114,8 @@ namespace fast_fs_hash {
       for (size_t length = root.size(); length != 0; length = bound.up(length)) {
         const std::string folder = root.substr(0, length);
         const std::string dotGit = watch_child_path(folder, ".git");
-        const GitFileStamp entry = place.reads.entry(dotGit);
+        bool plain = false;
+        const GitFileStamp entry = place.reads.entry(dotGit, &plain);
         std::optional<GitDirs> dirs = entry.present ? this->at_(named_(dotGit, entry, place), place) : std::nullopt;
         const bool treeless = !dirs;
         if (treeless) {
@@ -1121,6 +1128,7 @@ namespace fast_fs_hash {
           static_cast<GitDirs &>(place) = std::move(*dirs);
           place.treeless = treeless;
           place.dotGit = !treeless && entry.folder();
+          place.real = treeless || (place.dotGit && plain) ? place.gitDir : std::string();  // root has no link in it
           place.found = entry;
           place.top = treeless ? std::string() : folder;
           const GitFileStamp known = length == root.size() ? rootStamp : GitFileStamp();

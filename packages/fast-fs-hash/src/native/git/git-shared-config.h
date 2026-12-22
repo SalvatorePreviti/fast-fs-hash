@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace fast_fs_hash {
@@ -54,10 +55,17 @@ namespace fast_fs_hash {
       });
     }
 
-    /** The real paths of `gitDir` and `commonDir` (as given where nothing is there). */
-    static GitConfigDirs dirsOf(const std::string & gitDir, const std::string & commonDir, bool linked) {
-      GitConfigDirs dirs{.gitDir = GitWorkTree::realOf(gitDir), .linked = linked || commonDir != gitDir};
-      dirs.commonDir = commonDir == gitDir ? dirs.gitDir : GitWorkTree::realOf(commonDir);
+    /** The real paths of `gitDir` (`real`, unless empty) and `commonDir` (as given where nothing is there). */
+    static GitConfigDirs dirsOf(
+      const std::string & gitDir, const std::string & commonDir, bool linked, const std::string & real = {}
+    ) {
+      GitConfigDirs dirs{
+        .gitDir = real.empty() ? GitWorkTree::realOf(gitDir) : real, .linked = linked || commonDir != gitDir
+      };
+      dirs.commonDir = commonDir == gitDir ? dirs.gitDir : above_(commonDir, gitDir, dirs.gitDir);
+      if (dirs.commonDir.empty()) {
+        dirs.commonDir = GitWorkTree::realOf(commonDir);
+      }
       return dirs;
     }
 
@@ -128,6 +136,23 @@ namespace fast_fs_hash {
    private:
     explicit GitSharedConfig(const std::pair<GitConfigDirs, GitEnv> & key) :
       dirs(key.first), env_(key.second), xdgGit_(git_xdg_dir_(key.second)) {}
+
+    /** The real path of `commonDir` where it is `gitDir` and `..` alone, as git worktree writes it: no link is on the
+     *  way up from `real`, gitDir's. Else empty. */
+    static std::string above_(const std::string & commonDir, const std::string & gitDir, std::string real) {
+      if (!commonDir.starts_with(gitDir + "/")) {
+        return {};
+      }
+      for (std::string_view up = std::string_view(commonDir).substr(gitDir.size() + 1); !up.empty();) {
+        const size_t slash = real.rfind('/');
+        if ((up != ".." && !up.starts_with("../")) || slash == std::string::npos) {
+          return {};
+        }
+        real.resize(slash);
+        up.remove_prefix(std::min<size_t>(up.size(), 3));
+      }
+      return real.find('/') == std::string::npos ? std::string() : real;  // a root is spelled with its `/`
+    }
 
     /** Whether no `gitdir:` condition `record`'s reader found unmet may hold by a spelling of this one's. */
     bool fits_(const GitConfigRecord & record, const GitConfigStart & start, const std::string & gitDir) const {
