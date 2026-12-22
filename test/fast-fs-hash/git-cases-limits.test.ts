@@ -479,4 +479,16 @@ describe("a patch past the bytes copied into a Buffer, of objects past those kep
     expect(patch!.length).toBeGreaterThan(LIMIT);
     expect((await cases.repository(dir).diff(options))?.toString("latin1")).toBe(patch);
   });
+
+  it("is git's of files of more than a MiB, added, deleted and edited", async () => {
+    const lines = "a line of a file that is long\n".repeat(40_000);
+    const files: Record<string, string>[] = [
+      { deleted: lines, edited: lines + "old\n" },
+      { added: lines, edited: lines + "new\n" },
+    ];
+    const dir = cases.init();
+    const [from, to] = cases.trees(dir, files);
+    const patch = await cases.expectDiff(dir, { from: from!, to: to!, format: "patch", context: Infinity });
+    expect(patch!.length).toBeGreaterThan(3 * MiB);
+  });
 });

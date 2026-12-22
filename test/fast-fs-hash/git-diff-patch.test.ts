@@ -218,7 +218,7 @@ describe.each(FORMATS)("a patch between two trees is git's, in %s:", (_, format)
   it("a hunk headed by the last old line above it that starts with a letter, _ or $", async () => {
     const files: Record<string, string> = {};
     for (const start of ["Az", "z", "_", "$", "9", "-", "{", "é", "@", "[", "`"]) {
-      files[`start ${files.length} ${start.charCodeAt(0)}`] = "base\n" + start + "x\n" + changed(20);
+      files["start " + start.charCodeAt(0)] = "base\n" + start + "x\n" + changed(20);
     }
     // The heading at each distance around the 64 bytes looked at together, below another line and at the text's start
     for (let blanks = 0; blanks < 130; ++blanks) {
@@ -318,6 +318,13 @@ describe("a patch by the config and the attributes", () => {
       expect(await patchOf(dir, options), key).toBe(plain);
       cases.git(dir, "config", "--unset", key);
     }
+    const env = { ...cases.env, GIT_DIFF_OPTS: "-u0" }; // of ours alone: git's own command reads it
+    expect(
+      cases
+        .repository(dir, env)
+        .diffSync({ ...options, format: "patch" })
+        ?.toString("latin1"),
+    ).toBe(plain);
   });
 
   it.each([
@@ -363,17 +370,51 @@ describe("a patch by the config and the attributes", () => {
     await driven(named("f.other"), named("f.py"));
   });
 
-  it("is left to git where a language of its own looks for a heading, each it knows", () => {
-    const languages = (
-      "ada bash bibtex cpp csharp css dts elixir fortran fountain golang html ini java kotlin markdown matlab objc " +
-      "pascal perl php python r ruby rust scheme swift tex"
-    ).split(" ");
-    const files = (content: string) => Object.fromEntries(languages.map((name) => [name, content]));
-    const attributes = { ".gitattributes": text(languages.map((name) => `${name} diff=${name}`)) };
-    const options = staged({ ...attributes, ...files(late[0]) }, { ...attributes, ...files(late[1]) });
+  /** Each language git knows, and a line that starts a hunk's heading by its rules, not by the default ones. */
+  const LANGUAGES = {
+    ada: "  procedure Run is",
+    bash: "  run() {",
+    bibtex: "@article{run",
+    cpp: "::run()",
+    csharp: "  public void Run()",
+    css: ".run {",
+    dts: "  run {",
+    elixir: "  def run do",
+    fortran: "  subroutine run",
+    fountain: ".RUN",
+    golang: "  func run() {",
+    html: "  <h1>Run</h1>",
+    ini: "[run]",
+    java: "  void run() {",
+    kotlin: "  fun run() {",
+    markdown: "# Run",
+    matlab: "  function run",
+    objc: "- (void)run",
+    pascal: "  TRun = class",
+    perl: "=head1 Run",
+    php: "  function run() {",
+    python: "  def run():",
+    r: "  run <- function() {",
+    ruby: "  def run",
+    rust: "  fn run() {",
+    scheme: "(define (run)",
+    swift: "  func run() {",
+    tex: "\\section{Run}",
+  };
+
+  it("is left to git where a language of its own looks for a heading, each by its own rules", async () => {
+    const names = Object.keys(LANGUAGES);
+    const files = (end: string): Tree => ({
+      ".gitattributes": text(names.map((name) => `${name} diff=${name}`)),
+      ...Object.fromEntries(Object.entries(LANGUAGES).map(([name, line]) => [name, text(["base", line]) + end])),
+    });
+    const options = { ...staged(files(late[0]), files(late[1])), format: "patch" } as const;
+    const patch = await cases.diff(dir, options);
+    const heads = headsOf(patch!).map((line) => line.split(" @@ ")[1]?.trim());
+    expect(heads).toEqual(Object.values(LANGUAGES).map((line) => line.trim()));
     const repository = cases.repository(dir);
-    const patches = languages.map((name) => repository.diffSync({ ...options, folders: [name], format: "patch" }));
-    expect(patches).toEqual(languages.map(() => null));
+    const patches = names.map((name) => repository.diffSync({ ...options, folders: [name] }));
+    expect(patches).toEqual(names.map(() => null));
   });
 
   it("has the default heading where the driver is set, unknown or has another setting alone", async () => {
@@ -382,9 +423,46 @@ describe("a patch by the config and the attributes", () => {
       Object.fromEntries(["binary", "case", "other", "set", "unknown"].map((name) => [name, "head\n" + content]));
     cases.git(dir, "config", "diff.other.binary", "false");
     const rules = { ".gitattributes": attributes };
-    const patch = await patchOf(dir, staged({ ...rules, ...files(late[0]) }, { ...rules, ...files(late[1]) }));
-    expect(headsOf(patch).filter((line) => line.endsWith(" head"))).toHaveLength(4);
+    const options = staged({ ...rules, ...files(late[0]) }, { ...rules, ...files(late[1]) });
+    const head = "@@ -19,4 +19,4 @@ head";
+    expect(headsOf(await patchOf(dir, options))).toEqual([head, head, head, head]);
+    // git's driver "default" is that of the other two alone
+    cases.git(dir, "config", "diff.default.xfuncname", "^  (1.*)$");
+    const others = { from: options.from, to: INDEX, folders: ["binary", "other", "set"] };
+    expect(headsOf(await patchOf(dir, others))).toEqual([head, head]);
+    cases.git(dir, "config", "--unset", "diff.default.xfuncname");
     cases.git(dir, "config", "--unset", "diff.other.binary");
+  });
+
+  it.each(["true", "false"])("takes diff.default.binary=%s where nothing describes a file's driver", async (value) => {
+    const names = ["described", "plain", "python", "set", "unknown", "unset"];
+    const files = (line: string, lineEnd: string): Tree => ({
+      ".gitattributes": "described* diff=own\npython* diff=python\nset* diff\nunknown* diff=lfs\nunset* -diff\n",
+      ...Object.fromEntries(
+        names.flatMap((name) => [
+          [name, line],
+          [name + " nul", "\0" + line],
+        ]),
+      ),
+      ["renamed" + lineEnd.length]: changed(20).replaceAll("\n", lineEnd),
+    });
+    const options = { ...staged(files("1\n", "\n"), files("2\n", "\r\n")), renames: true };
+    cases.git(dir, "config", "diff.own.any", "1");
+    cases.git(dir, "config", "diff.default.binary", value);
+    const forms = (["patch", "numstat", "raw-numstat", "hunks", "raw"] as const).map((format) => ({ format }));
+    const [patch] = await cases.expectForms(dir, options, forms);
+    expect(patch!.match(/^Binary files a/gm)).toHaveLength(value === "true" ? 9 : 4);
+    cases.git(dir, "config", "--unset", "diff.default.binary");
+    cases.git(dir, "config", "--unset", "diff.own.any");
+  });
+
+  it("is left to git for a binary file whose blob is replaced: git finds the two equal", async () => {
+    const options = staged({ f: "\x001" }, { f: "\x002" });
+    const [old, now] = ["\x001", "\x002"].map((content) => cases.blob(dir, content));
+    cases.git(dir, "replace", old!, now!);
+    expect(await cases.diff(dir, { ...options, format: "patch" })).toBe("");
+    expect(cases.repository(dir).diffSync({ ...options, format: "patch" })).toBeNull();
+    cases.git(dir, "replace", "-d", old!);
   });
 
   it("has the header alone of an empty file an attribute calls binary", async () => {

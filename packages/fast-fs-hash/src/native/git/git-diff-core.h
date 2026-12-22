@@ -352,17 +352,16 @@ namespace fast_fs_hash {
     bool listed_ = false;  // the filter listed one
   };
 
-  /** The values of `diff` that name a language git finds a hunk's heading for by an expression of its own, in order. */
+  /** The values of `diff` that name a language git finds a hunk's heading for by an expression of its own. */
   inline constexpr std::string_view GIT_DIFF_LANGUAGES[] = {
     "ada",    "bash",   "bibtex", "cpp",  "csharp", "css",      "dts",    "elixir", "fortran", "fountain",
     "golang", "html",   "ini",    "java", "kotlin", "markdown", "matlab", "objc",   "pascal",  "perl",
     "php",    "python", "r",      "ruby", "rust",   "scheme",   "swift",  "tex",
   };
 
-  /** What the attribute `diff` makes of each name's content where it is a regular file (git loads no driver for
-   *  another: its callers take the content alone there). Flags of each name, where given, set too where the attribute
-   *  cannot be told: `otherAlgorithm`, its driver may set one but git's default; `driven`, or an expression that finds
-   *  the headings of hunks. */
+  /** What git's driver makes of each name's content where it is a regular file, which alone has one. Flags of each
+   * name, where given, set too where its attribute cannot be told: `otherAlgorithm`, it may set one but git's default;
+   *  `driven`, or an expression that finds the headings of hunks. */
   inline std::vector<GitRenames::Content> git_diff_contents_(
     GitRepository & repository,
     GitRepositoryObjects & objects,
@@ -389,8 +388,8 @@ namespace fast_fs_hash {
     if (indexed && (!tree || !objects.readIndex(repository, options.indexFile))) {
       return out;
     }
-    // A driver's diff.<name>.binary (true, false or auto: the content tells, as unset) and diff.<name>.algorithm,
-    // the last one set of each
+    // The drivers git has and those any diff.<name>.<key> describes: binary (true, false or auto: the content tells, as
+    // unset) and algorithm, the last one set of each
     struct Driver {
       Content binary = Content::AUTO;
       bool told = false;  // binary is set: a system config read before cannot change it
@@ -398,31 +397,34 @@ namespace fast_fs_hash {
       bool heads = false;  // funcname or xfuncname is set
     };
     std::unordered_map<std::string_view, Driver> drivers;
+    for (const std::string_view language : GIT_DIFF_LANGUAGES) {
+      drivers[language].heads = true;
+    }
     for (const auto & [key, value] : settings->entries.list) {
       static constexpr std::string_view SECTION = "diff.";
       const std::string_view rest = std::string_view(key).substr(std::min(key.size(), SECTION.size()));
       const size_t dot = rest.rfind('.');
-      if (!key.starts_with(SECTION) || dot == std::string_view::npos || dot == 0) {
+      if (!key.starts_with(SECTION) || dot == std::string_view::npos) {
         continue;
       }
       const std::string_view name = rest.substr(dot + 1);
       const std::string text = value.value_or(std::string());
+      Driver & driver = drivers[rest.substr(0, dot)];
       if (name == "binary") {
         const std::optional<bool> truth = git_config_truth_(value);
-        Driver & driver = drivers[rest.substr(0, dot)];
         driver.binary = truth                 ? *truth ? Content::BINARY : Content::TEXT
           : git_config_is_word_(text, "auto") ? Content::AUTO
                                               : Content::UNKNOWN;  // git refuses it
         driver.told = true;
       } else if (name == "algorithm") {
-        drivers[rest.substr(0, dot)].otherAlgorithm =
+        driver.otherAlgorithm =
           !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
-      } else if (driven != nullptr && (name == "funcname" || name == "xfuncname")) {
-        drivers[rest.substr(0, dot)].heads = true;
+      } else if (name == "funcname" || name == "xfuncname") {
+        driver.heads = true;
       }
     }
-    const auto fallback = drivers.find("default");  // the driver of a file that no other one describes
-    const bool allDriven = fallback != drivers.end() && fallback->second.heads;
+    const Driver NONE;
+    const auto fallback = drivers.find("default");
     const std::string top = tree ? git_diff_folder_(*settings, options.side, options.status) : std::string();
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
@@ -437,23 +439,20 @@ namespace fast_fs_hash {
           is == GIT_ATTRIBUTE_UNSPECIFIED.data() || (is == nullptr && !values.attributesUnknown());
         const bool set = is == GIT_ATTRIBUTE_SET.data();
         const bool unset = is == GIT_ATTRIBUTE_UNSET.data();
-        // a driver only for a value: set, unset and unspecified name none, whatever a driver of their text says
-        const auto driver = is == nullptr || set || unset || unspecified ? drivers.end() : drivers.find(state);
-        out[i] = set      ? Content::TEXT
-          : unset         ? Content::BINARY
-          : unspecified   ? Content::AUTO
-          : is == nullptr ? Content::UNKNOWN
-          : driver == drivers.end() || !driver->second.told
-          ? (settings->systemKnown ? Content::AUTO
-                                   : Content::UNKNOWN)  // a driver that does not say, but where a system config may
-          : driver->second.binary;
+        // set, unset and unspecified name no driver, whatever one of their text says
+        const bool named = is != nullptr && !set && !unset && !unspecified;
+        const auto own = named ? drivers.find(state) : drivers.end();
+        // git's driver of a file is "default" where the attribute names none, or one that nothing describes
+        const auto found = own == drivers.end() && !set && !unset ? fallback : own;
+        const Driver & driver = found == drivers.end() ? NONE : found->second;
+        const bool told = named ? settings->systemKnown || (own != drivers.end() && own->second.told) : unspecified;
+        out[i] = set ? Content::TEXT : unset ? Content::BINARY : told ? driver.binary : Content::UNKNOWN;
         if (otherAlgorithm != nullptr) {
-          (*otherAlgorithm)[i] =
-            out[i] == Content::UNKNOWN || (driver != drivers.end() && driver->second.otherAlgorithm);
+          // git never takes the algorithm of "default" where the attribute does not name it
+          (*otherAlgorithm)[i] = out[i] == Content::UNKNOWN || (own != drivers.end() && own->second.otherAlgorithm);
         }
         if (driven != nullptr) {
-          (*driven)[i] = allDriven || (driver != drivers.end() && driver->second.heads) ||
-            std::ranges::binary_search(GIT_DIFF_LANGUAGES, state);
+          (*driven)[i] = out[i] == Content::UNKNOWN || driver.heads;
         }
       }
     }
@@ -557,6 +556,9 @@ namespace fast_fs_hash {
         }
       }
       GitObjectStore * const store = this->objects_.store.get();
+      if (this->patch_) {
+        store->plain();  // for real() of any thread
+      }
       if (pool != nullptr && this->items_.size() > 1 && store->packSet() != nullptr && store->plain()) {
         this->packs_ = store->packSet();
         this->bases_ = store->bases();
@@ -907,6 +909,10 @@ namespace fast_fs_hash {
       const bool apart = record.status == 'T';
       const bool oldBinary = fromBinary && !((apart || now.mode == 0) && git_is_empty_blob_(record.from, oidSize));
       const bool nowBinary = toBinary && !((apart || old.mode == 0) && git_is_empty_blob_(record.to, oidSize));
+      const GitObjectStore & store = *this->objects_.store;
+      if ((oldBinary || nowBinary) && (store.real(record.from) != record.from || store.real(record.to) != record.to)) {
+        return false;  // what replaces a side may equal the other: git then shows nothing
+      }
       if (!apart) {
         return print(old, now, oldBinary || nowBinary);
       }
@@ -1148,8 +1154,7 @@ namespace fast_fs_hash {
   }
 
   /** The `patch` of the changes `listed` into `out`, in that order, each piece freed once it is there: room reserved
-   *  takes memory only where it is written, so they are not held twice. False past the longest string, shorter than
-   *  the longest Buffer, and where there is no memory. */
+   *  takes memory only where it is written, so they are not held twice. False where there is no memory. */
   inline bool git_diff_join_(
     const GitDiffRecords & changes,
     std::span<const uint32_t> listed,

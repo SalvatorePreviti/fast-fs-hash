@@ -909,7 +909,7 @@ export class GitRepository {
    * as folders equal on both sides are not read; the index is read whole, and against the work tree each file it has is
    * asked for its stat. Counting lines reads both sides of each change listed, on several threads.
    *
-   * `"patch"` is the text of one command, whatever the config or `GIT_DIFF_OPTS` says of how a patch is shown:
+   * `"patch"` is the text of one command run without `GIT_DIFF_OPTS`, whatever the config says of how a patch is shown:
    *
    * ```text
    * git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-index -U<context>
@@ -940,16 +940,17 @@ export class GitRepository {
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
-   *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
-   *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
+   *   {@link attribute} cannot tell; for the index, there is no work tree; `diff.algorithm`, or that of the driver
+   *   named for a file counted, the old path of one renamed, or an unmerged one, is other than `myers` or `default`,
    *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
    *   1023 MiB, where git fails too; for `"hunks"` and `"patch"`, `diff.indentHeuristic` is false; for `"hunks"`, a
    *   submodule is counted and the last value of `diff.submodule` git knows is `diff`;
    * - for `"patch"`, a hunk starts after line 1 and git finds its heading by an expression: that of the language the
    *   file's `diff` attribute names (`cpp`, `python`, `rust` and the others of git), or of
    *   `diff.<driver>.xfuncname` or `funcname`, `default` being the driver of a file no other describes. Files added or
-   *   deleted, and a `context` of the whole file, have an answer all the same;
-   * - for `"patch"`, the text is longer than a string of C++, or there is no memory for it;
+   *   deleted, and a `context` of the whole file, need no heading and have an answer, though git would refuse the
+   *   driver's expression;
+   * - for `"patch"`, the blob of a binary file is replaced, or there is no memory for the text;
    * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by its
    *   size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever it
    *   says; the new side only where the old one is not binary, but for `"hunks"` and `"patch"` both sides of a file
@@ -968,8 +969,7 @@ export class GitRepository {
    *   another is deleted; and, counting lines, each one listed;
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
    *   git diff has it;
-   * - counting lines: a file listed is so converted, a FIFO is listed, or a submodule is checked out at the old side's
-   *   commit, the index having anything else (git counts nothing of it, and lists it for `"hunks"`);
+   * - counting lines: a file listed is so converted, or a FIFO is listed;
    * - for `"patch"`: a filter makes a text of an empty file, which git shows empty beside that text's id, or its
    *   program gave up on a file after it had filtered one listed, whose id git may show as it is;
    * - a pathspec is one git refuses, or not covered: those {@link changes} names, but for one with an empty
@@ -983,7 +983,7 @@ export class GitRepository {
    * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, `folders` or `pathspecs` no array of strings, or both are given.
+   *  `{ index: true }` nor null, `context` no number, `folders` or `pathspecs` no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */

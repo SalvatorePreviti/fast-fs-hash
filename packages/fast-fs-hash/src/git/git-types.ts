@@ -260,8 +260,9 @@ export interface GitWorktree {
  *    mode alone or an unmerged one in the index; a type change has those of the old file deleted, then of the new one
  *    added;
  *  - `"patch"`: the text of `git diff -p`, with {@link GitDiffOptions.context} lines around each change, which
- *    `git apply` takes but where a line of it is `Binary files <a> and <b> differ`. {@link GitRepository.diff} has the
- *    whole command: how the user's config has git show a patch changes nothing in it. */
+ *    `git apply` takes, with `--unidiff-zero` for a `context` of 0, but where a line of it is `Binary files <a> and
+ *    <b> differ`. {@link GitRepository.diff} has the whole command: how the user's config has git show a patch changes
+ *    nothing in it. */
 export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks" | "patch";
 
 /** Options for {@link GitRepository.diff}. */
