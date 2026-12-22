@@ -1286,7 +1286,8 @@ export class GitRepository {
    * config changes nothing but by a value git refuses, in the user's files too. It costs a {@link diff} of two trees
    * for each commit given.
    *
-   * `null` as {@link log}, and where {@link diff} between a commit given and its parent is.
+   * `null` as {@link log}, where {@link diff} is by git's config or the files compared, and where a commit given or
+   * its first parent is gone and the commit-graph has it. A parent gone otherwise throws, whatever the `limit`.
    *
    * @example
    * ```ts

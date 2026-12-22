@@ -1781,7 +1781,7 @@ namespace fast_fs_hash {
    *  its changes and an empty field, each ended by a NUL, into `out`; false where only git can tell. */
   inline bool git_log_names_(
     GitRepository & repository,
-    const GitCommitTable & commits,
+    GitCommitTable & commits,
     const std::vector<uint32_t> & shown,
     bool firstParent,
     GitDetect detect,
@@ -1797,9 +1797,11 @@ namespace fast_fs_hash {
     GitDiffAnswer answer;  // of them all: a diff's bytes follow those there
     for (const uint32_t commit : shown) {
       uint32_t parents = 0;
+      uint32_t first = commit;
       options.from.clear();
       if (!commits.eachParent(commit, [&](uint32_t parent) {
             if (parents++ == 0) {
+              first = parent;
               git_append_hex_(options.from, commits.id(parent), objects.oidSize);
             }
           })) [[unlikely]] {
@@ -1810,14 +1812,7 @@ namespace fast_fs_hash {
       git_append_hex_(options.to, commits.id(commit), objects.oidSize);
       answer.bytes.append(options.to) += '\0';
       if ((parents < 2 || firstParent) && !GitTreeDiff(repository, objects, options).run(answer, nullptr, *config)) {
-        // The diff takes both for the caller's own names; a commit or the commit-graph names them
-        for (const std::string & id : {options.from, options.to}) {
-          uint8_t oid[GIT_OID_MAX];
-          GitObject object;
-          if (objects.id(id, oid) && !objects.store->read(oid, object)) {
-            objects.store->lost(oid, false);
-          }
-        }
+        commits.load(first);  // a parent the walk stopped before: told as damage where the walk would
         return false;
       }
       answer.bytes += '\0';

@@ -890,9 +890,12 @@ describe("a history cut or changed", () => {
   });
 
   it.each(FORMATS)("throws GitRepositoryDamagedError where an object leads to a gone one, in %s", (_, formats) => {
-    const { dir, ids } = kept(() => {
+    const { dir, ids, blob, odd } = kept(() => {
       const { dir, ids } = cut(formats, "no commit-graph");
-      return { dir, ids };
+      const blob = git.write(dir, "blob", "no commit");
+      const by = "t <t@t> 5 +0000";
+      const head = `tree ${git.write(dir, "tree", "")}\nparent ${blob}\nauthor ${by}\ncommitter ${by}\n\nodd\n`;
+      return { dir, ids, blob, odd: git.write(dir, "commit", head) };
     });
     const gone = ids[1]!;
     const lines = (...args: string[]) => git.ask(dir, args)?.split("\n").filter(Boolean) ?? null;
@@ -918,15 +921,28 @@ describe("a history cut or changed", () => {
     const parsed = asked.map((revision) => lines("rev-parse", "--verify", "-q", revision)?.[0] ?? null);
     expect(repository.resolveSync(asked)).toEqual(parsed);
     expect(repository.logSync({ from: "b1" })).toEqual(lines("rev-list", "b1"));
-    // the last commit given names it, which log() has no need to read
+    // the last commit given names it, or what is no commit, which log() has no need to read
     const graphed = kept(() => cut(formats, "a commit-graph").dir);
     for (const root of [dir, graphed]) {
       expect(git.open(root).logSync({ from: "b3", limit: 2 }), root).toEqual([ids[3], ids[2]]);
       expect(git.open(root).logRecordsSync({ from: "b3", limit: 1 }), root).toEqual([
         { id: ids[3], files: [{ status: "A", path: "f3", oldPath: null }] },
       ]);
-      expect(() => git.open(root).logRecordsSync({ from: "b3", limit: 2 }), root).toThrow(damaged);
     }
+    const outcome = (root: string, options: GitLogOptions) => {
+      try {
+        return git.open(root).logRecordsSync(options);
+      } catch (error) {
+        return error instanceof GitRepositoryDamagedError ? error.object : error;
+      }
+    };
+    const both = [{ from: "b3", limit: 2 }, { from: "b3" }, { from: "b1", limit: 1 }];
+    expect(both.map((options) => outcome(dir, options))).toEqual([gone, gone, null]);
+    expect([{ limit: 1 }, {}].map((options) => outcome(dir, { from: odd, ...options }))).toEqual([blob, blob]);
+    expect(git.ask(dir, ["log", "-1", "--name-status", odd])).toBeNull();
+    // the commit-graph has it, by which the walk goes on: b1 is the first given of those to its time
+    const byGraph = [...both, { from: "b3", before: 2000 }];
+    expect(byGraph.map((options) => outcome(graphed, options))).toEqual([null, null, null, null]);
   });
 
   it.each(FORMATS)("is read at each call: a commit made, HEAD moved, revalidated or not, in %s", (_, formats) => {
