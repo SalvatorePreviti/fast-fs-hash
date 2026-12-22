@@ -54,18 +54,8 @@ namespace fast_fs_hash {
   inline constexpr uint16_t GIT_REV_PARSE = GIT_FOR_EACH_REF | GIT_READS_REVISION;
   inline constexpr uint16_t GIT_CAT_FILE = GIT_REV_PARSE | GIT_READS_DRIVERS;
   inline constexpr uint16_t GIT_REV_LIST = GIT_REV_PARSE | GIT_READS_PATHS;  // git merge-base and git ls-tree too
-  inline constexpr uint16_t GIT_CHECK_IGNORE = GIT_READS_DEFAULT | GIT_READS_PATHS;
-  inline constexpr uint16_t GIT_LS_FILES = GIT_FOR_EACH_REF | GIT_READS_INDEX;
-  inline constexpr uint16_t GIT_LS_OTHERS = GIT_LS_FILES | GIT_READS_PATHS;  // git check-attr too
   inline constexpr uint16_t GIT_LOG =
     GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_RENAMES | GIT_READS_LOG;
-  inline constexpr uint16_t GIT_STATUS = GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_PROMISORS |
-    GIT_READS_STATUS | GIT_READS_INDEX | GIT_READS_WORK_TREE;
-  inline constexpr uint16_t GIT_DIFF_REVISIONS =
-    GIT_REV_LIST | GIT_READS_DRIVERS | GIT_READS_DIFF | GIT_READS_RENAMES | GIT_READS_PROMISORS;
-  inline constexpr uint16_t GIT_DIFF_INDEX = GIT_DIFF_REVISIONS | GIT_READS_INDEX;  // git diff --cached
-  inline constexpr uint16_t GIT_DIFF_WORK_TREE = GIT_DIFF_INDEX | GIT_READS_WORK_TREE;
-  inline constexpr uint16_t GIT_DIFF_FILES = GIT_DIFF_WORK_TREE ^ GIT_READS_REVISION;  // git diff of no revision
 
   /** What of our answers a key's value decides, as bits: an answer is right whatever git refuses in the other keys. */
   enum class GitDecides : uint16_t {
@@ -79,6 +69,7 @@ namespace fast_fs_hash {
     STATS = 1 << 6,  // what the stat of a file tells
     ORDER = 1 << 7,  // the order of the changes, and a file git fails to read
     CHANGES = 1 << 8,  // what git status lists: renames, untracked files, submodules
+    LINKS = 1 << 9,  // what git diff alone says of a submodule and of a file of another stat
   };
   constexpr GitDecides operator|(GitDecides one, GitDecides other) noexcept {
     return static_cast<GitDecides>(static_cast<uint16_t>(one) | static_cast<uint16_t>(other));
@@ -293,6 +284,7 @@ namespace fast_fs_hash {
     {"core.", "filemode symlinks trustctime checkstat usenanosec", GitDecides::STATS},
     {"diff.", "orderfile", GitDecides::ORDER},
     {"diff.", "ignoresubmodules renames renamelimit", GitDecides::CHANGES},
+    {"diff.", "submodule autorefreshindex", GitDecides::LINKS},
     {"status.", "renames renamelimit showuntrackedfiles", GitDecides::CHANGES},
   };
 
@@ -303,6 +295,8 @@ namespace fast_fs_hash {
   /** What the status of a file rests on, its content judged. */
   inline constexpr GitDecides GIT_DECIDES_STATUS =
     GIT_DECIDES_FILES | GitDecides::LINES | GitDecides::STATS | GitDecides::ORDER;
+  /** What git diff rests on, its algorithm and drivers aside: they decide the lines alone (git_diff_config_). */
+  inline constexpr GitDecides GIT_DECIDES_DIFF = GIT_DECIDES_STATUS | GitDecides::IGNORES | GitDecides::LINKS;
   /** What git status rests on. */
   inline constexpr GitDecides GIT_DECIDES_CHANGES = GIT_DECIDES_STATUS | GitDecides::IGNORES | GitDecides::CHANGES;
 

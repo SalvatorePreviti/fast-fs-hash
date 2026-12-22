@@ -110,7 +110,7 @@ namespace fast_fs_hash {
     /** Whether the config was read and leads to refs git knows: a read where not is asked again. */
     bool parsed() const noexcept { return !this->entries.failed && !this->storageUnknown; }
 
-    /** Whether git opens the repository, and `command` (GIT_STATUS and the like) takes its config, as far as this read
+    /** Whether git opens the repository, and `command` (GIT_LOG and the like) takes its config, as far as this read
      *  tells. */
     bool opens(uint16_t command = 0) const noexcept {
       return this->placed_() && !this->entries.refusals.any(command, this->entries.formatOnly());
@@ -326,8 +326,9 @@ namespace fast_fs_hash {
 
     /** openWhole() for git diff with the work tree as a side: from outside it, the config read where git starts and the
      *  files read from the top (GitSettings::diffed). */
-    std::shared_ptr<const GitSettings> openDiffTree(uint16_t command, uint64_t since) {
-      return this->openAs_(GitConfigFiles::ALL, command, &GitSettings::diffed, since);
+    template <typename Asked>
+    std::shared_ptr<const GitSettings> openDiffTree(Asked asked, uint64_t since) {
+      return this->openAs_(GitConfigFiles::ALL, asked, &GitSettings::diffed, since);
     }
 
     /** Whether git opens the repository and `command` takes its config, by `settings`, open()'s: where they leave a
@@ -1218,8 +1219,9 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitSettings> openTree(GitConfigFiles files, Asked asked) {
       return this->state_->openTree(files, asked, this->since);
     }
-    std::shared_ptr<const GitSettings> openDiffTree(uint16_t command) {
-      return this->state_->openDiffTree(command, this->since);
+    template <typename Asked>
+    std::shared_ptr<const GitSettings> openDiffTree(Asked asked) {
+      return this->state_->openDiffTree(asked, this->since);
     }
     bool takes(const GitSettings & settings, uint16_t command) {
       return this->state_->takes(settings, command, this->since);

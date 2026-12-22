@@ -261,7 +261,7 @@ describe("GitRepository.diff: where git reads a side's content", () => {
 });
 
 describe("GitRepository.diff: what each git diff reads", () => {
-  it("answers where only another git diff refuses a value, or reads the index", async () => {
+  it("answers where git diff refuses a value that decides no answer, or only another reads the index", async () => {
     const dir = cases.repo({ a: "1\n" });
     cases.puts(dir, { a: "2\n" });
     cases.git(dir, "commit", "-qam", "2");
@@ -270,14 +270,18 @@ describe("GitRepository.diff: what each git diff reads", () => {
     cases.puts(dir, { a: "4\n" });
     const revisions = { from: "HEAD~1", to: "HEAD" };
     const changed = /^:100644 100644 \w+ \w+ M\0a\0$/;
+    const sound = [await cases.expectDiff(dir, {}), await cases.expectDiff(dir, { to: INDEX })];
+    const answers = () => [{}, { to: INDEX }].map((asked) => cases.repository(dir).diffSync(asked)?.toString());
     cases.git(dir, "config", "core.preloadIndex", "nonsense"); // git diff of the work tree alone reads it
     expect(await cases.expectDiff(dir, revisions)).toMatch(changed);
     expect(await cases.expectDiff(dir, { to: INDEX })).toMatch(changed);
-    expect(await cases.expectDiff(dir, {})).toBeNull();
+    expect(() => cases.git(dir, "diff", "HEAD")).toThrow(/preloadindex/i);
+    expect(answers()).toEqual(sound);
     cases.git(dir, "config", "--unset", "core.preloadIndex");
     cases.git(dir, "config", "index.threads", "nonsense"); // what reads the index reads it
     expect(await cases.expectDiff(dir, revisions)).toMatch(changed);
-    expect(await cases.expectDiff(dir, { to: INDEX })).toBeNull();
+    expect(() => cases.git(dir, "diff", "--cached")).toThrow(/index\.threads/);
+    expect(answers()).toEqual(sound);
     cases.git(dir, "config", "--unset", "index.threads");
     cases.git(dir, "config", "status.renameLimit", "nonsense"); // git status alone reads it
     expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\ta\0");

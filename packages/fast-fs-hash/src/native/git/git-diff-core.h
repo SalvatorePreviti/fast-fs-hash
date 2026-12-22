@@ -95,13 +95,6 @@ namespace fast_fs_hash {
     bool refreshed = false;  // git status': it first notes the stat of each file of the index's content
   };
 
-  /** The command of git-config-refusals.h git diff of `side` is. */
-  inline constexpr uint16_t git_diff_command_(GitDiffSide side) noexcept {
-    return side == GitDiffSide::REVISION ? GIT_DIFF_REVISIONS
-      : side == GitDiffSide::INDEX       ? GIT_DIFF_INDEX
-                                         : GIT_DIFF_WORK_TREE;
-  }
-
   /** The settings of the whole config git diff of `side` reads, or with `status` git status, for GitChanges: git
    *  status goes to the work tree's top before it reads anything; git diff with the work tree as a side, from outside
    *  it, reads the config where it starts and the files from the top. */
@@ -109,8 +102,8 @@ namespace fast_fs_hash {
     GitRepository & repository, GitDiffSide side, bool status
   ) {
     return status                      ? repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_CHANGES)
-      : side == GitDiffSide::WORK_TREE ? repository.openDiffTree(GIT_DIFF_WORK_TREE)
-                                       : repository.openWhole(GitConfigFiles::ALL, git_diff_command_(side));
+      : side == GitDiffSide::WORK_TREE ? repository.openDiffTree(GIT_DECIDES_DIFF)
+                                       : repository.openWhole(GitConfigFiles::ALL, GIT_DECIDES_DIFF);
   }
 
   /** The folder git reads the work tree's files from, its attributes too, for `side` (`status`: as
@@ -407,7 +400,9 @@ namespace fast_fs_hash {
       if (name == "binary") {
         const std::optional<bool> truth = git_config_truth_(value);
         Driver & driver = drivers[rest.substr(0, dot)];
-        driver.binary = !truth ? Content::AUTO : *truth ? Content::BINARY : Content::TEXT;
+        driver.binary = truth                 ? *truth ? Content::BINARY : Content::TEXT
+          : git_config_is_word_(text, "auto") ? Content::AUTO
+                                              : Content::UNKNOWN;  // git refuses it
         driver.told = true;
       } else if (name == "algorithm") {
         drivers[rest.substr(0, dot)].otherAlgorithm =

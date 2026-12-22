@@ -371,6 +371,7 @@ describe("a config value git refuses", () => {
     "core.useNanosec",
     "diff.orderFile",
   ];
+  const DIFF = [...STATUS, "core.excludesFile"];
   const RESTS: Readonly<Record<string, readonly string[]>> = {
     ignored: ["core.excludesFile", ...NAMES],
     tracked: FILES,
@@ -378,9 +379,11 @@ describe("a config value git refuses", () => {
     untracked: ["core.excludesFile", ...FILES],
     attribute: ATTRIBUTE,
     status: STATUS,
+    diffTrees: [...DIFF, "core.hooksPath"], // HEAD~1 is asked for as resolve asks for it
+    diffIndex: DIFF,
+    diff: DIFF,
     changes: [
-      ...STATUS,
-      "core.excludesFile",
+      ...DIFF,
       "diff.ignoreSubmodules",
       "diff.renames",
       "diff.renameLimit",

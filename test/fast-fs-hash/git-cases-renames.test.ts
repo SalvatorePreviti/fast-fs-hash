@@ -206,7 +206,7 @@ describe("GitRepository.changes with renames", () => {
     }
   });
 
-  it("is null for a value of the four keys git fails on, renames asked or not, and diff() for one of diff.*", async () => {
+  it("is null for a value of the four keys git fails on, renames asked or not; diff() reads none", async () => {
     const dir = cases.repo({ a: text("a") });
     cases.git(dir, "mv", "a", "b");
     const values = {
@@ -222,7 +222,10 @@ describe("GitRepository.changes with renames", () => {
           expect(cases.repository(dir).changesSync({ renames: true }), line).toBeNull();
           expect(await cases.expectChanges(dir), line).toEqual([]);
           expect(cases.repository(dir).changesSync(), line).toBeNull();
-          expect((await cases.expectDiff(dir, { format: "name-status" })) === null, line).toBe(section === "diff");
+          if (section === "diff") {
+            expect(() => cases.git(dir, "diff", "HEAD"), line).toThrow();
+          }
+          expect(cases.repository(dir).diffSync({ format: "name-status" })?.toString(), line).toBe("D\0a\0A\0b\0");
         }
       }
     }

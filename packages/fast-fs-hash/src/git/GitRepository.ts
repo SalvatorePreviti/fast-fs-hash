@@ -390,7 +390,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - the entries `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs) add to the
  *   config are ones git refuses. Every method follows the others;
  * - git refuses a value of the config, or a boolean of the environment, where the method's command reads it:
- *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `diff`,
+ *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `log`,
  *   a last `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for
  *   `log`, `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
  *   `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of, judge the repository's
@@ -399,10 +399,11 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   (all but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
  *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
  *   {@link config} with `local` judges included ones, and not the user's, though git config fails where it does not
- *   parse. {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status} and
- *   {@link changes} answer whatever value is refused, unless it is the last of a key the answer rests on: as each
+ *   parse. {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status}, {@link changes}
+ *   and {@link diff} answer whatever value is refused, unless it is the last of a key the answer rests on: as each
  *   method needs them, the keys of ignored files, of names (`core.ignoreCase`), of objects, of attributes and line
- *   ends, of a sparse checkout, of what a stat tells (`core.fileMode`), of renames and submodules. A
+ *   ends, of a sparse checkout, of what a stat tells (`core.fileMode`), of renames and submodules, and
+ *   `diff.algorithm` and `diff.*.binary` for the formats that count lines. A
  *   `filter.*` git refuses counts where git reads it: for `status`, `changes` and `diff`, at the first file whose
  *   content must tell, under that filter or not. A `core.bigFileThreshold` git refuses counts where git reads it: for
  *   `status`, `changes` and `diff`, where git hashes a file of the work tree (one racy, or whose stat changed for
