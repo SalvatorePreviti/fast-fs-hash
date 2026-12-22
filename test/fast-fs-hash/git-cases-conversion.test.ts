@@ -387,6 +387,21 @@ describe("GitRepository and what git converts", () => {
       expect(text).toContain("new.bin");
     });
 
+    it("has the id of its pointer from blobIds, with no program started", async () => {
+      const root = repository().root;
+      const kinds = Object.keys(contents);
+      const paths = kinds.map((name) => `${root}/${name}.bin`);
+      const own = (name: string) => name === "empty" || name.endsWith("pointer");
+      const blobs = kinds.map((name) => (own(name) ? contents[name]! : pointer(contents[name]!)));
+      const ids = await new GitRepository({ root, env, filters: false }).blobIds(paths);
+      expect(ids).toEqual(blobs.map((text) => cases.blob(root, text)));
+      expect(await cases.expectBlobIds(root, ["text.bin", "empty.bin", "old-pointer.bin"], env)).toEqual([
+        ids[kinds.indexOf("text")],
+        ids[kinds.indexOf("empty")],
+        ids[kinds.indexOf("old-pointer")],
+      ]);
+    });
+
     it("starts git-lfs where the filter does more, or only it can tell a content", async () => {
       const root = repository().root;
       const file = "text.bin";

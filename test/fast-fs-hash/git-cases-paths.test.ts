@@ -445,6 +445,17 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
 });
 
 describe("status of a path neither on disk nor in the index", () => {
+  it("is absent where it holds a NUL, never the state of the file it is cut to; its rules and attributes are null", () => {
+    const dir = cases.repo({ f: "f", ".gitattributes": "* k=1\n", ".gitignore": "new\n" });
+    cases.puts(dir, { new: "", more: "" });
+    const paths = ["f\0", "f\0x", "new\0x", "more\0x", "more\0/", "more"].map((name) => `${dir}/${name}`);
+    const repository = cases.repository(dir);
+    const nul = paths.slice(1);
+    expect(repository.statusSync(paths, { ignored: true })).toEqual([...nul.map(() => "absent"), "untracked"]);
+    expect(repository.isIgnoredSync(paths)).toEqual([...nul.map(() => null), false]);
+    expect(repository.attributeSync(paths, "k")).toEqual([...nul.map(() => null), "1"]);
+  });
+
   it('is "absent" where git status lists nothing, ls-files matches nothing and nothing is there; "unknown" below a submodule or where the disk cannot be read', async () => {
     const dir = cases.repo({ ".gitignore": "*.log\nign/\n", f: "f", "d/a": "a", del: "d", "gonedir/a": "a" });
     cases.puts(dir, { "sub/k": "k" });

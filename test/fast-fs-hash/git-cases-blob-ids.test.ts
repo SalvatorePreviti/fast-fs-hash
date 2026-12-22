@@ -14,6 +14,7 @@ import { relative } from "node:path";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
+import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
 import { FORMATS, GitCases } from "./_git-cases";
 
 const isWindows = process.platform === "win32";
@@ -149,6 +150,36 @@ describe("GitRepository.blobIds", () => {
     ]);
   });
 
+  it("gives null for a path that holds a NUL, not the id of the file it is cut to", async () => {
+    const root = cases.repo({ a: "a\n" });
+    const paths = [`${root}/a\0b`, `${root}/a\0`, `${root}/a`, `${root}\0/a`];
+    const id = cases.blob(root, "a\n");
+    expect(await cases.repository(root).blobIds(paths)).toEqual([null, null, id, null]);
+  });
+
+  it.skipIf(isWindows)("gives null for a device a link leads to", async () => {
+    const root = cases.init();
+    symlinkSync("/dev/null", `${root}/null`);
+    expect(await cases.repository(root).blobIds([`${root}/null`])).toEqual([null]);
+  });
+
+  it("converts by the attributes of the tree GIT_ATTR_SOURCE names", async () => {
+    const root = cases.repo({ a: CRLF, b: CRLF, ".gitattributes": "a text\n" });
+    cases.puts(root, { ".gitattributes": "b text\n" });
+    const ids = await cases.expectBlobIds(root, ["a", "b"], { ...cases.env, GIT_ATTR_SOURCE: "HEAD" });
+    expect(ids).toEqual([cases.blob(root, LF), cases.blob(root, CRLF)]);
+  });
+
+  it("rejects, and throws in the Sync twin, where the tree the attributes are read from is damaged", async () => {
+    const root = cases.looseRepo({ a: CRLF, ".gitattributes": "a text\n" });
+    const object = cases.git(root, "rev-parse", "HEAD:.gitattributes");
+    rmSync(`${root}/.git/objects/${object.slice(0, 2)}/${object.slice(2)}`);
+    const repository = cases.repository(root, { ...cases.env, GIT_ATTR_SOURCE: "HEAD" });
+    const damaged = expect.objectContaining({ code: "EDAMAGED", object });
+    await expect(repository.blobIds([`${root}/a`])).rejects.toThrow(damaged);
+    expect(() => repository.blobIdsSync([`${root}/a`])).toThrow(damaged);
+  });
+
   it("gives null for every path of a bare repository and where there is none", async () => {
     const bare = cases.init("--bare");
     cases.puts(bare, { f: "f\n" });
@@ -215,6 +246,36 @@ describe("GitRepository.blobIds", () => {
       expect(existsSync(`${root}/started`)).toBe(false);
       expect(await cases.repository(root).blobIds(paths)).toEqual([own, own, own]);
       expect(existsSync(`${root}/started`)).toBe(true);
+    });
+
+    it("asks for the programs' environment before it reads a file, once an object, and only where one is named", async () => {
+      const folders = Array.from({ length: 200 }, (_, i) => `d${i}/f`);
+      const root = filtered({ "up.clean": "tr a-z A-Z" }).root;
+      cases.puts(root, Object.fromEntries(folders.map((name) => [name, "abc\n"])));
+      const paths = [...folders, "d/x.up"].map((name) => `${root}/${name}`);
+      let asked = 0;
+      const env = Object.defineProperty({ ...cases.env }, "ASKED", {
+        enumerable: true,
+        get: () => String(++asked),
+      });
+      const repository = new GitRepository({ root, env });
+      const reads = () => {
+        const before = binding.gitReadsForTests();
+        const ids = repository.blobIdsSync(paths);
+        return { ids, count: binding.gitReadsForTests() - before };
+      };
+      const [first, kept] = [reads(), reads()];
+      const own = cases.blob(root, "abc\n");
+      expect(first.ids).toEqual([...folders.map(() => own), cases.blob(root, "ABC\n")]);
+      expect(kept.ids).toEqual(first.ids);
+      // Each folder's .gitattributes is asked for as its file is hashed; the count is 64 off at most
+      expect(kept.count).toBeGreaterThan(folders.length - 64);
+      expect(first.count - kept.count).toBeLessThan(folders.length / 2);
+      expect(asked).toBe(1);
+      cases.git(root, "config", "--unset", "filter.up.clean");
+      const plain = new GitRepository({ root, env });
+      expect(plain.blobIdsSync(paths)).toEqual(paths.map(() => own));
+      expect(asked).toBe(1);
     });
 
     it("reads a file again that changed meanwhile, a link's too, and gives null where it changes each time", async () => {

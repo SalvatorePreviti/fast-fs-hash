@@ -717,7 +717,7 @@ files.filter((file) => !moment.isIgnoredSync([file])[0]); // each ignore file is
 ```
 
 The `env` option (default `process.env`, read at the construction and at `clear()`; what the programs of
-[git filters](#git-filters) get of it, at the first need of one) is the environment git would run with. `GIT_DIR`,
+[git filters](#git-filters) get of it, at the first need of one, or the first `blobIds()` where the config names one) is the environment git would run with. `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_REF_STORAGE_FORMAT` (`GIT_REFERENCE_BACKEND` before git 2.98, still read), `GIT_CONFIG`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
 `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_BASENAME_FACTOR`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and `SUDO_UID` (whose
 repositories root opens beside its own) are followed, and the config `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS`
@@ -743,8 +743,9 @@ There is no answer where
   holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `blobIds`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
-  work tree. A repository kept apart from its files (`core.worktree`, `GIT_WORK_TREE`) has one;
+- for `status`, `blobIds`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree, and for `attribute` but
+  in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
+  `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow;
 - a small file of git's own the method reads (a config file, `.gitmodules`, `info/grafts`, `shallow`, a work
   tree's `locked`) is over 512 MiB, or a line of `packed-refs` or of a reflog over 16 MiB, for which git names no
@@ -823,10 +824,12 @@ the index's content.
 `blobIds()` gives what `git hash-object` prints for a file on disk, tracked or not: the id of the content git's filters,
 encoding, line ends and `ident` make of it, a link's being that of the file it leads to. It reads no index, so under
 `text=auto` or `core.autocrlf` a CRLF the index's copy has is converted, where `git add` and `status()` keep it. It is
-`null` for a folder, a submodule, what is not there or cannot be read, and a path outside the work tree.
+`null` for a folder, a submodule, a device, a FIFO or a socket, what is not there or cannot be read, and a path outside
+the work tree; on Windows also for a link and a path through a symlinked folder.
 
 Paths given to `status`, `blobIds`, `attribute` and `isIgnored` may lead
-to the top of the work tree through a link, as git takes them; through a link to a folder below it they are outside.
+to the top of the work tree through a link, as git takes them; through a link beside it to a folder below the top they
+are outside. A linked folder in the work tree `blobIds` follows, as git does.
 
 #### Git filters
 

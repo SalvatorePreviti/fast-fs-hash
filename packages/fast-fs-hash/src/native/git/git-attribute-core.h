@@ -505,13 +505,25 @@ namespace fast_fs_hash {
   /** Whether git refuses the config's `key` with `value`, one of `filter.*`: it reads them all before it looks at how
    *  its first file is converted, and fails there. */
   inline bool git_filter_refused_(std::string_view key, const std::optional<std::string> & value) {
+    if (!key.starts_with("filter.")) {
+      return false;
+    }
     const size_t last = key.rfind('.');
-    if (!key.starts_with("filter.") || last < sizeof("filter.") - 1) {
+    if (last < sizeof("filter.") - 1) {
       return false;
     }
     const std::string_view name = key.substr(last + 1);
     return name == "required" ? !git_config_truth_(value)
                               : !value && (name == "clean" || name == "smudge" || name == "process");
+  }
+
+  /** Whether the config names a program a file may be told by: any filter's `clean` or `process`. */
+  inline bool git_names_program_(const GitConfigEntries & entries) {
+    return std::ranges::any_of(entries.list, [](const auto & entry) {
+      const auto & [key, value] = entry;
+      return key.starts_with("filter.") && (key.ends_with(".clean") || key.ends_with(".process")) && value &&
+        !value->empty();
+    });
   }
 
   /** What git's add does to a path's bytes, by its attributes and config (convert.c's convert_attrs). */

@@ -368,7 +368,7 @@ namespace fast_fs_hash {
   }
 #endif
 #ifndef _WIN32
-  /** What git compares of the stat `s`, of no folder, into `st`. */
+  /** What git compares of the stat `s` into `st`; a folder's, which only GitEntryJudge::hashed asks, is `other`. */
   inline void git_work_stat_(const struct stat & s, GitWorkStat & st) noexcept {
     st.link = S_ISLNK(s.st_mode);
     st.other = !st.link && !S_ISREG(s.st_mode);
@@ -1515,7 +1515,9 @@ namespace fast_fs_hash {
       const std::string & path = paths[i];
       const std::string & rel = rels[i];
       if (rel.empty()) {
-        out[i] = path == top && !indexAbsent ? GIT_STATUS_TRACKED : GIT_STATUS_UNKNOWN;  // else outside the work tree
+        out[i] = path == top && !indexAbsent     ? GIT_STATUS_TRACKED
+          : path.find('\0') != std::string::npos ? GIT_STATUS_ABSENT
+                                                 : GIT_STATUS_UNKNOWN;  // outside the work tree
         continue;
       }
       auto found = range(rel);

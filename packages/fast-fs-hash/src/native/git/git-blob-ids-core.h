@@ -33,6 +33,13 @@ namespace fast_fs_hash {
       out.assign(paths.size(), '\n');
       return;
     }
+    if (
+      const auto & programs = repository.programs;
+      programs != nullptr && programs->lacked() && git_names_program_(settings->entries)
+    ) {
+      git_lacked_program_env_();  // before a file is read: the call is asked again whole, and each would be read twice
+      return;
+    }
     const std::string & top = settings->spelled;
     const size_t oidSize = settings->oidSize();
     GitAskedPaths asked = settings->askedPaths();

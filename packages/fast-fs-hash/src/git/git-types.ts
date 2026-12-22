@@ -10,7 +10,8 @@ export interface GitRepositoryOptions {
    *  one git would be started in. Default the working directory. */
   root?: string | undefined;
   /** The environment git would run with, read as the object is made and at {@link GitRepository.clear}; what a
-   *  filter's program gets of it, as the first one is needed after that. Default `process.env`. */
+   *  filter's program gets of it, as the first one is needed after that, or at the first `blobIds` where the config
+   *  names one. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
    *  for many questions on one moment, never one before the object was made: it stays as first read until
