@@ -13,12 +13,12 @@ An npm-workspaces monorepo publishing `packages/fast-fs-hash`, the hashing libra
 
 ```bash
 npm install
-npm run build:native   # required at least once — see below
+npm run build          # required at least once — see below
 ```
 
-The test suite resolves `fast-fs-hash` to source, and that source loads the native addon, so the
-addon must be built before `npm test`. If it is missing or built from other sources, the run fails
-with an explicit message rather than a load error. `FAST_FS_HASH_NO_NATIVE=1` skips the native paths.
+The test suite resolves `fast-fs-hash` to source, which loads the native addon; the processes some tests start load the
+built package. Both must be built before `npm test`: the run fails with an explicit message where one is missing or
+built from other sources. `FAST_FS_HASH_NO_NATIVE=1` skips the native paths.
 
 ## Build
 

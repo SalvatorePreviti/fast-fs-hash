@@ -610,6 +610,25 @@ function valueOf(repository: GitRepository, name: string): string | null | undef
     .at(-1)?.[1];
 }
 
+/** Checks that `read` reads its big file once while that stays, and again after each clear(): by processor time, which
+ *  other processes add nothing to, of reads enough for the 16 ms steps Windows counts it in. */
+function expectKept(repository: GitRepository, read: () => unknown): void {
+  const spent = (clears: boolean) => {
+    const start = process.cpuUsage();
+    for (let i = 0; i < 20; ++i) {
+      if (clears) {
+        repository.clear();
+      }
+      read();
+    }
+    const { user, system } = process.cpuUsage(start);
+    return user + system;
+  };
+  const again = spent(true);
+  read(); // kept once read the same twice
+  expect(spent(false)).toBeLessThan(again / 4);
+}
+
 describe("GitRepository: what it keeps", () => {
   it.runIf(gitIs(52))(
     "judges by the excludes file behind :(optional) anew once it is missing, fails or is there",
@@ -900,19 +919,7 @@ describe("GitRepository: what it keeps", () => {
     put(`${dir}/.git/config`, `[x]\na = 1\n${"# a line no answer holds\n".repeat(400_000)}`);
     await pause(50);
     const repository = new GitRepository({ root: dir, env: ENV });
-    // By the processor time the process took, which other processes add nothing to
-    const took = (calls: number) => {
-      const start = process.cpuUsage();
-      for (let i = 0; i < calls; ++i) {
-        repository.configSync({ local: true });
-      }
-      const spent = process.cpuUsage(start);
-      return spent.user + spent.system;
-    };
-    const first = took(1);
-    expect(took(10)).toBeLessThan(first);
-    repository.clear();
-    expect(took(1)).toBeGreaterThan(took(10));
+    expectKept(repository, () => repository.configSync({ local: true }));
   });
 
   // Windows opens what a mode forbids
@@ -1176,15 +1183,7 @@ describe("GitRepository: the ignore rules it keeps", () => {
     put(`${dir}/in/.gitignore`, `*.log\n${"# a line no answer holds\n".repeat(400_000)}`);
     await pause(50);
     const repository = new GitRepository({ root: dir, env: ENV });
-    const took = (calls: number) => {
-      const start = performance.now();
-      for (let i = 0; i < calls; ++i) {
-        expect(repository.isIgnoredSync([`${dir}/in/a.log`])).toEqual([true]);
-      }
-      return performance.now() - start;
-    };
-    const first = took(1);
-    expect(took(10)).toBeLessThan(first);
+    expectKept(repository, () => expect(repository.isIgnoredSync([`${dir}/in/a.log`])).toEqual([true]));
   });
 
   it("answers calls at once as one after the other", async () => {
