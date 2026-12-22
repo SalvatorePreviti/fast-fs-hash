@@ -228,14 +228,17 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
     );
     rmSync(`${made}/gone`);
     const crlf = changed(20, 3).replaceAll("\n", "\r\n");
-    cases.puts(made, { edited: changed(20, 3), "to.txt": crlf, untracked: changed(20, 5) });
+    cases.puts(made, { edited: changed(20, 3), "to.txt": crlf, untracked: changed(20, 5), other: "o\n" });
     const later = new Date(Date.now() + 5000);
     utimesSync(`${made}/stat`, later, later);
     for (const refresh of ["true", "false"]) {
       cases.git(made, "config", "diff.autoRefreshIndex", refresh);
-      for (const renames of [false, true]) {
-        const files = await expectRecords(made, { untracked: true, renames });
-        expect(files.map((file) => file.path)).toEqual(["edited", "gone", "to.txt", "untracked"]);
+      for (const [untracked, renames, says] of [
+        [true, false, ["edited", "gone", "other", "to.txt", "untracked"]],
+        [["untracked"], true, ["edited", "gone", "to.txt", "untracked"]],
+      ] as const) {
+        const files = await expectRecords(made, { untracked, renames });
+        expect(files.map((file) => file.path)).toEqual(says);
       }
     }
     const id = cases.git(made, "rev-parse", "HEAD:edited");

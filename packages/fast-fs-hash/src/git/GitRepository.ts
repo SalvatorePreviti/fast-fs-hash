@@ -271,8 +271,9 @@ function numberOf<Key extends string>(
   return given;
 }
 
-/** `options.folders`, or `options.pathspecs`: a wrong type would silently stand for everything, or for nothing. */
-function namesOf<Key extends "folders" | "pathspecs">(
+/** `options.folders`, `options.pathspecs` or the list of `options.untracked`: a wrong type would silently stand for
+ *  everything, or for nothing. */
+function namesOf<Key extends "folders" | "pathspecs" | "untracked">(
   options: { readonly [K in Key]?: readonly string[] | undefined } | undefined,
   key: Key,
 ): readonly string[] | undefined {
@@ -297,8 +298,8 @@ function namesOf<Key extends "folders" | "pathspecs">(
   return names;
 }
 
-function namesRefusal(key: "folders" | "pathspecs"): TypeError {
-  return new TypeError(`expected ${key} to be an array of ${key === "folders" ? "names" : key}`);
+function namesRefusal(key: "folders" | "pathspecs" | "untracked"): TypeError {
+  return new TypeError(`expected ${key} to be an array of ${key === "pathspecs" ? key : "names"}`);
 }
 
 /** The two of a method that takes both. */
@@ -1000,6 +1001,11 @@ export class GitRepository {
    * - a name in `folders` is empty, or leads out of the work tree by `..` or as an absolute name, or is absolute in a
    *   bare repository;
    * - for the index: it cannot be opened, or holds what this library does not know;
+   * - a name `untracked` lists is none for `folders`, or neither tracked nor new, nor a folder of such files: gone,
+   *   ignored, in a submodule or beyond a link, where `git add` fails; and where it adds nothing and says nothing: an
+   *   empty folder, one of ignored files alone, a file in a nested repository, `.git`, or, under `core.ignoreCase`, a
+   *   name in other letters than the disk's or the index's (a folder with tracked files so named is taken, and its
+   *   new files are left out, as git leaves them);
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: `binary`, `funcname` or `xfuncname` of the driver `default` is set (for
@@ -1047,13 +1053,15 @@ export class GitRepository {
    * ```ts
    * const list = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
    * const changed = list?.toString().split("\0").slice(0, -1);
+   * const added = await repository.diff({ untracked: ["src/new.ts"], format: "patch", renames: true });
    * const staged = await repository.diff({ to: { index: true } });
    * const unstaged = await repository.diff({ from: { index: true } });
    * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
    *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
-   *  number, `folders` or `pathspecs` is no array of strings, or both are given.
+   *  number, `untracked` is neither a boolean nor an array of strings, `folders` or `pathspecs` is no such array, or
+   *  both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1091,8 +1099,8 @@ export class GitRepository {
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
    * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
-   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `folders` or
-   *  `pathspecs` is no array of strings, or both are given.
+   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `untracked` is neither
+   *  a boolean nor an array of strings, `folders` or `pathspecs` is no such array, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1373,7 +1381,8 @@ export class GitRepository {
     const side = diffSide(method, options ?? {});
     const filter = diffFilter(method, options?.filter ?? "");
     const revision = typeof to === "string" ? to : undefined;
-    const untracked = options?.untracked ?? false;
+    const added = options?.untracked ?? false;
+    const untracked = typeof added === "boolean" ? added : (namesOf({ untracked: added }, "untracked") ?? false);
     const renames = options?.renames ?? false;
     const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf(method, options, "context") ?? 3)));
     return [

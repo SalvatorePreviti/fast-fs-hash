@@ -503,6 +503,145 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(await unnamed(dir, { untracked: true, renames: true })).toEqual(["M n-x", "M n.x"]);
   });
 
+  it("takes the paths it is given for new files, as git add --intent-to-add of them", async () => {
+    const names = ["moved", "mod", "gone", "uncached", "place", "tracked/in"];
+    const dir = made({ ...texts(...names), ".gitattributes": "*.txt text\n", "out/kept": "k\n" }, init);
+    cases.puts(dir, { ".gitignore": "*.log\ndist/\nout/\n" });
+    cases.git(dir, "add", ".gitignore");
+    const commit = cases.git(dir, "rev-parse", "HEAD");
+    cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${commit},was`);
+    cases.git(dir, "commit", "-qm", "a submodule");
+    for (const name of ["n", "sub", "place"]) {
+      rmSync(join(dir, name), { force: true });
+      mkdirSync(join(dir, name));
+      cases.git(join(dir, name), "init", "-q", ...init);
+      cases.puts(join(dir, name), { i: "i\n" });
+      cases.git(join(dir, name), "add", "i");
+      cases.git(join(dir, name), "commit", "-qm", "c");
+    }
+    cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "sub");
+    cases.git(dir, "rm", "-q", "--cached", "uncached", "place", "was");
+    mkdirSync(join(dir, "src"));
+    mkdirSync(join(dir, "empty"));
+    renameSync(join(dir, "moved"), join(dir, "src/moved"));
+    rmSync(join(dir, "gone"));
+    cases.puts(dir, {
+      mod: "m\n",
+      uncached: "u\n",
+      was: "w\n",
+      new: "new\n",
+      run: "#!/bin/sh\n",
+      "eol.txt": "1\r\n2\r\n",
+      bin: Buffer.from("b\0"),
+    });
+    cases.puts(dir, { "a.log": "l\n", "dist/y": "y\n", "src/a.log": "l\n", "src/x.txt": "x\n", "tracked/new": "t\n" });
+    if (!isWindows) {
+      chmodSync(join(dir, "run"), 0o755);
+      symlinkSync("tracked", join(dir, "link"));
+    }
+    const link = isWindows ? [] : ["link"];
+    const unasked = ["D gone", "M mod", "D moved", "D place", "A sub", "D uncached", "D was"];
+    const forms: GitDiffOptions[] = [
+      { format: "raw-numstat", renames: true },
+      { format: "hunks" },
+      { format: "patch", renames: true },
+      { format: "name-status", renames: true },
+    ];
+    const every = [...link, "new", "src", "run", "eol.txt", "bin", "n/", "mod", "gone", "tracked", "sub/"];
+    expect(entries((await cases.expectForms(dir, { untracked: every }, forms)).at(-1)!)).toEqual([
+      "A bin",
+      "A eol.txt",
+      "D gone",
+      ...link.map((name) => `A ${name}`),
+      "M mod",
+      "A n",
+      "A new",
+      "D place",
+      "A run",
+      "R100 moved src/moved",
+      "A src/x.txt",
+      "A sub",
+      "A tracked/new",
+      "D uncached",
+      "D was",
+    ]);
+
+    const rows: [asked: GitDiffOptions, says: string[]][] = [
+      [{ untracked: [] }, unasked],
+      [
+        { untracked: [`${dir}/src/../new`] },
+        ["D gone", "M mod", "D moved", "A new", "D place", "A sub", "D uncached", "D was"],
+      ],
+      [{ untracked: ["uncached", "place"] }, ["D gone", "M mod", "D moved", "T place", "A sub", "M uncached", "D was"]],
+      [{ untracked: ["src", "new"], folders: ["src/x.txt", "tracked"] }, ["A src/x.txt"]],
+      [{ untracked: ["src", "new"], pathspecs: ["*.txt", "new", ":!src/moved"] }, ["A new", "A src/x.txt"]],
+      [{ untracked: ["src"], folders: ["src"], renames: true }, ["A src/moved", "A src/x.txt"]],
+      [{ untracked: ["src/moved"], pathspecs: ["*moved"], renames: true }, ["R100 moved src/moved"]],
+      // the two in one place are one change, asked for by what is there now: a `/` asks for no file
+      [{ untracked: ["place"], pathspecs: ["plac[e]"] }, ["T place"]],
+      [{ untracked: ["place"], folders: ["place/"] }, ["A place"]],
+      [{ untracked: ["was"], folders: ["was"] }, ["T was"]],
+      [{ untracked: ["was"], folders: ["was/"] }, []],
+    ];
+    for (const [asked, says] of rows) {
+      expect(await statuses(dir, asked), JSON.stringify(asked)).toEqual(says);
+    }
+    const all = await cases.diff(dir, { untracked: true, format: "patch" });
+    expect(await cases.expectDiff(dir, { untracked: ["."], format: "patch" })).toBe(all);
+    // The files alone, whatever HEAD has of them
+    const from = cases.gitIn(dir, "", "hash-object", "-t", "tree", "--stdin");
+    const alone = { from, untracked: ["new", "uncached"], folders: ["new", "uncached"] };
+    expect(await statuses(dir, alone)).toEqual(["A new", "A uncached"]);
+    await cases.expectDiff(dir, { ...alone, format: "patch" });
+
+    // git add refuses a tracked name too where a rule ignores its folder: known all the same to change nothing
+    for (const name of ["out/kept", "out"]) {
+      const options = { untracked: ["new", name] };
+      expect(await cases.diff(dir, options), name).toBeNull();
+      const ours = cases.repository(dir).diffSync(options)?.toString("latin1");
+      expect(ours, name).toBe(await cases.diff(dir, { untracked: ["new"] }));
+    }
+    const refused = ["a.log", "dist", "dist/y", "nope", "new/", "sub/i", "../new", "", ...link.map(() => "link/in")];
+    for (const name of refused) {
+      expect(await cases.expectDiff(dir, { untracked: ["new", name] }), name).toBeNull();
+    }
+    for (const name of ["empty", "n/i"]) {
+      // git add adds nothing and says so to nobody
+      expect(cases.repository(dir).diffSync({ untracked: ["new", name] }), name).toBeNull();
+    }
+  });
+
+  it("gives a new file's folders the letters the index has them in, where case is ignored", async (context) => {
+    const dir = made(texts("src/a", "src/deep/b"), init);
+    context.skip(cases.git(dir, "config", "--default=false", "core.ignoreCase") !== "true", "case tells names apart");
+    cases.puts(dir, { "src/new": "n\n", "src/deep/New": "n\n", Znew: "z\n" });
+    const renames = true;
+    const rows: [asked: GitDiffOptions, says: string[]][] = [
+      [{ untracked: ["Src/new"] }, ["A src/new"]],
+      [{ untracked: ["Src/new"], folders: ["src"] }, ["A src/new"]],
+      [{ untracked: ["Src/new"], pathspecs: ["Src"] }, []],
+      [{ untracked: ["SRC/Deep/New"], renames }, ["A src/deep/New"]],
+    ];
+    const check = async () => {
+      for (const [asked, says] of rows) {
+        expect(await statuses(dir, asked), JSON.stringify(asked)).toEqual(says);
+      }
+    };
+    await check();
+    renameSync(join(dir, "src"), join(dir, "s"));
+    renameSync(join(dir, "s"), join(dir, "Src"));
+    const all = ["A Znew", "A src/deep/New", "A src/new"];
+    rows.splice(
+      3,
+      1,
+      [{ untracked: true, renames }, all],
+      [{ untracked: ["."] }, all],
+      [{ untracked: ["Src"] }, all.slice(1)],
+    );
+    await check();
+    await cases.expectDiff(dir, { untracked: true, format: "patch" });
+  });
+
   it("compares any revision, a merge base, the index and two revisions", async () => {
     const dir = made(texts("f", "sub/g"), init);
     cases.git(dir, "tag", "-am", "t", "base");
@@ -971,6 +1110,10 @@ describe("GitRepository.diff, its arguments", () => {
     }
     for (const beside of [{ to: "HEAD" }, { to: INDEX }, { mergeBase: true }, { untracked: true }]) {
       expect(() => repository.diffSync({ from: INDEX, ...beside }), JSON.stringify(beside)).toThrow(TypeError);
+    }
+    for (const untracked of ["new", 1, {}, [1]]) {
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.diffSync({ untracked }), JSON.stringify(untracked)).toThrow(TypeError);
     }
     // @ts-expect-error deliberate wrong type
     await expect(repository.diff({ from: 1 })).rejects.toThrow(TypeError);

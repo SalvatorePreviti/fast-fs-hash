@@ -340,7 +340,8 @@ namespace fast_fs_hash {
     options.side = options.fromIndex ? GitDiffSide::WORK_TREE : static_cast<GitDiffSide>(side);
     options.to = git_text_(info[3]);
     options.mergeBase = arg_true_(info[4]);
-    options.untracked = arg_true_(info[5]);
+    options.added = git_folder_names_(info[5], true);
+    options.untracked = options.added.listed ? !options.added.given.empty() : arg_true_(info[5]);
     options.format = static_cast<uint8_t>(git_number_(info[6]));
     options.filter = git_text_(info[7]);
     options.detect = arg_true_(info[8]) ? GitDetect::RENAMES : GitDetect::NONE;

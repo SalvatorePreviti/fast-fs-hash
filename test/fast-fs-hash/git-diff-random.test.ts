@@ -259,7 +259,7 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
       }
       const sides: [GitDiffOptions, string[], string][] = [
         [{}, ["HEAD"], plain],
-        [{ untracked: true }, ["HEAD"], intent],
+        [{ untracked: seed % 2 === 0 || ["."] }, ["HEAD"], intent],
         [{ from: first }, [first], plain],
         [{ to: { index: true } }, ["--cached", "HEAD"], plain],
         [{ from: first, to: { index: true } }, ["--cached", first], plain],

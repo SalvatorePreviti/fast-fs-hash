@@ -507,6 +507,17 @@ namespace fast_fs_hash {
     /** The folder holding the `entry`th of the index's entries, all of them read. */
     uint32_t above(size_t entry) const noexcept { return this->above_[entry]; }
 
+    /** Gives the folders `name` lies in, itself too with a `/` at its end, the letters they have here. */
+    void spell(std::string & name) const {
+      for (size_t end = name.rfind('/'); end != std::string::npos && end != 0; end = name.rfind('/', end - 1)) {
+        const auto it = this->names_.find(std::string_view(name).substr(0, end));
+        if (it != this->names_.end() && (it->second.flags & FOLDER) != 0) {
+          name.replace(0, end, this->folders_[it->second.folder].name);
+          return;
+        }
+      }
+    }
+
     /** What the index holds at `name`; `exact`, whether an entry is spelled so. */
     Held at(std::string_view name, bool & exact) const {
       const auto it = this->names_.find(name);
@@ -1270,7 +1281,9 @@ namespace fast_fs_hash {
           const Folder & folder = this->folders_[item.folder];
           if (folder.itemsBegin != folder.itemsEnd) {
             const size_t above = prefix.size();
-            prefix += name;
+            // git add gives a folder the letters the index has it in (adjust_dirname_case)
+            const bool spells = this->options_.added && folder.held != GitUntrackedIndex::NONE;
+            prefix += spells ? this->index_->folders()[folder.held].name.substr(above) : name;
             prefix += '/';
             enter(folder, above);
           }

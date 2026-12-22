@@ -266,16 +266,20 @@ export class GitCases {
     args: readonly string[],
     env: Env,
     input?: string,
-    by?: { readonly dir: string; readonly untracked: boolean },
+    by?: { readonly dir: string; readonly untracked: boolean | readonly string[] },
   ): Promise<Buffer | null> {
     const kept = this.#keptAt(cwd, args, env, input, by && JSON.stringify(by));
     let end = kept?.answers.get(kept.key);
     if (end === undefined) {
       const copy = by && (await this.#copied(by.dir, env, by.untracked));
-      const own = { ...env, ...(copy === undefined ? {} : { GIT_INDEX_FILE: copy }), GIT_OPTIONAL_LOCKS: "0" };
-      end = await askGit(cwd, args, { env: this.#writingApart(cwd, args, own), input });
-      if (copy !== undefined && existsSync(copy)) {
-        this.#copies.push(copy);
+      if (copy === null) {
+        end = { code: 128, out: Buffer.alloc(0), said: "git add refuses a name" };
+      } else {
+        const own = { ...env, ...(copy === undefined ? {} : { GIT_INDEX_FILE: copy }), GIT_OPTIONAL_LOCKS: "0" };
+        end = await askGit(cwd, args, { env: this.#writingApart(cwd, args, own), input });
+        if (copy !== undefined && existsSync(copy)) {
+          this.#copies.push(copy);
+        }
       }
       kept?.answers.set(kept.key, end);
     }
@@ -588,7 +592,8 @@ export class GitCases {
     return all ?? [];
   }
 
-  /** What git diff prints for the options, the untracked files put in a copy of the index where they ask for them. */
+  /** What git diff prints for the options, the new files they ask for put in a copy of the index; null where git add
+   *  refuses one named. */
   public async diff(dir: string, options: GitDiffOptions, asked: Asked = {}): Promise<string | null> {
     const text = await this.#printed(dir, options, FLAGS[options.format ?? "raw"], asked);
     return text !== null && options.format === "hunks" ? inFormat(text, "hunks") : text;
@@ -650,7 +655,7 @@ export class GitCases {
     if (options.to !== undefined) {
       return (await this.ask(root, diffArgs(options, flags), env))?.toString("latin1") ?? null;
     }
-    const by = { dir, untracked: options.untracked === true };
+    const by = { dir, untracked: options.untracked ?? false };
     return (await this.#asked(root, diffArgs(options, flags), env, undefined, by))?.toString("latin1") ?? null;
   }
 
@@ -662,8 +667,9 @@ export class GitCases {
       : (await this.ask(dir, ["rev-parse", "--absolute-git-dir"]))!.toString().trimEnd();
   }
 
-  /** A locked copy of the index of `dir`, its `untracked` files in it by `git add --intent-to-add`. */
-  async #copied(dir: string, env: Env, untracked: boolean): Promise<string> {
+  /** A locked copy of the index of `dir`, its `untracked` files, or those named, in it by `git add --intent-to-add`;
+   *  null where git refuses one named. */
+  async #copied(dir: string, env: Env, untracked: boolean | readonly string[]): Promise<string | null> {
     const index = `${await this.#gitDir(dir)}/index`;
     const indexed = existsSync(index);
     const copy = (indexed ? this.#copies.pop() : undefined) ?? `${this.dir}/index-${this.#made++}`;
@@ -673,12 +679,15 @@ export class GitCases {
       writeFileSync(copy, readFileSync(index));
       utimesSync(copy, atime, mtime); // the files as new as the index are told by its time
     }
-    const names = untracked
-      ? (await askGit(dir, ["ls-files", "-z", "--others", "--exclude-standard"], { env: own })).out.toString()
-      : "";
+    const named = typeof untracked === "object";
+    const names = named
+      ? zeroEnded(untracked)
+      : untracked
+        ? (await askGit(dir, ["ls-files", "-z", "--others", "--exclude-standard"], { env: own })).out.toString()
+        : "";
     if (names !== "") {
       rmSync(`${copy}.lock`, { force: true });
-      const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add"];
+      const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add", "--sparse"];
       const literal = Object.fromEntries(Object.entries(own).filter(([key]) => !key.endsWith("_PATHSPECS")));
       const added = [...add, "--pathspec-from-file=-", "--pathspec-file-nul"];
       // git add writes to the store, even where it stores nothing
@@ -686,7 +695,11 @@ export class GitCases {
         env: isKept(dir) ? this.#apart(dir, literal) : literal,
         input: names,
       });
-      expect(code, said).toBe(0);
+      if (code !== 0) {
+        expect(named, `git add --intent-to-add: ${said}`).toBe(true);
+        this.#copies.push(copy);
+        return null;
+      }
     }
     writeFileSync(`${copy}.lock`, "");
     return copy;

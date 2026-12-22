@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -36,6 +37,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -457,10 +459,60 @@ namespace fast_fs_hash {
       this->deletes_ = this->deletes_ || staged.toMode == 0;
     }
 
-    /** Into retaken_, the names the index lost whose place on disk an untracked file, or a repository for a file, took
-     *  that is not asked for: with `untracked` git has the two as one change, asked for by what is there now. Such is
-     *  what a `/` at the end of a name asked tells apart. False where only git can tell. */
+    /** The names of `list`, a NUL after each. */
+    static std::vector<std::string_view> namesOf_(std::string_view list) {
+      std::vector<std::string_view> names;
+      while (!list.empty()) {
+        names.push_back(list.substr(0, list.find('\0')));
+        list.remove_prefix(names.back().size() + 1);
+      }
+      return names;
+    }
+
+    /** `name`, listed as untracked, as the index would have it: a repository is listed as a folder, with a `/`. */
+    static std::string_view entryOf_(std::string_view name) {
+      return name.substr(0, name.size() - (name.ends_with('/') ? 1 : 0));
+    }
+
+    /** Whether each of `names` is or holds one of `untracked`, sorted, or of the index. git add refuses nearly all
+     *  others (gone, ignored, beyond a link, in a submodule), and of the index's some, which change nothing here. */
+    bool namesTold_(const std::vector<std::string> & names, const std::vector<std::string_view> & untracked) {
+      const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
+      GitNameComposer composer(this->settings_().config.precomposeUnicode);
+      return std::ranges::all_of(names, [&](std::string name) {
+        if (!composer.compose(name)) {
+          return false;
+        }
+        const bool folder = name.ends_with('/');
+        name += folder ? "" : "/";
+        this->work_.walked().spell(name);
+        const auto below = [&](const auto & list, const auto & text) {
+          const auto at = std::ranges::lower_bound(list, std::string_view(name), {}, text);
+          return at != list.end() && std::invoke(text, *at).starts_with(name);
+        };
+        if (below(untracked, std::identity{}) || below(entries, &GitIndexTable::Entry::text)) {
+          return true;
+        }
+        const std::string_view own = std::string_view(name).substr(0, name.size() - 1);
+        const auto entry = std::ranges::lower_bound(entries, own, {}, &GitIndexTable::Entry::text);
+        return (!folder && std::ranges::binary_search(untracked, own)) ||
+          (entry != entries.end() && entry->text() == own && (!folder || (entry->mode >> 12) == GIT_MODE_TYPE_GITLINK));
+      });
+    }
+
+    /** Into retaken_, each new file given by name but not asked for; else the names the index lost whose place such a
+     *  file took, or a repository a file's (what a `/` after a name asked tells apart): git has the two as one change,
+     *  asked for by what is there now. False where only git can tell. */
     bool findRetaken_() {
+      const std::vector<std::string> * const names = this->work_.names();
+      std::vector<std::string_view> named;
+      if (names != nullptr) {
+        named = namesOf_(this->work_.untracked());
+        std::ranges::sort(named);  // the walk's order is that of the disk's letters
+        if (!this->namesTold_(*names, named)) {
+          return false;
+        }
+      }
       const GitDiffRecords & staged = this->work_.staged();
       const GitPathspecs * const pathspecs = this->work_.diff().asked;  // null too where they ask for everything
       if (!this->options_.untracked || (this->options_.everything && pathspecs == nullptr)) {
@@ -473,14 +525,23 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
+      const auto asked = [&](const std::string & name, bool folder) {
+        return pathspecs != nullptr ? pathspecs->matches(name, folder) : folders.hold(name, folder);
+      };
+      if (names != nullptr) {
+        for (const std::string_view name : named) {
+          std::string entry(entryOf_(name));
+          if (!asked(entry, name.ends_with('/'))) {
+            this->retaken_.insert(std::move(entry));
+          }
+        }
+        return pathspecs == nullptr || pathspecs->told();
+      }
       GitUntrackedOptions lost{.everything = false};
       for (const GitDiffRecord & record : staged.list) {
         std::string name(staged.nameOf(record));
         const bool other = record.fromMode != GIT_MODE_GITLINK;
-        if (
-          record.toMode == 0 && record.fromMode != 0 &&
-          !(pathspecs != nullptr ? pathspecs->matches(name, other) : folders.hold(name, other))
-        ) {
+        if (record.toMode == 0 && record.fromMode != 0 && !asked(name, other)) {
           lost.folders.push_back(std::move(name));
         }
       }
@@ -488,10 +549,8 @@ namespace fast_fs_hash {
       if (!lost.folders.empty() && !git_untracked_run(this->repository_, lost, &this->pool_, found)) {
         return false;
       }
-      for (std::string_view left = found; !left.empty();) {
-        const std::string_view name = left.substr(0, left.find('\0'));
-        this->retaken_.emplace(name.substr(0, name.size() - (name.ends_with('/') ? 1 : 0)));
-        left.remove_prefix(name.size() + 1);
+      for (const std::string_view name : namesOf_(found)) {
+        this->retaken_.emplace(entryOf_(name));
       }
       return true;
     }
@@ -507,16 +566,13 @@ namespace fast_fs_hash {
         return nextStaged != staged.list.end() && staged.nameOf(*nextStaged) == name;
       };
 
-      std::vector<std::string_view> untracked;
-      for (std::string_view left = this->work_.untracked(); !left.empty();) {
-        untracked.push_back(left.substr(0, left.find('\0')));
-        left.remove_prefix(untracked.back().size() + 1);
+      std::vector<std::string_view> untracked = namesOf_(this->work_.untracked());
+      if (this->work_.names() != nullptr && !this->retaken_.empty()) {  // else the walk gave those asked for alone
+        std::erase_if(untracked, [this](std::string_view name) {
+          return this->retaken_.contains(std::string(entryOf_(name)));
+        });
       }
-      // Listed as a folder is, its name ending in `/`; a submodule's has none
-      const auto nameOf = [](std::string_view name) {
-        return name.substr(0, name.size() - (name.ends_with('/') ? 1 : 0));
-      };
-      std::ranges::sort(untracked, {}, nameOf);
+      std::ranges::sort(untracked, {}, entryOf_);
       auto nextUntracked = untracked.begin();
 
       // Those the index does not have, up to `name`, or (null) all.
@@ -528,7 +584,7 @@ namespace fast_fs_hash {
             return;
           }
           const std::string_view first = anyStaged ? staged.nameOf(*nextStaged) : std::string_view();
-          const std::string_view second = anyUntracked ? nameOf(*nextUntracked) : std::string_view();
+          const std::string_view second = anyUntracked ? entryOf_(*nextUntracked) : std::string_view();
           const bool takesStaged = anyStaged && (!anyUntracked || first <= second);
           const std::string_view next = takesStaged ? first : second;
           if (name != nullptr && next >= *name) {
@@ -1072,7 +1128,7 @@ namespace fast_fs_hash {
     GitDiffRecords changes_;
     const GitDiffConfig * config_ = nullptr;  // run()'s, where lines are counted
     bool refreshes_ = true;  // run()'s GitDiffConfig::refreshes
-    std::unordered_set<std::string> retaken_;  // findRetaken_'s
+    std::unordered_set<std::string> retaken_;  // findRetaken_'s: new files not asked for
     std::unordered_map<std::string, std::string>
       heads_;  // a moved submodule's name: what a look into it saw checked out
     std::vector<uint32_t> places_;  // each change's in work_.asked(), for pair()
@@ -1154,12 +1210,16 @@ namespace fast_fs_hash {
       if (pool == nullptr) {
         return false;
       }
-      const GitChangesOptions asked{
+      GitChangesOptions asked{
         .untracked = options.untracked ? GIT_UNTRACKED_ALL : GIT_UNTRACKED_NO,
         .everything = options.everything,
         .folders = options.folders,
         .pathspecs = options.pathspecs,
+        .named = options.untracked && options.added.listed,
       };
+      if (asked.named && !options.added.place(repository, asked.names, asked.allNamed)) {
+        return false;
+      }
       return git_while_moved_([&](bool & moved) {
         out = GitDiffAnswer();
         GitChanges work(repository, asked, *pool, &options);
