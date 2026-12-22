@@ -997,13 +997,32 @@ it("GitRepository lists what lies in a submodule not checked out as git does", a
 it("GitRepository lists the ignored folders whose names start as one asked for does, as git", async () => {
   const dir = cases.repo({ ".gitignore": "foobar/\nf/\nig/\n", "foot/t": "1\n", "fort/t": "1\n" });
   cases.git(dir, "init", "-q", "foobar/nest");
-  cases.puts(dir, { "foobar/in/x": "", "f/y": "", "foot/ig/z": "", "fort/ig/z": "", "other/ig/z": "", "foo.txt": "" });
+  const matched = ["foo", "foobar/n", "foo,other/ig", "fo"]; // git 2.98 lists foobar/nest for none of these
+  cases.puts(dir, {
+    "foobar/in/x": "",
+    "f/y": "",
+    "foot/ig/z": "",
+    "fort/ig/z": "",
+    "other/ig/z": "",
+    "foo.txt": "",
+  });
   await Promise.all(
-    [["foo"], ["foo/"], ["foot"], ["foo", "other/ig"], ["foobar/in/x"], ["foobar/n"], ["o/x"], ["fo"]].map(
-      async (folders) => {
+    [
+      ["foo"],
+      ["foo/"],
+      ["foot"],
+      ["foo", "other/ig"],
+      ["foobar/in/x"],
+      ["foobar/n"],
+      ["foobar/nest"],
+      ["foobar/"],
+      ["o/x"],
+      ["fo"],
+    ]
+      .filter((folders) => gitIs(98) || !matched.includes(folders.join()))
+      .map(async (folders) => {
         await cases.expectUntracked(dir, folders);
-      },
-    ),
+      }),
   );
   const ignored = cases.repository(dir).untrackedSync({ folders: ["foo"], ignored: true, directory: true });
   expect(ignored?.toString()).toBe("f/\0foobar/\0foot/ig/\0");

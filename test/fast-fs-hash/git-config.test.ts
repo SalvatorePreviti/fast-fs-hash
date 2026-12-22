@@ -410,16 +410,25 @@ describe("GitRepository.config", () => {
     },
   );
 
-  it("answers null for a remote's URL of no value that a hasconfig condition asks for, where git crashes", () => {
+  it("passes over a remote's URL of no value that a hasconfig condition asks for", () => {
     const asks = '[includeIf "hasconfig:remote.*.url:x"]\npath = plain\n';
     const bare = '[remote "o"]\nurl\n';
     const plain = { ".git/plain": "[i]\nj = 1\n" };
     const version = "[core]\nrepositoryformatversion = 0\n[extensions]\nworktreeConfig\n";
     const dir = tree(version + asks, { ...plain, ".git/config.worktree": bare });
 
-    expect(ask(tree(bare + asks, plain))).toBeNull();
-    expect(ask(dir, envOf(dir), true)).toBeNull();
-    expect(ask(dir, envOf(dir), "worktree")).toBeNull();
+    for (const [at, local] of [
+      [tree(bare + asks, plain), false],
+      [tree(bare + '[remote "o"]\nurl = x\n' + asks, plain), false],
+      [dir, true],
+      [dir, "worktree"],
+    ] as const) {
+      const entries = ask(at, envOf(at), local);
+      expect(entries?.length, String(local)).toBeGreaterThan(1);
+      if (gitIs(98) && local !== "worktree") {
+        expect(entries).toEqual(gitSays(at, envOf(at), local)); // an older git crashes
+      }
+    }
   });
 
   it('adds the entries of config.worktree to the repository\'s own with local: "worktree"', () => {
@@ -519,6 +528,7 @@ describe("GitRepository.config", () => {
       format("1", "relativeWorktrees = true", "noop-v1"), // git 2.48
       format("1", "submodulePathConfig = true"),
       format("1", "objectStorage = files"),
+      format("1", "objectStorage = files://"), // git 2.98
     ];
     const refusedByVersion0 = [
       "relativeWorktrees = true",
@@ -558,6 +568,8 @@ describe("GitRepository.config", () => {
       expect(gitSays(dir) ?? [["g.h", "1"]], text).toEqual([["g.h", "1"]]); // git fails, or reads no repository
       expect(ask(dir), text).toBeNull();
     }
+    // git 2.98 reads the objects of the folder named, this library does not
+    expect(ask(tree(format("1", "objectStorage = files://objects")))).toBeNull();
     const included = tree("[include]\npath = inc\n", { ".git/inc": format("2", "later = 1") });
     expect(ask(included)).toHaveLength(3); // git reads the format from the repository's own file alone
     expect(ask(included)).toEqual(gitSays(included));

@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const tmp = join(tmpdir(), `ffsh-smoke-${process.pid}-${Date.now()}`);
+const tmp = join(tmpdir(), `ffsh-smoke-${process.pid}-${Date.now()}.noindex`);
 const quiet = !!process.env.SMOKE_TEST_QUIET;
 // Its opens follow writes of files changed milliseconds before, which the racily-clean rule re-verifies (`statsDirty`):
 // that rule has its own tests, this checks the rest of the flow.

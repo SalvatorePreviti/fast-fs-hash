@@ -748,11 +748,11 @@ namespace fast_fs_hash {
     bool asks = false;  // it may start a filter's program: one judge at a time, the files in the index's order
     /** A program must tell the file, and it may not ask. */
     bool deferred = false;
-    /** Of a file whose content was to tell: its stat is not the entry's, as git compares them when built as it comes
-     *  (without USE_NSEC: in whole seconds). Where it is, the file may have changed since, as new as the index. */
+    /** Of a file whose content was to tell: its stat is not the entry's, as git compares them (Seen::moves). Where it
+     *  is, the file may have changed since, as new as the index. */
     bool restatted = false;
-    /** Of a file of() called unknown: git hashes it (racy, or its stat moved but for its size where it refreshes) and
-     *  fails there on a core.bigFileThreshold it cannot read, having opened it. */
+    /** Of a file of() called unknown: git hashes it (racy, or where it refreshes its stat moved, but one of another
+     *  size it does not convert) and fails there on a core.bigFileThreshold it cannot read, having opened it. */
     bool unhashable = false;
     /** Of a file whose blob was not told: git cannot open it, which it does before it converts it. */
     bool unopened = false;
@@ -770,10 +770,11 @@ namespace fast_fs_hash {
 
     /** Which git is answered for, where a file's stat does not tell. */
     enum class As : uint8_t {
-      STATUS,  // git status: one of another size than the index recorded is modified, else its blob's id tells
+      STATUS,  // git status: one it does not convert, of another size than the index recorded, is modified (git 2.98;
+               // before, a converted one too), else its blob's id tells
       INDEX,  // the blob's id tells, whatever git diff then finds (`compares`)
       // status(): its content tells, against what git reads for the index's blob, once git status' refresh hashed
-      // a file whose stat moved but for its size (failing on a threshold it cannot read)
+      // a file whose stat moved, but one of another size it does not convert (failing on a threshold it cannot read)
       DIFF,
       UNREFRESHED,  // INDEX, for git diff without diff.autoRefreshIndex: one its stat alone changed is modified, unread
     };
@@ -800,10 +801,12 @@ namespace fast_fs_hash {
       objects_(objects),
       as_(as),
 #ifdef _WIN32
-      indexSec_((index.mtime / 10000000ULL) - 11644473600ULL) {
+      indexSec_((index.mtime / 10000000ULL) - 11644473600ULL),
+      indexNsec_((index.mtime % 10000000ULL) * 100) {
     }  // git_stamp_'s FILETIME ticks
 #else
-      indexSec_(index.mtime / 1000000000ULL) {
+      indexSec_(index.mtime / 1000000000ULL),
+      indexNsec_(index.mtime % 1000000000ULL) {
     }
 #endif
 
@@ -848,8 +851,8 @@ namespace fast_fs_hash {
     bool hashFails(const GitWorkStat & st, const GitConversion & by) const noexcept { return this->hashFails_(st, by); }
 
     /** Whether git's refresh_index fails at the file `path` of `entry` (stage 0, no submodule's, checked): it hashes
-     *  a regular file whose stat moved but for its size, or is racy (ie_modified, ce_compare_data), on a
-     *  core.bigFileThreshold it cannot read. */
+     *  a regular file whose stat moved, or is racy (ie_modified, ce_compare_data), but one of another size it does not
+     *  convert, on a core.bigFileThreshold it cannot read. */
     bool refreshFails(const std::string & path, const GitIndexEntry & entry) {
       const GitConfig & config = this->settings_.config;
       const uint32_t type = entry.mode() >> 12;
@@ -863,12 +866,16 @@ namespace fast_fs_hash {
         return false;  // gone, of another type or mode, or added with --intent-to-add: git hashes nothing
       }
       const Seen seen = this->seen_(entry, st);
-      return (seen.moves || seen.racy) && !seen.otherSize() && this->hashFails_(st, this->conversion_(path, st));
+      if (!seen.moves && !seen.racy) {
+        return false;
+      }
+      const GitConversion by = this->conversion_(path, st);
+      return !(seen.otherSize() && !by.converts()) && this->hashFails_(st, by);
     }
 
     /** Whether git may change what it reads of a regular file (would_convert_to_git); none where only git can tell. */
     static std::optional<bool> converts(const GitConversion & by) {
-      return by.told ? std::optional(!by.linesOnly() || by.lines != GitLineEnds::KEPT) : std::nullopt;
+      return by.told ? std::optional(by.converts()) : std::nullopt;
     }
 
     /** Whether git fails where it looks at how a file is converted. */
@@ -948,22 +955,22 @@ namespace fast_fs_hash {
         return GIT_STATUS_UNKNOWN;  // the size git records is the target's length, read by git's readlink
       }
 #endif
-      // Nanoseconds too: where a git built without USE_NSEC trusts a same-second rewrite, the content decides.
+      // Nanoseconds too: where git, without core.useNanosec, trusts a same-second rewrite, the content decides.
       bool changed = entry.field(2) != st.mtimeSec || entry.field(3) != st.mtimeNsec;
       if (!config.checkStatMinimal) {
         changed = changed || (config.trustCtime && (entry.field(0) != st.ctimeSec || entry.field(1) != st.ctimeNsec)) ||
           entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
       }
       const Seen seen = this->seen_(entry, st);
-      if (!changed && !seen.resized && !seen.untrusted && this->indexSec_ > entry.field(2)) {
+      if (!changed && !seen.moves && !seen.racy) {
         return GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
-      }
-      const bool otherSize = seen.otherSize();
-      if (otherSize && this->as_ == As::STATUS) {
-        return GIT_STATUS_MODIFIED;
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
       const GitConversion by = this->conversion_(path, st);
+      const bool otherSize = seen.otherSize() && !by.converts();  // what git's refresh takes for a change unread
+      if (otherSize && this->as_ == As::STATUS) {
+        return GIT_STATUS_MODIFIED;
+      }
       this->compares = by.filter != nullptr;
       const bool moves = seen.moves;
       const bool racy = seen.racy;
@@ -971,8 +978,9 @@ namespace fast_fs_hash {
       if (this->compares && !by.pointer && !moves && !racy) {
         return GIT_STATUS_CLEAN;  // no program is started where git starts none, for a rewrite in the same second too
       }
-      // git status refreshes the index first: it hashes a file whose stat moved but for its size (ie_modified,
-      // ce_compare_data), and fails there on a core.bigFileThreshold it cannot read, once it opened it
+      // git status refreshes the index first: it hashes a file whose stat moved, but one of another size it does not
+      // convert (ie_modified, ce_compare_data), and fails there on a core.bigFileThreshold it cannot read, once it
+      // opened it
       if (this->as_ == As::DIFF && moves && !otherSize && this->hashFails_(st, by) && !this->unopens_(path, st)) {
         this->unhashable = true;
         return GIT_STATUS_UNKNOWN;
@@ -1005,7 +1013,7 @@ namespace fast_fs_hash {
           return GIT_STATUS_UNKNOWN;
         }
         const bool replaced = std::memcmp(real, entry.oid, oidSize) != 0;
-        if (!replaced && (again || (otherSize && by.linesOnly() && by.lines == GitLineEnds::KEPT))) {
+        if (!replaced && (again || otherSize)) {
           return modified(real);
         }
         if (again && this->compares && st.size == 0) {
@@ -1013,8 +1021,7 @@ namespace fast_fs_hash {
         }
         const uint8_t * const old = reads ? real : entry.oid;
         Blob blob;
-        // git hashes a file it reads nothing for (ce_compare_data): a racy one; for status, one moved in whole seconds,
-        // as git 2.56.1's Makefile, meson.build, config.mak.uname, Git for Windows and distributions set no USE_NSEC
+        // git hashes a file it reads nothing for (ce_compare_data): a racy one; for status, one moved
         const bool hashed = !reads && (racy || (moves && this->as_ == As::STATUS));
         this->unhashable = hashed && this->hashFails_(st, by);
         if (this->unhashable) {
@@ -1042,16 +1049,21 @@ namespace fast_fs_hash {
           return modified(old);
         }
       }
+      if (
+        seen.otherSize() && this->as_ == As::STATUS && by.lines == GitLineEnds::MAYBE && !by.driven && by.linesOnly()
+      ) {
+        return GIT_STATUS_UNKNOWN;  // modified where git keeps its line ends, by a config only git finds
+      }
       this->touched = moves;
       return GIT_STATUS_CLEAN;
     }
 
-    /** A stat against an entry's, as git's ie_match_stat compares them without USE_NSEC. */
+    /** A stat against an entry's, as git's ie_match_stat compares them: in whole seconds without core.useNanosec. */
     struct Seen {
       bool resized;  // of another size than the entry recorded, or the entry recorded 0
       uint32_t indexedSize;
       bool untrusted;  // size 0 of a blob not empty: git saw the file as new as its index, and compares its content
-      bool moves;  // the stat as git compares it, in whole seconds
+      bool moves;  // the stat as git compares it
       bool racy;  // it does not move, but is as new as the index
       bool otherSize() const noexcept { return this->resized && this->indexedSize != 0; }  // 0: a smudged racy entry
     };
@@ -1067,6 +1079,15 @@ namespace fast_fs_hash {
         (!config.checkStatMinimal &&
          ((config.trustCtime && entry.field(0) != st.ctimeSec) || entry.field(5) != st.ino ||
           entry.field(7) != st.uid || entry.field(8) != st.gid));
+      if (config.useNanosec) [[unlikely]] {
+        seen.moves = seen.moves ||
+          (!config.checkStatMinimal &&
+           (entry.field(3) != st.mtimeNsec || (config.trustCtime && entry.field(1) != st.ctimeNsec)));
+        seen.racy = !seen.moves &&
+          (this->indexSec_ < entry.field(2) ||
+           (this->indexSec_ == entry.field(2) && this->indexNsec_ <= entry.field(3)));
+        return seen;
+      }
       seen.racy = !seen.moves && this->indexSec_ <= entry.field(2);
       return seen;
     }
@@ -1197,6 +1218,7 @@ namespace fast_fs_hash {
     GitIndexObjects & objects_;
     const As as_;
     const uint64_t indexSec_;
+    const uint64_t indexNsec_;
     std::optional<GitConversions> conversions_;  // once a file's content must tell
     std::optional<GitSparseCheckout> sparse_;  // once stands() asks in a sparse checkout
   };

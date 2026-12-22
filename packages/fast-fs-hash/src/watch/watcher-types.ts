@@ -169,17 +169,17 @@ export interface WatchOptions {
    * `core.repositoryformatversion`, `config.worktree`, then the entries of `GIT_CONFIG_COUNT` and of
    * `GIT_CONFIG_PARAMETERS` (what `git -c` hands the commands it runs), later ones winning, each `include.path` read
    * where it stands and each `includeIf` whose `gitdir:`, `gitdir/i:`, `worktree:`, `worktree/i:` (both as git 2.56
-   * and later), `onbranch:` or `hasconfig:remote.*.url:` condition holds (`HEAD` checked as the config is). None of the
-   * environment's entries applies where git fails whatever it is asked (on their count, a key or the quoting, or on a
-   * `core.bare` among them or a `GIT_CONFIG_NOSYSTEM` that is no boolean), nor where one is not UTF-8; a relative
-   * `include.path` among them, where git fails too, is skipped alone. Each file is read as the watcher first needs it;
-   * a `.gitignore` in a watched tree is read again when it changes, what it now ignores reported deleted and what it
-   * lets in created and watched, and so is a `.git` made or removed in a watched folder; the files no event of the
-   * trees reaches (a `.gitignore` a rule ignores, a root's parent folders, the git directory, `core.excludesFile`,
-   * git's config) are checked every half second (with `"poll"`, at each scan) and at each `flush()`. `ignoreRules`
-   * outrank them; inside a work tree the `node_modules` default gives way to them. A tracked file under an ignored
-   * folder is not watched unless {@link gitTracked}. A listed root or `files` member is watched whatever they say.
-   * Default true.
+   * and later), `onbranch:`, `hostname:` (git 2.98) or `hasconfig:remote.*.url:` condition holds (`HEAD` checked
+   * as the config is). None of the environment's entries applies where git fails whatever it is asked (on their
+   * count, a key or the quoting, or on a `core.bare` among them or a `GIT_CONFIG_NOSYSTEM` that is no boolean), nor
+   * where one is not UTF-8; a relative `include.path` among them, where git fails too, is skipped alone. Each file is
+   * read as the watcher first needs it; a `.gitignore` in a watched tree is read again when it changes, what it now
+   * ignores reported deleted and what it lets in created and watched, and so is a `.git` made or removed in a watched
+   * folder; the files no event of the trees reaches (a `.gitignore` a rule ignores, a root's parent folders, the git
+   * directory, `core.excludesFile`, git's config) are checked every half second (with `"poll"`, at each scan) and at
+   * each `flush()`. `ignoreRules` outrank them; inside a work tree the `node_modules` default gives way to them. A
+   * tracked file under an ignored folder is not watched unless {@link gitTracked}. A listed root or `files` member is
+   * watched whatever they say. Default true.
    */
   gitignore?: boolean | undefined;
 

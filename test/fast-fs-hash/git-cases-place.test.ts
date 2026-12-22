@@ -972,6 +972,10 @@ describe("GitRepository where the environment names another repository's parts",
       if (gitIs(56)) {
         await asks("GIT_REFERENCE_BACKEND", { ...cases.env, GIT_REFERENCE_BACKEND: "reftable" });
       }
+      if (gitIs(98)) {
+        const env = { ...cases.env, GIT_REF_STORAGE_FORMAT: "reftable", GIT_REFERENCE_BACKEND: "files" };
+        await asks("GIT_REF_STORAGE_FORMAT over its older name", env);
+      }
       cases.git(own, "config", "core.repositoryFormatVersion", "1");
       cases.git(own, "config", "extensions.refStorage", "reftable");
       await asks("extensions.refStorage");

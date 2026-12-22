@@ -88,7 +88,7 @@ export function programEnv(env: GitVariables): true | string[] {
 function rareEnv(env: GitVariables): NativeGitRareEnv | undefined {
   const commonDir = env.GIT_COMMON_DIR;
   const configFile = env.GIT_CONFIG;
-  const refStorage = env.GIT_REFERENCE_BACKEND;
+  const refStorage = env.GIT_REF_STORAGE_FORMAT ?? env.GIT_REFERENCE_BACKEND;
   const objects = env.GIT_OBJECT_DIRECTORY;
   const alternates = env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
   const sameName = env.GIT_BASENAME_FACTOR;
