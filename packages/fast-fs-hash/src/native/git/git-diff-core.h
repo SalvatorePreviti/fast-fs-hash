@@ -361,25 +361,22 @@ namespace fast_fs_hash {
     bool listed_ = false;  // the filter listed one
   };
 
-  /** What git's driver makes of each name's content where it is a regular file, which alone has one. Flags of each
-   * name, where given, set too where its attribute cannot be told: `otherAlgorithm`, it may set one but git's default;
-   *  `rules`, what finds the headings of its hunks, null for git's default. */
-  inline std::vector<GitRenames::Content> git_diff_contents_(
+  /** What git's diff driver says of a file; as made, that it cannot be told. */
+  struct GitDiffDriver {
+    GitRenames::Content binary = GitRenames::Content::UNKNOWN;  // AUTO: the content tells
+    bool otherAlgorithm = true;  // it may set one but git's default
+    GitHeadingRule rule = git_heading_untold_;  // what finds the headings of its hunks, null for git's default
+  };
+
+  /** The driver of each name, of a regular file: no other kind has one. */
+  inline std::vector<GitDiffDriver> git_diff_drivers_(
     GitRepository & repository,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
-    const std::vector<std::string> & names,
-    std::vector<bool> * otherAlgorithm = nullptr,
-    std::vector<GitHeadingRule> * rules = nullptr
+    const std::vector<std::string> & names
   ) {
     using Content = GitRenames::Content;
-    std::vector<Content> out(names.size(), Content::UNKNOWN);
-    if (rules != nullptr) {
-      rules->assign(names.size(), git_heading_untold_);
-    }
-    if (otherAlgorithm != nullptr) {
-      otherAlgorithm->assign(names.size(), true);
-    }
+    std::vector<GitDiffDriver> out(names.size());
     const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, options.side, options.status);
     if (settings == nullptr) {
       return out;
@@ -390,13 +387,11 @@ namespace fast_fs_hash {
     if (indexed && (!tree || !objects.readIndex(repository, options.indexFile))) {
       return out;
     }
-    // The drivers git has and those any diff.<name>.<key> describes: binary (true, false or auto: the content tells, as
-    // unset) and algorithm, the last one set of each
-    struct Driver {
-      Content binary = Content::AUTO;
+    // The drivers git has and those any diff.<name>.<key> describes, by the last one set of each key
+    struct Driver : GitDiffDriver {
+      Driver() : GitDiffDriver{Content::AUTO, false, nullptr} {}
+
       bool told = false;  // binary is set: a system config read before cannot change it
-      bool otherAlgorithm = false;
-      GitHeadingRule rule = nullptr;  // only git's own where funcname or xfuncname is set
     };
     std::unordered_map<std::string_view, Driver> drivers;
     for (const GitDiffLanguage & language : GIT_DIFF_LANGUAGES) {
@@ -443,21 +438,16 @@ namespace fast_fs_hash {
         const bool set = is == GIT_ATTRIBUTE_SET.data();
         const bool unset = is == GIT_ATTRIBUTE_UNSET.data();
         // set, unset and unspecified name no driver, whatever one of their text says
-        const auto driver = is == nullptr || set || unset || unspecified ? drivers.end() : drivers.find(state);
-        out[i] = set                                       ? Content::TEXT
-          : unset                                          ? Content::BINARY
-          : unspecified                                    ? Content::AUTO
-          : driver != drivers.end() && driver->second.told ? driver->second.binary
-          : is != nullptr && settings->systemKnown         ? Content::AUTO
-                                                           : Content::UNKNOWN;
-        if (otherAlgorithm != nullptr) {
-          (*otherAlgorithm)[i] =
-            out[i] == Content::UNKNOWN || (driver != drivers.end() && driver->second.otherAlgorithm);
-        }
-        if (rules != nullptr) {
-          (*rules)[i] = out[i] == Content::UNKNOWN ? git_heading_untold_
-            : driver != drivers.end()              ? driver->second.rule
-                                                   : nullptr;
+        const auto named = is == nullptr || set || unset || unspecified ? drivers.end() : drivers.find(state);
+        const Driver driver = named == drivers.end() ? Driver() : named->second;
+        const Content binary = set                 ? Content::TEXT
+          : unset                                  ? Content::BINARY
+          : unspecified                            ? Content::AUTO
+          : driver.told                            ? driver.binary
+          : is != nullptr && settings->systemKnown ? Content::AUTO
+                                                   : Content::UNKNOWN;
+        if (binary != Content::UNKNOWN) {
+          out[i] = {binary, driver.otherAlgorithm, driver.rule};
         }
       }
     }
@@ -541,19 +531,11 @@ namespace fast_fs_hash {
       for (const GitDiffRecord & record : records) {
         names.emplace_back(this->changes_.nameOf(record));
       }
-      std::vector<bool> otherAlgorithm;
-      this->contents_ = git_diff_contents_(
-        this->repository_,
-        this->objects_,
-        this->options_,
-        names,
-        &otherAlgorithm,
-        this->patch_ ? &this->rules_ : nullptr
-      );
+      this->drivers_ = git_diff_drivers_(this->repository_, this->objects_, this->options_, names);
       for (const uint32_t i : written) {
         // git takes the algorithm of the old path's driver, then keeps it for every file counted after
         const uint32_t source = records[i].source;
-        if (otherAlgorithm[source == GitDiffRecord::NONE ? i : source]) {
+        if (this->drivers_[source == GitDiffRecord::NONE ? i : source].otherAlgorithm) {
           return false;
         }
       }
@@ -825,7 +807,7 @@ namespace fast_fs_hash {
       const uint32_t old = record.source == GitDiffRecord::NONE ? item.record : record.source;
       // git loads a diff driver only for a regular file: a link or a submodule is binary by its content alone
       const auto content = [this](uint32_t of, uint32_t mode) {
-        return (mode & 0170000U) == 0100000U ? this->contents_[of] : Content::AUTO;
+        return (mode & 0170000U) == 0100000U ? this->drivers_[of].binary : Content::AUTO;
       };
       const Content fromContent = content(old, record.fromMode);
       const Content toContent = content(item.record, record.toMode);
@@ -943,7 +925,7 @@ namespace fast_fs_hash {
         git_append_hex_(now.id, record.to, oidSize);
       }
       const auto ruleOf = [&](uint32_t of, uint32_t mode) -> GitHeadingRule {
-        return (mode & 0170000U) == 0100000U ? this->rules_[of] : nullptr;
+        return (mode & 0170000U) == 0100000U ? this->drivers_[of].rule : nullptr;
       };
       GitHeadingRule rule = ruleOf(source, record.fromMode);  // git asks the new name where the old one has none
       rule = rule != nullptr ? rule : ruleOf(at, record.toMode);
@@ -985,9 +967,8 @@ namespace fast_fs_hash {
     GitDiffShown & shown_;
     const bool shows_;  // git_diff_shows_ the format
     const bool patch_;  // git_diff_patches_ the format
-    std::vector<GitHeadingRule> rules_;  // for a patch, of each record's name: git_diff_contents_'
     std::vector<Item> items_;
-    std::vector<Content> contents_;  // of each record's name
+    std::vector<GitDiffDriver> drivers_;  // of each record's name
     std::mutex store_;  // the object store's reads, one at a time
     std::shared_ptr<const GitPackSet> packs_;  // what each thread reads by itself; null: the store reads all
     std::shared_ptr<GitPackBases> bases_;  // of packs_
@@ -1185,7 +1166,12 @@ namespace fast_fs_hash {
     const GitRenames::DiskReader & disk
   ) {
     const auto contents = [&](const std::vector<std::string> & names) {
-      return git_diff_contents_(repository, objects, options, names);
+      std::vector<GitRenames::Content> out;
+      out.reserve(names.size());
+      for (const GitDiffDriver & driver : git_diff_drivers_(repository, objects, options, names)) {
+        out.push_back(driver.binary);
+      }
+      return out;
     };
     GitObjectStore & store = *objects.store;
     const auto own = [&changes, &store](std::string_view name, const uint8_t * oid, bool sizeOnly, GitObject & blob) {
