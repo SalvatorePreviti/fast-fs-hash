@@ -48,7 +48,6 @@
   "editor.lineNumbers": "on",
   "editor.tabSize": 2,
   "js/ts.format.semicolons": "insert",
-  "js/ts.tsdk.path": "node_modules/typescript/lib",
   "files.eol": "\n",
   "cmake.configureOnOpen": false,
   "search.exclude": {
