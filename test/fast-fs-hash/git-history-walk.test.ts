@@ -270,6 +270,15 @@ describe("GitRepository.log", () => {
     expect(counted()).toEqual([[ids[3]], [ids[4], ids[3]]]);
   });
 
+  it("takes a time before 1970 as 1970 itself", () => {
+    const dir = git.init();
+    const root = git.import(dir, [[], [0]], [0, 10]).ids[0];
+    const repository = git.open(dir);
+    for (const before of [0, -1, -5000, Number.NEGATIVE_INFINITY]) {
+      expect(repository.logSync({ from: "b1", before }), `${before}`).toEqual([root]);
+    }
+  });
+
   it("gives the commits committed by a time, one of its very second too, as git does", () => {
     const dir = git.init();
     const at = 1700000000;
