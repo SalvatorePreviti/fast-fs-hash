@@ -195,12 +195,14 @@ export type NativeGitChangesArgs = [
 ];
 
 /** What gitDiffRecords gives: the files and their hunks as numbers, the files' names, the hunks' headings, and the
- *  patch, null where it is not asked for or has a heading not known (git-diff-core.h's GitDiffAnswer). */
+ *  patch, null where it is not asked for or has a heading not known, and where moved lines are asked for theirs
+ *  (git-diff-core.h's GitDiffAnswer). */
 export type NativeGitDiffRecords = readonly [
   numbers: Uint32Array,
   names: Buffer,
   headings: Buffer,
   text: Buffer | null,
+  moved: Uint32Array | null,
 ];
 
 /** One gitDiff or gitDiffRecords call's. */
@@ -224,6 +226,8 @@ export type NativeGitDiffArgs = [
   pathspecs: readonly string[] | undefined,
   /** 0 to 2^31 - 1. */
   context: number,
+  /** Of gitDiffRecords alone. */
+  moved: boolean,
 ];
 
 /** One gitShortId call's. */

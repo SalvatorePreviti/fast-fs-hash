@@ -1013,14 +1013,19 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 }
 ```
 
-| Field                  | Meaning                                                                                                         |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, with the index a side, `U` (unmerged)          |
-| `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                             |
-| `oldMode`, `newMode`   | git's modes (`0o100644`); 0: no file, or an unmerged one's new side `to` the index; `0o160000`: a submodule     |
-| `binary`               | git shows no lines of a side, taken for binary; the other side of a `T` may have a hunk                         |
-| `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before |
-| `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                |
+| Field                  | Meaning                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, with the index a side, `U` (unmerged)                                      |
+| `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                                                         |
+| `oldMode`, `newMode`   | git's modes (`0o100644`); 0: no file, or an unmerged one's new side `to` the index; `0o160000`: a submodule                                 |
+| `binary`               | git shows no lines of a side, taken for binary; the other side of a `T` may have a hunk                                                     |
+| `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before                             |
+| `moved`                | of a hunk, with the option `moved: true`: the changed lines that were moved, `{ old, new }`, each a list of `{ start, count }`; else `null` |
+| `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                                            |
+
+`moved` has the lines `git diff --color-moved=blocks --color-moved-ws=allow-indentation-change` marks: blocks of at least 20
+letters and digits that were taken out in one place and put in at another, reindented or not, in any of the files the
+call lists, those of `untracked` too. Each side is told by its own match.
 
 A file whose stat alone moved is not listed. Renames are looked for among all the files, however many: a
 `diff.renameLimit` of the config is not read. With `context: 0` the changed lines are those of `git diff -U0`, which at

@@ -7,7 +7,16 @@
 import { constants } from "node:buffer";
 
 import type { NativeGitDiffRecords } from "../core/init-native";
-import type { GitDiffFile, GitDiffHunk, GitDiffRecords, GitLineRange, GitRef, GitWorktree } from "./git-types";
+import type {
+  GitDiffFile,
+  GitDiffHunk,
+  GitDiffRecords,
+  GitLineRange,
+  GitLineSpan,
+  GitMovedLines,
+  GitRef,
+  GitWorktree,
+} from "./git-types";
 
 const WORKTREE_FIELDS = 5;
 
@@ -106,16 +115,26 @@ function rangeAt(numbers: Uint32Array, at: number): GitLineRange {
   };
 }
 
+/** The `count` spans from numbers[at] on. */
+function spansAt(numbers: Uint32Array, at: number, count: number): GitLineSpan[] {
+  const spans: GitLineSpan[] = [];
+  for (const end = at + count * 2; at < end; at += 2) {
+    spans.push({ start: numbers[at]!, count: numbers[at + 1]! });
+  }
+  return spans;
+}
+
 /** diffRecords()'s answer, all of it made at once: it is read more often than not. */
 export function diffRecordsOf(native: NativeGitDiffRecords | null): GitDiffRecords | null {
   if (native === null) {
     return null;
   }
-  const [numbers, nameBytes, headingBytes, text] = native;
+  const [numbers, nameBytes, headingBytes, text, spans] = native;
   const names = recordsOf(nameBytes, "\0", "utf8");
   const headings = recordsOf(headingBytes, "\n", "utf8");
   const files: GitDiffFile[] = [];
   let heading = 0;
+  let movedAt = 0;
   let textAt = 0; // stays 0 with no text; a double, as a patch may pass 4 GiB
   for (let at = 0; at < numbers.length;) {
     const file = at;
@@ -133,6 +152,13 @@ export function diffRecordsOf(native: NativeGitDiffRecords | null): GitDiffRecor
       const start = text === null ? 0 : textAt + numbers[hunk]!;
       textAt = text === null ? 0 : start + numbers[hunk + 1]!;
       const found = headings[heading++]!;
+      let moved: GitMovedLines | null = null;
+      if (spans !== null) {
+        const added = movedAt + 2 + spans[movedAt]! * 2;
+        const count = spans[movedAt + 1]!;
+        moved = { old: spansAt(spans, movedAt + 2, spans[movedAt]!), new: spansAt(spans, added, count) };
+        movedAt = added + count * 2;
+      }
       hunks.push({
         oldStart: numbers[hunk + 2]!,
         oldCount: numbers[hunk + 3]!,
@@ -140,6 +166,7 @@ export function diffRecordsOf(native: NativeGitDiffRecords | null): GitDiffRecor
         newCount: numbers[hunk + 5]!,
         heading: numbers[hunk + 6] === 0 ? null : found,
         runs,
+        moved,
         textStart: start,
         textEnd: textAt,
       });

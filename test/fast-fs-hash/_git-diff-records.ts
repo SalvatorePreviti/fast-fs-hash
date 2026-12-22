@@ -1,6 +1,6 @@
 /** What diffRecords() gives, read from what git prints for the same sides. */
 
-import type { GitDiffFile, GitDiffHunk, GitDiffRecords, GitLineRange } from "fast-fs-hash";
+import type { GitDiffFile, GitDiffHunk, GitDiffRecords, GitLineRange, GitMovedLines } from "fast-fs-hash";
 
 type Run = { -readonly [Key in keyof GitLineRange]: GitLineRange[Key] };
 
@@ -58,10 +58,45 @@ function hunksOf(part: string, base: number): GitDiffHunk[] {
       newCount,
       heading: utf8(head[5] ?? ""),
       runs: runs.map(headed),
+      moved: null,
       textStart: base + head.index,
       textEnd: base + at,
     });
     heads.lastIndex = at;
+  }
+  return hunks;
+}
+
+/** The lines moved of each hunk of a patch that has them in reverse. */
+export function gitMoved(patch: string): GitMovedLines[] {
+  const hunks: { [Side in "old" | "new"]: { start: number; count: number }[] }[] = [];
+  const at = { old: 0, new: 0 };
+  let left = 0;
+  for (const coloured of patch.split("\n")) {
+    // oxlint-disable-next-line no-control-regex
+    const line = coloured.replaceAll(/\x1b\[[\d;]*m/g, "");
+    const head = left === 0 ? /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line) : null;
+    if (head !== null) {
+      [at.old, at.new] = [Number(head[1]), Number(head[3])];
+      left = Number(head[2] ?? 1) + Number(head[4] ?? 1);
+      hunks.push({ old: [], new: [] });
+    } else if (left > 0 && line[0] !== "\\") {
+      for (const [side, mark] of [["old", "-"] as const, ["new", "+"] as const]) {
+        if (line[0] === mark || line[0] === " ") {
+          const spans = hunks.at(-1)![side];
+          const last = spans.at(-1);
+          if (coloured.startsWith("\x1b[7m")) {
+            if (last !== undefined && last.start + last.count === at[side]) {
+              last.count += 1;
+            } else {
+              spans.push({ start: at[side], count: 1 });
+            }
+          }
+          at[side] += 1;
+          left -= 1;
+        }
+      }
+    }
   }
   return hunks;
 }
