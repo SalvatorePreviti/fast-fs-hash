@@ -63,6 +63,9 @@ namespace fast_fs_hash {
         const uint64_t parsed = std::strtoull(envMs, nullptr, 10);
         this->stallMs_ = parsed != 0 && parsed <= 3600000 ? parsed : this->stallMs_;  // a typo or 0 keeps the default
       }
+      if (const char * hold = ::getenv("FAST_FS_HASH_TEST_HOLD")) {
+        this->holdFile_ = hold;
+      }
       this->stallTimer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, this->queue_);
       if (this->stallTimer_ != nullptr) {
         dispatch_set_context(this->stallTimer_, this);
@@ -488,28 +491,10 @@ namespace fast_fs_hash {
       return {static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino)};
     }
 
-    /** A folder above the roots: renamed, only its ctime moves, while APFS sets its mtime too, to the same time, when
-     *  its entries change. Its mode, owner, flags, attributes or times set read as a rename too: one more walk. */
-    struct FolderAbove {
-      uint64_t ino = 0;  // 0: not there
-      struct timespec changed = {};
-      bool entriesLast = false;  // its last change was of its entries
-
-      explicit FolderAbove(const std::string & path) {
-        struct stat st;
-        if (::lstat(path.c_str(), &st) == 0) {
-          this->ino = st.st_ino;
-          this->changed = st.st_ctimespec;
-          this->entriesLast =
-            st.st_mtimespec.tv_sec == this->changed.tv_sec && st.st_mtimespec.tv_nsec == this->changed.tv_nsec;
-        }
-      }
-    };
-
     /** The folders above the outermost roots, as one below a root has its rename in the stream: a nested root sorted
      *  apart from its outer one adds it too, and is then walked twice. One known keeps what was last seen of it. */
     void noteFoldersAbove_() {
-      std::unordered_map<std::string, FolderAbove> known = std::exchange(this->foldersAbove_, {});
+      std::unordered_map<std::string, WatchPlace> known = std::exchange(this->foldersAbove_, {});
       const std::string * outer = nullptr;
       for (const std::string & root : this->rootReal_) {
         if (root.empty() || (outer != nullptr && watch_root_covers(*outer, root))) {
@@ -522,7 +507,7 @@ namespace fast_fs_hash {
             break;  // and those above it
           }
           const auto was = known.find(folder);
-          const FolderAbove now = was == known.end() ? FolderAbove(folder) : was->second;
+          const WatchPlace now = was == known.end() ? WatchPlace(folder) : was->second;
           this->foldersAbove_.emplace(std::move(folder), now);
         }
       }
@@ -533,12 +518,11 @@ namespace fast_fs_hash {
     bool aboveRenamed_() {
       bool any = false;
       for (auto & [folder, was] : this->foldersAbove_) {
-        const FolderAbove now(folder);
+        const WatchPlace now(folder);
         if (now.ino == 0) {
           continue;
         }
-        const bool changed = now.changed.tv_sec != was.changed.tv_sec || now.changed.tv_nsec != was.changed.tv_nsec;
-        const bool renamed = now.ino != was.ino || (changed && !now.entriesLast);
+        const bool renamed = now.renamedSince(was);
         was = now;
         if (!renamed) [[likely]] {
           continue;
@@ -1343,7 +1327,7 @@ namespace fast_fs_hash {
     std::vector<std::string> excluded_;  // the current stream's exclusion paths (queue)
     std::vector<std::pair<std::string, std::string>> pathRemap_;  // physical prefix → caller's root
     WatchWalkedIds walkedRoots_;  // each root's identity as last walked, else its rootReal_'s lstat at the resolve
-    std::unordered_map<std::string, FolderAbove> foldersAbove_;  // by real path, as of the last root check (queue)
+    std::unordered_map<std::string, WatchPlace> foldersAbove_;  // by real path, as of the last root check (queue)
     std::vector<std::string> replacedRoots_;  // replaced at their real path, for walkReplaced_ (queue)
     std::vector<std::string> renamedRoots_;  // roots a stream saw renamed at their real path, case included (queue)
     bool checkEveryRoot_ = false;  // a dropped batch may have held a root's rename: the next check takes all (queue)

@@ -10,6 +10,7 @@
  * only members. kqueue fills it from its fd-per-node walk instead of `baselineKnown_`.
  */
 
+#include "io/file-stamp.h"
 #include "watch/WatchSnapshotFormat.h"
 #include "watch/backends/WatchBackendBase.h"
 #include "watch/watch-classify.h"
@@ -135,6 +136,49 @@ namespace fast_fs_hash {
     return ::stat(path, &st) == 0;
 #endif
   }
+
+  /** What is at a path by its own lstat, to tell later whether it left meanwhile. */
+  struct WatchPlace {
+    uint64_t ino = 0;  // 0: nothing there
+    uint64_t changed = 0;  // its ctime
+    bool link = false;
+    bool entriesLast = false;  // a folder's last change was of its entries
+
+    explicit WatchPlace(const std::string & path) {
+#ifdef _WIN32
+      FileMeta m;
+      if (poll_stat_(path.c_str(), false, m)) {
+        // No stat here tells a folder's rename: a folder is only there or not.
+        this->ino = m.link ? m.ino : 1;
+        this->changed = m.link ? m.mtime_ns : 0;
+        this->link = m.link;
+      }
+#else
+      struct stat st;
+      if (::lstat(path.c_str(), &st) != 0) {
+        return;
+      }
+#  ifdef __APPLE__
+      const struct timespec ctime = st.st_ctimespec;
+      const struct timespec mtime = st.st_mtimespec;
+#  else
+      const struct timespec ctime = st.st_ctim;
+      const struct timespec mtime = st.st_mtim;
+#  endif
+      this->ino = static_cast<uint64_t>(st.st_ino);
+      this->changed = (static_cast<uint64_t>(ctime.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(ctime.tv_nsec);
+      this->link = S_ISLNK(st.st_mode);
+      this->entriesLast = !this->link && mtime.tv_sec == ctime.tv_sec && mtime.tv_nsec == ctime.tv_nsec;
+#endif
+    }
+
+    /** Whether this is another than `was`, or was renamed since: a rename moves only the ctime, while a change of a
+     *  folder's entries sets its mtime too, to the same time, and hides a rename before it. Its mode, owner, flags,
+     *  attributes or times set read as a rename too: one more walk. */
+    bool renamedSince(const WatchPlace & was) const {
+      return this->ino != was.ino || (this->changed != was.changed && !this->entriesLast);
+    }
+  };
 
   struct SnapshotBackendBase : WatchBackendBase {
     explicit SnapshotBackendBase(Watcher * watcher) noexcept : WatchBackendBase(watcher) {}
@@ -674,6 +718,9 @@ namespace fast_fs_hash {
       const auto known = this->known_.find(path);
       const bool isKnown = known != this->known_.end();
       const RootAnswer root = this->askEventRoot_(path, isKnown && known->second.isDir);
+#ifdef __APPLE__
+      this->hold_(path);
+#endif
       if (root == RootAnswer::Gone) {
         return !isKnown;
       }
@@ -849,7 +896,7 @@ namespace fast_fs_hash {
       const auto known =
         seen != nullptr ? std::ranges::find(*seen, root, &std::pair<size_t, bool>::first) : RootsSeen::iterator();
       const bool asked = seen != nullptr && known != seen->end();
-      const bool gone = asked ? known->second : !watch_resolves((*this->roots_)[root].c_str());
+      const bool gone = asked ? known->second : !this->rootResolves_(root);
       if (seen != nullptr && !asked) {
         seen->emplace_back(root, gone);
       }
@@ -890,22 +937,29 @@ namespace fast_fs_hash {
       this->statMemberUnwalked_(member, out);
     }
 
-    /** The roots a read found not resolving (keepRoot_), walked again and diffed where they resolve at this check: one
-     *  back unchanged moved nothing the presence check sees. One still gone is the presence check's (rootAway). On the
-     *  backend's thread, at its resolutions. */
+    /** The roots a read found not resolving, or may have (keepMoved_), walked again and diffed where they resolve at
+     * this check: one back unchanged moved nothing the presence check sees. One still gone is the presence check's
+     * (rootAway). On the backend's thread, at its resolutions. */
     void rewalkKeptRoots_(std::vector<RawEvent> & out) {
+      if (!this->askedRoots_.empty()) [[unlikely]] {
+        this->keepMoved_();
+      }
       if (this->keptRoots_.empty()) [[likely]] {
         return;
       }
       std::vector<std::string> back;
       back.swap(this->keptRoots_);  // the walk below may record a root gone again
       std::erase_if(back, [this](const std::string & root) {
+        this->rootPaths_.erase(root);  // read again at its next answer
         if (!this->isRoot_(root)) {
           return true;  // a retarget's
         }
         const bool gone = !watch_resolves(root.c_str());
         if (gone) {
           this->w_->rootAway(root);
+          if (this->walkedIds_ != nullptr) {
+            this->walkedIds_->note(root, 0, 0);  // back at the same identity it is walked all the same
+          }
         }
         return gone;
       });
@@ -948,15 +1002,119 @@ namespace fast_fs_hash {
       return outer;
     }
 
-    /** askRoot_ for an event's own stat: a root found resolving is not stat'ed again until the batch's hand-off, its
-     *  answer the batch's (one leaving after it and back before the next check is missed: a stat per gone path less).
+    /** The entries of a linked root's path, as first read after a miss below it: the folders above it, then the root if
+     *  a link (a folder's own move has its event). None for a root no link leads to. */
+    struct RootPath {
+      std::vector<std::pair<std::string, WatchPlace>> places;
+      uint64_t askedAt = 0;  // the clock at the first answer since the last check, 0 with none
+    };
+
+    /** Whether the root at `index` resolves now, for the rest of the batch or pass. One a link leads to may leave after
+     *  it and be back before the next check, no backend watching a link's folder nor those above it: that check
+     * compares its path (keepMoved_). Where rootReal_ is not held, a root no link leads to has its path read once too.
      */
+    bool rootResolves_(size_t index) {
+      const std::string & root = (*this->roots_)[index];
+      if (!watch_resolves(root.c_str())) {
+        return false;
+      }
+      if (this->rootReal_.size() != this->roots_->size() || this->rootReal_[index] != root) {
+        const auto [it, made] = this->rootPaths_.try_emplace(root);
+        RootPath & on = it->second;
+        if (made) {
+          const bool share = root.starts_with("//");
+          bool there = !share;  // a share's server and name may have no stat: not recorded until an entry is found
+          bool linked = false;
+          for (size_t end = share ? 1 : 0; end != std::string::npos;) {
+            end = root.find('/', end + 1);
+            std::string path(root, 0, end);
+            const WatchPlace place(path);
+            there = there || place.ino != 0;
+            if (!there) {
+              continue;
+            }
+            linked = linked || place.link || place.ino == 0;  // gone since the stat above: another once back
+            if (end != std::string::npos || place.link || place.ino == 0) {
+              on.places.emplace_back(std::move(path), place);
+            }
+          }
+          if (!linked) {
+            on.places.clear();
+          }
+        }
+        if (!on.places.empty() && on.askedAt == 0) {
+          on.askedAt = fsh_clock_ns();
+          this->askedRoots_.push_back(root);
+        }
+      }
+      return true;
+    }
+
+    /** Whether an entry of `on` left since its root's answer, its places read again. A rename its folder's entries hide
+     *  changed the folder above too: both changed since the answer count as one, at worst a walk for nothing. Not told
+     *  so: the path's first folder and the first below a link, the folder above those not being recorded. */
+    static bool pathMoved_(RootPath & on) {
+      bool moved = false;
+      bool aboveChanged = false;
+      for (auto & [path, was] : on.places) {
+        const WatchPlace now(path);
+        const bool changed = now.changed + fsh_racy_tick(now.changed) > on.askedAt;
+        moved = moved || now.renamedSince(was) || (changed && aboveChanged);
+        aboveChanged = changed;
+        was = now;
+      }
+      return moved;
+    }
+
+    /** Each root rootResolves_ answered for since the last check whose path moved since is kept (keepRoot_), as a read
+     *  may have met it away. */
+    void keepMoved_() {
+      for (const std::string & root : std::exchange(this->askedRoots_, {})) {
+        RootPath & on = this->rootPaths_[root];
+        if (pathMoved_(on)) [[unlikely]] {
+          this->keepRoot_(root);
+        }
+        on.askedAt = 0;
+      }
+    }
+
+    /** The core's configuration again, at every target or presence change: the paths kept for the next check stay, but
+     * a dropped root's; the others are read again at their next answer. */
+    void refreshConfig_() {
+      WatchBackendBase::refreshConfig_();
+      std::erase_if(this->rootPaths_, [this](const auto & on) {
+        return on.second.askedAt == 0 || !this->isRoot_(on.first);
+      });
+      std::erase_if(this->askedRoots_, [this](const std::string & root) {
+        return !this->isRoot_(root);
+      });
+    }
+
+#ifdef __APPLE__
+    /** Tests only (FAST_FS_HASH_TEST_HOLD, a path's start): `path` read as gone and its root asked, a file named that
+     *  start and `path`'s last name is renamed to `<file>.held`, and this waits until that is removed. */
+    void hold_(const std::string & path) const {
+      if (this->holdFile_.empty()) [[likely]] {
+        return;
+      }
+      const std::string file = this->holdFile_ + path.substr(path.rfind('/') + 1);
+      const std::string held = file + ".held";
+      if (::rename(file.c_str(), held.c_str()) == 0) {
+        while (::access(held.c_str(), F_OK) == 0 && !this->walksStopped_.load(std::memory_order_relaxed)) {
+          ::usleep(1000);
+        }
+      }
+    }
+#endif
+
+    /** askRoot_ for an event's own stat: a root found resolving is not stat'ed again until the batch's hand-off
+     *  (rootResolves_). */
     RootAnswer askEventRoot_(const std::string & path, bool isDir) {
       const size_t root = this->holdingRoot_(path, isDir);
       if (root == SIZE_MAX || std::ranges::find(this->presentRoots_, root) != this->presentRoots_.end()) {
         return RootAnswer::Held;
       }
-      if (!watch_resolves((*this->roots_)[root].c_str())) {
+      if (!this->rootResolves_(root)) {
         this->keepRoot_((*this->roots_)[root]);
         return RootAnswer::Gone;
       }
@@ -1121,8 +1279,15 @@ namespace fast_fs_hash {
         if (!read()) {
           if (treeRoot) {
             this->rootMissing_(dir, seen);
-          } else if (this->askRoot_(dir, true, &seen) == RootAnswer::Back) {
-            read();
+            this->keepRoot_(dir);  // holding nothing known too: a Win32 overflow's rescan has no event for what came
+          } else {
+            const RootAnswer root = this->askRoot_(dir, true, &seen);
+#ifdef __APPLE__
+            this->hold_(dir);
+#endif
+            if (root == RootAnswer::Back) {
+              read();
+            }
           }
         }
         if (!rootsBelow) [[likely]] {
@@ -1996,6 +2161,11 @@ namespace fast_fs_hash {
     // A backend whose write flag may name a write before its read (FSEvents, Windows) judges a racy record by content.
     std::optional<RacyContent> racy_;
     std::vector<std::string> keptRoots_;  // keepRoot_'s, for rewalkKeptRoots_
+    std::unordered_map<std::string, RootPath> rootPaths_;  // rootResolves_'s, by root
+    std::vector<std::string> askedRoots_;  // the roots of rootPaths_ asked since the last check
+#ifdef __APPLE__
+    std::string holdFile_;  // hold_'s, empty outside its tests
+#endif
     std::vector<size_t> presentRoots_;  // askEventRoot_'s roots found resolving, by index in roots_, until a hand-off
     std::vector<std::string> rootReal_;  // each root's realpath as `roots_` lists them, empty when missing
     std::vector<std::string> mounts_;  // the mount table's mount points at the last read (readMounts_)
