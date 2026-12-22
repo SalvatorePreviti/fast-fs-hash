@@ -1192,8 +1192,37 @@ namespace fast_fs_hash {
     std::vector<uint32_t> without;  // what these lead to is left out
     bool firstParent = false;
     uint32_t limit = UINT32_MAX;
+    uint32_t maxParents = UINT32_MAX;  // only commits with no more, UINT32_MAX: any
     GitMessageFilter * message = nullptr;
+
+    bool filtered() const noexcept { return this->maxParents != UINT32_MAX || this->message != nullptr; }
   };
+
+  /** Whether git log shows `commit`, by the filters of `options`; its object is read, into `object`, for the message
+   *  alone, asked last. */
+  inline GitFound git_log_keeps_(
+    GitCommitTable & commits, const GitLogOptions & options, uint32_t commit, GitObject & object
+  ) {
+    if (options.maxParents != UINT32_MAX) {
+      uint32_t parents = 0;
+      if (!commits.eachParent(commit, [&](uint32_t /*parent*/) {
+            ++parents;
+          })) [[unlikely]] {
+        return GitFound::UNTOLD;
+      }
+      if (parents > options.maxParents) {
+        return GitFound::NONE;
+      }
+    }
+    if (options.message == nullptr) {
+      return GitFound::YES;
+    }
+    if (!commits.objects().read(commits.id(commit), object)) [[unlikely]] {
+      commits.objects().lost(commits.id(commit), false);  // one the commit-graph told of
+      return GitFound::UNTOLD;
+    }
+    return options.message->find(object.text());
+  }
 
   /** The commits git log shows, in its default order, into `out`; false where only git can tell. */
   inline bool git_log_(GitCommitTable & commits, const GitLogOptions & options, std::vector<uint32_t> & out) {
@@ -1227,17 +1256,11 @@ namespace fast_fs_hash {
     for (const uint32_t commit : options.from) {
       push(commit);
     }
+    const bool filtered = options.filtered();
     GitObject object;
     while (read && !queue.empty() && out.size() < options.limit) {
       const uint32_t commit = queue.pop();
-      GitFound held = GitFound::YES;
-      if (options.message != nullptr) {
-        read = commits.objects().read(commits.id(commit), object);
-        if (!read) [[unlikely]] {
-          commits.objects().lost(commits.id(commit), false);  // one the commit-graph told of
-        }
-        held = read ? options.message->find(object.text()) : GitFound::UNTOLD;
-      }
+      const GitFound held = filtered ? git_log_keeps_(commits, options, commit, object) : GitFound::YES;
       if (held == GitFound::UNTOLD) {
         return false;
       }

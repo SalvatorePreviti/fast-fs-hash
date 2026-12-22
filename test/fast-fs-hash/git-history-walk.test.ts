@@ -37,6 +37,8 @@ interface Told {
   readonly bases: readonly string[];
   readonly log: readonly string[];
   readonly firstParents: readonly string[];
+  readonly roots: readonly string[];
+  readonly unmerged: readonly string[];
 }
 
 function tell(dir: string, ids: readonly string[], pairs: readonly (readonly [number, number])[]): Told[] {
@@ -46,6 +48,8 @@ function tell(dir: string, ids: readonly string[], pairs: readonly (readonly [nu
     bases: git.ask(dir, ["merge-base", "--all", ids[left]!, ids[right]!])!.split("\n").filter(Boolean),
     log: git.lines(dir, "log", "--format=%H", ids[left]!),
     firstParents: git.lines(dir, "rev-list", "--first-parent", ids[left]!),
+    roots: git.lines(dir, "rev-list", "--max-parents=0", ids[left]!),
+    unmerged: git.lines(dir, "rev-list", "--max-parents=1", "--first-parent", ids[left]!),
   }));
 }
 
@@ -74,6 +78,10 @@ function compare(dir: string, { ids, parents, times }: History, all: readonly To
     expect(git.open(dir).logSync({ from, firstParent: true }), named).toEqual(told.firstParents);
     const range = git.open(dir).logSync({ from, not, firstParent: true });
     expect(range, named).toEqual(told.firstParents.filter(outside));
+    expect(git.open(dir).logSync({ from, maxParents: 0 }), named).toEqual(told.roots);
+    expect(git.open(dir).logSync({ from, not, maxParents: 0 }), named).toEqual(told.roots.filter(outside));
+    const unmerged = git.open(dir).logSync({ from, maxParents: 1, firstParent: true });
+    expect(unmerged, named).toEqual(told.unmerged);
   }
 }
 
@@ -220,12 +228,49 @@ describe("GitRepository.log", () => {
     expect(same({ from: "b90", not: ["b60", "b90"] }, "b90", "^b60", "^b90")).toEqual([]);
     expect(git.open(dir).logSync({ from: [] })).toEqual([]);
     same({ from: ["b90", "b90^{tree}"] }, "b90", "b90^{tree}");
+    for (const maxParents of [0, 1, 2, 500]) {
+      expect(same({ maxParents, limit: 2 }, `--max-parents=${maxParents}`, "-2")).toHaveLength(2);
+      same({ maxParents, message: "word9" }, `--max-parents=${maxParents}`, "-F", "--grep=word9");
+    }
+    same({ maxParents: -1 }, "--max-parents=-1");
+    same({ maxParents: Infinity });
+    same({ maxParents: 1.9 }, "--max-parents=1");
     expect(same({ from: "b90^{tree}" }, "b90^{tree}")).toEqual([]);
     for (const from of ["none", ":/one", "f".repeat(64)]) {
       expect(git.open(dir).logSync({ from }), from).toBeNull();
       expect(git.open(dir).logSync({ not: from }), from).toBeNull();
     }
     expect(await git.open(dir).log({ limit: 5 })).toEqual(git.lines(dir, "log", "--format=%H", "-5"));
+  });
+
+  it("counts the parents a shallow clone or a graft leaves a commit, as git does", () => {
+    const dir = git.init();
+    const ids = git.import(dir, [[], [0], [1], [2], [1, 3]], [10, 20, 30, 40, 50]).ids;
+    git.run(dir, ["update-ref", "HEAD", "b4"]);
+    const counted = () =>
+      [0, 1].map((maxParents) => {
+        const expected = git.lines(dir, "log", "--format=%H", `--max-parents=${maxParents}`);
+        expect(git.open(dir).logSync({ maxParents }), `${maxParents}`).toEqual(expected);
+        return expected;
+      });
+    expect(counted()).toEqual([[ids[0]], [ids[3], ids[2], ids[1], ids[0]]]);
+    writeFileSync(join(dir, ".git/shallow"), `${ids[2]}\n`);
+    expect(counted()).toEqual([
+      [ids[2], ids[0]],
+      [ids[3], ids[2], ids[1], ids[0]],
+    ]);
+    rmSync(join(dir, ".git/shallow"));
+    mkdirSync(join(dir, ".git/info"), { recursive: true });
+    writeFileSync(join(dir, ".git/info/grafts"), `${ids[4]} ${ids[3]}\n${ids[3]}\n`);
+    expect(counted()).toEqual([[ids[3]], [ids[4], ids[3]]]);
+  });
+
+  it("refuses a number of parents that is none", async () => {
+    expect(() => git.open(git.root).logSync({ maxParents: Number.NaN })).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => git.open(git.root).logSync({ maxParents: "0" })).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(git.open(git.root).log({ maxParents: true })).rejects.toThrow(TypeError);
   });
 
   it("takes a commit's message as git log -F --grep searches it", () => {

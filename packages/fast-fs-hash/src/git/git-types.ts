@@ -336,6 +336,10 @@ export interface GitLogOptions {
   not?: string | readonly string[] | undefined;
   /** Follow the first parent of a merge alone. Default `false`. */
   firstParent?: boolean | undefined;
+  /** Only commits with at most this many parents, as `--max-parents`: `0`, those with none (the first commits of the
+   *  history, and in a shallow clone the ones it was cut at); `1`, no merges. Each parent counts, with `firstParent`
+   *  too. Below 0, any. Default any. */
+  maxParents?: number | undefined;
   /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
    *  Default all. */
   limit?: number | undefined;

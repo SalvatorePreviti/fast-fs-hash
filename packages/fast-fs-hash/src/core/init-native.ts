@@ -245,6 +245,7 @@ export type NativeGitLog = [
   firstParent: boolean,
   limit: number | undefined,
   message: string | undefined,
+  maxParents: number | undefined,
 ];
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
