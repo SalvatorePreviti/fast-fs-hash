@@ -97,6 +97,7 @@ namespace fast_fs_hash {
     GitDiffSide side = GitDiffSide::WORK_TREE;
     bool mergeBase = false;  // of `from` and `to`, or HEAD, in place of `from`
     bool untracked = false;  // in the WORK_TREE: the files git neither tracks nor ignores are added ones
+    GitFolderNames added;  // with untracked: where names are listed, those these hold alone
     uint8_t format = GIT_DIFF_RAW;
     uint32_t context = 0;  // a patch's lines around a change
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing

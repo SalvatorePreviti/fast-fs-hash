@@ -937,7 +937,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `from`      | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                |
 | `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                 |
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
-| `untracked` | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`                                                 |
+| `untracked` | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`; a list of names: those at or below one         |
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
 | `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |

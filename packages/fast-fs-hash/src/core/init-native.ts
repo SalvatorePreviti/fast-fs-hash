@@ -211,7 +211,8 @@ export type NativeGitDiffArgs = [
   side: number,
   to: string | undefined,
   mergeBase: boolean,
-  untracked: boolean,
+  /** Names: of the new files, those these hold. */
+  untracked: boolean | readonly string[],
   /** An index into GIT_DIFF_FORMATS; gitDiffRecords' own: 7, the records, 8, with the text. */
   format: number,
   /** Status letters and `*`, empty for every status. */

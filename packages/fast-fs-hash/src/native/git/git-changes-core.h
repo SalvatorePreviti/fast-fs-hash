@@ -47,6 +47,9 @@ namespace fast_fs_hash {
     bool everything = true;  // false: only what `folders` names
     std::vector<std::string> folders;  // names from the top
     std::vector<std::string> pathspecs;  // as GitDiffOptions'
+    bool named = false;  // for git diff: the untracked files are those of `names`, not of what is asked for above
+    bool allNamed = false;  // the top is one of the names, the others kept beside it
+    std::vector<std::string> names;  // from the top
     bool renames = false;  // those git status finds by the config, else none
     bool ignored = false;  // what an ignore rule matches is told too
     std::optional<GitSubmoduleIgnore> submodules;  // what of every submodule is passed over, whatever is configured
@@ -171,8 +174,8 @@ namespace fast_fs_hash {
       others_{
         .directory = options.untracked == GIT_UNTRACKED_NORMAL,
         .empty = false,
-        .everything = options.everything,
-        .folders = options.folders,
+        .everything = options.named ? options.allNamed : options.everything,
+        .folders = options.named ? options.names : options.folders,
         .matching = options.ignored,
         .added = tree != nullptr,
       },
@@ -201,6 +204,10 @@ namespace fast_fs_hash {
     const std::vector<char> & letters() const noexcept { return this->letters_; }
     const GitDiffRecords & staged() const noexcept { return this->records_; }
     std::string_view untracked() const noexcept { return this->untracked_; }
+    /** The names the untracked files are of (GitChangesOptions::named); null: of all asked for. */
+    const std::vector<std::string> * names() const noexcept {
+      return this->options_.named ? &this->options_.names : nullptr;
+    }
     /** For git diff, of the `i`th of asked(), a submodule: what is checked out there, where a look into it saw; else
      *  null. */
     const GitLinkSeen * seen(uint32_t i) const noexcept {
@@ -439,10 +446,14 @@ namespace fast_fs_hash {
       this->diff_.side = GitDiffSide::INDEX;
       this->diff_.refreshed = !this->forDiff_;
       if (this->options_.untracked != GIT_UNTRACKED_NO) {
-        if (!this->walk_.take(settings, index, *this->copies_, this->diff_.asked)) {
+        const bool named = this->options_.named;
+        if (!this->walk_.take(settings, index, *this->copies_, named ? nullptr : this->diff_.asked)) {
           return false;
         }
-        if (GitFullFolders::told(settings->top, settings->config.ignoreCase == 1)) {
+        // Of names it opens few folders, which costs less than to ask every folder of the index
+        if (
+          (!named || this->options_.allNamed) && GitFullFolders::told(settings->top, settings->config.ignoreCase == 1)
+        ) {
           this->full_.emplace(this->walk_.index());
         }
       }
