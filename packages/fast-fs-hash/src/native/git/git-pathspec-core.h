@@ -211,7 +211,7 @@ namespace fast_fs_hash {
     }
 
     /** Whether `name` starts as an item does up to its first wildcard, or that start as `name`: git's simplify_away,
-     *  all it asks of an ignored folder or a repository found as it walks, an excluding item too. */
+     *  all it asks of an ignored folder found as it walks (of a repository until 2.98), an excluding item too. */
     bool nears(const std::string & name) const {
       return std::ranges::any_of(this->items_, [&](const Item & item) {
         return item.starts(name, std::min(item.plain, name.size()));

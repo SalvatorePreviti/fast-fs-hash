@@ -235,7 +235,13 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
   });
 
   const marked = ["@{u}", "main@{UPSTREAM}", "HEAD@{u}", "@@{u}", "topic@{u}", "none@{u}", "a/b@{upstream}"];
-  const pushed = ["@{push}", "topic@{Push}", "none@{push}", "@@{push}", "@{p}", "main@{P}", "topic@{p}"];
+  const pushed = [
+    "@{push}",
+    "topic@{Push}",
+    "none@{push}",
+    "@@{push}",
+    ...(gitIs(98) ? ["@{p}", "main@{P}", "topic@{p}"] : []),
+  ];
   const followed = ["@{u}~1", "@{u}:d/g", "@{u}^{tree}", "main@{u}x", "heads/main@{u}", "main@{u}@{u}", "x:@{u}"];
   const marks = ["@{u}", "topic@{u}", "@{push}", "topic@{push}"];
   const refs = [
@@ -275,11 +281,11 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     return Object.fromEntries(counts);
   }
 
-  it.runIf(gitIs(98))("take a mark of the branch before it, and read on from what it names", async () => {
+  it("take a mark of the branch before it, and read on from what it names", async () => {
     const dir = branches(init, refs).dir;
     writeFileSync(`${dir}/.git/config`, readFileSync(`${dir}/.git/config`, "utf8") + both);
     const all = (await expectRevisions(dir, [...marked, ...pushed, ...followed])).map((id) => (id === null ? 0 : 1));
-    expect(all.join("")).toBe("1111100" + "1001110" + "1110000");
+    expect(all.join("")).toBe("1111100" + (gitIs(98) ? "1001110" : "1001") + "1110000");
   });
 
   it("take a branch's upstream from its remote's fetch refspecs", async () => {
@@ -427,7 +433,7 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     expect(await upstream("tags/short", "false")).toEqual([one, null]);
   });
 
-  it.runIf(gitIs(98))("take where a branch is pushed from its remote, its refspecs and push.default", async () => {
+  it("take where a branch is pushed from its remote, its refspecs and push.default", async () => {
     const rows: [string, string][] = [];
     for (const value of ["", "nothing", "matching", "simple", "upstream", "tracking", "current"]) {
       const push = value && `[push]\ndefault = ${value}\n`;
@@ -446,7 +452,7 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     const current = `${both}[push]\ndefault = current\n`;
     const to = (...push: string[]) => current + remote("origin", push.map((one) => `push = ${one}`).join("\n"), "");
     const counts = await configured({
-      ...Object.fromEntries(rows),
+      ...Object.fromEntries(rows.filter(([name]) => gitIs(98) || !/^(simple)?, push(Default|Remote)$/.test(name))),
       "pushed elsewhere": to("refs/heads/main:refs/heads/topic"),
       "pushed by pattern": to("+refs/heads/*:refs/heads/*"),
       "pushed below": to("refs/heads/*:refs/heads/x/*", "refs/heads/main:refs/heads/main"),
@@ -459,7 +465,9 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     });
     expect(counts[""]).toBeGreaterThan(0);
     // to another remote than the upstream's, simple is current: main is pushed, and topic, whose upstream is main
-    expect(counts["simple, pushDefault"]).toBe(counts["current, pushDefault"]);
+    if (gitIs(98)) {
+      expect(counts["simple, pushDefault"]).toBe(counts["current, pushDefault"]);
+    }
     expect(counts["current, pushDefault"]).toBeGreaterThan(counts["upstream, no upstream"]!);
     expect(counts["current, the only remote"]).toBeGreaterThan(0);
   });

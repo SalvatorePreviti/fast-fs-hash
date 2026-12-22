@@ -824,6 +824,7 @@ namespace fast_fs_hash {
       bool nests = true;  // a repository there is listed as one entry, not entered
       bool above = false;  // of names asked: no more of it is listed than leads to them
       bool leads = false;  // a name asked lies below it
+      bool passed = false;  // ignored, and not asked for whole: a repository there is not listed
       bool whole = false;  // ignored and directory: listed itself when all it holds is left out
     };
 
@@ -967,13 +968,6 @@ namespace fast_fs_hash {
                                                : std::min(pathspecs.below(asked), Share::SOME);
     }
 
-    /** Whether what is asked takes all of the untracked `folder`, of absolute `path`. */
-    bool takes_(const Folder & folder, const std::string & path) {
-      return this->pathspecs_ == nullptr
-        ? !folder.above
-        : this->share_(path.c_str() + this->relative_(), true, false) == GitPathspecs::Share::ALL;
-    }
-
     /** An entry of folder `parent`, judged by `at` as git's treat_path does; `path` absolute, its item's name from
      *  `base` on. False where only git can tell. */
     bool entry_(uint32_t parent, const Judge & at, const std::string & path, size_t base, GitEntryKind kind) {
@@ -1016,18 +1010,18 @@ namespace fast_fs_hash {
       }
       const bool above = isFolder && this->folders_[parent].above &&
         (pathspecs == nullptr ? !this->asked_.holds(name) : std::strlen(name) + 1 < this->way_().size());
-      const bool leads = isFolder && !excluded &&
+      const bool part = isFolder &&
         (pathspecs == nullptr ? (above || this->asked_.nests()) && this->asked_.leads(name)
-                              : share == GitPathspecs::Share::SOME);
+                              : share != GitPathspecs::Share::ALL);
+      const bool leads = part && !excluded;
+      // an ignored repository of its own what is asked does not take whole: not listed, from git 2.98 on
+      const bool passed = excluded && (part || above);
       if (above && !excluded && !tracked && !leads) {
         return true;  // starts as a name asked does
       }
       const bool whole = this->options_.directory && !tracked && !leads;
       const std::string_view own = std::string_view(path).substr(base);
-      // a repository of its own not asked for whole is not listed, from 2.98 on: the others are, unopened
-      if (
-        whole && excluded && this->options_.empty && (pathspecs == nullptr ? above : share != GitPathspecs::Share::ALL)
-      ) {
+      if (whole && passed && this->options_.empty) {
         const GitNested nested = this->nested_(path);
         if (nested != GitNested::NO) {
           return nested == GitNested::YES;
@@ -1060,6 +1054,7 @@ namespace fast_fs_hash {
       folder.nests = !tracked;
       folder.above = above;
       folder.leads = leads;
+      folder.passed = passed;
       folder.whole = whole;
       return true;
     }
@@ -1145,12 +1140,9 @@ namespace fast_fs_hash {
         return false;
       }
       if (nested == GitNested::YES) {
-        if (folder.leads) {
-          return true;  // git lists nothing of one a name asked lies in
-        }
-        if (folder.at.excluded && !this->takes_(folder, path)) {
+        if (folder.leads || folder.passed) {
           folder.whole = false;
-          return true;  // nor, from 2.98 on, of an ignored one not asked for whole
+          return true;  // git lists nothing of one a name asked lies in
         }
         if (folder.probe != NONE) {
           this->found_(folder.probe);

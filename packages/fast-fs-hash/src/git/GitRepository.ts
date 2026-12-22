@@ -380,7 +380,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * - the repository has a format or an extension this library does not read (a later git's, `compatObjectFormat`), or
  *   `GIT_REF_STORAGE_FORMAT` (or its older name `GIT_REFERENCE_BACKEND`) names a format of refs git does not know. A
  *   folder of the refs it or `refStorage` names is followed, as git 2.56 does, one `extensions.objectStorage` names
- *   is not;
+ *   is not, and `GIT_OBJECT_STORAGE_FORMAT` (git 2.98) is not read;
  * - `GIT_COMMON_DIR` is relative and git goes from `root` to another folder as it starts, to the top of the work tree
  *   that holds `root` or to the one whose `.git` it found, and reads it from both;
  * - `core.worktree` leads nowhere: a relative one, from the git directory, to no folder, or an absolute one below a
@@ -672,11 +672,12 @@ export class GitRepository {
    * - a pathspec has an empty part (`:(top)a//b`) and the folder before that part is there, where git fails.
    *
    * Of names in a submodule nothing is listed but, as in git, where it is not checked out and lies above the folder all
-   * of `folders` lie in. With `ignored`, as git does, an ignored folder (with `directory`) or repository is listed
-   * though `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name
-   * as that. Unlike git, with `directory` an untracked folder holding a linked work tree whose record's `commondir` is
-   * one git dies on (empty, unreadable, or a path below a missing folder) is listed whole (`in/`), where git dies
-   * looking into it: judging it would ask each folder listed whole for a `.git`.
+   * of `folders` lie in. With `ignored` and `directory`, as git does, an ignored folder is listed though
+   * `pathspecs` do not match it, if one of them, up to its first wildcard, starts as its name does or its name as
+   * that; an ignored repository is listed only where it is asked for whole (as git 2.98). Unlike git, with `directory`
+   * an untracked folder holding a linked work tree whose record's `commondir` is one git dies on (empty, unreadable,
+   * or a path below a missing folder) is listed whole (`in/`), where git dies looking into it: judging it would ask
+   * each folder listed whole for a `.git`.
    * @throws TypeError when `folders` or `pathspecs` is no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index is damaged (as {@link GitRepositoryDamagedError} lists).
    */
@@ -950,7 +951,7 @@ export class GitRepository {
    * cannot be read as {@link config} reads it or git refuses a value of it, the first two where the remote is one of
    * `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is
    * read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038)
-   * or later, where it counts back more than 2^31 seconds (68 years) in weeks or less, has a larger number that is no
+   * or later, where it counts back more than 2^31 seconds (68 years) in weekdays, has a larger number that is no
    * time in seconds from 1970 to 2099, or is in the local time zone with `TZ` of `env` not the process's own (on
    * Windows: set).
    *

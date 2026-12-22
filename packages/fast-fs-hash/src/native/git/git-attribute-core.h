@@ -295,6 +295,10 @@ namespace fast_fs_hash {
       this->undecided_ = this->asked_;
       const size_t top = watch_below_len(this->top_);
       const size_t name = path.rfind('/') + 1;
+      if (name == this->bare_.size() && path.starts_with(this->bare_)) {
+        return true;
+      }
+      bool bare = this->info_.rules.empty();
       if (this->decide_(this->info_, path, top, name)) {
         return true;
       }
@@ -306,6 +310,7 @@ namespace fast_fs_hash {
         if (added) {
           this->parse_(file);
         }
+        bare = bare && file.rules.empty();
         if (this->decide_(file, path, base, name)) {
           return true;
         }
@@ -314,9 +319,13 @@ namespace fast_fs_hash {
         }
       }
       for (size_t i = this->outer_.size(); i-- > 0;) {
+        bare = bare && this->outer_[i].rules.empty();
         if (this->decide_(this->outer_[i], path, top, name)) {
           return true;
         }
+      }
+      if (bare) {
+        this->bare_.assign(path, 0, name);
       }
       return true;
     }
@@ -456,6 +465,7 @@ namespace fast_fs_hash {
     std::unordered_map<std::string, GitAttributeFile> folders_;  // by path
     GitAttributeTree source_;  // the tree the folders' files are read from, if one is named
     std::string key_;
+    std::string bare_;  // the last folder, its `/` kept, whose files no rule reaches: its next ones need no look
     std::unordered_map<std::string, size_t> slotOf_;  // by name
     std::vector<Slot> slots_;
     std::vector<GitAttributeSet> pending_;  // apply_'s

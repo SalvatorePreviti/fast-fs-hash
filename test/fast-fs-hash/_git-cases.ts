@@ -80,7 +80,7 @@ const literals = (folders: readonly string[] | undefined): string[] =>
 const askedArgs = (folders: readonly string[] | undefined, pathspecs: readonly string[] | undefined): string[] =>
   pathspecs === undefined ? literals(folders) : ["--", ...pathspecs];
 
-const namesOf = (listed: Buffer): string[] => listed.toString().split("\0").slice(0, -1);
+export const namesOf = (listed: Buffer): string[] => listed.toString().split("\0").slice(0, -1);
 
 /** The entries of git status before those of files not tracked, a rename's being two. */
 function trackedChanges(entries: readonly string[]): string[] {

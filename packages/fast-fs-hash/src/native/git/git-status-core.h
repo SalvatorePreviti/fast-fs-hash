@@ -751,8 +751,8 @@ namespace fast_fs_hash {
     /** Of a file whose content was to tell: its stat is not the entry's, as git compares them (Seen::moves). Where it
      *  is, the file may have changed since, as new as the index. */
     bool restatted = false;
-    /** Of a file of() called unknown: git hashes it (racy, or its stat moved but for its size where it refreshes) and
-     *  fails there on a core.bigFileThreshold it cannot read, having opened it. */
+    /** Of a file of() called unknown: git hashes it (racy, or where it refreshes its stat moved, but one of another
+     *  size it does not convert) and fails there on a core.bigFileThreshold it cannot read, having opened it. */
     bool unhashable = false;
     /** Of a file whose blob was not told: git cannot open it, which it does before it converts it. */
     bool unopened = false;
@@ -773,7 +773,7 @@ namespace fast_fs_hash {
                // before, a converted one too), else its blob's id tells
       INDEX,  // the blob's id tells, whatever git diff then finds (`compares`)
       // status(): its content tells, against what git reads for the index's blob, once git status' refresh hashed
-      // a file whose stat moved but for its size (failing on a threshold it cannot read)
+      // a file whose stat moved, but one of another size it does not convert (failing on a threshold it cannot read)
       DIFF,
       UNREFRESHED,  // INDEX, for git diff without diff.autoRefreshIndex: one its stat alone changed is modified, unread
     };
@@ -963,7 +963,7 @@ namespace fast_fs_hash {
           entry.field(5) != st.ino || entry.field(7) != st.uid || entry.field(8) != st.gid;
       }
       const Seen seen = this->seen_(entry, st);
-      if (!changed && !seen.resized && !seen.untrusted && this->indexSec_ > entry.field(2)) {
+      if (!changed && !seen.moves && !seen.racy) {
         return GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
@@ -979,8 +979,9 @@ namespace fast_fs_hash {
       if (this->compares && !by.pointer && !moves && !racy) {
         return GIT_STATUS_CLEAN;  // no program is started where git starts none, for a rewrite in the same second too
       }
-      // git status refreshes the index first: it hashes a file whose stat moved but for its size (ie_modified,
-      // ce_compare_data), and fails there on a core.bigFileThreshold it cannot read, once it opened it
+      // git status refreshes the index first: it hashes a file whose stat moved, but one of another size it does not
+      // convert (ie_modified, ce_compare_data), and fails there on a core.bigFileThreshold it cannot read, once it
+      // opened it
       if (this->as_ == As::DIFF && moves && !otherSize && this->hashFails_(st, by) && !this->unopens_(path, st)) {
         this->unhashable = true;
         return GIT_STATUS_UNKNOWN;

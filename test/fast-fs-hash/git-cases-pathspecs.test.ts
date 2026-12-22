@@ -908,7 +908,16 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
     for (const pathspecs of [...lists, ...more]) {
       await cases.expectUntracked(dir, undefined, { pathspecs });
     }
-    for (const folders of [["ig"], ["ig/x"], ["igs"], ["t/ig"], ["t/f"]]) {
+    for (const folders of [
+      ["ig"],
+      ["ig/x"],
+      ["igs"],
+      ["t/ig"],
+      ["t/f"],
+      ["ig", "ig/w"],
+      ["ig/", "ig/w"],
+      ["t/ig/nest", "t/ig/nest/w/x"],
+    ]) {
       await cases.expectUntracked(dir, folders);
     }
     // of the ignored files, one by one
