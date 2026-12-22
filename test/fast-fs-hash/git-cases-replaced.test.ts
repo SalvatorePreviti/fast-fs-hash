@@ -13,7 +13,7 @@ import {
 import type { GitDiffFormat, GitDiffOptions, GitFileStatus } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
 import { IN_ONE_TICK } from "./_in-one-tick";
 import { askGitSync } from "./_run-git";
 
@@ -202,7 +202,7 @@ async function expectAnswers(
   return answers;
 }
 
-describe.each(FORMATS)("GitRepository where git reads other objects than the ids name, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository where git reads other objects than the ids name, %s", (_name, init) => {
   /** A commit of the first one's tree and no parent, and one of no object's id. */
   const alone = (repo: Repo) => cases.git(repo.dir, "commit-tree", `${repo.ids[0]}^{tree}`, "-m", "alone");
   const none = (repo: Repo) => "1".repeat(repo.ids[0]!.length);
@@ -709,7 +709,7 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
   });
 });
 
-describe.each(FORMATS)("GitRepository where other files tell a commit's parents, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository where other files tell a commit's parents, %s", (_name, init) => {
   it("takes the parents info/grafts gives, line by line as git reads them", async () => {
     const repo = made(init);
     const { dir, ids, other } = repo;
@@ -820,7 +820,7 @@ describe.each(FORMATS)("GitRepository where other files tell a commit's parents,
   });
 });
 
-describe.each(FORMATS)("GitRepository's walks past the commit where they are settled, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository's walks past the commit where they are settled, %s", (_name, init) => {
   /** A commit of `tree` and `parent`, whatever objects they are. */
   const literal = (dir: string, tree: string, parent: string, message: string) => {
     const who = "a <a@a> 1700000000 +0000";

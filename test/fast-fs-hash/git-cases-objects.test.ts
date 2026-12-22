@@ -15,7 +15,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
 import type { Env } from "./_run-git";
 
 const cases = new GitCases("git-cases-objects", { loose: true });
@@ -99,7 +99,7 @@ function loose(store: string, data: Buffer, header = `blob ${data.length}\0`): s
   return id;
 }
 
-describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
+describe.each(BOTH_FORMATS)("a pack index of version 1, %s", (_, init) => {
   const indexes = (dir: string) =>
     readdirSync(`${objectsOf(dir)}/pack`)
       .filter((name) => name.endsWith(".idx"))
@@ -165,7 +165,7 @@ describe.each(FORMATS)("a pack index of version 1, %s", (_, init) => {
   });
 });
 
-describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
+describe.each(BOTH_FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
   it("reads the packs as they are at each call: packed, under a multi-pack-index, added, removed", async () => {
     const dir = commits(...init);
     const names = ["HEAD:a", "HEAD~1:a", "HEAD:s/b"];

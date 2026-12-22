@@ -29,6 +29,7 @@ import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
+import { BOTH_FORMATS } from "./_git-cases";
 import { commitFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
 import { keeper, madeIn } from "./_kept";
@@ -72,13 +73,6 @@ async function said(cwd: string, env: Env, ...args: string[]): Promise<{ code: n
 function put(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, text);
-}
-
-/** git init's options for git 2's formats and for git 3's, where the installed git knows the second (2.45). */
-const FORMATS: [name: string, init: readonly string[]][] = [["git 2's formats", []]];
-if (gitIs(45)) {
-  FORMATS[0]![1] = ["--object-format=sha1", "--ref-format=files"];
-  FORMATS.push(["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]]);
 }
 
 const { kept: keep, shared } = keeper(import.meta.filename);
@@ -219,7 +213,7 @@ function ownAnswers(root: string, env: Env, file: string, id: string): Answers {
   };
 }
 
-describe.each(FORMATS)("GitRepository: the variables git finds a repository by, %s", (name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository: the variables git finds a repository by, %s", (name, init) => {
   // The rows name their paths before the fixture is there: `at` gives the fixture's
   const PARENT = `${TMP_DIR}/variables`;
   let made = "";
@@ -393,7 +387,7 @@ async function gitInfo(root: string, env: Env): Promise<GitRepositoryInfo | null
   };
 }
 
-describe.each(FORMATS)("GitRepository: how a repository is set up, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository: how a repository is set up, %s", (_name, init) => {
   const SWITCHES = [".git a file", "core.worktree", "core.bare", "GIT_DIR", "GIT_WORK_TREE"];
   const CROSSED = Array.from({ length: 2 ** SWITCHES.length }, (_, bits) =>
     SWITCHES.map((_, i) => (bits & (1 << i)) !== 0),
@@ -747,24 +741,27 @@ describe("GitRepository: what it keeps", () => {
     expect(valueOf(repository, "x.on")).toBe("1");
   });
 
-  it.each(FORMATS)("follows HEAD to another branch, to a commit, and where a commit moves it: %s", (_name, init) => {
-    const dir = repo(undefined, init);
-    const repository = new GitRepository({ root: dir, env: ENV });
-    const head = () => repository.refsSync(["HEAD"])?.[0];
-    const branch = git(dir, "symbolic-ref", "HEAD");
-    const first = git(dir, "rev-parse", "HEAD");
-    expect(head()).toEqual({ name: "HEAD", oid: first, target: branch });
+  it.each(BOTH_FORMATS)(
+    "follows HEAD to another branch, to a commit, and where a commit moves it: %s",
+    (_name, init) => {
+      const dir = repo(undefined, init);
+      const repository = new GitRepository({ root: dir, env: ENV });
+      const head = () => repository.refsSync(["HEAD"])?.[0];
+      const branch = git(dir, "symbolic-ref", "HEAD");
+      const first = git(dir, "rev-parse", "HEAD");
+      expect(head()).toEqual({ name: "HEAD", oid: first, target: branch });
 
-    git(dir, "checkout", "-q", "-b", "away");
-    expect(head()).toEqual({ name: "HEAD", oid: first, target: "refs/heads/away" });
-    git(dir, "commit", "-q", "-m", "staged");
-    const second = git(dir, "rev-parse", "HEAD");
-    expect(second).not.toBe(first);
-    expect(head()).toEqual({ name: "HEAD", oid: second, target: "refs/heads/away" });
-    git(dir, "checkout", "-q", "--detach");
-    expect(head()).toEqual({ name: "HEAD", oid: second, target: null });
-    expect(repository.worktreesSync()?.[0]).toMatchObject({ head: second, branch: null, detached: true });
-  });
+      git(dir, "checkout", "-q", "-b", "away");
+      expect(head()).toEqual({ name: "HEAD", oid: first, target: "refs/heads/away" });
+      git(dir, "commit", "-q", "-m", "staged");
+      const second = git(dir, "rev-parse", "HEAD");
+      expect(second).not.toBe(first);
+      expect(head()).toEqual({ name: "HEAD", oid: second, target: "refs/heads/away" });
+      git(dir, "checkout", "-q", "--detach");
+      expect(head()).toEqual({ name: "HEAD", oid: second, target: null });
+      expect(repository.worktreesSync()?.[0]).toMatchObject({ head: second, branch: null, detached: true });
+    },
+  );
 
   it("reads every git file the ignore rules come from at each call", () => {
     const dir = repo();
@@ -1027,7 +1024,7 @@ function every(repository: GitRepository, dir: string, id: string, n: number): P
 }
 
 describe("GitRepository: calls at once", () => {
-  it.each(FORMATS)(
+  it.each(BOTH_FORMATS)(
     "gives many calls at once each its answer, files changing and clear() between: %s",
     async (_name, init) => {
       const dir = repo(undefined, init);
@@ -1051,7 +1048,7 @@ describe("GitRepository: calls at once", () => {
     },
   );
 
-  it.each(FORMATS)("answers each method on the JS thread as on the pool: %s", async (_name, init) => {
+  it.each(BOTH_FORMATS)("answers each method on the JS thread as on the pool: %s", async (_name, init) => {
     const dir = repo(undefined, init);
     const id = git(dir, "rev-parse", "HEAD");
     const files = [`${dir}/f.txt`, `${dir}/.gitignore`];

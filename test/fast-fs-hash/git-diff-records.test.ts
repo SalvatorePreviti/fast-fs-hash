@@ -5,7 +5,7 @@ import { existsSync, rmSync, utimesSync } from "node:fs";
 import type { GitDiffFile, GitDiffRecords, GitDiffRecordsOptions } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
 import { gitRecords, withoutText } from "./_git-diff-records";
 import type { Tree } from "./_git-trees";
 import { changed, indented, link, program, submodule, text, treesIn } from "./_git-trees";
@@ -88,7 +88,7 @@ const KINDS: Readonly<Record<string, Readonly<Record<string, readonly [Side, Sid
   },
 };
 
-describe.each(FORMATS)("the records of a diff are git's, in %s:", (_, format) => {
+describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, format) => {
   let dir = "";
   /** Two trees that hold every file of KINDS. */
   let sides = { from: "", to: "" };

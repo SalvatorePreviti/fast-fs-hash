@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { BOTH_FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-cases-revisions", { logs: true });
@@ -32,7 +32,7 @@ function branches(init: readonly string[], refs: readonly string[]): { dir: stri
   return { dir, ids };
 }
 
-describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository's revisions, %s", (_name, init) => {
   it("read the index by path and stage, a conflict's and a file to be added among them", async () => {
     const dir = cases.repo(FILES, ...init);
     const base = cases.git(dir, "rev-parse", "HEAD");

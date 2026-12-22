@@ -32,13 +32,20 @@ interface Asked {
   readonly pathspecs?: readonly string[];
 }
 
-/** git init's options for git 2's formats and for git 3's, where the installed git knows the second (2.45). */
-export const FORMATS: readonly [name: string, init: readonly string[]][] = gitIs(45)
+type Formats = readonly (readonly [name: string, init: readonly string[]])[];
+
+/** git init's options for git 2's formats and for git 3's, the second where the installed git knows it (2.45). The
+ *  first is the main one: with git 3 out, turn the two. */
+export const BOTH_FORMATS: Formats = gitIs(45)
   ? [
       ["git 2's formats", ["--object-format=sha1", "--ref-format=files"]],
       ["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]],
     ]
   : [["git 2's formats", []]];
+
+/** The main format alone, for a row whose answer does not hang on how git keeps its objects, its refs or its index:
+ *  one of each method runs in {@link BOTH_FORMATS}. */
+export const FORMATS: Formats = BOTH_FORMATS.slice(0, 1);
 
 /** {@link GitDiffOptions.to} for the index. */
 export const INDEX = { index: true } as const;

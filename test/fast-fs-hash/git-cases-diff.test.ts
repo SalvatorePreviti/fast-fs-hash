@@ -2,7 +2,7 @@ import { cpSync, existsSync, rmSync, utimesSync } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
 
 const cases = new GitCases("git-cases-diff");
 
@@ -45,7 +45,7 @@ async function expectBothWays(
   return Buffer.from(status!, "latin1").toString().replaceAll("\0", " ").trimEnd();
 }
 
-describe.each(FORMATS)("GitRepository.diff, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository.diff, %s", (_name, init) => {
   it("orders a name that is a file on one side and a folder on the other beside those that sort between", async () => {
     const { dir, from, to } = cases.kept(() => {
       const dir = cases.init(...init);

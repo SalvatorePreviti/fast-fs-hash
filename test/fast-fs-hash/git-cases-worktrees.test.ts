@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { GitRepository, type GitWorktree } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { BOTH_FORMATS, FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-cases-worktrees");
@@ -35,7 +35,7 @@ function marks(trees: readonly GitWorktree[]): Record<string, string> {
   );
 }
 
-describe.each(FORMATS)("GitRepository.worktrees, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository.worktrees, %s", (_name, init) => {
   it("lists them on a branch, detached, on a branch not born, locked, with odd names", async () => {
     const top = parent([], ...init);
     const add = (...args: string[]) => cases.git(`${top}/m`, "worktree", "add", "-q", ...args);

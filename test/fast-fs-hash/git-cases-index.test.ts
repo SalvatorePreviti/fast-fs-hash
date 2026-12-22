@@ -23,7 +23,7 @@ import type { GitFileStatus } from "fast-fs-hash";
 import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
 import { setFirstIndexedSize, setIndexedStage } from "./_git-index";
 import { gitIs } from "./_git-version";
 import { IN_ONE_TICK } from "./_in-one-tick";
@@ -203,7 +203,7 @@ describe.each([
   });
 });
 
-describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository and a sparse index, %s", (_name, init) => {
   /** The cone holds `p/in`: `p/a` and `p/z`, at its sides, and `far` are one entry each. */
   function sparse(kind: "repo" | "looseRepo" = "repo"): string {
     const names = ["top", "far/z", "p/f", "p/a/1", "p/a/b/2", "p/in/x", "p/z/3"];
@@ -414,7 +414,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
   );
 });
 
-describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository and rules the index alone holds, %s", (_name, init) => {
   it("reads a .gitattributes from the index while none opens", async () => {
     const dir = cases.looseRepo(
       {
@@ -616,7 +616,7 @@ it("GitRepository tells files of one folder in and out of a sparse checkout by p
   await expectIndex(dir);
 });
 
-describe.each(FORMATS)("GitRepository and how an index is written, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository and how an index is written, %s", (_name, init) => {
   it("names of 4094 to 4096 bytes and longer, whose length the entry cannot hold, in each version", async () => {
     const dir = cases.init(...init);
     const id = cases.blob(dir, "x\n");
@@ -935,7 +935,7 @@ it("GitRepository tells what a repository with no commit has staged, changed, un
   await cases.expectUntracked(dir);
 });
 
-it.each(FORMATS)("GitRepository tells every kind of conflict one merge leaves: %s", async (_name, init) => {
+it.each(BOTH_FORMATS)("GitRepository tells every kind of conflict one merge leaves: %s", async (_name, init) => {
   const dir = cases.repo({ both: "1\n", del: "1\n", mod: "1\n", swap: "1\n", kept: "1\n" }, ...init);
   cases.git(dir, "checkout", "-q", "-b", "other");
   cases.git(dir, "rm", "-q", "del", "swap");
@@ -1250,7 +1250,7 @@ it.each([
   },
 );
 
-describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository kept between calls, %s", (_name, init) => {
   it("reads the index as it is at each call: added, removed, reset, written in place", async () => {
     const dir = cases.repo({ a: "1\n", b: "2\n" }, ...init);
     const kept = cases.repository(dir); // asked after each change, beside a new one that keeps nothing

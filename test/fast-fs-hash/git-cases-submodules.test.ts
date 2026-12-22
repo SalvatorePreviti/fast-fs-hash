@@ -5,7 +5,7 @@ import type { GitDiffFormat, GitFileStatus } from "fast-fs-hash";
 import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { BOTH_FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-cases-submodules");
@@ -62,7 +62,7 @@ describe("GitRepository: a submodule's own entry", () => {
     }
   });
 
-  it.each(FORMATS)("is told in each state, with a commit in it and without, in %s", async (_, format) => {
+  it.each(BOTH_FORMATS)("is told in each state, with a commit in it and without, in %s", async (_, format) => {
     const states: Record<string, GitFileStatus> = {
       "in/clean": "clean",
       "in/dirty": "modified",

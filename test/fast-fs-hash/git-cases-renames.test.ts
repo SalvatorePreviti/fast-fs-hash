@@ -15,7 +15,7 @@ import { dirname } from "node:path";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { BOTH_FORMATS, GitCases } from "./_git-cases";
 
 const cases = new GitCases("git-cases-renames");
 const isWindows = process.platform === "win32";
@@ -57,7 +57,7 @@ function configure(dir: string, ...config: readonly string[]): void {
   writeFileSync(file, `${own}[test]\n${lines.join("")}`);
 }
 
-describe.each(FORMATS)("GitRepository.changes with renames, %s", (_, format) => {
+describe.each(BOTH_FORMATS)("GitRepository.changes with renames, %s", (_, format) => {
   it("names what a staged file was renamed from, then edited or not, and a folder's files each", async () => {
     const dir = cases.keptRepo(
       { a: text("a"), b: text("b"), c: "", "d/e/f": text("f"), "d/g": text("g") },
