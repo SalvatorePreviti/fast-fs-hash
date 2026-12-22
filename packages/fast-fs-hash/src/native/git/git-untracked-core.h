@@ -984,7 +984,7 @@ namespace fast_fs_hash {
         pathspecs == nullptr ? GitPathspecs::Share::ALL : this->share_(name, isFolder, tracked);
       const bool ignored = this->options_.ignored;
       // git enters a folder the index has whatever is asked, and lists what the rules leave out unmatched (dir.c's
-      // treat_directory): an ignored folder or repository in it is asked no more than simplify_away asks
+      // treat_directory): an ignored folder in it is asked no more than simplify_away asks
       const bool near =
         share == GitPathspecs::Share::NONE && ignored && isFolder && pathspecs->nears(this->name_.assign(name));
       if (share == GitPathspecs::Share::NONE && !near) {
@@ -1142,7 +1142,7 @@ namespace fast_fs_hash {
       if (nested == GitNested::YES) {
         if (folder.leads || folder.passed) {
           folder.whole = false;
-          return true;  // git lists nothing of one a name asked lies in
+          return true;  // git lists none a name asked lies in, nor an ignored one not asked for whole
         }
         if (folder.probe != NONE) {
           this->found_(folder.probe);

@@ -162,8 +162,8 @@ export interface GitUntrackedOptions {
   /** Folders to list, literal names from the work tree's top or absolute ones in it (`"packages/a"`, `/`-separated;
    *  `.`, `..` and empty parts taken off as git does). A name that is an untracked file is listed too, unless it ends
    *  in `/`. As git does, with `ignored` and `directory` an ignored folder whose name is the start of one of these or
-   *  starts with one is listed too, but for a nested repository not asked for whole (as git 2.98). None (`[]`) lists
-   *  nothing. Default everything. */
+   *  starts with one is listed too, but for a nested repository not asked for whole, `ig` beside `ig/w` not counting
+   *  (as git 2.98). None (`[]`) lists nothing. Default everything. */
   folders?: readonly string[] | undefined;
   /** Git's pathspecs, what comes after `--` in `git ls-files`, each as git takes it (`"*.ts"`, `":(glob)src/**"`,
    *  `":(exclude)*.lock"`), from the work tree's top. Excluded ones alone leave all the rest; none (`[]`) is

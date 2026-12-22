@@ -482,7 +482,10 @@ describe("GitRepository and what git converts", () => {
     cases.git(root, "config", "filter.none.required", "false"); // of no command: git takes the file for converted
     cases.puts(root, { ".git/info/attributes": "driven filter=none\n", f: "a\nb\n", driven: "a\nb\n" });
     expect(await cases.expectChanges(root, ["f"])).toEqual([" M f"]);
-    expect(gitIs(98) ? await cases.expectChanges(root) : [" M f"]).toEqual([" M f"]);
+    const changes = gitIs(98)
+      ? await cases.expectChanges(root)
+      : namesOf(cases.repository(root).changesSync({ renames: false })!);
+    expect(changes).toEqual([" M f"]);
     await cases.expectStates(root, { driven: "clean" });
   });
 

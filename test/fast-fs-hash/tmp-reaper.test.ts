@@ -47,7 +47,7 @@ it("reaps the fixture roots' folder from the global setup", () => {
 
 it("gives a test and its child processes a temp folder Spotlight skips", () => {
   const child = spawnSync(process.execPath, ["-p", "os.tmpdir()"], { encoding: "utf8" }).stdout.trim();
-  const skipped = /^fast-fs-hash-tests(-\d+)?\.noindex$/;
+  const skipped = /^ffh(-\d+)?\.noindex$/;
   expect([tmpdir(), child].map((dir) => basename(dir))).toEqual([
     expect.stringMatching(skipped),
     expect.stringMatching(skipped),

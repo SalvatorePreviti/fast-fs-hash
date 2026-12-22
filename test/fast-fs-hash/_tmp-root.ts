@@ -2,8 +2,8 @@ import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-const NAME =
-  process.getuid === undefined ? "fast-fs-hash-tests.noindex" : `fast-fs-hash-tests-${process.getuid()}.noindex`;
+// Short: the path of a socket made below it has a limit.
+const NAME = process.getuid === undefined ? "ffh.noindex" : `ffh-${process.getuid()}.noindex`;
 const TMP = realpathSync.native(tmpdir());
 
 /**
