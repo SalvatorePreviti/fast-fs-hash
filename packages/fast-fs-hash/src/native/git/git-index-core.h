@@ -243,9 +243,10 @@ namespace fast_fs_hash {
       return out;
     }
 
-    /** The size of what it was read from. */
+    /** The size of what it was read from, with the names no file holds whole (version 4's). */
     size_t bytes() const noexcept {
-      return (this->file_ != nullptr ? this->file_->bytes.size() : 0) + this->sharedMap_.size();
+      return (this->file_ != nullptr ? this->file_->bytes.size() : 0) + this->sharedMap_.size() + this->blockBytes_ +
+        this->keptBytes_;
     }
 
     /** Whether it holds a folder as one entry. */
@@ -558,6 +559,7 @@ namespace fast_fs_hash {
     void copy_(const GitIndexTable & kept, const Keep & keep) {
       this->sparse_ = kept.sparse_;
       this->held_ = kept.held_;
+      this->keptBytes_ = kept.blockBytes_;
       if constexpr (Whole) {
         this->entries_ = kept.entries_;
         this->folders_ = kept.folders_;
@@ -755,6 +757,7 @@ namespace fast_fs_hash {
     std::vector<uint32_t> below_;  // the folders directly below each, together
     std::vector<std::unique_ptr<char[]>> blocks_;  // the names no file holds whole
     size_t blockBytes_ = 0;  // of blocks_
+    size_t keptBytes_ = 0;  // of those of the table it was copied from
     char * room_ = nullptr;
     size_t roomLeft_ = 0;
   };

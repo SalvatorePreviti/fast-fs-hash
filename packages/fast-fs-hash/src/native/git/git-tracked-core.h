@@ -160,7 +160,7 @@ namespace fast_fs_hash {
       asked.emplace(*pathspecs);
     }
     std::string file;
-    out.reserve(index.bytes());  // more than versions 2 and 3 list
+    out.reserve(index.bytes());  // more than is listed of the entries the index has itself: it never grows for them
     for (const GitIndexTable::Entry & entry : index.entries()) {
       const std::string_view name = entry.text();
       const uint32_t type = entry.mode >> 12;
