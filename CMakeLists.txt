@@ -91,6 +91,26 @@ else()
 endif()
 message(STATUS "Target architecture: ${FSH_TARGET_ARCH}")
 
+# ccache, where installed and the caller names no launcher; its base folder makes another checkout's compile a hit.
+set(FSH_LTO_CACHE_DIR "")
+if(NOT WIN32 AND FSH_TARGET_ARCH STREQUAL CMAKE_HOST_SYSTEM_PROCESSOR
+   AND NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+    find_program(CCACHE ccache)
+    if(CCACHE)
+        set(CMAKE_C_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env "CCACHE_BASEDIR=${CMAKE_SOURCE_DIR}" "${CCACHE}")
+        set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_C_COMPILER_LAUNCHER})
+        execute_process(
+            COMMAND "${CCACHE}" --get-config cache_dir
+            OUTPUT_VARIABLE FSH_CCACHE_DIR
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+        if(FSH_CCACHE_DIR)
+            set(FSH_LTO_CACHE_DIR "${FSH_CCACHE_DIR}/thinlto")
+        endif()
+    endif()
+endif()
+
 # - Node.js / N-API headers
 
 # cmake-js sets these variables automatically:
@@ -264,6 +284,15 @@ else()
             check_cxx_compiler_flag("-flto=thin" HAS_THIN_LTO)
             if(HAS_THIN_LTO)
                 set(FSH_LTO_FLAG -flto=thin)
+                # ld prunes the entries older than a week, and what goes past 1% of the free disk.
+                if(FSH_LTO_CACHE_DIR)
+                    foreach(T IN LISTS FSH_ALL_ADDON_TARGETS)
+                        target_link_options(${T} PRIVATE
+                            "LINKER:-cache_path_lto,${FSH_LTO_CACHE_DIR}"
+                            "LINKER:-prune_after_lto,604800,-max_relative_cache_size_lto,1"
+                        )
+                    endforeach()
+                endif()
             endif()
         endif()
         if(NOT FSH_LTO_FLAG)
