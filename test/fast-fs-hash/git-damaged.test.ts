@@ -260,6 +260,37 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
     [".idx", "is a byte short of its size", (bytes) => bytes.subarray(0, -1)],
   ];
 
+  it("is thrown, and rejected, for a text among several counted at once, whose one copy does not inflate", async () => {
+    const names = ["a", "b", "c", "d"];
+    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`.repeat(9)])));
+    cases.puts(dir, Object.fromEntries(names.map((name) => [name, `${name}${name}\n`.repeat(9)])));
+    cases.commit(dir);
+    cases.puts(dir, Object.fromEntries(names.map((name) => [name, ""]))); // else the files are read, not the objects
+    cases.commit(dir);
+    cases.git(dir, "repack", "-adfq", "--window=0"); // whole, so their sizes are read without inflating them
+    const folder = `${dir}/.git/objects/pack`;
+    const stem = `${folder}/${basename(
+      readdirSync(folder).find((name) => name.endsWith(".idx"))!,
+      ".idx",
+    )}`;
+    const id = cases.git(dir, "rev-parse", "HEAD~1:c");
+    const entry = cases
+      .git(dir, "verify-pack", "-v", `${stem}.idx`)
+      .split("\n")
+      .find((line) => line.startsWith(id))!;
+    const [, , , packed, offset] = entry.split(/ +/);
+    const end = Number(offset) + Number(packed);
+    rewrite(`${stem}.pack`, (bytes) => bytes.fill(0, end - 4, end)); // its checksum
+    const options = { from: "HEAD~2", to: "HEAD~1", format: "numstat" } as const;
+    const repository = cases.repository(dir);
+    expectDamaged(
+      thrown(() => repository.diffSync(options)),
+      `${stem}.pack`,
+      id,
+    );
+    expectDamaged(await rejected(repository.diff(options)), `${stem}.pack`, id);
+  });
+
   it("names a damaged pack by the objects folder asked, though a link leads there", async () => {
     const { dir, stem, id } = packed();
     rewrite(`${stem}.pack`, (bytes) => Buffer.concat([Buffer.from("PUCK"), bytes.subarray(4)]));

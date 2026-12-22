@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -996,9 +997,10 @@ namespace fast_fs_hash {
     // Room in which the first bytes of any deflate stream fit, even those of a block stored as it was.
     static constexpr size_t START_ROOM = size_t{65} << 10;
 
-    /** `bases`: of the packs it reads. */
-    GitObjectReader(size_t oidSize, std::shared_ptr<GitPackBases> bases) :
-      oidSize_(oidSize), bases_(std::move(bases)), inflater_(::libdeflate_alloc_decompressor()) {}
+    /** `bases`: of the packs it reads; `most`: the largest object or delta it makes room for, reading none that
+     *  needs more. */
+    GitObjectReader(size_t oidSize, std::shared_ptr<GitPackBases> bases, size_t most = SIZE_MAX) :
+      oidSize_(oidSize), most_(most), bases_(std::move(bases)), inflater_(::libdeflate_alloc_decompressor()) {}
 
     ~GitObjectReader() { ::libdeflate_free_decompressor(this->inflater_); }
 
@@ -1013,9 +1015,12 @@ namespace fast_fs_hash {
     /** Reads other packs from here on, `bases` theirs. */
     void rebase(std::shared_ptr<GitPackBases> bases) noexcept { this->bases_ = std::move(bases); }
 
-    /** The object `oid` out of `packs`, taking up the delta its size left in `out`; false where they hold none, or the
-     *  first copy found does not read: then GitObjectStore's to read, and to tell. */
+    /** The object `oid`, sized in `out`, out of `packs`, taking up the delta its size left there; false where they
+     *  hold none, or the first copy found does not read: then GitObjectStore's to read, and to tell. */
     bool read(const GitPackSet & packs, const uint8_t * oid, GitSizedObject & out) {
+      if (out.size > this->most_) [[unlikely]] {
+        return false;
+      }
       bool read = false;
       packs.find(oid, [&](GitPack & pack, uint64_t offset) {
         read = this->inflater_ != nullptr && this->readAt(pack, offset, out, false, &out.start);
@@ -1036,6 +1041,9 @@ namespace fast_fs_hash {
       const uint8_t * const end = data + view.size();
       this->starved_ = false;
       this->deltas_.clear();
+      if (sizeOnly && start != nullptr) {
+        *start = GitDeltaStart();  // another copy's, which did not read
+      }
       GitObject object;
       for (;;) {
         if (this->bases_->find(pack, offset, object)) {
@@ -1081,6 +1089,9 @@ namespace fast_fs_hash {
           }
           return true;
         }
+        if (size > this->most_) [[unlikely]] {
+          return false;
+        }
         // Deflate gives at most 1032 bytes for one: a size past that is no reason to take memory.
         if (size / 1032 > static_cast<uint64_t>(end - at)) [[unlikely]] {
           return false;
@@ -1114,7 +1125,9 @@ namespace fast_fs_hash {
         ) [[unlikely]] {
           return false;
         }
-        if (!applyDelta_(object, started ? start->bytes.get() : this->delta_.get(), delta.size)) [[unlikely]] {
+        const std::span<const uint8_t> bytes =
+          started ? std::span(start->bytes.get(), start->size) : std::span(this->delta_.get(), delta.size);
+        if (!applyDelta_(object, bytes, this->most_)) [[unlikely]] {
           return false;
         }
         this->bases_->keep(pack, delta.offset, object);
@@ -1175,12 +1188,8 @@ namespace fast_fs_hash {
       const uint8_t * from, const uint8_t * end, uint64_t size, GitObject & out, GitDeltaStart * start
     ) {
       const size_t room = static_cast<size_t>(std::min<uint64_t>(size, START_ROOM));
-      uint8_t * bytes = nullptr;
-      if (start != nullptr && room == size) {
-        bytes = new (std::nothrow) uint8_t[room];
-        start->bytes.reset(bytes);
-        start->size = bytes != nullptr ? room : 0;
-      }
+      std::unique_ptr<uint8_t[]> own(start != nullptr && room == size ? new (std::nothrow) uint8_t[room] : nullptr);
+      uint8_t * bytes = own.get();
       if (bytes == nullptr) {
         if (!this->makeDeltaRoom_(room)) [[unlikely]] {
           return false;
@@ -1198,6 +1207,10 @@ namespace fast_fs_hash {
         return false;
       }
       out = GitObject{.size = static_cast<size_t>(made)};
+      if (own != nullptr) {
+        start->bytes = std::move(own);
+        start->size = room;
+      }
       return true;
     }
 
@@ -1213,19 +1226,21 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** `object` made what `delta` makes of it (gitformat-pack(5)). */
-    static bool applyDelta_(GitObject & object, const uint8_t * delta, size_t deltaSize) {
-      const uint8_t * at = delta;
-      const uint8_t * const end = delta + deltaSize;
+    /** `object` made what `delta` makes of it (gitformat-pack(5)), of `most` bytes. */
+    static bool applyDelta_(GitObject & object, std::span<const uint8_t> delta, size_t most) {
+      const uint8_t * at = delta.data();
+      const uint8_t * const end = at + delta.size();
       uint64_t from = 0;
       uint64_t to = 0;
       if (
-        deltaSize < DELTA_MIN || !nextDeltaSize_(at, end, from) || !nextDeltaSize_(at, end, to) || from != object.size
+        delta.size() < DELTA_MIN || !nextDeltaSize_(at, end, from) || !nextDeltaSize_(at, end, to) ||
+        from != object.size
       ) [[unlikely]] {
         return false;
       }
       // Each byte of it makes the whole base at most, and under 8 MiB: a size past that is no reason to take memory
-      if (to / std::clamp<uint64_t>(from, 1, size_t{8} << 20) > static_cast<uint64_t>(end - at)) [[unlikely]] {
+      if (to > most || to / std::clamp<uint64_t>(from, 1, size_t{8} << 20) > static_cast<uint64_t>(end - at))
+        [[unlikely]] {
         return false;
       }
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(static_cast<size_t>(to));
@@ -1278,6 +1293,7 @@ namespace fast_fs_hash {
     }
 
     const size_t oidSize_;
+    const size_t most_;
     std::shared_ptr<GitPackBases> bases_;
     libdeflate_decompressor * const inflater_;
     bool starved_ = false;

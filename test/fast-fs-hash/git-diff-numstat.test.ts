@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
@@ -9,6 +10,7 @@ import {
   rmSync,
   symlinkSync,
   utimesSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 
@@ -214,6 +216,79 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "replace", blob(`${ids[1]}:f7`), blob(`${ids[1]}:f8`));
     expect((await counted(dir, { from: ids[0]!, to: ids[1]! })).length, "replaced").toBeGreaterThan(1);
   });
+
+  it.each([
+    ["a", "b"],
+    ["b", "a"],
+  ])(
+    "reads the sound of two packed copies, the damaged one in the pack %s, its delta small, the sound one's large",
+    async (hurt, sound) => {
+      const dir = cases.init(...init);
+      const folder = `${dir}/.git/objects/pack`;
+      const rows = (seed: string, count: number) =>
+        Array.from(
+          { length: count },
+          (_, i) => `${createHash("sha512").update(`${seed}${i}`).digest("base64")}\n`,
+        ).join("");
+      cases.puts(dir, { "old/x": `${rows("x", 3000)}more\n`, y: `${rows("y", 3000)}more\n` });
+      const from = commit(dir).trim();
+      rmSync(`${dir}/old`, { recursive: true });
+      cases.puts(dir, { "new/x": rows("x", 3000), y: rows("y", 3000) });
+      const to = commit(dir).trim();
+      cases.puts(dir, { "new/x": "", y: "" }); // else git reads the files, not the objects
+      commit(dir);
+      const blob = (rev: string) => cases.git(dir, "rev-parse", rev).trim();
+      const read = [blob(`${to}:new/x`), blob(`${to}:y`)];
+      const near = [blob(`${from}:old/x`), blob(`${from}:y`)];
+      const far = ["x", "y"].map((name) => cases.blob(dir, rows(name, 1800) + rows(`other ${name}`, 1300)).trim());
+      const all = cases.git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").trim().split("\n");
+      const pack = (name: string, ids: string[]) => {
+        const made = cases
+          .gitIn(dir, `${ids.join("\n")}\n`, "pack-objects", "-q", "--no-reuse-delta", `${dir}/made`)
+          .trim();
+        for (const end of ["pack", "idx"]) {
+          renameSync(`${dir}/made-${made}.${end}`, `${dir}/${name}.${end}`);
+        }
+        return cases
+          .git(dir, "verify-pack", "-v", `${dir}/${name}.idx`)
+          .split("\n")
+          .map((line) => line.split(/ +/))
+          .filter(([id, , , , , depth]) => read.includes(id!) && depth === "1")
+          .map(([, , size, packed, offset]) => ({ size: Number(size), end: Number(offset) + Number(packed) }));
+      };
+      pack(
+        "rest",
+        all.filter((id) => !read.includes(id)),
+      );
+      const small = pack(hurt, [...read, ...near]);
+      const large = pack(sound, [...read, ...far]);
+      expect([small.length, large.length]).toEqual([2, 2]);
+      expect(Math.max(...small.map((delta) => delta.size)), "a delta inflated whole for its size").toBeLessThan(
+        1 << 16,
+      );
+      expect(Math.min(...large.map((delta) => delta.size)), "one that is not").toBeGreaterThan(65 << 10);
+      const bytes = readFileSync(`${dir}/${hurt}.pack`);
+      for (const { end } of small) {
+        bytes.fill(0, end - 4, end); // its checksum
+      }
+      rmSync(`${dir}/${hurt}.pack`);
+      writeFileSync(`${dir}/${hurt}.pack`, bytes);
+      rmSync(`${dir}/.git/objects`, { recursive: true });
+      mkdirSync(folder, { recursive: true });
+      for (const name of ["a", "b", "rest"]) {
+        for (const end of ["pack", "idx"]) {
+          renameSync(`${dir}/${name}.${end}`, `${folder}/pack-${name}.${end}`);
+        }
+      }
+      expect(await counted(dir, { from, to })).toEqual([
+        "3000\t0\tnew/x",
+        "0\t3001\told/x",
+        "0\t1\ty",
+        "0\t1\told/x new/x",
+        "0\t1\ty",
+      ]);
+    },
+  );
 
   it("takes binary from the diff attribute, its driver's diff.<name>.binary, else a NUL in the first 8,000 bytes", async () => {
     const dir = cases.init(...init);

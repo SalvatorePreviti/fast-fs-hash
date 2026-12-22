@@ -600,7 +600,7 @@ namespace fast_fs_hash {
     }
 
     /** readStored_ of the side's object, by `reader` where given and it can: what it cannot read (one that is loose, in
-     *  a pack listed since, damaged) the store does, and tells of. */
+     *  a pack listed since, large, damaged) the store does, and tells of. */
     bool readObject_(
       const GitDiffRecord & record, bool to, GitSizedObject & object, bool sizeOnly, GitObjectReader * reader = nullptr
     ) {
@@ -719,14 +719,15 @@ namespace fast_fs_hash {
       return !this->config_.bigFile ? Judged::FAILS : seen > *this->config_.bigFile ? Judged::BINARY : Judged::READ;
     }
 
-    /** The thread's own reader; null where the store reads all. */
+    /** The thread's own reader, of what fits the bases' cache: more is the store's, which makes one at a time where
+     *  each thread would hold its own. Null where the store reads all. */
     GitObjectReader * readerOf_(int thread) {
       if (this->packs_ == nullptr) {
         return nullptr;
       }
       std::optional<GitObjectReader> & reader = this->readers_[thread];
       if (!reader) {
-        reader.emplace(this->objects_.oidSize, this->bases_);
+        reader.emplace(this->objects_.oidSize, this->bases_, GitPackBases::KEPT_MAX);
       }
       return &*reader;
     }
