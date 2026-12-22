@@ -148,8 +148,12 @@ export class GitCases {
   readonly #copies: string[] = [];
 
   /** `name`: the test file's. With `loose`, what repo() and `git add` store is a file each: for a test file that reads
-   *  or changes those. blobs(), trees() and stage() import a pack all the same. With `logs`, git writes reflogs. */
-  public constructor(name: string, { loose = false, logs = false }: Pick<GitRun, "loose" | "logs"> = {}) {
+   *  or changes those. blobs(), trees() and stage() import a pack all the same. With `logs`, git writes reflogs. With
+   *  `anew`, git is asked at each run in a kept fixture too: for a test file that tells which programs git starts. */
+  public constructor(
+    name: string,
+    { loose = false, logs = false, anew = false }: Pick<GitRun, "loose" | "logs"> & { readonly anew?: boolean } = {},
+  ) {
     const dir = tmpRoot(name).replaceAll("\\", "/");
     this.#dir = dir;
     this.env = {
@@ -172,7 +176,7 @@ export class GitCases {
     this.nextOf = fixtures.nextOf;
     this.shared = fixtures.shared;
     this.copied = fixtures.copied;
-    this.#answers = fixtures.answers;
+    this.#answers = anew ? () => undefined : fixtures.answers;
     this.clean();
     mkdirSync(`${dir}/home`, { recursive: true });
   }
