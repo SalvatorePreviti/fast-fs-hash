@@ -41,7 +41,7 @@ const TEXTS: Readonly<Record<string, string>> = {
 };
 
 /** What git tells the index's line ends by: a text with CRLFs, one without, and a binary. */
-const INDEXED = { lf: TEXTS.lf!, mixed: TEXTS.mixed!, binary: TEXTS["crlf-nul"]! };
+const INDEXED = [TEXTS.lf!, TEXTS.mixed!, TEXTS["crlf-nul"]!];
 
 const ATTRIBUTES = [
   "",
@@ -75,12 +75,8 @@ describe("GitRepository and what git converts", () => {
   const files = ATTRIBUTES.flatMap((_, i) =>
     kinds.flatMap((kind) => {
       const onDisk = TEXTS[kind]!;
-      const indexed = { same: onDisk, converted: onDisk.replaceAll("\r\n", "\n"), ...INDEXED };
-      return Object.entries(indexed).map(([as, text]): [string, string, string] => [
-        `a${i}/${kind}/${as}`,
-        text,
-        onDisk,
-      ]);
+      const indexed = [onDisk, onDisk.replaceAll("\r\n", "\n"), ...INDEXED];
+      return [[`a${i}/${kind}`, onDisk, indexed] as const];
     }),
   );
   let config = "";
@@ -92,7 +88,6 @@ describe("GitRepository and what git converts", () => {
     cases.puts(dir, {
       ".gitattributes": ATTRIBUTES.map((attributes, i) => (attributes ? `a${i}/** ${attributes}\n` : "")).join(""),
     });
-    cases.stage(dir, files);
   });
 
   it.each([
@@ -103,10 +98,7 @@ describe("GitRepository and what git converts", () => {
     ["core.eol crlf", "autocrlf = False\n\teol = CRLF"],
   ])("converts line ends as git: %s", async (_name, setting) => {
     writeFileSync(`${dir}/.git/config`, `${config}[core]\n\tsafecrlf = false\n\t${setting}\n`);
-    const counted = await cases.expectSame(
-      dir,
-      files.map(([name]) => name),
-    );
+    const counted = await cases.expectIndexed(dir, files);
     expect([counted.clean > 200, counted.modified > 500]).toEqual([true, true]);
   });
 
@@ -126,18 +118,13 @@ describe("GitRepository and what git converts", () => {
     );
     const onDisk = [...texts, `${"a\r\n".repeat(400_000)}`, `${"a\r\n".repeat(65_536)}\r`];
     const rows = Object.keys(ATTRIBUTE).flatMap((folder) =>
-      onDisk.flatMap((text, i): [string, string, string][] => [
-        [`${folder}/same${i}`, text, text],
-        [`${folder}/lf${i}`, text.replaceAll("\r\n", "\n"), text],
-        [`${folder}/both${i}`, text.replaceAll("\r\n", "\n").replace(/\$Id: [^$\n]*\$/g, `${id}$`), text],
-        [`${folder}/id${i}`, text.replace(/\$Id: [^$\n]*\$/g, `${id}$`), text],
-      ]),
+      onDisk.map((text, i) => {
+        const lf = text.replaceAll("\r\n", "\n");
+        const short = (of: string) => of.replace(/\$Id: [^$\n]*\$/g, `${id}$`);
+        return [`${folder}/${i}`, text, [text, lf, short(lf), short(text)]] as const;
+      }),
     );
-    cases.stage(root, rows);
-    const counted = await cases.expectSame(
-      root,
-      rows.map(([name]) => name),
-    );
+    const counted = await cases.expectIndexed(root, rows);
     expect([counted.clean > 100, counted.modified > 100]).toEqual([true, true]);
   });
 
@@ -161,18 +148,12 @@ describe("GitRepository and what git converts", () => {
     ];
     const short = (text: string) => text.replace(/\$Id:[^$\n]*\$/g, `${id}$`);
     const rows = ["on", "auto", "off", "value"].flatMap((folder) =>
-      onDisk.flatMap((text, i): [string, string, string][] => [
-        [`${folder}/${i}`, text, text],
-        [`${folder}/${i}-short`, short(text), text],
-        [`${folder}/${i}-lf`, short(text).replaceAll("\r\n", "\n"), text],
-        [`${folder}/${i}-other`, "other\n", text],
-      ]),
+      onDisk.map(
+        (text, i) =>
+          [`${folder}/${i}`, text, [text, short(text), short(text).replaceAll("\r\n", "\n"), "other\n"]] as const,
+      ),
     );
-    cases.stage(root, rows);
-    const counted = await cases.expectSame(
-      root,
-      rows.map(([name]) => name),
-    );
+    const counted = await cases.expectIndexed(root, rows);
     expect([counted.clean > 40, counted.modified > 60]).toEqual([true, true]);
   });
 
@@ -219,20 +200,15 @@ describe("GitRepository and what git converts", () => {
       iso2022: "テストab\n".repeat(20_000),
     };
     const rows = folders.flatMap(([folder]) =>
-      Object.entries(contents).flatMap(([onDisk, bytes]) =>
-        Object.entries({ ...inIndex, itself: bytes })
-          .filter(([indexed]) => !/long|iso/.test(indexed) || /long/.test(onDisk))
-          .map(([indexed, was]): [string, string | Buffer, Buffer] => [`${folder}/${indexed}/${onDisk}`, was, bytes]),
-      ),
+      Object.entries(contents).map(([onDisk, bytes]) => {
+        const indexed = Object.entries(inIndex).filter(([name]) => !/long|iso/.test(name) || /long/.test(onDisk));
+        return [`${folder}/${onDisk}`, bytes, [...indexed.map(([, text]) => text), bytes]] as const;
+      }),
     );
     cases.puts(root, {
       ".gitattributes": folders.map(([folder, state]) => `${folder}/** working-tree-encoding=${state}\n`).join(""),
     });
-    cases.stage(root, rows);
-    const counted = await cases.expectSame(
-      root,
-      rows.map(([name]) => name),
-    );
+    const counted = await cases.expectIndexed(root, rows);
     expect([counted.clean > 100, counted.modified > 1000]).toEqual([true, true]);
   });
 

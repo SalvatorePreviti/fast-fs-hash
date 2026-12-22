@@ -201,9 +201,9 @@ describe.each([
 
 describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => {
   /** The cone holds `p/in`: `p/a` and `p/z`, at its sides, and `far` are one entry each. */
-  function sparse(): string {
+  function sparse(kind: "repo" | "looseRepo" = "repo"): string {
     const names = ["top", "far/z", "p/f", "p/a/1", "p/a/b/2", "p/in/x", "p/z/3"];
-    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+    const dir = cases[kind](Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
     cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "p/in");
     expect(cases.git(dir, "ls-files", "--sparse").split("\n")).toEqual([
       "far/",
@@ -248,7 +248,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
   });
 
   it("answers where the trees can be read alone, replaced or not", async () => {
-    const dir = sparse();
+    const dir = sparse("looseRepo");
     const out = cases.git(dir, "rev-parse", "HEAD:far");
     const other = cases.gitIn(dir, `100644 blob ${cases.blob(dir, "o\n")}\tother\n`, "mktree");
     cases.git(dir, "replace", out, other);
@@ -355,7 +355,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     "throws GitRepositoryDamagedError for a folder whose tree is %s, and answers of those beside it alone",
     async (kind) => {
       const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
-      const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+      const dir = cases.looseRepo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
       cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
       const tree = cases.git(dir, "rev-parse", "HEAD:far/b");
       const loose = `${dir}/.git/objects/${tree.slice(0, 2)}/${tree.slice(2)}`;
@@ -386,7 +386,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     "takes a folder's tree whose own file does not inflate from a pack holding it, and throws GitRepositoryDamagedError without one, packed: %s",
     async (packed) => {
       const names = ["far/a/1", "far/b/2", "far/z", "in/x"];
-      const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
+      const dir = cases.looseRepo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
       cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
       if (packed) {
         cases.git(dir, "repack", "-a", "-q"); // its loose files kept
@@ -412,7 +412,7 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
 
 describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_name, init) => {
   it("reads a .gitattributes from the index while none opens", async () => {
-    const dir = cases.repo(
+    const dir = cases.looseRepo(
       {
         ".gitattributes": "[attr]m k=macro\n*.m m\nt k=top\n",
         "a/.gitattributes": "x k=index\n",
@@ -475,7 +475,7 @@ describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_na
   });
 
   it("reads a .gitignore marked skip-worktree from the index while none opens, and no other one", async () => {
-    const dir = cases.repo(
+    const dir = cases.looseRepo(
       {
         ".gitignore": "*.top\n",
         "a/.gitignore": "*.gen\n!keep.gen\n",

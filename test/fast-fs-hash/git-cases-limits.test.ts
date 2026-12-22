@@ -284,7 +284,7 @@ describe("a blob past the size whose start is read alone", () => {
   // the same answer, from the blob's start where that differs, from the hash where it does not
   for (const packed of [false, true]) {
     it(`tells a file changed in its start, past it or not at all as git, ${packed ? "packed" : "loose"}`, async () => {
-      const dir = cases.repo({ start: text(), late: text(), same: text(), sized: text(), bin: binary() });
+      const dir = cases.looseRepo({ start: text(), late: text(), same: text(), sized: text(), bin: binary() });
       if (packed) {
         cases.git(dir, "repack", "-a", "-d", "-q");
       }

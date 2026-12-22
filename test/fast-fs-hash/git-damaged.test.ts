@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { GitCases } from "./_git-cases";
 import { addIndexExtension } from "./_git-index";
 
-const cases = new GitCases("git-damaged");
+const cases = new GitCases("git-damaged", true);
 
 afterAll(() => cases.clean());
 
