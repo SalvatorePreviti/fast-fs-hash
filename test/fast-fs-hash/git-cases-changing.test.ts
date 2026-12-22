@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -151,8 +151,8 @@ describe("GitRepository, a file changed while it is read", () => {
     cases.puts(dir, texts);
     const before = await cases.expectDiff(dir, { format: "numstat" });
     const whole = took(() => repository.diffSync({ format: "numstat" }));
-    // big is hashed between the two reads of a, from about a quarter to a half of the call: a changed then is found
-    // another once all is hashed, and big changed then by its own hash
+    // Each is looked at, then read once all are. Told as a change: another size at the read than at the look, and past
+    // 64 KiB any change of its stat within the read; one rewritten between the two in its size is counted as it then is
     for (const [name, parts] of [
       ["a", [0.1, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.7]],
       ["big", [0.1, 0.35, 0.45]],
@@ -170,4 +170,44 @@ describe("GitRepository, a file changed while it is read", () => {
       writeFileSync(`${dir}/${name}`, texts[name]);
     }
   });
+
+  // A filter's program makes the change: git asks it of a file added with --intent-to-add once it counts the lines, and
+  // GitRepository after its look at the files no program is asked of, before it reads any for its lines
+  it.skipIf(process.platform === "win32").each([
+    ["longer", "2\n3\n", "printf '4\\n' >>a", "3\t1\ta\x001\t0\tz.x\0"],
+    ["shorter", "2\n3\n", "printf '2\\n' >a", "1\t1\ta\x001\t0\tz.x\0"],
+    ["another of its size", "2\n3\n", "printf '\\n\\n\\n\\n' >a", "4\t1\ta\x001\t0\tz.x\0"],
+    ["a link to a file of its size", "2\n3\n", "rm a && ln -s four a", "1\t1\ta\x001\t0\tz.x\0"],
+    ["gone", "2\n3\n", "rm a", "0\t1\ta\x001\t0\tz.x\0"],
+    ["gone, empty before", "", "rm a", "0\t1\ta\x001\t0\tz.x\0"],
+    ["a link to a file, empty before", "", "rm a && ln -s four a", "1\t1\ta\x001\t0\tz.x\0"],
+    ["a link to an empty file, empty before", "", "rm a && ln -s none a", "1\t1\ta\x001\t0\tz.x\0"],
+  ])("diff() counts a file made %s between its look at it and its read", async (_title, text, change, counts) => {
+    const dir = cases.repo({ a: "1\n", four: "5\n6\n", none: "", ".gitattributes": "*.x filter=x\n" });
+    cases.git(dir, "config", "filter.x.clean", `if [ -e .git/go ]; then rm .git/go; ${change}; fi; cat`);
+    cases.puts(dir, { "z.x": "z\n" });
+    cases.git(dir, "add", "--intent-to-add", "z.x");
+    cases.puts(dir, { a: text, ".git/go": "" });
+    expect(cases.repository(dir).diffSync({ format: "numstat" })?.toString()).toBe(counts);
+    expect(existsSync(`${dir}/.git/go`), "the change is still to come").toBe(false);
+    expect(await cases.expectDiff(dir, { format: "numstat" })).toBe(counts);
+  });
+
+  // git, which read e empty for its id, prints that id and counts no line: here too both are of one content
+  it.skipIf(process.platform === "win32")(
+    "diff() shows the id of the content it counts, of an empty added file filled since it was named",
+    () => {
+      const dir = cases.repo({ old: "1\n2\n3\n", ".gitattributes": "*.x filter=x\n" });
+      const fills = "if [ -e .git/go ]; then rm .git/go; printf '1\\n2\\n' >e; fi; cat";
+      cases.git(dir, "config", "filter.x.clean", fills);
+      cases.puts(dir, { e: "", "z.x": "z\n" });
+      cases.git(dir, "add", "--intent-to-add", "e", "z.x");
+      unlinkSync(`${dir}/old`);
+      cases.puts(dir, { ".git/go": "" });
+      const text = cases.repository(dir).diffSync({ format: "raw-numstat", renames: true })?.toString();
+      expect(existsSync(`${dir}/.git/go`), "the change is still to come").toBe(false);
+      expect(text).toContain(` ${cases.git(dir, "hash-object", "e")} A\0e\0`);
+      expect(text).toContain("\x002\t0\te\0");
+    },
+  );
 });

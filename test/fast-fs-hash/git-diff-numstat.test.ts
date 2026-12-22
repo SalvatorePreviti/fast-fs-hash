@@ -4,6 +4,7 @@ import {
   lutimesSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -1010,6 +1011,21 @@ describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open w
     ["racy", { a: "1\n" }, racy, " M a", ""],
     ["of another stat, its size the same", { a: "1\n" }, (dir) => utimesSync(join(dir, "a"), 1, 1), " M a", ""],
     [
+      "of another size, binary by its attribute",
+      { ".gitattributes": "a -diff\n", a: "1\n" },
+      (dir) => cases.puts(dir, { a: "one\n" }),
+      " M a",
+      "",
+    ],
+    [
+      "emptied, binary by its attribute",
+      { ".gitattributes": "a -diff\n", a: "1\n" },
+      (dir) => cases.puts(dir, { a: "" }),
+      " M a",
+      "",
+    ],
+    ["emptied, binary before", { a: "1\0\n" }, (dir) => cases.puts(dir, { a: "" }), " M a", ""],
+    [
       "racy, which a filter git would fail at cleans",
       { ".gitattributes": "a filter=x\n", a: "1\n" },
       (dir) => {
@@ -1027,6 +1043,48 @@ describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open w
       expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe(staged);
       expect(await cases.expectDiff(dir, { format: "name-status" })).toBe("M\0a\0");
       expect(await cases.expectDiff(dir, { format: "numstat" })).toBeNull(); // git cannot hash it to count it
+    });
+  });
+
+  it.each([
+    ["beside a file a program converts", []],
+    ["before a program is asked of an added file", ["z.x"]],
+  ])("fails the count at once, %s: no program starts again, nor one git starts none of", async (_, added) => {
+    const files = { ".gitattributes": "*.x filter=x\n", a: "1\n", "f.x": "1\n" };
+    const made = (dir: string) => {
+      cases.git(dir, "config", "filter.x.clean", "echo %f >>.git/started; cat");
+      cases.puts(dir, { a: "one\n", "f.x": "two\n", ...Object.fromEntries(added.map((name) => [name, "z\n"])) });
+      if (added.length > 0) {
+        cases.git(dir, "add", "--intent-to-add", ...added);
+      }
+      rmSync(join(dir, ".git/started"), { force: true });
+    };
+    await locked(files, made, async (dir) => {
+      const started = () => {
+        const names = readFileSync(join(dir, ".git/started"), "utf8");
+        rmSync(join(dir, ".git/started"));
+        return names;
+      };
+      expect(cases.repository(dir).diffSync({ format: "numstat" })).toBeNull();
+      expect(started()).toBe("f.x\n");
+      expect(await cases.ask(dir, ["diff", "--numstat", "-z"])).toBeNull();
+      expect(started()).toBe("f.x\n");
+    });
+  });
+
+  it("counts a link led to a file no one may read, before a program is asked of an added file", async () => {
+    const made = (dir: string) => {
+      symlinkSync("one", join(dir, "link"));
+      cases.git(dir, "add", "link");
+      cases.git(dir, "commit", "-qm", "a link");
+      cases.git(dir, "config", "filter.x.clean", "cat");
+      rmSync(join(dir, "link"));
+      symlinkSync("a", join(dir, "link"));
+      cases.puts(dir, { a: "untracked\n", "z.x": "z\n" });
+      cases.git(dir, "add", "--intent-to-add", "z.x");
+    };
+    await locked({ ".gitattributes": "*.x filter=x\n" }, made, async (dir) => {
+      expect(await cases.expectDiff(dir, { format: "numstat" })).toBe("1\t1\tlink\x001\t0\tz.x\0");
     });
   });
 
