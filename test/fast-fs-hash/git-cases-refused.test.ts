@@ -357,6 +357,14 @@ describe("a config value git refuses", () => {
     [...WALKS, ...DIFFS, "resolve", "local", "ignored", "untracked", "attribute"].includes(name),
   );
 
+  /** The questions answered whatever value git refuses, but of the keys the answer rests on: those. */
+  const RESTS: Readonly<Record<string, readonly string[]>> = {
+    ignored: ["core.excludesFile", "core.ignoreCase", "core.precomposeUnicode"],
+  };
+  /** Those of `names`, on which git fails for a value of `key`, that GitRepository gives no answer to either. */
+  const unanswered = (names: readonly string[], key: string) =>
+    names.filter((name) => !(name in RESTS) || RESTS[name].includes(key));
+
   /** The names of the questions git fails on, and those GitRepository gives no answer to, of `asked`. */
   async function refused(dir: string, asked: readonly string[] = ALL, env: Env = cases.env): Promise<string[][]> {
     const repository = cases.repository(dir, env);
@@ -523,8 +531,11 @@ describe("a config value git refuses", () => {
         ["remote.x.partialCloneFilter", COMPARES, [undefined], [""]],
       ],
     ],
-  ])("of %s ends what reads it, and nothing else", async (_, rows) => {
+  ])("of %s ends what reads it, but what does not rest on it, and nothing else", async (_, rows) => {
     const [dir, write] = configured();
+    const answers = (names: readonly string[]) => names.map((name) => QUESTIONS[name][1](cases.repository(dir), dir));
+    const right = Object.keys(RESTS);
+    const sound = answers(right);
     // One good value of each key at a time: of some the last alone counts
     for (let i = 0; rows.some(([, , , good]) => i < good.length); ++i) {
       const text = rows.map(([key, , , good]) => (i < good.length ? entry(key, good[i]) : "")).join("");
@@ -537,16 +548,20 @@ describe("a config value git refuses", () => {
         write(entry(key, value));
         const asked = i === 0 ? ALL : names.slice(-3);
         const ends = asked.filter((name) => names.includes(name));
-        expect(await refused(dir, asked), `${key} = ${value}`).toEqual([ends, ends]);
+        expect(await refused(dir, asked), `${key} = ${value}`).toEqual([ends, unanswered(ends, key)]);
+        const given = right.filter((name) => !unanswered(names, key).includes(name));
+        expect(answers(given), `${key} = ${value}`).toEqual(sound.filter((__, at) => given.includes(right[at])));
       }
     }
   });
 
   it("counts at each entry or at the last one alone, as git reads the key", async () => {
     const [dir, write] = configured();
-    const rows: readonly (readonly [text: string, by: readonly string[]])[] = [
+    const rows: readonly (readonly [text: string, by: readonly string[], key?: string])[] = [
       ["[core]\nfileMode = maybe\nfileMode = true\n", OPENS],
       ["[core]\nfileMode = maybe\nfileMode\n", OPENS],
+      ["[core]\nexcludesFile\nexcludesFile = none\n", OPENS],
+      ["[core]\nexcludesFile = none\nexcludesFile\n", OPENS, "core.excludesFile"],
       ["[index]\nsparse = maybe\nsparse = true\n", []],
       ["[index]\nsparse = true\nSparse = maybe\n", SETTINGS],
       ["[index]\nsparse = maybe\n[core]\nfileMode = true\n", SETTINGS],
@@ -573,10 +588,11 @@ describe("a config value git refuses", () => {
       ["[format]\npretty = medium\n[pretty]\nmedium = nosuch\nm = short\n", []],
       ["[format]\npretty = Mine\n[pretty]\nMINE = %H\n", []],
     ];
-    for (const [text, by] of rows) {
+    // `key`: whose last value is refused, where an answer rests on it
+    for (const [text, by, key = ""] of rows) {
       write(text);
       const names = ALL.filter((name) => by.includes(name));
-      expect(await refused(dir), text).toEqual([names, names]);
+      expect(await refused(dir), text).toEqual([names, unanswered(names, key)]);
     }
   });
 
@@ -589,18 +605,18 @@ describe("a config value git refuses", () => {
     const whole = ["shortId", "ignored", "tracked", "others", "untracked", "attribute", ...COMPARES];
 
     write("[include]\npath = bad\n");
-    expect(await refused(dir, whole), "included").toEqual([whole, whole]);
+    expect(await refused(dir, whole), "included").toEqual([whole, unanswered(whole, "core.fileMode")]);
     write(`${last}[include]\npath = good\n`);
     expect(await refused(dir), "a good one included after").toEqual([[], []]);
     for (const include of ["[include]\npath = none\n", '[includeIf "gitdir:/nowhere/"]\npath = good\n']) {
       write(`${last}${include}`);
-      expect(await refused(dir), include).toEqual([SETTINGS, SETTINGS]);
+      expect(await refused(dir), include).toEqual([SETTINGS, unanswered(SETTINGS, "index.sparse")]);
       write(`[core]\nhooksPath\n${include}`);
-      expect(await refused(dir), include).toEqual([HOOKS, HOOKS]);
+      expect(await refused(dir), include).toEqual([HOOKS, unanswered(HOOKS, "core.hooksPath")]);
     }
     write("");
     writeFileSync(global, bad);
-    expect(await refused(dir, whole), "the user's").toEqual([whole, whole]);
+    expect(await refused(dir, whole), "the user's").toEqual([whole, unanswered(whole, "core.fileMode")]);
     // A line that does not parse ends git config too; the rest still reads the repository's own files alone (README)
     const parsed = ALL.filter((name) => [...whole, "config"].includes(name));
     writeFileSync(global, "[core\n");
@@ -609,7 +625,10 @@ describe("a config value git refuses", () => {
     const { GIT_CONFIG_NOSYSTEM: _, ...system } = cases.env;
     expect(await refused(dir, ALL, { ...system, GIT_CONFIG_SYSTEM: `${dir}/.git/bad` }), "the system's").toEqual([
       OPENS,
-      ALL.filter((name) => whole.includes(name)),
+      unanswered(
+        ALL.filter((name) => whole.includes(name)),
+        "core.fileMode",
+      ),
     ]);
     cases.puts(dir, { ".git/good-log": "[log]\ndate = iso\n" });
     write("[log]\ndate = nosuch\n[include]\npath = good-log\n");
@@ -626,10 +645,13 @@ describe("a config value git refuses", () => {
       GIT_CONFIG_KEY_0: key,
       GIT_CONFIG_VALUE_0: value,
     });
-    expect(await refused(dir, ALL, command("core.fileMode", "maybe")), "the environment's").toEqual([OPENS, OPENS]);
+    expect(await refused(dir, ALL, command("core.fileMode", "maybe")), "the environment's").toEqual([
+      OPENS,
+      unanswered(OPENS, "core.fileMode"),
+    ]);
     expect(await refused(dir, ALL, { ...cases.env, GIT_CONFIG_PARAMETERS: "'core.checkstat'" }), "-c").toEqual([
       OPENS,
-      OPENS,
+      unanswered(OPENS, "core.checkStat"),
     ]);
     write(last);
     expect(await refused(dir, ALL, command("index.sparse", "true")), "a good one of it").toEqual([[], []]);
@@ -637,7 +659,7 @@ describe("a config value git refuses", () => {
     write("[extensions]\nworktreeConfig = true\n");
     cases.git(dir, "worktree", "add", "-q", `${dir}-linked`);
     writeFileSync(`${dir}/.git/worktrees/${dir.slice(dir.lastIndexOf("/") + 1)}-linked/config.worktree`, bad);
-    expect(await refused(`${dir}-linked`), "a linked work tree's").toEqual([OPENS, OPENS]);
+    expect(await refused(`${dir}-linked`), "a linked work tree's").toEqual([OPENS, unanswered(OPENS, "core.fileMode")]);
     expect(await refused(dir), "another work tree's").toEqual([[], []]);
   });
 

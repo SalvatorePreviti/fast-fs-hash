@@ -67,6 +67,19 @@ namespace fast_fs_hash {
   inline constexpr uint16_t GIT_DIFF_WORK_TREE = GIT_DIFF_INDEX | GIT_READS_WORK_TREE;
   inline constexpr uint16_t GIT_DIFF_FILES = GIT_DIFF_WORK_TREE ^ GIT_READS_REVISION;  // git diff of no revision
 
+  /** What of our answers a key's value decides, as bits: an answer is right whatever git refuses in the other keys. */
+  enum class GitDecides : uint16_t {
+    NONE = 0,
+    IGNORES = 1 << 0,  // which files are ignored
+    NAMES = 1 << 1,  // which names are the same
+  };
+  constexpr GitDecides operator|(GitDecides one, GitDecides other) noexcept {
+    return static_cast<GitDecides>(static_cast<uint16_t>(one) | static_cast<uint16_t>(other));
+  }
+  constexpr bool git_decides_any_(GitDecides one, GitDecides other) noexcept {
+    return (static_cast<uint16_t>(one) & static_cast<uint16_t>(other)) != 0;
+  }
+
   /** What git takes for a key's value; a bare key is refused but where it is a boolean. */
   enum class GitValueKind : uint8_t {
     BOOL,  // or one of the words
@@ -254,6 +267,18 @@ namespace fast_fs_hash {
     {"worktree.", "guessremote userelativepaths", GIT_READS_WORKTREES, GitValueKind::BOOL},
   };
 
+  /** The refused keys that decide an answer: `keys` of the section `prefix`, as a row has them. */
+  struct GitDecidingKeys {
+    std::string_view prefix;
+    std::string_view keys;
+    GitDecides decides;
+  };
+
+  inline constexpr GitDecidingKeys GIT_DECIDING_KEYS[] = {
+    {"core.", "excludesfile", GitDecides::IGNORES},
+    {"core.", "ignorecase precomposeunicode", GitDecides::NAMES},
+  };
+
   /** Cuts the first word off `words`, up to one of `ends`. */
   constexpr std::string_view git_cut_word_(std::string_view & words, std::string_view ends = " ") noexcept {
     const size_t end = std::min(words.find_first_of(ends), words.size());
@@ -267,8 +292,20 @@ namespace fast_fs_hash {
     std::string_view prefix;
     std::string_view key;
     const GitConfigRefusal * row = nullptr;
+    GitDecides decides = GitDecides::NONE;
     size_t left = 0;  // of the section's, from here on
   };
+
+  constexpr GitDecides git_decided_by_(std::string_view prefix, std::string_view key) noexcept {
+    for (const GitDecidingKeys & row : GIT_DECIDING_KEYS) {
+      for (std::string_view rest = row.prefix == prefix ? row.keys : std::string_view(); !rest.empty();) {
+        if (git_cut_word_(rest) == key) {
+          return row.decides;
+        }
+      }
+    }
+    return GitDecides::NONE;
+  }
 
   inline constexpr size_t GIT_REFUSED_COUNT = [] {
     size_t count = 0;
@@ -284,7 +321,8 @@ namespace fast_fs_hash {
     size_t count = 0;
     for (const GitConfigRefusal & row : GIT_CONFIG_REFUSALS) {
       for (std::string_view rest = row.keys; !rest.empty();) {
-        keys[count++] = {.prefix = row.prefix, .key = git_cut_word_(rest), .row = &row};
+        const std::string_view key = git_cut_word_(rest);
+        keys[count++] = {.prefix = row.prefix, .key = key, .row = &row, .decides = git_decided_by_(row.prefix, key)};
       }
     }
     std::ranges::sort(keys, [](const GitRefusedKey & a, const GitRefusedKey & b) {
@@ -599,6 +637,12 @@ namespace fast_fs_hash {
           continue;
         }
         const bool refused = git_config_refuses_(*known.row, value, env);
+        if (known.decides != GitDecides::NONE) {
+          std::erase(this->untold_, &known);
+          if (refused) {
+            this->untold_.push_back(&known);
+          }
+        }
         if ((readers & GIT_READS_LAST) != 0) {
           std::erase(this->last_, &known);
           if (refused) {
@@ -634,6 +678,13 @@ namespace fast_fs_hash {
      *  user's, the system's and included files out. */
     bool unsure(uint16_t readers, bool alone) const {
       return (this->unsure_ & readers) != 0 || (alone && (readers & GIT_READS_LOG) != 0 && this->prettyNamed_());
+    }
+
+    /** Whether the last value of a key that decides any of `needs` is one git refuses: no answer rests on it. */
+    bool untold(GitDecides needs) const {
+      return std::ranges::any_of(this->untold_, [needs](const GitRefusedKey * bad) {
+        return git_decides_any_(bad->decides, needs);
+      });
     }
 
     /** Whether git fails where `readers` read the config; `alone` as for unsure(). */
@@ -681,6 +732,7 @@ namespace fast_fs_hash {
     bool renamesTold_ = false;
     bool limitTold_ = false;  // -1 tells nothing
     std::vector<const GitRefusedKey *> last_;  // those of GIT_READS_LAST whose last value is refused
+    std::vector<const GitRefusedKey *> untold_;  // those that decide an answer, alike
   };
 
 }  // namespace fast_fs_hash

@@ -752,6 +752,8 @@ There is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
+  `isIgnored` answers all the same where its answer does not rest on that key: it needs `core.excludesFile`,
+  `core.ignoreCase` and `core.precomposeUnicode`.
 
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
 environment's entries alone, so what is wrong with the user's goes unseen there: a value git refuses in the user's, the
