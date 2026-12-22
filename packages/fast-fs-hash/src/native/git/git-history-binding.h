@@ -137,12 +137,13 @@ namespace fast_fs_hash {
     };
   }
 
-  /** (…, revision, recursive, folders[] or undefined): git ls-tree's records. */
+  /** (…, revision, recursive, folders[] or undefined, trees): git ls-tree's records. */
   static GitHistoryQuery git_tree_call_(const Napi::CallbackInfo & info) {
     const bool recursive = arg_true_(info[GIT_HISTORY_ASKED + 1]);
     // Beside the top, not recursive, the other names have git enter the folders on their way
     return [name = git_text_(info[GIT_HISTORY_ASKED]),
             recursive,
+            trees = arg_true_(info[GIT_HISTORY_ASKED + 3]),
             names = git_folder_names_(info[GIT_HISTORY_ASKED + 2], !recursive)](
              const GitHistoryRepository & git, std::string & out
            ) {
@@ -168,7 +169,7 @@ namespace fast_fs_hash {
         precompose = settings->config.precomposeUnicode;
       }
 #endif
-      return GitTreeList(git.objects(), recursive, everything, std::move(folders), precompose)
+      return GitTreeList(git.objects(), recursive, trees, everything, std::move(folders), precompose)
         .run(std::move(tree), oid, out);
     };
   }
@@ -214,23 +215,34 @@ namespace fast_fs_hash {
     return told;
   }
 
-  /** (…, from[], not[], firstParent, limit or undefined, message or undefined): an id a line. */
+  /** (…, from[], not[], firstParent, limit, message, maxParents, before (a second), the last four or undefined): an id
+   * a line. */
   static GitHistoryQuery git_log_call_(const Napi::CallbackInfo & info) {
     const Napi::Value limit = info[GIT_HISTORY_ASKED + 3];
     const Napi::Value message = info[GIT_HISTORY_ASKED + 4];
+    const Napi::Value maxParents = info[GIT_HISTORY_ASKED + 5];
+    const Napi::Value before = info[GIT_HISTORY_ASKED + 6];
     return [from = git_texts_(info[GIT_HISTORY_ASKED]),
             without = git_texts_(info[GIT_HISTORY_ASKED + 1]),
             firstParent = arg_true_(info[GIT_HISTORY_ASKED + 2]),
             limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX,
-            filtered = message.IsString(),
+            maxParents = maxParents.IsNumber() ? maxParents.As<Napi::Number>().Uint32Value() : UINT32_MAX,
+            before = before.IsNumber() ? arg_max_(before) : UINT64_MAX,
+            searched = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
       std::optional<std::string> encoding;
       std::string text = message;
-      if (filtered && !git.logEncoding(encoding, text)) {
+      if (searched && !git.logEncoding(encoding, text)) {
         return false;
       }
       GitMessageFilter filter(text, std::move(encoding));
-      GitLogOptions options{.firstParent = firstParent, .limit = limit, .message = filtered ? &filter : nullptr};
+      GitLogOptions options{
+        .firstParent = firstParent,
+        .limit = limit,
+        .maxParents = maxParents,
+        .before = before,
+        .message = searched ? &filter : nullptr,
+      };
       std::vector<uint32_t> commits;
       if (
         !git.commitsOf(from, options.from, GitRevisions::For::FROM) ||

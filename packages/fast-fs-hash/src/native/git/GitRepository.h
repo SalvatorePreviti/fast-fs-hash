@@ -1063,9 +1063,9 @@ namespace fast_fs_hash {
       if (named) {  // no question: another folder's HEAD is another file, which at_ asked for
         place.ledGitDir = git_entry_stamp_(place.gitDir);
       }
-      if (!git_common_above_(
-            place.commonDir, place.gitDir
-          )) {  // asked by its real path alone, and that for the variable
+      // Where another folder's name leads is asked by its real path alone, and that only for GIT_COMMON_DIR's: one a
+      // file names is made a question here
+      if (!git_common_above_(place.commonDir, place.gitDir)) {
         place.ledCommonDir =
           this->env.commonDir ? git_entry_stamp_(place.commonDir) : place.reads.entry(place.commonDir);
       }

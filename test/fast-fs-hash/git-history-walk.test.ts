@@ -37,15 +37,21 @@ interface Told {
   readonly bases: readonly string[];
   readonly log: readonly string[];
   readonly firstParents: readonly string[];
+  readonly roots: readonly string[];
+  readonly unmerged: readonly string[];
+  readonly before: readonly string[];
 }
 
-function tell(dir: string, ids: readonly string[], pairs: readonly (readonly [number, number])[]): Told[] {
+function tell(dir: string, { ids, times }: History, pairs: readonly (readonly [number, number])[]): Told[] {
   return pairs.map(([left, right]) => ({
     left,
     right,
     bases: git.ask(dir, ["merge-base", "--all", ids[left]!, ids[right]!])!.split("\n").filter(Boolean),
     log: git.lines(dir, "log", "--format=%H", ids[left]!),
     firstParents: git.lines(dir, "rev-list", "--first-parent", ids[left]!),
+    roots: git.lines(dir, "rev-list", "--max-parents=0", ids[left]!),
+    unmerged: git.lines(dir, "rev-list", "--max-parents=1", "--first-parent", ids[left]!),
+    before: git.lines(dir, "rev-list", `--before=@${times[right]} +0000`, ids[left]!),
   }));
 }
 
@@ -74,6 +80,13 @@ function compare(dir: string, { ids, parents, times }: History, all: readonly To
     expect(git.open(dir).logSync({ from, firstParent: true }), named).toEqual(told.firstParents);
     const range = git.open(dir).logSync({ from, not, firstParent: true });
     expect(range, named).toEqual(told.firstParents.filter(outside));
+    expect(git.open(dir).logSync({ from, maxParents: 0 }), named).toEqual(told.roots);
+    expect(git.open(dir).logSync({ from, not, maxParents: 0 }), named).toEqual(told.roots.filter(outside));
+    const unmerged = git.open(dir).logSync({ from, maxParents: 1, firstParent: true });
+    expect(unmerged, named).toEqual(told.unmerged);
+    const before = times[told.right]! * 1000;
+    expect(git.open(dir).logSync({ from, before }), named).toEqual(told.before);
+    expect(git.open(dir).logSync({ from, not, before }), named).toEqual(told.before.filter(outside));
   }
 }
 
@@ -82,7 +95,7 @@ function generated(seed: number, count: number, skewed: boolean, formats?: reado
   const { parents, times } = shape(seed, SIZE, skewed);
   const dir = git.init(formats);
   const history = git.import(dir, parents, times);
-  return { dir, history, told: tell(dir, history.ids, pairsOf(seed, SIZE, count)) };
+  return { dir, history, told: tell(dir, history, pairsOf(seed, SIZE, count)) };
 }
 
 /** Puts the commit-graph of `dir` in each state git leaves one in. */
@@ -162,7 +175,7 @@ describe("questions about pairs of commits", () => {
     const history = git.import(dir, [[], [0], [1], [0], [2, 3]], [8000000000, 5, 6, 7, 8]);
     const told = tell(
       dir,
-      history.ids,
+      history,
       [0, 1, 2, 3, 4].flatMap((a) => [0, 1, 2, 3, 4].map((b) => [a, b] as const)),
     );
     git.run(dir, ["commit-graph", "write", "--reachable"]);
@@ -220,12 +233,90 @@ describe("GitRepository.log", () => {
     expect(same({ from: "b90", not: ["b60", "b90"] }, "b90", "^b60", "^b90")).toEqual([]);
     expect(git.open(dir).logSync({ from: [] })).toEqual([]);
     same({ from: ["b90", "b90^{tree}"] }, "b90", "b90^{tree}");
+    for (const maxParents of [0, 1, 2, 500]) {
+      expect(same({ maxParents, limit: 2 }, `--max-parents=${maxParents}`, "-2")).toHaveLength(2);
+      same({ maxParents, message: "word9" }, `--max-parents=${maxParents}`, "-F", "--grep=word9");
+    }
+    same({ maxParents: -1 }, "--max-parents=-1");
+    same({ maxParents: Infinity });
+    same({ maxParents: 1.9 }, "--max-parents=1");
     expect(same({ from: "b90^{tree}" }, "b90^{tree}")).toEqual([]);
     for (const from of ["none", ":/one", "f".repeat(64)]) {
       expect(git.open(dir).logSync({ from }), from).toBeNull();
       expect(git.open(dir).logSync({ not: from }), from).toBeNull();
     }
     expect(await git.open(dir).log({ limit: 5 })).toEqual(git.lines(dir, "log", "--format=%H", "-5"));
+  });
+
+  it("counts the parents a shallow clone or a graft leaves a commit, as git does", () => {
+    const dir = git.init();
+    const ids = git.import(dir, [[], [0], [1], [2], [1, 3]], [10, 20, 30, 40, 50]).ids;
+    git.run(dir, ["update-ref", "HEAD", "b4"]);
+    const counted = () =>
+      [0, 1].map((maxParents) => {
+        const expected = git.lines(dir, "log", "--format=%H", `--max-parents=${maxParents}`);
+        expect(git.open(dir).logSync({ maxParents }), `${maxParents}`).toEqual(expected);
+        return expected;
+      });
+    expect(counted()).toEqual([[ids[0]], [ids[3], ids[2], ids[1], ids[0]]]);
+    writeFileSync(join(dir, ".git/shallow"), `${ids[2]}\n`);
+    expect(counted()).toEqual([
+      [ids[2], ids[0]],
+      [ids[3], ids[2], ids[1], ids[0]],
+    ]);
+    rmSync(join(dir, ".git/shallow"));
+    mkdirSync(join(dir, ".git/info"), { recursive: true });
+    writeFileSync(join(dir, ".git/info/grafts"), `${ids[4]} ${ids[3]}\n${ids[3]}\n`);
+    expect(counted()).toEqual([[ids[3]], [ids[4], ids[3]]]);
+  });
+
+  it("takes a time before 1970 as 1970 itself", () => {
+    const dir = git.init();
+    const root = git.import(dir, [[], [0]], [0, 10]).ids[0];
+    const repository = git.open(dir);
+    for (const before of [0, -1, -5000, Number.NEGATIVE_INFINITY]) {
+      expect(repository.logSync({ from: "b1", before }), `${before}`).toEqual([root]);
+    }
+  });
+
+  it("gives the commits committed by a time, one of its very second too, as git does", () => {
+    const dir = git.init();
+    const at = 1700000000;
+    // b1 is newer than what follows it
+    const ids = git.import(dir, [[], [0], [1], [2], [0, 3]], [at, at + 90, at + 10, at + 20, at + 30]).ids;
+    const same = (seconds: number, options: GitLogOptions, ...args: string[]) => {
+      const expected = git.lines(dir, "log", "--format=%H", `--before=@${seconds} +0000`, ...args, "b3");
+      const given = { from: "b3", ...options };
+      for (const before of [seconds * 1000, seconds * 1000 + 999, seconds * 1000 + 0.5]) {
+        expect(git.open(dir).logSync({ ...given, before }), `${before} ${args.join(" ")}`).toEqual(expected);
+      }
+      return expected;
+    };
+    for (const state of ["no commit-graph", "a commit-graph"]) {
+      STATES[state]!(dir);
+      expect(same(at + 20, {})).toEqual([ids[3], ids[2], ids[0]]);
+      expect(same(at + 19, {})).toEqual([ids[2], ids[0]]);
+      expect(same(at + 19, { limit: 1 }, "-1")).toEqual([ids[2]]);
+      expect(same(at + 19, { maxParents: 0 }, "--max-parents=0")).toEqual([ids[0]]);
+      expect(same(at + 19, { message: "word2" }, "-F", "--grep=word2")).toEqual([ids[2]]);
+      expect(same(at - 1, {})).toEqual([]);
+    }
+    expect(git.open(dir).logSync({ from: "b3", before: Infinity })).toHaveLength(4);
+    expect(git.open(dir).logSync({ from: "b3", before: -1 })).toEqual([]);
+    expect(git.open(dir).logSync({ from: "none", before: -1 })).toBeNull();
+  });
+
+  it("refuses a number of parents or a time that is none", async () => {
+    expect(() => git.open(git.root).logSync({ before: Number.NaN })).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => git.open(git.root).logSync({ before: "yesterday" })).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(git.open(git.root).log({ before: new Date(0) })).rejects.toThrow(TypeError);
+    expect(() => git.open(git.root).logSync({ maxParents: Number.NaN })).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    expect(() => git.open(git.root).logSync({ maxParents: "0" })).toThrow(TypeError);
+    // @ts-expect-error deliberate wrong type
+    await expect(git.open(git.root).log({ maxParents: true })).rejects.toThrow(TypeError);
   });
 
   it("takes a commit's message as git log -F --grep searches it", () => {

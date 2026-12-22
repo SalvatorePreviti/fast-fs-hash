@@ -295,8 +295,8 @@ describe("GitRepository.tree", () => {
   const shown = (bytes: Buffer | null) => bytes?.toString("latin1").split("\0").slice(0, -1);
 
   function same(dir: string, revision: string, options: GitTreeOptions): string[] {
-    const { recursive, folders } = options;
-    const args = ["ls-tree", "--full-tree", "-z", ...(recursive ? ["-r"] : []), revision];
+    const { recursive, trees, folders } = options;
+    const args = ["ls-tree", "--full-tree", "-z", ...(recursive ? ["-r"] : []), ...(trees ? ["-t"] : []), revision];
     const expected = shown(git.run(dir, [...args, ...(folders ? ["--", ...folders] : [])]))!;
     expect(shown(git.open(dir).treeSync(revision, options)), JSON.stringify(options)).toEqual(expected);
     return expected;
@@ -309,15 +309,33 @@ describe("GitRepository.tree", () => {
         .concat("|a/none|a.x a|a-|*|a/b top none")
         .split("|")
         .map((names) => names.split(" "));
-    for (const recursive of [false, true]) {
+    for (const [recursive, trees] of [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ]) {
       for (const revision of ["HEAD", "v1-again", "of-tree", "HEAD:a", "HEAD~2"]) {
-        expect(same(dir, revision, { recursive })).not.toEqual([]);
+        expect(same(dir, revision, { recursive, trees })).not.toEqual([]);
       }
       for (const folders of asked) {
-        same(dir, "HEAD", { recursive, folders });
+        same(dir, "HEAD", { recursive, trees, folders });
       }
-      expect(git.open(dir).treeSync("HEAD", { recursive, folders: [] })).toEqual(Buffer.alloc(0));
+      expect(git.open(dir).treeSync("HEAD", { recursive, trees, folders: [] })).toEqual(Buffer.alloc(0));
     }
+  });
+
+  it("gives each folder before what is in it, not the tree asked, with trees", async () => {
+    const dir = asMade().dir;
+    const told = shown(await git.open(dir).tree("HEAD~1", { recursive: true, trees: true, folders: ["a", "sub"] }))!;
+    expect(told.map((record) => record.replace(/ [0-9a-f]+\t/, " "))).toEqual([
+      "040000 tree a",
+      "040000 tree a/b",
+      "100644 blob a/b/f",
+      "100644 blob a/g",
+      "160000 commit sub",
+    ]);
+    expect(told[1]).toContain(git.line(dir, "rev-parse", "HEAD:a/b"));
   });
 
   it.each(FORMATS)("gives modes as git prints them, and a tree as deep as it reads one, in %s", async (_, formats) => {

@@ -313,6 +313,10 @@ export interface GitObject {
 export interface GitTreeOptions {
   /** The files and submodules of every folder below, in place of the folders. Default `false`. */
   recursive?: boolean | undefined;
+  /** With `recursive`, the folders too, as `git ls-tree -r -t`: each one's own entry (mode `040000`, type `tree`) just
+   *  before what is in it, the tree asked itself left out. With `folders`, `recursive` or not, also each folder entered
+   *  on the way to a name, one with nothing of that name too. Default `false`. */
+  trees?: boolean | undefined;
   /** Only what has one of these names from the top or absolute ones in the work tree (`.`, `..` and empty parts taken
    *  off as git does): a folder's own entry (or, `recursive`, what is in it), with a `/` at its end the entries in
    *  it. Beside the top (`.`), not `recursive`, a folder on the way to another is listed by what is in it, as git
@@ -336,6 +340,14 @@ export interface GitLogOptions {
   not?: string | readonly string[] | undefined;
   /** Follow the first parent of a merge alone. Default `false`. */
   firstParent?: boolean | undefined;
+  /** Only commits with at most this many parents, as `--max-parents`: `0`, those with none (the first commits of the
+   *  history, and in a shallow clone the ones it was cut at); `1`, no merges. Each parent counts, with `firstParent`
+   *  too. Below 0, any. Default any. */
+  maxParents?: number | undefined;
+  /** Only commits committed at this time or earlier, in milliseconds since 1970 (as `Date.now()`), as `--before`. git
+   *  dates a commit to the second, and one of the second this time is in is given; the author's date is not looked at.
+   *  Older commits are found behind newer ones too. A time before 1970 is taken as 1970 itself. Default any. */
+  before?: number | undefined;
   /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
    *  Default all. */
   limit?: number | undefined;

@@ -21,15 +21,21 @@ namespace fast_fs_hash {
 
   class GitTreeList : NonCopyable {
    public:
-    /** `recursive`: ls-tree -r; `everything`, else the `names` alone, each from the top, composed as git composes
-     *  them by core.precomposeUnicode (`precompose`); without `recursive`, names beside `everything` have git enter
-     *  the folders on their way. */
+    /** `recursive`: ls-tree -r; `trees`: -t, each folder entered before what is in it; `everything`, else the `names`
+     * alone, each from the top, composed as git composes them by core.precomposeUnicode (`precompose`); without
+     * `recursive`, names beside `everything` have git enter the folders on their way. */
     GitTreeList(
-      GitObjectStore & objects, bool recursive, bool everything, std::vector<std::string> names, bool precompose
+      GitObjectStore & objects,
+      bool recursive,
+      bool trees,
+      bool everything,
+      std::vector<std::string> names,
+      bool precompose
     ) :
       objects_(objects),
       names_(std::move(names)),
       recursive_(recursive),
+      trees_(trees),
       everything_(everything),
       precompose_(precompose) {}
 
@@ -69,6 +75,9 @@ namespace fast_fs_hash {
           if (this->objects_.deeper(this->folders_.size()) || !this->objects_.readParsed(entry.oid, below))
             [[unlikely]] {
             return false;
+          }
+          if (this->trees_) {
+            this->write_(entry, out);
           }
           this->path_ += '/';
           this->enter_(std::move(below), entry.oid, this->recursive_ ? asked.itself : folder.whole);
@@ -133,6 +142,7 @@ namespace fast_fs_hash {
     GitObjectStore & objects_;
     std::vector<std::string> names_;
     bool recursive_;
+    bool trees_;
     bool everything_;
     bool precompose_;
     std::vector<Folder> folders_;

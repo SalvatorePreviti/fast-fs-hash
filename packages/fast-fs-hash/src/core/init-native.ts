@@ -237,6 +237,7 @@ export type NativeGitTree = [
   revision: string,
   recursive: boolean,
   folders: readonly string[] | undefined,
+  trees: boolean,
 ];
 export type NativeGitLog = [
   ...NativeGitHistoryArgs,
@@ -245,6 +246,9 @@ export type NativeGitLog = [
   firstParent: boolean,
   limit: number | undefined,
   message: string | undefined,
+  maxParents: number | undefined,
+  /** Seconds since 1970. */
+  before: number | undefined,
 ];
 
 /** Columnar batch delivered by the watcher (paths are forward-slash absolute).
