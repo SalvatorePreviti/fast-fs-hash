@@ -522,19 +522,22 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
 
   it("are none by a config git refuses", async () => {
     const inRemote = [
-      ...[
-        "url",
-        "pushUrl",
-        "push",
-        "fetch",
-        "vcs",
-        "proxy",
-        "mirror = 2x",
-        "prune = no!",
-        "prune = 08",
-        "fetch = a:b:c?",
-      ],
-      ...["fetch = refs/*:refs/x", "fetch = refs/*", "fetch = ^a:b", "fetch = ^", "push = a:", "push = refs/*:b"],
+      "url",
+      "pushUrl",
+      "push",
+      "fetch",
+      "vcs",
+      "proxy",
+      "mirror = 2x",
+      "prune = no!",
+      "prune = 08",
+      "fetch = a:b:c?",
+      "fetch = refs/*:refs/x",
+      "fetch = refs/*",
+      "fetch = ^a:b",
+      "fetch = ^",
+      "push = a:",
+      "push = refs/*:b",
       "push = x..y",
     ];
     const push = ["[push]\ndefault = none\n", "[push]\ndefault\n"];
