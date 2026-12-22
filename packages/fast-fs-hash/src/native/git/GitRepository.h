@@ -494,8 +494,8 @@ namespace fast_fs_hash {
     };
 
     /** What `slot` holds: as it is where its last look is `since` or newer, else while it `fits` and its reads hold, a
-     *  look too. Else what `read` gives off the lock (from `source`, if any), published by GitReadOrder's rule, or the
-     *  newer read found then where this call takes it. */
+     *  look too where this call takes one unchecked. Else what `read` gives off the lock (from `source`, if any),
+     *  published by GitReadOrder's rule, or the newer read found then where this call takes it. */
     template <typename Part, typename Fits, typename Read>
     std::shared_ptr<const Part> current_(
       Slot<Part> & slot, uint64_t since, const Fits & fits, const Read & read, const GitPlace * source = nullptr

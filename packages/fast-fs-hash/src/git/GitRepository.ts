@@ -368,8 +368,9 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  * Each method answers as the git command it names, started in `root`, or `null` where git would fail or only git can
  * tell, never a guess. Nothing is read before the first call; where the repository is, its config and its ignore rules
  * are kept, and read again once a file they came from moved ({@link GitRepositoryOptions.revalidate}), so any number of
- * calls may follow, at once too. What is kept is shared with the other objects on the repository and lives as long as
- * any of them: a long-lived process answering short requests holds one object rather than makes one for each request.
+ * calls may follow, at once too. What is kept is shared with the other objects on the same `root` and environment, and
+ * lives as long as any of them: a long-lived process answering short requests holds one object rather than makes one
+ * for each request.
  *
  * Each method runs on the native thread pool; its `Sync` twin answers the same and blocks the JS thread.
  *

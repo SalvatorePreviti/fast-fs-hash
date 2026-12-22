@@ -343,6 +343,7 @@ namespace fast_fs_hash {
       } else if (WatchTop * top = this->topOf_(folder, state)) {
         top->rules.readTopAt(state.held, fd, this->call_);
       }
+      state.dropped = state.dropped || (state.held.files != nullptr && state.held.files->failed);  // filled_
     }
 #endif
 

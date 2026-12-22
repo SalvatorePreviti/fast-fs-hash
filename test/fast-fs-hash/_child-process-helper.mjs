@@ -16,8 +16,8 @@ if (process.channel) {
   }
 }
 
-// Opens a cache (its exclusive lock taken), sends { acquired: true }, then waits for a "release" message to close it
-// and send { released: true }; without one it hangs until killed or its parent is gone, the OS releasing the lock.
+// Opens a cache (its lock taken) and sends { acquired, disposed }; on "release" closes it and sends { released: true }.
+// With no message it hangs until killed or its parent is gone, the OS releasing the lock.
 if (args.mode === "lock-and-hang") {
   const cache = new FileHashCache({
     cachePath: args.cachePath,
@@ -53,9 +53,8 @@ if (args.mode === "watch-ref") {
   process.channel.unref(); // the IPC channel would otherwise hold us open and mask the watcher's ref state
 }
 
-// An unref'd watcher with a flush() pending; sends { events } once it resolves.
+// An unref'd watcher whose only pending work is a flush(): the barrier alone must keep us alive.
 if (args.mode === "watch-flush") {
-  // An unref'd watcher whose only pending work is a flush(): the barrier alone must keep us alive.
   const events = [];
   const w = watch({
     paths: args.dir,
@@ -72,9 +71,8 @@ if (args.mode === "watch-flush") {
   void w.flush().then(() => process.send({ events }, () => w.close()));
 }
 
-// A watcher started and flushed once; prints its error codes as JSON.
+// Starts a watcher, flushes once, prints the error codes it reported as JSON and exits.
 if (args.mode === "watch-error-codes") {
-  // Starts a watcher, flushes once, prints the error codes it reported as JSON and exits.
   const codes = [];
   const w = watch({ paths: args.paths ?? args.dir, backend: args.backend, onError: (e) => codes.push(e.code) });
   await w.flush();
@@ -94,10 +92,9 @@ if (args.mode === "watch-close-await") {
   console.log("closed while watching");
 }
 
-// A watcher closed and another started at once on the same files; prints the second's { backend, codes } as JSON.
+// Watcher A closed, then B started on the same files in the same turn, the loop held while B's walk opens them
+// (A's handles cannot finish closing meanwhile); prints B's { backend, codes } as JSON.
 if (args.mode === "watch-close-then-start") {
-  // Watcher A closed, then B started on the same files in the same turn, the loop held while B's walk opens them
-  // (A's handles cannot finish closing meanwhile); prints B's { backend, codes } as JSON.
   const a = watch({ paths: args.dir, backend: args.backend });
   await a.flush();
   void a.close();
@@ -302,9 +299,8 @@ if (args.mode === "watch-limit-tracked") {
   console.log(JSON.stringify({ codes, backend: w.backend, xy: events.filter((e) => / [xy]\.txt$/.test(e)) }));
 }
 
-// A watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
+// Reports ready; on "flush" awaits flush() and replies with the distinct paths delivered and any overflow.
 if (args.mode === "watch-drop") {
-  // Reports ready; on "flush" awaits flush() and replies with the distinct paths delivered and any overflow.
   const paths = new Set();
   let overflow = false;
   const w = watch({
