@@ -15,7 +15,6 @@ import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
-import { askGit } from "./_run-git";
 
 const cases = new GitCases("git-cases-refused", { logs: true });
 const isWindows = process.platform === "win32";
@@ -48,13 +47,16 @@ describe("a repository of another owner", () => {
   }
 
   it("is answered where safe.directory names it, read as git reads it", async () => {
-    const dir = realpathSync.native(cases.repo({ "sub/a": "a" })).replaceAll("\\", "/");
+    const dir = cases.kept(() => {
+      const dir = realpathSync.native(cases.repo({ "sub/a": "a" })).replaceAll("\\", "/");
+      mkdirSync(`${dir}/*`);
+      return dir;
+    });
     const parent = dir.slice(0, dir.lastIndexOf("/"));
     const name = dir.slice(parent.length + 1);
     const upper = `${parent}/${name.toUpperCase()}`;
     symlinkSync(dir, `${cases.dir}/home/link`, "junction");
     writeFileSync(`${cases.dir}/home/more`, `[safe]\ndirectory = ${dir}\n`);
-    mkdirSync(`${dir}/*`);
     const rows: readonly (readonly [text: string, opens: boolean])[] = [
       ["", false],
       [`directory = ${dir}`, true],
@@ -111,12 +113,15 @@ describe("a repository of another owner", () => {
   });
 
   it("is judged by the system's and the user's config and the environment's, never by its own", async () => {
-    const dir = realpathSync.native(cases.repo({ a: "a" })).replaceAll("\\", "/");
+    const dir = cases.kept(() => {
+      const dir = realpathSync.native(cases.repo({ a: "a" })).replaceAll("\\", "/");
+      cases.git(dir, "config", "safe.directory", "*");
+      return dir;
+    });
     configured("");
     const system = `${cases.dir}/home/system`;
     writeFileSync(system, `[safe]\ndirectory = ${dir}\n`);
     const counted = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory" };
-    cases.git(dir, "config", "safe.directory", "*");
     await expectOpened(dir, other, false, "its own config");
     await expectOpened(dir, { ...other, ...counted, GIT_CONFIG_VALUE_0: dir }, true, "GIT_CONFIG_COUNT");
     await expectOpened(dir, { ...other, GIT_CONFIG_PARAMETERS: `'safe.directory=${dir}'` }, true, "git -c");
@@ -154,14 +159,17 @@ describe("a repository of another owner", () => {
   });
 
   it.skipIf(isWindows)("is the user's through as many links to its git directory as git follows", async () => {
-    const dir = realpathSync.native(cases.repo({ a: "a" }));
-    renameSync(`${dir}/.git`, `${dir}-git`);
-    mkdirSync(`${dir}-links`);
-    for (let i = 1; i <= 34; ++i) {
-      symlinkSync(i === 1 ? `${dir}-git` : String(i - 1), `${dir}-links/${i}`);
-    }
     for (const count of [33, 34]) {
-      writeFileSync(`${dir}/.git`, `gitdir: ${dir}-links/${count}\n`);
+      const dir = cases.kept(() => {
+        const dir = realpathSync.native(cases.repo({ a: "a" }));
+        renameSync(`${dir}/.git`, `${dir}-git`);
+        mkdirSync(`${dir}-links`);
+        for (let i = 1; i <= 34; ++i) {
+          symlinkSync(i === 1 ? `${dir}-git` : String(i - 1), `${dir}-links/${i}`);
+        }
+        writeFileSync(`${dir}/.git`, `gitdir: ${dir}-links/${count}\n`);
+        return dir;
+      });
       // git opens the path as written first: macOS follows 32 links there
       await expectOpened(dir, cases.env, count === 33 && process.platform !== "darwin", `${count} links`);
     }
@@ -213,8 +221,8 @@ describe("a repository of another owner", () => {
   });
 
   it("is judged again by a kept GitRepository once the user's config or a link it names moves", () => {
-    const dir = cases.repo({ a: "a" });
-    const aside = cases.repo({ a: "a" });
+    const dir = cases.keptRepo({ a: "a" });
+    const aside = cases.keptRepo({ a: "a" });
     const link = `${cases.dir}/home/moving`;
     symlinkSync(dir, link, "junction");
     const repository = cases.repository(dir, configured("[safe]\ndirectory = ~/moving\n"));
@@ -417,12 +425,14 @@ describe("a config value git refuses", () => {
   /** The names of the questions git fails on, and those GitRepository gives no answer to, of `asked`. */
   async function refused(dir: string, asked: readonly string[] = ALL, env: Env = cases.env): Promise<string[][]> {
     const repository = cases.repository(dir, env);
-    const said = await Promise.all(
-      asked.map(async (name) => {
-        const [git, , input, also] = QUESTIONS[name];
-        const answer = await cases.ask(dir, git, env, input);
-        return also && answer !== null ? cases.ask(dir, also, env) : answer;
-      }),
+    const said = await cases.keepAnswers(() =>
+      Promise.all(
+        asked.map(async (name) => {
+          const [git, , input, also] = QUESTIONS[name];
+          const answer = await cases.ask(dir, git, env, input);
+          return also && answer !== null ? cases.ask(dir, also, env) : answer;
+        }),
+      ),
     );
     const none = (answer: unknown) =>
       answer === null || answer === "unknown" || (Array.isArray(answer) && (answer[0] ?? null) === null);
@@ -432,12 +442,19 @@ describe("a config value git refuses", () => {
     ];
   }
 
-  /** A repository with two commits, and how to write its config: its own lines, then `text`. */
+  /** A repository with two commits. */
+  const committed = (): string =>
+    cases.shared("two commits", () => {
+      const dir = cases.repo({ a: "a\n", ".gitattributes": "* k\n", ".gitignore": "*.o\n" });
+      cases.commit(dir);
+      cases.puts(dir, { a: "b\n" });
+      cases.commit(dir);
+      return dir;
+    });
+
+  /** A copy of {@link committed}, and how to write its config: its own lines, then `text`. */
   function configured(): [dir: string, write: (text: string) => void] {
-    const dir = cases.repo({ a: "a\n", ".gitattributes": "* k\n", ".gitignore": "*.o\n" });
-    cases.commit(dir);
-    cases.puts(dir, { a: "b\n" });
-    cases.commit(dir);
+    const dir = cases.copied(committed());
     const own = readFileSync(`${dir}/.git/config`, "utf8");
     return [dir, (text) => writeFileSync(`${dir}/.git/config`, own + text)];
   }
@@ -735,7 +752,7 @@ describe("a config value git refuses", () => {
 
   it("of the user's ends a branch's upstream, and no name read without it", async () => {
     const { dir, id } = cases.kept(() => {
-      const [dir] = configured();
+      const dir = committed();
       cases.git(dir, "branch", "up");
       cases.git(dir, "branch", "-q", "--set-upstream-to=up");
       const id = cases.git(dir, "rev-parse", "HEAD").trim();
@@ -749,7 +766,7 @@ describe("a config value git refuses", () => {
 
   it("of the user's ends what reads the whole config anyway: named folders of a tree on macOS, work trees ordered by core.ignoreCase", async () => {
     const dir = cases.kept(() => {
-      const [dir] = configured();
+      const dir = committed();
       cases.git(dir, "worktree", "add", "-q", `${dir}-B`);
       cases.git(dir, "worktree", "add", "-q", `${dir}-a`); // its name sorts before -B but by bytes
       return dir;
@@ -770,9 +787,14 @@ describe("a config value git refuses", () => {
   });
 
   it("of a nested repository ends no answer about the paths in it", async () => {
-    const [dir] = configured();
-    cases.git(dir, "init", "-q", "nested");
-    cases.puts(dir, { "nested/.gitignore": "*.o\n" });
+    const dir = cases.copied(
+      cases.kept(() => {
+        const dir = committed();
+        cases.git(dir, "init", "-q", "nested");
+        cases.puts(dir, { "nested/.gitignore": "*.o\n" });
+        return dir;
+      }),
+    );
     const own = readFileSync(`${dir}/nested/.git/config`, "utf8");
     const ignored = () => cases.repository(dir).isIgnoredSync([`${dir}/nested/x.o`]);
     const nobody = "~no-user-of-this-name/x";
@@ -785,14 +807,15 @@ describe("a config value git refuses", () => {
       ["core.excludesFile", nobody],
     ] as const) {
       writeFileSync(`${dir}/nested/.git/config`, own + entry(key, value));
-      expect(await cases.ask(dir, ["check-ignore", "--no-index", "nested/x.o"]), key).not.toBeNull();
+      const said = await cases.keepAnswers(() => cases.ask(dir, ["check-ignore", "--no-index", "nested/x.o"]));
+      expect(said, key).not.toBeNull();
       expect(ignored(), key).toEqual([true]);
     }
   });
 
   it("counts in a boolean of the environment too, where git asks for it", async () => {
     const dir = cases.kept(() => {
-      const [dir] = configured();
+      const dir = committed();
       cases.puts(dir, { a: "c\n" });
       return dir;
     });
@@ -850,8 +873,7 @@ describe("a damaged file", () => {
       ["a k=1\n\0b k=2\nb k=3\n", "1 unspecified"],
       [`${mark}a k=1\nb k=2\r\n`, "unspecified 2"],
     ] as const) {
-      const dir = cases.repo({ ".gitattributes": text, a: "", b: "" });
-      rmSync(`${dir}/.gitattributes`);
+      const dir = cases.keptRepo({ ".gitattributes": text, a: "", b: "" }, (dir) => rmSync(`${dir}/.gitattributes`));
       const states = await cases.expectAttributes(dir, ["a", "b"]);
       expect(Object.values(states).join(" "), JSON.stringify(text)).toBe(says);
     }
@@ -859,17 +881,18 @@ describe("a damaged file", () => {
 
   it("of rules is left out from 100 MiB on, and ends what reads it where it is no .gitignore", async () => {
     const LIMIT = 100 * 1024 * 1024;
-    const dir = cases.repo({ ".gitattributes": "a k=index\n", tracked: "" });
-    cases.puts(dir, { a: "", b: "", ".git/info/exclude": "" });
+    const kept = cases.keptRepo({ ".gitattributes": "a k=index\n", tracked: "" }, (dir) =>
+      cases.puts(dir, { a: "", b: "", ".git/info/exclude": "", ".gitignore": "" }),
+    );
+    const dir = cases.copied(kept);
     const sized = async (name: string, text: string, size: number) => {
       const whole = readFileSync(`${dir}/${name}`);
       writeFileSync(`${dir}/${name}`, text);
       truncateSync(`${dir}/${name}`, size); // NULs, which take no place on a disk
-      const says = await placed(dir, ["a", "b"]);
+      const says = await cases.keepAnswers(() => placed(dir, ["a", "b"]));
       writeFileSync(`${dir}/${name}`, whole);
       return says;
     };
-    writeFileSync(`${dir}/.gitignore`, "");
     expect(await sized(".gitignore", "a\n", LIMIT - 1)).toEqual([
       "a true index ignored",
       "b false unspecified untracked",
@@ -892,13 +915,14 @@ describe("a damaged file", () => {
   /** Expects git's answer of each ref alone and of each list, and gives whether git has one: 1 or 0 of a name, how many
    *  of a list, - where it fails. */
   async function asked(dir: string, names: readonly string[], prefixes: readonly string[], title: string) {
-    const ids = await Promise.all(
-      names.map(async (name) => {
-        const said = await cases.ask(dir, ["rev-parse", "--verify", "-q", "--end-of-options", name]);
-        return said?.toString().trim() || null;
-      }),
-    );
-    const lists = await Promise.all(prefixes.map((prefix) => cases.refList(dir, prefix)));
+    const idOf = async (name: string) => {
+      const said = await cases.ask(dir, ["rev-parse", "--verify", "-q", "--end-of-options", name]);
+      return said?.toString().trim() || null;
+    };
+    const [ids, lists] = await cases.keepAnswers(async () => [
+      await Promise.all(names.map(idOf)),
+      await Promise.all(prefixes.map((prefix) => cases.refList(dir, prefix))),
+    ]);
     const ours = names.map((name) => cases.repository(dir).resolveSync([name])?.[0] ?? null);
     const listed = prefixes.map((prefix) => cases.repository(dir).refListSync({ prefix }));
     expect([ours, listed], title).toEqual([ids, lists]);
@@ -906,10 +930,14 @@ describe("a damaged file", () => {
   }
 
   it("of packed refs fails what meets the damage, and nothing else", async () => {
-    const dir = cases.init();
-    const id = cases.commit(dir);
-    cases.git(dir, "checkout", "-q", "--detach");
-    rmSync(`${dir}/.git/refs/heads/main`);
+    const kept = cases.kept(() => {
+      const dir = cases.init();
+      const id = cases.commit(dir);
+      cases.git(dir, "checkout", "-q", "--detach");
+      rmSync(`${dir}/.git/refs/heads/main`);
+      return { dir, id };
+    });
+    const { dir, id } = cases.copied(kept);
     const sorted = "# pack-refs with: peeled fully-peeled sorted ";
     const [a, b, t] = [`${id} refs/heads/a`, `${id} refs/heads/b`, `${id} refs/tags/t`];
     const peeled = `^${id}`;
@@ -950,12 +978,16 @@ describe("a damaged file", () => {
   });
 
   it("where a packed ref's folder should be hides the ref from its name, not from the list", async () => {
-    const dir = cases.init();
-    const id = cases.commit(dir);
-    cases.git(dir, "branch", "a/b/c");
-    cases.git(dir, "branch", "d");
-    cases.git(dir, "pack-refs", "--all");
-    rmSync(`${dir}/.git/refs/heads`, { recursive: true });
+    const kept = cases.kept(() => {
+      const dir = cases.init();
+      const id = cases.commit(dir);
+      cases.git(dir, "branch", "a/b/c");
+      cases.git(dir, "branch", "d");
+      cases.git(dir, "pack-refs", "--all");
+      rmSync(`${dir}/.git/refs/heads`, { recursive: true });
+      return { dir, id };
+    });
+    const { dir, id } = cases.copied(kept);
     const names = ["refs/heads/a/b/c", "a/b/c", "refs/heads/d", "refs/heads/a"];
     const prefixes = ["refs/heads/", "refs/heads/a/b/c", "refs/heads/d", "refs/heads/a", "refs/heads/a/b/"];
     expect(await asked(dir, names, prefixes, "no folder")).toBe("1110 31111");
@@ -979,12 +1011,16 @@ describe("a damaged file", () => {
   });
 
   it.skipIf(isWindows)("that is a link to a name is read by that name, and listed as its folder lists it", async () => {
-    const dir = cases.init();
-    cases.commit(dir);
-    cases.git(dir, "branch", "a");
-    cases.commit(dir);
-    cases.git(dir, "pack-refs", "--all");
-    mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
+    const kept = cases.kept(() => {
+      const dir = cases.init();
+      cases.commit(dir);
+      cases.git(dir, "branch", "a");
+      cases.commit(dir);
+      cases.git(dir, "pack-refs", "--all");
+      mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
+      return dir;
+    });
+    const dir = cases.copied(kept);
     const names = ["refs/heads/a", "refs/heads/b"];
     const prefixes = ["refs/heads/", "refs/heads/a", "refs/heads/b", "refs/heads/a/"];
     for (const [to, said] of [
@@ -1012,8 +1048,12 @@ describe("a damaged file", () => {
   });
 
   it.runIf(gitIs(52))("of reftables has each name end its line", async () => {
-    const dir = cases.init("--ref-format=reftable");
-    cases.commit(dir);
+    const kept = cases.kept(() => {
+      const dir = cases.init("--ref-format=reftable");
+      cases.commit(dir);
+      return dir;
+    });
+    const dir = cases.copied(kept);
     const list = `${dir}/.git/reftable/tables.list`;
     const text = readFileSync(list, "utf8");
     expect(await asked(dir, ["refs/heads/main"], ["refs/"], "whole")).toBe("1 1");
@@ -1039,13 +1079,15 @@ describe("core.maxTreeDepth", () => {
   };
 
   it("counts from every home git reads it in, but the user's for tree(), as the repository's files alone are read", async () => {
-    const dir = cases.repo({ a: "a\n", "d/e/f": "1\n" });
-    cases.puts(dir, { "d/e/f": "2\n" });
-    cases.commit(dir);
-    cases.puts(dir, { "d/e/f": "3\n" });
-    cases.git(dir, "add", "d/e/f");
+    const kept = cases.keptRepo({ a: "a\n", "d/e/f": "1\n" }, (dir) => {
+      cases.puts(dir, { "d/e/f": "2\n" });
+      cases.commit(dir);
+      cases.puts(dir, { "d/e/f": "3\n" });
+      cases.git(dir, "add", "d/e/f");
+    });
+    const dir = cases.copied(kept);
     const own = readFileSync(`${dir}/.git/config`, "utf8");
-    const limit = `${cases.dir}/depth-config`;
+    const limit = `${cases.dir}/home/depth-config`; // in the home, whose files are a part of each question kept
     const homes: Readonly<Record<string, (depth: string) => Env>> = {
       "the repository's": (depth) => {
         writeFileSync(`${dir}/.git/config`, `${own}[core]\nmaxTreeDepth = ${depth}\n`);
@@ -1093,8 +1135,12 @@ describe("core.maxTreeDepth", () => {
       for (const depth of ["-1", "0", "1", "2"]) {
         const env = set(depth);
         const repository = cases.repository(dir, env);
-        for (const [name, [args, ours]] of Object.entries(WALKS)) {
-          const fails = (await askGit(dir, args, { env: { ...env, GIT_OPTIONAL_LOCKS: "0" } })).code !== 0;
+        const walks = Object.entries(WALKS);
+        const ends = await cases.keepAnswers(async () =>
+          walks.map(([, [args]]) => cases.askSync(dir, args, env).code !== 0),
+        );
+        for (const [i, [name, [, ours]]] of walks.entries()) {
+          const fails = ends[i]!;
           // What reads the repository's own files alone does not see the user's (README, "Of the config")
           const unseen =
             ["the user's", "the system's", "an include of the repository's"].includes(home) && name.startsWith("tree");
