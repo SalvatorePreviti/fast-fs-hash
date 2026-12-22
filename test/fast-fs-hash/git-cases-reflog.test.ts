@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
@@ -351,18 +351,22 @@ describe("a reflog's file", () => {
       good(5).slice(0, 60),
       good(5).replaceAll("\n", "\r"),
     ];
-    for (const bad of damaged) {
-      for (const text of [
-        good(0) + good(1) + bad,
-        good(0) + bad + good(1),
-        bad + good(0) + good(1),
-        bad,
-        good(0).replace(/\n$/, "") + bad,
-      ]) {
-        putLog(dir, "refs/heads/main", text);
-        await expectRevisions(dir, asked(4));
-      }
-    }
+    await Promise.all(
+      damaged.map(async (bad, i) => {
+        const own = `${dir}-${i}`; // as git is asked of them all at once
+        cpSync(dir, own, { recursive: true });
+        for (const text of [
+          good(0) + good(1) + bad,
+          good(0) + bad + good(1),
+          bad + good(0) + good(1),
+          bad,
+          good(0).replace(/\n$/, "") + bad,
+        ]) {
+          putLog(own, "refs/heads/main", text);
+          await expectRevisions(own, asked(4));
+        }
+      }),
+    );
     // an entry of a time git cannot print, where the one after it goes on from it: git has nothing to warn of
     putLog(dir, "refs/heads/main", good(0) + good(1).replace(String(START + 1) + " +0000", "5399 -0130") + good(2));
     expect((await expectRevisions(dir, asked(4)))[1]).toBe(idOf(1, FILES));

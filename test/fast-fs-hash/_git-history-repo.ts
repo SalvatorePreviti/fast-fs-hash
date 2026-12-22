@@ -1,6 +1,6 @@
 /** Repositories with generated histories, and what the real git answers about them. */
 
-import { cpSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { GitRepository } from "fast-fs-hash";
@@ -92,15 +92,17 @@ export class Git {
     return this.run(dir, args, content).toString().trim();
   }
 
-  /** The commits of `history`, each on a branch `b<number>` and with a file of its own content. */
+  /** The commits of `history`, each on a branch `b<number>` and with a file of its own content. The branches but the
+   *  last are packed: a file for each would be most of what a history writes. */
   public import(dir: string, parents: readonly (readonly number[])[], times: readonly number[]): History {
     const marks = join(dir, ".git", "marks");
+    const last = `refs/heads/b${parents.length - 1}`;
     const input = parents.map((of, i) => {
       const [first, ...others] = of;
       const from = first === undefined ? "" : `from :${first + 1}\n`;
       const merges = others.map((other) => `merge :${other + 1}\n`).join("");
       const message = `commit ${i}\n\nword${i % 10} of ${i}\n`;
-      const head = `commit refs/heads/b${i}\nmark :${i + 1}\ncommitter t <t@t> ${times[i]} +0000\n`;
+      const head = `reset ${last}\ncommit ${last}\nmark :${i + 1}\ncommitter t <t@t> ${times[i]} +0000\n`;
       return `${head}data ${message.length}\n${message}${from}${merges}M 100644 inline f${i % 7}\ndata <<.\n${i}\n.\n\n`;
     });
     this.run(dir, ["fast-import", "--quiet", `--export-marks=${marks}`], input.join(""));
@@ -108,6 +110,16 @@ export class Git {
     for (const line of readFileSync(marks, "latin1").trim().split("\n")) {
       const [mark, id] = line.split(" ");
       ids[Number(mark!.slice(1)) - 1] = id!;
+    }
+    const others = ids.slice(0, -1).map((id, i) => ({ id, name: `refs/heads/b${i}` }));
+    if (existsSync(join(dir, ".git", "reftable"))) {
+      this.run(dir, ["update-ref", "--stdin"], others.map(({ id, name }) => `create ${name} ${id}\n`).join(""));
+    } else {
+      const packed = others.sort((a, b) => (a.name < b.name ? -1 : 1)).map(({ id, name }) => `${id} ${name}\n`);
+      writeFileSync(
+        join(dir, ".git", "packed-refs"),
+        `# pack-refs with: peeled fully-peeled sorted \n${packed.join("")}`,
+      );
     }
     return { ids, parents, times };
   }

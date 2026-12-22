@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type {
@@ -80,6 +80,9 @@ const literals = (folders: readonly string[] | undefined): string[] =>
 const askedArgs = (folders: readonly string[] | undefined, pathspecs: readonly string[] | undefined): string[] =>
   pathspecs === undefined ? literals(folders) : ["--", ...pathspecs];
 
+/** `text` as git fast-import reads it. */
+const dataOf = (text: string | Buffer): (string | Buffer)[] => [`data ${Buffer.byteLength(text)}\n`, text, "\n"];
+
 export const namesOf = (listed: Buffer): string[] => listed.toString().split("\0").slice(0, -1);
 
 /** The entries of git status before those of files not tracked, a rename's being two. */
@@ -116,6 +119,8 @@ export class GitCases {
   /** The last git {@link ask} gave null for: its arguments, its exit code and what it said. */
   public failure = "";
   #made = 0;
+  /** Index copies no git reads now, each with its lock: written again rather than made anew. */
+  readonly #copies: string[] = [];
 
   public constructor(name: string) {
     const dir = tmpRoot(name).replaceAll("\\", "/");
@@ -199,16 +204,34 @@ export class GitCases {
     return this.gitIn(dir, text, "hash-object", "-w", "--no-filters", "--stdin");
   }
 
+  /** Stores `texts` as blobs in one pack, no file for each, or `loose`, and gives their ids. */
+  public blobs(dir: string, texts: readonly (string | Buffer)[], loose = false): string[] {
+    const parts = texts.flatMap((text, i) => [`blob\nmark :${i + 1}\n`, ...dataOf(text), `get-mark :${i + 1}\n`]);
+    return this.#imported(dir, parts, loose ? texts.length + 1 : 0);
+  }
+
+  /** Commits each of `states`, a work tree's files, in one pack and none of them on disk; the commits' ids. */
+  public trees(dir: string, states: readonly Readonly<Record<string, string | Buffer>>[]): string[] {
+    const parts = states.flatMap((files, i) => [
+      `commit refs/heads/trees\nmark :${i + 1}\ncommitter a <a@b.c> 1700000000 +0000\ndata 0\ndeleteall\n`,
+      ...Object.entries(files).flatMap(([name, text]) => [`M 100644 inline ${name}\n`, ...dataOf(text)]),
+      `\nget-mark :${i + 1}\n`,
+    ]);
+    return this.#imported(dir, parts);
+  }
+
+  #imported(dir: string, parts: readonly (string | Buffer)[], unpackLimit = 0): string[] {
+    const input = Buffer.concat(parts.map((part) => Buffer.from(part)));
+    return this.gitIn(dir, input, "-c", `fastimport.unpackLimit=${unpackLimit}`, "fast-import", "--quiet").split("\n");
+  }
+
   /** Puts `rows` on disk and in the index, with no stat git could trust, and commits the index. */
   public stage(
     dir: string,
     rows: readonly (readonly [name: string, indexed: string | Buffer, onDisk: string | Buffer])[],
   ): void {
     const texts = [...new Set(rows.map((row) => row[1]))];
-    const held = `${this.dir}/blobs`;
-    this.puts(held, Object.fromEntries(texts.map((text, i) => [String(i), text])));
-    const ids = this.git(dir, "hash-object", "-w", "--no-filters", ...texts.map((_, i) => `${held}/${i}`)).split("\n");
-    rmSync(held, { recursive: true });
+    const ids = this.blobs(dir, texts);
     const idOf = new Map(texts.map((text, i) => [text, ids[i]]));
     const info = rows.map(([name, indexed]) => `100644 ${idOf.get(indexed)}\t${name}\0`);
     this.gitIn(dir, info.join(""), "update-index", "-z", "--index-info");
@@ -440,8 +463,15 @@ export class GitCases {
     { root = dir, env = this.env }: Asked,
   ): Promise<string | null> {
     // From a copy of the index, locked: else git diff, its answer given, refreshes it, which may fail at a filter
-    const own = options.to === undefined ? await this.#copied(dir, env, options.untracked === true) : env;
-    return (await this.ask(root, diffArgs(options, flags), own))?.toString("latin1") ?? null;
+    if (options.to !== undefined) {
+      return (await this.ask(root, diffArgs(options, flags), env))?.toString("latin1") ?? null;
+    }
+    const copy = await this.#copied(dir, env, options.untracked === true);
+    const printed = await this.ask(root, diffArgs(options, flags), { ...env, GIT_INDEX_FILE: copy });
+    if (existsSync(copy)) {
+      this.#copies.push(copy);
+    }
+    return printed?.toString("latin1") ?? null;
   }
 
   /** The git directory of `dir`, asked of git where it is neither `dir` nor a folder in it. */
@@ -452,25 +482,29 @@ export class GitCases {
       : (await this.ask(dir, ["rev-parse", "--absolute-git-dir"]))!.toString().trimEnd();
   }
 
-  /** `env` with a copy of the index of `dir`, its `untracked` files in it by `git add --intent-to-add`. */
-  async #copied(dir: string, env: Env, untracked: boolean): Promise<Env> {
-    const copy = `${this.dir}/index-${this.#made++}`;
-    const own = { ...env, GIT_INDEX_FILE: copy };
+  /** A locked copy of the index of `dir`, its `untracked` files in it by `git add --intent-to-add`. */
+  async #copied(dir: string, env: Env, untracked: boolean): Promise<string> {
     const index = `${await this.#gitDir(dir)}/index`;
-    if (existsSync(index)) {
-      cpSync(index, copy, { preserveTimestamps: true }); // the files as new as the index are told by its time
+    const indexed = existsSync(index);
+    const copy = (indexed ? this.#copies.pop() : undefined) ?? `${this.dir}/index-${this.#made++}`;
+    const own = { ...env, GIT_INDEX_FILE: copy };
+    if (indexed) {
+      const { atime, mtime } = statSync(index);
+      writeFileSync(copy, readFileSync(index));
+      utimesSync(copy, atime, mtime); // the files as new as the index are told by its time
     }
     const names = untracked
       ? (await this.ask(dir, ["ls-files", "-z", "--others", "--exclude-standard"], own))!.toString()
       : "";
     if (names !== "") {
+      rmSync(`${copy}.lock`, { force: true });
       const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add"];
       const literal = Object.fromEntries(Object.entries(own).filter(([key]) => !key.endsWith("_PATHSPECS")));
       const added = await this.ask(dir, [...add, "--pathspec-from-file=-", "--pathspec-file-nul"], literal, names);
       expect(added, "git add --intent-to-add").not.toBeNull();
     }
     writeFileSync(`${copy}.lock`, "");
-    return own;
+    return copy;
   }
 
   /** Expects git's list of the changes the options ask for, and gives git's. */
@@ -695,28 +729,32 @@ export class GitCases {
   }
 
   /** The id git rev-parse gives each of `revisions`, null where it fails: one git answers for all up to the first it
-   *  fails at, the next for those after it, and a revision {@link ALONE} is asked by itself. */
+   *  fails at, two at once for the halves of those after it, and a revision {@link ALONE} is asked by itself. */
   async #resolved(root: string, revisions: readonly string[], env: Env): Promise<(string | null)[]> {
     const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
     const ids = new Map<string, string | null>();
-    const together = new Set(revisions.filter((revision) => !ALONE.test(revision)));
     const alone = async (revision: string) => {
       const said = await this.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
       ids.set(revision, said?.toString().match(/^[0-9a-f]{40,64}$/m)?.[0] ?? null);
     };
-    const asks = revisions.filter((revision) => ALONE.test(revision)).map(alone);
-    for (let left = [...together]; left.length > 0; left = left.filter((revision) => !ids.has(revision))) {
-      const { code, out } = await askGit(root, ["rev-parse", "-q", ...left, "--"], { env: own });
+    const together = async (asked: readonly string[]): Promise<void> => {
+      if (asked.length === 0) {
+        return;
+      }
+      const { code, out } = await askGit(root, ["rev-parse", "-q", ...asked, "--"], { env: own });
       const lines = out.toString().split("\n").slice(0, -1);
-      const told = code === 0 ? left.length : lines.length;
-      for (const [i, revision] of left.slice(0, told).entries()) {
+      const told = code === 0 ? asked.length : lines.length;
+      for (const [i, revision] of asked.slice(0, told).entries()) {
         ids.set(revision, lines[i]!);
       }
       if (code !== 0) {
-        ids.set(left[told]!, null);
+        ids.set(asked[told]!, null);
+        const half = (told + 1 + asked.length) >> 1;
+        await Promise.all([together(asked.slice(told + 1, half)), together(asked.slice(half))]);
       }
-    }
-    await Promise.all(asks);
+    };
+    const joint = new Set(revisions.filter((revision) => !ALONE.test(revision)));
+    await Promise.all([together([...joint]), ...revisions.filter((revision) => ALONE.test(revision)).map(alone)]);
     return revisions.map((revision) => ids.get(revision)!);
   }
 

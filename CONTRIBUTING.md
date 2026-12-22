@@ -39,6 +39,11 @@ npm run test:watch
 npm run bench:ffh          # benchmarks: they take minutes, and write test/tmp/bench-fast-fs-hash.json, which the README generator reads back
 ```
 
+The rows of a `git-*.test.ts` file run in up to eight processes at once, one a core, as they wait for git (in watch
+mode, in one). Each share is listed as `<file>?rows=<share>of<shares>`; to run one again, give that name in quotes. A row
+must not read what another row made. What a file makes outside its rows is made in each process, so a fixture of many
+files goes in a `beforeAll` of its `describe`, whose rows then run in one process.
+
 ## Lint, format and types
 
 ```bash
