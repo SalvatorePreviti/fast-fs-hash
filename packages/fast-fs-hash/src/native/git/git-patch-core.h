@@ -100,12 +100,14 @@ namespace fast_fs_hash {
     std::string_view text;  // empty for a binary one
   };
 
-  /** Memory for a piece of a patch, that of a large one given back to the system when freed. macOS' malloc keeps it: a
-   *  patch of 425 MB in 8 pieces peaked at 1,400 MB joined, and does at 1,040 MB. Null where there is none. */
+  /** The size a piece of a patch is mapped from. */
+  inline constexpr size_t GIT_LARGE_PIECE = size_t{1} << 20;
+
+  /** Memory for a piece of a patch, that of a large one given back to the system when freed, where macOS' malloc keeps
+   *  it. Null where there is none. */
   inline std::shared_ptr<uint8_t> git_new_piece_(size_t size) {
 #ifndef _WIN32
-    static constexpr size_t LARGE = size_t{1} << 20;
-    if (size >= LARGE) {
+    if (size >= GIT_LARGE_PIECE) {
       void * const at = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
       if (at == MAP_FAILED) {
         return nullptr;
@@ -120,8 +122,25 @@ namespace fast_fs_hash {
 
   /** Some of a patch. */
   struct GitPatchText {
-    std::shared_ptr<uint8_t> bytes;
+    std::shared_ptr<uint8_t> bytes;  // git_new_piece_'s
     size_t size = 0;
+
+    /** Appends it to `out`, its memory given back as it is read: a large text is not there twice. */
+    void moveTo(std::string & out) {
+      size_t at = 0;
+      const auto append = [&](size_t count) {
+        out.append(reinterpret_cast<const char *>(this->bytes.get()) + at, count);
+      };
+#ifndef _WIN32
+      for (; this->size - at >= GIT_LARGE_PIECE; at += GIT_LARGE_PIECE) {
+        append(GIT_LARGE_PIECE);
+        // mapped anew, not unmapped: another thread's memory may come where nothing is
+        ::mmap(this->bytes.get() + at, GIT_LARGE_PIECE, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+      }
+#endif
+      append(this->size - at);
+      *this = GitPatchText();
+    }
   };
 
   /** Writes changes one at a time, and keeps its memory between them. */

@@ -30,11 +30,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -565,6 +567,12 @@ namespace fast_fs_hash {
         this->bases_->share();
       }
       std::ranges::sort(this->items_, {}, &Item::weight);  // the largest last, which a crew takes first
+      uint64_t weight = 0;
+      for (const Item & item : this->items_) {
+        weight += item.weight;
+      }
+      this->tight_ = pool != nullptr && weight > this->room_;
+      this->last_ = static_cast<uint32_t>(this->items_.size());
       if (pool == nullptr) {
         for (uint32_t i = static_cast<uint32_t>(this->items_.size()); i-- > 0;) {
           this->visit({.item = i}, 0);
@@ -586,8 +594,14 @@ namespace fast_fs_hash {
           tasks[i].item = i;
         }
         this->crew_->push(tasks);
-      } else if (!this->failed_.load(std::memory_order_relaxed) && !this->count_(this->items_[task.item], thread)) {
-        this->failed_.store(true, std::memory_order_relaxed);
+      } else if (!this->failed_.load(std::memory_order_relaxed)) {
+        Item & item = this->items_[this->tight_ ? this->take_() : task.item];
+        if (!this->count_(item, thread)) {
+          this->failed_.store(true, std::memory_order_relaxed);
+        }
+        if (this->tight_ && !this->small_(item)) {
+          this->leave_(item, thread);
+        }
       }
     }
 
@@ -602,6 +616,39 @@ namespace fast_fs_hash {
       GitSizedObject from;  // as far as finding its size read it, while within GIT_LIMIT_DIFF_HELD
       GitSizedObject to;
     };
+
+    bool small_(const Item & item) const noexcept { return item.weight <= this->room_ / 16; }
+
+    /** Where not all have room at once, the change a thread counts next: the largest left, if it is small, has room or
+     *  no other that is not small is counted; else the smallest, if it is small. Waits where there is neither. */
+    uint32_t take_() {
+      std::unique_lock lock(this->places_);
+      for (;;) {
+        const Item & largest = this->items_[this->last_ - 1];
+        const bool small = this->small_(largest);
+        if (small || this->taken_ == 0 || this->taken_ + largest.weight <= this->room_) {
+          this->taken_ += small ? 0 : largest.weight;
+          return --this->last_;
+        }
+        if (this->small_(this->items_[this->first_])) {
+          return this->first_++;
+        }
+        this->left_.wait(lock);
+      }
+    }
+
+    /** Gives back `item`'s room, and first the memory `thread` counted its lines in, which takes more than it. */
+    void leave_(const Item & item, int thread) {
+      std::destroy_at(&this->lines_[thread]);
+      std::construct_at(&this->lines_[thread]);
+      std::destroy_at(&this->printers_[thread]);
+      std::construct_at(&this->printers_[thread]);
+      {
+        const std::scoped_lock lock(this->places_);
+        this->taken_ -= item.weight;
+      }
+      this->left_.notify_all();
+    }
 
     /** Whether the side's bytes come from an object. */
     static bool stored_(const GitDiffRecord & record, bool to) noexcept {
@@ -940,6 +987,13 @@ namespace fast_fs_hash {
     std::array<GitLineDiff, Crew::THREADS> lines_;  // a thread's
     std::array<GitPatchPrinter, Crew::THREADS> printers_;  // a thread's
     Crew * crew_ = nullptr;
+    const uint64_t room_ = git_limit_(GIT_LIMIT_DIFF_ROOM);
+    bool tight_ = false;  // the changes weigh more than room_, and take_ says which is next
+    std::mutex places_;  // all below to left_
+    uint32_t first_ = 0;  // items_[first_, last_) are not taken
+    uint32_t last_ = 0;
+    uint64_t taken_ = 0;  // the weights counted now, of those not small
+    std::condition_variable left_;
     GitDamage * const damage_ = git_damage_;  // the call's, from the thread that made it
     std::atomic<bool> failed_{false};
   };
@@ -1153,7 +1207,7 @@ namespace fast_fs_hash {
          .run());
   }
 
-  /** The `patch` of the changes `listed` into `out`, in that order, each piece freed once it is there: room reserved
+  /** The `patch` of the changes `listed` into `out`, in that order, each piece freed as it is read: room reserved
    *  takes memory only where it is written, so they are not held twice. False where there is no memory. */
   inline bool git_diff_join_(
     const GitDiffRecords & changes,
@@ -1180,9 +1234,8 @@ namespace fast_fs_hash {
       }
       for (GitPatchText & text : patch[i]) {
         if (text.size != 0) {
-          out.append(reinterpret_cast<const char *>(text.bytes.get()), text.size);
+          text.moveTo(out);
         }
-        text = GitPatchText();
       }
     }
     return true;
