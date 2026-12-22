@@ -237,6 +237,7 @@ export type NativeGitTree = [
   revision: string,
   recursive: boolean,
   folders: readonly string[] | undefined,
+  trees: boolean,
 ];
 export type NativeGitLog = [
   ...NativeGitHistoryArgs,

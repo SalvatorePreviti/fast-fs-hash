@@ -313,6 +313,10 @@ export interface GitObject {
 export interface GitTreeOptions {
   /** The files and submodules of every folder below, in place of the folders. Default `false`. */
   recursive?: boolean | undefined;
+  /** With `recursive`, the folders too, as `git ls-tree -r -t`: each one's own entry (mode `040000`, type `tree`) just
+   *  before what is in it, the tree asked itself left out. With `folders`, `recursive` or not, also each folder entered
+   *  on the way to a name, one with nothing of that name too. Default `false`. */
+  trees?: boolean | undefined;
   /** Only what has one of these names from the top or absolute ones in the work tree (`.`, `..` and empty parts taken
    *  off as git does): a folder's own entry (or, `recursive`, what is in it), with a `/` at its end the entries in
    *  it. Beside the top (`.`), not `recursive`, a folder on the way to another is listed by what is in it, as git

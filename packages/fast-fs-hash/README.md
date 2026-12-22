@@ -672,6 +672,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
 | `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
+| `tree(rev, { recursive })` | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
 | `mergeBases(left, right)`  | `git merge-base --all`                               | the ids of the best common ancestors                    |
 | `isAncestor(a, b)`         | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
 | `aheadBehind(left, right)` | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |

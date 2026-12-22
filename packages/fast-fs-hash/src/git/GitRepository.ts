@@ -1231,7 +1231,7 @@ export class GitRepository {
   #treeArgs(revision: string, options: GitTreeOptions | undefined): NativeGitTree {
     const folders = namesOf(options, "folders");
     const recursive = options?.recursive ?? false;
-    return [this.#native, revision, recursive, folders];
+    return [this.#native, revision, recursive, folders, options?.trees ?? false];
   }
 
   #logArgs(options: GitLogOptions | undefined): NativeGitLog {

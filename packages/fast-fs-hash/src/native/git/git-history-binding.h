@@ -137,12 +137,13 @@ namespace fast_fs_hash {
     };
   }
 
-  /** (…, revision, recursive, folders[] or undefined): git ls-tree's records. */
+  /** (…, revision, recursive, folders[] or undefined, trees): git ls-tree's records. */
   static GitHistoryQuery git_tree_call_(const Napi::CallbackInfo & info) {
     const bool recursive = arg_true_(info[GIT_HISTORY_ASKED + 1]);
     // Beside the top, not recursive, the other names have git enter the folders on their way
     return [name = git_text_(info[GIT_HISTORY_ASKED]),
             recursive,
+            trees = arg_true_(info[GIT_HISTORY_ASKED + 3]),
             names = git_folder_names_(info[GIT_HISTORY_ASKED + 2], !recursive)](
              const GitHistoryRepository & git, std::string & out
            ) {
@@ -168,7 +169,7 @@ namespace fast_fs_hash {
         precompose = settings->config.precomposeUnicode;
       }
 #endif
-      return GitTreeList(git.objects(), recursive, everything, std::move(folders), precompose)
+      return GitTreeList(git.objects(), recursive, trees, everything, std::move(folders), precompose)
         .run(std::move(tree), oid, out);
     };
   }
