@@ -4,6 +4,7 @@
     "pflannery.vscode-versionlens",
     "eamodio.gitlens",
     "VoidZero.vite-plus-extension-pack",
+    "TypeScriptTeam.native-preview",
     "vadimcn.vscode-lldb"
   ],
   "unwantedRecommendations": [
