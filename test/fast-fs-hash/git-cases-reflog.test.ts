@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 
 import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { BOTH_FORMATS, FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 import { runGit } from "./_run-git";
 
@@ -51,7 +51,7 @@ function putLog(dir: string, ref: string, text: string | Buffer): void {
 
 const places = (ref: string, of: readonly (string | number)[]): string[] => of.map((place) => `${ref}@{${place}}`);
 
-describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init) => {
   it("name an entry by its number, counted in 32 bits, or none past the first", async () => {
     const { dir, ids } = cases.kept(() => {
       const { dir, ids } = logged(init);

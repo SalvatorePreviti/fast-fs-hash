@@ -5,7 +5,7 @@ import { chmodSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync }
 import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { BOTH_FORMATS, FORMATS, GitCases, INDEX } from "./_git-cases";
 import type { Tree } from "./_git-trees";
 import { changed, indented, link, program, submodule, text, treesIn } from "./_git-trees";
 
@@ -31,7 +31,7 @@ function between(dir: string, from: Tree, to: Tree, options: GitDiffOptions = {}
 const linesOf = (patch: string): string[] => patch.split("\n");
 const headsOf = (patch: string): string[] => linesOf(patch).filter((line) => line.startsWith("@@"));
 
-describe.each(FORMATS)("a patch between two trees is git's, in %s:", (_, format) => {
+describe.each(BOTH_FORMATS)("a patch between two trees is git's, in %s:", (_, format) => {
   let dir = "";
   /** A commit's id in this format, of one digit. */
   let commit = (digit: string): string => digit;

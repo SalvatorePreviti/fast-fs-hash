@@ -217,30 +217,28 @@ describe("the lines moved are those git marks:", () => {
   let sides: Record<string, { from: string; to: string }> = {};
 
   beforeAll(() => {
-    const pairs: Record<string, readonly [Tree, Tree]> = {
-      ...Object.fromEntries(Object.entries(ROWS).map(([name, [from, to]]) => [name, [from, to]])),
-      tabs: tabs(),
-      random: randomSides(),
-      refused: [{ "a.bad": "1\n" }, { "a.bad": "2\n" }],
-      known: moves(A, A),
-      untold: [
-        { "a.tex": "1\n2\n3\n4\n5\n" + A, b: "1\n" },
-        { "a.tex": "1\n2\n3\n4\n5\n", b: "1\n" + A },
-      ],
-    };
-    dir = cases.init();
-    cases.puts(dir, { ".git/info/attributes": ATTRIBUTES.map((line) => line + "\n").join("") });
-    const trees = treesIn(cases, dir, ...Object.values(pairs).flat());
-    const [from, to] = cases.trees(dir, [
-      { a: `1\n${A}`, "s/a": `1\n${B}` },
-      { "s/b": A, "s/c": B },
-    ]);
-    sides = {
-      ...Object.fromEntries(
-        Object.keys(pairs).map((name, i) => [name, { from: trees[i * 2]!, to: trees[i * 2 + 1]! }]),
-      ),
-      folders: { from: from!, to: to! },
-    };
+    ({ dir, sides } = cases.shared("trees", () => {
+      const pairs: Record<string, readonly [Tree, Tree]> = {
+        ...Object.fromEntries(Object.entries(ROWS).map(([name, [from, to]]) => [name, [from, to]])),
+        tabs: tabs(),
+        random: randomSides(),
+        refused: [{ "a.bad": "1\n" }, { "a.bad": "2\n" }],
+        known: moves(A, A),
+        untold: [
+          { "a.tex": "1\n2\n3\n4\n5\n" + A, b: "1\n" },
+          { "a.tex": "1\n2\n3\n4\n5\n", b: "1\n" + A },
+        ],
+      };
+      const made = cases.init();
+      cases.puts(made, { ".git/info/attributes": ATTRIBUTES.map((line) => line + "\n").join("") });
+      const trees = treesIn(cases, made, ...Object.values(pairs).flat());
+      const [from, to] = cases.trees(made, [
+        { a: `1\n${A}`, "s/a": `1\n${B}` },
+        { "s/b": A, "s/c": B },
+      ]);
+      const between = Object.keys(pairs).map((name, i) => [name, { from: trees[i * 2]!, to: trees[i * 2 + 1]! }]);
+      return { dir: made, sides: { ...Object.fromEntries(between), folders: { from: from!, to: to! } } };
+    }));
   });
 
   it.each(Object.entries(ROWS))("%s", async (name, [, , told]) => {
@@ -305,8 +303,9 @@ describe("the lines moved are those git marks:", () => {
 });
 
 it("a block moved into a new file is told where untracked names the file, and only there", async () => {
-  const dir = cases.repo({ a: `1\n${A}${B}2\n`, b: "1\n" });
-  cases.puts(dir, { a: "1\n2\n", b: `1\n${A}`, new: `  ${A}  ${B}`, other: B });
+  const dir = cases.keptRepo({ a: `1\n${A}${B}2\n`, b: "1\n" }, (made) =>
+    cases.puts(made, { a: "1\n2\n", b: `1\n${A}`, new: `  ${A}  ${B}`, other: B }),
+  );
   expect(await expectMoved(dir, { untracked: ["new"] })).toEqual({ a: "-2,2", b: "+2,1", new: "+1,2" });
   expect(await expectMoved(dir, { untracked: true })).toEqual({ a: "-2,2", b: "+2,1", new: "+1,2", other: "+1,1" });
   expect(await expectMoved(dir, {})).toEqual({ a: "-2,1", b: "+2,1" });

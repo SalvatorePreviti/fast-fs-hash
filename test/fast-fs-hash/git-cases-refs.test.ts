@@ -16,7 +16,7 @@ import {
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, GitCases } from "./_git-cases";
+import { BOTH_FORMATS, FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 import { MOUNTS, TestVolume } from "./_volume";
 
@@ -36,7 +36,7 @@ function twoCommits(...init: readonly string[]): { dir: string; one: string; two
 
 const heads = (refs: readonly { name: string }[]) => refs.map((ref) => ref.name.replace("refs/heads/", ""));
 
-describe.each(FORMATS)("GitRepository's refs, %s", (_name, init) => {
+describe.each(BOTH_FORMATS)("GitRepository's refs, %s", (_name, init) => {
   const isReftable = init.includes("--ref-format=reftable");
 
   it("follow a ref through its life: made, packed, moved, deleted, a folder's name taken, packed again", async () => {

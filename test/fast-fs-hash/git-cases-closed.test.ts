@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, renameSync, unlinkSync } from "node:fs";
+import { appendFileSync, chmodSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -29,16 +29,21 @@ const BELOW: readonly (readonly string[])[] = [
 ];
 
 describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", (_name, init) => {
-  /** Each row closes the folders of both and opens them again. */
+  /** Each row closes the folders of both and opens them again: of a copy, in this run's own folder, which the next run
+   *  opens where this one was stopped. */
   let dir: string;
   let linked: string;
 
   beforeAll(() => {
-    dir = closable();
-    linked = `${dir}-l`;
-    cases.git(dir, "worktree", "add", "-q", "--detach", linked);
-    cases.puts(linked, { "shut/q": "", "ig/q": "", "u/shut/z": "", "nest/f": "", "t/kept": "2\n" });
-    cases.git(linked, "update-index", "--split-index");
+    const kept = cases.shared(`closable ${init.join(" ")}`, () => {
+      const dir = closable();
+      const linked = `${dir}-l`;
+      cases.git(dir, "worktree", "add", "-q", "--detach", linked);
+      cases.puts(linked, { "shut/q": "", "ig/q": "", "u/shut/z": "", "nest/f": "", "t/kept": "2\n" });
+      return { dir, linked };
+    });
+    ({ dir, linked } = cases.copied(kept));
+    cases.git(linked, "update-index", "-q", "--refresh", "--split-index"); // the stats of the copy's files
   });
 
   /** Entries of every kind in `t`, names not in the index in and beside the folders of CLOSED. */
@@ -73,8 +78,8 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
   }
 
   /** `closed`: a mode, or an entry of macOS' access control lists. */
-  async function expectClosed(dir: string, closed: number | string): Promise<void> {
-    const paths = CLOSED.map((name) => `${dir}/${name}`);
+  async function expectClosed(root: string, closed: number | string): Promise<void> {
+    const paths = CLOSED.map((name) => `${root}/${name}`);
     const modes = (to: number) => paths.forEach((path) => chmodSync(path, to));
     const namesAlone = closed === 0o444 || closed === "everyone deny search";
     if (typeof closed === "number") {
@@ -86,36 +91,45 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
       const sets = [undefined, ["shut"], ["u"], ["t"], ["t/kept"], ["nest"], ["shut/q"], ["u/shut/z"]];
       // git add fails where it sees but a file's name
       const forms = [...LISTS, { renames: true }, ...(namesAlone ? [] : [{ untracked: true }])];
-      await Promise.all(
-        sets.flatMap((folders) => [
-          cases.expectUntracked(dir, folders),
-          cases.expectChanges(dir, folders),
-          cases.expectChanges(dir, folders, { renames: true }),
-          cases.expectTracked(dir, { folders }),
-          cases.expectForms(dir, { folders }, forms),
-        ]),
+      await cases.keepAnswers(() =>
+        Promise.all(
+          sets.flatMap((folders) => [
+            cases.expectUntracked(root, folders),
+            cases.expectChanges(root, folders),
+            cases.expectChanges(root, folders, { renames: true }),
+            cases.expectTracked(root, { folders }),
+            cases.expectForms(root, { folders }, forms),
+          ]),
+        ),
       );
-      cases.git(dir, "config", "status.renames", "copies");
-      await cases.expectChanges(dir, undefined, { renames: true });
-      cases.git(dir, "config", "--unset", "status.renames");
-      await Promise.all(
-        BELOW.map(async (folders) => {
-          await cases.expectUntracked(dir, folders);
-          await cases.expectChanges(dir, folders);
-        }),
-      );
-      const repository = cases.repository(dir);
-      expect(await repository.untracked()).toEqual(repository.untrackedSync());
-      expect(await repository.changes()).toEqual(repository.changesSync());
-      expect(await repository.diff()).toEqual(repository.diffSync());
-      await cases.expectIgnored(dir, ["shut/q", "shut/q.o", "ig/q", "t/kept", "nest/f", "nest/f.o"]);
-      if (!namesAlone) {
-        const names = ["shut/q", "shut/in/z", "u/shut/z", "ig/q", "u/v", "new"];
-        const listed = names.map((name) => cases.git(dir, "ls-files", "--others", "-z", "--", name) === `${name}\0`);
-        expect(repository.statusSync(names.map((name) => `${dir}/${name}`))).toEqual(
-          listed.map((is, i) => (is ? "untracked" : onDisk(`${dir}/${names[i]}`))),
-        );
+      const config = `${dir}/.git/config`;
+      const text = readFileSync(config);
+      appendFileSync(config, "[status]\n\trenames = copies\n");
+      try {
+        await cases.keepAnswers(() => cases.expectChanges(root, undefined, { renames: true }));
+      } finally {
+        writeFileSync(config, text);
       }
+      await cases.keepAnswers(async () => {
+        await Promise.all(
+          BELOW.map(async (folders) => {
+            await cases.expectUntracked(root, folders);
+            await cases.expectChanges(root, folders);
+          }),
+        );
+        const repository = cases.repository(root);
+        expect(await repository.untracked()).toEqual(repository.untrackedSync());
+        expect(await repository.changes()).toEqual(repository.changesSync());
+        expect(await repository.diff()).toEqual(repository.diffSync());
+        await cases.expectIgnored(root, ["shut/q", "shut/q.o", "ig/q", "t/kept", "nest/f", "nest/f.o"]);
+        if (!namesAlone) {
+          const names = ["shut/q", "shut/in/z", "u/shut/z", "ig/q", "u/v", "new"];
+          const listed = names.map((name) => cases.git(root, "ls-files", "--others", "-z", "--", name) === `${name}\0`);
+          expect(repository.statusSync(names.map((name) => `${root}/${name}`))).toEqual(
+            listed.map((is, i) => (is ? "untracked" : onDisk(`${root}/${names[i]}`))),
+          );
+        }
+      });
     } finally {
       if (typeof closed === "string") {
         execFileSync("/bin/chmod", ["-N", ...paths]);

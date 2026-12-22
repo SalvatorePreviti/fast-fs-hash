@@ -15,7 +15,7 @@ import { GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
-import { FORMATS, GitCases } from "./_git-cases";
+import { BOTH_FORMATS, GitCases } from "./_git-cases";
 
 const isWindows = process.platform === "win32";
 
@@ -28,7 +28,7 @@ const LF = "a\nb\n";
 
 // What a file is converted by, line ends, encodings and idents, git-cases-conversion asks of blobIds() too
 describe("GitRepository.blobIds", () => {
-  it.each(FORMATS)("gives what git hash-object prints, in the paths' order, in %s", async (_name, init) => {
+  it.each(BOTH_FORMATS)("gives what git hash-object prints, in the paths' order, in %s", async (_name, init) => {
     const root = cases.init(...init);
     cases.puts(root, {
       ".gitattributes": "*.txt text\n*.id ident\n",

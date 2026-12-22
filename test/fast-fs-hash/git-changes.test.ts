@@ -17,6 +17,7 @@ import type { GitChangesOptions, GitUntrackedMode } from "fast-fs-hash";
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vite-plus/test";
 
+import { FORMATS } from "./_git-cases";
 import { gitIs } from "./_git-version";
 import { keeper, madeIn } from "./_kept";
 import { readGit, runGit } from "./_run-git";
@@ -25,13 +26,6 @@ import { tmpRoot } from "./_tmp-root";
 const TMP_DIR = tmpRoot("git-changes");
 const isWindows = process.platform === "win32";
 const MODES: readonly GitUntrackedMode[] = ["all", "normal", "no"];
-
-/** `git init`'s arguments for each format of a repository git writes: git 3's since 2.45. */
-const FORMATS: [name: string, init: readonly string[]][] = [["git 2's formats", []]];
-if (gitIs(45)) {
-  FORMATS[0]![1] = ["--object-format=sha1", "--ref-format=files"];
-  FORMATS.push(["git 3's formats", ["--object-format=sha256", "--ref-format=reftable"]]);
-}
 
 const ENV: Record<string, string | undefined> = { ...process.env };
 for (const name of Object.keys(ENV)) {

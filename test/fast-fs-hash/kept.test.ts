@@ -1,8 +1,20 @@
 /** Tests: the fixtures kept between runs, which no row may change (_kept.ts). */
 
-import { chmodSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  lutimesSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 
+import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 
 import { KeptFixtures, madeIn } from "./_kept";
@@ -76,6 +88,141 @@ it("builds anew, in a later run, a fixture changed since it was recorded", () =>
   const before = builds;
   expect(readFileSync(taken(new KeptFixtures(FILE, STORE)), "utf8")).toBe("one");
   expect(builds).toBe(before + 1);
+});
+
+it("builds the next state on a copy of the one before, which a file in it that names its folder names too", () => {
+  const states = (run: KeptFixtures) => {
+    const first = run.take("state", false, () => {
+      const file = join(madeIn(""), "file");
+      writeFileSync(file, `${madeIn("")}/file`);
+      return { file: file.replaceAll("\\", "/") };
+    });
+    const second = run.next("next", first, (now) => {
+      ++builds;
+      writeFileSync(join(dirname(now.file), "more"), "2");
+      return now;
+    });
+    return [first.file, second.file];
+  };
+  const before = builds;
+  const run = new KeptFixtures(FILE, STORE);
+  const [first, second] = states(run);
+  expect([readFileSync(first!, "utf8"), readFileSync(second!, "utf8")]).toEqual([first, second]);
+  expect(readFileSync(join(dirname(second!), "more"), "utf8")).toBe("2");
+  run.check(); // the first is as it was
+  expect(states(new KeptFixtures(FILE, STORE))).toEqual([first, second]);
+  expect(builds).toBe(before + 1);
+});
+
+it("keeps what git said in a fixture for the next run, and nothing of a folder in none", () => {
+  const run = new KeptFixtures(FILE, STORE);
+  const cwd = dirname(
+    run.take("asked", false, () => {
+      const file = join(madeIn(""), "file");
+      writeFileSync(file, "1");
+      return file;
+    }),
+  );
+  const end = { code: 1, out: Buffer.from([0, 255, 10]), said: "no" };
+  expect(run.answers(cwd)!.get("q")).toBeUndefined();
+  run.answers(cwd)!.set("q", end);
+  run.check();
+  expect(new KeptFixtures(FILE, STORE).answers(cwd)!.get("q")).toEqual(end);
+  expect(run.answers(ROOT)).toBeUndefined();
+});
+
+it("keeps what git said in a copy for the copies of later runs, by the state it was asked in", async () => {
+  let copies = 0;
+  /** What `name` keeps of the question "q <its folder>" in a new copy, after `set`, where one is given. */
+  const asked = async (run: KeptFixtures, name: string, set?: (cwd: string) => string) => {
+    const kept = run.take("copied", false, () => {
+      const dir = `${madeIn("")}/repo`;
+      mkdirSync(dir);
+      return dir;
+    });
+    const dir = run.copy(kept, `${ROOT.replaceAll("\\", "/")}/c${copies++}-`);
+    expect(run.answers(dir)).toBeUndefined(); // no state: a row changes it
+    return run.keepAnswers(name, async () => {
+      const answers = run.answers(dir)!;
+      const question = answers.asKept(`q ${dir}`);
+      if (set !== undefined) {
+        answers.set(question, { code: 0, out: Buffer.from(set(dir)), said: dir });
+      }
+      const end = answers.get(question);
+      return end && [end.out.toString() === `in ${dir}`, end.said === dir];
+    });
+  };
+  const run = new KeptFixtures(FILE, STORE);
+  expect(await asked(run, "one")).toBeUndefined();
+  expect(await asked(run, "one", (dir) => `in ${dir}`)).toEqual([true, true]);
+  expect(await asked(run, "two")).toBeUndefined();
+  const later = new KeptFixtures(FILE, STORE);
+  expect(await asked(later, "one")).toEqual([true, true]);
+  expect(await asked(later, "two")).toBeUndefined();
+
+  const changing = asked(later, "three", (dir) => {
+    writeFileSync(`${dir}/more`, "");
+    return "";
+  });
+  await expect(changing).rejects.toThrow("A copy was changed while git's answers in it were kept");
+  expect(await asked(new KeptFixtures(FILE, STORE), "three")).toBeUndefined();
+});
+
+it.each([
+  ["a helper", 'import { a } from "./_a";\n', "_a.ts"],
+  ["a helper of a helper", 'import { b } from "./_b";\n', "_a.ts"],
+  ["a module in another folder, all on lines of their own", 'import {\n  a,\n} from "./in/a.mjs";\n', "in/a.mjs"],
+  ["a module imported as the test runs", 'const { a } = await import("./in/a.mjs");\n', "in/a.mjs"],
+  ["a module for its effects", 'import "./in/a.mjs";\n', "in/a.mjs"],
+])("shares no fixture between two texts of %s", (_title, text, name) => {
+  mkdirSync(join(ROOT, "in"), { recursive: true });
+  writeFileSync(join(ROOT, "_b.ts"), 'export { a as b } from "./_a";\n');
+  writeFileSync(FILE, text);
+  const paths = ["1", "2", "1"].map((value) => {
+    writeFileSync(join(ROOT, name), `export const a = ${value};\n`);
+    return taken(new KeptFixtures(FILE, STORE), value);
+  });
+  expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(["1", "2", "1"]);
+  expect(paths[2]).toBe(paths[0]);
+});
+
+it("refuses a test file whose import it cannot follow", () => {
+  writeFileSync(FILE, 'import { a } from "./none";\n');
+  expect(() => new KeptFixtures(FILE, STORE)).toThrow("No file a kept fixture may be made by: ./none");
+  writeFileSync(FILE, "5");
+});
+
+it("refuses a fixture whose build asks GitRepository, which later answers as ever", () => {
+  const run = new KeptFixtures(FILE, STORE);
+  const repository = new GitRepository({ root: ROOT });
+  const ask = () => repository.statusSync([ROOT]);
+  const before = ask();
+  expect(() => run.take("product", false, ask)).toThrow("A kept fixture's build calls GitRepository.statusSync");
+  expect(ask()).toEqual(before);
+});
+
+it.skipIf(process.platform === "win32")("copies a fixture with its links, its modes and its times", () => {
+  const run = new KeptFixtures(FILE, STORE);
+  const kept = run.take("all kinds", false, () => {
+    const dir = `${madeIn("")}/d`;
+    mkdirSync(`${dir}/in`, { recursive: true });
+    writeFileSync(`${dir}/in/file`, "text");
+    symlinkSync("in", `${dir}/link`);
+    chmodSync(`${dir}/in/file`, 0o755);
+    chmodSync(`${dir}/in`, 0o500);
+    lutimesSync(`${dir}/link`, 1e9, 1e9);
+    [`${dir}/in/file`, `${dir}/in`, dir].forEach((path, i) => utimesSync(path, 1e9, 1e9 + i));
+    return dir;
+  });
+  const copy = run.copy(kept, `${ROOT.replaceAll("\\", "/")}/all-`);
+  const told = (dir: string) =>
+    ["", "/in", "/in/file", "/link"].map((name) => {
+      const { mode, size, mtimeMs } = lstatSync(dir + name);
+      return [name, mode, name === "/in/file" && size, mtimeMs];
+    });
+  expect(told(copy)).toEqual(told(kept));
+  expect([readlinkSync(`${copy}/link`), readFileSync(`${copy}/link/file`, "utf8")]).toEqual(["in", "text"]);
+  [kept, copy].forEach((dir) => chmodSync(`${dir}/in`, 0o755)); // for the folders to be removed
 });
 
 it("refuses a fixture whose value holds the environment, which its record would give to every run", () => {

@@ -11,7 +11,7 @@ import { gitIs } from "./_git-version";
 
 const isWindows = process.platform === "win32";
 
-const cases = new GitCases("git-cases-filters");
+const cases = new GitCases("git-cases-filters", { anew: true });
 
 afterAll(() => cases.clean());
 
