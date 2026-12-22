@@ -332,45 +332,31 @@ describe("a patch by the config and the attributes", () => {
   });
 
   it("is left to git where the old name's driver alone looks for a heading, or the new one's", async () => {
-    const rule = { ".gitattributes": "*.py diff=python\n" };
+    const rule = { ".gitattributes": "*.tex diff=tex\n" };
     const named = (name: string) => (content: string) => ({ ...rule, [name]: content });
-    await driven(named("f.py"), named("f.other"));
-    await driven(named("f.other"), named("f.py"));
+    await driven(named("f.tex"), named("f.other"));
+    await driven(named("f.other"), named("f.tex"));
   });
 
-  /** Each language git knows, and a line that starts a hunk's heading by its rules, not by the default ones. */
+  /** Each language whose rule only git has, and a line that heads a hunk by it, not by the default one. */
   const LANGUAGES = {
     ada: "  procedure Run is",
-    bash: "  run() {",
     bibtex: "@article{run",
-    cpp: "::run()",
-    csharp: "  public void Run()",
-    css: ".run {",
-    dts: "  run {",
     elixir: "  def run do",
     fortran: "  subroutine run",
     fountain: ".RUN",
-    golang: "  func run() {",
-    html: "  <h1>Run</h1>",
     ini: "[run]",
-    java: "  void run() {",
     kotlin: "  fun run() {",
-    markdown: "# Run",
     matlab: "  function run",
     objc: "- (void)run",
     pascal: "  TRun = class",
-    perl: "=head1 Run",
-    php: "  function run() {",
-    python: "  def run():",
     r: "  run <- function() {",
-    ruby: "  def run",
-    rust: "  fn run() {",
     scheme: "(define (run)",
     swift: "  func run() {",
     tex: "\\section{Run}",
   };
 
-  it("is left to git where a language of its own looks for a heading, each by its own rules", async () => {
+  it("is left to git where a language looks for a heading by a rule only git has", async () => {
     const names = Object.keys(LANGUAGES);
     const files = (end: string): Tree => ({
       ".gitattributes": text(names.map((name) => `${name} diff=${name}`)),

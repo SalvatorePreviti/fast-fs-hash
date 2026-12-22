@@ -971,11 +971,17 @@ git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-inde
 ```
 
 A binary file is one line, `Binary files a/<name> and b/<name> differ`: start git with `--binary` where one is found.
-`"patch"` is `null`, beside where the formats that count lines are, where git looks for the heading of a hunk by an
-expression, which is not covered yet: in a file edited past its first lines whose `diff` attribute names a language git
-knows (`*.py diff=python`), or whose driver has a `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and
-`context: Infinity`, need no heading and have an answer, though git would refuse the driver's expression. It is `null`
-too where a filter makes a text of an empty file, or its program gave up on some files, where the blob of a binary file
+A hunk is headed as git heads it, by the rule of the language the file's `diff` attribute names (`*.py diff=python`):
+`bash`, `cpp`, `csharp`, `css`, `dts`, `golang`, `html`, `java`, `markdown`, `perl`, `php`, `python`, `ruby` and `rust`.
+The rules are those of git 2.98: an older git, which may not know a language or find less by it, can print other headings.
+
+`"patch"` is `null`, beside where the formats that count lines are, where only git can tell the heading of a hunk, looked
+for in a file edited past its first lines: the `diff` attribute names another of git's languages (`ada`, `bibtex`,
+`elixir`, `fortran`, `fountain`, `ini`, `kotlin`, `matlab`, `objc`, `pascal`, `r`, `scheme`, `swift`, `tex`); the driver has a `diff.<driver>.xfuncname` or
+`funcname`, one of a language above too; or the line a language's rule finds has bytes that are no UTF-8, or letters or
+spaces past ASCII where the rule asks for one, which git reads by its locale. Files added or deleted, and
+`context: Infinity`, need no heading and have an answer, though git would refuse the driver's expression. It is `null` too
+where a filter makes a text of an empty file, or its program gave up on some files, where the blob of a binary file
 is replaced, and past the memory there is.
 
 #### Git differences as records
