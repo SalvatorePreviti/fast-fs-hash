@@ -258,7 +258,7 @@ export class GitCases {
   }
 
   /** {@link expectSame} of `files`, each written once, with each of its texts as the index's in turn, and with no stat
-   *  git could trust; gives the sums. */
+   *  git could trust, and once {@link expectBlobIds}; gives the sums. */
   public async expectIndexed(
     dir: string,
     files: readonly (readonly [name: string, onDisk: string | Buffer, indexed: readonly (string | Buffer)[]])[],
@@ -282,9 +282,32 @@ export class GitCases {
         held.map(([name]) => name),
         env,
       );
+      if (turn === 0) {
+        await this.expectBlobIds(
+          dir,
+          held.map(([name]) => name),
+          env,
+        );
+      }
       sums.clean += clean;
       sums.modified += modified;
     }
+  }
+
+  /** Expects of `names` the ids `git hash-object` gives, null for one it fails at; gives them. */
+  public async expectBlobIds(dir: string, names: readonly string[], env: Env = this.env): Promise<(string | null)[]> {
+    const lines = names.map((name) => `${name}\n`).join("");
+    const together = await this.ask(dir, ["hash-object", "--stdin-paths"], env, lines);
+    const alone = async (name: string) =>
+      (await this.ask(dir, ["hash-object", "--", name], env))?.toString().trimEnd() ?? null;
+    const says = together?.toString().split("\n").slice(0, -1) ?? (await Promise.all(names.map(alone)));
+    const paths = names.map((name) => `${dir}/${name}`);
+    const ours = await this.repository(dir, env).blobIds(paths);
+    const wrong = names.flatMap((name, i) => (ours[i] === says[i] ? [] : [[name, says[i], ours[i]]]));
+    expect(wrong, "[name, git's, ours]").toEqual([]);
+    expect(ours).toHaveLength(names.length);
+    expect(this.repository(dir, env).blobIdsSync(paths)).toEqual(ours);
+    return ours;
   }
 
   public repository(root: string, env: Env = this.env): GitRepository {

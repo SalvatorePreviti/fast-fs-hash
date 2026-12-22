@@ -575,9 +575,9 @@ export interface BindingExportNative {
   /** null where git fails or only git can tell, as every call's answer. */
   gitInfo(this: void, repository: NativeGitRepository): Promise<NativeGitInfo | null>;
   gitInfoSync(this: void, repository: NativeGitRepository): NativeGitInfo | null;
-  /** Per path a character, its code the status' (an index into GIT_STATUS_NAMES). Status, changes and diff answer,
-   *  where a filter's program needed an environment not given yet, a handle of their own on the repository, to give it
-   *  to (gitRepositoryPrograms), ask again on, then let go. */
+  /** Per path a character, its code the status' (an index into GIT_STATUS_NAMES). Status, blobIds, changes and
+   *  diff answer, where a filter's program needed an environment not given yet, a handle of their own on the
+   *  repository, to give it to (gitRepositoryPrograms), ask again on, then let go. */
   gitStatus(
     this: void,
     repository: NativeGitRepository,
@@ -593,6 +593,13 @@ export interface BindingExportNative {
   /** Per path a character, its code 1 when the ignore rules leave it out, 0 when not, 2 where only git can tell. */
   gitIgnored(this: void, repository: NativeGitRepository, paths: readonly string[]): Promise<string>;
   gitIgnoredSync(this: void, repository: NativeGitRepository, paths: readonly string[]): string;
+  /** Per path a line, its blob's id, or nothing where git has none or only it can tell. */
+  gitBlobIds(
+    this: void,
+    repository: NativeGitRepository,
+    paths: readonly string[],
+  ): Promise<Buffer | NativeGitRepository>;
+  gitBlobIdsSync(this: void, repository: NativeGitRepository, paths: readonly string[]): Buffer | NativeGitRepository;
   /** The attribute `name`'s state for each path, null where only git can tell. */
   gitAttribute(
     this: void,

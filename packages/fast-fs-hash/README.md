@@ -658,6 +658,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `info()`                   | `git rev-parse`                                      | where the repository is, `bare`, its `objectFormat`     |
 | `status(paths, options?)`  | `git diff`, `git ls-files --others`                  | [a state](#git-status-of-named-files) per path          |
 | `attribute(paths, name)`   | `git check-attr`                                     | `"set"`, `"unset"`, `"unspecified"` or a value, each    |
+| `blobIds(paths)`           | `git hash-object`                                    | the id of each file's blob, or `null`                   |
 | `isIgnored(paths)`         | `git check-ignore --no-index`                        | a boolean per path, by git's rules alone                |
 | `tracked(options?)`        | `git ls-files -z`                                    | a `Buffer` of [names](#git-tracked-and-untracked-files) |
 | `untracked(options?)`      | `git ls-files -z --others --exclude-standard`        | a `Buffer` of [names](#git-tracked-and-untracked-files) |
@@ -742,7 +743,7 @@ There is no answer where
   holds `root`, or the folder of the `.git` it found), `GIT_REF_STORAGE_FORMAT` names no format git knows,
   `core.worktree` leads nowhere, or git refuses the entries of
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`;
-- for `status`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
+- for `status`, `blobIds`, `attribute`, `isIgnored`, `untracked`, `changes` and `diff` against the work tree: there is no
   work tree. A repository kept apart from its files (`core.worktree`, `GIT_WORK_TREE`) has one;
 - a config file the method reads cannot be read or parsed, or has an include only git can follow;
 - a small file of git's own the method reads (a config file, `.gitmodules`, `info/grafts`, `shallow`, a work
@@ -752,7 +753,7 @@ There is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
-  `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `changes` and `diff` answer all the same where the answer
+  `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `blobIds`, `changes` and `diff` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
   may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
 
@@ -819,14 +820,19 @@ converts, of another length than the index recorded, modified without reading it
 converted it reads, as git 2.98 and later: an older `git status` lists it for its length alone, though it converts to
 the index's content.
 
-Paths given to `status`, `attribute` and `isIgnored` may lead
+`blobIds()` gives what `git hash-object` prints for a file on disk, tracked or not: the id of the content git's filters,
+encoding, line ends and `ident` make of it, a link's being that of the file it leads to. It reads no index, so under
+`text=auto` or `core.autocrlf` a CRLF the index's copy has is converted, where `git add` and `status()` keep it. It is
+`null` for a folder, a submodule, what is not there or cannot be read, and a path outside the work tree.
+
+Paths given to `status`, `blobIds`, `attribute` and `isIgnored` may lead
 to the top of the work tree through a link, as git takes them; through a link to a folder below it they are outside.
 
 #### Git filters
 
 A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it.
-`status()`, `changes()` and `diff()` start that program as git 2.98 does, for a file whose size or time is not the
-index's (an older `git status` starts none where the size moved), once a
+`blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start it as git 2.98 does, for a
+file whose size or time is not the index's (an older `git status` starts none where the size moved), once a
 call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
 files of a call and ends with it. It is the only thing ever started: no smudge filter, diff driver, `textconv` or hook.
 A filter that fails leaves the file as it is on disk; one of `filter.<name>.required` leaves the question with no
@@ -845,7 +851,7 @@ owns, but one you unpacked or copied runs what its `.git/config` says. For a rep
 const untrusted = new GitRepository({ root: "/downloads/repo", filters: false }); // starts no program
 ```
 
-A touched file under such a filter then has no answer: `"unknown"`, or `null` for the whole call. Git LFS's own filter is
+A touched file under such a filter then has no answer: `"unknown"`, `null` from `blobIds()`, or `null` for the whole call. Git LFS's own filter is
 worked out without its program in both cases, unless only that can tell a file.
 
 #### Git tracked and untracked files

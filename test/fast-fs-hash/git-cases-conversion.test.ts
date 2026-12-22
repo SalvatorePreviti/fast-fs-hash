@@ -259,6 +259,10 @@ describe("GitRepository and what git converts", () => {
         rows.map(([name]) => name),
       );
       expect([counted.clean > 15, counted.modified >= 52]).toEqual([true, true]); // not every iconv has all seven
+      await cases.expectBlobIds(
+        root,
+        rows.map(([name]) => name),
+      );
     });
 
     it("has its lines counted as git does", async () => {

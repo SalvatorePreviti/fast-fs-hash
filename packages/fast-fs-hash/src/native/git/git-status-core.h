@@ -367,6 +367,30 @@ namespace fast_fs_hash {
     return 0;
   }
 #endif
+#ifndef _WIN32
+  /** What git compares of the stat `s`, of no folder, into `st`. */
+  inline void git_work_stat_(const struct stat & s, GitWorkStat & st) noexcept {
+    st.link = S_ISLNK(s.st_mode);
+    st.other = !st.link && !S_ISREG(s.st_mode);
+#  ifdef __APPLE__
+    const struct timespec & mtime = s.st_mtimespec;
+    const struct timespec & ctime = s.st_ctimespec;
+#  else
+    const struct timespec & mtime = s.st_mtim;
+    const struct timespec & ctime = s.st_ctim;
+#  endif
+    st.size = static_cast<uint64_t>(s.st_size);
+    st.mtimeSec = static_cast<uint32_t>(mtime.tv_sec);
+    st.mtimeNsec = static_cast<uint32_t>(mtime.tv_nsec);
+    st.ctimeSec = static_cast<uint32_t>(ctime.tv_sec);
+    st.ctimeNsec = static_cast<uint32_t>(ctime.tv_nsec);
+    st.ino = static_cast<uint32_t>(s.st_ino);
+    st.uid = static_cast<uint32_t>(s.st_uid);
+    st.gid = static_cast<uint32_t>(s.st_gid);
+    st.exec = (s.st_mode & S_IXUSR) != 0;
+  }
+#endif
+
   /** `path`'s stat into `st`: GIT_STATUS_CLEAN for all but a folder, else its answer: deleted when absent or behind a
    *  symlinked folder (another folder's file), git_status_folder_'s for a folder, denied or unknown when not read.
    *  `found`: its last name on disk, empty where that costs more. */
@@ -429,24 +453,7 @@ namespace fast_fs_hash {
         return above;
       }
     }
-    st.link = S_ISLNK(s.st_mode);
-    st.other = !st.link && !S_ISREG(s.st_mode);
-#  ifdef __APPLE__
-    const struct timespec & mtime = s.st_mtimespec;
-    const struct timespec & ctime = s.st_ctimespec;
-#  else
-    const struct timespec & mtime = s.st_mtim;
-    const struct timespec & ctime = s.st_ctim;
-#  endif
-    st.size = static_cast<uint64_t>(s.st_size);
-    st.mtimeSec = static_cast<uint32_t>(mtime.tv_sec);
-    st.mtimeNsec = static_cast<uint32_t>(mtime.tv_nsec);
-    st.ctimeSec = static_cast<uint32_t>(ctime.tv_sec);
-    st.ctimeNsec = static_cast<uint32_t>(ctime.tv_nsec);
-    st.ino = static_cast<uint32_t>(s.st_ino);
-    st.uid = static_cast<uint32_t>(s.st_uid);
-    st.gid = static_cast<uint32_t>(s.st_gid);
-    st.exec = (s.st_mode & S_IXUSR) != 0;
+    git_work_stat_(s, st);
 #endif
     return GIT_STATUS_CLEAN;
   }
@@ -777,6 +784,7 @@ namespace fast_fs_hash {
       // a file whose stat moved, but one of another size it does not convert (failing on a threshold it cannot read)
       DIFF,
       UNREFRESHED,  // INDEX, for git diff without diff.autoRefreshIndex: one its stat alone changed is modified, unread
+      HASHED,  // git hash-object, by hashed() alone: a link stands for the file it leads to
     };
 
     /** `index`: the stamp of the index read (GitIndexTable::stamp); `objects`: those `inIndex` reads; `programs`: the
@@ -846,6 +854,25 @@ namespace fast_fs_hash {
       by.pointer = false;
       by.filter = nullptr;
       return this->blob_(path, st, by, nullptr, out);
+    }
+
+    /** The blob git hash-object makes of the file `path`, as HASHED; false where git fails or only it can tell, or
+     * where the file moves at each of READS_MAX reads. */
+    bool hashed(const std::string & path, Blob & out) {
+      for (int reads = 1;; ++reads) {
+        GitWorkStat st;
+        if (this->stat_(path, st) != GIT_STATUS_CLEAN || st.link) {
+          return false;
+        }
+        const GitConversion by = this->conversion(path, st);
+        if (this->hashFails(st, by)) {
+          return false;
+        }
+        const bool told = this->blob_(path, st, by, nullptr, out);
+        if (told || !this->moved || reads == READS_MAX) [[likely]] {
+          return told;
+        }
+      }
     }
 
     /** Whether git fails where it hashes the file of stat `st`, `by` its conversion: on a core.bigFileThreshold it
@@ -1096,6 +1123,22 @@ namespace fast_fs_hash {
       return seen;
     }
 
+    /** The stat of the file `path` this answers for, into `st`: git_status_lstat_'s, but as HASHED a link's file's (on
+     *  Windows a link's own, which gets no answer). */
+    uint8_t stat_(const std::string & path, GitWorkStat & st) {
+#ifndef _WIN32
+      if (this->as_ == As::HASHED) {
+        struct stat s{};
+        if (::stat(path.c_str(), &s) != 0) {
+          return git_failed_status_(git_failed_kind_(errno));
+        }
+        git_work_stat_(s, st);
+        return GIT_STATUS_CLEAN;
+      }
+#endif
+      return git_status_lstat_(path, this->folders, st, nullptr);
+    }
+
     /** blob(), `by` the file's conversion; with `entry`, only whether its id is that one is told. */
     bool blob_(
       const std::string & path, const GitWorkStat & st, const GitConversion & by, const uint8_t * entry, Blob & out
@@ -1129,7 +1172,7 @@ namespace fast_fs_hash {
       if (!told || st.size > READ_AT_ONCE || by.filter != nullptr)
         [[unlikely]] {  // several reads may be of two contents
         GitWorkStat now;
-        const uint8_t code = git_status_lstat_(path, this->folders, now, nullptr);
+        const uint8_t code = this->stat_(path, now);
         this->moved = code != GIT_STATUS_UNKNOWN && (code != GIT_STATUS_CLEAN || !(now == st));
       }
       return told && !this->moved;
