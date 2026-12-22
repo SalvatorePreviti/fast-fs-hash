@@ -19,9 +19,9 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_MOVED_INDEX = 2;  // the index's entries
 
   /** A work tree's git state as `gitState` reports its moves: HEAD's text, the oid the ref it names holds (loose, else
-   *  packed; a reftable repository's table lists), and the index, each re-read once its stamp moved and moved only when
-   *  what it holds changed. The start task takes the first state of the trees the start finds, the loop thread the
-   * rest. */
+   *  packed; a reftable repository's table lists), and the index, each re-read once its stamp holds no more and
+   *  moved only when what it holds changed. The start task takes the first state of the trees the start finds, the loop
+   *  thread the rest. */
   struct GitWorkTreeState {
     std::string top;
     std::string gitDir;  // HEAD and the index (a linked worktree's own)

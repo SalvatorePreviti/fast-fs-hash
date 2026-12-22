@@ -26,12 +26,10 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
 import { setFirstIndexedSize, setIndexedStage } from "./_git-index";
 import { gitIs } from "./_git-version";
+import { IN_ONE_TICK } from "./_in-one-tick";
 
 const cases = new GitCases("git-cases-index");
 const isWindows = process.platform === "win32";
-/** How often a file is written again as soon as it is read: often enough on Linux, whose clock for a change has a tick
- *  of 1 to 10 ms before 6.13, for both writes to fall in one. */
-const IN_ONE_TICK = process.platform === "linux" ? 30 : 2;
 
 afterAll(() => cases.clean());
 

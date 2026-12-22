@@ -271,7 +271,7 @@ namespace fast_fs_hash {
       for (const auto & [path, meta] : this->known_) {
         if (
           meta.racy && !meta.isDir &&
-          (meta.mtime_ns + watch_racy_tick(meta.mtime_ns) > heardTo || !this->hearsWrites_(path))
+          (meta.mtime_ns + fsh_racy_tick(meta.mtime_ns) > heardTo || !this->hearsWrites_(path))
         ) [[unlikely]] {
           unsure.push_back(path);
         }

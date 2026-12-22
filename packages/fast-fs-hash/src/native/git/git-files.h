@@ -8,6 +8,7 @@
 #include "core/NonCopyable.h"
 #include "core/includes.h"
 #include "io/FfshFile.h"
+#include "io/file-stamp.h"
 #include "io/path-spelling.h"
 #include "git/git-limits.h"
 
@@ -31,9 +32,6 @@
 #  include <sys/param.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
-#endif
-#if defined(__linux__) || defined(__FreeBSD__)
-#  include <ctime>
 #endif
 #ifdef __APPLE__
 #  include <iconv.h>
@@ -114,9 +112,7 @@ namespace fast_fs_hash {
     uint64_t size = 0;
     uint64_t ino = 0;
     bool present = false;
-#if defined(__linux__) || defined(__FreeBSD__)
-    bool racy = false;  // changed within the clock tick it was taken in: a later write may leave the same stamp
-#endif
+    bool racy = false;  // taken within a tick of the last change (fsh_racy): a later write may leave the same stamp
 
     bool folder() const noexcept { return this->size == FOLDER; }
 
@@ -128,14 +124,16 @@ namespace fast_fs_hash {
 
     /** Whether what was read under this stamp, taken before the read, is still the file's, whose stamp is `now`. For
      *  what is kept, where == tells whether a file moved during one read: a racy stamp never holds, so the next
-     *  question reads again (git's racy rule), at each one while a ctime is ahead of the clock. */
-    bool holds(const GitFileStamp & now) const noexcept {
-#if defined(__linux__) || defined(__FreeBSD__)
-      if (this->racy) [[unlikely]] {
-        return false;
-      }
+     *  question reads again. */
+    bool holds(const GitFileStamp & now) const noexcept { return !this->racy && *this == now; }
+
+    /** Sets racy for a file's stamp just taken: by its ctime, on Windows by its mtime (100 ns each). */
+    void judge() noexcept {
+#ifdef _WIN32
+      this->racy = fsh_racy(this->mtime * 100ULL);
+#else
+      this->racy = fsh_racy(this->ctime);
 #endif
-      return *this == now;
     }
   };
 
@@ -176,18 +174,29 @@ namespace fast_fs_hash {
       stamp.ctime = nanoseconds(st.st_ctim);
 #  endif
       stamp.ino = static_cast<uint64_t>(st.st_ino);
-#  if defined(__linux__) || defined(__FreeBSD__)
-      // The kernel's clock for a ctime, by its tick (Linux before 6.13); read after the stat, with no system call
-#    ifdef __linux__
-      constexpr clockid_t ticks = CLOCK_REALTIME_COARSE;
-#    else
-      constexpr clockid_t ticks = CLOCK_REALTIME_FAST;
-#    endif
-      struct timespec tick{};
-      ::clock_gettime(ticks, &tick);
-      stamp.racy = stamp.ctime >= nanoseconds(tick);
-#  endif
+      stamp.judge();
     }
+    return stamp;
+  }
+#else
+  /** The stamp of the file an open handle told `info` of, its file id as the inode; a folder's where `folders`. */
+  inline GitFileStamp git_stamp_of_(const BY_HANDLE_FILE_INFORMATION & info, bool folders = false) noexcept {
+    GitFileStamp stamp;
+    const bool folder = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (folder && !folders) {
+      return stamp;
+    }
+    stamp.present = true;
+    stamp.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+    if (folder) {
+      stamp.size = GitFileStamp::FOLDER;
+      stamp.mtime = info.dwVolumeSerialNumber;
+      return stamp;
+    }
+    stamp.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    stamp.mtime =
+      (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
+    stamp.judge();
     return stamp;
   }
 #endif
@@ -200,7 +209,7 @@ namespace fast_fs_hash {
     GitFileStamp s;
     std::wstring w;
     if (!noFollow) {
-      // The file a link names, as the read opens it (attributes alone describe the link), its file id as the inode.
+      // The file a link names, as the read opens it: attributes alone describe the link
       const HANDLE h = git_wide_(path, w) ? ::CreateFileW(
                                               w.c_str(),
                                               FILE_READ_ATTRIBUTES,
@@ -215,15 +224,8 @@ namespace fast_fs_hash {
         return s;
       }
       BY_HANDLE_FILE_INFORMATION info;
-      const bool read = ::GetFileInformationByHandle(h, &info) != 0;
-      const bool folder = read && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-      if (read && (folders || !folder)) {
-        s.present = true;
-        s.size = folder ? GitFileStamp::FOLDER : (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-        s.mtime = folder
-          ? info.dwVolumeSerialNumber
-          : (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
-        s.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+      if (::GetFileInformationByHandle(h, &info) != 0) {
+        s = git_stamp_of_(info, folders);
       }
       ::CloseHandle(h);
       return s;
@@ -236,6 +238,7 @@ namespace fast_fs_hash {
       s.present = true;
       s.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
       s.mtime = (static_cast<uint64_t>(d.ftLastWriteTime.dwHighDateTime) << 32) | d.ftLastWriteTime.dwLowDateTime;
+      s.judge();
     }
     return s;
 #else
@@ -269,19 +272,6 @@ namespace fast_fs_hash {
     );
 #else
     return git_stamp_(path, false, true);
-#endif
-  }
-
-  /** Now, as GitFileStamp::mtime counts. */
-  inline uint64_t git_now_() noexcept {
-#ifdef _WIN32
-    FILETIME now;
-    ::GetSystemTimeAsFileTime(&now);
-    return (static_cast<uint64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
-#else
-    struct timespec now{};
-    ::clock_gettime(CLOCK_REALTIME, &now);
-    return (static_cast<uint64_t>(now.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(now.tv_nsec);
 #endif
   }
 
@@ -1236,7 +1226,11 @@ namespace fast_fs_hash {
     }
 
     std::vector<Asked> asked_;
-    uint64_t begun_ = git_now_();
+#ifdef _WIN32
+    uint64_t begun_ = fsh_clock_ns() / 100;  // as GitFileStamp::mtime counts
+#else
+    uint64_t begun_ = fsh_clock_ns();
+#endif
     bool large_ = false;
   };
 

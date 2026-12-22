@@ -39,11 +39,7 @@ namespace fast_fs_hash {
       FfshFile file(path.c_str());
       BY_HANDLE_FILE_INFORMATION info;
       if (file && ::GetFileInformationByHandle(reinterpret_cast<HANDLE>(::_get_osfhandle(file.fd)), &info) != 0) {
-        stamp.present = true;
-        stamp.size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-        stamp.mtime =
-          (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
-        stamp.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+        stamp = git_stamp_of_(info);
       }
       this->bytes_ = read_file_bytes(file);
     }
@@ -101,8 +97,8 @@ namespace fast_fs_hash {
     mutable std::shared_ptr<std::atomic<int64_t>> held_;  // keep()'s, read once kept_ is
   };
 
-  /** The index file of one path kept for the calls after: taken again while the file asked has its stamp (dev and ino
-   *  in it: the same file, whatever path a reader names it by); kept once seen unchanged from one read to the next, as
+  /** The index file of one path kept for the calls after: taken again while its stamp holds for the file asked (ino in
+   * it: the same file, whatever path a reader names it by); kept once seen unchanged from one read to the next, as
    *  commitGraph() keeps one. Windows reads one per call (GitIndexBytes). */
   class GitKeptIndex : NonCopyable {
    public:

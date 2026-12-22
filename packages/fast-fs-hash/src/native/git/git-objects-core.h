@@ -778,8 +778,7 @@ namespace fast_fs_hash {
         struct stat st{};
         const GitFileStamp listed = ::stat(in.c_str(), &st) == 0 ? git_stamp_of_(st, true) : GitFileStamp();
         if (
-          !this->folders_[f].listed.holds(listed) ||
-          !this->folders_[f].midx.holds(git_stamp_(in + "/multi-pack-index", false))
+          listed != this->folders_[f].listed || git_stamp_(in + "/multi-pack-index", false) != this->folders_[f].midx
         ) {
           return false;
         }

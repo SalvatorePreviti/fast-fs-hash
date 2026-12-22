@@ -259,7 +259,7 @@ namespace fast_fs_hash {
     meta.ino = static_cast<uint64_t>(st.st_ino);
     meta.link = S_ISLNK(st.st_mode);
     // An unfollowed link's content is its target path (RacyContent reads it), not its target's content.
-    meta.racy = (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && watch_racy(meta.mtime_ns);
+    meta.racy = (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && fsh_racy(meta.mtime_ns);
     return meta;
   }
 
@@ -345,7 +345,7 @@ namespace fast_fs_hash {
     m.mtime_ns = poll_filetime_ns_(bi.ftLastWriteTime);
     m.size = m.isDir ? 0 : (static_cast<uint64_t>(bi.nFileSizeHigh) << 32) | bi.nFileSizeLow;
     m.ino = (static_cast<uint64_t>(bi.nFileIndexHigh) << 32) | bi.nFileIndexLow;
-    m.racy = !m.isDir && watch_racy(m.mtime_ns);
+    m.racy = !m.isDir && fsh_racy(m.mtime_ns);
     meta = m;
     if (dev) {
       *dev = bi.dwVolumeSerialNumber;
@@ -382,7 +382,7 @@ namespace fast_fs_hash {
     if (reparse && m.ino == 0) [[unlikely]] {
       return false;  // removed since its attributes were read
     }
-    m.racy = !m.isDir && !reparse && watch_racy(m.mtime_ns);  // a re-pointed link gets a new file index
+    m.racy = !m.isDir && !reparse && fsh_racy(m.mtime_ns);  // a re-pointed link gets a new file index
     meta = m;
     if (dev) {
       *dev = 0;
@@ -572,7 +572,7 @@ namespace fast_fs_hash {
         meta.size = bulk.kind == 2 ? bulk.size : 0;
         meta.ino = bulk.ino;
         meta.isDir = bulk.kind == 1;
-        meta.racy = bulk.kind == 2 && watch_racy(bulk.mtimeNs);
+        meta.racy = bulk.kind == 2 && fsh_racy(bulk.mtimeNs);
       }
       std::string childRel =
         rel.empty() ? std::string(bulk.name, bulk.nameLen) : rel + "/" + std::string(bulk.name, bulk.nameLen);
@@ -615,7 +615,7 @@ namespace fast_fs_hash {
     en.meta.isDir = isDir;
     en.meta.mtime_ns = e.mtime_ns;
     en.meta.size = isDir ? 0 : e.size;
-    en.meta.racy = !isDir && !reparse && watch_racy(e.mtime_ns);  // a re-pointed link gets a new file index
+    en.meta.racy = !isDir && !reparse && fsh_racy(e.mtime_ns);  // a re-pointed link gets a new file index
   }
 
 #endif  // _WIN32

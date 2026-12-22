@@ -5,6 +5,7 @@ import type { WatchBatch } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
+import { IN_ONE_TICK } from "../_in-one-tick";
 import { WATCH_BACKENDS } from "./_backends";
 import { renameSync } from "./_fs-steps";
 import { waitFor } from "./_wait-for";
@@ -24,10 +25,6 @@ import {
 } from "./_watcher-kit";
 
 useWatchFolders();
-
-/** How often a file is written again as soon as it is read: often enough on Linux, whose clock for a change has a tick
- *  of 1 to 10 ms before 6.13, for both writes to fall in one. */
-const IN_ONE_TICK = process.platform === "linux" ? 30 : 2;
 
 for (const backend of WATCH_BACKENDS) {
   const { label, opts } = backendKit(backend);

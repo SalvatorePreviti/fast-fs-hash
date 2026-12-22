@@ -16,15 +16,13 @@ import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "../_git-version";
+import { IN_ONE_TICK } from "../_in-one-tick";
 import { askGitSync, runGit } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, GIT_ENV, git, gitTemplates } from "./_git-repo";
 
 const TMP_DIR = tmpRoot("watch-git-state");
-/** How often a file is written again as soon as it is read: often enough on Linux, whose clock for a change has a tick
- *  of 1 to 10 ms before 6.13, for both writes to fall in one. */
-const IN_ONE_TICK = process.platform === "linux" ? 30 : 2;
 
 let dirSeq = 0;
 const watchers: Watcher[] = [];
@@ -69,6 +67,23 @@ async function started(dir: string, options: WatchOptions): Promise<{ w: Watcher
       .sort();
   };
   return { w, events };
+}
+
+/** What `events` gives after `other`, then `one`, is written to `path`, in turn. */
+async function toldOfEach(
+  events: () => Promise<string[]>,
+  path: string,
+  other: string,
+  one: string,
+): Promise<string[][]> {
+  const told: string[][] = [];
+  for (let i = 0; i < IN_ONE_TICK; i++) {
+    for (const text of [other, one]) {
+      writeFileSync(path, text);
+      told.push(await events());
+    }
+  }
+  return told;
 }
 
 describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
@@ -161,15 +176,30 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     const path = join(dir, ".git", name);
     writeFileSync(path, one);
     const s = await started(dir, { backend, paths: dir, gitState: true });
-    const told: string[][] = [];
-    for (let i = 0; i < IN_ONE_TICK; i++) {
-      writeFileSync(path, other);
-      told.push(await s.events());
-      writeFileSync(path, one);
-      told.push(await s.events());
-    }
+    const told = await toldOfEach(s.events, path, other, one);
     expect(told).toEqual(told.map(() => ["git ."]));
   });
+
+  it.runIf(gitIs(45)).each([
+    ["the shared", ".git/reftable/tables.list"],
+    ["its own", ".git/worktrees/linked/reftable/tables.list"],
+  ])(
+    "in a reftable repository's linked worktree, reports %s table list written again as soon as it was read",
+    async (_, name) => {
+      const dir = join(TMP_DIR, `r${dirSeq++}`);
+      mkdirSync(dir, { recursive: true });
+      git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
+      git(dir, "commit", "-q", "--allow-empty", "-m", "a");
+      const linked = join(dir, "linked");
+      git(dir, "worktree", "add", "-q", "-b", "side", linked);
+      const real = realpathSync(linked);
+      const path = join(dir, name);
+      const one = readFileSync(path, "latin1");
+      const s = await started(real, { backend, paths: real, gitState: true });
+      const told = await toldOfEach(s.events, path, one.replace(".ref", ".REF"), one);
+      expect(told).toEqual(told.map(() => ["git ."]));
+    },
+  );
 
   const indexKinds: { name: string; init: string[]; index: string }[] = [
     { name: "index v2", init: [], index: "2" },

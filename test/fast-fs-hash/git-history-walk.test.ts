@@ -16,6 +16,7 @@ import { beforeAll, afterAll, describe, expect, it } from "vite-plus/test";
 
 import type { History } from "./_git-history-repo";
 import { FORMATS, Git, pairsOf, reach, shape } from "./_git-history-repo";
+import { IN_ONE_TICK } from "./_in-one-tick";
 import { tmpRoot } from "./_tmp-root";
 
 const git = new Git(tmpRoot("git-history-walk"));
@@ -541,6 +542,37 @@ describe("a history cut or changed", () => {
     rmSync(path, { force: true });
     return { dir, ids, path };
   }
+
+  it("reads a chain of commit-graphs again, written at the same size as soon as it was read", () => {
+    const { dir, ids } = cut([], "a commit-graph");
+    const chains = join(graphs(dir), "commit-graphs");
+    const layer = readFileSync(join(graphs(dir), "commit-graph"))
+      .toString("hex")
+      .slice(-ids[0]!.length);
+    mkdirSync(chains);
+    renameSync(join(graphs(dir), "commit-graph"), join(chains, `graph-${layer}.graph`));
+    const repository = git.open(dir);
+    const ask = () => {
+      try {
+        return repository.logSync({ from: "b3" });
+      } catch (error) {
+        return error instanceof GitRepositoryDamagedError; // b1's object is gone: only the graph tells its parent
+      }
+    };
+    const answers = Array.from({ length: IN_ONE_TICK }, () =>
+      [layer, "1".repeat(layer.length)].map((name) => {
+        writeFileSync(join(chains, "commit-graph-chain"), `${name}\n`);
+        return [ask(), ask(), ask()]; // kept from the second on
+      }),
+    );
+    const all = [...ids].reverse();
+    expect(answers).toEqual(
+      answers.map(() => [
+        [all, all, all],
+        [true, true, true],
+      ]),
+    );
+  });
 
   it.each(FORMATS)("throws GitRepositoryDamagedError where an object leads to a gone one, in %s", (_, formats) => {
     const { dir, ids } = cut(formats, "no commit-graph");
