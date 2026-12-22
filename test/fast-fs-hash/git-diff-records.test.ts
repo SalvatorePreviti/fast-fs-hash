@@ -139,6 +139,11 @@ describe.each(FORMATS)("the records of a diff are git's, in %s:", (_, format) =>
     const same = { from: sides.from, to: sides.from };
     expect(await repository.diffRecords({ ...same, text: true })).toEqual({ files: [], text: Buffer.alloc(0) });
     expect(repository.diffRecordsSync(same)).toEqual({ files: [], text: null });
+    // of a kind no file is
+    expect(repository.diffRecordsSync({ ...sides, filter: "U*", text: true })).toEqual({
+      files: [],
+      text: Buffer.alloc(0),
+    });
   });
 
   it("more renames than diff.renameLimit asks for", async () => {
