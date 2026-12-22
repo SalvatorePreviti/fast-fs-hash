@@ -474,8 +474,8 @@ namespace fast_fs_hash {
       return name.substr(0, name.size() - (name.ends_with('/') ? 1 : 0));
     }
 
-    /** Whether each of `names` is or holds one of `untracked` or of the index. git add refuses nearly all others: gone,
-     *  ignored, beyond a link, in a submodule. */
+    /** Whether each of `names` is or holds one of `untracked`, sorted, or of the index. git add refuses nearly all
+     *  others (gone, ignored, beyond a link, in a submodule), and of the index's some, which change nothing here. */
     bool namesTold_(const std::vector<std::string> & names, const std::vector<std::string_view> & untracked) {
       const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
       GitNameComposer composer(this->settings_().config.precomposeUnicode);
@@ -483,13 +483,20 @@ namespace fast_fs_hash {
         if (!composer.compose(name)) {
           return false;
         }
-        const std::string below = name.ends_with('/') ? name : name + "/";
-        const auto has = [&](const auto & list, const auto & text) {
-          const auto at = std::ranges::lower_bound(list, std::string_view(below), {}, text);
-          return (at != list.end() && std::invoke(text, *at).starts_with(below)) ||
-            std::ranges::binary_search(list, std::string_view(name), {}, text);
+        const bool folder = name.ends_with('/');
+        name += folder ? "" : "/";
+        this->work_.walked().spell(name);
+        const auto below = [&](const auto & list, const auto & text) {
+          const auto at = std::ranges::lower_bound(list, std::string_view(name), {}, text);
+          return at != list.end() && std::invoke(text, *at).starts_with(name);
         };
-        return has(untracked, std::identity{}) || has(entries, &GitIndexTable::Entry::text);
+        if (below(untracked, std::identity{}) || below(entries, &GitIndexTable::Entry::text)) {
+          return true;
+        }
+        const std::string_view own = std::string_view(name).substr(0, name.size() - 1);
+        const auto entry = std::ranges::lower_bound(entries, own, {}, &GitIndexTable::Entry::text);
+        return (!folder && std::ranges::binary_search(untracked, own)) ||
+          (entry != entries.end() && entry->text() == own && (!folder || (entry->mode >> 12) == GIT_MODE_TYPE_GITLINK));
       });
     }
 
@@ -501,6 +508,7 @@ namespace fast_fs_hash {
       std::vector<std::string_view> named;
       if (names != nullptr) {
         named = namesOf_(this->work_.untracked());
+        std::ranges::sort(named);  // the walk's order is that of the disk's letters
         if (!this->namesTold_(*names, named)) {
           return false;
         }
@@ -559,7 +567,7 @@ namespace fast_fs_hash {
       };
 
       std::vector<std::string_view> untracked = namesOf_(this->work_.untracked());
-      if (this->work_.names() != nullptr) {  // else the walk gave those asked for alone
+      if (this->work_.names() != nullptr && !this->retaken_.empty()) {  // else the walk gave those asked for alone
         std::erase_if(untracked, [this](std::string_view name) {
           return this->retaken_.contains(std::string(entryOf_(name)));
         });

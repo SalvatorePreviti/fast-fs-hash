@@ -208,6 +208,8 @@ namespace fast_fs_hash {
     const std::vector<std::string> * names() const noexcept {
       return this->options_.named ? &this->options_.names : nullptr;
     }
+    /** The index as the walk for the untracked files asked it. */
+    const GitUntrackedIndex & walked() const noexcept { return this->walk_.index(); }
     /** For git diff, of the `i`th of asked(), a submodule: what is checked out there, where a look into it saw; else
      *  null. */
     const GitLinkSeen * seen(uint32_t i) const noexcept {
