@@ -222,11 +222,11 @@ function slow(dir: string): string {
   return from;
 }
 
-/** Waits, in the same turn of the event loop, for the copy under way in `dir` to hold `path`. */
-function half(dir: string, path: string): void {
+/** Waits, in the same turn of the event loop, for the copy under way in `dir` to hold `path`, or to be done as `to`. */
+function half(dir: string, path: string, to?: string): void {
   for (const end = Date.now() + 10_000; ;) {
     const copy = readdirSync(dir).find((name) => name.startsWith(".fsh-"));
-    if (copy !== undefined && existsSync(join(dir, copy, path))) {
+    if ((copy !== undefined && existsSync(join(dir, copy, path))) || (to !== undefined && existsSync(to))) {
       return;
     }
     expect(Date.now()).toBeLessThan(end);
@@ -958,7 +958,7 @@ describe.skipIf(isWindows)("cloneTree while the source or the target changes", (
     for (let round = 0; round < 20 && !caught; ++round) {
       const to = join(dir, "to");
       const copying = cloneTree(from, to);
-      half(dir, ".");
+      half(dir, ".", to);
       put(from, join(inner, `late${round}`));
       await copying;
 
