@@ -689,7 +689,7 @@ export class GitCases {
     const index = `${await this.#gitDir(dir)}/index`;
     const indexed = existsSync(index);
     const copy = (indexed ? this.#copies.pop() : undefined) ?? `${this.dir}/index-${this.#made++}`;
-    const own = { ...env, GIT_INDEX_FILE: copy };
+    const own = { ...env, GIT_INDEX_FILE: copy, GIT_OPTIONAL_LOCKS: "0" }; // a submodule's index is not refreshed
     if (indexed) {
       const { atime, mtime } = statSync(index);
       writeFileSync(copy, readFileSync(index));
