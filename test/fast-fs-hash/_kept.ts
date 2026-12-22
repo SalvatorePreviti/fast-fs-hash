@@ -44,9 +44,9 @@ const sha = (parts: readonly (string | Buffer)[]): string => {
   return hash.digest("hex").slice(0, 20);
 };
 
-/** What git dates anew where it changes nothing: the objects' folder, by a folder of its own there while it runs, and
- *  a shared index it reads. */
-const DATED = /(^|[\\/])(objects|sharedindex\.[0-9a-f]+)$/;
+/** What git dates anew where it changes nothing: the folder of the objects, by one of its own there while it runs, an
+ *  object it would write but finds there, as the trees of a sparse index, and a shared index it reads. */
+const DATED = /(^|[\\/])(objects([\\/].*)?|sharedindex\.[0-9a-f]+)$/;
 
 /** All below `root`, itself too, by what changes with it: a folder's time tells a file made there and removed. */
 function entriesOf(root: string): Entry[] {

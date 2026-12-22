@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -12,7 +11,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { deflateSync } from "node:zlib";
 
 import type {
   GitConfigEntry,
@@ -204,7 +202,7 @@ export class GitCases {
   public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
     const kept = this.#keptAt(cwd, args, this.env, input?.toString("latin1"));
     const known = kept?.answers.get(kept.key);
-    const out = known?.out ?? runGit(cwd, args, { ...this.#run, input });
+    const out = known?.out ?? runGit(cwd, args, { ...this.#run, env: this.#writingApart(cwd, args, this.env), input });
     if (known === undefined) {
       kept?.answers.set(kept.key, { code: 0, out, said: "" });
     }
@@ -247,7 +245,9 @@ export class GitCases {
   public askSync(cwd: string, args: readonly string[], env: Env = this.env, input?: string): GitEnd {
     const kept = this.#keptAt(cwd, args, env, input);
     const known = kept?.answers.get(kept.key);
-    const end = known ?? askGitSync(cwd, args, { env: { ...env, GIT_OPTIONAL_LOCKS: "0" }, input });
+    const end =
+      known ??
+      askGitSync(cwd, args, { env: this.#writingApart(cwd, args, { ...env, GIT_OPTIONAL_LOCKS: "0" }), input });
     if (known === undefined) {
       kept?.answers.set(kept.key, end);
     }
@@ -273,7 +273,7 @@ export class GitCases {
     if (end === undefined) {
       const copy = by && (await this.#copied(by.dir, env, by.untracked));
       const own = { ...env, ...(copy === undefined ? {} : { GIT_INDEX_FILE: copy }), GIT_OPTIONAL_LOCKS: "0" };
-      end = await askGit(cwd, args, { env: own, input });
+      end = await askGit(cwd, args, { env: this.#writingApart(cwd, args, own), input });
       if (copy !== undefined && existsSync(copy)) {
         this.#copies.push(copy);
       }
@@ -680,24 +680,37 @@ export class GitCases {
       rmSync(`${copy}.lock`, { force: true });
       const add = ["--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", "--intent-to-add"];
       const literal = Object.fromEntries(Object.entries(own).filter(([key]) => !key.endsWith("_PATHSPECS")));
-      if (isKept(dir)) {
-        // git add makes a folder in the store it writes to, even where it stores nothing
-        const store = await this.ask(dir, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
-        literal["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = store!.toString().trimEnd();
-        literal["GIT_OBJECT_DIRECTORY"] = `${this.dir}/objects`;
-        // Nor may it date anew the empty blob of the other store, which it does where its own has none
-        const empty = deflateSync("blob 0\0");
-        for (const algorithm of ["sha1", "sha256"]) {
-          const id = createHash(algorithm).update("blob 0\0").digest("hex");
-          this.puts(literal["GIT_OBJECT_DIRECTORY"], { [`${id.slice(0, 2)}/${id.slice(2)}`]: empty });
-        }
-      }
       const added = [...add, "--pathspec-from-file=-", "--pathspec-file-nul"];
-      const { code, said } = await askGit(dir, added, { env: literal, input: names });
+      // git add writes to the store, even where it stores nothing
+      const { code, said } = await askGit(dir, added, {
+        env: isKept(dir) ? this.#apart(dir, literal) : literal,
+        input: names,
+      });
       expect(code, said).toBe(0);
     }
     writeFileSync(`${copy}.lock`, "");
     return copy;
+  }
+
+  /** `env` with a store of objects to write to, that of `dir` being read beside it: new each time, so that no question
+   *  finds what another stored. */
+  #apart(dir: string, env: Env): Env {
+    const store = this.askSync(dir, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]).out;
+    const own = `${this.dir}/objects-${this.#made++}`;
+    mkdirSync(own);
+    return { ...env, GIT_ALTERNATE_OBJECT_DIRECTORIES: store.toString().trimEnd(), GIT_OBJECT_DIRECTORY: own };
+  }
+
+  /** The environment for `args` in `cwd`: {@link #apart} where it would store trees in what may not change, as every
+   *  git does that reads a sparse index whole. */
+  #writingApart(cwd: string, args: readonly string[], env: Env): Env {
+    const index = `${cwd}/.git/index`;
+    const isWriting =
+      args[0] !== "rev-parse" &&
+      this.#answers(cwd) !== undefined &&
+      existsSync(index) &&
+      readFileSync(index).includes("sdir");
+    return isWriting ? this.#apart(cwd, env) : env;
   }
 
   /** Expects git's list of the changes the options ask for, and gives git's. */

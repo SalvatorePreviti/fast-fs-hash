@@ -47,8 +47,16 @@ export function ownIndex(from: string, to: string): void {
   utimesSync(path, atimeMs / 1000, mtimeMs / 1000); // which files are as new as the index is told by its time
 }
 
-const statOf = (dir: string, name: Buffer): BigIntStats | undefined =>
-  lstatSync(Buffer.concat([Buffer.from(`${dir}/`), name]), { bigint: true, throwIfNoEntry: false });
+function statOf(dir: string, name: Buffer): BigIntStats | undefined {
+  try {
+    return lstatSync(Buffer.concat([Buffer.from(`${dir}/`), name]), { bigint: true, throwIfNoEntry: false });
+  } catch (e) {
+    if (e instanceof Error && "code" in e && (e.code === "ENOTDIR" || e.code === "ENAMETOOLONG")) {
+      return undefined; // a file where the index has a folder, or a name of the index alone
+    }
+    throw e;
+  }
+}
 
 /** git for Windows takes the time a file was made for its ctime. */
 const changedAt = (stat: BigIntStats): bigint => (process.platform === "win32" ? stat.birthtimeNs : stat.ctimeNs);
