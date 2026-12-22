@@ -585,7 +585,7 @@ describe("ref names in other letters", () => {
       }
       for (const asked of ["refs/heads/MAIN", "Sub/x", "sub/x"]) {
         const said = await cases.ask(dir, ["rev-parse", "-q", "--verify", asked], env);
-        expect(repository.resolveSync([asked]), `${name}: ${asked}`).toEqual([said?.toString().trim() || undefined]);
+        expect(repository.resolveSync([asked]), `${name}: ${asked}`).toEqual([said?.toString().trim() || null]);
       }
     }
     writeFileSync(`${dir}/.git/config`, own);

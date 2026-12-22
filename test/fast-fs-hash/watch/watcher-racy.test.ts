@@ -49,7 +49,7 @@ function nextSecond(): number {
   return Math.floor(Date.now() / 1000) + 1;
 }
 
-/** Fails unless now is within `at`'s tick (3 s for a whole-second mtime, WATCH_RACY_COARSE_NS in WatchTypes.h): a
+/** Fails unless now is within `at`'s tick (3 s for a whole-second mtime, FSH_RACY_COARSE_NS in file-stamp.h): a
  *  file read before now was then read within it, the premise of a write that keeps `at`, since a read past the tick
  *  takes an equal stat as unchanged. */
 function expectReadWithinTick(at: number): void {

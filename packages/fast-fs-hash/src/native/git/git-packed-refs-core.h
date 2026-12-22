@@ -87,19 +87,12 @@ namespace fast_fs_hash {
         return false;
       }
 #ifdef _WIN32
-      // git_stamp_'s fields, of the handle the bytes are read from
       BY_HANDLE_FILE_INFORMATION info;
       if (!::GetFileInformationByHandle(reinterpret_cast<HANDLE>(::_get_osfhandle(this->file_.fd)), &info)) {
         return false;
       }
       this->size_ = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-      if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        this->stamp_.present = true;
-        this->stamp_.size = this->size_;
-        this->stamp_.mtime =
-          (static_cast<uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) | info.ftLastWriteTime.dwLowDateTime;
-        this->stamp_.ino = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
-      }
+      this->stamp_ = git_stamp_of_(info);
 #else
       struct stat st{};
       while (::fstat(this->file_.fd, &st) != 0) {
@@ -191,7 +184,7 @@ namespace fast_fs_hash {
      *  read again is then of the stamp of what was opened, which may have replaced the one stamped. */
     bool refresh(const GitFileStamp & stamp) {
       this->refreshed_ = true;
-      if (stamp != this->stamp_) {
+      if (!this->stamp_.holds(stamp)) {
         this->stamp_ = stamp;
         this->loaded_ = this->load_();
       }

@@ -56,7 +56,7 @@ namespace fast_fs_hash {
     bool same(const std::vector<std::string> & folders, size_t oidSize) const {
       return this->opened(folders, oidSize) &&
         std::ranges::all_of(this->files_, [](const std::pair<std::string, GitFileStamp> & file) {
-               return git_stamp_(file.first, false) == file.second;
+               return file.second.holds(git_stamp_(file.first, false));
              });
     }
 

@@ -26,6 +26,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
 import { setFirstIndexedSize, setIndexedStage } from "./_git-index";
 import { gitIs } from "./_git-version";
+import { IN_ONE_TICK } from "./_in-one-tick";
 
 const cases = new GitCases("git-cases-index");
 const isWindows = process.platform === "win32";
@@ -1259,6 +1260,25 @@ describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => 
     setFirstIndexedSize(`${dir}/.git/index`, 99); // in place: the same file, the size of "a" as no file has it
     expect(cases.git(dir, "--no-optional-locks", "diff-files", "--name-only")).toBe("a");
     expect(kept.statusSync([`${dir}/a`])).toEqual(["modified"]);
+  });
+
+  it("reads again an index written in place at the same size as soon as it was read", () => {
+    const dir = cases.repo({ a: "1\n" }, ...init);
+    const index = `${dir}/.git/index`;
+    const kept = cases.repository(dir);
+    const mode = () => kept.trackedSync({ stage: true })?.toString("latin1", 0, 6);
+    const modes = ["-x", "+x"].map((mark) => {
+      cases.git(dir, "update-index", `--chmod=${mark}`, "a");
+      return readFileSync(index);
+    });
+    expect(modes[0]!.length).toBe(modes[1]!.length);
+    const answers = Array.from({ length: IN_ONE_TICK }, () =>
+      modes.map((bytes) => {
+        writeFileSync(index, bytes);
+        return [mode(), mode(), mode()]; // kept from the second on
+      }),
+    );
+    expect(answers).toEqual(answers.map(() => ["100644", "100755"].map((told) => [told, told, told])));
   });
 
   it("answers from one parse of an index it reads unchanged: versions 2 to 4, split, sparse", async () => {

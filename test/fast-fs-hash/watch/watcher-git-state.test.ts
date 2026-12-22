@@ -1,4 +1,13 @@
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -7,6 +16,7 @@ import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { gitIs } from "../_git-version";
+import { IN_ONE_TICK } from "../_in-one-tick";
 import { askGitSync, runGit } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
@@ -57,6 +67,23 @@ async function started(dir: string, options: WatchOptions): Promise<{ w: Watcher
       .sort();
   };
   return { w, events };
+}
+
+/** What `events` gives after `other`, then `one`, is written to `path`, in turn. */
+async function toldOfEach(
+  events: () => Promise<string[]>,
+  path: string,
+  other: string,
+  one: string,
+): Promise<string[][]> {
+  const told: string[][] = [];
+  for (let i = 0; i < IN_ONE_TICK; i++) {
+    for (const text of [other, one]) {
+      writeFileSync(path, text);
+      told.push(await events());
+    }
+  }
+  return told;
 }
 
 describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
@@ -126,6 +153,53 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     writeFileSync(join(dir, ".git", "index"), "still not an index");
     expect(await s.events()).toEqual(["git ."]);
   });
+
+  it.each<[string, (dir: string) => [string, string, string]]>([
+    ["HEAD", () => ["HEAD", "ref: refs/heads/main\n", "ref: refs/heads/side\n"]],
+    [
+      "HEAD's ref",
+      (dir) => ["refs/heads/main", `${git(dir, "rev-parse", "main")}\n`, `${git(dir, "rev-parse", "side")}\n`],
+    ],
+    [
+      "packed-refs",
+      (dir) => {
+        git(dir, "pack-refs", "--all");
+        const packed = readFileSync(join(dir, ".git/packed-refs"), "latin1");
+        return ["packed-refs", packed, packed.replace(git(dir, "rev-parse", "main"), git(dir, "rev-parse", "side"))];
+      },
+    ],
+  ])("reports %s written again at the same size as soon as it was read", async (_, writes) => {
+    const dir = repo();
+    git(dir, "branch", "side");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "b");
+    const [name, one, other] = writes(dir);
+    const path = join(dir, ".git", name);
+    writeFileSync(path, one);
+    const s = await started(dir, { backend, paths: dir, gitState: true });
+    const told = await toldOfEach(s.events, path, other, one);
+    expect(told).toEqual(told.map(() => ["git ."]));
+  });
+
+  it.runIf(gitIs(45)).each([
+    ["the shared", ".git/reftable/tables.list"],
+    ["its own", ".git/worktrees/linked/reftable/tables.list"],
+  ])(
+    "in a reftable repository's linked worktree, reports %s table list written again as soon as it was read",
+    async (_, name) => {
+      const dir = join(TMP_DIR, `r${dirSeq++}`);
+      mkdirSync(dir, { recursive: true });
+      git(dir, "init", "-q", "-b", "main", "--ref-format=reftable");
+      git(dir, "commit", "-q", "--allow-empty", "-m", "a");
+      const linked = join(dir, "linked");
+      git(dir, "worktree", "add", "-q", "-b", "side", linked);
+      const real = realpathSync(linked);
+      const path = join(dir, name);
+      const one = readFileSync(path, "latin1");
+      const s = await started(real, { backend, paths: real, gitState: true });
+      const told = await toldOfEach(s.events, path, one.replace(".ref", ".REF"), one);
+      expect(told).toEqual(told.map(() => ["git ."]));
+    },
+  );
 
   const indexKinds: { name: string; init: string[]; index: string }[] = [
     { name: "index v2", init: [], index: "2" },

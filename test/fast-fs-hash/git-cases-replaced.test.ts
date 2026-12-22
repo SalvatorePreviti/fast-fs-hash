@@ -14,6 +14,7 @@ import type { GitDiffFormat, GitDiffOptions, GitFileStatus } from "fast-fs-hash"
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { IN_ONE_TICK } from "./_in-one-tick";
 import { askGitSync } from "./_run-git";
 
 const cases = new GitCases("git-cases-replaced");
@@ -534,11 +535,16 @@ describe.each(FORMATS)("GitRepository where git reads other objects than the ids
       const count = () => kept.logSync()?.length;
       replace(repo, ids[1]!, alone(repo), "refs/replacf/");
       cases.git(dir, "pack-refs", "--all");
-      utimesSync(packed, 1, 1);
-      expect([count(), count()]).toEqual([4, 4]);
-      writeFileSync(packed, readFileSync(packed, "latin1").replace("refs/replacf/", "refs/replace/"), "latin1");
-      utimesSync(packed, 1, 1);
-      expect([count(), cases.repository(dir).logSync()?.length]).toEqual([3, 3]);
+      const none = readFileSync(packed, "latin1");
+      const answers = Array.from({ length: IN_ONE_TICK }, () => {
+        writeFileSync(packed, none, "latin1");
+        utimesSync(packed, 1, 1);
+        const before = [count(), count()];
+        writeFileSync(packed, none.replace("refs/replacf/", "refs/replace/"), "latin1");
+        utimesSync(packed, 1, 1);
+        return [...before, count(), cases.repository(dir).logSync()?.length];
+      });
+      expect(answers).toEqual(answers.map(() => [4, 4, 3, 3]));
     },
   );
 

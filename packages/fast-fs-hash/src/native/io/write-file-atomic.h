@@ -48,7 +48,7 @@ namespace fast_fs_hash {
     const uint64_t parts[3] = {
       static_cast<uint64_t>(fsh_current_pid()),
       seq.fetch_add(1, std::memory_order_relaxed),
-      fsh_now_stamp(),
+      fsh_clock_ns(),
     };
     return XXH3_64bits(parts, sizeof(parts));
   }

@@ -2,10 +2,10 @@
 #define _FAST_FS_HASH_WATCH_TYPES_H
 
 #include "core/includes.h"
+#include "io/file-stamp.h"  // IWYU pragma: export
 #include "io/path-spelling.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -34,58 +34,13 @@ namespace fast_fs_hash {
     bool isDir = false;  // runtime only (not serialized); directory entries never emit "update"
     bool listedOnly = false;  // runtime only: read by a listed file's stat, not a tree walk (which may not reach it)
     bool link = false;  // runtime only: a symlink's own lstat, not followed (a listed member's stat replaces a walk's)
-    bool racy = false;  // runtime only: read within a tick of its mtime (watch_racy), so a later write may keep it
+    bool racy = false;  // runtime only: read within a tick of its mtime (fsh_racy), so a later write may keep it
     uint32_t gen = 0;  // runtime only; poll backend's mark-and-sweep generation marker
 
     FSH_FORCE_INLINE bool differs(const FileMeta & other) const noexcept {
       return this->size != other.size || this->mtime_ns != other.mtime_ns || this->ino != other.ino;
     }
   };
-
-  /** The wall clock in mtime_ns's epoch: nanoseconds since 1970, on Windows since 1601 (poll_filetime_ns_). */
-  inline uint64_t watch_clock_ns() noexcept {
-#ifdef _WIN32
-    FILETIME ft;
-    ::GetSystemTimePreciseAsFileTime(&ft);
-    return ((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) * 100ULL;
-#else
-    struct timespec spec;
-    ::clock_gettime(CLOCK_REALTIME, &spec);
-    return (static_cast<uint64_t>(spec.tv_sec) * 1000000000ULL) + static_cast<uint64_t>(spec.tv_nsec);
-#endif
-  }
-
-  /** How close to the clock an mtime makes a read racy: a whole-second mtime's volume (FAT 2 s, HFS+ 1 s) ... */
-  static constexpr uint64_t WATCH_RACY_COARSE_NS = 3000000000ULL;
-  /** ... and any other's (NTFS's 15.6 ms timer, ext4's jiffies, exFAT's 10 ms), each with room for the moment between
-   *  the stat and the clock read. */
-  static constexpr uint64_t WATCH_RACY_FINE_NS = 50000000ULL;
-
-  /** The tick a write keeping `mtimeNs` lands within (watch_racy). */
-  inline uint64_t watch_racy_tick(uint64_t mtimeNs) noexcept {
-    return mtimeNs % 1000000000ULL == 0 ? WATCH_RACY_COARSE_NS : WATCH_RACY_FINE_NS;
-  }
-
-  /** Whether a file read now with `mtimeNs` is racy (git's racy-clean): a write in the same volume tick keeps that
-   *  mtime. Not when further from the clock than a tick, where a write lands. The clock is read only near its
-   *  last read. */
-  inline bool watch_racy(uint64_t mtimeNs) noexcept {
-    // The latest clock read, by any thread. A clock stepped back leaves it ahead: until the clock catches up, a write
-    // in the step is not racy, as before racy records.
-    static std::atomic<uint64_t> lastClock{0};
-    if (mtimeNs + WATCH_RACY_COARSE_NS <= lastClock.load(std::memory_order_relaxed)) [[likely]] {
-      return false;
-    }
-#ifdef __APPLE__
-    if (mtimeNs % 1000000ULL != 0) {
-      return false;  // APFS stamps from a nanosecond clock: no two writes share it (probes/mtime-grain.mjs)
-    }
-#endif
-    const uint64_t now = watch_clock_ns();
-    lastClock.store(now, std::memory_order_relaxed);
-    const uint64_t tick = watch_racy_tick(mtimeNs);
-    return mtimeNs + tick > now && mtimeNs < now + tick;
-  }
 
   /** A raw (pre-coalescing) event emitted by a backend scan. */
   struct RawEvent {

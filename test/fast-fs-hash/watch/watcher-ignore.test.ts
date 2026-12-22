@@ -5,6 +5,7 @@ import type { WatchBatch } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
+import { IN_ONE_TICK } from "../_in-one-tick";
 import { WATCH_BACKENDS } from "./_backends";
 import { renameSync } from "./_fs-steps";
 import { waitFor } from "./_wait-for";
@@ -1523,6 +1524,27 @@ for (const backend of WATCH_BACKENDS) {
 
       expect(w.isIgnored(join(repo, "a.log"))).toBe(false);
       expect(relEvents(batches, repo)).toEqual(["create a.log"]);
+    });
+
+    it.each([
+      ["the .gitignore of a folder above the root", ".gitignore", "*.log\n", "*.tmp\n"],
+      ["the config", ".git/config", "[core]\n\texcludesFile = log.ign\n", "[core]\n\texcludesFile = tmp.ign\n"],
+      ["the global excludes file", "../xdg/git/ignore", "*.log\n", "*.tmp\n"],
+    ])("reads %s again, written at the same size as soon as it was read", async (_, name, log, tmp) => {
+      const dir = freshDir();
+      const env = { HOME: join(dir, "home"), XDG_CONFIG_HOME: join(dir, "xdg") };
+      const top = join(dir, "w");
+      files(top, { ".git/": "", "log.ign": "*.log\n", "tmp.ign": "*.tmp\n", "sub/a.log": "a", [name]: log });
+      const w = collect(opts({ paths: join(top, "sub"), gitignore: true, env })).w;
+      await w.start().flush();
+      const ignored: boolean[] = [];
+      for (let i = 0; i < IN_ONE_TICK; i++) {
+        for (const rules of [tmp, log]) {
+          await written(top, { [name]: rules });
+          ignored.push(w.isIgnored(join(top, "sub/a.log")));
+        }
+      }
+      expect(ignored).toEqual(ignored.map((_state, i) => i % 2 === 1));
     });
 
     it("judges every repository reading one global excludes file again once it changes", async () => {
