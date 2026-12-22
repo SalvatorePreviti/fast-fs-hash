@@ -281,7 +281,8 @@ describe("GitRepository.worktrees over records written by hand", () => {
   it.skipIf(isWindows || process.getuid?.() === 0)(
     "reads a record's commondir again once it can be read, a repository not revalidated too",
     async () => {
-      const dir = cases.keptRepo({ a: "1\n" }, (dir) => cases.git(dir, "worktree", "add", "-q", "-b", "in", "in"));
+      const dir = cases.repo({ a: "1\n" });
+      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
       const record = `${dir}/.git/worktrees/in/commondir`;
       const repository = new GitRepository({ root: dir, env: cases.env, revalidate: false });
       chmodSync(record, 0o000);

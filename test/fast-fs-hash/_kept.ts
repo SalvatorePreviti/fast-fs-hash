@@ -34,19 +34,25 @@ const sha = (parts: readonly (string | Buffer)[]): string => {
 };
 
 /** All below `root`, itself too, by what changes with it: a folder's time tells a file made there and removed. */
-function entriesOf(root: string, name = ""): Entry[] {
-  const stat = lstatSync(join(root, name));
-  const own: Entry = [name, `${stat.mode} ${stat.isDirectory() ? "" : stat.size} ${stat.mtimeMs}`];
-  if (!stat.isDirectory()) {
-    return [own];
+function entriesOf(root: string): Entry[] {
+  const entries: Entry[] = [];
+  const names = [""]; // by a list, as folders may be nested deeper than the stack
+  for (let name = names.pop(); name !== undefined; name = names.pop()) {
+    const path = join(root, name);
+    const stat = lstatSync(path);
+    const isFolder = stat.isDirectory();
+    entries.push([name, `${stat.mode} ${isFolder ? "" : stat.size} ${stat.mtimeMs}`]);
+    if (isFolder) {
+      try {
+        for (const child of readdirSync(path)) {
+          names.push(join(name, child));
+        }
+      } catch {
+        // one a fixture closed
+      }
+    }
   }
-  let names: string[] = [];
-  try {
-    names = readdirSync(join(root, name)).sort();
-  } catch {
-    // one a fixture closed
-  }
-  return [own, ...names.flatMap((child) => entriesOf(root, join(name, child)))];
+  return entries;
 }
 
 /** The first entry of `fixture` that is not as it was built, null for none. */
@@ -74,8 +80,8 @@ export const isKept = (path: string): boolean => path.startsWith(STORE);
 export const madeIn = (dir: string): string => building ?? dir;
 
 /** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file and of the
- *  helpers beside this one, and by git's version, so what made it is always what would make it now, and by the half day
- *  it was made in. */
+ *  helpers it reaches by its imports, and by git's version, so what made it is always what would make it now, and by
+ *  the half day it was made in. */
 export class KeptFixtures {
   readonly #set: string;
   /** The folder of `file`'s own rows. */
@@ -84,12 +90,20 @@ export class KeptFixtures {
   readonly #used = new Map<string, { readonly fixture: Fixture; readonly isShared: boolean }>();
 
   public constructor(file: string, store = KEPT) {
-    const helpers = readdirSync(import.meta.dirname).filter((name) => /^_.*\.ts$/.test(name));
-    const sources = [file.replace(/\?.*$/, ""), ...helpers.sort().map((name) => join(import.meta.dirname, name))];
-    this.#own = tmpRoot(basename(sources[0]!, ".test.ts"));
+    const source = file.replace(/\?.*$/, "");
+    const sources = new Set([source, import.meta.filename]);
+    for (const path of sources) {
+      for (const [, helper] of readFileSync(path, "utf8").matchAll(/ from "\.\/(_[\w-]+)"/g)) {
+        sources.add(join(import.meta.dirname, `${helper}.ts`)); // read in its turn, as a set gives what is added
+      }
+    }
+    this.#own = tmpRoot(basename(source, ".test.ts"));
     // None is read for a day, past which git writes to a linked work tree's folder again, and _reap-tmp.ts removes it
     const halfDay = String(Math.floor(Date.now() / 43_200_000));
-    this.#set = join(store, sha([halfDay, runGit(".", ["version"]), ...sources.map((path) => readFileSync(path))]));
+    this.#set = join(
+      store,
+      sha([halfDay, runGit(".", ["version"]), ...Array.from(sources, (path) => readFileSync(path))]),
+    );
     mkdirSync(this.#set, { recursive: true });
   }
 
@@ -120,7 +134,8 @@ export class KeptFixtures {
   }
 
   #built<T>(record: string, build: () => T): Fixture<T> {
-    const root = join(this.#set, randomUUID().slice(0, 13)).replaceAll("\\", "/");
+    // No "-" in its name, as the search for a folder of this process would take it for one
+    const root = join(this.#set, randomUUID().replaceAll("-", "").slice(0, 12)).replaceAll("\\", "/");
     mkdirSync(root);
     const before = existsSync(this.#own) ? entriesOf(this.#own) : [];
     building = root;
@@ -140,6 +155,10 @@ export class KeptFixtures {
     const own = `${tmpRoot("").slice(TMP_ROOTS.length + 1)}/`;
     if (text.includes(own) || fixture.entries.some(([name]) => textOf(join(root, name)).includes(own))) {
       throw new Error(`A kept fixture names a folder of this process, *${own}: ${root}`);
+    }
+    const path = process.env["PATH"];
+    if (path && text.includes(JSON.stringify(path))) {
+      throw new Error(`The record of a kept fixture holds the environment of this process: ${root}`);
     }
     writeFileSync(`${root}.json`, text);
     renameSync(`${root}.json`, record); // at once: another run may build it too, and the last one's stays

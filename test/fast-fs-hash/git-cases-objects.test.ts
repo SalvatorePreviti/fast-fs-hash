@@ -346,13 +346,10 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "maps again a pack index that failed to map at the calls before",
     async () => {
-      const { dir, index } = cases.kept(() => {
-        const dir = commits(...init);
-        cases.git(dir, "repack", "-adq");
-        utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9);
-        const [index] = readdirSync(`${objectsOf(dir)}/pack`).filter((name) => name.endsWith(".idx"));
-        return { dir, index };
-      });
+      const dir = commits(...init);
+      cases.git(dir, "repack", "-adq");
+      utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9);
+      const [index] = readdirSync(`${objectsOf(dir)}/pack`).filter((name) => name.endsWith(".idx"));
       const path = `${objectsOf(dir)}/pack/${index}`;
       const kept = cases.repository(dir);
       chmodSync(path, 0);

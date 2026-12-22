@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
@@ -175,12 +176,14 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   });
 
   it("is outside through a link to a folder below the top, beside it, above it or where nothing is", async () => {
-    const { dir, name } = cases.kept(() => {
+    const { dir, name, above } = cases.kept(() => {
       const dir = linkedRepo();
+      const above = cases.dir;
       const name = dir.slice(cases.dir.length + 1);
-      symlinkSync(cases.dir, `${dir}-above`, "junction");
-      return { dir, name };
+      symlinkSync(above, `${dir}-above`, "junction");
+      return { dir, name, above };
     });
+    expect(readdirSync(above)).toContain(name);
     const outside = [
       `${dir}-in`,
       `${dir}-in/f`,
@@ -188,8 +191,8 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
       `${dir}-gone`,
       `${dir}-gone/a/f`,
       `${dir}2/a`,
-      cases.dir,
-      `${cases.dir}/home/x`,
+      above,
+      `${above}/home/x`,
       `${dir}-above`,
     ];
     const says = await cases.expectPlaced(dir, [...outside, `${dir}-above/${name}/a/f`]);
@@ -280,7 +283,7 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
     const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: `${dir}-by` };
     const paths = [dir, `${dir}-by`].flatMap((way) => ["", "/a/f", "/a/x.log", "/changed"].map((name) => way + name));
     await Promise.all(
-      [dir, cases.dir].map(async (root) => {
+      [dir, dirname(dir)].map(async (root) => {
         const says = await cases.expectPlaced(root, paths, env);
         expect(says[`${dir}/a/f`]).toEqual([false, "own", "clean"]);
       }),

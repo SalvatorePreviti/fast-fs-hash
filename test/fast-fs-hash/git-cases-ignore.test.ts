@@ -479,7 +479,12 @@ describe("GitRepository.untracked", () => {
       ];
       const paths = nested.flatMap((name) => [name, `${name}/`, ...files.map((file) => `${name}/${file}`)]);
       const out = (name: string) => [
-        ...["x.o", "x.out", "x.tmp", ...(name === "s/n" ? ["x.s"] : []), "only", ...(name === "n" ? ["sub/f"] : [])],
+        "x.o",
+        "x.out",
+        "x.tmp",
+        ...(name === "s/n" ? ["x.s"] : []),
+        "only",
+        ...(name === "n" ? ["sub/f"] : []),
         "d/deep",
       ];
       expect(await cases.expectIgnored(top, paths)).toEqual(

@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { relative } from "node:path";
+import { dirname, relative } from "node:path";
 
 import type { GitConfigEntry, GitRepository } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -340,7 +340,7 @@ describe("GitRepository.config", () => {
 
     // Asked by the link, git knows its name by PWD alone
     const root = `${top}/h/tree-link`;
-    for (const PWD of [root, dir, cases.dir]) {
+    for (const PWD of [root, dir, dirname(top)]) {
       const hits = valuesOf(await expectConfig(root, { ...cases.env, HOME: `${top}/h`, PWD }), "hit.by");
       expect(hits).toContain("gitdir:Pro.ject/w/.git");
       expect(hits.includes("gitdir:~/tree-link/"), PWD).toBe(PWD === root && !isWindows);
@@ -459,18 +459,18 @@ describe("GitRepository.config", () => {
   });
 
   it("lists the files of the user, the repository and the work tree in git's order", async () => {
-    const { dir, env } = cases.kept(() => {
+    const dir = cases.kept(() => {
       const dir = cases.repo({ f: "" });
       const home = `${dir}-home`;
       cases.puts(home, { ".gitconfig": "[o]\nf = home\n", "xdg/git/config": "[o]\nf = xdg\n" });
-      const env = { ...cases.env, HOME: home, XDG_CONFIG_HOME: `${home}/xdg` };
       cases.git(dir, "config", "extensions.worktreeConfig", "true");
       cases.git(dir, "config", "o.f", "local");
       cases.git(dir, "config", "--worktree", "o.f", "main tree");
       cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
       cases.git(`${dir}-l`, "config", "--worktree", "o.f", "linked");
-      return { dir, env };
+      return dir;
     });
+    const env = { ...cases.env, HOME: `${dir}-home`, XDG_CONFIG_HOME: `${dir}-home/xdg` };
     expect(valuesOf(await expectConfig(dir, env), "o.f")).toEqual(["xdg", "home", "local", "main tree"]);
     expect(valuesOf(await expectConfig(`${dir}-l`, env), "o.f")).toEqual(["xdg", "home", "local", "linked"]);
   });

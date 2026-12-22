@@ -12,10 +12,11 @@ const TMP = realpathSync.native(tmpdir());
  */
 export const TMP_ROOTS = basename(TMP) === NAME ? TMP : join(TMP, NAME);
 
-/** What is made once for all runs, and only read: the reaper leaves it. */
+/** What is made once for all runs, and only read: the reaper leaves it, but for old sets in {@link KEPT}. */
 export const SHARED = join(TMP_ROOTS, "shared");
 
-/** The fixtures of _kept.ts, a folder for each text of a test file: the reaper takes one unused for a day. */
+/** The fixtures of _kept.ts, a folder for each text of a test file: the reaper takes one nothing was added to for a
+ *  day, and none is read that long. */
 export const KEPT = join(SHARED, "kept");
 
 /** What a git that makes a repository in a test copies into it (_run-git.ts). */

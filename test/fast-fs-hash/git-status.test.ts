@@ -761,9 +761,9 @@ describe("GitRepository.status", () => {
   });
 
   it("answers deleted for a file meant to be added and gone from disk, as git does", () => {
-    const { dir, names, gitSays } = kept(() => {
+    const names = ["gone.txt", "folder.txt", "in/gone.txt", "here.txt"];
+    const dir = kept(() => {
       const dir = repo({ "kept.txt": "one\n" });
-      const names = ["gone.txt", "folder.txt", "in/gone.txt", "here.txt"];
       mkdirSync(join(dir, "in"));
       for (const name of names) {
         writeFileSync(join(dir, name), "new\n");
@@ -773,13 +773,13 @@ describe("GitRepository.status", () => {
       rmSync(join(dir, "in"), { recursive: true });
       rmSync(join(dir, "folder.txt"));
       mkdirSync(join(dir, "folder.txt"));
-      const letters: Record<string, string> = { A: "added", D: "deleted" };
-      const gitSays = git(dir, "diff", "--name-status")
-        .split("\n")
-        .map((line) => line.split("\t"))
-        .map(([letter, name]) => [name, letters[letter!]]);
-      return { dir, names, gitSays };
+      return dir;
     });
+    const letters: Record<string, string> = { A: "added", D: "deleted" };
+    const gitSays = git(dir, "diff", "--name-status")
+      .split("\n")
+      .map((line) => line.split("\t"))
+      .map(([letter, name]) => [name, letters[letter!]]);
 
     expect(gitSays).toHaveLength(names.length);
     expect(statuses(dir, names)).toEqual(Object.fromEntries(gitSays));

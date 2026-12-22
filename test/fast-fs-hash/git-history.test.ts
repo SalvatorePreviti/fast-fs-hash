@@ -233,25 +233,21 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
   });
 
   it("does not tell a missing object from one a partial clone has still to fetch", () => {
-    const { dir: whole, head } = asMade(formats);
-    const missing = "e".repeat(head.length);
-    expect(git.open(whole).resolveSync([`${missing}^0`, "eeeeeeee"])).toEqual([null, null]);
-    expect(git.open(whole).readSync([missing])).toEqual([null]);
-    const dir = kept(() => {
-      const dir = names(formats).dir;
-      git.run(dir, ["repack", "-adq"]);
-      const pack = join(dir, ".git/objects/pack");
-      writeFileSync(
-        join(
-          pack,
-          readdirSync(pack)
-            .find((name) => name.endsWith(".pack"))!
-            .replace(".pack", ".promisor"),
-        ),
-        "",
-      );
-      return dir;
-    });
+    const dir = names(formats).dir;
+    const missing = "e".repeat(git.line(dir, "rev-parse", "HEAD").length);
+    expect(git.open(dir).resolveSync([`${missing}^0`, "eeeeeeee"])).toEqual([null, null]);
+    expect(git.open(dir).readSync([missing])).toEqual([null]);
+    git.run(dir, ["repack", "-adq"]);
+    const pack = join(dir, ".git/objects/pack");
+    writeFileSync(
+      join(
+        pack,
+        readdirSync(pack)
+          .find((name) => name.endsWith(".pack"))!
+          .replace(".pack", ".promisor"),
+      ),
+      "",
+    );
     expect(git.open(dir).resolveSync([`${missing}^0`, "eeeeeeee"])).toEqual([undefined, undefined]);
     expect(git.open(dir).readSync([missing])).toEqual([undefined]);
   });
@@ -374,26 +370,22 @@ describe("GitRepository.tree", () => {
   it.each(FORMATS)(
     "lists a tree named under many names once per name, and as deep as git reads it, in %s",
     (_, formats) => {
-      const { dir, shallow, tree } = kept(() => {
-        const dir = git.init(formats);
-        let tree = git.write(
-          dir,
-          "tree",
-          Buffer.concat([Buffer.from("100644 f\0"), Buffer.from(git.write(dir, "blob", "x"), "hex")]),
-        );
-        for (let level = 0; level < 6; ++level) {
-          const entry = (name: string) => Buffer.concat([Buffer.from(`40000 ${name}\0`), Buffer.from(tree, "hex")]);
-          tree = git.write(dir, "tree", Buffer.concat([entry("a"), entry("b")]));
-        }
-        const shallow = git.copy(dir);
-        git.run(shallow, ["config", "core.maxTreeDepth", "5"]);
-        return { dir, shallow, tree };
-      });
+      const dir = git.init(formats);
+      let tree = git.write(
+        dir,
+        "tree",
+        Buffer.concat([Buffer.from("100644 f\0"), Buffer.from(git.write(dir, "blob", "x"), "hex")]),
+      );
+      for (let level = 0; level < 6; ++level) {
+        const entry = (name: string) => Buffer.concat([Buffer.from(`40000 ${name}\0`), Buffer.from(tree, "hex")]);
+        tree = git.write(dir, "tree", Buffer.concat([entry("a"), entry("b")]));
+      }
       expect(same(dir, tree, { recursive: true })).toHaveLength(64);
       expect(same(dir, tree, { folders: ["a/b/a", "b/b/a/", "b/a/b/a/b/a/f"] })).toHaveLength(4);
-      expect(() => same(shallow, tree, { recursive: true })).toThrow("exit 1:");
-      expect(git.open(shallow).treeSync(tree, { recursive: true })).toBeNull();
-      expect(same(shallow, tree, { folders: ["b/b/b/b/b/b"] })).toHaveLength(1);
+      git.run(dir, ["config", "core.maxTreeDepth", "5"]);
+      expect(() => same(dir, tree, { recursive: true })).toThrow("exit 1:");
+      expect(git.open(dir).treeSync(tree, { recursive: true })).toBeNull();
+      expect(same(dir, tree, { folders: ["b/b/b/b/b/b"] })).toHaveLength(1);
     },
   );
 

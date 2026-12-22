@@ -1,7 +1,7 @@
 /** Tests: the fixtures kept between runs, which no row may change (_kept.ts). */
 
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 
@@ -28,6 +28,7 @@ const taken = (run: KeptFixtures, text = "one") =>
     ++builds;
     const path = join(madeIn("none"), "file");
     writeFileSync(path, text);
+    [path, dirname(path)].forEach((made) => utimesSync(made, 1e9, 1e9)); // a change shows whatever the clock's step
     return path;
   });
 
@@ -35,6 +36,7 @@ it("builds a fixture once for every run of one text of the test file, and again 
   writeFileSync(FILE, "1");
   const path = taken(new KeptFixtures(FILE, STORE));
   expect(readFileSync(path, "utf8")).toBe("one");
+  expect(basename(dirname(path))).toMatch(/^[0-9a-f]+$/);
   expect(taken(new KeptFixtures(`${FILE}?rows=1of8`, STORE))).toBe(path);
   expect(builds).toBe(1);
 
@@ -65,6 +67,20 @@ it.each<[string, (path: string) => void]>([
   expect(() => run.check()).toThrow("A kept fixture was changed");
   expect(readFileSync(taken(run), "utf8")).toBe("one");
   run.check();
+});
+
+it("builds anew, in a later run, a fixture changed since it was recorded", () => {
+  writeFileSync(FILE, "4");
+  const path = taken(new KeptFixtures(FILE, STORE));
+  writeFileSync(path, "One");
+  const before = builds;
+  expect(readFileSync(taken(new KeptFixtures(FILE, STORE)), "utf8")).toBe("one");
+  expect(builds).toBe(before + 1);
+});
+
+it("refuses a fixture whose value holds the environment, which its record would give to every run", () => {
+  const run = new KeptFixtures(FILE, STORE);
+  expect(() => run.take("env", false, () => ({ env: { ...process.env } }))).toThrow("holds the environment");
 });
 
 it("refuses a fixture whose build writes to the folder of the test file's own rows, too", () => {

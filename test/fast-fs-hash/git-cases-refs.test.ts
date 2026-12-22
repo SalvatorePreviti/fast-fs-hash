@@ -411,12 +411,9 @@ describe("GitRepository's refs in files", () => {
   });
 
   it.skipIf(!MOUNTS)("are read of a volume mounted on an empty folder below refs/", async () => {
-    const { dir, one, at } = cases.kept(() => {
-      const { dir, one } = twoCommits(...FILES);
-      const at = `${dir}/.git/refs/heads/volume`;
-      mkdirSync(at);
-      return { dir, one, at };
-    });
+    const { dir, one } = twoCommits(...FILES);
+    const at = `${dir}/.git/refs/heads/volume`;
+    mkdirSync(at);
     const volume = new TestVolume("git-cases-refs-volume");
     try {
       volume.create();

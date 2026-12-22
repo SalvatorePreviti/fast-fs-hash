@@ -8,6 +8,7 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
+import { dirname } from "node:path";
 
 import type { GitRepository } from "fast-fs-hash";
 import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
@@ -181,7 +182,7 @@ describe("a repository of another owner", () => {
     await expectOpened(`${dir}-b/refs`, only("."), false, "a bare one from below by .");
     await expectOpened(`${dir}/.git`, only(dir), false, "from the git directory by the work tree");
     await expectOpened(`${dir}/.git`, only(`${dir}/.git`), true, "from the git directory by it");
-    await expectOpened(dir, { ...only(dir), GIT_WORK_TREE: cases.dir }, true, "GIT_WORK_TREE elsewhere");
+    await expectOpened(dir, { ...only(dir), GIT_WORK_TREE: dirname(dir) }, true, "GIT_WORK_TREE elsewhere");
   });
 
   it("gives no answer at all, and is answered as any other once named", async () => {

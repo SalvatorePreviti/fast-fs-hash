@@ -64,7 +64,13 @@ describe.each(FORMATS)("GitRepository's revisions by a reflog, %s", (_name, init
     const after = ["~1", "^", "^{tree}", "^{commit}", "^{blob}", "^{}", ":", ":none", "x", "}", "-1-gabcdef0", "@{u}"];
     await expectRevisions(dir, [
       ...after.flatMap((rest) => [`main@{1}${rest}`, `@{0}${rest}`, `main@{99}${rest}`]),
-      ...["main@{}", "@{}", "main@{-1}", "main@{1", "main@{1}@{1}", "main@{0^{blob}", "main@{0^{blob}^{commit}"],
+      "main@{}",
+      "@{}",
+      "main@{-1}",
+      "main@{1",
+      "main@{1}@{1}",
+      "main@{0^{blob}",
+      "main@{0^{blob}^{commit}",
     ]);
     const named = cases.repository(dir).resolveSync(["main@{1}", "@{3}", "main@{99}^{blob}", "main@{0}^{blob}"]);
     expect(named).toEqual([ids[2], ids[0], null, ids[3]]);

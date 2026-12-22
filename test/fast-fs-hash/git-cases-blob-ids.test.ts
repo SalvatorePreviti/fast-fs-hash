@@ -140,16 +140,17 @@ describe("GitRepository.blobIds", () => {
   });
 
   it("takes a path relative to the working directory, and by a link to the top; none is outside the work tree", async () => {
-    const { root, id } = cases.kept(() => {
+    const { root, id, outside } = cases.kept(() => {
       const root = cases.repo({ "d/f": "f\n" });
       symlinkSync(root, `${root}-by`, "junction");
       symlinkSync(`${root}/d`, `${root}-in`, "junction");
       cases.puts(cases.dir, { outside: "f\n" });
       const id = cases.blob(root, "f\n");
-      return { root, id };
+      return { root, id, outside: `${cases.dir}/outside` };
     });
+    expect(existsSync(outside)).toBe(true);
     const paths = [relative(process.cwd(), `${root}/d/f`), `${root}-by/d/f`, `${root}/d/../d/f`];
-    const none = [root, `${root}-in/f`, `${cases.dir}/outside`, `${root}/../outside`, ""];
+    const none = [root, `${root}-in/f`, outside, `${root}/../outside`, ""];
     expect(await cases.repository(`${root}/d`).blobIds([...none, ...paths])).toEqual([
       ...none.map(() => null),
       ...paths.map(() => id),
@@ -196,14 +197,15 @@ describe("GitRepository.blobIds", () => {
   });
 
   it("gives null for every path of a bare repository and where there is none", async () => {
-    const bare = cases.kept(() => {
+    const { bare, above } = cases.kept(() => {
       const bare = cases.init("--bare");
       cases.puts(bare, { f: "f\n" });
       cases.puts(cases.dir, { "none/f": "f\n" });
-      return bare;
+      return { bare, above: cases.dir };
     });
-    const env = { ...cases.env, GIT_CEILING_DIRECTORIES: cases.dir };
-    for (const root of [bare, `${cases.dir}/none`]) {
+    const env = { ...cases.env, GIT_CEILING_DIRECTORIES: above };
+    for (const root of [bare, `${above}/none`]) {
+      expect(existsSync(`${root}/f`)).toBe(true);
       expect(await cases.repository(root, env).blobIds([`${root}/f`, `${root}/g`])).toEqual([null, null]);
     }
   });
