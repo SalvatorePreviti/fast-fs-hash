@@ -5,7 +5,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { watch as fsWatch, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { watch as fsWatch, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -44,7 +44,9 @@ process.stdout.write(String(stamp));`;
 }
 
 async function measure(start) {
-  const dir = mkdtempSync(join(tmpdir(), "ffh-latency-"));
+  const root = join(tmpdir(), "fast-fs-hash-latency.noindex");
+  mkdirSync(root, { recursive: true });
+  const dir = mkdtempSync(join(root, "run-"));
   const seen = new Map(); // file name → first event time
   const { stop, backend } = await start(dir, (path) => {
     const name = basename(path);
