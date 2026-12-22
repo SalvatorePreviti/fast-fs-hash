@@ -26,6 +26,7 @@ import { afterEach, TestRunner } from "vite-plus/test";
 
 import { GIT_VERSION } from "./_git-version";
 import { ownIndex } from "./_index-stats";
+import { alone } from "./_lock";
 import type { GitEnd } from "./_run-git";
 import { gitProgram } from "./_run-git";
 import { KEPT, TMP_ROOTS, tmpRoot } from "./_tmp-root";
@@ -301,7 +302,10 @@ export class KeptFixtures {
       return build(); // a part of the one being built
     }
     const record = join(this.#set, `${sha([name])}.json`);
-    const fixture = whole<T>(record) ?? this.#built(record, build);
+    // Built by the first of the processes that share it. It holds no other's lock then: one a build takes is a part of
+    // it, and one it starts from was taken before
+    const made = () => whole<T>(record) ?? this.#built(record, build);
+    const fixture = whole<T>(record) ?? (isShared ? alone(`${record}.lock`, made) : made());
     this.#used.set(record, { fixture, isShared });
     return fixture.value;
   }

@@ -1,7 +1,10 @@
 /** Tests: the fixtures kept between runs, which no row may change (_kept.ts). */
 
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   lutimesSync,
   mkdirSync,
@@ -163,6 +166,69 @@ it("takes the fixture another process built while it built its own", () => {
   const second = make(() => renameSync(`${record}.away`, record))(new KeptFixtures(FILE, STORE));
   expect(second).toBe(first);
   expect(make(() => {})(new KeptFixtures(FILE, STORE))).toBe(first);
+});
+
+/** The shared fixture `name` of FILE as one run takes it, and its record. */
+const sharedIn = (name: string, build: () => void = () => {}) => {
+  const file = new KeptFixtures(FILE, STORE).take(name, true, () => {
+    ++builds;
+    build();
+    const path = join(madeIn(""), "file");
+    writeFileSync(path, "1");
+    return path;
+  });
+  const set = dirname(dirname(file));
+  const names = readdirSync(set);
+  const record = names
+    .filter((each) => each.endsWith(".json"))
+    .map((each) => join(set, each))
+    .find((path) => readFileSync(path, "utf8").includes(basename(dirname(file))))!;
+  return { file, record, locks: names.filter((each) => each.includes(".lock")) };
+};
+
+it("waits for the process that builds a shared fixture, and takes what that one built", async () => {
+  const { file, record } = sharedIn("waited for");
+  renameSync(record, `${record}.away`); // as before the other process was done
+  const code = `
+    import { renameSync } from "node:fs";
+    import { alone } from ${JSON.stringify(new URL("_lock.ts", import.meta.url).href)};
+    alone(${JSON.stringify(`${record}.lock`)}, () => {
+      console.log("building");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); // real wait: this row is to come meanwhile
+      renameSync(${JSON.stringify(`${record}.away`)}, ${JSON.stringify(record)});
+    });
+  `;
+  const other = spawn(process.execPath, ["--input-type=module", "-e", code], {
+    stdio: ["ignore", "pipe", "inherit"],
+    timeout: 20_000,
+  });
+  const ended = once(other, "exit");
+  await once(other.stdout, "data");
+  const before = builds;
+  expect(sharedIn("waited for").file).toBe(file);
+  expect(builds).toBe(before);
+  expect(await ended).toEqual([0, null]);
+});
+
+it("builds a shared fixture whose builder died", () => {
+  const record = sharedIn("left").record;
+  const ended = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore", timeout: 20_000 });
+  rmSync(record);
+  writeFileSync(`${record}.lock`, String(ended.pid));
+  const before = builds;
+  expect(existsSync(sharedIn("left").file)).toBe(true);
+  expect(builds).toBe(before + 1);
+  expect(existsSync(`${record}.lock`)).toBe(false);
+});
+
+it("leaves no lock where a shared fixture's build throws, so that the next one builds it", () => {
+  const fails = () => {
+    throw new Error("no such fixture");
+  };
+  expect(() => sharedIn("thrown", fails)).toThrow("no such fixture");
+  const { file, locks } = sharedIn("other");
+  expect([existsSync(file), locks]).toEqual([true, []]);
+  expect(existsSync(sharedIn("thrown").file)).toBe(true);
 });
 
 it("keeps what git said in a copy for the copies of later runs, by the state it was asked in", async () => {
