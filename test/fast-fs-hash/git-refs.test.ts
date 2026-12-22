@@ -556,7 +556,8 @@ describe("GitRepository.refs, refList and worktrees", () => {
     expect(await ended).toBe(0);
   });
 
-  it.skipIf(isWindows)("answer null for a prefix in a folder that cannot be listed", () => {
+  // Asked for only where names fold case: elsewhere the ref is found by its path, where git tells none
+  it.skipIf(process.platform !== "darwin")("answer null for a prefix in a folder that cannot be listed", () => {
     const { dir, git: gitDir } = repo();
     git(dir, "update-ref", "refs/heads/shut/a", "main");
     const shut = join(gitDir, "refs/heads/shut");
