@@ -189,6 +189,9 @@ export type NativeGitChangesArgs = [
   renames: boolean,
   /** As git takes them; `undefined`, or none: every path. Not beside `folders`. */
   pathspecs: readonly string[] | undefined,
+  ignored: boolean,
+  /** git's word for it; `undefined`: as configured. */
+  ignoreSubmodules: string | undefined,
 ];
 
 /** What gitDiffRecords gives: the files and their hunks as numbers, the files' names, the hunks' headings, and the
@@ -202,9 +205,9 @@ export type NativeGitDiffRecords = readonly [
 
 /** One gitDiff or gitDiffRecords call's. */
 export type NativeGitDiffArgs = [
-  /** `undefined` = HEAD. */
+  /** `undefined` = HEAD, or by `side` the index. */
   from: string | undefined,
-  /** 0 = the work tree, 1 = the index, 2 = `to`. */
+  /** 0 = the work tree, 1 = the index, 2 = `to`; 3 = the index against the work tree. */
   side: number,
   to: string | undefined,
   mergeBase: boolean,

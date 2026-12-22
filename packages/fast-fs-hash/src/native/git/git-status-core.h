@@ -818,7 +818,7 @@ namespace fast_fs_hash {
     }
 #endif
 
-    /** `entry`, of stage 0 and no submodule's, against the file `path`: GIT_STATUS_CLEAN, _MODIFIED, _RETYPED, _ADDED
+    /** `entry`, no submodule's, against the file `path`: GIT_STATUS_CLEAN, _MODIFIED, _RETYPED, _ADDED
      *  (git add --intent-to-add), _DELETED, _NESTED, _DENIED, or _UNKNOWN where only git can tell, or it moves at each
      *  of READS_MAX reads. `found`: git_status_lstat_'s. */
     uint8_t of(const std::string & path, const GitIndexEntry & entry, std::string * found = nullptr) {
