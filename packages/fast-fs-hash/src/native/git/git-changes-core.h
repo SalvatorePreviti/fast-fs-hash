@@ -218,7 +218,7 @@ namespace fast_fs_hash {
     /** git status' lines, once gathered: both lists in the order of their names, then the untracked files. */
     void write(std::string & out) const {
       const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
-      GitStagedReader staged(this->staged_);
+      GitStagedReader staged(this->staged_.bytes);
       auto from = this->sources_.begin();
       for (size_t i = 0; i < this->asked_.size();) {
         const GitIndexTable::Entry & entry = entries[this->asked_[i]];
@@ -319,7 +319,7 @@ namespace fast_fs_hash {
      *  against the work tree holds a change. */
     bool changed_() const {
       const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
-      return (!this->staged_.empty() && !this->diff_.fromNothing) ||
+      return (!this->staged_.bytes.empty() && !this->diff_.fromNothing) ||
         std::ranges::any_of(
                this->letters_,
                [](char letter) {
@@ -707,7 +707,7 @@ namespace fast_fs_hash {
     std::mutex laterLock_;  // while the crew runs
     std::vector<uint32_t> later_;  // of asked_, the files a filter's program is to tell
     std::atomic<bool> failed_{false};
-    std::string staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it, or
+    GitDiffAnswer staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it, or
     GitDiffRecords records_;
     std::string untracked_;
   };

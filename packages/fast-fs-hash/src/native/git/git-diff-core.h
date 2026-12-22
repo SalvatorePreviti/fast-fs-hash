@@ -1243,6 +1243,11 @@ namespace fast_fs_hash {
     return true;
   }
 
+  /** git diff's answer. */
+  struct GitDiffAnswer {
+    std::string bytes;  // what the format prints
+  };
+
   /** Reads the files of changes, in git's order of writing them, before their lines are counted; false where only git
    *  can tell. */
   using GitDiffCounted = std::function<bool(std::span<const uint32_t>)>;
@@ -1259,7 +1264,7 @@ namespace fast_fs_hash {
     const GitRenames::DiskReader & disk,
     const GitDiffCounted & counted,
     ThreadPool * pool,
-    std::string & out
+    GitDiffAnswer & out
   ) {
     const bool paired = GitRenames::pairs(changes, options.detect);
     if (!git_diff_renames_(repository, objects, options, config.unread, changes, disk)) {
@@ -1299,9 +1304,9 @@ namespace fast_fs_hash {
       return false;
     }
     if (options.format == GIT_DIFF_PATCH) {
-      return git_diff_join_(changes, listed, shown.patch, out);
+      return git_diff_join_(changes, listed, shown.patch, out.bytes);
     }
-    GitDiffWriter writer(options, objects.oidSize, out);
+    GitDiffWriter writer(options, objects.oidSize, out.bytes);
     const auto pass = [&](uint8_t format) {
       for (const uint32_t i : listed) {
         const GitDiffRecord & record = changes.list[i];
@@ -1336,7 +1341,7 @@ namespace fast_fs_hash {
       index_(objects.index) {}
 
     /** The answer into `out`, its lines counted on `pool` (null: on this thread); false where only git can tell. */
-    bool run(std::string & out, ThreadPool * pool, const GitDiffConfig & config) {
+    bool run(GitDiffAnswer & out, ThreadPool * pool, const GitDiffConfig & config) {
       if (
         this->options_.detect != GitDetect::NONE || git_diff_counts_(this->options_.format) || !config.order.empty() ||
         config.orderUnread
@@ -1347,7 +1352,7 @@ namespace fast_fs_hash {
                  this->repository_, this->objects_, this->options_, config, changes, nullptr, nullptr, pool, out
           );
       }
-      GitDiffWriter writer(this->options_, this->store_->oidSize(), out);
+      GitDiffWriter writer(this->options_, this->store_->oidSize(), out.bytes);
       this->writer_ = &writer;
       if (!this->compare_()) {
         return false;

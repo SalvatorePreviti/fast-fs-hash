@@ -78,7 +78,7 @@ namespace fast_fs_hash {
       repository_(repository), options_(options), pool_(pool), work_(work) {}
 
     /** The answer into `out`, `config` git diff's; false where only git can tell. */
-    bool run(std::string & out, const GitDiffConfig & config) {
+    bool run(GitDiffAnswer & out, const GitDiffConfig & config) {
       this->config_ = git_diff_counts_(this->options_.format) ? &config : nullptr;
       this->refreshes_ = config.refreshes;
       this->work_.refreshes = config.refreshes;
@@ -1097,7 +1097,7 @@ namespace fast_fs_hash {
 
   /** options' answer into `out`; false where only git can tell. */
   inline bool git_diff_run(
-    GitRepository & repository, const GitDiffOptions & options, ThreadPool * pool, std::string & out
+    GitRepository & repository, const GitDiffOptions & options, ThreadPool * pool, GitDiffAnswer & out
   ) {
     const std::optional<GitDiffConfig> config = git_diff_config_(repository, options.side);
     if (!config) {
@@ -1114,7 +1114,7 @@ namespace fast_fs_hash {
         .pathspecs = options.pathspecs,
       };
       return git_while_moved_([&](bool & moved) {
-        out.clear();
+        out = GitDiffAnswer();
         GitChanges work(repository, asked, *pool, &options);
         GitWorkDiff diff(repository, options, *pool, work);
         const bool told = diff.run(out, *config);

@@ -350,8 +350,8 @@ namespace fast_fs_hash {
     options.length = git_number_(info[2]);
   }
 
-  /** A call whose answer is the bytes `Run` writes → Buffer | null */
-  template <typename Options, auto Run, bool walk>
+  /** A call whose answer is the bytes `Run` writes → Buffer | null; of another `Answer`, its own `result` */
+  template <typename Options, auto Run, bool walk, typename Answer = std::string>
   struct GitBytesCall : GitCall {
     static bool walks(const GitBytesCall & /*call*/) noexcept { return walk; }
 
@@ -369,18 +369,18 @@ namespace fast_fs_hash {
           return;
         }
       }
-      if constexpr (std::is_invocable_v<decltype(Run), GitRepository &, const Options &, ThreadPool *, std::string &>) {
-        this->told = Run(repository, this->options, pool, this->bytes);
+      if constexpr (std::is_invocable_v<decltype(Run), GitRepository &, const Options &, ThreadPool *, Answer &>) {
+        this->told = Run(repository, this->options, pool, this->answer);
       } else {
-        this->told = Run(repository, this->options, this->bytes);
+        this->told = Run(repository, this->options, this->answer);
       }
     }
 
-    Napi::Value result(Napi::Env env) { return this->told ? git_bytes_to_js_(env, this->bytes) : env.Null(); }
+    Napi::Value result(Napi::Env env) { return this->told ? git_bytes_to_js_(env, this->answer) : env.Null(); }
 
     Options options;
     GitFolderNames names;  // what places options.folders, for a call that has them
-    std::string bytes;
+    Answer answer;
     bool told = false;
   };
 
@@ -397,7 +397,7 @@ namespace fast_fs_hash {
       return info[1].IsString() ? nullptr : GIT_REVISION_REFUSAL;
     }
   };
-  struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false> {
+  struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false, GitDiffAnswer> {
     using GitBytesCall::GitBytesCall;
     static constexpr bool RETRIES = true;  // git_retries_
 
@@ -407,6 +407,8 @@ namespace fast_fs_hash {
         GitBytesCall::run(repository, pool);
       }
     }
+
+    Napi::Value result(Napi::Env env) { return this->told ? git_bytes_to_js_(env, this->answer.bytes) : env.Null(); }
 
     /** Against the work tree it walks as changes() does; two trees or a tree and the index read no folder. */
     static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }
