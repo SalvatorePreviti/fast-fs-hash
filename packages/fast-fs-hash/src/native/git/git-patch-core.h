@@ -21,6 +21,10 @@
 #include <string_view>
 #include <vector>
 
+#ifndef _WIN32
+#  include <sys/mman.h>
+#endif
+
 namespace fast_fs_hash {
 
   /** A hunk side as git heads it: the count left out where it is 1. */
@@ -96,6 +100,24 @@ namespace fast_fs_hash {
     std::string_view text;  // empty for a binary one
   };
 
+  /** Memory for a piece of a patch, that of a large one given back to the system when freed. macOS' malloc keeps it: a
+   *  patch of 425 MB in 8 pieces peaked at 1,400 MB joined, and does at 1,040 MB. Null where there is none. */
+  inline std::shared_ptr<uint8_t> git_new_piece_(size_t size) {
+#ifndef _WIN32
+    static constexpr size_t LARGE = size_t{1} << 20;
+    if (size >= LARGE) {
+      void * const at = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+      if (at == MAP_FAILED) {
+        return nullptr;
+      }
+      return {static_cast<uint8_t *>(at), [size](uint8_t * bytes) noexcept {
+                ::munmap(bytes, size);
+              }};
+    }
+#endif
+    return git_new_bytes_(size);
+  }
+
   /** Some of a patch. */
   struct GitPatchText {
     std::shared_ptr<uint8_t> bytes;
@@ -149,7 +171,7 @@ namespace fast_fs_hash {
         return false;
       }
       out.size = static_cast<size_t>(size);
-      out.bytes = git_new_bytes_(out.size);
+      out.bytes = git_new_piece_(out.size);
       if (!out.bytes) {
         return false;
       }

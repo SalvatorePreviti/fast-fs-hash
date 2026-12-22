@@ -220,15 +220,16 @@ describe.each(FORMATS)("a patch between two trees is git's, in %s:", (_, format)
     for (const start of ["Az", "z", "_", "$", "9", "-", "{", "é", "@", "[", "`"]) {
       files[`start ${files.length} ${start.charCodeAt(0)}`] = "base\n" + start + "x\n" + changed(20);
     }
-    // The heading at each distance around the 64 bytes looked at together, and at the text's start
+    // The heading at each distance around the 64 bytes looked at together, below another line and at the text's start
     for (let blanks = 0; blanks < 130; ++blanks) {
-      files["far" + blanks] = "far\n" + " ".repeat(blanks) + "\n" + changed(20);
+      files["far" + blanks] = (blanks % 2 === 0 ? "" : "  \n") + "far\n" + " ".repeat(blanks) + "\n" + changed(20);
+      files["below" + blanks] = "base\n" + changed(20) + "far\n" + " ".repeat(blanks) + "\n" + changed(20);
     }
     files["none"] = changed(40);
     files["empty-lines"] = "head\n" + "\n".repeat(200) + changed(20);
     const to = Object.fromEntries(Object.entries(files).map(([name, old]) => [name, old + "  end\n"]));
     const heads = headsOf(await between(dir, files, to));
-    expect(heads.filter((line) => line.endsWith("@@ far"))).toHaveLength(130);
+    expect(heads.filter((line) => line.endsWith("@@ far"))).toHaveLength(260);
     expect(heads.filter((line) => line.endsWith("@@ base"))).toHaveLength(7);
   });
 
