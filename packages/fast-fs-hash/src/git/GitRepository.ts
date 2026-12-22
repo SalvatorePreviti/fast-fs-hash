@@ -433,7 +433,8 @@ function diffSide(method: DiffMethod, { from, to, mergeBase, untracked }: GitDif
  *
  * Each method runs on the native thread pool; its `Sync` twin answers the same and blocks the JS thread.
  *
- * Every method answers `null` (for a list of paths, each of them `null` or `"unknown"`) where:
+ * Every method, {@link config} but where it says otherwise, answers `null` (for a list of paths, each of them `null` or
+ * `"unknown"`) where:
  * - `root` is no folder, git finds no repository from there, or the environment names one git refuses;
  * - the repository is another user's and no `safe.directory` names it, or is found by its own folder where
  *   `safe.bareRepository` is `explicit` (git 3's default, not followed): by the config of the system, the user and the
@@ -862,11 +863,13 @@ export class GitRepository {
    *
    * Where `git config --list` fails, whatever the reason, the list is what could be read: it may be short, and nothing
    * in it says so. Of a file with a line that does not parse it holds the entries above that line, of one that cannot
-   * be read or an include git refuses none, of the environment none where git refuses one, and all of every other file.
-   * With `local` it is empty where the repository has no config file.
+   * be read or an include git refuses none, of the environment none where git cannot parse its entries, and all of
+   * every other file. With `local` it is empty where the repository has no config file.
    *
    * `null` where there is no repository, it is another user's, or the environment names it by a folder git fails on
    * (`GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`), as for every method; and where git may have another list:
+   * - a config file fails to be read, as with no file descriptor left;
+   * - beside a config git refuses, `root` is in a bare repository or a `.git` folder, which that config may forbid;
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
    *   tell where it is installed (never on Windows), or on Windows a `gitdir:` that matches only one spelling of the
    *   folder, or an `onbranch:` of reftables that cannot be read. A condition git 2.98 does not know never holds;
@@ -1136,7 +1139,7 @@ export class GitRepository {
    * groups, each repeat counted as often as it writes out what it repeats. With letters past ASCII in `text`
    * or a message, both are `undefined` on FreeBSD, and on macOS where `LC_ALL`, `LC_CTYPE` or `LANG` of `env` names no
    * locale there is. `@{upstream}`, `@{push}` and a short id of several objects are `undefined` also where the config
-   * cannot be read as {@link config} reads it or git refuses a value of it, the first two where the remote is one of
+   * cannot be read whole or git refuses a value of it, the first two where the remote is one of
    * `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is
    * read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038)
    * or later, where it counts back more than 2^31 seconds (68 years) in weekdays, has a larger number that is no

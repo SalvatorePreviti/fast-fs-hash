@@ -1471,7 +1471,7 @@ namespace fast_fs_hash {
       const bool needed = role == GitConfigRole::REPOSITORY && scope.entries != nullptr &&
         scope.entries->of != GitConfigFiles::ALL && !scope.entries->formatOnly();
       if (needed || (scope.entries != nullptr && !git_config_skipped_(got, path, scope.userFile && depth == 0))) {
-        scope.refuseUnread();
+        scope.refuseUnread(git_read_broke_(got));
       }
       return;
     }

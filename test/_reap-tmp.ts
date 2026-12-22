@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, type Dirent, lstatSync, readdirSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 
@@ -19,12 +20,16 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Make a tree removable: a watcher test killed before its restore leaves a folder chmod 000. Links not followed. */
-function unlock(dir: string): void {
+/** Make a tree removable: a test killed before its restore leaves a folder chmod 000 or, with `acl`, closed by a macOS
+ *  access list. Links not followed. */
+function unlock(dir: string, acl = false): void {
+  if (acl) {
+    execFileSync("/bin/chmod", ["-N", dir], { stdio: "ignore", timeout: 10_000 });
+  }
   chmodSync(dir, 0o755);
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      unlock(join(dir, entry.name));
+      unlock(join(dir, entry.name), acl);
     }
   }
 }
@@ -53,7 +58,14 @@ export function reapDeadTmpRoots(roots: string): void {
           continue;
         }
         if (entry.isDirectory()) {
-          unlock(path);
+          try {
+            unlock(path);
+          } catch (e) {
+            if (process.platform !== "darwin" || (e as NodeJS.ErrnoException).code !== "EACCES") {
+              throw e;
+            }
+            unlock(path, true);
+          }
         }
         rmSync(path, { recursive: true, force: true });
       } catch (e) {

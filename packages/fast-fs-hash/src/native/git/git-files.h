@@ -640,6 +640,17 @@ namespace fast_fs_hash {
   }
 #endif
 
+  /** Whether a read that came to `got` says nothing of what git would meet: no descriptor was left, the disk failed. On
+   *  Windows it may be a file denied, which git fails on. */
+  inline bool git_read_broke_(GitFileRead got) {
+#ifdef _WIN32
+    (void)got;
+    return false;
+#else
+    return got == GitFileRead::OTHER;
+#endif
+  }
+
   inline std::string git_realpath_(const std::string & path);
 
   /** Whether a read of `path` that came to `got` met the null device, which git reads as an empty file. */
