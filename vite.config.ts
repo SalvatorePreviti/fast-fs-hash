@@ -11,9 +11,8 @@ const root = import.meta.dirname;
 const ffhSrc = (file: string) => path.resolve(root, "packages/fast-fs-hash/src", file);
 
 /**
- * The suite resolves package names to source, so there is no build step in the
- * dev loop and no chance of testing a stale dist. Must stay in sync with the
- * `paths` in test/tsconfig.json.
+ * The suite resolves package names to source, so no TypeScript is built in the dev loop; only the processes some tests
+ * start load the dist (_ensure-native.js). Must stay in sync with the `paths` in test/tsconfig.json.
  */
 const fastFsHashAlias = {
   // Internal, not a package export — reached only by its own white-box tests.
