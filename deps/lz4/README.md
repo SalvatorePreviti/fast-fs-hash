@@ -6,7 +6,7 @@ target, no separate static library.
 
 - **Upstream:** https://github.com/lz4/lz4
 - **Author:** Yann Collet.
-- **Version:** 1.10.0.
+- **Version:** 1.11.1.
 - **License:** BSD 2-Clause — see [`LICENSE`](./LICENSE). BSD 2-Clause is
   permissive and compatible with this project's MIT license (retain the
   copyright notice).
@@ -29,6 +29,6 @@ alloc functions). No SIMD intrinsics — relies on compiler auto-vectorization;
 
 ## Updating
 
-Manually re-copy `lz4.c`, `lz4.h`, and `LICENSE` from the desired upstream
+Manually re-copy `lz4.c`, `lz4.h`, and `LICENSE` from `lib/` of the desired upstream
 release tag. Kept verbatim (no local modifications) so upstream fixes apply
 cleanly.

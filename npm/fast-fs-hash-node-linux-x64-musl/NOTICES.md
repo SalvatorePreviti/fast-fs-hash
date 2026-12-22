@@ -43,7 +43,7 @@ LZ4 library files are licensed under the BSD 2-Clause License:
 
 ```
 LZ4 Library
-Copyright (c) 2011-2023, Yann Collet.
+Copyright (c) Yann Collet. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are

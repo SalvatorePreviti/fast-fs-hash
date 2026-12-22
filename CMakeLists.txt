@@ -8,7 +8,7 @@
 # so the compiler auto-vectorizes using the target's SIMD instructions.
 # ARM64 uses NEON (always available on AArch64), single binary.
 #
-# LZ4 (v1.10.0, single-file embed): lz4.c is compiled directly into each
+# LZ4 (v1.11.1, single-file embed): lz4.c is compiled directly into each
 # addon target. No separate static library.
 #
 # Build:
@@ -36,7 +36,7 @@ set(NATIVE_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/fast-fs-hash/src/native)
 
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/xxHash")
 
-# - LZ4 (v1.10.0, single-file embed from deps/lz4)
+# - LZ4 (v1.11.1, single-file embed from deps/lz4)
 #
 # Compiled directly into each addon target. No SIMD intrinsics — LZ4
 # relies on compiler auto-vectorization of tight memcpy-based wildcopy
