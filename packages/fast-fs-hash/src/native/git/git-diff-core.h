@@ -528,6 +528,12 @@ namespace fast_fs_hash {
           return false;
         }
       }
+      GitObjectStore * const store = this->objects_.store.get();
+      if (pool != nullptr && this->items_.size() > 1 && store->packSet() != nullptr && store->plain()) {
+        this->packs_ = store->packSet();
+        this->bases_ = store->bases();
+        this->bases_->share();
+      }
       std::ranges::sort(this->items_, {}, &Item::weight);  // the largest last, which a crew takes first
       if (pool == nullptr) {
         for (uint32_t i = static_cast<uint32_t>(this->items_.size()); i-- > 0;) {
@@ -579,7 +585,9 @@ namespace fast_fs_hash {
 
     /** The side's bytes where git reads them from the work tree in place of its blob (own), or (`sizeOnly`) as far as
      *  finding the object's size reads them; false where they do not read. */
-    bool readStored_(const GitDiffRecord & record, bool to, GitSizedObject & object, bool sizeOnly) {
+    bool readStored_(
+      const GitDiffRecord & record, bool to, GitSizedObject & object, bool sizeOnly, GitObjectReader * reader = nullptr
+    ) {
       if (to ? record.toOwn : record.fromOwn) {
         const uint32_t source = record.source;
         const GitDiffRecord & named = to || source == GitDiffRecord::NONE ? record : this->changes_.list[source];
@@ -593,13 +601,19 @@ namespace fast_fs_hash {
           return got == GitOwnRead::READ;
         }
       }
-      return this->readObject_(record, to, object, sizeOnly);
+      return this->readObject_(record, to, object, sizeOnly, reader);
     }
 
-    /** readStored_ of the side's object. */
-    bool readObject_(const GitDiffRecord & record, bool to, GitSizedObject & object, bool sizeOnly) {
+    /** readStored_ of the side's object, by `reader` where given and it can: what it cannot read (one that is loose, in
+     *  a pack listed since, damaged) the store does, and tells of. */
+    bool readObject_(
+      const GitDiffRecord & record, bool to, GitSizedObject & object, bool sizeOnly, GitObjectReader * reader = nullptr
+    ) {
       GitObjectStore & store = *this->objects_.store;
       const uint8_t * const oid = to ? record.to : record.from;
+      if (reader != nullptr && reader->read(*this->packs_, oid, object)) {
+        return true;
+      }
       const std::scoped_lock lock(this->store_);
       if (sizeOnly ? store.readSize(oid, object) : store.read(oid, object)) [[likely]] {
         return true;
@@ -643,7 +657,12 @@ namespace fast_fs_hash {
 
     /** A side's text into `text`, held by `object` or by `line` (a submodule's); false where only git can tell. */
     bool read_(
-      const GitDiffRecord & record, bool to, GitSizedObject & object, std::string & line, std::string_view & text
+      const GitDiffRecord & record,
+      bool to,
+      GitSizedObject & object,
+      std::string & line,
+      std::string_view & text,
+      GitObjectReader * reader
     ) {
       const uint32_t mode = to ? record.toMode : record.fromMode;
       if (mode == 0) {
@@ -661,7 +680,7 @@ namespace fast_fs_hash {
           if (!this->disk_(record, true, object)) {
             return false;
           }
-        } else if (!this->readStored_(record, to, object, false)) {
+        } else if (!this->readStored_(record, to, object, false, reader)) {
           return false;
         }
       }
@@ -705,6 +724,18 @@ namespace fast_fs_hash {
       return !this->config_.bigFile ? Judged::FAILS : seen > *this->config_.bigFile ? Judged::BINARY : Judged::READ;
     }
 
+    /** The thread's own reader; null where the store reads all. */
+    GitObjectReader * readerOf_(int thread) {
+      if (this->packs_ == nullptr) {
+        return nullptr;
+      }
+      std::optional<GitObjectReader> & reader = this->readers_[thread];
+      if (!reader) {
+        reader.emplace(this->objects_.oidSize, this->bases_);
+      }
+      return &*reader;
+    }
+
     bool count_(Item & item, int thread) {
       GitDiffRecord & record = this->changes_.list[item.record];
       const uint32_t old = record.source == GitDiffRecord::NONE ? item.record : record.source;
@@ -720,6 +751,7 @@ namespace fast_fs_hash {
       const bool fromKnown = this->changes_.list[old].fromKnown;  // a source's content is known to all renamed from it
       const Judged fromJudged = this->judge_(record, false, fromContent, fromKnown, item.from.size);
       const Judged toJudged = this->judge_(record, true, toContent, record.toKnown, item.to.size);
+      GitObjectReader * const reader = this->readerOf_(thread);
       std::string fromLine;
       std::string toLine;
       std::string_view from;
@@ -727,7 +759,7 @@ namespace fast_fs_hash {
       const bool fromStart = fromJudged == Judged::READ && this->binaryByStart_(record, false, fromContent, item.from);
       if (
         fromJudged == Judged::FAILS ||
-        (fromJudged == Judged::READ && !fromStart && !this->read_(record, false, item.from, fromLine, from))
+        (fromJudged == Judged::READ && !fromStart && !this->read_(record, false, item.from, fromLine, from, reader))
       ) {
         return false;
       }
@@ -744,7 +776,7 @@ namespace fast_fs_hash {
       if (
         toJudgedToo &&
         (toJudged == Judged::FAILS ||
-         (toJudged == Judged::READ && !toStart && !this->read_(record, true, item.to, toLine, to)))
+         (toJudged == Judged::READ && !toStart && !this->read_(record, true, item.to, toLine, to, reader)))
       ) {
         return false;
       }
@@ -815,6 +847,9 @@ namespace fast_fs_hash {
     std::vector<Item> items_;
     std::vector<Content> contents_;  // of each record's name
     std::mutex store_;  // the object store's reads, one at a time
+    std::shared_ptr<const GitPackSet> packs_;  // what each thread reads by itself; null: the store reads all
+    std::shared_ptr<GitPackBases> bases_;  // of packs_
+    std::array<std::optional<GitObjectReader>, Crew::THREADS> readers_;  // a thread's
     std::array<GitLineDiff, Crew::THREADS> lines_;  // a thread's
     Crew * crew_ = nullptr;
     GitDamage * const damage_ = git_damage_;  // the call's, from the thread that made it

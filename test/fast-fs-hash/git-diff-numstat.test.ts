@@ -193,7 +193,11 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
         .map((name) => `${dir}/.git/objects/pack/${name}`),
     );
     expect(chains, "chains of several deltas").toMatch(/chain length = [2-9]: /);
-    cases.puts(dir, { "to/nf0": lines("f0", 6), "to/nf1": `${lines("f1", 4)}\0` });
+    const large = lines("f2", 6).repeat(100); // too much to be read whole for its size
+    cases.blob(dir, large); // loose, where git add may pack what it writes
+    cases.puts(dir, { "to/nf0": lines("f0", 6), "to/nf1": `${lines("f1", 4)}\0`, "to/nf2": large });
+    ids.push(commit(dir).trim());
+    cases.puts(dir, { "to/nf2": lines("f2", 7) }); // else git reads the file, not the object
     ids.push(commit(dir).trim());
     for (const [from, to] of [
       [0, 1],
@@ -201,7 +205,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       [1, 3],
       [4, 2],
       [4, 5],
-      [2, 5],
+      [5, 2],
     ] as const) {
       const rows = await counted(dir, { from: ids[from]!, to: ids[to]! });
       expect(rows.length, `${from}..${to}`).toBeGreaterThan(1);
