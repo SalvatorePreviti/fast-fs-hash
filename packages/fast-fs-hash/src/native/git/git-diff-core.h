@@ -410,6 +410,9 @@ namespace fast_fs_hash {
         continue;
       }
       const std::string_view name = rest.substr(dot + 1);
+      if (rest.substr(0, dot) == "default" && (name == "binary" || name == "funcname" || name == "xfuncname")) {
+        return out;  // git's driver of whatever no other describes, links and submodules too: nothing here can be told
+      }
       const std::string text = value.value_or(std::string());
       Driver & driver = drivers[rest.substr(0, dot)];
       if (name == "binary") {
@@ -425,8 +428,6 @@ namespace fast_fs_hash {
         driver.heads = true;
       }
     }
-    const Driver NONE;
-    const auto fallback = drivers.find("default");
     const std::string top = tree ? git_diff_folder_(*settings, options.side, options.status) : std::string();
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
@@ -442,19 +443,19 @@ namespace fast_fs_hash {
         const bool set = is == GIT_ATTRIBUTE_SET.data();
         const bool unset = is == GIT_ATTRIBUTE_UNSET.data();
         // set, unset and unspecified name no driver, whatever one of their text says
-        const bool named = is != nullptr && !set && !unset && !unspecified;
-        const auto own = named ? drivers.find(state) : drivers.end();
-        // git's driver of a file is "default" where the attribute names none, or one that nothing describes
-        const auto found = own == drivers.end() && !set && !unset ? fallback : own;
-        const Driver & driver = found == drivers.end() ? NONE : found->second;
-        const bool told = named ? settings->systemKnown || (own != drivers.end() && own->second.told) : unspecified;
-        out[i] = set ? Content::TEXT : unset ? Content::BINARY : told ? driver.binary : Content::UNKNOWN;
+        const auto driver = is == nullptr || set || unset || unspecified ? drivers.end() : drivers.find(state);
+        out[i] = set                                       ? Content::TEXT
+          : unset                                          ? Content::BINARY
+          : unspecified                                    ? Content::AUTO
+          : driver != drivers.end() && driver->second.told ? driver->second.binary
+          : is != nullptr && settings->systemKnown         ? Content::AUTO
+                                                           : Content::UNKNOWN;
         if (otherAlgorithm != nullptr) {
-          // git never takes the algorithm of "default" where the attribute does not name it
-          (*otherAlgorithm)[i] = out[i] == Content::UNKNOWN || (own != drivers.end() && own->second.otherAlgorithm);
+          (*otherAlgorithm)[i] =
+            out[i] == Content::UNKNOWN || (driver != drivers.end() && driver->second.otherAlgorithm);
         }
         if (driven != nullptr) {
-          (*driven)[i] = out[i] == Content::UNKNOWN || driver.heads;
+          (*driven)[i] = out[i] == Content::UNKNOWN || (driver != drivers.end() && driver->second.heads);
         }
       }
     }
@@ -594,9 +595,10 @@ namespace fast_fs_hash {
           tasks[i].item = i;
         }
         this->crew_->push(tasks);
-      } else if (!this->failed_.load(std::memory_order_relaxed)) {
+      } else {
         Item & item = this->items_[this->tight_ ? this->take_() : task.item];
-        if (!this->count_(item, thread)) {
+        // asked after the wait: nothing is counted once one failed
+        if (!this->failed_.load(std::memory_order_relaxed) && !this->count_(item, thread)) {
           this->failed_.store(true, std::memory_order_relaxed);
         }
         if (this->tight_ && !this->small_(item)) {

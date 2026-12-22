@@ -939,7 +939,8 @@ export class GitRepository {
    * - for the index: it cannot be opened, or holds what this library does not know;
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
-   * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
+   * - counting lines, where a file is counted: `binary`, `funcname` or `xfuncname` of the driver `default` is set (for
+   *   `renames` too, where it reads them); one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell; for the index, there is no work tree; `diff.algorithm`, or that of the driver
    *   named for a file counted, the old path of one renamed, or an unmerged one, is other than `myers` or `default`,
    *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
@@ -947,9 +948,8 @@ export class GitRepository {
    *   submodule is counted and the last value of `diff.submodule` git knows is `diff`;
    * - for `"patch"`, a hunk starts after line 1 and git finds its heading by an expression: that of the language the
    *   file's `diff` attribute names (`cpp`, `python`, `rust` and the others of git), or of
-   *   `diff.<driver>.xfuncname` or `funcname`, `default` being the driver of a file no other describes. Files added or
-   *   deleted, and a `context` of the whole file, need no heading and have an answer, though git would refuse the
-   *   driver's expression;
+   *   `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and a `context` of the whole file, need no
+   *   heading and have an answer, though git would refuse the driver's expression;
    * - for `"patch"`, the blob of a binary file is replaced, or there is no memory for the text;
    * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by its
    *   size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever it

@@ -6,6 +6,7 @@ import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
+import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-patch");
 
@@ -355,7 +356,6 @@ describe("a patch by the config and the attributes", () => {
     for (const [rule, key] of [
       ["*.x diff=own\n", "diff.own.xfuncname"],
       ["*.x diff=own\n", "diff.own.funcname"],
-      ["", "diff.default.xfuncname"],
     ] as const) {
       cases.git(dir, "config", key, "^  (1.*)$");
       await driven(files(rule));
@@ -409,9 +409,12 @@ describe("a patch by the config and the attributes", () => {
       ...Object.fromEntries(Object.entries(LANGUAGES).map(([name, line]) => [name, text(["base", line]) + end])),
     });
     const options = { ...staged(files(late[0]), files(late[1])), format: "patch" } as const;
-    const patch = await cases.diff(dir, options);
+    // the release notes of git 2.50, 2.51 and 2.56
+    const since = new Map(Object.entries({ ini: 50, r: 51, swift: 56 }));
+    const known = Object.entries(LANGUAGES).filter(([name]) => gitIs(since.get(name) ?? 0));
+    const patch = await cases.diff(dir, { ...options, folders: known.map(([name]) => name) });
     const heads = headsOf(patch!).map((line) => line.split(" @@ ")[1]?.trim());
-    expect(heads).toEqual(Object.values(LANGUAGES).map((line) => line.trim()));
+    expect(heads).toEqual(known.map(([, line]) => line.trim()));
     const repository = cases.repository(dir);
     const patches = names.map((name) => repository.diffSync({ ...options, folders: [name] }));
     expect(patches).toEqual(names.map(() => null));
@@ -423,37 +426,22 @@ describe("a patch by the config and the attributes", () => {
       Object.fromEntries(["binary", "case", "other", "set", "unknown"].map((name) => [name, "head\n" + content]));
     cases.git(dir, "config", "diff.other.binary", "false");
     const rules = { ".gitattributes": attributes };
-    const options = staged({ ...rules, ...files(late[0]) }, { ...rules, ...files(late[1]) });
+    const patch = await patchOf(dir, staged({ ...rules, ...files(late[0]) }, { ...rules, ...files(late[1]) }));
     const head = "@@ -19,4 +19,4 @@ head";
-    expect(headsOf(await patchOf(dir, options))).toEqual([head, head, head, head]);
-    // git's driver "default" is that of the other two alone
-    cases.git(dir, "config", "diff.default.xfuncname", "^  (1.*)$");
-    const others = { from: options.from, to: INDEX, folders: ["binary", "other", "set"] };
-    expect(headsOf(await patchOf(dir, others))).toEqual([head, head]);
-    cases.git(dir, "config", "--unset", "diff.default.xfuncname");
+    expect(headsOf(patch)).toEqual([head, head, head, head]);
     cases.git(dir, "config", "--unset", "diff.other.binary");
   });
 
-  it.each(["true", "false"])("takes diff.default.binary=%s where nothing describes a file's driver", async (value) => {
-    const names = ["described", "plain", "python", "set", "unknown", "unset"];
-    const files = (line: string, lineEnd: string): Tree => ({
-      ".gitattributes": "described* diff=own\npython* diff=python\nset* diff\nunknown* diff=lfs\nunset* -diff\n",
-      ...Object.fromEntries(
-        names.flatMap((name) => [
-          [name, line],
-          [name + " nul", "\0" + line],
-        ]),
-      ),
-      ["renamed" + lineEnd.length]: changed(20).replaceAll("\n", lineEnd),
-    });
-    const options = { ...staged(files("1\n", "\n"), files("2\n", "\r\n")), renames: true };
-    cases.git(dir, "config", "diff.own.any", "1");
-    cases.git(dir, "config", "diff.default.binary", value);
-    const forms = (["patch", "numstat", "raw-numstat", "hunks", "raw"] as const).map((format) => ({ format }));
-    const [patch] = await cases.expectForms(dir, options, forms);
-    expect(patch!.match(/^Binary files a/gm)).toHaveLength(value === "true" ? 9 : 4);
-    cases.git(dir, "config", "--unset", "diff.default.binary");
-    cases.git(dir, "config", "--unset", "diff.own.any");
+  it("is left to git, as numstat, where the config describes the driver `default`, a link's too", () => {
+    const options = staged({ l: link("a") }, { l: link("b") });
+    const asks = () =>
+      (["patch", "numstat"] as const).map((format) => cases.repository(dir).diffSync({ ...options, format }));
+    expect(asks()).not.toContain(null);
+    for (const key of ["binary", "funcname", "xfuncname"]) {
+      cases.git(dir, "config", "diff.default." + key, "true");
+      expect(asks(), key).toEqual([null, null]);
+      cases.git(dir, "config", "--unset", "diff.default." + key);
+    }
   });
 
   it("is left to git for a binary file whose blob is replaced: git finds the two equal", async () => {

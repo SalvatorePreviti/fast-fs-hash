@@ -481,10 +481,6 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "config", "diff.set.algorithm", "patience");
     cases.puts(dir, { ".gitattributes": "x diff\n" });
     expect(await counted(dir, two)).toEqual(["1\t9\tx", "1\t9\ty", "1\t9\tx", "1\t9\ty"]);
-    // nor is the algorithm of the driver "default" taken for a file no other describes
-    cases.puts(dir, { ".gitattributes": "x diff=lfs\n" });
-    cases.git(dir, "config", "diff.default.algorithm", "patience");
-    expect(await counted(dir, two)).toEqual(["1\t9\tx", "1\t9\ty", "1\t9\tx", "1\t9\ty"]);
     // a file the filter leaves out is not counted, nor is its driver's algorithm taken
     cases.puts(dir, { ".gitattributes": "x diff=alg\n" });
     cases.git(dir, "config", "diff.alg.algorithm", "patience");
