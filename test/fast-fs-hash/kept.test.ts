@@ -5,8 +5,10 @@ import {
   lstatSync,
   lutimesSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -129,6 +131,38 @@ it("keeps what git said in a fixture for the next run, and nothing of a folder i
   run.check();
   expect(new KeptFixtures(FILE, STORE).answers(cwd)!.get("q")).toEqual(end);
   expect(run.answers(ROOT)).toBeUndefined();
+});
+
+it("keeps what git said to each row apart, where two processes ask in one fixture at once", () => {
+  const [run, beside] = [new KeptFixtures(FILE, STORE), new KeptFixtures(FILE, STORE)];
+  const cwd = dirname(taken(run));
+  const end = { code: 0, out: Buffer.from("1"), said: "" };
+  run.answers(cwd, "one")!.set("q", end);
+  beside.answers(cwd, "two")!.set("q", { ...end, code: 1 });
+  run.check();
+  beside.check();
+  const later = new KeptFixtures(FILE, STORE);
+  expect(["one", "two", "three"].map((row) => later.answers(cwd, row)!.get("q")?.code)).toEqual([0, 1, undefined]);
+});
+
+it("takes the fixture another process built while it built its own", () => {
+  const make = (within: () => void) => (run: KeptFixtures) =>
+    run.take("raced", true, () => {
+      const file = join(madeIn(""), "file");
+      writeFileSync(file, "1");
+      within();
+      return file;
+    });
+  const first = make(() => {})(new KeptFixtures(FILE, STORE));
+  const set = dirname(dirname(first));
+  const record = readdirSync(set)
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => join(set, name))
+    .find((path) => readFileSync(path, "utf8").includes(basename(dirname(first))))!;
+  renameSync(record, `${record}.away`); // as before the other process was done
+  const second = make(() => renameSync(`${record}.away`, record))(new KeptFixtures(FILE, STORE));
+  expect(second).toBe(first);
+  expect(make(() => {})(new KeptFixtures(FILE, STORE))).toBe(first);
 });
 
 it("keeps what git said in a copy for the copies of later runs, by the state it was asked in", async () => {

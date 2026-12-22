@@ -222,7 +222,7 @@ export class GitCases {
     if (
       answers === undefined ||
       // It reads the machine's own config
-      env["GIT_CONFIG_NOSYSTEM"] !== this.env["GIT_CONFIG_NOSYSTEM"] ||
+      (env["GIT_CONFIG_NOSYSTEM"] !== this.env["GIT_CONFIG_NOSYSTEM"] && env["GIT_CONFIG_SYSTEM"] === undefined) ||
       env["GIT_ATTR_NOSYSTEM"] !== this.env["GIT_ATTR_NOSYSTEM"]
     ) {
       return undefined;
@@ -248,6 +248,18 @@ export class GitCases {
     const end =
       known ??
       askGitSync(cwd, args, { env: this.#writingApart(cwd, args, { ...env, GIT_OPTIONAL_LOCKS: "0" }), input });
+    if (known === undefined) {
+      kept?.answers.set(kept.key, end);
+    }
+    return end;
+  }
+
+  /** {@link askSync} without waiting for it. */
+  async #end(cwd: string, args: readonly string[], env: Env, input?: string): Promise<GitEnd> {
+    const kept = this.#keptAt(cwd, args, env, input);
+    const known = kept?.answers.get(kept.key);
+    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
+    const end = known ?? (await askGit(cwd, args, { env: this.#writingApart(cwd, args, own), input }));
     if (known === undefined) {
       kept?.answers.set(kept.key, end);
     }
@@ -847,11 +859,10 @@ export class GitCases {
     paths: readonly string[],
     env: Env,
   ): Promise<(string[] | null)[]> {
-    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
     const says: (string[] | null)[] = [];
     while (says.length < paths.length) {
       const input = zeroEnded(paths.slice(says.length));
-      const { code, out } = await askGit(root, [...args, "--stdin"], { env: own, input });
+      const { code, out } = await this.#end(root, [...args, "--stdin"], env, input);
       const fields = namesOf(out);
       for (let i = 0; i < fields.length; i += width) {
         says.push(fields.slice(i, i + width));
@@ -950,7 +961,6 @@ export class GitCases {
   /** The id git rev-parse gives each of `revisions`, null where it fails: one git answers for all up to the first it
    *  fails at, two at once for the halves of those after it, and a revision {@link ALONE} is asked by itself. */
   async #resolved(root: string, revisions: readonly string[], env: Env): Promise<(string | null)[]> {
-    const own = { ...env, GIT_OPTIONAL_LOCKS: "0" };
     const ids = new Map<string, string | null>();
     const alone = async (revision: string) => {
       const said = await this.ask(root, ["rev-parse", "--verify", "-q", "--end-of-options", revision], env);
@@ -960,7 +970,7 @@ export class GitCases {
       if (asked.length === 0) {
         return;
       }
-      const { code, out } = await askGit(root, ["rev-parse", "-q", ...asked, "--"], { env: own });
+      const { code, out } = await this.#end(root, ["rev-parse", "-q", ...asked, "--"], env);
       const lines = out.toString().split("\n").slice(0, -1);
       const told = code === 0 ? asked.length : lines.length;
       for (const [i, revision] of asked.slice(0, told).entries()) {

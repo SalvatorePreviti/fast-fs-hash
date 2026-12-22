@@ -7,6 +7,7 @@ import {
   constants,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   lutimesSync,
   mkdirSync,
@@ -328,8 +329,9 @@ export class KeptFixtures {
   }
 
   /** What git said in the fixture the folder `cwd` is in, or in the copy {@link keepAnswers} asks in, in this run and
-   *  earlier ones; undefined outside of one. */
-  public answers(cwd: string): Answers | undefined {
+   *  earlier ones; undefined outside of one. Those of each `row` are in a file of their own, as rows of one shared
+   *  fixture run in several processes at once. */
+  public answers(cwd: string, row = ""): Answers | undefined {
     if (building !== undefined) {
       return undefined;
     }
@@ -351,8 +353,9 @@ export class KeptFixtures {
     if (root === undefined) {
       return undefined;
     }
-    const answers = this.#answers.get(root) ?? new Answers(root);
-    this.#answers.set(root, answers);
+    const name = row && `.${sha([row])}`;
+    const answers = this.#answers.get(root + name) ?? new Answers(root, name);
+    this.#answers.set(root + name, answers);
     return answers;
   }
 
@@ -437,8 +440,19 @@ export class KeptFixtures {
       throw new Error(`The record of a kept fixture holds the environment of this process: ${root}`);
     }
     writeFileSync(`${root}.json`, text);
-    renameSync(`${root}.json`, record); // at once: another run may build it too, and the last one's stays
-    return fixture;
+    try {
+      linkSync(`${root}.json`, record);
+      return fixture;
+    } catch {
+      // Another process built it meanwhile: the first one's stays, as what git said is kept beside it
+      const first = whole<T>(record);
+      if (first === null) {
+        renameSync(`${root}.json`, record);
+      }
+      return first ?? fixture;
+    } finally {
+      rmSync(`${root}.json`, { force: true });
+    }
   }
 }
 
@@ -473,8 +487,9 @@ export function keeper(file: string) {
   let made = 0;
   afterEach(() => fixtures.check());
   /** By its place in the file, which no other row has: a title may be another's too. */
+  const rowNow = (): string => TestRunner.getCurrentTest()?.id.replace(/^-?\d+/, "") ?? "";
   const place = (): string => {
-    const row = TestRunner.getCurrentTest()!.id.replace(/^-?\d+/, "");
+    const row = rowNow();
     const call = calls.get(row) ?? 0;
     calls.set(row, call + 1);
     return `${row} ${call}`;
@@ -490,6 +505,6 @@ export function keeper(file: string) {
     shared: <T>(name: string, build: () => T): T => fixtures.take(name, true, build),
     copied: <T>(was: T): T => fixtures.copy(was, `${own}/c${made++}-`),
     keepAnswers: <T>(ask: () => Promise<T>): Promise<T> => fixtures.keepAnswers(place(), ask),
-    answers: (cwd: string) => fixtures.answers(cwd),
+    answers: (cwd: string) => fixtures.answers(cwd, rowNow()),
   };
 }
