@@ -13,7 +13,7 @@ import {
 import { crc32, deflateSync } from "node:zlib";
 
 import { GitRepositoryDamagedError } from "fast-fs-hash";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
 import type { Env } from "./_run-git";
@@ -357,6 +357,20 @@ describe.each(FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
 describe("objects borrowed from another repository", () => {
   const octal = (text: string) =>
     [...Buffer.from(text)].map((byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
+  let home: string;
+  let dir: string;
+  let ids: string[];
+
+  beforeAll(() => {
+    home = `${cases.dir}/lent`;
+    dir = `${home}/own`;
+    ids = ["one", "two"].map((from) => {
+      mkdirSync(`${home}/${from}`, { recursive: true });
+      cases.git(`${home}/${from}`, "init", "-q");
+      return cases.blob(`${home}/${from}`, `${from}\n`);
+    });
+    cpSync(commits(), dir, { recursive: true, preserveTimestamps: true });
+  });
 
   it.each([
     ["quoted", (one: string) => `"${one}"`],
@@ -370,14 +384,7 @@ describe("objects borrowed from another repository", () => {
     ["relative", (_one: string, _two: string, _end: string, up: string) => `${up}one/.git/objects`],
     ["relative and quoted", (_one: string, _two: string, _end: string, up: string) => `"${up}one/.git/objects"`],
   ])("are read where the name is %s", async (_name, name) => {
-    const home = `${cases.dir}/lent${cases.init().split("/").pop()}`;
-    const dir = `${home}/own`;
-    const ids = ["one", "two"].map((from) => {
-      mkdirSync(`${home}/${from}`, { recursive: true });
-      cases.git(`${home}/${from}`, "init", "-q");
-      return cases.blob(`${home}/${from}`, `${from}\n`);
-    });
-    cpSync(commits(), dir, { recursive: true, preserveTimestamps: true });
+    rmSync(`${dir}/.git/objects/info/alternates`, { force: true }); // the row before's
     const [one, two] = [`${home}/one/.git/objects`, `${home}/two/.git/objects`];
     const separator = process.platform === "win32" ? ";" : ":";
     for (const root of [dir, `${dir}/s`]) {
@@ -749,13 +756,19 @@ describe("core.abbrev", () => {
 
 describe("GIT_BASENAME_FACTOR", () => {
   // old/f's likeness to new/f is 60%, to other 90%
-  const renamed = () => {
-    const dir = cases.repo({ "old/f": lines(100, 200) });
+  let dir: string;
+  let from: string;
+  let to: string;
+
+  // HEAD is at `from` and the index holds `to`: a rename of what is staged too
+  beforeAll(() => {
+    dir = cases.repo({ "old/f": lines(100, 200) });
+    from = cases.git(dir, "rev-parse", "HEAD");
     rmSync(`${dir}/old`, { recursive: true });
     cases.puts(dir, { "new/f": lines(100, 160) + lines(500, 540), other: lines(100, 190) + lines(600, 610) });
-    cases.commit(dir);
-    return dir;
-  };
+    to = cases.commit(dir);
+    cases.git(dir, "reset", "-q", "--soft", from);
+  });
 
   it.each([
     [undefined, "other"],
@@ -767,19 +780,16 @@ describe("GIT_BASENAME_FACTOR", () => {
     ["30", "other"],
     ["100", "other"],
     ["0x32", "new/f"],
-  ])("of %j pairs a file by its name where git does", async (factor, to) => {
-    const dir = renamed();
+  ])("of %j pairs a file by its name where git does", async (factor, name) => {
     const env = { ...cases.env, ...(factor === undefined ? {} : { GIT_BASENAME_FACTOR: factor }) };
-    const list = await cases.expectDiff(dir, { from: "HEAD~1", to: "HEAD", renames: true }, { env });
-    expect(list).toContain(`old/f\0${to}\0`);
-    cases.git(dir, "reset", "-q", "--soft", "HEAD~1");
-    expect(await cases.expectChanges(dir, undefined, { env, renames: true })).toContain(`R  ${to}`);
+    const list = await cases.expectDiff(dir, { from, to, renames: true }, { env });
+    expect(list).toContain(`old/f\0${name}\0`);
+    expect(await cases.expectChanges(dir, undefined, { env, renames: true })).toContain(`R  ${name}`);
   });
 
   it.each(["-1", "101", "99999999999999999999"])("of %s, which git aborts on, leaves a rename untold", (factor) => {
-    const dir = renamed();
     const repository = cases.repository(dir, { ...cases.env, GIT_BASENAME_FACTOR: factor });
-    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD", renames: true })).toBeNull();
-    expect(repository.diffSync({ from: "HEAD~1", to: "HEAD" })).not.toBeNull();
+    expect(repository.diffSync({ from, to, renames: true })).toBeNull();
+    expect(repository.diffSync({ from, to })).not.toBeNull();
   });
 });

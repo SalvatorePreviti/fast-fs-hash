@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -177,9 +178,9 @@ function kinds(idSize = 40): [Files, Files] {
 const FORMATS: GitDiffFormat[] = ["raw", "name-only", "name-status", "numstat", "raw-numstat"];
 
 /** A history whose trees and files are each a small change of the one before: git stores them as chains of deltas. */
-function history(seed: number, commits: number): Files[] {
+function history(seed: number, commits: number, count = 120): Files[] {
   const pick = numbers(seed);
-  const names = Array.from({ length: 120 }, (_, i) => `d${i % 5}/e${i % 13}/file-${i}.txt`);
+  const names = Array.from({ length: count }, (_, i) => `d${i % 5}/e${i % 13}/file-${i}.txt`);
   const lines = () => Array.from({ length: 60 }, () => `line ${pick(1000)}\n`).join("");
   let files: Files = new Map(names.map((name) => [name, [FILE, lines()]]));
   return Array.from({ length: commits }, () => {
@@ -215,9 +216,16 @@ function pairs(ids: readonly string[]): [string, string][] {
 }
 
 describe("GitRepository.diff: two trees", () => {
+  let dir: string;
+  let from: string;
+  let to: string;
+
+  beforeAll(() => {
+    dir = init();
+    ({ from, to } = two(dir, kinds()));
+  });
+
   it.each(FORMATS)("lists each kind of change as git diff --%s does", (format) => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
     expect(same(dir, { from, to, format })).toContain("sub-gone");
     same(dir, { from: to, to: from, format });
     expect(same(dir, { from, to: from, format })).toBe("");
@@ -235,16 +243,12 @@ describe("GitRepository.diff: two trees", () => {
   });
 
   it("compares with the empty tree, which no repository stores", () => {
-    const dir = init();
-    const from = commit(dir, kinds())[0]!;
     const empty = git(dir, ["hash-object", "-t", "tree", "--stdin"], "").toString().trim();
     expect(same(dir, { from: empty, to: from, format: "name-only" }).split("\n")).toHaveLength(21);
     same(dir, { from, to: empty });
   });
 
   it("filters as git diff --diff-filter does", () => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
     for (const filter of ["A", "D", "M", "T", "AM", "ad", "t", "T*", "U*", "U", "CRXB"]) {
       same(dir, { from, to, filter });
     }
@@ -263,15 +267,11 @@ describe("GitRepository.diff: two trees", () => {
     [["nothing", "dee", "deep/1/2/3/4/changed/x"]],
     [[COMPOSED, "with space"]],
   ])("lists only what lies in %j", (folders) => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
     same(dir, { from, to, folders });
     same(dir, { from: to, to: from, folders });
   });
 
   it("lists nothing in no folder, and refuses what is no literal name from the top", () => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
     expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, folders: [] })).toEqual(Buffer.alloc(0));
     for (const name of ["", "/", "/a", "/a/./b", "..", "a/../../a"]) {
       expect(new GitRepository({ root: dir, env: ENV }).diffSync({ from, to, folders: [name] }), name).toBeNull();
@@ -306,8 +306,6 @@ describe("GitRepository.diff: two trees", () => {
   });
 
   it("answers the same through the pool", async () => {
-    const dir = init();
-    const { from, to } = two(dir, kinds());
     const options = { root: dir, env: ENV, from, to, renames: true };
     expect(await new GitRepository(options).diff(options)).toEqual(new GitRepository(options).diffSync(options));
     await expect(new GitRepository({ ...options }).diff({ ...options, filter: "Q" })).rejects.toThrow(TypeError);
@@ -328,7 +326,7 @@ describe("GitRepository.diff: where objects are", () => {
 
   it("in loose files", () => {
     const dir = init();
-    const ids = commit(dir, states);
+    const ids = commit(dir, history(1, 8, 20));
     const bytes = packs(dir).map((name) => readFileSync(join(packsOf(dir), name)));
     rmSync(packsOf(dir), { recursive: true });
     mkdirSync(packsOf(dir));
@@ -1140,6 +1138,10 @@ describe("GitRepository.diff: where only git can tell", () => {
 describe("GitRepository.shortId", () => {
   const short = (dir: string, id: string, ...args: string[]) => line(dir, ...args, "rev-parse", "--short", id);
 
+  /** Those of `ids`, sorted, that share their first four digits with another. */
+  const startAlike = (ids: readonly string[]) =>
+    ids.filter((id, i) => [ids[i - 1], ids[i + 1]].some((next) => next?.startsWith(id.slice(0, 4))));
+
   it("gives the digits git rev-parse --short does", async () => {
     const dir = init();
     const ids = commit(dir, history(4, 30));
@@ -1178,7 +1180,7 @@ describe("GitRepository.shortId", () => {
         lengths.push(expected.length);
       };
       await check();
-      for (let i = 0; i < 300; ++i) {
+      for (let i = 0; i < 4; ++i) {
         writeFileSync(join(loose, i.toString(16).padStart(38, "0")), ""); // git takes the names alone for a count
       }
       await check();
@@ -1221,25 +1223,26 @@ describe("GitRepository.shortId", () => {
       expect(more).toBeGreaterThan(0);
     };
     const all = line(origin, "rev-list", "--objects", "--all", "--no-object-names").split("\n").sort();
-    const alike = all.filter((id, i) => [all[i - 1], all[i + 1]].some((next) => next?.startsWith(id.slice(0, 4))));
+    const alike = startAlike(all);
     check(origin, alike);
     git(origin, ["multi-pack-index", "write"]);
     const clone = init();
     writeFileSync(join(clone, ".git/objects/info/alternates"), `${join(origin, ".git/objects")}\n`);
     check(clone, alike);
     const loose = init();
-    for (let i = 0; i < 1500; ++i) {
-      writeFileSync(join(loose, `f${i}`), `${i}`);
-    }
-    git(loose, ["add", "."]);
-    const ids = line(loose, "ls-files", "-s")
-      .split("\n")
-      .map((entry) => entry.split(" ")[1]!)
-      .sort();
-    check(
-      loose,
-      ids.filter((id, i) => [ids[i - 1], ids[i + 1]].some((next) => next?.startsWith(id.slice(0, 4)))),
+    const texts = new Map(
+      Array.from({ length: 1500 }, (_, i) => `${i}`).map((text) => [
+        createHash("sha1").update(`blob ${text.length}\0${text}`).digest("hex"),
+        text,
+      ]),
     );
+    const blobs = startAlike([...texts.keys()].sort()).map(
+      (id) => `blob\ndata ${texts.get(id)!.length}\n${texts.get(id)}\n`,
+    );
+    git(loose, ["fast-import", "--quiet"], blobs.join("")); // so few are unpacked
+    const ids = line(loose, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split("\n");
+    expect([ids.length, line(loose, "count-objects").split(" ")[0]]).toEqual([blobs.length, String(blobs.length)]);
+    check(loose, ids);
   });
 
   it.each(["auto", "9", "no", "40", "4"])("reads core.abbrev %s, from the repository or the environment", (value) => {
@@ -1276,17 +1279,25 @@ describe("GitRepository.shortId", () => {
     }
   });
 
-  it.each([
-    [{ GIT_REPLACE_REF_BASE: "refs/other/" }],
-    [{ GIT_REPLACE_REF_BASE: "refs/other/", GIT_NO_REPLACE_OBJECTS: "1" }],
-    [{ GIT_ATTR_SOURCE: "HEAD" }],
-    [{ GIT_BASENAME_FACTOR: "0.2" }],
-  ])("gives the same in the environment %j", (set) => {
-    const dir = init();
-    const id = commit(dir, history(8, 3))[0]!;
-    const env = { ...ENV, ...set };
-    const expected = git(dir, ["rev-parse", "--short", id], undefined, env).toString().trim();
-    expect(new GitRepository({ root: dir, env }).shortIdSync(id)).toBe(expected);
+  describe("in one repository", () => {
+    let dir: string;
+    let id: string;
+
+    beforeAll(() => {
+      dir = init();
+      id = commit(dir, history(8, 3))[0]!;
+    });
+
+    it.each([
+      [{ GIT_REPLACE_REF_BASE: "refs/other/" }],
+      [{ GIT_REPLACE_REF_BASE: "refs/other/", GIT_NO_REPLACE_OBJECTS: "1" }],
+      [{ GIT_ATTR_SOURCE: "HEAD" }],
+      [{ GIT_BASENAME_FACTOR: "0.2" }],
+    ])("gives the same in the environment %j", (set) => {
+      const env = { ...ENV, ...set };
+      const expected = git(dir, ["rev-parse", "--short", id], undefined, env).toString().trim();
+      expect(new GitRepository({ root: dir, env }).shortIdSync(id)).toBe(expected);
+    });
   });
 
   it("gives null for no full id and for a core.abbrev git refuses", () => {

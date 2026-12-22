@@ -21,7 +21,7 @@ import { deflateSync } from "node:zlib";
 
 import type { GitFileStatus } from "fast-fs-hash";
 import { GitRepositoryDamagedError } from "fast-fs-hash";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
 import { setFirstIndexedSize, setIndexedStage } from "./_git-index";
@@ -316,31 +316,40 @@ describe.each(FORMATS)("GitRepository and a sparse index, %s", (_name, init) => 
     expect(await cases.expectTracked(dir, { folders: ["p/a"] })).toEqual(["p/a/1", "p/a/b/2"]);
   });
 
-  it.each([
-    [-1, ["in/x", "top"]],
-    [0, ["a/1", "in/x", "top", "z/1"]],
-    [2, ["a/1", "a/b/2", "a/b/c/3", "in/x", "top", "z/1"]],
-    [3, ["a/1", "a/b/2", "a/b/c/3", "in/x", "top", "z/1"]],
-  ])("reads trees as deep as core.maxTreeDepth %i has git read them", async (depth, listed) => {
-    const names = ["top", "in/x", "a/1", "a/b/2", "a/b/c/3", "z/1"];
-    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
-    const plain = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`])), ...init);
-    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
-    cases.puts(plain, { "a/b/c/3": "changed\n" });
-    cases.git(plain, "add", "a/b/c/3");
-    for (const root of [dir, plain]) {
-      cases.git(root, "config", "core.maxTreeDepth", String(depth));
-    }
-    // ls-files ends a folder held as one entry at a tree too deep; diff and ls-tree fail, a/b/c being 3 below the top
-    expect(await cases.expectTracked(dir)).toEqual(listed);
-    expect(await cases.expectDiff(plain, { from: "HEAD", to: { index: true } })).toEqual(
-      depth < 3 ? null : expect.any(String),
-    );
-    const said = await cases.ask(plain, ["ls-tree", "-r", "-z", "HEAD"]);
-    // ls-tree says so by an exit code of 1
-    expect(cases.repository(plain).treeSync("HEAD", { recursive: true })?.toString()).toBe(
-      depth < 3 ? undefined : said?.toString(),
-    );
+  describe("of the same trees", () => {
+    let dir: string;
+    let plain: string;
+
+    beforeAll(() => {
+      const names = ["top", "in/x", "a/1", "a/b/2", "a/b/c/3", "z/1"];
+      const files = Object.fromEntries(names.map((name) => [name, `${name}\n`]));
+      dir = cases.repo(files, ...init);
+      plain = cases.repo(files, ...init);
+      cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+      cases.puts(plain, { "a/b/c/3": "changed\n" });
+      cases.git(plain, "add", "a/b/c/3");
+    });
+
+    it.each([
+      [-1, ["in/x", "top"]],
+      [0, ["a/1", "in/x", "top", "z/1"]],
+      [2, ["a/1", "a/b/2", "a/b/c/3", "in/x", "top", "z/1"]],
+      [3, ["a/1", "a/b/2", "a/b/c/3", "in/x", "top", "z/1"]],
+    ])("reads trees as deep as core.maxTreeDepth %i has git read them", async (depth, listed) => {
+      for (const root of [dir, plain]) {
+        cases.git(root, "config", "core.maxTreeDepth", String(depth));
+      }
+      // ls-files ends a folder held as one entry at a tree too deep; diff and ls-tree fail, a/b/c being 3 below the top
+      expect(await cases.expectTracked(dir)).toEqual(listed);
+      expect(await cases.expectDiff(plain, { from: "HEAD", to: { index: true } })).toEqual(
+        depth < 3 ? null : expect.any(String),
+      );
+      const said = await cases.ask(plain, ["ls-tree", "-r", "-z", "HEAD"]);
+      // ls-tree says so by an exit code of 1
+      expect(cases.repository(plain).treeSync("HEAD", { recursive: true })?.toString()).toBe(
+        depth < 3 ? undefined : said?.toString(),
+      );
+    });
   });
 
   it.each(["gone", "damaged", "damaged at its start"])(
@@ -1273,18 +1282,25 @@ describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => 
   });
 
   it("answers from one parse of an index it reads unchanged: versions 2 to 4, split, sparse", async () => {
-    const variants: [string, (dir: string) => void][] = [
-      ["version 2", (dir) => cases.git(dir, "update-index", "--index-version", "2")],
-      ["version 3", (dir) => cases.git(dir, "update-index", "--skip-worktree", "a")],
-      ["version 4", (dir) => cases.git(dir, "update-index", "--index-version", "4")],
-      ["split", (dir) => cases.git(dir, "update-index", "--split-index")],
-      ["sparse", (dir) => cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "d")],
+    const dir = cases.repo({ a: "1\n", "d/b": "2\n", "d/e/c": "3\n", "x/y": "4\n" }, ...init);
+    cases.puts(dir, { "d/b": "changed\n", new: "5\n" });
+    // Each made of the one before it
+    const variants: [string, version: number, ...string[][]][] = [
+      ["version 2", 2, ["update-index", "--index-version", "2"]],
+      ["version 3", 3, ["update-index", "--skip-worktree", "a"]],
+      ["version 4", 4, ["update-index", "--no-skip-worktree", "a"], ["update-index", "--index-version", "4"]],
+      ["split", 2, ["update-index", "--index-version", "2"], ["update-index", "--split-index"]],
+      ["sparse", 3, ["update-index", "--no-split-index"], ["sparse-checkout", "set", "--cone", "--sparse-index", "d"]],
     ];
     const states: Record<string, GitFileStatus> = { a: "clean", "d/b": "modified", "d/e/c": "clean", new: "untracked" };
-    for (const [variant, make] of variants) {
-      const dir = cases.repo({ a: "1\n", "d/b": "2\n", "d/e/c": "3\n", "x/y": "4\n" }, ...init);
-      make(dir);
-      cases.puts(dir, { "d/b": "changed\n", new: "5\n" });
+    for (const [variant, version, ...steps] of variants) {
+      steps.forEach((step) => cases.git(dir, ...step));
+      const index = readFileSync(`${dir}/.git/index`);
+      expect([index[7], index.includes("link"), index.includes("sdir")], variant).toEqual([
+        version,
+        variant === "split",
+        variant === "sparse",
+      ]);
       await cases.expectStates(dir, states);
       const kept = cases.repository(dir);
       for (let i = 0; i < 3; ++i) {

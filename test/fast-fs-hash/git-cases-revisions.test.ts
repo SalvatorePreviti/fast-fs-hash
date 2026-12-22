@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 
 import { GitRepositoryDamagedError } from "fast-fs-hash";
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
@@ -192,21 +192,39 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     const commits = Array.from({ length: 500 }, (_, i) =>
       ["commit refs/heads/more", `committer a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
     );
-    const tags = Array.from({ length: 700 }, (_, i) =>
+    const texts = Array.from({ length: 2500 }, (_, i) => `${i}\n`);
+    const hash = createHash.bind(undefined, cases.git(dir, "rev-parse", "--show-object-format"));
+    const idOf = (type: string, text: string) => hash().update(`${type} ${text.length}\0${text}`).digest("hex");
+    const more: string[] = []; // the ids the import gives them, newest first
+    for (let i = 0; i < commits.length; ++i) {
+      const parent = more[0] === undefined ? "" : `parent ${more[0]}\n`;
+      const by = `a <a@b.c> ${i} +0000\n`;
+      more.unshift(idOf("commit", `tree ${idOf("tree", "")}\n${parent}author ${by}committer ${by}\n`));
+    }
+    // Of 700 tags, those that share digits with another object: each is a file of refs/tags too
+    const others = new Set([...more, ...texts.map((text) => idOf("blob", text))].map((id) => id.slice(0, 4)));
+    const isShared = (i: number) => {
+      const text = `object ${more[0]}\ntype commit\ntag t${i}\ntagger a <a@b.c> ${i} +0000\n\n`;
+      return others.has(idOf("tag", text).slice(0, 4));
+    };
+    const tags = Array.from({ length: 700 }, (_, i) => i).filter(isShared);
+    const tagged = tags.map((i) =>
       [`tag t${i}`, "from refs/heads/more", `tagger a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
     );
-    writeFileSync(`${dir}/.git/stream`, commits.join("") + tags.join(""));
+    writeFileSync(`${dir}/.git/stream`, [...commits, ...tagged].join(""));
     cases.git(dir, "-c", "alias.import=!git fast-import --quiet <.git/stream", "import");
+    expect(cases.git(dir, "rev-list", "more").split("\n")).toEqual(more);
+    // One pack holds both, so a short id may be of a commit and a tag in it
+    expect(cases.git(dir, "count-objects", "-v")).toMatch(
+      new RegExp(`^in-pack: ${commits.length + tags.length + 1}\npacks: 1$`, "m"),
+    );
     const objects = () => {
       const listed = cases.git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)");
       return listed.split("\n").map((line) => line.split(" "));
     };
     // Some ids are of a packed object and a loose one, which are listed apart: the blobs that share digits are loose
     const packed = new Set(objects().map(([id]) => id!.slice(0, 4)));
-    const texts = Array.from({ length: 2500 }, (_, i) => `${i}\n`);
-    const hash = createHash.bind(undefined, cases.git(dir, "rev-parse", "--show-object-format"));
-    const shares = (text: string) =>
-      packed.has(hash().update(`blob ${text.length}\0${text}`).digest("hex").slice(0, 4));
+    const shares = (text: string) => packed.has(idOf("blob", text).slice(0, 4));
     expect(cases.blobs(dir, texts.filter(shares), true)).not.toEqual([""]);
     cases.blobs(
       dir,
@@ -648,9 +666,15 @@ describe("GitRepository's revisions of one call", () => {
   it.each(damaged)("are each told as alone, beside one read from $of that does not read", ({ init, damage }) => {
     const dir = cases.repo(FILES, ...init);
     const names = Array.from({ length: 120 }, (_, i) => `z${String(i).padStart(3, "0")}`);
-    cases.gitIn(dir, names.map((name) => `create refs/heads/${name} HEAD\n`).join(""), "update-ref", "--stdin");
-    cases.git(dir, "pack-refs", "--all");
     const id = cases.git(dir, "rev-parse", "HEAD");
+    if (init.length === 0) {
+      const lines = names.map((name) => `${id} refs/heads/${name}\n`);
+      const head = "# pack-refs with: peeled fully-peeled sorted \n";
+      cases.puts(dir, { ".git/packed-refs": head + lines.join("") }); // no file for each
+    } else {
+      cases.gitIn(dir, names.map((name) => `create refs/heads/${name} HEAD\n`).join(""), "update-ref", "--stdin");
+    }
+    cases.git(dir, "pack-refs", "--all");
     damage(dir);
     const asked = ["main", ...names, "none", "HEAD", "main:a"];
     const alone = asked.map((name) => cases.repository(dir).resolveSync([name])![0]);
@@ -727,33 +751,113 @@ describe("GitRepository's revisions by a message", () => {
   const TURNED = ["!!tied", "!-tied", "!-e", "!-", "!-.", "fix^{tree}", "fix~1"];
   const C = { LC_ALL: "C" };
 
-  it("finds a text with no special character as bytes, whatever git reads it by", async () => {
-    const { dir, ids } = spoken();
-    const texts = [
-      "fix",
-      "x a",
-      "word9",
-      "merge, fix",
-      "body word9\n",
-      "\n\nbody",
-      "!!tied",
-      "!-tied",
-      "!-",
-      "Fix",
-      "none",
-    ];
-    const env = { ...cases.env, ...C };
-    const revisions = texts.flatMap((text) => [`:/${text}`, `refs/x/right^{/${text}}`]);
-    const found = await expectRevisions(dir, [...revisions, ":/!x", "main^{/}"], env);
-    expect(found[0]).toBe(ids.merge);
-    const bare = { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG: undefined };
-    const asked = [":/merge, fix", "main~1^{/body}"];
-    if (process.platform === "darwin") {
-      // git with GNU gettext takes the user's own locale there, unknown here
-      expect(cases.repository(dir, bare).resolveSync(asked)).toEqual([ids.merge, undefined]);
-    } else {
-      await expectRevisions(dir, asked, bare);
-    }
+  describe("in one repository", () => {
+    let dir: string;
+    let ids: Readonly<Record<string, string>>;
+
+    beforeAll(() => {
+      ({ dir, ids } = spoken());
+    });
+
+    it("finds a text with no special character as bytes, whatever git reads it by", async () => {
+      const texts = [
+        "fix",
+        "x a",
+        "word9",
+        "merge, fix",
+        "body word9\n",
+        "\n\nbody",
+        "!!tied",
+        "!-tied",
+        "!-",
+        "Fix",
+        "none",
+      ];
+      const env = { ...cases.env, ...C };
+      const revisions = texts.flatMap((text) => [`:/${text}`, `refs/x/right^{/${text}}`]);
+      const found = await expectRevisions(dir, [...revisions, ":/!x", "main^{/}"], env);
+      expect(found[0]).toBe(ids.merge);
+      const bare = { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG: undefined };
+      const asked = [":/merge, fix", "main~1^{/body}"];
+      if (process.platform === "darwin") {
+        // git with GNU gettext takes the user's own locale there, unknown here
+        expect(cases.repository(dir, bare).resolveSync(asked)).toEqual([ids.merge, undefined]);
+      } else {
+        await expectRevisions(dir, asked, bare);
+      }
+    });
+
+    it.runIf(isSystems)("finds the youngest one a commit leads to, and goes on from it", async () => {
+      const revisions = [...TEXTS, ...REFUSED, "!!tied", "!-tied", "!-"].map((text) => `refs/x/right^{/${text}}`);
+      const steps = ["v1^{/first}", "main^{/Add}:a", "main^{/fix}^{tree}", "tree^{/fix}"];
+      const env = { ...cases.env, ...C };
+      await expectRevisions(dir, [...revisions, ...steps, "none^{/fix}", "main:a^{/fix}"], env);
+      expect(await expectRevisions(dir, ["main^{/fix}~1", "main~1^{/fix}"], env)).toEqual([ids.accent, ids.fix]);
+      expect(cases.repository(dir, env).logSync({ from: ":/^fix" })).toEqual([ids.fix, ids.root]);
+    });
+
+    it.runIf(isSystems).each([
+      [{ LC_ALL: UTF8, LC_CTYPE: "C", LANG: "C" }, UTF8],
+      [{ LC_ALL: "", LC_CTYPE: UTF8, LANG: "C" }, UTF8],
+      [{ LC_ALL: undefined, LC_CTYPE: "", LANG: "en_US.ISO8859-1" }, "en_US.ISO8859-1"],
+      [{ LC_ALL: "C", LC_CTYPE: UTF8, LANG: UTF8 }, "C"],
+    ])("reads letters by the locale of %j", async (set, locale) => {
+      const revisions = [":/^caf.$", ":/^caf.\n$", ":/^caf..\n$", ":/caf[[:alpha:]]", ":/\u{e9}", ":/[\u{e9}]"];
+      // The helper has git's own LC_ALL be C: an alias of the shell sets another
+      const alias = `alias.spoken=!LC_ALL=${locale} git rev-parse --verify -q`;
+      const told = await Promise.all(revisions.map((name) => cases.ask(dir, ["-c", alias, "spoken", name])));
+      const asked = told.map((id) => id?.toString().trim() || null);
+      expect(asked).toContain(null);
+      expect(new Set(asked).size).toBeGreaterThan(1);
+      expect(cases.repository(dir, { ...cases.env, ...set }).resolveSync(revisions)).toEqual(asked);
+    });
+
+    it.runIf(isMac)("has no answer for letters past ASCII where no locale there is is named", () => {
+      for (const LANG of [undefined, "no_SUCH"]) {
+        const repository = cases.repository(dir, { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG });
+        const revisions = [":/merge", ":/first", ":/\u{e9}", "main~2^{/first}"];
+        expect(repository.resolveSync(revisions)).toEqual([ids.merge, undefined, undefined, ids.root]);
+      }
+    });
+
+    it.runIf(isGlibc)(
+      "reads letters as C does where no locale there is is named, as setlocale then has it",
+      async () => {
+        const revisions = [":/^caf..\n$", ":/^caf.\n$", ":/\u{e9}"];
+        const inC = await expectRevisions(dir, revisions, { ...cases.env, ...C });
+        for (const LANG of [undefined, "no_SUCH"]) {
+          const env = { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG };
+          expect(cases.repository(dir, env).resolveSync(revisions)).toEqual(inC);
+        }
+      },
+    );
+
+    it.runIf(isSystems)("has no answer for a text that may take much memory, time or stack to read", async () => {
+      // As heavy as what is read, each up to 12 MiB and 7 ms on macOS
+      const read = [
+        ":/((x{2}){2})",
+        `:/${"(".repeat(101)}${")".repeat(101)}`,
+        `:/${"(".repeat(100)}fix${")".repeat(100)}`,
+        `:/${"x*".repeat(150)}`,
+        `:/${"x?".repeat(150)}fix`,
+      ];
+      expect(await expectRevisions(dir, read, { ...cases.env, ...C })).not.toContain(undefined);
+      const heavy = [`:/${"x*".repeat(300)}`, `:/(${"a|".repeat(400)}b)`, `:/${"x".repeat(1025)}*`, `:/(x{0,40}){30}`];
+      expect(cases.repository(dir).resolveSync(heavy)).toEqual(heavy.map(() => undefined));
+    });
+
+    it.runIf(isSystems)("gives back what it read each text into", async () => {
+      const repository = cases.repository(dir, { ...cases.env, ...C });
+      const text = `:/${"x?".repeat(150)}zzz`; // about 11 MiB read each time
+      const asked = Array.from({ length: 50 }, () => text);
+      repository.resolveSync([text]);
+      const before = process.memoryUsage().rss;
+      expect(repository.resolveSync(asked)).toEqual(asked.map(() => null));
+      expect(await Promise.all(asked.map(async (one) => (await repository.resolve([one]))?.[0]))).toEqual(
+        asked.map(() => null),
+      );
+      expect(process.memoryUsage().rss - before).toBeLessThan(200 * 2 ** 20);
+    });
   });
 
   it.runIf(isSystems)("finds the youngest commit of HEAD and every ref whose message the expression fits", async () => {
@@ -779,81 +883,6 @@ describe("GitRepository's revisions by a message", () => {
     cases.git(dir, "commit-graph", "write", "--reachable");
     cases.git(dir, "pack-refs", "--all");
     await expectRevisions(dir, [":/tied", ":/fix", ":/first"], env);
-  });
-
-  it.runIf(isSystems)("finds the youngest one a commit leads to, and goes on from it", async () => {
-    const { dir, ids } = spoken();
-    const revisions = [...TEXTS, ...REFUSED, "!!tied", "!-tied", "!-"].map((text) => `refs/x/right^{/${text}}`);
-    const steps = ["v1^{/first}", "main^{/Add}:a", "main^{/fix}^{tree}", "tree^{/fix}"];
-    const env = { ...cases.env, ...C };
-    await expectRevisions(dir, [...revisions, ...steps, "none^{/fix}", "main:a^{/fix}"], env);
-    expect(await expectRevisions(dir, ["main^{/fix}~1", "main~1^{/fix}"], env)).toEqual([ids.accent, ids.fix]);
-    expect(cases.repository(dir, env).logSync({ from: ":/^fix" })).toEqual([ids.fix, ids.root]);
-  });
-
-  it.runIf(isSystems).each([
-    [{ LC_ALL: UTF8, LC_CTYPE: "C", LANG: "C" }, UTF8],
-    [{ LC_ALL: "", LC_CTYPE: UTF8, LANG: "C" }, UTF8],
-    [{ LC_ALL: undefined, LC_CTYPE: "", LANG: "en_US.ISO8859-1" }, "en_US.ISO8859-1"],
-    [{ LC_ALL: "C", LC_CTYPE: UTF8, LANG: UTF8 }, "C"],
-  ])("reads letters by the locale of %j", async (set, locale) => {
-    const dir = spoken().dir;
-    const revisions = [":/^caf.$", ":/^caf.\n$", ":/^caf..\n$", ":/caf[[:alpha:]]", ":/\u{e9}", ":/[\u{e9}]"];
-    // The helper has git's own LC_ALL be C: an alias of the shell sets another
-    const alias = `alias.spoken=!LC_ALL=${locale} git rev-parse --verify -q`;
-    const told = await Promise.all(revisions.map((name) => cases.ask(dir, ["-c", alias, "spoken", name])));
-    const asked = told.map((id) => id?.toString().trim() || null);
-    expect(asked).toContain(null);
-    expect(new Set(asked).size).toBeGreaterThan(1);
-    expect(cases.repository(dir, { ...cases.env, ...set }).resolveSync(revisions)).toEqual(asked);
-  });
-
-  it.runIf(isMac)("has no answer for letters past ASCII where no locale there is is named", () => {
-    const { dir, ids } = spoken();
-    for (const LANG of [undefined, "no_SUCH"]) {
-      const repository = cases.repository(dir, { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG });
-      const revisions = [":/merge", ":/first", ":/\u{e9}", "main~2^{/first}"];
-      expect(repository.resolveSync(revisions)).toEqual([ids.merge, undefined, undefined, ids.root]);
-    }
-  });
-
-  it.runIf(isGlibc)("reads letters as C does where no locale there is is named, as setlocale then has it", async () => {
-    const dir = spoken().dir;
-    const revisions = [":/^caf..\n$", ":/^caf.\n$", ":/\u{e9}"];
-    const inC = await expectRevisions(dir, revisions, { ...cases.env, ...C });
-    for (const LANG of [undefined, "no_SUCH"]) {
-      const env = { ...cases.env, LC_ALL: undefined, LC_CTYPE: undefined, LANG };
-      expect(cases.repository(dir, env).resolveSync(revisions)).toEqual(inC);
-    }
-  });
-
-  it.runIf(isSystems)("has no answer for a text that may take much memory, time or stack to read", async () => {
-    const dir = spoken().dir;
-    // As heavy as what is read, each up to 12 MiB and 7 ms on macOS
-    const read = [
-      ":/((x{2}){2})",
-      `:/${"(".repeat(101)}${")".repeat(101)}`,
-      `:/${"(".repeat(100)}fix${")".repeat(100)}`,
-      `:/${"x*".repeat(150)}`,
-      `:/${"x?".repeat(150)}fix`,
-    ];
-    expect(await expectRevisions(dir, read, { ...cases.env, ...C })).not.toContain(undefined);
-    const heavy = [`:/${"x*".repeat(300)}`, `:/(${"a|".repeat(400)}b)`, `:/${"x".repeat(1025)}*`, `:/(x{0,40}){30}`];
-    expect(cases.repository(dir).resolveSync(heavy)).toEqual(heavy.map(() => undefined));
-  });
-
-  it.runIf(isSystems)("gives back what it read each text into", async () => {
-    const dir = spoken().dir;
-    const repository = cases.repository(dir, { ...cases.env, ...C });
-    const text = `:/${"x?".repeat(150)}zzz`; // about 11 MiB read each time
-    const asked = Array.from({ length: 50 }, () => text);
-    repository.resolveSync([text]);
-    const before = process.memoryUsage().rss;
-    expect(repository.resolveSync(asked)).toEqual(asked.map(() => null));
-    expect(await Promise.all(asked.map(async (one) => (await repository.resolve([one]))?.[0]))).toEqual(
-      asked.map(() => null),
-    );
-    expect(process.memoryUsage().rss - before).toBeLessThan(200 * 2 ** 20);
   });
 
   it.runIf(SJIS !== undefined)(

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, renameSync, unlinkSync } from "node:fs";
 
-import { afterAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases, onDisk } from "./_git-cases";
 
@@ -29,29 +29,47 @@ const BELOW: readonly (readonly string[])[] = [
 ];
 
 describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", (_name, init) => {
+  /** Each row closes the folders of both and opens them again. */
+  let dir: string;
+  let linked: string;
+
+  beforeAll(() => {
+    dir = closable();
+    linked = `${dir}-l`;
+    cases.git(dir, "worktree", "add", "-q", "--detach", linked);
+    cases.puts(linked, { "shut/q": "", "ig/q": "", "u/shut/z": "", "nest/f": "", "t/kept": "2\n" });
+    cases.git(linked, "update-index", "--split-index");
+  });
+
   /** Entries of every kind in `t`, names not in the index in and beside the folders of CLOSED. */
   function closable(): string {
     const inner = cases.repo({ f: "1\n" }, ...init);
-    const dir = cases.init(...init);
-    cases.puts(dir, { ".gitignore": "ig/\n*.o\n", top: "1\n", "t/both": "1\n", "t/staged": "1\n", "t/out": "1\n" });
-    cases.puts(dir, { "t/kept": "1\n", "t/changed": "1\n", "t/gone": "1\n", "p/k": "1\n", "p/in/k": "1\n" });
-    renameSync(inner, `${dir}/t/sub`);
-    cases.commit(dir);
-    cases.puts(dir, { "t/changed": "other\n", "t/staged": "2\n", "t/added": "1\n", "t/meant": "1\n", "t/left": "1\n" });
-    unlinkSync(`${dir}/t/gone`);
-    cases.git(dir, "add", "t/staged", "t/added");
-    cases.git(dir, "add", "--intent-to-add", "t/meant");
-    cases.git(dir, "rm", "-q", "--cached", "t/out");
-    const ids = ["o", "a", "b"].map((text) => cases.blob(dir, text));
+    const made = cases.init(...init);
+    cases.puts(made, { ".gitignore": "ig/\n*.o\n", top: "1\n", "t/both": "1\n", "t/staged": "1\n", "t/out": "1\n" });
+    cases.puts(made, { "t/kept": "1\n", "t/changed": "1\n", "t/gone": "1\n", "p/k": "1\n", "p/in/k": "1\n" });
+    renameSync(inner, `${made}/t/sub`);
+    cases.commit(made);
+    cases.puts(made, {
+      "t/changed": "other\n",
+      "t/staged": "2\n",
+      "t/added": "1\n",
+      "t/meant": "1\n",
+      "t/left": "1\n",
+    });
+    unlinkSync(`${made}/t/gone`);
+    cases.git(made, "add", "t/staged", "t/added");
+    cases.git(made, "add", "--intent-to-add", "t/meant");
+    cases.git(made, "rm", "-q", "--cached", "t/out");
+    const ids = ["o", "a", "b"].map((text) => cases.blob(made, text));
     const zero = ids[0]!.replaceAll(/./g, "0");
     const stages = ids.map((id, i) => `100644 ${id} ${i + 1}\tt/both\n`).join("");
-    cases.gitIn(dir, `0 ${zero}\tt/both\n${stages}`, "update-index", "--index-info");
-    cases.puts(dir, { "shut/q": "", "shut/q.o": "", "shut/in/z": "", "ig/q": "", "ig/in/z": "" });
-    cases.puts(dir, { "u/shut/z": "", "u/v": "", "p/in/new": "", new: "", moved: "a" });
-    cases.git(dir, "add", "--intent-to-add", "moved"); // as our side of t/both
-    cases.git(dir, "init", "-q", "nest");
-    cases.puts(dir, { "nest/f": "" });
-    return dir;
+    cases.gitIn(made, `0 ${zero}\tt/both\n${stages}`, "update-index", "--index-info");
+    cases.puts(made, { "shut/q": "", "shut/q.o": "", "shut/in/z": "", "ig/q": "", "ig/in/z": "" });
+    cases.puts(made, { "u/shut/z": "", "u/v": "", "p/in/new": "", new: "", moved: "a" });
+    cases.git(made, "add", "--intent-to-add", "moved"); // as our side of t/both
+    cases.git(made, "init", "-q", "nest");
+    cases.puts(made, { "nest/f": "" });
+    return made;
   }
 
   /** `closed`: a mode, or an entry of macOS' access control lists. */
@@ -117,18 +135,11 @@ describe.each(FORMATS)("GitRepository in folders the user may not look in, %s", 
         ] as const)
       : []),
   ] as const)("passes over one %s as git does", async (_title, closed) => {
-    const dir = closable();
     await expectClosed(dir, closed);
-    cases.git(dir, "reset", "-q", "--hard");
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
-    const linked = `${dir}-l`;
-    cases.puts(linked, { "shut/q": "", "ig/q": "", "u/shut/z": "", "nest/f": "", "t/kept": "2\n" });
-    cases.git(linked, "update-index", "--split-index");
     await expectClosed(linked, closed);
   });
 
   it.skipIf(isWindows || process.getuid?.() === 0)("status() says unknown there, and the rest as ever", () => {
-    const dir = closable();
     chmodSync(`${dir}/t`, 0);
     try {
       const names = ["t/kept", "t/changed", "t/gone", "t/sub", "t/left", "top", "new"];

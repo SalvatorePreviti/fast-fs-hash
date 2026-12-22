@@ -201,6 +201,8 @@ describe("GitRepository: a submodule's own entry", () => {
     const top = cases.repo({ a: "1\n" });
     const file = ["100644", cases.git(top, "rev-parse", "HEAD:a")] as const;
     const link = ["160000", cases.git(top, "rev-parse", "HEAD")] as const;
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "config", "core.ignoreCase", String(fold));
     for (const stages of [
       [file, file, link],
       [file, link, file],
@@ -208,9 +210,8 @@ describe("GitRepository: a submodule's own entry", () => {
       [null, link, file],
     ]) {
       for (const there of ["file", "folder", "repository"]) {
-        const dir = cases.repo({ a: "1\n" });
-        cases.git(dir, "config", "core.ignoreCase", String(fold));
-        conflict(dir, "s", stages);
+        conflict(dir, "s", stages); // in place of the one before
+        rmSync(`${dir}/s`, { recursive: true, force: true });
         cases.puts(dir, there === "file" ? { s: "1\n" } : { "s/f": "1\n" });
         if (there === "repository") {
           cases.git(`${dir}/s`, "init", "-q");

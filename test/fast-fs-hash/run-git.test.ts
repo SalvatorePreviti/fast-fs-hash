@@ -62,6 +62,11 @@ describe.each([
   });
 });
 
+it("throws for no folder, which would be the checkout", async () => {
+  expect(() => askGitSync("", ["--version"])).toThrow("no folder");
+  await expect(askGit("", ["--version"])).rejects.toThrow("no folder");
+});
+
 describe.each([
   ["readGit", readGit],
   ["runGit", runGit],

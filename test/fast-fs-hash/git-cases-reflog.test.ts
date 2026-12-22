@@ -351,17 +351,18 @@ describe("a reflog's file", () => {
       good(5).slice(0, 60),
       good(5).replaceAll("\n", "\r"),
     ];
+    const texts = damaged.flatMap((bad) => [
+      good(0) + good(1) + bad,
+      good(0) + bad + good(1),
+      bad + good(0) + good(1),
+      bad,
+      good(0).replace(/\n$/, "") + bad,
+    ]);
     await Promise.all(
-      damaged.map(async (bad, i) => {
-        const own = `${dir}-${i}`; // as git is asked of them all at once
+      Array.from({ length: 6 }, async (_, i) => {
+        const own = `${dir}-${i}`; // git is asked of six at once
         cpSync(dir, own, { recursive: true });
-        for (const text of [
-          good(0) + good(1) + bad,
-          good(0) + bad + good(1),
-          bad + good(0) + good(1),
-          bad,
-          good(0).replace(/\n$/, "") + bad,
-        ]) {
+        for (let text = texts.pop(); text !== undefined; text = texts.pop()) {
           putLog(own, "refs/heads/main", text);
           await expectRevisions(own, asked(4));
         }

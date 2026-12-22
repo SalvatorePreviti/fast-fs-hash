@@ -211,11 +211,11 @@ describe("GitRepository.worktrees over records written by hand", () => {
       ["below a missing folder", "/none-385/deep", "dies"],
       ["a blank before it", " ../..", "dies"],
     ];
+    const dir = cases.repo({ a: "1\n" });
+    cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+    const ours = cases.git(dir, "rev-parse", "HEAD").trim();
+    const record = `${dir}/.git/worktrees/in/commondir`;
     for (const [what, text, head] of states) {
-      const dir = cases.repo({ a: "1\n" });
-      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
-      const ours = cases.git(dir, "rev-parse", "HEAD").trim();
-      const record = `${dir}/.git/worktrees/in/commondir`;
       if (text === null) {
         unlinkSync(record);
       } else {

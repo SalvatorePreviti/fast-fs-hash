@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   unlinkSync,
@@ -145,7 +147,15 @@ async function gitSays(
   };
   const [fields, ...listed] = await Promise.all([
     run(envs[0]!, "check-attr", "-z", "filter", "--", ...names),
-    ...envs.map((env) => run(env, "--no-optional-locks", "diff", "--name-only", "-z")),
+    // An index each, as old as the repository's: git diff writes to it what it finds clean, which the others would read
+    ...envs.map((env, i) => {
+      const own = join(dir, `.git/index-${i}`);
+      const index = join(dir, ".git/index");
+      const { atime, mtime } = statSync(index);
+      copyFileSync(index, own);
+      utimesSync(own, atime, mtime);
+      return run({ ...env, GIT_INDEX_FILE: own }, "diff", "--name-only", "-z");
+    }),
   ]);
   return listed.map((modified) =>
     Object.fromEntries(
@@ -1392,7 +1402,7 @@ describe("GitRepository.status", () => {
       writeFileSync(join(dir, `f${size}`), bytes);
       return `f${size}`;
     });
-    git(dir, "add", "-A");
+    git(dir, "-c", "core.bigFileThreshold=1", "add", "-A"); // into one pack: only their ids are compared
     const touch = () => names.forEach((name) => utimesSync(join(dir, name), PAST, PAST));
     touch();
     expect(statuses(dir, names)).toEqual(Object.fromEntries(names.map((name) => [name, "clean"])));
@@ -1560,18 +1570,19 @@ describe("GitRepository.status", () => {
       [make(["core.excludesFile", "~/rules"]), noHome],
     ];
     const headless = make();
+    const plain = make();
     rmSync(join(headless, ".git", "HEAD")); // no git directory now: git looks further up
     const byEnv = env(["color.ui", "never"], ["Core.excludesFile", join(TMP_DIR, "by-env")]);
 
-    expect(gitRules(make(), names, byEnv)).toEqual({ "a.log": "ignored", "a.txt": "ignored" });
+    expect(gitRules(plain, names, byEnv)).toEqual({ "a.log": "ignored", "a.txt": "ignored" });
     expect(refused.map(([dir, with_]) => askGitSync(dir, ["status"], { env: with_ }).code)).toEqual([128, 128, 128]);
     expect({
       refused: refused.map(([dir, with_]) => ask(dir, { env: with_ })),
       optionalNoHome: ask(make(["core.excludesFile", ":(optional)~/rules"]), { env: noHome }),
-      told: ask(make()),
-      otherEnv: ask(make(), { env: env(["color.ui", "never"]) }),
-      byEnv: ask(make(), { env: byEnv }),
-      byCommandLine: ask(make(), { env: { ...GIT_ENV, GIT_CONFIG_PARAMETERS: "'core.excludesFile'='/x'" } }),
+      told: ask(plain),
+      otherEnv: ask(plain, { env: env(["color.ui", "never"]) }),
+      byEnv: ask(plain, { env: byEnv }),
+      byCommandLine: ask(plain, { env: { ...GIT_ENV, GIT_CONFIG_PARAMETERS: "'core.excludesFile'='/x'" } }),
       otherHome: ask(make(["core.excludesFile", "~nobody/rules"])),
       laterFormat: ask(make(["core.repositoryFormatVersion", "1"], ["extensions.later", "true"])),
       bare: ask(make(["core.bare", "true"])),

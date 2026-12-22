@@ -1002,50 +1002,63 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(cases.failure).toContain("b: clean filter 'x' failed");
   });
 
-  it.each(["clean", "smudge", "process", "required = maybe"])(
-    "fails where git reads a filter it refuses, another's than the file's or not: %s",
-    async (line) => {
-      const refusing = (files: Readonly<Record<string, Sides>>) => {
-        const root = arranged(files);
-        cases.puts(root, { ".git/info/attributes": "f filter=x\n" });
-        configure(root, { "filter.x.clean": COUNTED });
-        appendFileSync(`${root}/.git/config`, `[filter "y"]\n\t${line}\n`);
-        return root;
+  describe("in repositories of one content", () => {
+    const configs = new Map<string, string>();
+    const refusing = (files: Readonly<Record<string, Sides>>) => {
+      const root = arranged(files);
+      cases.puts(root, { ".git/info/attributes": "f filter=x\n" });
+      configure(root, { "filter.x.clean": COUNTED });
+      configs.set(root, readFileSync(`${root}/.git/config`, "utf8"));
+      return root;
+    };
+    let root: string;
+    let touched: Readonly<Record<string, string>>;
+    let emptied: string;
+    let staged: string;
+    let outer: string;
+
+    beforeAll(() => {
+      root = refusing({ f: ["F\n", "F\n", "f\n"], plain: ["P\n", "P\n"] });
+      touched = {
+        f: refusing({ f: ["P\n", "P\n", "P\n"], plain: ["P\n", "P\n"] }),
+        plain: refusing({ f: ["F\n", "F\n"], plain: ["P\n", "P\n", "P\n"] }),
       };
-      const root = refusing({ f: ["F\n", "F\n", "f\n"], plain: ["P\n", "P\n"] });
-      expect(cases.repository(root, env).statusSync([`${root}/f`, `${root}/plain`])).toEqual(["unknown", "clean"]);
-      for (const name of ["f", "plain"]) {
-        const touched = refusing({ f: ["F\n", "F\n"], plain: ["P\n", "P\n"], [name]: ["P\n", "P\n", "P\n"] });
-        expect(await cases.expectDiff(touched, { format: "raw" }, { env }), name).toBeNull();
-        await cases.expectChanges(touched, undefined, { env });
-        expect(cases.repository(touched, env).changesSync(), name).toBeNull();
-      }
-      // a file emptied, and what is staged: git looks at how each is converted as it compares, counts or pairs it
-      const emptied = refusing({ plain: ["P\n", "P\n", ""] });
-      expect(await cases.expectDiff(emptied, { format: "raw" }, { env })).toBeNull();
+      emptied = refusing({ plain: ["P\n", "P\n", ""] });
       const text = "1\n2\n3\n4\n5\n";
-      const staged = refusing({ old: [`${text}6\n`, null], new: [null, `${text}7\n`] });
-      const to = { index: true } as const;
-      expect(await cases.expectDiff(staged, { to, format: "raw" }, { env })).toContain("A\0new");
-      expect(await cases.expectDiff(staged, { to, format: "raw", renames: true }, { env })).toBeNull();
-      expect(await cases.expectDiff(staged, { to, format: "numstat" }, { env })).toBeNull();
-      expect(await cases.expectChanges(staged, undefined, { env })).toEqual(["A  new", "D  old"]);
-      await cases.expectChanges(staged, undefined, { env, renames: true });
-      expect(cases.repository(staged, env).changesSync({ renames: true })).toBeNull();
-      // a submodule's commit is no content
+      staged = refusing({ old: [`${text}6\n`, null], new: [null, `${text}7\n`] });
       const inner = cases.repo({ g: "a\n" });
-      const outer = refusing({});
-      cases.git(
-        outer,
-        "update-index",
-        "--add",
-        "--cacheinfo",
-        `160000,${cases.git(inner, "rev-parse", "HEAD").trim()},sub`,
-      );
-      expect(await cases.expectDiff(outer, { to, format: "numstat" }, { env })).toBe("1\t0\tsub\0");
-      expect(startsOf(logged())).toBe(0);
-    },
-  );
+      outer = refusing({});
+      const commit = cases.git(inner, "rev-parse", "HEAD").trim();
+      cases.git(outer, "update-index", "--add", "--cacheinfo", `160000,${commit},sub`);
+    });
+
+    it.each(["clean", "smudge", "process", "required = maybe"])(
+      "fails where git reads a filter it refuses, another's than the file's or not: %s",
+      async (line) => {
+        for (const [dir, config] of configs) {
+          writeFileSync(`${dir}/.git/config`, `${config}[filter "y"]\n\t${line}\n`);
+        }
+        expect(cases.repository(root, env).statusSync([`${root}/f`, `${root}/plain`])).toEqual(["unknown", "clean"]);
+        for (const [name, dir] of Object.entries(touched)) {
+          expect(await cases.expectDiff(dir, { format: "raw" }, { env }), name).toBeNull();
+          await cases.expectChanges(dir, undefined, { env });
+          expect(cases.repository(dir, env).changesSync(), name).toBeNull();
+        }
+        // a file emptied, and what is staged: git looks at how each is converted as it compares, counts or pairs it
+        expect(await cases.expectDiff(emptied, { format: "raw" }, { env })).toBeNull();
+        const to = { index: true } as const;
+        expect(await cases.expectDiff(staged, { to, format: "raw" }, { env })).toContain("A\0new");
+        expect(await cases.expectDiff(staged, { to, format: "raw", renames: true }, { env })).toBeNull();
+        expect(await cases.expectDiff(staged, { to, format: "numstat" }, { env })).toBeNull();
+        expect(await cases.expectChanges(staged, undefined, { env })).toEqual(["A  new", "D  old"]);
+        await cases.expectChanges(staged, undefined, { env, renames: true });
+        expect(cases.repository(staged, env).changesSync({ renames: true })).toBeNull();
+        // a submodule's commit is no content
+        expect(await cases.expectDiff(outer, { to, format: "numstat" }, { env })).toBe("1\t0\tsub\0");
+        expect(startsOf(logged())).toBe(0);
+      },
+    );
+  });
 
   it.each([
     ["only a smudge", { "filter.x.smudge": "cat" }],
