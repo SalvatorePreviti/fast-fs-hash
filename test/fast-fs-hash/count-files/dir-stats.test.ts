@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -45,6 +46,7 @@ beforeAll(() => {
 
 afterAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
+  rmSync(WIDE, { recursive: true, force: true });
 });
 
 /** Assert dirStats (async) and dirStatsSync agree, and return the result. */
@@ -56,15 +58,19 @@ async function stats(dir: string | string[], options: DirStatsOptions = {}): Pro
 
 const WORKER = join(import.meta.dirname, "..", "_worker-thread-helper.mjs");
 
-/** 60 folders of 4 folders of a 3-byte file each, under `root`. */
-function putWide(root: string): string {
-  for (let i = 0; i < 60; i++) {
-    for (let j = 0; j < 4; j++) {
-      mkdirSync(join(root, `d${i}`, `e${j}`), { recursive: true });
-      writeFileSync(join(root, `d${i}`, `e${j}`, "f"), "abc");
+const WIDE = tmpRoot("dir-stats-wide");
+
+/** 60 folders of 4 folders of a 3-byte file each: one tree, which no test changes. */
+function wide(): string {
+  if (!existsSync(WIDE)) {
+    for (let i = 0; i < 60; i++) {
+      for (let j = 0; j < 4; j++) {
+        mkdirSync(join(WIDE, `d${i}`, `e${j}`), { recursive: true });
+        writeFileSync(join(WIDE, `d${i}`, `e${j}`, "f"), "abc");
+      }
     }
   }
-  return root;
+  return WIDE;
 }
 
 describe("dirStats", () => {
@@ -250,24 +256,22 @@ describe("dirStats", () => {
   });
 
   it("answers the same from many calls at once as from one, over more folders than threads", async () => {
-    const root = putWide(join(TMP_DIR, "wide"));
+    const root = wide();
     const one = { count: 540, files: 240, dirs: 300, others: 0, bytes: 720n };
     // More than the pool has threads: none may wait on a helper that has no thread to start on.
     const many = await Promise.all(Array.from({ length: 64 }, () => dirStats(root, { recursive: true })));
     expect(many).toEqual(many.map(() => one));
     expect(await stats(root, { recursive: true, max: 100 })).toMatchObject({ count: 100 });
-    rmSync(root, { recursive: true });
   });
 
   it("outlives a worker thread ended while its walks run", async () => {
-    const root = putWide(join(TMP_DIR, "ended"));
+    const root = wide();
     for (let round = 0; round < 5; round++) {
       const worker = new Worker(WORKER, { workerData: { mode: "dir-stats", dir: root } });
       await new Promise((resolve, reject) => worker.once("message", resolve).once("error", reject));
       await worker.terminate();
       expect(await stats(root, { recursive: true })).toMatchObject({ count: 540, bytes: 720n });
     }
-    rmSync(root, { recursive: true });
   });
 
   it("types a call that asks nothing new as before, bytes always there", () => {
@@ -439,13 +443,13 @@ describe("dirStats", () => {
 
     it("never counts what a link leads to when one takes the place of a folder during the walk", async () => {
       const dir = join(ROOT, "swap");
-      const [big, inside, wide] = [join(dir, "big"), join(dir, "inside"), putWide(join(dir, "wide"))];
+      const [big, inside] = [join(dir, "big"), join(dir, "inside")];
       const [folder, link] = [join(inside, "folder"), join(dir, "link")];
       put(join(big, "f"), 500_000);
       put(join(folder, "f"), 5000);
       symlinkSync(big, link, "dir");
       const limit = async (paths: string[]) => (await stats(paths, { recursive: true, diskBytes: true })).diskBytes!;
-      const given = [big, wide, folder]; // `folder` waits for `wide`: swapped after it was found to be a folder
+      const given = [big, wide(), folder]; // `folder` waits for `wide`: swapped after it was found to be a folder
       const [asGiven, asEntry] = [await limit(given), await limit([inside])];
       const own = blocks(link);
       const swaps = new Int32Array(new SharedArrayBuffer(4));
