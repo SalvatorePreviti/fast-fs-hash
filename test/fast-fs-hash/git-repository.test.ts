@@ -8,7 +8,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -57,17 +56,38 @@ const AUTHOR: Env = {
   GIT_COMMITTER_EMAIL: "a@b.c",
 };
 
+const { kept: keep, shared, copied, keepAnswers, answers } = keeper(import.meta.filename);
+
+/** Where git's answer to the question is kept, asked in a kept fixture or in keepAnswers; undefined elsewhere, and for
+ *  one that names another file of this run, whose text the question does not hold. */
+function keptAt(cwd: string, env: Env, args: readonly string[]) {
+  const said = answers(cwd);
+  const own = [...new Set([...Object.keys(env), ...Object.keys(ENV)])].filter((name) => env[name] !== ENV[name]).sort();
+  const key = said?.asKept(JSON.stringify([cwd, args, own.map((name) => [name, env[name]])]));
+  return said === undefined || key === undefined || key.includes(TMP_DIR) ? undefined : { said, key };
+}
+
 function git(cwd: string, ...args: string[]): string {
-  return runGit(cwd, args, { env: { ...ENV, ...AUTHOR } })
-    .toString()
-    .trim();
+  const env = { ...ENV, ...AUTHOR };
+  const at = keptAt(cwd, env, args);
+  const known = at?.said.get(at.key);
+  const out = known?.out ?? runGit(cwd, args, { env });
+  if (known === undefined) {
+    at?.said.set(at.key, { code: 0, out, said: "" });
+  }
+  return out.toString().trim();
 }
 
 /** What git prints, its exit code beside it. */
 async function said(cwd: string, env: Env, ...args: string[]): Promise<{ code: number; out: string }> {
-  // Commands run at once: the index lock of a status would be another's untracked file
-  const { code, out } = await askGit(cwd, args, { env: { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" } });
-  return { code, out: out.toString() };
+  const at = keptAt(cwd, env, args);
+  let end = at?.said.get(at.key);
+  if (end === undefined) {
+    // Commands run at once: the index lock of a status would be another's untracked file
+    end = await askGit(cwd, args, { env: { ...env, PWD: cwd, GIT_OPTIONAL_LOCKS: "0" } });
+    at?.said.set(at.key, end);
+  }
+  return { code: end.code, out: end.out.toString() };
 }
 
 function put(file: string, text: string): void {
@@ -75,11 +95,17 @@ function put(file: string, text: string): void {
   writeFileSync(file, text);
 }
 
-const { kept: keep, shared } = keeper(import.meta.filename);
 let dirSeq = 0;
 
-/** A repository whose every answer names it: a file committed and changed, one staged, one untracked, its own rules. */
-function repo(name = `r${dirSeq++}`, init: readonly string[] = []): string {
+/** A repository whose every answer names it: a file committed and changed, one staged, one untracked, its own rules. In
+ *  a fixture being built a part of it, else a copy of a kept one, for the row to change. */
+function repo(name?: string, init: readonly string[] = []): string {
+  return madeIn(TMP_DIR) === TMP_DIR
+    ? copied(shared(`repo ${name ?? "r"} ${init.join(" ")}`, () => makeRepo(name ?? "r", init)))
+    : makeRepo(name ?? `r${dirSeq++}`, init);
+}
+
+function makeRepo(name: string, init: readonly string[]): string {
   const dir = `${madeIn(TMP_DIR)}/${name}`;
   git(TMP_DIR, "init", "-q", "-b", name, ...init, dir);
   git(dir, "config", "own.name", name);
@@ -279,7 +305,7 @@ describe.each(BOTH_FORMATS)("GitRepository: the variables git finds a repository
     ["GIT_WORK_TREE of a bare repository", BARE, { GIT_WORK_TREE: A }, A],
     ["GIT_WORK_TREE, asked inside .git", `${A}/.git`, { GIT_WORK_TREE: A }, A],
     ["GIT_WORK_TREE empty", A, { GIT_WORK_TREE: "" }, A, ["config"]],
-    ["GIT_DIR and GIT_WORK_TREE", TMP_DIR, { GIT_DIR: `${A}/.git`, GIT_WORK_TREE: B }, B],
+    ["GIT_DIR and GIT_WORK_TREE", PARENT, { GIT_DIR: `${A}/.git`, GIT_WORK_TREE: B }, B],
     ["GIT_INDEX_FILE", A, { GIT_INDEX_FILE: `${B}/.git/index` }, A],
     ["GIT_INDEX_FILE, relative to the top", A, { GIT_INDEX_FILE: ".git/other-index" }, A],
     ["GIT_INDEX_FILE naming no file", A, { GIT_INDEX_FILE: `${A}/none` }, A],
@@ -471,16 +497,25 @@ describe.each(BOTH_FORMATS)("GitRepository: how a repository is set up, %s", (_n
 
 describe("GitRepository: the folders it goes by", () => {
   it("reads the folder a .git file or a commondir names as git does, a blank before the line end included", async () => {
-    const main = repo();
-    const linked = `${main}-linked`;
-    git(main, "worktree", "add", "-q", linked);
-    const commonDirFile = `${main}/.git/worktrees/${basename(linked)}/commondir`;
-    const named = `${main}-named`;
-    git(TMP_DIR, "init", "-q", "--bare", `${named}-git`);
     const blank = isWindows ? "-git" : "-blank "; // no name ends in a blank on Windows
-    git(TMP_DIR, "init", "-q", "--bare", `${named}${blank}`);
-    mkdirSync(named);
-    const ask = async (root: string) => [new GitRepository({ root, env: ENV }).infoSync(), await gitInfo(root, ENV)];
+    const { main, linked, entry } = copied(
+      keep(() => {
+        const main = repo();
+        const linked = `${main}-linked`;
+        git(main, "worktree", "add", "-q", linked);
+        for (const name of ["-git", blank]) {
+          git(TMP_DIR, "init", "-q", "--bare", `${main}-named${name}`);
+        }
+        mkdirSync(`${main}-named`);
+        return { main, linked, entry: basename(linked) };
+      }),
+    );
+    const commonDirFile = `${main}/.git/worktrees/${entry}/commondir`;
+    const named = `${main}-named`;
+    const ask = async (root: string) => [
+      new GitRepository({ root, env: ENV }).infoSync(),
+      await keepAnswers(() => gitInfo(root, ENV)),
+    ];
     const found: boolean[] = [];
 
     for (const name of ["-git", "-git ", "-git\t", "-git/", blank]) {
@@ -520,8 +555,11 @@ describe("GitRepository: the folders it goes by", () => {
     ["a config git cannot parse", "[core\n"],
     ["a core.ignoreCase that is no boolean", "[core]\nignoreCase = maybe\n"],
   ])("has no state and no attribute of any path, where git refuses the repository: %s", async (_name, config) => {
-    const dir = repo();
-    put(`${dir}/.git/config`, config);
+    const dir = keep(() => {
+      const dir = repo();
+      put(`${dir}/.git/config`, config);
+      return dir;
+    });
     const repository = new GitRepository({ root: dir, env: ENV });
     const files = [`${dir}/f.txt`, `${dir}/.gitignore`, `${dir}/none`];
     const codes = await Promise.all([said(dir, ENV, "status"), said(dir, ENV, "check-attr", "mark", "--", "f.txt")]);
@@ -548,15 +586,18 @@ describe("GitRepository: the folders it goes by", () => {
 
 describe("GitRepository.isIgnored", () => {
   it("answers as git check-ignore --no-index, for what is tracked, missing, a folder or in another repository too", async () => {
-    const dir = repo();
-    const inner = `${dir}/inner`;
-    git(TMP_DIR, "init", "-q", inner);
-    put(`${inner}/.gitignore`, "*.in\n");
-    put(`${dir}/.gitignore`, "*.log\nbuild/\n/only\nf.txt\n!keep.log\ninner/y.*\n");
-    put(`${dir}/sub/.gitignore`, "*.tmp\n!a.log\n");
-    put(`${dir}/.git/info/exclude`, "*.excluded\n");
-    put(`${dir}/build/keep.log`, "");
-    put(`${dir}/sub/build`, "a file");
+    const dir = keep(() => {
+      const dir = repo();
+      const inner = `${dir}/inner`;
+      git(TMP_DIR, "init", "-q", inner);
+      put(`${inner}/.gitignore`, "*.in\n");
+      put(`${dir}/.gitignore`, "*.log\nbuild/\n/only\nf.txt\n!keep.log\ninner/y.*\n");
+      put(`${dir}/sub/.gitignore`, "*.tmp\n!a.log\n");
+      put(`${dir}/.git/info/exclude`, "*.excluded\n");
+      put(`${dir}/build/keep.log`, "");
+      put(`${dir}/sub/build`, "a file");
+      return dir;
+    });
     const names = [
       "inner/y.in",
       "inner/y.log",
@@ -595,16 +636,21 @@ describe("GitRepository.isIgnored", () => {
   });
 
   it("takes a path given with a `/` at its end for a folder, as attribute() does", async () => {
-    const dir = repo();
-    put(`${dir}/.gitignore`, "gone/\nd/\nf.txt/\nin/d/\nnest/\nplain\nlink/\n");
-    put(`${dir}/.gitattributes`, "gone/ mark=1\nd/ mark=2\nf.txt/ mark=3\n/in/d/ mark=4\nplain mark=5\n");
-    put(`${dir}/d/x`, "1");
-    put(`${dir}/in/d/x`, "1");
-    git(dir, "init", "-q", "nest");
+    const dir = keep(() => {
+      const dir = repo();
+      put(`${dir}/.gitignore`, "gone/\nd/\nf.txt/\nin/d/\nnest/\nplain\nlink/\n");
+      put(`${dir}/.gitattributes`, "gone/ mark=1\nd/ mark=2\nf.txt/ mark=3\n/in/d/ mark=4\nplain mark=5\n");
+      put(`${dir}/d/x`, "1");
+      put(`${dir}/in/d/x`, "1");
+      git(dir, "init", "-q", "nest");
+      if (!isWindows) {
+        symlinkSync("d", `${dir}/link`);
+      }
+      return dir;
+    });
     const names = ["gone", "gone/a", "d", "f.txt", "in/d", "in", "nest", "plain", "missing", "d/x"];
     const asked = names.flatMap((name) => [name, `${name}/`]);
     if (!isWindows) {
-      symlinkSync("d", `${dir}/link`);
       asked.push("link", "link/");
     }
     const theirs = await Promise.all(
@@ -668,6 +714,21 @@ function expectKept(repository: GitRepository, read: () => unknown): void {
   expect(spent(false)).toBeLessThan(again / 4);
 }
 
+/** A copy of a repository whose one pack holds a file `b` of `text`, its folder listed long after it changed: kept;
+ *  and the file's id. */
+const packed = (text: string): readonly [dir: string, id: string] =>
+  copied(
+    shared(`packed ${text}`, () => {
+      const dir = repo();
+      put(`${dir}/b`, text);
+      git(dir, "add", "b");
+      git(dir, "commit", "-qm", "b");
+      git(dir, "repack", "-adq");
+      utimesSync(`${dir}/.git/objects/pack`, 1e9, 1e9);
+      return [dir, git(dir, "rev-parse", "HEAD:b")] as const;
+    }),
+  );
+
 describe("GitRepository: what it keeps", () => {
   it.runIf(gitIs(52))(
     "judges by the excludes file behind :(optional) anew once it is missing, fails or is there",
@@ -680,7 +741,7 @@ describe("GitRepository: what it keeps", () => {
       await pause(100); // older than their stamps' tick, so nothing is read again but for what moves
       const repository = new GitRepository({ root: dir, env });
       const verdicts = async () => {
-        const says = await said(dir, env, "check-ignore", "-q", "x.log");
+        const says = await keepAnswers(() => said(dir, env, "check-ignore", "-q", "x.log"));
         return [says.code > 1 ? null : says.code === 0, ...repository.isIgnoredSync([`${dir}/x.log`])];
       };
       expect(await verdicts(), "through a file: git fails").toEqual([null, null]);
@@ -909,15 +970,6 @@ describe("GitRepository: what it keeps", () => {
   it.each(["GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"] as const)(
     "reads the objects of the repository %s's link names now, though it kept the packs of the one it named before",
     (variable) => {
-      const packed = (text: string) => {
-        const dir = repo();
-        put(`${dir}/b`, text);
-        git(dir, "add", "b");
-        git(dir, "commit", "-qm", "b");
-        git(dir, "repack", "-adq");
-        utimesSync(`${dir}/.git/objects/pack`, 1e9, 1e9); // listed long after: kept
-        return [dir, git(dir, "rev-parse", "HEAD:b")] as const;
-      };
       const [one, idOne] = packed("of the first\n");
       const [two, idTwo] = packed("of the second\n");
       const named = (dir: string) => (variable === "GIT_OBJECT_DIRECTORY" ? `${dir}/.git/objects` : `${dir}/.git`);
@@ -935,13 +987,7 @@ describe("GitRepository: what it keeps", () => {
   );
 
   it("reads the objects its GIT_OBJECT_DIRECTORY's link names, after their folder moved and the link turned to it", () => {
-    const store = repo();
-    put(`${store}/b`, "packed\n");
-    git(store, "add", "b");
-    git(store, "commit", "-qm", "b");
-    git(store, "repack", "-adq");
-    utimesSync(`${store}/.git/objects/pack`, 1e9, 1e9); // listed long after: kept
-    const id = git(store, "rev-parse", "HEAD:b");
+    const [store, id] = packed("packed\n");
     const link = `${store}-link`;
     symlinkSync(`${store}/.git/objects`, link, "junction");
     const repository = new GitRepository({ root: repo(), env: { ...ENV, GIT_OBJECT_DIRECTORY: link } });
@@ -1141,11 +1187,12 @@ describe("GitRepository: the ignore rules it keeps", () => {
         } else {
           put(file, text);
         }
-        const theirs = await gitIgnores(dir, env, asked);
+        const theirs = await keepAnswers(() => gitIgnores(dir, env, asked));
         expect(checking.isIgnoredSync([asked]), String(text)).toEqual([theirs]);
         if (!nested) {
-          const others = runGit(dir, ["ls-files", "-z", "-o", "--exclude-standard"], { env }).toString();
-          expect(checking.untrackedSync()?.toString(), String(text)).toBe(others);
+          const others = await keepAnswers(() => said(dir, env, "ls-files", "-z", "-o", "--exclude-standard"));
+          expect(others.code, String(text)).toBe(0);
+          expect(checking.untrackedSync()?.toString(), String(text)).toBe(others.out);
         }
         for (const [keeping, path, shares] of keepers) {
           const label = `${String(text)} from ${path}`;
@@ -1197,7 +1244,7 @@ describe("GitRepository: the ignore rules it keeps", () => {
     const files = [`${dir}/in/a.txt`, `${dir}/in/a.log`];
     const repository = new GitRepository({ root: dir, env: ENV });
     const same = async () => {
-      const theirs = await Promise.all(files.map(async (file) => gitIgnores(dir, ENV, file)));
+      const theirs = await keepAnswers(() => Promise.all(files.map(async (file) => gitIgnores(dir, ENV, file))));
       expect(repository.isIgnoredSync(files)).toEqual(theirs);
       return theirs;
     };
@@ -1311,6 +1358,15 @@ describe("GitRepository: what it takes as read, not to be revalidated", () => {
 
 /** How many mappings of each of `paths` this process holds (macOS: vmmap, uncoalesced; Linux: /proc/self/maps). */
 function mapped(paths: readonly string[]): number[] {
+  if (process.platform === "darwin") {
+    // lsof names each file mapped, once whatever its mappings: where it names none, no second of vmmap to count them
+    const names = execFileSync("/usr/sbin/lsof", ["-a", "-p", String(process.pid), "-d", "txt", "-Fn"], {
+      encoding: "utf8",
+    });
+    if (!paths.some((path) => names.includes(path))) {
+      return paths.map(() => 0);
+    }
+  }
   const maps =
     process.platform === "linux"
       ? readFileSync("/proc/self/maps", "utf8")
@@ -1321,21 +1377,28 @@ function mapped(paths: readonly string[]): number[] {
 
 describe.runIf(process.platform === "darwin" || process.platform === "linux")("GitRepository's mappings", () => {
   it("holds none after a call of an instance asked once, one per file for one asked again", () => {
-    const dir = realpathSync(mkdirSync(`${TMP_DIR}/mappings`, { recursive: true }) ?? `${TMP_DIR}/mappings`);
-    git(dir, "init", "-q");
-    writeFileSync(`${dir}/a`, "1\n");
-    git(dir, "add", "a");
-    git(dir, "commit", "-qm", "one");
-    git(dir, "repack", "-adq");
-    git(dir, "multi-pack-index", "write");
+    const { dir, covered, later, blobs } = copied(
+      keep(() => {
+        const dir = `${madeIn(TMP_DIR)}/mappings`;
+        mkdirSync(dir);
+        git(dir, "init", "-q");
+        writeFileSync(`${dir}/a`, "1\n");
+        git(dir, "add", "a");
+        git(dir, "commit", "-qm", "one");
+        git(dir, "repack", "-adq");
+        git(dir, "multi-pack-index", "write");
+        const packs = () => readdirSync(`${dir}/.git/objects/pack`).filter((file) => file.endsWith(".pack"));
+        const [covered] = packs();
+        writeFileSync(`${dir}/a`, "2\n");
+        git(dir, "commit", "-qam", "two");
+        git(dir, "repack", "-dq"); // a pack beside the multi-pack-index
+        git(dir, "commit-graph", "write", "--reachable");
+        const later = packs().find((pack) => pack !== covered)!; // HEAD's objects
+        const blobs = [git(dir, "rev-parse", "HEAD:a"), git(dir, "rev-parse", "HEAD~1:a")];
+        return { dir, covered, later, blobs }; // the blobs read by no other call
+      }),
+    );
     const packFolder = `${dir}/.git/objects/pack`;
-    const packs = () => readdirSync(packFolder).filter((file) => file.endsWith(".pack"));
-    const [covered] = packs();
-    writeFileSync(`${dir}/a`, "2\n");
-    git(dir, "commit", "-qam", "two");
-    git(dir, "repack", "-dq"); // a pack beside the multi-pack-index
-    git(dir, "commit-graph", "write", "--reachable");
-    const later = packs().find((pack) => pack !== covered)!; // HEAD's objects
     const files = [
       `${dir}/.git/index`,
       `${dir}/.git/objects/info/commit-graph`,
@@ -1346,7 +1409,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
     ];
     const listedBefore = (seconds: number) => utimesSync(packFolder, seconds, seconds);
     listedBefore(1e9);
-    const blobs = [git(dir, "rev-parse", "HEAD:a"), git(dir, "rev-parse", "HEAD~1:a")]; // read by no other call
     // `absent`: a miss, which lists the packs again within the call
     const ask = (repository: GitRepository, absent: string[] = []) => {
       expect(repository.statusSync([`${dir}/a`])).toEqual(["clean"]);
@@ -1385,26 +1447,29 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("G
   });
 
   it("keeps the packs of an alternate with no multi-pack-index, and reads none of it once the alternates drop it", () => {
-    const other = realpathSync(mkdirSync(`${TMP_DIR}/alternate`, { recursive: true }) ?? `${TMP_DIR}/alternate`);
-    git(other, "init", "-q");
-    writeFileSync(`${other}/b`, "b\n");
-    git(other, "add", "b");
-    git(other, "commit", "-qm", "b");
-    git(other, "repack", "-adq");
-    const dir = realpathSync(mkdirSync(`${TMP_DIR}/alternated`, { recursive: true }) ?? `${TMP_DIR}/alternated`);
-    git(dir, "init", "-q");
-    writeFileSync(`${dir}/a`, "a\n");
-    git(dir, "add", "a");
-    git(dir, "commit", "-qm", "a");
-    git(dir, "repack", "-adq");
+    const { other, dir, blob } = copied(
+      keep(() => {
+        const of = (name: string, file: string) => {
+          const dir = `${madeIn(TMP_DIR)}/${name}`;
+          mkdirSync(dir);
+          git(dir, "init", "-q");
+          writeFileSync(`${dir}/${file}`, `${file}\n`);
+          git(dir, "add", file);
+          git(dir, "commit", "-qm", file);
+          git(dir, "repack", "-adq");
+          return dir;
+        };
+        const [other, dir] = [of("alternate", "b"), of("alternated", "a")];
+        writeFileSync(`${dir}/.git/objects/info/alternates`, `${other}/.git/objects\n`);
+        return { other, dir, blob: git(other, "rev-parse", "HEAD:b") };
+      }),
+    );
     const alternates = `${dir}/.git/objects/info/alternates`;
-    writeFileSync(alternates, `${other}/.git/objects\n`);
     const otherPacks = `${other}/.git/objects/pack`;
     const pack = readdirSync(otherPacks).find((file) => file.endsWith(".pack"))!;
     for (const folder of [`${dir}/.git/objects/pack`, otherPacks]) {
       utimesSync(folder, 1e9, 1e9);
     }
-    const blob = git(other, "rev-parse", "HEAD:b");
     const read = (repository: GitRepository) =>
       repository.readSync([blob])?.map((object) => object && object.data.toString());
     const kept = new GitRepository({ root: dir, env: ENV });
@@ -1423,15 +1488,21 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
   () => {
     /** A repository with a pack, its index and multi-pack-index, and a commit-graph, the pack folder listed long ago
      *  (keepable); `ask` reads its objects, each of those files mapped where the store keeps them. */
-    function objects(name: string) {
-      const dir = realpathSync(mkdirSync(`${TMP_DIR}/${name}`, { recursive: true }) ?? `${TMP_DIR}/${name}`);
-      git(dir, "init", "-q");
-      writeFileSync(`${dir}/a`, "1\n");
-      git(dir, "add", "a");
-      git(dir, "commit", "-qm", "one");
-      git(dir, "repack", "-adq");
-      git(dir, "multi-pack-index", "write");
-      git(dir, "commit-graph", "write", "--reachable");
+    function objects() {
+      const { dir, blob } = copied(
+        shared("objects", () => {
+          const dir = `${madeIn(TMP_DIR)}/objects`;
+          mkdirSync(dir);
+          git(dir, "init", "-q");
+          writeFileSync(`${dir}/a`, "1\n");
+          git(dir, "add", "a");
+          git(dir, "commit", "-qm", "one");
+          git(dir, "repack", "-adq");
+          git(dir, "multi-pack-index", "write");
+          git(dir, "commit-graph", "write", "--reachable");
+          return { dir, blob: git(dir, "rev-parse", "HEAD:a") };
+        }),
+      );
       const packFolder = `${dir}/.git/objects/pack`;
       const pack = readdirSync(packFolder).find((file) => file.endsWith(".pack"))!; // its .idx: the midx's, not mapped
       utimesSync(packFolder, 1e9, 1e9);
@@ -1440,7 +1511,6 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
         `${packFolder}/multi-pack-index`,
         `${packFolder}/${pack}`,
       ];
-      const blob = git(dir, "rev-parse", "HEAD:a");
       const ask = (repository: GitRepository) => {
         expect(repository.logSync({ limit: 1 })).toHaveLength(1);
         expect(repository.readSync([blob])?.map((object) => object && object.data.toString())).toEqual(["1\n"]);
@@ -1449,7 +1519,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     }
 
     it("is one for two objects on one path, and goes with the last of them", () => {
-      const { dir, files, ask, each } = objects("objects-one-path");
+      const { dir, files, ask, each } = objects();
       const first = new GitRepository({ root: dir, env: ENV });
       const second = new GitRepository({ root: dir, env: ENV });
       for (let i = 0; i < 3; ++i) {
@@ -1467,7 +1537,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     it("is one for a path spelled through a link, a folder below and a linked work tree", () => {
-      const { dir, files, ask, each } = objects("objects-spellings");
+      const { dir, files, ask, each } = objects();
       const link = `${TMP_DIR}/objects-spellings-link`;
       symlinkSync(dir, link);
       mkdirSync(`${dir}/below`);
@@ -1481,7 +1551,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     it("is emptied by clear() for every object on it", async () => {
-      const { dir, files, ask, each } = objects("objects-clear");
+      const { dir, files, ask, each } = objects();
       const first = new GitRepository({ root: dir, env: ENV });
       const second = new GitRepository({ root: dir, env: ENV });
       for (let i = 0; i < 3; ++i) {
@@ -1503,7 +1573,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     it("is one for a worker thread and the main thread, and outlives the worker", async () => {
-      const { dir, files, blob, ask, each } = objects("objects-worker");
+      const { dir, files, blob, ask, each } = objects();
       const main = new GitRepository({ root: dir, env: ENV });
       for (let i = 0; i < 3; ++i) {
         ask(main);
@@ -1525,14 +1595,19 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
   () => {
     /** A work tree whose index is kept once read unchanged twice; `ask` reads it and its ignore rules, the index mapped
      *  where its work tree keeps it. */
-    function tree(name: string) {
-      const dir = realpathSync(mkdirSync(`${TMP_DIR}/${name}`, { recursive: true }) ?? `${TMP_DIR}/${name}`);
-      git(dir, "init", "-q");
-      writeFileSync(`${dir}/a`, "1\n");
-      mkdirSync(`${dir}/sub`);
-      writeFileSync(`${dir}/sub/.gitignore`, "*.log\n");
-      git(dir, "add", ".");
-      git(dir, "commit", "-qm", "one");
+    function tree() {
+      const dir = copied(
+        shared("tree", () => {
+          const dir = `${madeIn(TMP_DIR)}/tree`;
+          mkdirSync(`${dir}/sub`, { recursive: true });
+          git(dir, "init", "-q");
+          writeFileSync(`${dir}/a`, "1\n");
+          writeFileSync(`${dir}/sub/.gitignore`, "*.log\n");
+          git(dir, "add", ".");
+          git(dir, "commit", "-qm", "one");
+          return dir;
+        }),
+      );
       const index = `${dir}/.git/index`;
       const ask = (repository: GitRepository) => {
         expect(repository.statusSync([`${dir}/a`])).toEqual(["clean"]);
@@ -1542,7 +1617,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     }
 
     it("is one for two objects on one path, and goes with the last of them", () => {
-      const { dir, index, ask } = tree("work-one-path");
+      const { dir, index, ask } = tree();
       const first = new GitRepository({ root: dir, env: ENV });
       const second = new GitRepository({ root: dir, env: ENV });
       for (let i = 0; i < 3; ++i) {
@@ -1558,7 +1633,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     it("is one for a path spelled through a link, a folder below and another HOME; a linked work tree's is its own", () => {
-      const { dir, index, ask } = tree("work-spellings");
+      const { dir, index, ask } = tree();
       const link = `${TMP_DIR}/work-spellings-link`;
       symlinkSync(dir, link);
       const linked = `${TMP_DIR}/work-spellings-tree`;
@@ -1580,7 +1655,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     it("is emptied by clear() for every object on it", () => {
-      const { dir, index, ask } = tree("work-clear");
+      const { dir, index, ask } = tree();
       const first = new GitRepository({ root: dir, env: ENV });
       const second = new GitRepository({ root: dir, env: ENV });
       for (let i = 0; i < 3; ++i) {
@@ -1596,7 +1671,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     it("is one for a worker thread and the main thread, and outlives the worker", async () => {
-      const { dir, index, ask } = tree("work-worker");
+      const { dir, index, ask } = tree();
       const main = new GitRepository({ root: dir, env: ENV });
       for (let i = 0; i < 3; ++i) {
         ask(main);
@@ -1612,8 +1687,8 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     /** A work tree whose index holds a NUL in a name, its checksum written again: one git fails on. */
-    function damaged(name: string): string {
-      const dir = tree(name).dir;
+    function damaged(): string {
+      const dir = tree().dir;
       const path = `${dir}/.git/index`;
       const bytes = readFileSync(path);
       bytes[bytes.indexOf("sub/.gitignore") + 2] = 0;
@@ -1635,7 +1710,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     };
 
     it("names a damaged index as the call asked it, though another object, or another name, kept it", () => {
-      const dir = damaged("work-damaged");
+      const dir = damaged();
       const real = new GitRepository({ root: dir, env: ENV });
       for (let i = 0; i < 3; ++i) {
         expect(damagedPath(() => real.trackedSync())).toBe(`${dir}/.git/index`);
@@ -1656,13 +1731,13 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
     });
 
     it("answers by the work tree the link asked names now: turned to another, or to its tree moved", () => {
-      const named = (name: string, rule: string) => {
-        const dir = tree(name).dir;
+      const named = (rule: string) => {
+        const dir = tree().dir;
         writeFileSync(`${dir}/sub/.gitignore`, rule);
         return dir;
       };
-      const one = named("work-turned-one", "*.log\n");
-      const two = named("work-turned-two", "*.txt\n");
+      const one = named("*.log\n");
+      const two = named("*.txt\n");
       const link = `${TMP_DIR}/work-turned-link`;
       symlinkSync(one, link, "junction");
       const repository = new GitRepository({ root: link, env: ENV });
@@ -1677,12 +1752,12 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")(
       renameSync(two, `${two}-moved`);
       rmSync(link);
       symlinkSync(`${two}-moved`, link, "junction");
-      named("work-turned-two", "*.log\n");
+      renameSync(named("*.log\n"), two);
       expect(ignored()).toEqual([false, true]);
     });
 
     it("has each revalidating object read an edit of a .gitignore the other read, one kept as read at clear()", () => {
-      const dir = tree("work-edit").dir;
+      const dir = tree().dir;
       const first = new GitRepository({ root: dir, env: ENV });
       const second = new GitRepository({ root: dir, env: ENV });
       // Asked from a folder below the top: a state of its own on the same work tree
@@ -1978,16 +2053,21 @@ describe("GitRepository: the memory it tells the GC of", () => {
   /** The patterns in each folder of ignoring(): many, as a file for each costs more than a line. */
   const PATTERNS = 400;
 
-  /** Commits 10 folders to `dir`, each with a .gitignore of its own patterns; their names. */
-  function ignoring(dir: string): string[] {
-    const folders = Array.from({ length: 10 }, (_, i) => `ignoring-${i}`);
-    for (const folder of folders) {
-      put(`${dir}/${folder}/.gitignore`, Array.from({ length: PATTERNS }, (_, i) => `*.${folder}-${i}\n`).join(""));
-    }
-    git(dir, "add", ".");
-    git(dir, "commit", "-qm", "ignoring");
-    return folders;
-  }
+  /** A copy of a repository with 10 folders, each with a .gitignore of its own patterns; their names. */
+  const ignoring = () =>
+    copied(
+      shared("ignoring", () => {
+        const dir = repo();
+        const folders = Array.from({ length: 10 }, (_, i) => `ignoring-${i}`);
+        for (const folder of folders) {
+          const patterns = Array.from({ length: PATTERNS }, (_, i) => `*.${folder}-${i}\n`);
+          put(`${dir}/${folder}/.gitignore`, patterns.join(""));
+        }
+        git(dir, "add", ".");
+        git(dir, "commit", "-qm", "ignoring");
+        return { dir, folders };
+      }),
+    );
 
   /** Folders whose records are more than SLACK. */
   const FOLDERS = 400;
@@ -2132,17 +2212,20 @@ describe("GitRepository: the memory it tells the GC of", () => {
 
   /** The commits of the branch many in a repository's one pack, `walk`ed: what its objects store keeps of them. */
   const COMMITS = 3_000;
-  function many(): string {
-    const dir = repo();
-    const commits = Array.from(
-      { length: COMMITS },
-      (_, i) => `commit refs/heads/many\ncommitter a <a@b.c> ${1e9 + i} +0000\ndata 0\n\n`,
+  const many = () =>
+    copied(
+      shared("many", () => {
+        const dir = repo();
+        const commits = Array.from(
+          { length: COMMITS },
+          (_, i) => `commit refs/heads/many\ncommitter a <a@b.c> ${1e9 + i} +0000\ndata 0\n\n`,
+        );
+        runGit(dir, ["fast-import", "--quiet"], { env: ENV, input: commits.join("") });
+        git(dir, "repack", "-adq");
+        utimesSync(`${dir}/.git/objects/pack`, 1e9, 1e9); // listed long after: keepable
+        return dir;
+      }),
     );
-    runGit(dir, ["fast-import", "--quiet"], { env: ENV, input: commits.join("") });
-    git(dir, "repack", "-adq");
-    utimesSync(`${dir}/.git/objects/pack`, 1e9, 1e9); // listed long after: keepable
-    return dir;
-  }
   const walk = (repository: GitRepository) => expect(repository.logSync({ from: "many" })).toHaveLength(COMMITS);
 
   it("tells of the objects two objects on one path share once, and gives them back with the last", async () => {
@@ -2167,8 +2250,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
   });
 
   it("tells of the index and ignore records two objects on one work tree share once, gives them back with the last", async () => {
-    const dir = repo();
-    const folders = ignoring(dir);
+    const { dir, folders } = ignoring();
     const ask = (repository: GitRepository) => {
       expect(repository.isIgnoredSync(folders.map((folder) => `${dir}/${folder}/x.${folder}-3`))).toEqual(
         folders.map(() => true),
@@ -2196,8 +2278,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
   });
 
   it("tells once the ignore records git diff of a work tree elsewhere reads where isIgnored() read them", async () => {
-    const dir = repo();
-    const folders = ignoring(dir);
+    const { dir, folders } = ignoring();
     for (const folder of folders) {
       put(`${dir}/${folder}/new`, "x");
     }
@@ -2229,8 +2310,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
   });
 
   it("gives back at clear() of one of two objects their work tree's index at once, its ignore rules as the other lets them go", async () => {
-    const dir = repo();
-    const folders = ignoring(dir);
+    const { dir, folders } = ignoring();
     const blob = git(dir, "hash-object", "-w", "f.txt");
     const input = Array.from({ length: 2_000 }, (_, i) => `100644 ${blob}\tmany/${i}\n`).join("");
     runGit(dir, ["update-index", "--index-info"], { env: ENV, input });
@@ -2264,8 +2344,7 @@ describe("GitRepository: the memory it tells the GC of", () => {
   });
 
   it("gives back at clear() at once the ignore rules no other object holds, though another reads the work tree", async () => {
-    const dir = repo();
-    const folders = ignoring(dir);
+    const { dir, folders } = ignoring();
     const before = await external();
     const status = new GitRepository({ root: dir, env: ENV }); // reads the work tree, none of its ignore rules
     const ask = () => expect(status.statusSync([`${dir}/${folders[0]}/.gitignore`])).toEqual(["clean"]);

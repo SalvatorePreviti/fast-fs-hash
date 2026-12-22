@@ -1,17 +1,18 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
 import { GitRepository, GitRepositoryDamagedError, type GitTreeOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { FORMATS, Git, shape } from "./_git-history-repo";
-import { keeper } from "./_kept";
+import { FORMATS, shape } from "./_git-history-repo";
+import { keeper, madeIn } from "./_kept";
+import { KeptGit } from "./_kept-git";
 import { tmpRoot } from "./_tmp-root";
 
-const git = new Git(tmpRoot("git-history"));
-const { kept, shared } = keeper(import.meta.filename);
+const { kept, shared, copied, keepAnswers, answers } = keeper(import.meta.filename);
+const git = new KeptGit(tmpRoot("git-history"), answers);
 
 afterAll(() => {
   rmSync(git.root, { recursive: true, force: true });
@@ -33,11 +34,9 @@ interface Names {
 const asMade = (formats: readonly string[] = FORMATS[0]![1]): Names =>
   shared(`names ${formats.join(" ")}`, () => make(formats));
 
-/** A copy of {@link asMade}, for a row that changes it. */
-function names(formats: readonly string[]): Names {
-  const once = asMade(formats);
-  return { ...once, dir: git.copy(once.dir) };
-}
+/** A copy of {@link asMade}, for a row that changes it; one of its own in a fixture being built. */
+const names = (formats: readonly string[]): Names =>
+  madeIn(git.root) === git.root ? copied(asMade(formats)) : make(formats);
 
 function make(formats: readonly string[]): Names {
   const dir = git.init(formats);
@@ -112,7 +111,8 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
     const revisions = told(first);
     // One process for them all; it looks for a full id's object, which rev-parse does not.
     const missing = "f".repeat(first.length);
-    const printed = git.run(dir, ["cat-file", "--batch-check=%(objectname)"], `${revisions.join("\n")}\n`).toString();
+    const input = `${revisions.join("\n")}\n`;
+    const printed = git.run(asMade(formats).dir, ["cat-file", "--batch-check=%(objectname)"], input).toString();
     const ids = printed.split("\n").map((line) => (/^[0-9a-f]+$/.test(line) ? line : null));
     const expected = revisions.map((revision, i) => (revision === missing ? missing : ids[i]));
     expect(expected.filter((id) => id === null).length).toBeGreaterThan(40);
@@ -222,19 +222,24 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
   });
 
   it("finds an object in an alternate, and in a pack a repack replaces", () => {
-    const { dir, first } = names(formats);
-    const borrower = git.init(formats);
-    writeFileSync(join(borrower, ".git/objects/info/alternates"), `${join(dir, ".git/objects")}\n`);
+    const { dir, first, borrower } = copied(
+      kept(() => {
+        const made = names(formats);
+        const borrower = git.init(formats);
+        writeFileSync(join(borrower, ".git/objects/info/alternates"), `${join(made.dir, ".git/objects")}\n`);
+        return { ...made, borrower };
+      }),
+    );
     const revisions = [`${first}^0`, first.slice(0, 10), `${first}:a/b/f`];
-    const expected = [first, first, parsed(dir, `${first}:a/b/f`)];
+    const expected = [first, first, parsed(asMade(formats).dir, `${first}:a/b/f`)];
     expect(git.open(borrower).resolveSync(revisions)).toEqual(expected);
     git.run(dir, ["repack", "-adq"]);
     expect(git.open(borrower).resolveSync(revisions)).toEqual(expected);
   });
 
   it("does not tell a missing object from one a partial clone has still to fetch", () => {
-    const dir = names(formats).dir;
-    const missing = "e".repeat(git.line(dir, "rev-parse", "HEAD").length);
+    const { dir, head } = names(formats);
+    const missing = "e".repeat(head.length);
     expect(git.open(dir).resolveSync([`${missing}^0`, "eeeeeeee"])).toEqual([null, null]);
     expect(git.open(dir).readSync([missing])).toEqual([null]);
     git.run(dir, ["repack", "-adq"]);
@@ -279,7 +284,7 @@ describe.each(FORMATS)("GitRepository.read, in %s", (_, formats) => {
 
   it("throws GitRepositoryDamagedError for an object that does not read, and answers null for one that is missing", async () => {
     const dir = names(formats).dir;
-    const id = git.line(dir, "rev-parse", "HEAD:top");
+    const id = git.line(asMade(formats).dir, "rev-parse", "HEAD:top");
     const path = join(dir, ".git/objects", id.slice(0, 2), id.slice(2));
     rmSync(path, { force: true });
     writeFileSync(path, "no object");
@@ -369,23 +374,32 @@ describe("GitRepository.tree", () => {
 
   it.each(FORMATS)(
     "lists a tree named under many names once per name, and as deep as git reads it, in %s",
-    (_, formats) => {
-      const dir = git.init(formats);
-      let tree = git.write(
-        dir,
-        "tree",
-        Buffer.concat([Buffer.from("100644 f\0"), Buffer.from(git.write(dir, "blob", "x"), "hex")]),
+    async (_, formats) => {
+      const { dir, tree } = copied(
+        kept(() => {
+          const dir = git.init(formats);
+          let tree = git.write(
+            dir,
+            "tree",
+            Buffer.concat([Buffer.from("100644 f\0"), Buffer.from(git.write(dir, "blob", "x"), "hex")]),
+          );
+          for (let level = 0; level < 6; ++level) {
+            const entry = (name: string) => Buffer.concat([Buffer.from(`40000 ${name}\0`), Buffer.from(tree, "hex")]);
+            tree = git.write(dir, "tree", Buffer.concat([entry("a"), entry("b")]));
+          }
+          return { dir, tree };
+        }),
       );
-      for (let level = 0; level < 6; ++level) {
-        const entry = (name: string) => Buffer.concat([Buffer.from(`40000 ${name}\0`), Buffer.from(tree, "hex")]);
-        tree = git.write(dir, "tree", Buffer.concat([entry("a"), entry("b")]));
-      }
-      expect(same(dir, tree, { recursive: true })).toHaveLength(64);
-      expect(same(dir, tree, { folders: ["a/b/a", "b/b/a/", "b/a/b/a/b/a/f"] })).toHaveLength(4);
-      git.run(dir, ["config", "core.maxTreeDepth", "5"]);
-      expect(() => same(dir, tree, { recursive: true })).toThrow("exit 1:");
-      expect(git.open(dir).treeSync(tree, { recursive: true })).toBeNull();
-      expect(same(dir, tree, { folders: ["b/b/b/b/b/b"] })).toHaveLength(1);
+      await keepAnswers(async () => {
+        expect(same(dir, tree, { recursive: true })).toHaveLength(64);
+        expect(same(dir, tree, { folders: ["a/b/a", "b/b/a/", "b/a/b/a/b/a/f"] })).toHaveLength(4);
+      });
+      appendFileSync(join(dir, ".git/config"), "[core]\n\tmaxTreeDepth = 5\n");
+      await keepAnswers(async () => {
+        expect(() => same(dir, tree, { recursive: true })).toThrow("exit 1:");
+        expect(git.open(dir).treeSync(tree, { recursive: true })).toBeNull();
+        expect(same(dir, tree, { folders: ["b/b/b/b/b/b"] })).toHaveLength(1);
+      });
     },
   );
 
