@@ -241,7 +241,7 @@ export class GitCases {
     this.puts(dir, Object.fromEntries(rows.map(([name, , onDisk]) => [name, onDisk])));
   }
 
-  /** Expects git's status of `names`, and its hunks for what changes; gives how many are of each status. */
+  /** Expects git's status of `names`, and its hunks and patch for what changes; gives how many are of each status. */
   public async expectSame(dir: string, names: readonly string[], env: Env = this.env) {
     const index = readFileSync(`${dir}/.git/index`);
     const ours = this.repository(dir, env).statusSync(names.map((name) => `${dir}/${name}`));
@@ -253,6 +253,7 @@ export class GitCases {
     const wrong = names.flatMap((name, i) => (ours[i] === says[i] ? [] : [[name, says[i], ours[i]]]));
     expect(wrong, "[name, git's, ours]").toEqual([]);
     await this.expectDiff(dir, { format: "hunks" }, { env });
+    await this.expectDiff(dir, { format: "patch" }, { env });
     const count = (state: string) => says.filter((each) => each === state).length;
     return { clean: count("clean"), modified: count("modified") };
   }

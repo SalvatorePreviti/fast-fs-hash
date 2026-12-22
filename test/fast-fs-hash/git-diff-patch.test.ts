@@ -1,6 +1,6 @@
 /** diff()'s "patch" format against the command its documentation names, byte for byte. */
 
-import { writeFileSync } from "node:fs";
+import { chmodSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -420,5 +420,114 @@ describe("a patch by the config and the attributes", () => {
     const stages = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\ta\tb\0`).join("");
     cases.gitIn(dir, stages, "update-index", "-z", "--index-info");
     expect(await patchOf(dir, { from, to: INDEX })).toMatch(/^\* Unmerged path a\tb\ndiff --git a\/c b\/c\ndeleted/);
+  });
+});
+
+describe.each(FORMATS)("a patch against the work tree is git's, in %s:", (_, format) => {
+  const crlf = (content: string) => content.replaceAll("\n", "\r\n");
+
+  it("files edited, converted, untracked, meant to be added, gone, and by their stat alone", async () => {
+    const dir = cases.repo(
+      {
+        ".gitattributes": "*.txt text\n*.bin -diff\nstat* text\n",
+        "a.bin": "1\n",
+        edited: changed(20),
+        emptied: "1\n",
+        gone: "1\n",
+        "same.txt": changed(20),
+        staged: "1\n",
+        stat: "1\n",
+        "to.txt": changed(20),
+      },
+      ...format,
+    );
+    rmSync(`${dir}/gone`);
+    cases.puts(dir, {
+      "a.bin": "2\n",
+      edited: changed(20, 3),
+      emptied: "",
+      intended: "1\n",
+      "intended-empty": "",
+      "same.txt": crlf(changed(20)),
+      staged: "2\n",
+      stat: "1\n",
+      "to.txt": crlf(changed(20, 3)),
+      "un tracked": "1\n",
+      "un.txt": crlf("1\n"),
+    });
+    cases.git(dir, "add", "--intent-to-add", "intended", "intended-empty");
+    cases.git(dir, "add", "staged");
+    const later = new Date(Date.now() + 5000);
+    for (const file of ["stat", "staged"]) {
+      utimesSync(`${dir}/${file}`, later, later);
+    }
+    for (const refresh of ["true", "false"]) {
+      cases.git(dir, "config", "diff.autoRefreshIndex", refresh);
+      const patch = await patchOf(dir, { untracked: true });
+      expect(patch).not.toMatch(/ b\/(?:stat|same\.txt)\n/);
+      expect(patch).toContain("diff --git a/un tracked b/un tracked\nnew file mode 100644\n");
+      await patchOf(dir, { renames: true });
+    }
+  });
+
+  it("files unmerged, and submodules moved, changed inside, both and added", async () => {
+    const inner = cases.repo({ f: "1\n" }, ...format);
+    const dir = cases.init(...format);
+    const names = ["both", "dirty", "moved"];
+    for (const name of names) {
+      cases.git(dir, "clone", "-q", inner, name);
+    }
+    cases.puts(dir, { "un merged": "1\n" });
+    cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "-A");
+    cases.git(dir, "commit", "-q", "-m", "1");
+    cases.puts(dir, { "both/f": "2\n", "dirty/f": "2\n", "un merged": "<<<\n1\n" });
+    for (const name of ["both", "moved"]) {
+      cases.git(`${dir}/${name}`, "commit", "-q", "--allow-empty", "-m", "2");
+    }
+    cases.git(dir, "clone", "-q", inner, "added");
+    cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "added");
+    const id = cases.blob(dir, "2\n");
+    const stages = [1, 2, 3].map((stage) => `100644 ${id} ${stage}\tun merged\n`).join("");
+    const zeros = "0".repeat(id.length);
+    cases.gitIn(dir, `0 ${zeros}\tun merged\n${stages}`, "update-index", "--index-info");
+    for (const renames of [false, true]) {
+      const patch = await patchOf(dir, { renames });
+      expect(patch.match(/^\+Subproject commit \w+-dirty$/gm)).toHaveLength(2);
+      expect(patch).toContain("+++ b/un merged\t\n@@ -1 +1,2 @@\n+<<<\n 1\n");
+      expect(await patchOf(dir, { renames, to: INDEX })).toContain("* Unmerged path un merged\n");
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("modes, links, kinds, renames, and what a filter makes", async () => {
+    const dir = cases.repo(
+      {
+        ".gitattributes": "*.up filter=up\n",
+        "f.up": "A\n",
+        kind: "1\n",
+        mode: "1\n",
+        old: changed(20),
+        "t\tb": "1\n",
+      },
+      ...format,
+    );
+    cases.git(dir, "config", "filter.up.clean", "tr a-z A-Z");
+    renameSync(`${dir}/old`, `${dir}/new`);
+    chmodSync(`${dir}/new`, 0o755);
+    chmodSync(`${dir}/mode`, 0o755);
+    rmSync(`${dir}/kind`);
+    symlinkSync("target", `${dir}/kind`);
+    cases.puts(dir, { "f.up": "a\nb\n", "t\tb": "2\n" });
+    for (const renames of [false, true]) {
+      const patch = await patchOf(dir, { renames, untracked: true });
+      expect(patch).toContain("\n A\n+B\n");
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("null where a filter makes a text of an empty file, shown empty", () => {
+    const dir = cases.repo({ ".gitattributes": "*.up filter=up\n", "f.up": "A\n" }, ...format);
+    cases.git(dir, "config", "filter.up.clean", "cat; echo end");
+    cases.puts(dir, { "f.up": "" });
+    expect(cases.repository(dir).diffSync({ format: "numstat" })?.toString()).toBe("0\t1\tf.up\0");
+    expect(cases.repository(dir).diffSync({ format: "patch" })).toBeNull();
   });
 });
