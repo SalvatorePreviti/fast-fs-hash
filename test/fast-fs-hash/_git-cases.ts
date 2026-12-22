@@ -121,7 +121,8 @@ export class GitCases {
   /** Index copies no git reads now, each with its lock: written again rather than made anew. */
   readonly #copies: string[] = [];
 
-  /** With `loose`, each object is a file: for a test file that changes those. */
+  /** With `loose`, what repo() and `git add` store is a file each: for a test file that reads or changes those.
+   *  blobs(), trees() and stage() import a pack all the same. */
   public constructor(
     name: string,
     private readonly loose = false,

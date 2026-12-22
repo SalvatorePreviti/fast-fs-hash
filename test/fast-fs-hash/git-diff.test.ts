@@ -361,8 +361,9 @@ describe("GitRepository.diff: where objects are", () => {
     expect(packs(dir)).toHaveLength(5);
     expect(existsSync(join(packsOf(dir), "multi-pack-index"))).toBe(multi);
     writeFileSync(join(dir, "loose"), "loose\n");
-    git(dir, ["add", "loose"]);
+    runGit(dir, ["add", "loose"], { env: ENV, loose: true });
     ids.push(line(dir, "write-tree"));
+    expect(packs(dir)).toHaveLength(5);
     check(dir, ids);
   });
 

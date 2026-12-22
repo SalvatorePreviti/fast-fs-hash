@@ -13,7 +13,7 @@ import { expect, it } from "vite-plus/test";
 import setup, { reapDeadTmpRoots } from "../_reap-tmp";
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
-it("removes what no pid names once it is a day old, and a dead process's file, but not git's template", () => {
+it("removes what no pid names once it is a day old, and a dead process's file, but not what all runs share", () => {
   const roots = tmpRoot("reaper-old");
   const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
   try {
