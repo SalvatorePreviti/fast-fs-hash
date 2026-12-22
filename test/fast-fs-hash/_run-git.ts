@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { accessSync, closeSync, constants, mkdirSync, openSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
+import { GIT_TEMPLATE, tmpRoot } from "./_tmp-root";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -63,12 +63,13 @@ const killed = (cwd: string, args: readonly string[], signal: string | null) =>
   new GitKilled(failure(cwd, args, `ended by ${signal}`).message);
 
 /** What a git that makes a repository copies into it: `info` alone, not the 17 files and folders git comes with. */
-const TEMPLATE = join(TMP_ROOTS, "git-template");
-mkdirSync(join(TEMPLATE, "info"), { recursive: true });
+mkdirSync(join(GIT_TEMPLATE, "info"), { recursive: true });
 const MAKES = new Set(["init", "clone", "submodule"]);
 
 const envOf = (env: Env, args: readonly string[]): Env =>
-  args.some((arg) => MAKES.has(arg)) ? { GIT_TEMPLATE_DIR: TEMPLATE, ...env, LC_ALL: "C" } : { ...env, LC_ALL: "C" };
+  args.some((arg) => MAKES.has(arg))
+    ? { GIT_TEMPLATE_DIR: GIT_TEMPLATE, ...env, LC_ALL: "C" }
+    : { ...env, LC_ALL: "C" };
 
 let inputs = 0;
 /** Removed by the reaper of the next run, as Vitest ends a worker by a signal: no exit event comes. */

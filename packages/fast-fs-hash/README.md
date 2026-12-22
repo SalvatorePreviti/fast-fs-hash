@@ -676,7 +676,9 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `log(options?)`            | `git log --format=%H`                                | the commits' ids                                        |
 | `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
 
-Make one object per repository and keep it, or make more: objects asked the same `root` with the same environment share one state in the process, in any thread, each with its own `revalidate` and `filters`. The first call finds the repository and reads its config, later ones only
+Objects asked the same `root` with the same environment share one state in the process, in any thread, each with its
+own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests
+holds one object per repository, as one made for each request may read everything again. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
 `isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
@@ -694,13 +696,18 @@ every `GitRepository` reading the same objects folders (alternates included), in
 path it was asked, from a linked work tree too. They are kept while one of those objects or a call holds them, told
 to the GC once in each thread, and `clear()` on any of those objects forgets them for all. The same holds for a work
 tree's index and the ignore rules of its folders below the top: every `GitRepository` on that work tree (by its git
-directory and top), from any folder in it or any environment, shares them. After a `clear()`, the ignore rules another
-object still holds stay counted until it lets them go: at its next `isIgnored()`, `status()` or `untracked()` call,
-which reads them again, or its `dispose()`.
+directory and top), from any folder in it or any environment, shares them. So does a `Watcher` with its `gitignore`
+rules, until its `close()`, but for those its `kqueue` backend reads from a folder it holds open, which are its own.
+After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next
+`isIgnored()`, `status()` or `untracked()` call, which reads them again, or its `dispose()`.
 
-With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; it takes what an
-object sharing its state read since, never older, and the ignore files are read again after a `clear()` of any object
-on the same work tree too:
+With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
+sharing its state read before this one was made is checked once (but where git keeps its system config, asked of git
+once until a `clear()`, with `revalidate: true` too), what it read since is taken, never older, and the ignore files are read again after a `clear()` of any object
+on the same work tree too. Beside a started `Watcher` (with its `gitignore` rules, the default) on that work tree, in
+any thread, it answers by each ignore file the watcher finds changed (a `.gitignore`, `info/exclude`, the file
+`core.excludesFile` names), from its next call on, which then checks every ignore file it needs, one the watcher does not
+watch too; a changed config waits for `clear()` still:
 
 ```ts
 const moment = new GitRepository({ root: "/repo", revalidate: false });

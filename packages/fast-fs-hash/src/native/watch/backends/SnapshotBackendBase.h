@@ -1239,7 +1239,7 @@ namespace fast_fs_hash {
       std::vector<GitWatchTrees::MovedTop> moved;  // the work trees started or ended, whichever thread saw it
       for (size_t from = 0, cut = 0;; from = cut) {
         cut = out.size();
-        git_forget_changed(*git, out, from, *this->treeRoots_, &changed);
+        git_forget_changed(*git, out, from, *this->treeRoots_, changed);
         for (const std::string & folder : changed) {
           this->ruledFolder_(folder, dirs);  // one the new rules ignore is walked no more: its files' deletes stand
         }

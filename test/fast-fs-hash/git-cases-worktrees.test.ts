@@ -268,6 +268,11 @@ describe("GitRepository.worktrees over records written by hand", () => {
     expect(heads()).toEqual([head, head]);
     repository.clear();
     expect(heads()).toEqual([head, null]);
+    // One made since is by the disk as it is then, though the one before holds what it shares
+    writeFileSync(`${dir}/.git/worktrees/in/commondir`, "../..\n");
+    const next = new GitRepository({ root: dir, env: cases.env, revalidate: false });
+    expect(next.worktreesSync()?.map((tree) => tree.head)).toEqual([head, head]);
+    repository.dispose();
   });
 
   it.skipIf(isWindows || process.getuid?.() === 0)(

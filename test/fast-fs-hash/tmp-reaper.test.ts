@@ -4,7 +4,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -12,6 +12,27 @@ import { expect, it } from "vite-plus/test";
 
 import setup, { reapDeadTmpRoots } from "../_reap-tmp";
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
+
+it("removes what no pid names once it is a day old, and a dead process's file, but not git's template", () => {
+  const roots = tmpRoot("reaper-old");
+  const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+  try {
+    for (const name of ["ffh-watch-aB3xYz/in", "ffh-new-aB3xYz", "git-template"]) {
+      mkdirSync(join(roots, name), { recursive: true });
+    }
+    for (const name of ["stray", `input-${deadPid}`]) {
+      writeFileSync(join(roots, name), "");
+    }
+    const old = Date.now() / 1000 - 25 * 60 * 60;
+    for (const name of ["ffh-watch-aB3xYz", "stray", "git-template"]) {
+      utimesSync(join(roots, name), old, old);
+    }
+    reapDeadTmpRoots(roots);
+    expect(readdirSync(roots).sort()).toEqual(["ffh-new-aB3xYz", "git-template"]);
+  } finally {
+    rmSync(roots, { recursive: true, force: true });
+  }
+});
 
 it("removes a dead process's fixture root, an unreadable folder in it too, and keeps a live process's and a folder no pid names", () => {
   const roots = tmpRoot("reaper");

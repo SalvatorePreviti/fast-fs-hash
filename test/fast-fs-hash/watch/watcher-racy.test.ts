@@ -295,7 +295,7 @@ describe.each(WATCH_BACKENDS)("Watcher, a write within one mtime tick (%s)", (ba
     writeFileSync(join(dir, "f.txt"), "aaaa");
     const { w, batches } = await watch(dir);
 
-    writeFileSync(join(dir, "f.txt"), "bbbb");
+    writeFileSync(join(dir, "f.txt"), "bbbb", { flag: "r+" }); // not emptied first, a change of its own
     await w.flush();
 
     expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual(["update f.txt"]);

@@ -25,10 +25,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,6 +39,7 @@
 #include <vector>
 
 #ifndef _WIN32
+#  include <fcntl.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -103,7 +106,7 @@ namespace fast_fs_hash {
         &this->pool_,
         out
       );
-      return told && !(this->dropped_.load(std::memory_order_relaxed) && this->refreshFails_());
+      return told && this->openUnread_() && !(this->dropped_.load(std::memory_order_relaxed) && this->refreshFails_());
     }
 
     /** Whether run() failed at a file that was another than when it was first asked: a new run may tell. */
@@ -183,6 +186,7 @@ namespace fast_fs_hash {
       COMPARE,  // each file's mode; of one mode with the old side, what it holds
       NAME,  // the added files' ids, to find renames
       COUNT,  // the lines of those written
+      OPEN,  // of those, the ones unread_ still has once all are counted
     };
 
     /** A change whose new side is a file on disk. */
@@ -552,6 +556,7 @@ namespace fast_fs_hash {
     bool count_(std::span<const uint32_t> written) {
       std::vector<uint32_t> files;
       this->asIs_.assign(this->changes_.list.size(), false);
+      this->unread_.assign(this->changes_.list.size(), 0);
       // git hashes each file it counts (diff_fill_oid_info), read before or not: there it fails on a refused threshold
       const bool hashed = this->config_ != nullptr && !this->config_->bigFile;
       for (const uint32_t record : written) {
@@ -568,6 +573,32 @@ namespace fast_fs_hash {
       const bool told = this->readFiles_(Step::COUNT, std::move(files));
       this->readAnew_(UINT32_MAX);
       return told;
+    }
+
+    /** Whether git can open the files the count asked no bytes of: it hashes those too, and fails at one it cannot. */
+    bool openUnread_() {
+      std::vector<uint32_t> files;
+      for (uint32_t i = 0; i < this->files_.size() && !this->unread_.empty(); ++i) {
+        if (this->unread_[this->files_[i].record] != 0) {
+          files.push_back(i);
+        }
+      }
+      return this->readFiles_(Step::OPEN, std::move(files));
+    }
+
+    /** Whether the user may not read a file COUNT left to the count, at which git fails: told before a program starts.
+     */
+    bool deniesUnread_() {
+#ifdef _WIN32
+      return false;  // no question there tells but opening it
+#else
+      return this->step_ == Step::COUNT && std::ranges::any_of(this->turns_, [this](uint32_t i) {
+               const uint32_t record = this->files_[i].record;
+               return this->unread_[record] != 0 &&
+                 ::faccessat(AT_FDCWD, this->pathOf_(this->changes_.list[record]).c_str(), R_OK, AT_EACCESS) != 0 &&
+                 errno == EACCES;
+             });
+#endif
     }
 
     /** Decides of heldAnew_ those git counts before the file of turn `turn` of the count's reads: read as they are,
@@ -597,6 +628,9 @@ namespace fast_fs_hash {
         return false;
       }
       std::ranges::sort(this->later_);
+      if (!this->later_.empty() && this->deniesUnread_()) {
+        return false;
+      }
       GitEntryJudge & judge = this->work_.judge(0);
       judge.asks = true;
       const bool told = std::ranges::all_of(this->later_, [&](uint32_t i) {
@@ -641,11 +675,13 @@ namespace fast_fs_hash {
       }
       const size_t oidSize = this->work_.objects().oidSize;
       bool converts = false;
+      std::optional<GitConversion> by;  // set by the first question asked of it: a lookup takes longer than a stat
       if (this->step_ == Step::COMPARE) {
         record.seen = st.other || st.link ? 0 : st.size;
         const bool one = record.fromMode == (file.stored ? record.toMode : mode);
         if (one && this->refreshes_ && this->config_ != nullptr && !st.other && !st.link) {
-          const std::optional<bool> told = judge.converts(path, st);
+          by = judge.conversion(path, st);
+          const std::optional<bool> told = GitEntryJudge::converts(*by);
           if (!told) {
             return false;
           }
@@ -674,20 +710,36 @@ namespace fast_fs_hash {
       } else if (st.other) [[unlikely]] {
         return false;
       }
-      if (this->step_ == Step::COUNT && judge.hashFails(path, st)) {
+      if (this->step_ == Step::OPEN && FfshFile::open_regular(path.c_str())) {
+        return true;
+      }
+      if (!by && (this->step_ == Step::COUNT || st.size != 0)) {
+        by = judge.conversion(path, st);
+      }
+      if (this->step_ == Step::COUNT && judge.hashFails(st, *by)) {
         return false;  // git hashes the file to count it (diff_fill_oid_info)
       }
       if (this->step_ == Step::COUNT && file.counted) {
         return true;  // read before: only git's hash of it was asked
       }
+      // Its id shows nowhere (one NAME gave an id to does, empty then): a file to count as it is gets none, and
+      // readBlob_ alone opens it
+      if (
+        this->step_ == Step::COUNT && record.unnamed && !st.link && st.size != 0 &&
+        GitEntryJudge::converts(*by) == false
+      ) {
+        record.size = st.size;
+        this->unread_[file.record] = 1;
+        return true;
+      }
       GitEntryJudge::Blob blob;
       if (st.size == 0) {
         this->nameBlob_({}, blob.oid);  // whatever a filter makes of it
         GitEntryJudge::Blob asked;  // its count asks that all the same, and fails where it does
-        if (this->step_ == Step::COUNT ? !judge.blob(path, st, asked) : judge.refuses()) {
+        if (this->step_ == Step::COUNT ? !judge.blob(path, st, *by, asked) : judge.refuses()) {
           return false;
         }
-      } else if (!judge.blob(path, st, blob)) {
+      } else if (!judge.blob(path, st, *by, blob)) {
         // git keeps a pair whose file it cannot open as changed (diff_filespec_check_stat_unmatch), to fail at a count
         if (this->step_ == Step::COMPARE && judge.unopened) {
           record.status = git_diff_status_(record.fromMode, mode);
@@ -819,8 +871,8 @@ namespace fast_fs_hash {
       std::erase_if(this->changes_.list, none);
     }
 
-    /** The file of `record`, a link's target, still of the id it was given; of a submodule, the text git compares, of
-     *  the commit checked out there. */
+    /** The file of `record`, a link's target, still of the id it was given (of the size alone where unread_ has it); of
+     *  a submodule, the text git compares, of the commit checked out there. */
     bool readBlob_(const GitDiffRecord & record, bool anew, GitObject & blob) {
       const std::string path = this->pathOf_(record);
       if ((record.toMode >> 12) == GIT_MODE_TYPE_GITLINK) {
@@ -843,6 +895,12 @@ namespace fast_fs_hash {
       if (!bytes) {
         return false;
       }
+      blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
+      uint8_t * const unread = this->unread_.empty() ? nullptr : &this->unread_[&record - this->changes_.list.data()];
+      if (unread != nullptr && *unread != 0) {
+        *unread = 0;
+        return this->readOnce_(path, bytes.get(), size);
+      }
       if (
         record.cleaned == 0 ? !readBytes_(path, bytes.get(), size)
                             : !this->readCleaned_(record, path, bytes.get(), size)
@@ -858,7 +916,6 @@ namespace fast_fs_hash {
       sha.update(bytes.get(), size);
       uint8_t oid[GIT_OID_MAX];
       sha.final(oid);
-      blob = {.bytes = bytes, .size = size, .type = GIT_OBJECT_BLOB};
       const bool same = std::memcmp(oid, record.to, oidSize) == 0;
       if (!same) [[unlikely]] {
         this->moved_.store(true, std::memory_order_relaxed);
@@ -901,6 +958,23 @@ namespace fast_fs_hash {
       const GitFilterPrograms::Text text =
         this->work_.programs().again(std::string(this->changes_.nameOf(record)), path);
       return text != nullptr && GitCleaner(text->view(), how).read(bytes, size);
+    }
+
+    /** The `size` bytes of the regular file `path` into `bytes`, which has one more: a longer content is told, and so
+     *  is one that changed between two reads. One that cannot be read has moved only where its stat says so. */
+    bool readOnce_(const std::string & path, uint8_t * bytes, size_t size) {
+      const GitFileStamp before = git_stamp_(path, true);
+      FfshFile file = FfshFile::open_regular(path.c_str());
+      const bool whole = file && file.read_at_most(bytes, size + 1) == static_cast<int64_t>(size);
+      if (whole && before.present && size <= GitEntryJudge::READ_AT_ONCE) {
+        return true;
+      }
+      const GitFileStamp after = git_stamp_(path, true);
+      if (after.size != size || after != before || after.ctime != before.ctime) {
+        this->moved_.store(true, std::memory_order_relaxed);
+        return false;
+      }
+      return whole;
     }
 
     /** The `size` bytes of the file `path`, a link's target for a link, into `bytes`, which has one more: a longer
@@ -961,6 +1035,7 @@ namespace fast_fs_hash {
     };
     std::vector<HeldAnew> heldAnew_;  // of count_, not decided yet
     std::vector<bool> asIs_;  // of count_, by record: git counts it as it is; empty before count_
+    std::vector<uint8_t> unread_;  // of count_, by record: 1 where its file, of no id, is still to be read
     Step step_ = Step::COMPARE;
     std::vector<uint32_t> turns_;  // of files_, those read for step_, in git's order
     std::vector<uint32_t> later_;  // of turns_, those a filter's program is to tell

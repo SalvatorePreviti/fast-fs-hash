@@ -61,17 +61,15 @@ namespace fast_fs_hash {
   }
 
   /** Each `.gitignore` the events from `from` on report changed (a file's event in a tree whose root is not that
-   *  file) forgotten by `git`; its folder, whose entries the old rules judged, appended to `dirs` when given. Whether
-   *  any. */
-  inline bool git_forget_changed(
+   *  file) forgotten by `git`; the folders whose entries the old rules judged, appended to `dirs`. */
+  inline void git_forget_changed(
     GitWatchTrees & git,
     const std::vector<RawEvent> & events,
     size_t from,
     const std::vector<std::string> & treeRoots,
-    std::vector<std::string> * dirs
+    std::vector<std::string> & dirs
   ) {
     static constexpr size_t NAME = sizeof("/.gitignore") - 1;
-    bool any = false;
     for (size_t i = from; i < events.size(); ++i) {
       const RawEvent & event = events[i];
       const std::string & path = event.path;
@@ -81,15 +79,9 @@ namespace fast_fs_hash {
       if (std::ranges::any_of(treeRoots, [&path](const std::string & root) {
             return root.size() < path.size() && watch_root_covers(root, path);
           })) {
-        std::string folder(path, 0, watch_parent_folder_len(path));  // `/` keeps its slash, as the walks spell it
-        git.forget(folder);
-        any = true;
-        if (dirs != nullptr) {
-          dirs->push_back(std::move(folder));
-        }
+        git.forget(path.substr(0, watch_parent_folder_len(path)), dirs);  // `/` keeps its slash, as the walks spell it
       }
     }
-    return any;
   }
 
 }  // namespace fast_fs_hash

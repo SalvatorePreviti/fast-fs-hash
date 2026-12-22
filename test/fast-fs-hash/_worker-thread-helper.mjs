@@ -55,6 +55,12 @@ if (!isMainThread && parentPort && workerData) {
     }
     parentPort.postMessage(read);
     setTimeout(() => {}, 2147483647);
+  } else if (workerData.mode === "git-ignored-kept") {
+    // A revalidate: false repository's answers, given again at each message of the parent.
+    const repository = new GitRepository({ root: workerData.root, env: workerData.env, revalidate: false });
+    const answer = () => parentPort.postMessage(repository.isIgnoredSync(workerData.asked));
+    parentPort.on("message", answer);
+    answer();
   } else if (workerData.mode === "git-config") {
     // A config value read by a revalidating object on a path the parent keeps too, then held until terminated.
     const repository = new GitRepository({ root: workerData.root, env: workerData.env });

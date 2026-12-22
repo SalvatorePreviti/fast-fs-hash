@@ -12,6 +12,9 @@ const TMP = realpathSync.native(tmpdir());
  */
 export const TMP_ROOTS = basename(TMP) === NAME ? TMP : join(TMP, NAME);
 
+/** What a git that makes a repository in a test copies into it, one for all runs (_run-git.ts). */
+export const GIT_TEMPLATE = join(TMP_ROOTS, "git-template");
+
 /**
  * Fixture root `<TMP_ROOTS>/<name>-<pid>`, scoped to this process.
  *
