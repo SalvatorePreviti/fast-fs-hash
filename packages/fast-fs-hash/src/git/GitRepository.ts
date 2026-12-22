@@ -369,7 +369,7 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
 
 /**
  * The git repository a folder is in, read without a git process: the one program it may start is that of a `filter`
- * attribute, for a touched file ({@link GitRepositoryOptions.filters}).
+ * attribute, for a file whose content must tell ({@link GitRepositoryOptions.filters}).
  *
  * Each method answers as the git command it names, started in `root`, or `null` where git would fail or only git can
  * tell, never a guess. Nothing is read before the first call; where the repository is, its config and its ignore rules
