@@ -1,10 +1,13 @@
-import { chmodSync, type Dirent, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, type Dirent, lstatSync, readdirSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
 
-import { TMP_ROOTS } from "./fast-fs-hash/_tmp-root";
+import { GIT_TEMPLATE, TMP_ROOTS } from "./fast-fs-hash/_tmp-root";
 
 /** A fixture root `tmpRoot` names: `<name>-<pid>`. */
 const PID_ROOT = /-(\d+)$/;
+
+/** Longer than any run lasts: what no pid names and nothing wrote to since is a dead process's. */
+const OLD_MS = 24 * 60 * 60 * 1000;
 
 /** Whether process `pid` runs (one of another user counts: EPERM). */
 function alive(pid: number): boolean {
@@ -27,8 +30,9 @@ function unlock(dir: string): void {
 }
 
 /**
- * Remove the fixture roots of test processes that are gone: each `<name>-<pid>` folder of `roots` whose pid runs no
- * process. A folder removed meanwhile by a run started beside this one is skipped.
+ * Remove what test processes that are gone left in `roots`: each `<name>-<pid>` whose pid runs no process, and what
+ * has no pid in its name (mkdtemp's folders) once it is old. One removed meanwhile by a run started beside this one is
+ * skipped.
  */
 export function reapDeadTmpRoots(roots: string): void {
   let entries: Dirent[];
@@ -41,11 +45,16 @@ export function reapDeadTmpRoots(roots: string): void {
     throw e;
   }
   for (const entry of entries) {
-    const pid = PID_ROOT.exec(entry.name)?.[1];
-    if (entry.isDirectory() && pid !== undefined && !alive(Number(pid))) {
+    if (entry.name !== basename(GIT_TEMPLATE)) {
+      const pid = PID_ROOT.exec(entry.name)?.[1];
       const path = join(roots, entry.name);
       try {
-        unlock(path);
+        if (pid === undefined ? Date.now() - lstatSync(path).mtimeMs < OLD_MS : alive(Number(pid))) {
+          continue;
+        }
+        if (entry.isDirectory()) {
+          unlock(path);
+        }
         rmSync(path, { recursive: true, force: true });
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
