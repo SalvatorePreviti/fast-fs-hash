@@ -1127,7 +1127,7 @@ namespace fast_fs_hash {
         }
         const std::span<const uint8_t> bytes =
           started ? std::span(start->bytes.get(), start->size) : std::span(this->delta_.get(), delta.size);
-        if (!applyDelta_(object, bytes, this->most_)) [[unlikely]] {
+        if (!this->applyDelta_(object, bytes)) [[unlikely]] {
           return false;
         }
         this->bases_->keep(pack, delta.offset, object);
@@ -1226,8 +1226,9 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** `object` made what `delta` makes of it (gitformat-pack(5)), of `most` bytes. */
-    static bool applyDelta_(GitObject & object, std::span<const uint8_t> delta, size_t most) {
+    /** `object` made what `delta` makes of it (gitformat-pack(5)); false where that is more than `most_`
+     *  bytes, the delta does not read, or memory is short. */
+    bool applyDelta_(GitObject & object, std::span<const uint8_t> delta) {
       const uint8_t * at = delta.data();
       const uint8_t * const end = at + delta.size();
       uint64_t from = 0;
@@ -1239,12 +1240,13 @@ namespace fast_fs_hash {
         return false;
       }
       // Each byte of it makes the whole base at most, and under 8 MiB: a size past that is no reason to take memory
-      if (to > most || to / std::clamp<uint64_t>(from, 1, size_t{8} << 20) > static_cast<uint64_t>(end - at))
+      if (to > this->most_ || to / std::clamp<uint64_t>(from, 1, size_t{8} << 20) > static_cast<uint64_t>(end - at))
         [[unlikely]] {
         return false;
       }
       const std::shared_ptr<uint8_t> bytes = git_new_bytes_(static_cast<size_t>(to));
       if (!bytes) [[unlikely]] {
+        this->starved_ = true;
         return false;
       }
       const uint8_t * const base = object.bytes.get();

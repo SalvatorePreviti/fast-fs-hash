@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { readdirSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -30,6 +30,7 @@ const TEXT_STRING = 3;
 const DIFF_HELD = 4;
 const LINES = 5;
 const START = 6;
+const THREAD_OBJECT = 7;
 
 /** The limit `which` at `size` in the rows of the describe it is called in. */
 function limited(which: number, size: number): void {
@@ -47,7 +48,7 @@ const digest = (bytes: Buffer | string | null) =>
   bytes === null ? null : { hash: createHash("sha256").update(bytes).digest("hex"), bytes: Buffer.byteLength(bytes) };
 
 it("ships the limits git-limits.h names", () => {
-  expect(SHIPPED).toEqual([64 * MiB, 64 * MiB, 512 * MiB, 2 ** 28 - 16, 32 * MiB, 1023 * MiB, 16 * MiB]);
+  expect(SHIPPED).toEqual([64 * MiB, 64 * MiB, 512 * MiB, 2 ** 28 - 16, 32 * MiB, 1023 * MiB, 16 * MiB, 4 * MiB]);
 });
 
 describe("an answer past the bytes copied into a Buffer", () => {
@@ -406,5 +407,55 @@ describe("a blob past the size whose start is read alone", () => {
     const after = cases.commit(dir);
     cases.git(dir, "replace", cases.git(dir, "rev-parse", `${before}:back`), cases.blob(dir, text(2, "r")));
     expect(await cases.expectDiff(dir, { from: before, to: after, format: "numstat" })).toBe(`1\t1\tback\0`);
+  });
+});
+
+describe("a packed text past what a thread counting lines reads by itself", () => {
+  const LIMIT = 4 * KiB;
+  limited(THREAD_OBJECT, LIMIT);
+
+  // [what of a chain of deltas passes the limit, the bytes of its first, second and third text]
+  it.each([
+    ["none", [LIMIT, LIMIT, LIMIT]],
+    ["the last", [LIMIT, LIMIT, LIMIT + 1]],
+    ["the first", [LIMIT + 1, LIMIT, LIMIT]],
+    ["the middle one", [LIMIT, 3 * LIMIT, LIMIT]],
+  ] as const)("is counted as git, several files at once: %s", async (_which, sizes) => {
+    const dir = cases.init();
+    const files = Array.from({ length: 12 }, (_, i) => `f${i}`);
+    const text = (name: string, version: number, size: number) => {
+      const lines = Array.from({ length: 50 }, (_, i) => createHash("sha256").update(`${name}${i}`).digest("hex"));
+      lines[version] = "changed";
+      return Buffer.alloc(size, `${lines.join("\n")}\n`); // repeated, so its delta is small whatever its size
+    };
+    const ids = cases.blobs(
+      dir,
+      files.flatMap((name) => sizes.map((size, version) => text(name, version, size))),
+    );
+    const folder = `${dir}/.git/objects/pack`;
+    const pack = readdirSync(folder).find((name) => name.endsWith(".idx"))!;
+    const packed = cases
+      .git(dir, "verify-pack", "-v", `${folder}/${pack}`)
+      .split("\n")
+      .map((line) => line.split(/ +/));
+    const depths = ids.map((id) => Number(packed.find((fields) => fields[0] === id)?.[5] ?? 0));
+    expect(depths, "each a delta of the one before").toEqual(files.flatMap(() => [0, 1, 2]));
+    const tree = (version: number) =>
+      cases
+        .gitIn(dir, files.map((name, i) => `100644 blob ${ids[i * 3 + version]}\t${name}\n`).join(""), "mktree")
+        .trim();
+    const trees = [tree(0), tree(1), tree(2)] as const;
+    const repository = cases.repository(dir);
+    for (const [from, to] of [
+      [0, 1],
+      [0, 2],
+      [2, 1],
+    ] as const) {
+      for (const format of ["numstat", "hunks"] as const) {
+        const options = { from: trees[from], to: trees[to], format };
+        const said = await cases.expectDiff(dir, options);
+        expect((await repository.diff(options))?.toString("latin1")).toBe(said);
+      }
+    }
   });
 });

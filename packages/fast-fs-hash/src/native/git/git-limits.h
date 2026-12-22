@@ -35,6 +35,9 @@ namespace fast_fs_hash {
      *  not the blob, that a side is binary. Where the starts are alike it is the cost: run on and off, within noise
      *  (±2%) for 16 MiB files. */
     GIT_LIMIT_START,
+    /** The largest object or delta that each thread counting lines reads by itself, beside the others: past it they are
+     *  read one at a time, as each thread holds what it makes one of. */
+    GIT_LIMIT_THREAD_OBJECT,
     GIT_LIMIT_COUNT,
   };
 
@@ -47,6 +50,7 @@ namespace fast_fs_hash {
     uint64_t{32} << 20,
     uint64_t{1023} << 20,
     uint64_t{16} << 20,
+    uint64_t{4} << 20,
   };
 
   /** The limits in force: the shipped ones but in a test, which sets them small (gitLimitsForTests, in a process of
@@ -59,8 +63,9 @@ namespace fast_fs_hash {
     GIT_LIMITS_SHIPPED[4],
     GIT_LIMITS_SHIPPED[5],
     GIT_LIMITS_SHIPPED[6],
+    GIT_LIMITS_SHIPPED[7],
   };
-  static_assert(GIT_LIMIT_COUNT == 7, "git_limits_ starts each at its shipped value");
+  static_assert(GIT_LIMIT_COUNT == 8, "git_limits_ starts each at its shipped value");
 
   /** The limit `which` in force. */
   inline uint64_t git_limit_(GitLimit which) noexcept { return git_limits_[which].load(std::memory_order_relaxed); }

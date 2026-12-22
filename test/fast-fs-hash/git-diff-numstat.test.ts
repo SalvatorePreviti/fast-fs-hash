@@ -52,7 +52,20 @@ function commit(dir: string): string {
 
 /** Expects git's answer in each counting form; git's --numstat rows, a rename's as `added removed old new`. */
 async function counted(dir: string, options: GitDiffOptions = {}): Promise<string[]> {
-  const [numstat, renamed] = await cases.expectForms(dir, options, COUNTED);
+  return rowsOf(await cases.expectForms(dir, options, COUNTED));
+}
+
+/** As {@link counted}, the awaited diff() giving git's text too. */
+async function countedAwaited(dir: string, options: GitDiffOptions): Promise<string[]> {
+  const texts = await cases.expectForms(dir, options, COUNTED);
+  const repository = cases.repository(dir);
+  const awaited = await Promise.all(COUNTED.map((form) => repository.diff({ ...options, ...form })));
+  expect(awaited.map((bytes) => bytes?.toString("latin1") ?? null)).toEqual(texts);
+  return rowsOf(texts);
+}
+
+/** The rows of {@link COUNTED}'s first two answers. */
+function rowsOf([numstat, renamed]: readonly (string | null)[]): string[] {
   const rows: string[] = [];
   for (const text of [numstat!, renamed!]) {
     const fields = text.split("\0").slice(0, -1);
@@ -209,12 +222,12 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
       [4, 5],
       [5, 2],
     ] as const) {
-      const rows = await counted(dir, { from: ids[from]!, to: ids[to]! });
+      const rows = await countedAwaited(dir, { from: ids[from]!, to: ids[to]! });
       expect(rows.length, `${from}..${to}`).toBeGreaterThan(1);
     }
     const blob = (rev: string) => cases.git(dir, "rev-parse", rev).trim();
     cases.git(dir, "replace", blob(`${ids[1]}:f7`), blob(`${ids[1]}:f8`));
-    expect((await counted(dir, { from: ids[0]!, to: ids[1]! })).length, "replaced").toBeGreaterThan(1);
+    expect((await countedAwaited(dir, { from: ids[0]!, to: ids[1]! })).length, "replaced").toBeGreaterThan(1);
   });
 
   it.each([
@@ -280,7 +293,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
           renameSync(`${dir}/${name}.${end}`, `${folder}/pack-${name}.${end}`);
         }
       }
-      expect(await counted(dir, { from, to })).toEqual([
+      expect(await countedAwaited(dir, { from, to })).toEqual([
         "3000\t0\tnew/x",
         "0\t3001\told/x",
         "0\t1\ty",

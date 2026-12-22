@@ -719,15 +719,14 @@ namespace fast_fs_hash {
       return !this->config_.bigFile ? Judged::FAILS : seen > *this->config_.bigFile ? Judged::BINARY : Judged::READ;
     }
 
-    /** The thread's own reader, of what fits the bases' cache: more is the store's, which makes one at a time where
-     *  each thread would hold its own. Null where the store reads all. */
+    /** The thread's own reader, within GIT_LIMIT_THREAD_OBJECT; null where the store reads all. */
     GitObjectReader * readerOf_(int thread) {
       if (this->packs_ == nullptr) {
         return nullptr;
       }
       std::optional<GitObjectReader> & reader = this->readers_[thread];
       if (!reader) {
-        reader.emplace(this->objects_.oidSize, this->bases_, GitPackBases::KEPT_MAX);
+        reader.emplace(this->objects_.oidSize, this->bases_, git_size_limit_(GIT_LIMIT_THREAD_OBJECT));
       }
       return &*reader;
     }

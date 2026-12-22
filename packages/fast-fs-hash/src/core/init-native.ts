@@ -547,8 +547,8 @@ export interface BindingExportNative {
     hunks: boolean,
   ): { binary: boolean; removed: number; added: number; hunks: Uint32Array } | null;
   /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
-   *  filter kept, read, text string, diff held, lines, start) to a positive integer; the limits in force, in that
-   *  order. */
+   *  filter kept, read, text string, diff held, lines, start, thread object) to a positive integer; the limits in
+   *  force, in that order. */
   gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
   /** Tests alone: the small files (config, ignore rules, .git, HEAD, commondir) read whole for git's answers so far. */
   gitReadsForTests(this: void): number;
