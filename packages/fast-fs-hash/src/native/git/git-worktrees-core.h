@@ -85,7 +85,7 @@ namespace fast_fs_hash {
     if (got != GitFileRead::READ) {
       return false;
     }
-    const GitConfigList entries = git_config_list_(text);
+    const GitConfigList entries = git_config_list_(text, true);
     if (entries == nullptr) {
       return std::nullopt;
     }

@@ -409,9 +409,10 @@ describe("a config value git refuses", () => {
       "status.showUntrackedFiles",
     ],
   };
-  /** Those of `names`, on which git fails for a value of `key`, that GitRepository gives no answer to either. */
+  /** Those of `names`, on which git fails for a value of `key`, that GitRepository gives no answer to either: config
+   *  gives the entries all the same. */
   const unanswered = (names: readonly string[], key: string) =>
-    names.filter((name) => !(name in RESTS) || RESTS[name].includes(key));
+    names.filter((name) => !["config", "local"].includes(name) && (!(name in RESTS) || RESTS[name].includes(key)));
 
   /** The names of the questions git fails on, and those GitRepository gives no answer to, of `asked`. */
   async function refused(dir: string, asked: readonly string[] = ALL, env: Env = cases.env): Promise<string[][]> {

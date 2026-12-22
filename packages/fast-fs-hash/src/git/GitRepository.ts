@@ -408,7 +408,8 @@ function diffSide(method: DiffMethod, to: GitDiffOptions["to"] | null): number {
  * attribute, for a file whose content must tell ({@link GitRepositoryOptions.filters}).
  *
  * Each method answers as the git command it names, started in `root`, or `null` where git would fail or only git can
- * tell, never a guess. Nothing is read before the first call; where the repository is, its config and its ignore rules
+ * tell, never a guess; {@link config} alone lists what it could read where git fails. Nothing is read before the
+ * first call; where the repository is, its config and its ignore rules
  * are kept, and read again once a file they came from moved ({@link GitRepositoryOptions.revalidate}), so any number of
  * calls may follow, at once too. What is kept is shared with the other objects on the same `root` and environment, and
  * lives as long as any of them: a long-lived process answering short requests holds one object rather than makes one
@@ -700,7 +701,8 @@ export class GitRepository {
    * Where a line of the user's, the system's or an included config file does not parse, `null` is only what that file
    * may change: every path where it names `core.ignoreCase`, `core.precomposeUnicode` or an include, and a path no
    * other rule ignores where it names `core.excludesFile`, unless a file read after it sets the key. So it is too for a
-   * value of `core.excludesFile` git refuses.
+   * value of `core.excludesFile` git refuses. With an `includeIf` of `hasconfig:` in any file, every path is
+   * `null` there.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(askedPath);
@@ -836,26 +838,28 @@ export class GitRepository {
    * Every entry of the config in the order git reads them, as `git config --list` prints them: the system's, the user's
    * and the repository's files, then the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS`, what each
    * includes where it stands. A key set several times is listed each time: git takes the last one of a single value.
-   * Where the environment sets `GIT_CONFIG`, that file alone, its includes not followed; `null` where it, or a file git
-   * reads besides, cannot be read or parsed.
+   * Where the environment sets `GIT_CONFIG`, that file alone, its includes not followed (with `local`, which
+   * git refuses together, the repository's).
    *
-   * The list may be short, and nothing in it says so, where a file is broken and `git config --list` fails: it holds
-   * the entries above the first line that does not parse, none of a file that cannot be read or holds a NUL, and those
-   * of every other file. With `local` it is empty where the repository has no config file.
+   * Where `git config --list` fails, whatever the reason, the list is what could be read: it may be short, and nothing
+   * in it says so. Of a file with a line that does not parse it holds the entries above that line, of one that cannot
+   * be read or an include git refuses none, of the environment none where git refuses one, and all of every other file.
+   * With `local` it is empty where the repository has no config file.
    *
-   * `null` where
+   * `null` where there is no repository, it is another user's, or the environment names it by a folder git fails on
+   * (`GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`), as for every method; and where git may have another list:
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
    *   tell where it is installed (never on Windows), or on Windows a `gitdir:` that matches only one spelling of the
-   *   folder. A condition git 2.98 does not know never holds;
-   * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
+   *   folder, or an `onbranch:` of reftables that cannot be read. A condition git 2.98 does not know never holds;
+   * - includes go deeper than git follows them, as those of a file that includes itself;
+   * - a file holds a NUL, where git ends a value;
    * - the `git` on `PATH` does not tell where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
    *   unset: it is a script that does more than `exec` another, or a relative or an empty folder comes before it, and
    *   never on Windows. With no `git` there the file is `/etc/gitconfig`; with no `PATH`, git is looked for where
    *   `exec` looks;
-   * - the environment sets `GIT_CONFIG` and `local` is asked, which git refuses together, or it names `-`, git's input;
-   * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
-   *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,
-   *   `core.hooksPath` too. Any other it refuses is listed, as git does;
+   * - `GIT_CONFIG` names `-`, git's input;
+   * - the repository has a version or an extension git does not take: git passes over it, and lists the other files'
+   *   entries. With `local`, where git fails, its own are listed;
    * - a key or a value is not valid UTF-8, which a string cannot hold.
    *
    * @example

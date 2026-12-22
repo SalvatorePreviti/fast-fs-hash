@@ -284,7 +284,7 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
     ["GIT_WORK_TREE, relative", A, { GIT_WORK_TREE: "../b" }, B],
     ["GIT_WORK_TREE of a bare repository", BARE, { GIT_WORK_TREE: A }, A],
     ["GIT_WORK_TREE, asked inside .git", `${A}/.git`, { GIT_WORK_TREE: A }, A],
-    ["GIT_WORK_TREE empty", A, { GIT_WORK_TREE: "" }, A],
+    ["GIT_WORK_TREE empty", A, { GIT_WORK_TREE: "" }, A, ["config"]],
     ["GIT_DIR and GIT_WORK_TREE", TMP_DIR, { GIT_DIR: `${A}/.git`, GIT_WORK_TREE: B }, B],
     ["GIT_INDEX_FILE", A, { GIT_INDEX_FILE: `${B}/.git/index` }, A],
     ["GIT_INDEX_FILE, relative to the top", A, { GIT_INDEX_FILE: ".git/other-index" }, A],
@@ -336,6 +336,7 @@ describe.each(FORMATS)("GitRepository: the variables git finds a repository by, 
 
     expect(ownAnswers(root, env, file, id)).toEqual({
       ...expected,
+      config: expected.config ?? expect.any(Array), // where git fails, what could be read
       ...Object.fromEntries(nulls.map((method) => [method, NO_ANSWER[method]])),
     });
   });
