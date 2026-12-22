@@ -519,7 +519,8 @@ for (const backend of WATCH_BACKENDS) {
         writeFileSync(join(real, "d", "x.txt"), "1");
         writeFileSync(join(real, "a.txt"), "1");
         symlinkSync(target, link);
-        const hold = join(freshDir(), "hold");
+        const hold = join(freshDir(), "hold-");
+        const [first, second] = [`${hold}${c.from}`, `${hold}e`];
         process.env.FAST_FS_HASH_TEST_HOLD = hold;
         let batches: WatchBatch[];
         try {
@@ -531,10 +532,11 @@ for (const backend of WATCH_BACKENDS) {
         const moves = c.away.endsWith("renamed");
         let checked: Promise<unknown> | undefined;
 
-        writeFileSync(hold, "");
+        writeFileSync(first, "");
+        writeFileSync(second, "");
         renameSync(join(real, c.from), join(real, "e"));
         try {
-          await waitFor(() => existsSync(`${hold}.held`)); // the old name read, the root there
+          await waitFor(() => existsSync(`${first}.held`)); // the old name read, the root there
           if (c.away.includes("a root check")) {
             checked = w.flush();
           }
@@ -543,17 +545,29 @@ for (const backend of WATCH_BACKENDS) {
           } else {
             rmSync(link);
           }
+          rmSync(`${first}.held`);
+          // The new name read as gone too. This thread stays blocked: no other root check until the root is back.
+          for (let waited = 0; !existsSync(`${second}.held`); ++waited) {
+            expect(waited, "the new name was not read as gone").toBeLessThan(3000);
+            pause(1);
+          }
+          if (checked) {
+            rmSync(`${second}.held`);
+            pause(50); // the check waiting on the reads meets the root away
+          }
+          if (moves) {
+            renameSync(`${folder}2`, folder);
+          } else {
+            symlinkSync(target, link);
+          }
+          if (c.away.includes("a file made")) {
+            writeFileSync(join(folder, "beside.txt"), "1");
+          }
         } finally {
-          rmSync(`${hold}.held`, { force: true });
-        }
-        pause(50); // the new name read, and no root check until the root is back
-        if (moves) {
-          renameSync(`${folder}2`, folder);
-        } else {
-          symlinkSync(target, link);
-        }
-        if (c.away.includes("a file made")) {
-          writeFileSync(join(folder, "beside.txt"), "1");
+          for (const file of [first, second]) {
+            rmSync(file, { force: true });
+            rmSync(`${file}.held`, { force: true });
+          }
         }
         await checked;
         await w.flush();

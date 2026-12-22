@@ -718,6 +718,9 @@ namespace fast_fs_hash {
       const auto known = this->known_.find(path);
       const bool isKnown = known != this->known_.end();
       const RootAnswer root = this->askEventRoot_(path, isKnown && known->second.isDir);
+#ifdef __APPLE__
+      this->hold_(path);
+#endif
       if (root == RootAnswer::Gone) {
         return !isKnown;
       }
@@ -1019,12 +1022,18 @@ namespace fast_fs_hash {
         const auto [it, made] = this->rootPaths_.try_emplace(root);
         RootPath & on = it->second;
         if (made) {
+          const bool share = root.starts_with("//");
+          bool there = !share;  // a share's server and name may have no stat: not recorded until an entry is found
           bool linked = false;
-          for (size_t end = 0; end != std::string::npos;) {
+          for (size_t end = share ? 1 : 0; end != std::string::npos;) {
             end = root.find('/', end + 1);
             std::string path(root, 0, end);
             const WatchPlace place(path);
-            linked = linked || place.link || place.ino == 0;  // gone since the stat above: moved, at the check
+            there = there || place.ino != 0;
+            if (!there) {
+              continue;
+            }
+            linked = linked || place.link || place.ino == 0;  // gone since the stat above: another once back
             if (end != std::string::npos || place.link || place.ino == 0) {
               on.places.emplace_back(std::move(path), place);
             }
@@ -1038,23 +1047,19 @@ namespace fast_fs_hash {
           this->askedRoots_.push_back(root);
         }
       }
-#ifdef __APPLE__
-      if (!this->holdFile_.empty()) [[unlikely]] {
-        this->hold_();
-      }
-#endif
       return true;
     }
 
     /** Whether an entry of `on` left since its root's answer, its places read again. A rename its folder's entries hide
-     *  changed the folder above too: both changed since the answer count as one, at worst a walk for nothing. */
+     *  changed the folder above too: both changed since the answer count as one, at worst a walk for nothing. Not told
+     *  so: the path's first folder and the first below a link, the folder above those not being recorded. */
     static bool pathMoved_(RootPath & on) {
       bool moved = false;
       bool aboveChanged = false;
       for (auto & [path, was] : on.places) {
         const WatchPlace now(path);
         const bool changed = now.changed + fsh_racy_tick(now.changed) > on.askedAt;
-        moved = moved || now.ino == 0 || now.renamedSince(was) || (changed && aboveChanged);
+        moved = moved || now.renamedSince(was) || (changed && aboveChanged);
         aboveChanged = changed;
         was = now;
       }
@@ -1065,14 +1070,11 @@ namespace fast_fs_hash {
      *  may have met it away. */
     void keepMoved_() {
       for (const std::string & root : std::exchange(this->askedRoots_, {})) {
-        const auto on = this->rootPaths_.find(root);
-        if (on == this->rootPaths_.end()) {
-          continue;  // a retarget's
-        }
-        if (pathMoved_(on->second)) [[unlikely]] {
+        RootPath & on = this->rootPaths_[root];
+        if (pathMoved_(on)) [[unlikely]] {
           this->keepRoot_(root);
         }
-        on->second.askedAt = 0;
+        on.askedAt = 0;
       }
     }
 
@@ -1083,14 +1085,21 @@ namespace fast_fs_hash {
       std::erase_if(this->rootPaths_, [this](const auto & on) {
         return on.second.askedAt == 0 || !this->isRoot_(on.first);
       });
+      std::erase_if(this->askedRoots_, [this](const std::string & root) {
+        return !this->isRoot_(root);
+      });
     }
 
 #ifdef __APPLE__
-    /** Tests only (FAST_FS_HASH_TEST_HOLD names the file): with the file there, a root's answer renames it to
-     *  `<file>.held` and waits until that is removed. */
-    void hold_() const {
-      const std::string held = this->holdFile_ + ".held";
-      if (::rename(this->holdFile_.c_str(), held.c_str()) == 0) {
+    /** Tests only (FAST_FS_HASH_TEST_HOLD, a path's start): `path` read as gone and its root asked, a file named that
+     *  start and `path`'s last name is renamed to `<file>.held`, and this waits until that is removed. */
+    void hold_(const std::string & path) const {
+      if (this->holdFile_.empty()) [[likely]] {
+        return;
+      }
+      const std::string file = this->holdFile_ + path.substr(path.rfind('/') + 1);
+      const std::string held = file + ".held";
+      if (::rename(file.c_str(), held.c_str()) == 0) {
         while (::access(held.c_str(), F_OK) == 0 && !this->walksStopped_.load(std::memory_order_relaxed)) {
           ::usleep(1000);
         }
@@ -1271,8 +1280,14 @@ namespace fast_fs_hash {
           if (treeRoot) {
             this->rootMissing_(dir, seen);
             this->keepRoot_(dir);  // holding nothing known too: a Win32 overflow's rescan has no event for what came
-          } else if (this->askRoot_(dir, true, &seen) == RootAnswer::Back) {
-            read();
+          } else {
+            const RootAnswer root = this->askRoot_(dir, true, &seen);
+#ifdef __APPLE__
+            this->hold_(dir);
+#endif
+            if (root == RootAnswer::Back) {
+              read();
+            }
           }
         }
         if (!rootsBelow) [[likely]] {
