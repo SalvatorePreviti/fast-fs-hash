@@ -222,6 +222,12 @@ namespace fast_fs_hash {
       this->changes_.store(this->changes() + 1, std::memory_order_release);
     }
 
+    /** As changed(), what is published kept: a watcher just read it. */
+    void recheck() {
+      const std::scoped_lock lock(this->mutex_);
+      this->changes_.store(this->changes() + 1, std::memory_order_release);
+    }
+
     /** Forgets every record, for every reader. */
     void clear() {
       std::unordered_map<std::string, Pair, Hash, std::equal_to<>> forgotten;  // released past the lock

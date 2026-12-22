@@ -158,6 +158,31 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
   });
 
+  it.skipIf(WINDOWS).each(WATCH_BACKENDS)(
+    "has it read again info/exclude, changed after an event dropped the watcher's own read and before the next (%s)",
+    async (backend) => {
+      const dir = repo();
+      const moved = `${dir}-moved`;
+      mkdirSync(`${dir}/nested`);
+      buildRepo(`${dir}/nested`);
+      put(`${dir}/nested/.git/info/exclude`, "*.one\n");
+      const w = await watching({ paths: [dir], backend });
+      const judged = () => [`${dir}/nested/x.one`, `${dir}/nested/x.two`].map((path) => w.isIgnored(path));
+      expect(judged()).toEqual([true, false]);
+      // An event past a link in the place of the top drops what the tops below it say, and has the watcher read none
+      renameSync(dir, moved);
+      symlinkSync(moved, dir);
+      put(`${dir}/sub/.gitignore`, "*.new\n");
+      await w.flush();
+      const repository = keeping(`${moved}/nested`);
+      const asked = [`${moved}/nested/x.one`, `${moved}/nested/x.two`];
+      expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
+      put(`${moved}/nested/.git/info/exclude`, "*.two\n# changed\n");
+      await expect.poll(judged).toEqual([false, true]);
+      expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+    },
+  );
+
   it("has it read again each of 200 .gitignore files changed at once", async () => {
     const dir = repo();
     const count = 200;

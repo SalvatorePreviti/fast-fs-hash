@@ -202,10 +202,7 @@ namespace fast_fs_hash {
      *  handed out keep the old rules. */
     void forget(const std::string & folder) {
       const std::scoped_lock lk(this->mu_);
-      if (const auto it = this->folders_.find(folder); it != this->folders_.end()) {
-        it->second.held.files = nullptr;
-      }
-      this->tellChanged_(folder);
+      this->drop_(folder);
       this->id_.store(nextId_(), std::memory_order_release);
     }
 
@@ -321,7 +318,7 @@ namespace fast_fs_hash {
       }
       const size_t had = frames.size();
       if (WatchTop * top = had != 0 ? this->topOf_(folder, frames.back().top) : nullptr) {
-        top->rules.folderFramesIn(state.held, folder, this->call_, hasGitignore, frames, true);
+        this->folderFrames_(*top, folder, state, hasGitignore, frames, true);
       }
       return frames.size() != had;
     }
@@ -392,7 +389,7 @@ namespace fast_fs_hash {
         if (Folder & state = this->folderLocked_(folder); state.isTop == 1) {
           top = this->topFrames_(folder, state, out);
         } else if (top != nullptr) {
-          top->rules.folderFramesIn(state.held, folder, this->call_, true, out);
+          this->folderFrames_(*top, folder, state, true, out);
         }
       }
       return false;
@@ -520,70 +517,45 @@ namespace fast_fs_hash {
         return false;
       }
       const std::scoped_lock lk(this->mu_);
-      // Each change is applied only if what it compared is still what is kept: a read meanwhile is newer.
       bool any = this->applyMovedLocked_(moved);
-      std::vector<std::string> told;  // whoever dropped what was kept, and once all is
       for (const Check * check : changed) {
         if (check->kind == Kind::EXCLUDES) {
-          told.insert(told.end(), this->tops_.begin(), this->tops_.end());
-        } else if (check->kind != Kind::GIT) {
-          told.push_back(check->folder);
-        }
-        if (check->kind == Kind::GIT) {
-          const auto it = this->folders_.find(check->folder);
-          if (it == this->folders_.end() || (it->second.isTop == 1) != check->was.present) {
-            continue;
-          }
-          this->setTop_(it->second, check->folder, !check->was.present);
-        } else if (check->kind == Kind::EXCLUDES) {
-          const auto it = this->shared_.find(check->path);
-          if (it == this->shared_.end() || it->second.stamp != check->was) {
-            continue;
-          }
-          for (const std::string & top : it->second.tops) {  // each read again with the file
-            const auto found = this->folders_.find(top);
-            if (found != this->folders_.end() && found->second.isTop == 1) {
-              found->second.held.files = nullptr;
+          if (const auto it = this->shared_.find(check->path); it != this->shared_.end()) {
+            for (const std::string & top : it->second.tops) {  // each read again with the file
+              this->drop_(top);
               governed.push_back(top);
             }
+            this->shared_.erase(it);
+            any = true;
           }
-          this->shared_.erase(it);
-          any = true;
           continue;
-        } else if (check->kind == Kind::FILES) {
-          const auto it = this->folders_.find(check->folder);
-          if (it == this->folders_.end() || it->second.held.files != check->files) {
-            continue;
+        }
+        const auto it = this->folders_.find(check->folder);
+        if (check->kind == Kind::GIT) {
+          if ((it->second.isTop == 1) != check->was.present) {
+            continue;  // seen since
           }
-          it->second.held.files = nullptr;
-        } else if (check->kind == Kind::REAL) {
-          const auto it = this->folders_.find(check->folder);
-          if (it == this->folders_.end() || it->second.top == nullptr || it->second.top->work->top() != check->path) {
-            continue;
-          }
-          this->dropTree_(check->folder);
-        } else {
-          const auto it = this->folders_.find(check->folder);
-          WatchTop * const top = it == this->folders_.end() ? nullptr : it->second.top.get();
-          if (top == nullptr || std::ranges::none_of(top->configFiles, [check](const auto & file) {
-                return file.first == check->path && file.second == check->was;
-              })) {
-            continue;
+          this->setTop_(it->second, check->folder, !check->was.present);
+        } else if (check->kind == Kind::CONFIG) {
+          if (it->second.top == nullptr) {
+            continue;  // read again since, or no top any more
           }
           // Git writes its config for much (a branch's upstream, a remote): what the rules read may be the same.
           auto now = std::make_unique<WatchTop>(check->folder, *this);
-          const bool same = now->ruledAs(*top);
+          const bool same = now->ruledAs(*it->second.top);
           it->second.top = std::move(now);
           if (same) {
             continue;
           }
-          it->second.held.files = nullptr;  // the top's files, which its config names
+          this->drop_(check->folder);
+        } else {
+          if (check->kind == Kind::REAL) {
+            this->dropTree_(check->folder);
+          }
+          this->drop_(check->folder);
         }
         governed.push_back(check->folder);
         any = true;
-      }
-      for (const std::string & folder : told) {
-        this->tellChanged_(folder);
       }
       if (any) {
         this->id_.store(nextId_(), std::memory_order_release);
@@ -651,6 +623,7 @@ namespace fast_fs_hash {
       bool topUnseen = false;  // a top only a lookup's stat found: the backends' walks judged it no top
       std::unique_ptr<WatchTop> top;  // a top's, made when first needed
       GitHeldFiles held;  // what the folder says (a top's files for a top), read by its top's rules
+      bool dropped = false;  // held was let go of, and is not read again yet (forget_, filled_)
     };
 
     /** `folder`'s, made when first asked. */
@@ -664,8 +637,18 @@ namespace fast_fs_hash {
       return it->second;
     }
 
-    /** Tells the repositories on `folder`'s work tree that an ignore file of its changed. */
-    void tellChanged_(const std::string & folder) {
+    /** The one that lets go of what a folder says: the next read tells of itself (filled_), as what changed till then
+     *  is compared with nothing. */
+    static void forget_(Folder & state) {
+      state.dropped = state.dropped || state.held.files != nullptr;
+      state.held = {};
+    }
+
+    /** Forgets what `folder` says, an ignore file of its changed, and tells the repositories on its work tree. */
+    void drop_(const std::string & folder) {
+      if (const auto it = this->folders_.find(folder); it != this->folders_.end()) {
+        forget_(it->second);
+      }
       for (size_t length = folder.size(); length != 0; length = watch_parent_folder_len({folder.data(), length})) {
         const auto it = this->folders_.find(std::string_view(folder).substr(0, length));
         if (it == this->folders_.end() || it->second.isTop != 1) {
@@ -681,17 +664,34 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Forgets what the top `path` and the folders below it say, tops too: it leads elsewhere now, each told so. */
+    /** `state`, in `top`'s work tree, was read: where it had been dropped, tells the repositories there again, which
+     * may have asked before a change this read saw. */
+    static void filled_(Folder & state, const WatchTop & top) {
+      if (state.dropped) [[unlikely]] {
+        state.dropped = state.held.files->failed;
+        top.work->folders(top.work)->recheck();
+      }
+    }
+
+    /** Adds the frames of `folder` (`state`), below `top`: GitIgnoreRules::folderFramesIn. */
+    void folderFrames_(
+      WatchTop & top,
+      const std::string & folder,
+      Folder & state,
+      bool listed,
+      std::vector<GitFrame> & out,
+      bool walked = false
+    ) {
+      top.rules.folderFramesIn(state.held, folder, this->call_, listed, out, walked);
+      filled_(state, top);
+    }
+
+    /** Forgets what the top `path` and the folders below it say, tops too: it leads elsewhere now. */
     void dropTree_(const std::string & path) {
       for (auto & [folder, below] : this->folders_) {
         if (watch_root_covers(path, folder)) {
           below.top = nullptr;
-          below.held.files = nullptr;
-        }
-      }
-      for (const std::string & top : this->tops_) {
-        if (watch_root_covers(path, top)) {
-          this->tellChanged_(top);
+          forget_(below);
         }
       }
     }
@@ -710,7 +710,7 @@ namespace fast_fs_hash {
       }
       state.isTop = top ? 1 : 0;
       state.top = nullptr;  // what a top's git directory gave: read again when next needed
-      state.held = {};
+      forget_(state);
       if (top) {
         this->tops_.insert(folder);
       } else if (was == 1) {
@@ -804,6 +804,7 @@ namespace fast_fs_hash {
       WatchTop * held = this->topOf_(top, state);
       if (held != nullptr) {
         held->rules.topFramesIn(state.held, this->call_, out);
+        filled_(state, *held);
       }
       return held;
     }
@@ -893,7 +894,7 @@ namespace fast_fs_hash {
       WatchTop * top = this->topFrames_(folder, *ends.back().second, out);
       for (size_t k = ends.size() - 1; top != nullptr && k-- > 0;) {
         folder.assign(path, ends[k].first);
-        top->rules.folderFramesIn(ends[k].second->held, folder, this->call_, true, out);
+        this->folderFrames_(*top, folder, *ends[k].second, true, out);
       }
       return top;
     }

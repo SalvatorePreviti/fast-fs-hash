@@ -700,7 +700,8 @@ After a `clear()`, the ignore rules another object still holds stay counted unti
 `isIgnored()`, `status()` or `untracked()` call, which reads them again, or its `dispose()`.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
-sharing its state read before this one was made is checked once, what it read since is taken, never older, and the ignore files are read again after a `clear()` of any object
+sharing its state read before this one was made is checked once (but where git keeps its system config, asked of git
+once until a `clear()`, with `revalidate: true` too), what it read since is taken, never older, and the ignore files are read again after a `clear()` of any object
 on the same work tree too. Beside a started `Watcher` (with its `gitignore` rules, the default) on that work tree, in
 any thread, it answers by each ignore file the watcher finds changed (a `.gitignore`, `info/exclude`, the file
 `core.excludesFile` names), from its next call on, which then checks every ignore file it needs, one the watcher does not

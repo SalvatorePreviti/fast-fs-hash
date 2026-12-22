@@ -19,7 +19,8 @@ export interface GitRepositoryOptions {
    *  work tree, or once a `Watcher` on it, in any thread, found one changed: then each is checked as it is next
    *  needed, one the `Watcher` does not watch too. Default `true`.
    *
-   *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored},
+   *  Kept are where the repository is, or that there is none; its config, where git's system one is by a first call
+   *  alone until a `clear()`, with `true` or in a new object too; and, as {@link GitRepository.isIgnored},
    *  {@link GitRepository.status} with `ignored` and {@link GitRepository.untracked} need them, the ignore files of
    *  each folder on the way to a path, of the path itself asked as a folder (`x/`), and what that folder is, which grow
    *  with the folders asked about, to a bound when `true`. Read at each call in both cases: the index, the refs, the
