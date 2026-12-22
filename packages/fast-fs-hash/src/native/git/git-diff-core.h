@@ -562,8 +562,8 @@ namespace fast_fs_hash {
     struct Item {
       uint32_t record;
       uint64_t weight = 0;  // both sides' bytes
-      GitObject from;  // as far as finding its size read it, while within GIT_LIMIT_DIFF_HELD
-      GitObject to;
+      GitSizedObject from;  // as far as finding its size read it, while within GIT_LIMIT_DIFF_HELD
+      GitSizedObject to;
     };
 
     /** Whether the side's bytes come from an object. */
@@ -579,14 +579,14 @@ namespace fast_fs_hash {
 
     /** The side's bytes where git reads them from the work tree in place of its blob (own), or (`sizeOnly`) as far as
      *  finding the object's size reads them; false where they do not read. */
-    bool readStored_(const GitDiffRecord & record, bool to, GitObject & object, bool sizeOnly) {
+    bool readStored_(const GitDiffRecord & record, bool to, GitSizedObject & object, bool sizeOnly) {
       if (to ? record.toOwn : record.fromOwn) {
         const uint32_t source = record.source;
         const GitDiffRecord & named = to || source == GitDiffRecord::NONE ? record : this->changes_.list[source];
         const GitOwnRead got = git_diff_read_own_(this->changes_, this->changes_.nameOf(named), sizeOnly, object);
         if (got == GitOwnRead::HASHES && sizeOnly) {  // weighing is ours: as its blob, its bytes left to fail at
           const bool sized = this->readObject_(record, to, object, true);
-          object.bytes = nullptr;
+          object.drop();
           return sized;
         }
         if (got != GitOwnRead::MOVED) {
@@ -597,7 +597,7 @@ namespace fast_fs_hash {
     }
 
     /** readStored_ of the side's object. */
-    bool readObject_(const GitDiffRecord & record, bool to, GitObject & object, bool sizeOnly) {
+    bool readObject_(const GitDiffRecord & record, bool to, GitSizedObject & object, bool sizeOnly) {
       GitObjectStore & store = *this->objects_.store;
       const uint8_t * const oid = to ? record.to : record.from;
       const std::scoped_lock lock(this->store_);
@@ -622,19 +622,18 @@ namespace fast_fs_hash {
     bool weigh_(Item & item) {
       const GitDiffRecord & record = this->changes_.list[item.record];
       for (const bool to : {false, true}) {
-        GitObject & object = to ? item.to : item.from;
+        GitSizedObject & object = to ? item.to : item.from;
         if (stored_(record, to)) {
           if (!this->readStored_(record, to, object, true)) {
             return false;
           }
           item.weight += object.size;
-          if (object.bytes != nullptr) {  // read whole as small: kept while their sizes stay within the limit
-            // (each held in at most twice its size where the store's exact copy could be made)
-            if (this->held_ + object.size > git_limit_(GIT_LIMIT_DIFF_HELD)) {
-              object.bytes = nullptr;
-            } else {
-              this->held_ += object.size;
-            }
+          // Read whole as small, or its delta: kept while all sizes stay within the limit (each held in at most
+          // twice its size where the store's exact copy could be made)
+          if (this->held_ + object.held() > git_limit_(GIT_LIMIT_DIFF_HELD)) {
+            object.drop();
+          } else {
+            this->held_ += object.held();
           }
         }
       }
@@ -643,7 +642,9 @@ namespace fast_fs_hash {
     }
 
     /** A side's text into `text`, held by `object` or by `line` (a submodule's); false where only git can tell. */
-    bool read_(const GitDiffRecord & record, bool to, GitObject & object, std::string & line, std::string_view & text) {
+    bool read_(
+      const GitDiffRecord & record, bool to, GitSizedObject & object, std::string & line, std::string_view & text
+    ) {
       const uint32_t mode = to ? record.toMode : record.fromMode;
       if (mode == 0) {
         return true;
@@ -798,8 +799,8 @@ namespace fast_fs_hash {
         lines.added + lines.removed == 0;
       record.added = record.binary || same ? 0 : lines.added;
       record.removed = record.binary || same ? 0 : lines.removed;
-      item.from = GitObject();
-      item.to = GitObject();
+      item.from = GitSizedObject();
+      item.to = GitSizedObject();
       return true;
     }
 

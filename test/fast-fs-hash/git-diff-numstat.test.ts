@@ -166,6 +166,51 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     },
   );
 
+  it("counts files packed as chains of deltas, moved, loose and replaced, many at once", async () => {
+    const names = Array.from({ length: 40 }, (_, i) => `f${i}`);
+    const lines = (name: string, version: number) =>
+      Array.from({ length: 60 }, (_, i) => `${name} line ${i}${i % 9 < version ? ` of ${version}` : ""}\n`).join("");
+    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, lines(name, 0)])), ...init);
+    const ids = [cases.git(dir, "rev-parse", "HEAD").trim()];
+    for (const version of [1, 2, 3, 4]) {
+      if (version === 3) {
+        mkdirSync(`${dir}/to`);
+        for (const name of names) {
+          renameSync(`${dir}/${name}`, `${dir}/to/n${name}`);
+        }
+      }
+      const at = (name: string) => (version < 3 ? name : `to/n${name}`);
+      cases.puts(dir, Object.fromEntries(names.map((name) => [at(name), lines(name, version)])));
+      ids.push(commit(dir).trim());
+    }
+    cases.git(dir, "repack", "-adfq", "--depth=50");
+    const chains = cases.git(
+      dir,
+      "verify-pack",
+      "-v",
+      ...readdirSync(`${dir}/.git/objects/pack`)
+        .filter((name) => name.endsWith(".idx"))
+        .map((name) => `${dir}/.git/objects/pack/${name}`),
+    );
+    expect(chains, "chains of several deltas").toMatch(/chain length = [2-9]: /);
+    cases.puts(dir, { "to/nf0": lines("f0", 6), "to/nf1": `${lines("f1", 4)}\0` });
+    ids.push(commit(dir).trim());
+    for (const [from, to] of [
+      [0, 1],
+      [0, 4],
+      [1, 3],
+      [4, 2],
+      [4, 5],
+      [2, 5],
+    ] as const) {
+      const rows = await counted(dir, { from: ids[from]!, to: ids[to]! });
+      expect(rows.length, `${from}..${to}`).toBeGreaterThan(1);
+    }
+    const blob = (rev: string) => cases.git(dir, "rev-parse", rev).trim();
+    cases.git(dir, "replace", blob(`${ids[1]}:f7`), blob(`${ids[1]}:f8`));
+    expect((await counted(dir, { from: ids[0]!, to: ids[1]! })).length, "replaced").toBeGreaterThan(1);
+  });
+
   it("takes binary from the diff attribute, its driver's diff.<name>.binary, else a NUL in the first 8,000 bytes", async () => {
     const dir = cases.init(...init);
     cases.puts(dir, {

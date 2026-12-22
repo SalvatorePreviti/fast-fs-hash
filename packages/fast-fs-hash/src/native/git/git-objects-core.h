@@ -878,6 +878,31 @@ namespace fast_fs_hash {
     ENDS,  // an end the reader takes nothing from, as a blob where it wants a tree
   };
 
+  /** A packed object's delta, inflated whole to find the object's size. */
+  struct GitDeltaStart {
+    std::shared_ptr<const GitPackSet> packs;  // which `pack` is of
+    const GitPack * pack = nullptr;
+    uint64_t offset = 0;
+    std::unique_ptr<uint8_t[]> bytes;  // null: none
+    size_t size = 0;
+  };
+
+  /** An object sized to be read later. */
+  struct GitSizedObject : GitObject {
+    GitDeltaStart start;
+
+    /** The bytes it holds. */
+    size_t held() const noexcept {
+      return (this->bytes != nullptr ? this->size : 0) + (this->start.bytes != nullptr ? this->start.size : 0);
+    }
+
+    /** Forgets them, the size alone known. */
+    void drop() noexcept {
+      this->bytes = nullptr;
+      this->start = GitDeltaStart();
+    }
+  };
+
   /** A repository's objects by id, each what git reads for it. One thread's. */
   class GitObjectStore : NonCopyable {
    public:
@@ -978,6 +1003,16 @@ namespace fast_fs_hash {
 
     /** The size of the object `oid`, whatever it is, into `out`; its bytes too where finding it read them all. */
     bool readSize(const uint8_t * oid, GitObject & out) { return this->find_(oid, out, true); }
+
+    /** As readSize, a delta it inflates kept in `out`. */
+    bool readSize(const uint8_t * oid, GitSizedObject & out) { return this->find_(oid, out, true, false, &out.start); }
+
+    /** As read, of what readSize sized: its delta is not inflated again. */
+    bool read(const uint8_t * oid, GitSizedObject & out) {
+      const bool read = this->find_(oid, out, false, false, &out.start);
+      out.start = GitDeltaStart();
+      return read;
+    }
 
     /** The blob `oid`'s size and its first bytes into `out`, its bytes right for min(`want`, its size), the rest not
      *  inflated; false where it does not read so (a delta, no blob, not there), which read() then tells. */
@@ -1338,7 +1373,9 @@ namespace fast_fs_hash {
     }
 
     /** `sizeOnly`: as readSize; `streamed`: as readStreamed. */
-    bool find_(const uint8_t * oid, GitObject & out, bool sizeOnly, bool streamed = false) {
+    bool find_(
+      const uint8_t * oid, GitObject & out, bool sizeOnly, bool streamed = false, GitDeltaStart * start = nullptr
+    ) {
       const uint8_t * const real = this->plain() ? oid : this->real(oid);
       if (real == nullptr) [[unlikely]] {
         return false;
@@ -1360,14 +1397,14 @@ namespace fast_fs_hash {
         }
         this->listPacks_(false);
       }
-      if (this->readPacked_(oid, out, sizeOnly, unread)) {
+      if (this->readPacked_(oid, out, sizeOnly, start, unread)) {
         out.packed = true;
         return true;
       }
       if (this->readLoose_(oid, out, sizeOnly, streamed, unread)) {
         return true;
       }
-      if (this->relistPacks_() && this->readPacked_(oid, out, sizeOnly, unread)) {
+      if (this->relistPacks_() && this->readPacked_(oid, out, sizeOnly, start, unread)) {
         out.packed = true;
         return true;
       }
@@ -1543,9 +1580,9 @@ namespace fast_fs_hash {
     }
 
     /** `unread`: the pack of a copy found that does not read, where it is still empty. */
-    bool readPacked_(const uint8_t * oid, GitObject & out, bool sizeOnly, std::string & unread) {
+    bool readPacked_(const uint8_t * oid, GitObject & out, bool sizeOnly, GitDeltaStart * start, std::string & unread) {
       const auto reads = [&](GitPack & pack, uint64_t offset) {
-        return this->readFrom_(pack, offset, out, sizeOnly, unread);
+        return this->readFrom_(pack, offset, out, sizeOnly, start, unread);
       };
       return this->inPacks_(oid, reads);
     }
@@ -1648,8 +1685,10 @@ namespace fast_fs_hash {
     }
 
     /** readAt_; a copy that does not read, in a pack that reads as one, named in `unread` where it is still empty. */
-    bool readFrom_(GitPack & pack, uint64_t offset, GitObject & out, bool sizeOnly, std::string & unread) {
-      if (this->readAt_(pack, offset, out, sizeOnly)) {
+    bool readFrom_(
+      GitPack & pack, uint64_t offset, GitObject & out, bool sizeOnly, GitDeltaStart * start, std::string & unread
+    ) {
+      if (this->readAt_(pack, offset, out, sizeOnly, start)) {
         return true;
       }
       if (pack.data().empty() && !pack.damaged()) [[unlikely]] {
@@ -1660,8 +1699,9 @@ namespace fast_fs_hash {
       return false;
     }
 
-    /** The object at `offset` of `pack`: its chain of deltas followed down to a whole object, then applied back up. */
-    bool readAt_(GitPack & pack, uint64_t offset, GitObject & out, bool sizeOnly) {
+    /** The object at `offset` of `pack`: its chain of deltas followed down to a whole object, then applied back up.
+     *  `start`: readSize's or read's, or null. */
+    bool readAt_(GitPack & pack, uint64_t offset, GitObject & out, bool sizeOnly, GitDeltaStart * start) {
       const std::string_view view = pack.data();
       const auto * const data = reinterpret_cast<const uint8_t *>(view.data());
       const uint8_t * const end = data + view.size();
@@ -1703,7 +1743,15 @@ namespace fast_fs_hash {
           return false;
         }
         if (sizeOnly) {
-          return this->readDeltaSize_(at, end, size, out);
+          if (!this->readDeltaSize_(at, end, size, out, start)) [[unlikely]] {
+            return false;
+          }
+          if (start != nullptr && start->bytes != nullptr) {
+            start->packs = this->packs_;
+            start->pack = &pack;
+            start->offset = offset;
+          }
+          return true;
         }
         // Deflate gives at most 1032 bytes for one: a size past that is no reason to take memory.
         if (size / 1032 > static_cast<uint64_t>(end - at)) [[unlikely]] {
@@ -1730,10 +1778,15 @@ namespace fast_fs_hash {
       }
       for (; !this->deltas_.empty(); this->deltas_.pop_back()) {
         const Delta & delta = this->deltas_.back();
+        const bool started =
+          start != nullptr && start->bytes != nullptr && start->pack == &pack && start->offset == delta.offset;
         if (
-          !this->makeDeltaRoom_(delta.size) || !this->inflate_(delta.data, end, this->delta_.get(), delta.size) ||
-          !applyDelta_(object, this->delta_.get(), delta.size)
+          !started &&
+          (!this->makeDeltaRoom_(delta.size) || !this->inflate_(delta.data, end, this->delta_.get(), delta.size))
         ) [[unlikely]] {
+          return false;
+        }
+        if (!applyDelta_(object, started ? start->bytes.get() : this->delta_.get(), delta.size)) [[unlikely]] {
           return false;
         }
         this->keep_(pack, delta.offset, object);
@@ -1755,14 +1808,28 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The size of what the delta of `size` bytes deflated at `from` makes, the second number of its start. */
-    bool readDeltaSize_(const uint8_t * from, const uint8_t * end, uint64_t size, GitObject & out) {
+    /** The size of what the delta of `size` bytes deflated at `from` makes, the second number of its start; the delta
+     *  into `start`, where given and it is inflated whole. */
+    bool readDeltaSize_(
+      const uint8_t * from, const uint8_t * end, uint64_t size, GitObject & out, GitDeltaStart * start
+    ) {
       const size_t room = static_cast<size_t>(std::min<uint64_t>(size, START_ROOM));
-      if (!this->makeDeltaRoom_(room) || !this->inflate_(from, end, this->delta_.get(), room, room < size))
-        [[unlikely]] {
+      uint8_t * bytes = nullptr;
+      if (start != nullptr && room == size) {
+        bytes = new (std::nothrow) uint8_t[room];
+        start->bytes.reset(bytes);
+        start->size = bytes != nullptr ? room : 0;
+      }
+      if (bytes == nullptr) {
+        if (!this->makeDeltaRoom_(room)) [[unlikely]] {
+          return false;
+        }
+        bytes = this->delta_.get();
+      }
+      if (!this->inflate_(from, end, bytes, room, room < size)) [[unlikely]] {
         return false;
       }
-      const uint8_t * at = this->delta_.get();
+      const uint8_t * at = bytes;
       const uint8_t * const stop = at + room;
       uint64_t base = 0;
       uint64_t made = 0;

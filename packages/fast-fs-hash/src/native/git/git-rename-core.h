@@ -226,7 +226,7 @@ namespace fast_fs_hash {
       bool own = false;  // GitDiffRecord's, of its side
       std::string_view base;
       uint64_t size = 0;
-      GitObject blob;  // where finding its size read it, until its spans are made
+      GitSizedObject blob;  // as far as finding its size read it, until its spans are made
       std::vector<Span> spans;
     };
 
@@ -585,12 +585,16 @@ namespace fast_fs_hash {
           ? this->own_(this->changes_.nameOf(this->records_[file.record]), file.oid, true, file.blob)
           : this->readStored_(file.oid, file.blob, true);
         file.size = file.blob.size;
+        if (this->started_ + file.blob.start.size > git_limit_(GIT_LIMIT_DIFF_HELD)) [[unlikely]] {
+          file.blob.start = GitDeltaStart();
+        }
+        this->started_ += file.blob.start.size;
       }
       return file.sized;
     }
 
     /** The blob `oid` a side names, or its size alone; a miss is damage where git finds it nowhere either. */
-    bool readStored_(const uint8_t * oid, GitObject & blob, bool sizeOnly) {
+    bool readStored_(const uint8_t * oid, GitSizedObject & blob, bool sizeOnly) {
       if (sizeOnly ? this->store_.readSize(oid, blob) : this->store_.read(oid, blob)) [[likely]] {
         return true;
       }
@@ -628,7 +632,7 @@ namespace fast_fs_hash {
     /** Reads the file, each of its chunks to `tally`: its hash and how many bytes it has. */
     template <typename Tally>
     bool readChunks_(File & file, const Tally & tally) {
-      GitObject blob = std::exchange(file.blob, GitObject());
+      GitSizedObject blob = std::exchange(file.blob, GitSizedObject());
       const GitDiffRecord & record = this->records_[file.record];
       const bool disk = record.disk && file.oid == record.to;
       if (
@@ -783,6 +787,7 @@ namespace fast_fs_hash {
     std::vector<Content> contentOf_;  // each record's, once one must tell
     std::vector<File> sources_;
     std::vector<File> added_;
+    uint64_t started_ = 0;  // the bytes of the deltas the files' sizes left
     std::vector<uint32_t> bytesOf_;  // by hash, zeros between files; once post_() ran, each hash's id, 0 for none
     std::vector<uint32_t> hashes_;
     std::vector<Posting> postings_;  // by id
