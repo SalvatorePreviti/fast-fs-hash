@@ -184,10 +184,10 @@ namespace fast_fs_hash {
   /** Writes changes one at a time, and keeps its memory between them. */
   class GitPatchPrinter : NonCopyable {
    public:
-    /** The change of `from` to `to` into `out`, empty where git writes nothing of it. `percent`: how alike a rename's
-     *  sides are, 0 for none; `binary`: git tells that they differ, no more; `driven`: an expression finds the
-     *  headings; `out`, null: no text is made; `facts`, null: not asked for, else those of this change are added. False
-     *  where only git can tell: without `facts` for such a heading, past its size, and where there is no memory. */
+    /** The change of `from` to `to` into `out` (null: no text), empty where git writes nothing of it, and what it tells
+     *  added to `facts` (null: none). `percent`: how alike a rename's sides are, else 0; `binary`: no line is shown;
+     *  `driven`: an expression finds the headings, which without `facts` only git can tell: then false, as past a
+     * limit. */
     bool print(
       const GitPatchSide & from,
       const GitPatchSide & to,
