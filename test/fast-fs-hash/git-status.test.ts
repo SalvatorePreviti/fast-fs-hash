@@ -147,7 +147,7 @@ async function gitSays(
   };
   const [fields, ...listed] = await Promise.all([
     run(envs[0]!, "check-attr", "-z", "filter", "--", ...names),
-    // An index each, as old as the repository's: git diff writes back to it what it finds clean, which the others would read
+    // An index each, as old as the repository's: git diff writes to it what it finds clean, which the others would read
     ...envs.map((env, i) => {
       const own = join(dir, `.git/index-${i}`);
       const index = join(dir, ".git/index");
