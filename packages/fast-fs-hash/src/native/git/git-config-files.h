@@ -616,6 +616,7 @@ namespace fast_fs_hash {
     std::vector<GitConfigEntry> list;
     GitConfigFiles of = GitConfigFiles::ALL;
     bool failed = false;
+    bool unread = false;  // failed for a file that did not open, which may the next time as it stands
     bool needsVersion1 = false;  // an extension git takes under version 1 only
     bool unknown = false;  // an extension not read here
     GitRefStorage refStorage;  // extensions.refStorage
@@ -801,6 +802,14 @@ namespace fast_fs_hash {
         this->entries->failed = true;
       }
     }
+
+    /** refuse() of a file that did not open. */
+    void refuseUnread() const noexcept {
+      if (this->entries != nullptr) {
+        this->entries->failed = true;
+        this->entries->unread = true;
+      }
+    }
   };
 
   inline GitIncludePattern git_include_pattern_(
@@ -980,7 +989,7 @@ namespace fast_fs_hash {
     };
     const GitResolvedRef ref = told ? git_follow_ref_(read("HEAD"), read) : GitResolvedRef();
     if (!told) {
-      scope.refuse();
+      scope.refuseUnread();
     }
     if (scope.entries != nullptr) {
       scope.entries->branchInTables = refs.reftable;
@@ -1138,8 +1147,8 @@ namespace fast_fs_hash {
     }
 
     /** Takes an entry of the section, `key` in lower case, `bare`: with no value. An included file is read where its
-     *  include stands. True: the read goes on. */
-    bool take(const std::string & key, std::string value, bool bare) {
+     *  include stands. */
+    void take(const std::string & key, std::string value, bool bare) {
       const auto given = [&] {
         return bare ? std::nullopt : std::optional(value);
       };
@@ -1231,7 +1240,6 @@ namespace fast_fs_hash {
       ) {
         this->include_(std::move(value));
       }
-      return true;
     }
 
    private:
@@ -1302,7 +1310,7 @@ namespace fast_fs_hash {
   };
 
   /** Gives `reader` each section and each entry of `text`, in git-config(1)'s syntax, in their order: section() and
-   *  take() as GitConfigReader's, take() false to end. A line git refuses gives what it can, unless `refuse()`, called
+   *  take() as GitConfigReader's. A line git refuses gives what it can, unless `refuse()`, called
    * at it, is true: the read ends. */
   template <typename Reader, typename Refuse>
   inline void git_config_lines_(const std::string & text, Reader & reader, const Refuse & refuse) {
@@ -1428,9 +1436,7 @@ namespace fast_fs_hash {
             continue;
           }
         }
-        if (!reader.take(key, std::move(value), bare)) {
-          return;
-        }
+        reader.take(key, std::move(value), bare);
       }
     }
   }
@@ -1451,7 +1457,7 @@ namespace fast_fs_hash {
       const bool needed = role == GitConfigRole::REPOSITORY && scope.entries != nullptr &&
         scope.entries->of != GitConfigFiles::ALL && !scope.entries->formatOnly();
       if (needed || (scope.entries != nullptr && !git_config_skipped_(got, path, scope.userFile && depth == 0))) {
-        scope.refuse();
+        scope.refuseUnread();
       }
       return;
     }
@@ -1537,6 +1543,36 @@ namespace fast_fs_hash {
   inline bool git_common_dir_dies_(const std::string & commonDir, GitReads & reads) {
     return reads.followed(commonDir).empty();
   }
+
+  /** Whether `commonDir` is `gitDir` and any `..` alone, as git worktree writes it: the one's folder tells the other's.
+   */
+  inline bool git_common_above_(std::string_view commonDir, std::string_view gitDir) noexcept {
+    if (!commonDir.starts_with(gitDir)) {
+      return false;
+    }
+    commonDir.remove_prefix(gitDir.size());
+    while (commonDir.starts_with("/..")) {
+      commonDir.remove_prefix(3);
+    }
+    return commonDir.empty();
+  }
+
+  /** The folders a repository's names lead to where another file or variable gives them: a link on their way turned
+   *  leads to others, by the same names. Of a name not asked, no stamp. */
+  struct GitDirsFound {
+    GitFileStamp gitDir;
+    GitFileStamp commonDir;
+
+    bool operator==(const GitDirsFound &) const = default;
+
+    /** Asks `reads` for them; `named`: a file names `gitDir`, whose own entry was not asked. */
+    static GitDirsFound of(GitReads & reads, bool named, const std::string & gitDir, const std::string & commonDir) {
+      return {
+        .gitDir = named ? reads.entry(gitDir) : GitFileStamp(),
+        .commonDir = git_common_above_(commonDir, gitDir) ? GitFileStamp() : reads.entry(commonDir),
+      };
+    }
+  };
 
   /** The git directory and common directory of the work tree `top`; `.git` is the first asked of `reads`.
    *  `oversized`: set where the .git file is too large for git, before the commondir is read. */
@@ -1674,6 +1710,7 @@ namespace fast_fs_hash {
         // git_read_configs_ reads every URL, the files' and these, then all again
         scope.wantsUrls = scope.wantsUrls || apart.wantsUrls;
         entries.failed = entries.failed || unlisted.failed;
+        entries.unread = entries.unread || unlisted.unread;
         entries.entersApart = entries.entersApart || unlisted.entersApart;
         entries.asksBranch = entries.asksBranch || unlisted.asksBranch;
         entries.branchInTables = entries.branchInTables || unlisted.branchInTables;
@@ -1757,6 +1794,7 @@ namespace fast_fs_hash {
         entries->list.clear();
         entries->refusals = {};
         entries->failed = entries->failed || unlisted.failed;
+        entries->unread = entries->unread || unlisted.unread;
         // A URL read by a condition: which, each reader's to ask
         entries->own = entries->own || unlisted.own || !unlisted.missed.empty();
       }

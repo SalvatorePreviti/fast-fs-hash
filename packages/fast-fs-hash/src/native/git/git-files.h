@@ -13,6 +13,7 @@
 #include "git/git-limits.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -306,6 +307,9 @@ namespace fast_fs_hash {
   /** The index's copy of the file `name`, from the top, into `text` when READ. */
   using GitInIndex = std::function<GitIndexCopy(const std::string & name, std::string & text)>;
 
+  /** How many files git_read_ was asked for, in the process: a kept answer asks for none (gitReadsForTests). */
+  inline std::atomic<uint64_t> git_reads_{0};
+
   /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened). `noFollow`: git reads a
    *  tree's `.gitignore` only when it is a regular file. POSIX, given `folderFd`: `path` is relative to that folder. */
   inline GitFileRead git_read_(
@@ -315,6 +319,7 @@ namespace fast_fs_hash {
     GitFileStamp * stamp = nullptr,
     [[maybe_unused]] int folderFd = -1
   ) {
+    git_reads_.fetch_add(1, std::memory_order_relaxed);
     out.clear();
 #ifdef _WIN32
     const GitFileStamp s = git_stamp_(path, noFollow, !noFollow);
@@ -1195,6 +1200,7 @@ namespace fast_fs_hash {
           (question == Question::FILE || question == Question::ENTRY) && last.path == path
         ) {
           last.question = question;
+          last.text.clear();  // an entry()'s, which no other question's answer has
           return last;
         }
       }

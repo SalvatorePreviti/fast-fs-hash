@@ -551,6 +551,7 @@ export interface BindingExportNative {
    *  order. */
   gitLimitsForTests(this: void, limits?: readonly (number | undefined)[]): number[];
   /** Tests alone: the bytes V8 was told of beside its heap, what a GitRepository keeps among them. */
+  gitReadsForTests(this: void): number;
   externalMemoryForTests(this: void): number;
   /** `root` absolute and `/`-separated; reads no file. The paths the calls take are too. `programs`: whether the
    *  config's filters may be started, once `gitRepositoryPrograms` gave them their environment. */

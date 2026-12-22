@@ -575,8 +575,14 @@ namespace fast_fs_hash {
     return Napi::Number::New(info.Env(), static_cast<double>(total));
   }
 
+  /** () → the files read for git's answers in this process so far: tests tell by it what a kept answer reads. */
+  static Napi::Value bindGitReadsForTests(const Napi::CallbackInfo & info) {
+    return Napi::Number::New(info.Env(), static_cast<double>(git_reads_.load(std::memory_order_relaxed)));
+  }
+
   static void git_repository_exports(Napi::Object & exports) {
     exports.Set("gitLimitsForTests", Napi::Function::New(exports.Env(), bindGitLimitsForTests));
+    exports.Set("gitReadsForTests", Napi::Function::New(exports.Env(), bindGitReadsForTests));
     exports.Set("externalMemoryForTests", Napi::Function::New(exports.Env(), bindExternalMemoryForTests));
     exports.Set("gitRepositoryCreate", Napi::Function::New(exports.Env(), bindGitRepositoryCreate));
     exports.Set("gitRepositoryPrograms", Napi::Function::New(exports.Env(), bindGitRepositoryPrograms));

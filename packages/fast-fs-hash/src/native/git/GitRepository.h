@@ -63,13 +63,14 @@ namespace fast_fs_hash {
     bool named = false;  // GIT_WORK_TREE names the top: the config has no say
     std::string real;  // gitDir with its links followed, where finding it told so; else empty
     GitFileStamp found;  // of the .git at top or of GIT_DIR: a link turned leads to another git directory
+    GitDirsFound led;
     GitReads reads;
 
     /** Whether the config read for `other` is this place's. */
     bool same(const GitPlace & other) const {
       return static_cast<const GitDirs &>(*this) == other && this->root == other.root && this->top == other.top &&
         this->gone == other.gone && this->dotGit == other.dotGit && this->treeless == other.treeless &&
-        this->named == other.named && this->found == other.found;
+        this->named == other.named && this->found == other.found && this->led == other.led;
     }
   };
 
@@ -108,7 +109,8 @@ namespace fast_fs_hash {
     explicit GitSettings(std::shared_ptr<const GitConfigRecord> read) :
       record(std::move(read)), config(this->record->values), entries(this->record->entries) {}
 
-    /** Whether the config was read and leads to refs git knows: a read where not is asked again. */
+    /** Whether the config was read and leads to refs git knows. One whose refs alone are unknown is kept all the same
+     *  (GitRepository::kept_): its files tell when to read it again. */
     bool parsed() const noexcept { return !this->entries.failed && !this->storageUnknown; }
 
     /** Whether git opens the repository, and `command` (GIT_LOG and the like) takes its config, as far as this read
@@ -1054,6 +1056,8 @@ namespace fast_fs_hash {
       if (commonMoves) [[unlikely]] {
         this->settle_(place, formatAt);
       }
+      const bool named = !place.treeless && !place.found.folder();
+      place.led = GitDirsFound::of(place.reads, named, place.gitDir, place.commonDir);
       return held;
     }
 

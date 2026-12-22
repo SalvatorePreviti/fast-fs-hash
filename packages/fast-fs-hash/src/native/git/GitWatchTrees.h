@@ -509,8 +509,8 @@ namespace fast_fs_hash {
         } else if (check.kind == Kind::REAL) {
           same = GitWorkTree::realOf(check.folder) == check.path;
         } else {
-          // A read that failed, for want of descriptors perhaps, is made again until it does not
-          same = !check.record->entries.failed && check.place->same() && check.record->reads.sameFiles();
+          // A file that did not open, for want of descriptors perhaps, is asked for again until it does
+          same = !check.record->entries.unread && check.place->same() && check.record->reads.sameFiles();
         }
         if (!same) [[unlikely]] {
           changed.push_back(&check);
@@ -824,6 +824,7 @@ namespace fast_fs_hash {
       auto place = std::make_shared<GitReads>();
       std::string gitDir;
       git_top_dirs_(top.top, *place, gitDir, top.commonDir);
+      GitDirsFound::of(*place, gitDir != watch_child_path(top.top, ".git"), gitDir, top.commonDir);
       top.place = std::move(place);
       const GitConfigStart start{.workTree = [&top](GitReads & asked) {
         return asked.real(top.top);

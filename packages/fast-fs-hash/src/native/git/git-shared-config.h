@@ -140,16 +140,15 @@ namespace fast_fs_hash {
     /** The real path of `commonDir` where it is `gitDir` and `..` alone, as git worktree writes it: no link is on the
      *  way up from `real`, gitDir's. Else empty. */
     static std::string above_(const std::string & commonDir, const std::string & gitDir, std::string real) {
-      if (!commonDir.starts_with(gitDir + "/")) {
+      if (!git_common_above_(commonDir, gitDir)) {
         return {};
       }
-      for (std::string_view up = std::string_view(commonDir).substr(gitDir.size() + 1); !up.empty();) {
+      for (size_t up = commonDir.size() - gitDir.size(); up != 0; up -= 3) {  // a `/..` each
         const size_t slash = real.rfind('/');
-        if ((up != ".." && !up.starts_with("../")) || slash == std::string::npos) {
+        if (slash == std::string::npos) {
           return {};
         }
         real.resize(slash);
-        up.remove_prefix(std::min<size_t>(up.size(), 3));
       }
       return real.find('/') == std::string::npos ? std::string() : real;  // a root is spelled with its `/`
     }
