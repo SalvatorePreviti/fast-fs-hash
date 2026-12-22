@@ -654,7 +654,7 @@ namespace fast_fs_hash {
       return static_cast<int64_t>(sizeof(GitSettings)) + led;
     }
     static bool kept_(const std::shared_ptr<const GitSettings> & settings) noexcept {
-      return settings->parsed() && (settings->entered == nullptr || settings->entered->parsed());
+      return !settings->entries.failed && (settings->entered == nullptr || !settings->entered->entries.failed);
     }
 
     /** `since`, `moved`: GitSharedConfig::current's. `known`: a read before this one found an include to hang on the
