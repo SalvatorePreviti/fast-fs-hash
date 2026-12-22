@@ -28,7 +28,7 @@
     "smoke-test:ffh": "cd test/fast-fs-hash/smoke-test && npm test",
     "smoke-test:ffh:install": "cd test/fast-fs-hash/smoke-test && npm install fast-fs-hash@latest",
     "update-xxhash": "bash scripts/update-xxhash.sh",
-    "docs": "npx typedoc --treatWarningsAsErrors",
+    "docs": "node packages/typedoc/node_modules/typedoc/bin/typedoc --treatWarningsAsErrors",
     "check": "vp check",
     "fix": "vp check --fix",
     "fmt": "vp fmt"
@@ -37,11 +37,9 @@
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "ansis": "^4.5.0",
-    "rolldown": "^1.4.0",
-    "rollup": "^4.69.3",
-    "rollup-plugin-dts": "^6.5.1",
-    "typedoc": "^0.28.20",
-    "typescript": "^6.0.3",
+    "rolldown": "^1.5.1",
+    "rolldown-plugin-dts": "^0.31.3",
+    "typescript": "^7.1.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
     "vite-plus": "1.9.0",
     "vitest": "5.1.2"
@@ -57,7 +55,7 @@
     },
     "runtime": {
       "name": "node",
-      "version": "^22.18.0 || ^24.11.0 || >=26.0.0",
+      "version": "^22.21.0 || ^24.11.0 || >=26.0.0",
       "onFail": "error"
     }
   },

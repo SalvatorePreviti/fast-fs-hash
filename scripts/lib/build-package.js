@@ -1,19 +1,14 @@
 /**
  * JS/TS build pipeline for the workspace packages: one rolldown CJS bundle, a generated .mjs wrapper re-exporting
- * from it (no dual-instance hazard), and declarations rolled up by rollup-plugin-dts; a package's own settings are its
- * BUILD_RECIPES entry.
+ * from it (no dual-instance hazard), and declarations rolled up by rolldown-plugin-dts; a package's own settings are
+ * its BUILD_RECIPES entry.
  */
 
-import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
 
 import { nativeBuildId } from "./native-build-id.js";
-import { elapsed, getPackage, logInfo, logOk, ROOT_DIR } from "./utils.js";
-
-const execFileAsync = promisify(execFile);
-const TSC = resolve(ROOT_DIR, "node_modules/typescript/bin/tsc");
+import { elapsed, getPackage, logInfo, logOk } from "./utils.js";
 
 /** @type {Record<string, object>} */
 export const BUILD_RECIPES = {
@@ -104,38 +99,22 @@ function generateEsmWrapper(pkg, recipe, exportsByEntry) {
   logOk(`${pkg.name}: ESM wrappers (${elapsed(s)})`);
 }
 
+/** Checks the package and rolls its declarations up: the build's one TypeScript run does both. */
 async function generateTypeDeclarations(pkg, recipe) {
   const s = performance.now();
-  const tmpDir = resolve(pkg.dir, "dist-types-tmp");
-  rmSync(tmpDir, { recursive: true, force: true });
+  const [{ build }, { dts }] = await Promise.all([import("rolldown"), import("rolldown-plugin-dts")]);
 
-  try {
-    await execFileAsync(process.execPath, [TSC, "-p", resolve(pkg.dir, "tsconfig.build.json")], {
-      cwd: pkg.dir,
-    }).catch((err) => {
-      const msg = (err.stdout || err.stderr || err.message || "").trim();
-      if (msg) {
-        console.error(msg);
-      }
-      throw err;
-    });
+  const out = await build({
+    input: resolve(pkg.srcDir, recipe.entries.index),
+    external: recipe.dtsExternal,
+    plugins: [dts({ dtsOnly: true, typecheck: true, cwd: pkg.dir, tsconfig: "tsconfig.build.json" })],
+    write: false,
+  });
 
-    const { rollup } = await import("rollup");
-    const { dts } = await import("rollup-plugin-dts");
-
-    const bundle = await rollup({
-      input: resolve(tmpDir, "index.d.ts"),
-      plugins: [dts({ respectExternal: true })],
-      external: recipe.dtsExternal,
-    });
-    await bundle.write({ file: resolve(pkg.distDir, "index.d.ts"), format: "es" });
-    await bundle.close();
-
-    // The `require` side gets its own copy: a `.d.cts` re-exporting the ESM `.d.ts` is a `require` of an ES module,
-    // an error to a CJS consumer on `module: node16`.
-    writeFileSync(resolve(pkg.distDir, "index.d.cts"), readFileSync(resolve(pkg.distDir, "index.d.ts"), "utf8"));
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+  // The `require` side gets its own copy: a `.d.cts` re-exporting the ESM `.d.ts` is a `require` of an ES module,
+  // an error to a CJS consumer on `module: node16`.
+  for (const ext of ["d.ts", "d.cts"]) {
+    writeFileSync(resolve(pkg.distDir, `index.${ext}`), out.output[0].code);
   }
 
   logOk(`${pkg.name}: type declarations (${elapsed(s)})`);
