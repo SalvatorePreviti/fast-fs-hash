@@ -55,7 +55,7 @@ include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/lz4")
 set(WILDMATCH_SRC "${CMAKE_CURRENT_SOURCE_DIR}/deps/wildmatch/wildmatch.c")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/wildmatch")
 
-# - libdeflate (v1.25, the zlib decompressor alone, from deps/libdeflate)
+# - libdeflate (v1.27, the zlib decompressor alone, from deps/libdeflate)
 #
 # Inflates git's objects. It picks its SIMD paths at run time. MIT licensed.
 
