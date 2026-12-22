@@ -724,7 +724,10 @@ namespace fast_fs_hash {
       }
       // Its id shows nowhere (one NAME gave an id to does, empty then): a file to count as it is gets none, and
       // readBlob_ alone opens it
-      if (this->step_ == Step::COUNT && record.unnamed && !st.link && GitEntryJudge::converts(*by) == false) {
+      if (
+        this->step_ == Step::COUNT && record.unnamed && !st.link && st.size != 0 &&
+        GitEntryJudge::converts(*by) == false
+      ) {
         record.size = st.size;
         this->unread_[file.record] = 1;
         return true;

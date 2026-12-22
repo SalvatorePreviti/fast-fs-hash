@@ -174,17 +174,20 @@ describe("GitRepository, a file changed while it is read", () => {
   // A filter's program makes the change: git asks it of a file added with --intent-to-add once it counts the lines, and
   // GitRepository after its look at the files no program is asked of, before it reads any for its lines
   it.skipIf(process.platform === "win32").each([
-    ["longer", "printf '4\\n' >>a", "3\t1\ta\x001\t0\tz.x\0"],
-    ["shorter", "printf '2\\n' >a", "1\t1\ta\x001\t0\tz.x\0"],
-    ["another of its size", "printf '\\n\\n\\n\\n' >a", "4\t1\ta\x001\t0\tz.x\0"],
-    ["a link to a file of its size", "rm a && ln -s four a", "1\t1\ta\x001\t0\tz.x\0"],
-    ["gone", "rm a", "0\t1\ta\x001\t0\tz.x\0"],
-  ])("diff() counts a file made %s between its look at it and its read", async (_title, change, counts) => {
-    const dir = cases.repo({ a: "1\n", four: "5\n6\n", ".gitattributes": "*.x filter=x\n" });
+    ["longer", "2\n3\n", "printf '4\\n' >>a", "3\t1\ta\x001\t0\tz.x\0"],
+    ["shorter", "2\n3\n", "printf '2\\n' >a", "1\t1\ta\x001\t0\tz.x\0"],
+    ["another of its size", "2\n3\n", "printf '\\n\\n\\n\\n' >a", "4\t1\ta\x001\t0\tz.x\0"],
+    ["a link to a file of its size", "2\n3\n", "rm a && ln -s four a", "1\t1\ta\x001\t0\tz.x\0"],
+    ["gone", "2\n3\n", "rm a", "0\t1\ta\x001\t0\tz.x\0"],
+    ["gone, empty before", "", "rm a", "0\t1\ta\x001\t0\tz.x\0"],
+    ["a link to a file, empty before", "", "rm a && ln -s four a", "1\t1\ta\x001\t0\tz.x\0"],
+    ["a link to an empty file, empty before", "", "rm a && ln -s none a", "1\t1\ta\x001\t0\tz.x\0"],
+  ])("diff() counts a file made %s between its look at it and its read", async (_title, text, change, counts) => {
+    const dir = cases.repo({ a: "1\n", four: "5\n6\n", none: "", ".gitattributes": "*.x filter=x\n" });
     cases.git(dir, "config", "filter.x.clean", `if [ -e .git/go ]; then rm .git/go; ${change}; fi; cat`);
     cases.puts(dir, { "z.x": "z\n" });
     cases.git(dir, "add", "--intent-to-add", "z.x");
-    cases.puts(dir, { a: "2\n3\n", ".git/go": "" });
+    cases.puts(dir, { a: text, ".git/go": "" });
     expect(cases.repository(dir).diffSync({ format: "numstat" })?.toString()).toBe(counts);
     expect(existsSync(`${dir}/.git/go`), "the change is still to come").toBe(false);
     expect(await cases.expectDiff(dir, { format: "numstat" })).toBe(counts);

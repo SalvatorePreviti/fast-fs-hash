@@ -1018,6 +1018,14 @@ describe.skipIf(isWindows || process.getuid?.() === 0)("a file git cannot open w
       "",
     ],
     [
+      "emptied, binary by its attribute",
+      { ".gitattributes": "a -diff\n", a: "1\n" },
+      (dir) => cases.puts(dir, { a: "" }),
+      " M a",
+      "",
+    ],
+    ["emptied, binary before", { a: "1\0\n" }, (dir) => cases.puts(dir, { a: "" }), " M a", ""],
+    [
       "racy, which a filter git would fail at cleans",
       { ".gitattributes": "a filter=x\n", a: "1\n" },
       (dir) => {

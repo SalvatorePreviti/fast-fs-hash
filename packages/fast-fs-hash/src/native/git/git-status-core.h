@@ -823,7 +823,9 @@ namespace fast_fs_hash {
     }
 
     /** How git converts the file `path` of stat `st`: what blob(), hashFails() and converts() take as `by`. */
-    GitConversion conversion(const std::string & path, const GitWorkStat & st) { return this->conversion_(path, st); }
+    GitConversion conversion(const std::string & path, const GitWorkStat & st) {
+      return st.link ? GitConversion() : this->conversionsOf_().of(path);
+    }
 
     /** The blob git makes of the file `path`, of stat `st`; false where only git can tell, or where `moved`. */
     bool blob(const std::string & path, const GitWorkStat & st, const GitConversion & by, Blob & out) {
@@ -837,7 +839,7 @@ namespace fast_fs_hash {
       if (git_status_lstat_(path, this->folders, st, nullptr) != GIT_STATUS_CLEAN) {
         return false;
       }
-      GitConversion by = this->conversion_(path, st);
+      GitConversion by = this->conversion(path, st);
       if (by.filter != nullptr && by.filter->required) {
         return false;
       }
@@ -846,9 +848,11 @@ namespace fast_fs_hash {
       return this->blob_(path, st, by, nullptr, out);
     }
 
-    /** Whether git fails where it hashes the file of stat `st` (index_fd): on a core.bigFileThreshold it cannot read.
-     */
-    bool hashFails(const GitWorkStat & st, const GitConversion & by) const noexcept { return this->hashFails_(st, by); }
+    /** Whether git fails where it hashes the file of stat `st`, `by` its conversion: on a core.bigFileThreshold it
+     *  cannot read, which index_fd asks of a file no required filter reads (object-file.c:952-957). */
+    bool hashFails(const GitWorkStat & st, const GitConversion & by) const noexcept {
+      return !st.link && (by.filter == nullptr || !by.filter->required) && !this->settings_.config.bigFileThreshold;
+    }
 
     /** Whether git's refresh_index fails at the file `path` of `entry` (stage 0, no submodule's, checked): it hashes
      *  a regular file whose stat moved, or is racy (ie_modified, ce_compare_data), but one of another size it does not
@@ -869,8 +873,8 @@ namespace fast_fs_hash {
       if (!seen.moves && !seen.racy) {
         return false;
       }
-      const GitConversion by = this->conversion_(path, st);
-      return !(seen.otherSize() && !by.converts()) && this->hashFails_(st, by);
+      const GitConversion by = this->conversion(path, st);
+      return !(seen.otherSize() && !by.converts()) && this->hashFails(st, by);
     }
 
     /** Whether git may change what it reads of a regular file (would_convert_to_git); none where only git can tell. */
@@ -892,7 +896,7 @@ namespace fast_fs_hash {
       if (this->unchecked.holds(name, entry)) {
         return false;
       }
-      if (const GitConversion by = this->conversion_(path, st); by.driven || by.filter != nullptr) {
+      if (const GitConversion by = this->conversion(path, st); by.driven || by.filter != nullptr) {
         return by.driven ? std::optional(false) : std::nullopt;  // before its stat is looked at: no program is asked
       }
       const uint8_t code = this->of(path, entry);
@@ -906,7 +910,7 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      const std::optional<bool> converts = GitEntryJudge::converts(this->conversion_(path, st));
+      const std::optional<bool> converts = GitEntryJudge::converts(this->conversion(path, st));
       if (!converts || *converts) {
         return converts ? std::optional(false) : std::nullopt;
       }
@@ -966,7 +970,7 @@ namespace fast_fs_hash {
         return GIT_STATUS_CLEAN;  // the stat git trusts: the index was written after the file's last change
       }
       // The size git recorded is the work tree file's: a conversion makes another blob size, so its bytes decide.
-      const GitConversion by = this->conversion_(path, st);
+      const GitConversion by = this->conversion(path, st);
       const bool otherSize = seen.otherSize() && !by.converts();  // what git's refresh takes for a change unread
       if (otherSize && this->as_ == As::STATUS) {
         return GIT_STATUS_MODIFIED;
@@ -981,7 +985,7 @@ namespace fast_fs_hash {
       // git status refreshes the index first: it hashes a file whose stat moved, but one of another size it does not
       // convert (ie_modified, ce_compare_data), and fails there on a core.bigFileThreshold it cannot read, once it
       // opened it
-      if (this->as_ == As::DIFF && moves && !otherSize && this->hashFails_(st, by) && !this->unopens_(path, st)) {
+      if (this->as_ == As::DIFF && moves && !otherSize && this->hashFails(st, by) && !this->unopens_(path, st)) {
         this->unhashable = true;
         return GIT_STATUS_UNKNOWN;
       }
@@ -1023,7 +1027,7 @@ namespace fast_fs_hash {
         Blob blob;
         // git hashes a file it reads nothing for (ce_compare_data): a racy one; for status, one moved
         const bool hashed = !reads && (racy || (moves && this->as_ == As::STATUS));
-        this->unhashable = hashed && this->hashFails_(st, by);
+        this->unhashable = hashed && this->hashFails(st, by);
         if (this->unhashable) {
           this->unopened = this->unopens_(path, st);  // git opens it before it asks the threshold
         }
@@ -1090,12 +1094,6 @@ namespace fast_fs_hash {
       }
       seen.racy = !seen.moves && this->indexSec_ <= entry.field(2);
       return seen;
-    }
-
-    /** hashFails(), `by` the file's conversion: index_fd asks the threshold of a file no required filter reads
-     *  (object-file.c:952-957). */
-    bool hashFails_(const GitWorkStat & st, const GitConversion & by) const noexcept {
-      return !st.link && (by.filter == nullptr || !by.filter->required) && !this->settings_.config.bigFileThreshold;
     }
 
     /** blob(), `by` the file's conversion; with `entry`, only whether its id is that one is told. */
@@ -1197,10 +1195,6 @@ namespace fast_fs_hash {
         }
       }
       return filtered == GitFiltered::FAILED && !by.filter->required && this->read_(path, st, rest, entry, out);
-    }
-
-    GitConversion conversion_(const std::string & path, const GitWorkStat & st) {
-      return st.link ? GitConversion() : this->conversionsOf_().of(path);
     }
 
     GitConversions & conversionsOf_() {
