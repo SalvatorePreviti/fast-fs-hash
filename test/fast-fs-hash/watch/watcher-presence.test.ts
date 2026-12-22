@@ -1,4 +1,4 @@
-import { lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lutimesSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { WatchBatch } from "fast-fs-hash";
@@ -479,6 +479,100 @@ for (const backend of WATCH_BACKENDS) {
         await w.flush();
 
         expect(netIn(root, batches).sort()).toEqual(["create e/x.txt", "delete d/x.txt"]);
+      },
+    );
+
+    // The fsevents backend reads on its own queue, held here between two reads of one batch (FAST_FS_HASH_TEST_HOLD); a
+    // loop backend reads between JS's calls, so nothing JS does comes between two.
+    it.runIf(backend === "default" && process.platform === "darwin").each([
+      { what: "folder", from: "d", gone: "d/x.txt", made: "e/x.txt", root: "h/P", away: "its link removed" },
+      { what: "file", from: "a.txt", gone: "a.txt", made: "e", root: "h/P", away: "its link removed" },
+      { what: "folder", from: "d", gone: "d/x.txt", made: "e/x.txt", root: "h/P/r", away: "a link above it removed" },
+      { what: "folder", from: "d", gone: "d/x.txt", made: "e/x.txt", root: "h/P", away: "its link's folder renamed" },
+      {
+        what: "folder",
+        from: "d",
+        gone: "d/x.txt",
+        made: "e/x.txt",
+        root: "h/P",
+        away: "its link's folder, a file made there once back, renamed",
+      },
+      {
+        what: "folder",
+        from: "d",
+        gone: "d/x.txt",
+        made: "e/x.txt",
+        root: "h/P",
+        away: "its link, a root check waiting on the reads, removed",
+      },
+    ])(
+      "reports both names of a $what renamed in a link root, $away after the first name's read and back unchanged after the second's",
+      async (c) => {
+        const base = freshDir();
+        const target = join(base, "T");
+        const folder = join(base, "h");
+        const link = join(folder, "P");
+        const root = join(base, c.root);
+        const real = join(target, c.root.slice(4));
+        mkdirSync(join(real, "d"), { recursive: true });
+        mkdirSync(folder);
+        writeFileSync(join(real, "d", "x.txt"), "1");
+        writeFileSync(join(real, "a.txt"), "1");
+        symlinkSync(target, link);
+        const hold = join(freshDir(), "hold-");
+        const [first, second] = [`${hold}${c.from}`, `${hold}e`];
+        process.env.FAST_FS_HASH_TEST_HOLD = hold;
+        let batches: WatchBatch[];
+        try {
+          batches = await startCollect(opts({ paths: [root] }));
+        } finally {
+          delete process.env.FAST_FS_HASH_TEST_HOLD;
+        }
+        const w = watchers[watchers.length - 1];
+        const moves = c.away.endsWith("renamed");
+        let checked: Promise<unknown> | undefined;
+
+        writeFileSync(first, "");
+        writeFileSync(second, "");
+        renameSync(join(real, c.from), join(real, "e"));
+        try {
+          await waitFor(() => existsSync(`${first}.held`)); // the old name read, the root there
+          if (c.away.includes("a root check")) {
+            checked = w.flush();
+          }
+          if (moves) {
+            renameSync(folder, `${folder}2`);
+          } else {
+            rmSync(link);
+          }
+          rmSync(`${first}.held`);
+          // The new name read as gone too. This thread stays blocked: no other root check until the root is back.
+          for (let waited = 0; !existsSync(`${second}.held`); ++waited) {
+            expect(waited, "the new name was not read as gone").toBeLessThan(3000);
+            pause(1);
+          }
+          if (checked) {
+            rmSync(`${second}.held`);
+            pause(50); // the check waiting on the reads meets the root away
+          }
+          if (moves) {
+            renameSync(`${folder}2`, folder);
+          } else {
+            symlinkSync(target, link);
+          }
+          if (c.away.includes("a file made")) {
+            writeFileSync(join(folder, "beside.txt"), "1");
+          }
+        } finally {
+          for (const file of [first, second]) {
+            rmSync(file, { force: true });
+            rmSync(`${file}.held`, { force: true });
+          }
+        }
+        await checked;
+        await w.flush();
+
+        expect(netIn(root, batches), JSON.stringify(rawOf(batches))).toEqual([`create ${c.made}`, `delete ${c.gone}`]);
       },
     );
 
