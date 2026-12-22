@@ -400,10 +400,12 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
  *   {@link config} with `local` judges included ones, and not the user's, though git config fails where it does not
  *   parse. {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status}, {@link changes}
- *   and {@link diff} answer whatever value is refused, unless it is the last of a key the answer rests on: as each
- *   method needs them, the keys of ignored files, of names (`core.ignoreCase`), of objects, of attributes and line
- *   ends, of a sparse checkout, of what a stat tells (`core.fileMode`), of renames and submodules, and
- *   `diff.algorithm` and `diff.*.binary` for the formats that count lines. A
+ *   and {@link diff} answer whatever value is refused, but where an object is replaced, unless it is the last of a key
+ *   the answer rests on, or any of `diff.orderFile`: as each method needs them, the keys of ignored files, of names
+ *   (`core.ignoreCase`), of objects, of attributes and line ends, of a sparse checkout, of what a stat tells
+ *   (`core.fileMode`), and of renames and submodules. `diff` takes those of all its kinds, whatever it compares, with
+ *   `diff.autoRefreshIndex`, `core.hooksPath` where a revision walks (`HEAD~1`), `diff.algorithm` and
+ *   `diff.*.binary` for the formats that count lines, and `diff.indentHeuristic` for `"hunks"`. A
  *   `filter.*` git refuses counts where git reads it: for `status`, `changes` and `diff`, at the first file whose
  *   content must tell, under that filter or not. A `core.bigFileThreshold` git refuses counts where git reads it: for
  *   `status`, `changes` and `diff`, where git hashes a file of the work tree (one racy, or whose stat changed for
@@ -845,11 +847,11 @@ export class GitRepository {
    * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
-   * patterns order the changes as git's, `diff.<driver>.binary` and, by the formats that count, `diff.algorithm` and
-   * `diff.<driver>.algorithm`, which give `null` but for git's default algorithm, and for `"hunks"`
-   * `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs, as folders equal on both sides
-   * are not read; the index is read whole, and against the work tree each file it has is asked for its stat. Counting
-   * lines reads both sides of each change listed, on several threads.
+   * patterns order the changes as git's, against the work tree `diff.autoRefreshIndex`, `diff.<driver>.binary` and, by
+   * the formats that count, `diff.algorithm` and `diff.<driver>.algorithm`, which give `null` but for git's default
+   * algorithm, and for `"hunks"` `diff.indentHeuristic` and `diff.submodule`. Two trees cost what their change costs,
+   * as folders equal on both sides are not read; the index is read whole, and against the work tree each file it has is
+   * asked for its stat. Counting lines reads both sides of each change listed, on several threads.
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
@@ -873,8 +875,7 @@ export class GitRepository {
    * - counting lines, where a file is counted: one counted, or the source of one renamed, whose `diff` attribute
    *   {@link attribute} cannot tell; there is no work tree; `diff.algorithm`, or that of the driver of a file counted,
    *   of the old path of one renamed, or of an unmerged one, is other than `myers` or `default`,
-   *   or, where no other file sets it or for `"hunks"`, {@link config} cannot tell where the system's config is, by the
-   *   `git` on `PATH`; a side counted is over
+   *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
    *   1023 MiB, where git fails too; for `"hunks"`,
    *   `diff.indentHeuristic` is false, or a submodule is counted and the last value of `diff.submodule` git knows is
    *   `diff`;

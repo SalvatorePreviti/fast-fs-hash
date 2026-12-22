@@ -655,17 +655,20 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
         form.format === "numstat" || form.format === "raw-numstat" || form.format === "hunks" ? null : known,
       );
     }
-    // Read after the system's, whatever that says: the hunks alone hang on more of it
-    cases.puts(dir, { ".git/user": "[diff]\n\talgorithm = myers\n" });
-    const told = new GitRepository({
-      root: dir,
-      env: { ...cases.env, PATH: tools, GIT_CONFIG_NOSYSTEM: undefined, GIT_CONFIG_GLOBAL: `${dir}/.git/user` },
+    // The user's diff.algorithm is read after the system's file, but a core.bigFileThreshold there still counts
+    const long = "123456789012\n";
+    cases.puts(dir, {
+      a: long,
+      ".git/user": "[diff]\n\talgorithm = myers\n",
+      ".git/system": "[core]\n\tbigFileThreshold = 10\n",
+      ".git/tools/git": `#!/bin/sh\nexport GIT_CONFIG_SYSTEM="${dir}/.git/system"\nexec git "$@"\n`,
     });
-    for (const form of every) {
-      const known = cases.repository(dir).diffSync(form);
-      expect(told.diffSync(form), `the user's diff.algorithm: ${JSON.stringify(form)}`).toEqual(
-        form.format === "hunks" ? null : known,
-      );
+    const user = { ...cases.env, GIT_CONFIG_NOSYSTEM: undefined, GIT_CONFIG_GLOBAL: `${dir}/.git/user` };
+    const said = await cases.ask(dir, ["diff", "--numstat"], { ...user, GIT_CONFIG_SYSTEM: `${dir}/.git/system` });
+    expect(said?.toString()).toBe("-\t-\ta\n");
+    const set = new GitRepository({ root: dir, env: { ...user, PATH: tools } });
+    for (const format of ["numstat", "raw-numstat", "hunks"] as const) {
+      expect(set.diffSync({ format }), `a system config unknown that sets more: ${format}`).toBeNull();
     }
   });
 
