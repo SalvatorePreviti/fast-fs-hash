@@ -694,8 +694,13 @@ export class GitRepository {
    * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
    * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
    * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree, below a symlink, where an
-   * ignore file fails to be read, and for every path where a config file cannot be read or parsed, or has an include
-   * only git can follow.
+   * ignore file fails to be read, and for every path where a config file cannot be read, the repository's own cannot be
+   * parsed, or one has an include only git can follow.
+   *
+   * Where a line of the user's, the system's or an included config file does not parse, `null` is only what that file
+   * may change: every path where it names `core.ignoreCase`, `core.precomposeUnicode` or an include, and a path no
+   * other rule ignores where it names `core.excludesFile`, unless a file read after it sets the key. So it is too for a
+   * value of `core.excludesFile` git refuses.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(askedPath);
@@ -831,10 +836,14 @@ export class GitRepository {
    * Every entry of the config in the order git reads them, as `git config --list` prints them: the system's, the user's
    * and the repository's files, then the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS`, what each
    * includes where it stands. A key set several times is listed each time: git takes the last one of a single value.
-   * Where the environment sets `GIT_CONFIG`, that file alone, its includes not followed.
-   * `null`, never a part of the list, where
-   * - a file cannot be parsed or read (but one of the user's own that it may not read), or holds a NUL; with `local`
-   *   the repository has none;
+   * Where the environment sets `GIT_CONFIG`, that file alone, its includes not followed; `null` where it, or a file git
+   * reads besides, cannot be read or parsed.
+   *
+   * The list may be short, and nothing in it says so, where a file is broken and `git config --list` fails: it holds
+   * the entries above the first line that does not parse, none of a file that cannot be read or holds a NUL, and those
+   * of every other file. With `local` it is empty where the repository has no config file.
+   *
+   * `null` where
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
    *   tell where it is installed (never on Windows), or on Windows a `gitdir:` that matches only one spelling of the
    *   folder. A condition git 2.98 does not know never holds;

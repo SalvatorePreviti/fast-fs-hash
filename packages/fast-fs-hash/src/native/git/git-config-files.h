@@ -617,6 +617,8 @@ namespace fast_fs_hash {
     GitConfigFiles of = GitConfigFiles::ALL;
     bool failed = false;
     bool unread = false;  // failed for a file that did not open, which may the next time as it stands
+    bool torn = false;  // failed for a file that did not open, or a line of one: `list` has what could be read
+    bool foreign = false;  // failed for lines of files not the repository's own alone: `refusals` has what they may set
     bool needsVersion1 = false;  // an extension git takes under version 1 only
     bool unknown = false;  // an extension not read here
     GitRefStorage refStorage;  // extensions.refStorage
@@ -764,6 +766,7 @@ namespace fast_fs_hash {
       config.worktree = this->format->worktree;
       if (entries != nullptr) {
         entries->failed = entries->failed || this->formatEntries->failed;
+        entries->foreign = entries->foreign && !this->formatEntries->failed;
         entries->needsVersion1 = this->formatEntries->needsVersion1;
         entries->unknown = this->formatEntries->unknown;
         entries->refStorage = this->formatEntries->refStorage;
@@ -800,13 +803,22 @@ namespace fast_fs_hash {
     void refuse() const noexcept {
       if (this->entries != nullptr) {
         this->entries->failed = true;
+        this->entries->foreign = false;
+      }
+    }
+
+    /** refuse() of a line of a file not the repository's own. */
+    void refuseForeign() const noexcept {
+      if (this->entries != nullptr) {
+        this->entries->foreign = this->entries->foreign || !this->entries->failed;
+        this->entries->failed = true;
       }
     }
 
     /** refuse() of a file that did not open. */
     void refuseUnread() const noexcept {
       if (this->entries != nullptr) {
-        this->entries->failed = true;
+        this->refuse();
         this->entries->unread = true;
       }
     }
@@ -1458,6 +1470,7 @@ namespace fast_fs_hash {
         scope.entries->of != GitConfigFiles::ALL && !scope.entries->formatOnly();
       if (needed || (scope.entries != nullptr && !git_config_skipped_(got, path, scope.userFile && depth == 0))) {
         scope.refuseUnread();
+        scope.entries->torn = true;
       }
       return;
     }
@@ -1466,14 +1479,25 @@ namespace fast_fs_hash {
       scope.tooDeep = true;
       return;
     }
+    const auto listed = [&scope] {
+      return scope.entries != nullptr ? scope.entries->list.size() : 0;
+    };
+    std::optional<size_t> sound;  // the entries listed before the first line git refuses
     if (text.find('\0') != std::string::npos) {
       scope.refuse();
+      sound = listed();
     }
     GitConfigReader reader(path, config, reads, scope, role, depth);
-    git_config_lines_(text, reader, [&scope] {
-      scope.refuse();
+    git_config_lines_(text, reader, [&] {
+      role == GitConfigRole::OTHER ? scope.refuseForeign() : scope.refuse();
+      sound = sound.value_or(listed());
       return false;
     });
+    if (sound && scope.entries != nullptr) [[unlikely]] {
+      scope.entries->list.resize(*sound);
+      scope.entries->torn = true;
+      scope.entries->refusals.breakOff(text);
+    }
     if (role == GitConfigRole::REPOSITORY && config.version == -1) {  // known only now: the version may come last
       config.worktreeConfig = false;
       config.sha256 = false;
@@ -1776,6 +1800,8 @@ namespace fast_fs_hash {
         entries->list.clear();
         entries->refusals = {};
         entries->failed = entries->failed || unlisted.failed;
+        entries->torn = entries->torn || unlisted.torn;
+        entries->foreign = false;  // a URL not read may meet a condition
         entries->unread = entries->unread || unlisted.unread;
         // A URL read by a condition: which, each reader's to ask
         entries->own = entries->own || unlisted.own || !unlisted.missed.empty();

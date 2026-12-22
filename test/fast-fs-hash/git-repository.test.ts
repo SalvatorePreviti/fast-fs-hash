@@ -967,7 +967,7 @@ describe("GitRepository: what it keeps", () => {
   });
 
   // Windows opens what a mode forbids
-  it.skipIf(isWindows || process.getuid?.() === 0)("gives no config of its own file once that cannot be read", () => {
+  it.skipIf(isWindows || process.getuid?.() === 0)("lists nothing of its own file once that cannot be read", () => {
     const dir = repo();
     const config = `${dir}/.git/config`;
     const repository = new GitRepository({ root: dir, env: ENV });
@@ -975,7 +975,7 @@ describe("GitRepository: what it keeps", () => {
 
     chmodSync(config, 0);
     onTestFinished(() => chmodSync(config, 0o644));
-    expect(repository.configSync({ local: true })).toBeNull();
+    expect(repository.configSync({ local: true })).toEqual([]);
   });
 
   it("takes process.env as it is at the construction and at clear(), not between", () => {

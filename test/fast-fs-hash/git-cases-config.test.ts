@@ -235,8 +235,9 @@ describe("GitRepository.config", () => {
     }
   });
 
-  it("answers null over every text git gives up on", async () => {
+  it("lists what stands above the line in every text git gives up on", async () => {
     const dir = cases.init();
+    const [all, local] = [false, true].map((own) => cases.repository(dir).configSync({ local: own }));
     const own = readFileSync(`${dir}/.git/config`, "utf8");
     cases.puts(dir, Object.fromEntries(BAD.map((text, i) => [`bad/${i}`, text])));
     const says = await Promise.all(BAD.map((_, i) => cases.ask(dir, ["config", "--file", `bad/${i}`, "--list"])));
@@ -246,7 +247,12 @@ describe("GitRepository.config", () => {
       return [text, repository.configSync(), repository.configSync({ local: true })];
     });
     expect(BAD.map((text, i) => [text, says[i]])).toEqual(BAD.map((text) => [text, null]));
-    expect(answers).toEqual(BAD.map((text) => [text, null, null]));
+    expect(answers).toEqual(
+      BAD.map((text) => {
+        const above = text.startsWith("[a]\nb = 1\n") ? [["a.b", "1"]] : [];
+        return [text, [...all!, ...above], [...local!, ...above]];
+      }),
+    );
   });
 
   it("reads each include where it stands, twice the same, from one another, by every spelling of the key", async () => {
@@ -747,7 +753,8 @@ describe("GitRepository.config", () => {
     cases.git(prefixed, "config", "include.path", "%(prefix)/none");
     expect(await expectConfig(prefixed)).not.toBe(null);
     writeFileSync(`${prefixed}/.git/config`, `[include]\npath = %(prefix)/${description}\n`);
-    expect(await expectConfig(prefixed)).toBe(null);
+    expect(await cases.configEntries(prefixed)).toBe(null);
+    expect(cases.repository(prefixed).configSync()).toEqual([["include.path", `%(prefix)/${description}`]]);
     const rules = cases.repo({ f: "" });
     cases.puts(rules, { "# Lines that start with '#' are comments.": "", "*~": "", a: "" });
     cases.git(rules, "config", "core.excludesFile", `%(prefix)/${description}`);

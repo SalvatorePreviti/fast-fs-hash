@@ -750,7 +750,11 @@ There is no answer where
 - for `status`, `blobIds`, `isIgnored`, `untracked`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
   in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
   `GIT_WORK_TREE`) has one;
-- a config file the method reads cannot be read or parsed, or has an include only git can follow;
+- a config file the method reads cannot be read or parsed, or has an include only git can follow. Beside a broken file
+  `config` still gives what it could read, so its list may be short, and nothing in it says so: of a file with a line
+  that does not parse the entries above that line, and every other file's. `isIgnored` answers
+  beside such a line of the user's, the system's or an included file each path its other rules ignore, and the rest
+  too where that file does not name `core.excludesFile`, or a later one sets it;
 - a small file of git's own the method reads (a config file, `.gitmodules`, `info/grafts`, `shallow`, a work
   tree's `locked`) is over 512 MiB, or a line of `packed-refs` or of a reflog over 16 MiB, for which git names no
   limit. The index and `packed-refs` are read at any size memory holds, and git's own limits are followed, as 1 MiB

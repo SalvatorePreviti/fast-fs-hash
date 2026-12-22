@@ -390,7 +390,7 @@ describe("a config value git refuses", () => {
   const RULED = [...STATUS, "core.excludesFile"];
   const DIFF = [...RULED, "diff.submodule", "diff.autoRefreshIndex"];
   const RESTS: Readonly<Record<string, readonly string[]>> = {
-    ignored: ["core.excludesFile", ...NAMES],
+    ignored: NAMES, // x.o is ignored by .gitignore, whatever core.excludesFile holds
     tracked: FILES,
     others: FILES,
     untracked: ["core.excludesFile", ...FILES],
@@ -685,8 +685,9 @@ describe("a config value git refuses", () => {
       whole,
       unanswered(whole, ""),
     ]);
-    // A line that does not parse ends git config too; the rest still reads the repository's own files alone (README)
-    const parsed = ALL.filter((name) => [...whole, "config"].includes(name));
+    // Where a line does not parse, config gives what it could read and the ignore rules rest on no key the file names;
+    // the rest still reads the repository's own files alone (README)
+    const parsed = ALL.filter((name) => whole.includes(name) && name !== "ignored");
     writeFileSync(global, "[core\n");
     expect(await refused(dir), "a line of the user's that does not parse").toEqual([ALL, parsed]);
     rmSync(global);
