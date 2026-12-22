@@ -1,7 +1,7 @@
 import { chmodSync, type Dirent, lstatSync, readdirSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 
-import { GIT_TEMPLATE, TMP_ROOTS } from "./fast-fs-hash/_tmp-root";
+import { SHARED, TMP_ROOTS } from "./fast-fs-hash/_tmp-root";
 
 /** A fixture root `tmpRoot` names: `<name>-<pid>`. */
 const PID_ROOT = /-(\d+)$/;
@@ -45,7 +45,7 @@ export function reapDeadTmpRoots(roots: string): void {
     throw e;
   }
   for (const entry of entries) {
-    if (entry.name !== basename(GIT_TEMPLATE)) {
+    if (entry.name !== basename(SHARED)) {
       const pid = PID_ROOT.exec(entry.name)?.[1];
       const path = join(roots, entry.name);
       try {

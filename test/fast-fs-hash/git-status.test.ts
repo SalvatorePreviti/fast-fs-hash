@@ -24,6 +24,7 @@ import type { GitRepositoryOptions, GitStatusOptions } from "fast-fs-hash";
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { commitFirst } from "./_git-import";
 import { addIndexExtension, setFirstIndexedSize } from "./_git-index";
 import { gitIs } from "./_git-version";
 import { askGit, askGitSync, runGit } from "./_run-git";
@@ -76,8 +77,7 @@ function repo(files: Record<string, string>, init: readonly string[] = []): stri
     writeFileSync(join(dir, name), text);
     utimesSync(join(dir, name), PAST, PAST);
   }
-  git(dir, "add", "-A");
-  git(dir, "commit", "-qm", "c");
+  commitFirst(dir, files, { env: GIT_ENV });
   appendFileSync(join(dir, ".git", "config"), '[filter "x"]\n\tclean = cat\n');
   return realpathSync(dir);
 }

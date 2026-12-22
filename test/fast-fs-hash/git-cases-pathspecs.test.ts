@@ -585,7 +585,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("of attributes leave the attributes of an untracked folder no pathspec reaches unread", async () => {
-    const dir = cases.repo({ ".gitattributes": "n* x\n", "q/t": "", "q/.gitattributes": "t y\n" });
+    const dir = cases.looseRepo({ ".gitattributes": "n* x\n", "q/t": "", "q/.gitattributes": "t y\n" });
     // its .gitattributes only in the index, whose blob is gone: what it says no one can tell
     const blob = cases.git(dir, "rev-parse", ":q/.gitattributes");
     rmSync(`${dir}/q/.gitattributes`);
@@ -838,7 +838,7 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
   it.skipIf(isWindows)(
     "read no tree of a folder a sparse index holds as one entry that they do not reach, as git ls-files",
     async () => {
-      const dir = cases.repo({ "w/in/f": "w", "y/g": "y" });
+      const dir = cases.looseRepo({ "w/in/f": "w", "y/g": "y" });
       cases.git(dir, "sparse-checkout", "init", "--cone", "--sparse-index");
       cases.git(dir, "sparse-checkout", "set", "y");
       const tree = cases.git(dir, "rev-parse", "HEAD:w").trim();

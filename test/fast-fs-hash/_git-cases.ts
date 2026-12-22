@@ -16,6 +16,8 @@ import type {
 import { GitRepository } from "fast-fs-hash";
 import { expect } from "vite-plus/test";
 
+import type { Files } from "./_git-import";
+import { commitFirst, dataOf, filesOf, imported, importFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
 import type { Env } from "./_run-git";
 import { askGit, runGit } from "./_run-git";
@@ -80,9 +82,6 @@ const literals = (folders: readonly string[] | undefined): string[] =>
 const askedArgs = (folders: readonly string[] | undefined, pathspecs: readonly string[] | undefined): string[] =>
   pathspecs === undefined ? literals(folders) : ["--", ...pathspecs];
 
-/** `text` as git fast-import reads it. */
-const dataOf = (text: string | Buffer): (string | Buffer)[] => [`data ${Buffer.byteLength(text)}\n`, text, "\n"];
-
 export const namesOf = (listed: Buffer): string[] => listed.toString().split("\0").slice(0, -1);
 
 /** The entries of git status before those of files not tracked, a rename's being two. */
@@ -122,7 +121,12 @@ export class GitCases {
   /** Index copies no git reads now, each with its lock: written again rather than made anew. */
   readonly #copies: string[] = [];
 
-  public constructor(name: string) {
+  /** With `loose`, what repo() and `git add` store is a file each: for a test file that reads or changes those.
+   *  blobs(), trees() and stage() import a pack all the same. */
+  public constructor(
+    name: string,
+    private readonly loose = false,
+  ) {
     const dir = tmpRoot(name).replaceAll("\\", "/");
     this.dir = dir;
     this.env = {
@@ -153,7 +157,7 @@ export class GitCases {
 
   /** {@link git} reading `input`. */
   public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
-    return runGit(cwd, args, { env: this.env, input }).toString().trimEnd();
+    return runGit(cwd, args, { env: this.env, input, loose: this.loose }).toString().trimEnd();
   }
 
   /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. One that a signal ends
@@ -175,16 +179,23 @@ export class GitCases {
     return dir;
   }
 
-  /** A new repository whose one commit holds `files`. */
-  public repo(files: Readonly<Record<string, string | Buffer>>, ...options: string[]): string {
+  /** A new repository whose one commit holds `files`, its objects in one pack. */
+  public repo(files: Files, ...options: string[]): string {
     const dir = this.init(...options);
     this.puts(dir, files);
-    this.git(dir, "add", "-A");
-    this.git(dir, "commit", "-q", "--allow-empty", "-m", "c");
+    commitFirst(dir, files, { env: this.env, loose: this.loose });
     return dir;
   }
 
-  public puts(dir: string, files: Readonly<Record<string, string | Buffer>>): void {
+  /** {@link repo} with a file for each object, for what is told of such a file. */
+  public looseRepo(files: Files, ...options: string[]): string {
+    const dir = this.init(...options);
+    this.puts(dir, files);
+    commitFirst(dir, files, { env: this.env, loose: true });
+    return dir;
+  }
+
+  public puts(dir: string, files: Files): void {
     for (const [name, text] of Object.entries(files)) {
       const file = isAbsolute(name) ? name : join(dir, name);
       mkdirSync(dirname(file), { recursive: true });
@@ -207,22 +218,17 @@ export class GitCases {
   /** Stores `texts` as blobs in one pack, no file for each, or `loose`, and gives their ids. */
   public blobs(dir: string, texts: readonly (string | Buffer)[], loose = false): string[] {
     const parts = texts.flatMap((text, i) => [`blob\nmark :${i + 1}\n`, ...dataOf(text), `get-mark :${i + 1}\n`]);
-    return this.#imported(dir, parts, loose ? texts.length + 1 : 0);
+    return imported(dir, parts, { env: this.env }, loose ? texts.length + 1 : 0);
   }
 
   /** Commits each of `states`, a work tree's files, in one pack and none of them on disk; the commits' ids. */
-  public trees(dir: string, states: readonly Readonly<Record<string, string | Buffer>>[]): string[] {
+  public trees(dir: string, states: readonly Files[]): string[] {
     const parts = states.flatMap((files, i) => [
       `commit refs/heads/trees\nmark :${i + 1}\ncommitter a <a@b.c> 1700000000 +0000\ndata 0\ndeleteall\n`,
-      ...Object.entries(files).flatMap(([name, text]) => [`M 100644 inline ${name}\n`, ...dataOf(text)]),
+      ...filesOf(files),
       `\nget-mark :${i + 1}\n`,
     ]);
-    return this.#imported(dir, parts);
-  }
-
-  #imported(dir: string, parts: readonly (string | Buffer)[], unpackLimit = 0): string[] {
-    const input = Buffer.concat(parts.map((part) => Buffer.from(part)));
-    return this.gitIn(dir, input, "-c", `fastimport.unpackLimit=${unpackLimit}`, "fast-import", "--quiet").split("\n");
+    return imported(dir, parts, { env: this.env });
   }
 
   /** Puts `rows` on disk and in the index, with no stat git could trust, and commits the index. */
@@ -230,12 +236,8 @@ export class GitCases {
     dir: string,
     rows: readonly (readonly [name: string, indexed: string | Buffer, onDisk: string | Buffer])[],
   ): void {
-    const texts = [...new Set(rows.map((row) => row[1]))];
-    const ids = this.blobs(dir, texts);
-    const idOf = new Map(texts.map((text, i) => [text, ids[i]]));
-    const info = rows.map(([name, indexed]) => `100644 ${idOf.get(indexed)}\t${name}\0`);
-    this.gitIn(dir, info.join(""), "update-index", "-z", "--index-info");
-    this.git(dir, "commit", "-q", "-m", "c"); // which records the stat of a file on disk that is its entry's
+    importFirst(dir, Object.fromEntries(rows), { env: this.env });
+    this.git(dir, "read-tree", "HEAD");
     this.puts(dir, Object.fromEntries(rows.map(([name, , onDisk]) => [name, onDisk])));
   }
 
@@ -253,6 +255,36 @@ export class GitCases {
     await this.expectDiff(dir, { format: "hunks" }, { env });
     const count = (state: string) => says.filter((each) => each === state).length;
     return { clean: count("clean"), modified: count("modified") };
+  }
+
+  /** {@link expectSame} of `files`, each written once, with each of its texts as the index's in turn, and with no stat
+   *  git could trust; gives the sums. */
+  public async expectIndexed(
+    dir: string,
+    files: readonly (readonly [name: string, onDisk: string | Buffer, indexed: readonly (string | Buffer)[]])[],
+    env: Env = this.env,
+  ): Promise<{ clean: number; modified: number }> {
+    this.puts(dir, Object.fromEntries(files));
+    const texts = [...new Set(files.flatMap((file) => file[2]))];
+    const ids = this.blobs(dir, texts);
+    const idOf = new Map(texts.map((text, i) => [text, ids[i]]));
+    const sums = { clean: 0, modified: 0 };
+    for (let turn = 0; ; ++turn) {
+      const held = files.filter((file) => file[2].length > turn);
+      if (held.length === 0) {
+        return sums;
+      }
+      const info = held.map(([name, , indexed]) => `100644 ${idOf.get(indexed[turn]!)}\t${name}\0`);
+      rmSync(`${dir}/.git/index`, { force: true });
+      this.gitIn(dir, info.join(""), "update-index", "-z", "--index-info");
+      const { clean, modified } = await this.expectSame(
+        dir,
+        held.map(([name]) => name),
+        env,
+      );
+      sums.clean += clean;
+      sums.modified += modified;
+    }
   }
 
   public repository(root: string, env: Env = this.env): GitRepository {

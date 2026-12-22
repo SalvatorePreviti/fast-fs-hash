@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
 import type { Env } from "./_run-git";
 
-const cases = new GitCases("git-cases-objects");
+const cases = new GitCases("git-cases-objects", true);
 
 afterAll(() => cases.clean());
 

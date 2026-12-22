@@ -6,6 +6,7 @@ import type { WatchBatch } from "fast-fs-hash";
 import { Watcher } from "fast-fs-hash";
 import { describe, expect, it } from "vite-plus/test";
 
+import { manyFiles, manyFolders } from "../_shared-tree";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 import { renameSync } from "./_fs-steps";
 import { waitFor } from "./_wait-for";
@@ -59,11 +60,7 @@ for (const backend of WATCH_BACKENDS) {
         await disposed[Symbol.asyncDispose]();
         const afterDispose = ours();
 
-        const dir = freshDir();
-        for (let i = 0; i < 200; ++i) {
-          writeFileSync(join(dir, `f${i}.txt`), "x");
-        }
-        const starting = new Watcher(opts({ paths: dir }));
+        const starting = new Watcher(opts({ paths: manyFiles() }));
         starting.start();
         await starting.close(); // while its baseline is being taken
         const afterCloseWhileStarting = ours();
@@ -270,11 +267,7 @@ for (const backend of WATCH_BACKENDS) {
     });
 
     it("keeps the process alive until an awaited close() resolves, closed while starting or scanning", () => {
-      const dir = freshDir();
-      for (let i = 0; i < 2000; ++i) {
-        writeFileSync(join(dir, `f${i}.txt`), "1");
-      }
-      const args = { mode: "watch-close-await", dir, backend };
+      const args = { mode: "watch-close-await", dir: manyFiles(), backend };
       const r = spawnSync(process.execPath, [CHILD_SCRIPT, JSON.stringify(args)], {
         encoding: "utf8",
         timeout: 20_000,
@@ -338,12 +331,7 @@ for (const backend of WATCH_BACKENDS) {
 
 describe("Watcher.close() [poll] — its walk's listings", () => {
   it("waits for the folders other threads are listing for the walk it ends", () => {
-    const dir = freshDir();
-    for (let i = 0; i < 400; ++i) {
-      mkdirSync(join(dir, `folder${i}`));
-      writeFileSync(join(dir, `folder${i}`, "f.txt"), "1");
-    }
-    const args = { mode: "poll-close-early", dir, rounds: 300 };
+    const args = { mode: "poll-close-early", dir: manyFolders(), rounds: 300 };
     // What a listing reads once its walk is gone holds no valid pointer: malloc fills the memory it frees.
     const env = { ...process.env, MallocScribble: "1", MALLOC_PERTURB_: "165" };
 

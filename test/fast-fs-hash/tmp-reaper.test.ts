@@ -13,22 +13,22 @@ import { expect, it } from "vite-plus/test";
 import setup, { reapDeadTmpRoots } from "../_reap-tmp";
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
-it("removes what no pid names once it is a day old, and a dead process's file, but not git's template", () => {
+it("removes what no pid names once it is a day old, and a dead process's file, but not what all runs share", () => {
   const roots = tmpRoot("reaper-old");
   const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
   try {
-    for (const name of ["ffh-watch-aB3xYz/in", "ffh-new-aB3xYz", "git-template"]) {
+    for (const name of ["ffh-watch-aB3xYz/in", "ffh-new-aB3xYz", "shared"]) {
       mkdirSync(join(roots, name), { recursive: true });
     }
     for (const name of ["stray", `input-${deadPid}`]) {
       writeFileSync(join(roots, name), "");
     }
     const old = Date.now() / 1000 - 25 * 60 * 60;
-    for (const name of ["ffh-watch-aB3xYz", "stray", "git-template"]) {
+    for (const name of ["ffh-watch-aB3xYz", "stray", "shared"]) {
       utimesSync(join(roots, name), old, old);
     }
     reapDeadTmpRoots(roots);
-    expect(readdirSync(roots).sort()).toEqual(["ffh-new-aB3xYz", "git-template"]);
+    expect(readdirSync(roots).sort()).toEqual(["ffh-new-aB3xYz", "shared"]);
   } finally {
     rmSync(roots, { recursive: true, force: true });
   }

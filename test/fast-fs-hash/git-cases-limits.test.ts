@@ -11,7 +11,7 @@ import { hashGit } from "./_run-git";
 // Each git size limit set small, in this file's own process (pool: forks). Where both ways answer alike (copied or
 // handed over, kept or asked again, read whole or in pieces) one row past it; else rows at it and one byte past.
 
-const cases = new GitCases("git-cases-limits");
+const cases = new GitCases("git-cases-limits", true);
 const SHIPPED = binding.gitLimitsForTests();
 const KiB = 1024;
 const MiB = KiB * KiB;
@@ -322,6 +322,7 @@ describe("a blob past the size whose start is read alone", () => {
         cases.git(dir, "config", "core.compression", "0");
         cases.puts(dir, { start: bytes, late: bytes, same: bytes });
         cases.commit(dir);
+        expect(cases.git(dir, "count-objects", "-v")).toContain("in-pack: 0"); // each object a file
         if (packed) {
           cases.git(dir, "repack", "-a", "-d", "-q");
         }

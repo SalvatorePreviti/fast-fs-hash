@@ -3,7 +3,6 @@ import {
   appendFileSync,
   chmodSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   rmdirSync,
   rmSync,
@@ -21,6 +20,7 @@ import { Watcher } from "fast-fs-hash";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { watcherInboxedPaths, watcherPendingPaths } from "../../../packages/fast-fs-hash/src/watch/Watcher";
+import { manyFiles } from "../_shared-tree";
 import { tmpRoot } from "../_tmp-root";
 import { DEFAULT_BACKEND, WATCH_BACKENDS } from "./_backends";
 import { renameSync } from "./_fs-steps";
@@ -1705,38 +1705,31 @@ for (const backend of WATCH_BACKENDS) {
     );
 
     it("delivers a change another thread makes while setPaths() rebuilds", async () => {
-      // Outside the workspace: a 1000-file root (500 ends too soon), so the rebuild lasts long enough for the write to land inside it.
-      const big = mkdtempSync(join(tmpdir(), "ffh-watch-rebuild-"));
-      try {
-        for (let i = 0; i < 1000; ++i) {
-          writeFileSync(join(big, `f${i}.txt`), "1");
-        }
-        const kept = freshDir();
-        const file = join(kept, "f.txt");
-        writeFileSync(file, "old");
-        const { w, batches } = await started(opts({ paths: [kept], directories: true }));
-        await osTurn();
-        const writer = new Worker(
-          `const { parentPort, workerData } = require("node:worker_threads");
-           const { mkdirSync, writeFileSync } = require("node:fs");
-           parentPort.once("message", () => setTimeout(() => {
-             writeFileSync(workerData + "/f.txt", "new content");
-             mkdirSync(workerData + "/sub");
-             parentPort.postMessage(0);
-           }, 10));`,
-          { eval: true, workerData: kept },
-        );
-        const written = new Promise((r) => writer.once("message", r));
-        writer.postMessage(0);
-        w.setPaths([big, kept]);
-        await written;
-        await writer.terminate();
-        await w.flush();
+      // Large, so that the rebuild lasts long enough for the write to land inside it: 500 files end too soon
+      const big = manyFiles();
+      const kept = freshDir();
+      const file = join(kept, "f.txt");
+      writeFileSync(file, "old");
+      const { w, batches } = await started(opts({ paths: [kept], directories: true }));
+      await osTurn();
+      const writer = new Worker(
+        `const { parentPort, workerData } = require("node:worker_threads");
+         const { mkdirSync, writeFileSync } = require("node:fs");
+         parentPort.once("message", () => setTimeout(() => {
+           writeFileSync(workerData + "/f.txt", "new content");
+           mkdirSync(workerData + "/sub");
+           parentPort.postMessage(0);
+         }, 10));`,
+        { eval: true, workerData: kept },
+      );
+      const written = new Promise((r) => writer.once("message", r));
+      writer.postMessage(0);
+      w.setPaths([big, kept]);
+      await written;
+      await writer.terminate();
+      await w.flush();
 
-        expect(names(batches).sort()).toEqual(["create sub", "update f.txt"]);
-      } finally {
-        rmSync(big, { recursive: true, force: true });
-      }
+      expect(names(batches).sort()).toEqual(["create sub", "update f.txt"]);
     });
 
     it("resolves while a writer keeps writing, once the batch holding the earlier changes settled", async () => {

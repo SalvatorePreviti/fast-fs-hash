@@ -71,6 +71,7 @@ function commits(init: readonly string[]): Repo {
   const other = cases.git(dir, "commit-tree", `${ids[1]}^{tree}`, "-p", ids[0]!, "-m", "other");
   cases.git(dir, "update-ref", "refs/heads/other", other);
   cases.git(dir, "tag", "-a", "-m", "t", "v1", ids[2]!);
+  cases.git(dir, "repack", "-adq"); // each copy has one pack in place of a file for each object
   return { dir, ids, other };
 }
 

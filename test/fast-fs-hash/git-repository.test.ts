@@ -29,6 +29,7 @@ import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
+import { commitFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
 import { askGit, askGitSync, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
@@ -86,12 +87,16 @@ function repo(name = `r${dirSeq++}`, init: readonly string[] = [], parent = TMP_
   const dir = `${parent}/${name}`;
   git(TMP_DIR, "init", "-q", "-b", name, ...init, dir);
   git(dir, "config", "own.name", name);
-  put(`${dir}/f.txt`, "one\n");
-  put(`${dir}/.gitattributes`, `*.txt mark=${name}\n`);
-  put(`${dir}/.gitignore`, `*.${name}\n`);
-  put(`${dir}/sub/in-${name}.txt`, name);
-  git(dir, "add", ".");
-  git(dir, "commit", "-q", "-m", name);
+  const files = {
+    "f.txt": "one\n",
+    ".gitattributes": `*.txt mark=${name}\n`,
+    ".gitignore": `*.${name}\n`,
+    [`sub/in-${name}.txt`]: name,
+  };
+  for (const [file, text] of Object.entries(files)) {
+    put(`${dir}/${file}`, text);
+  }
+  commitFirst(dir, files, { env: { ...ENV, ...AUTHOR }, branch: name, message: name });
   put(`${dir}/staged-${name}`, name);
   git(dir, "add", ".");
   put(`${dir}/f.txt`, `more of ${name}\n`);

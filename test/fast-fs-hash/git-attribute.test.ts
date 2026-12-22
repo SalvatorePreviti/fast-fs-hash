@@ -570,7 +570,7 @@ describe("GitRepository.attribute", () => {
     mkdirSync(join(dir, "d"), { recursive: true });
     writeFileSync(join(dir, "d", ".gitattributes"), "x x=d\n");
     writeFileSync(join(dir, "d", "x"), "1\n");
-    git("add", ".");
+    runGit(dir, ["add", "."], { env, loose: true }); // the blob in a file of its own, removed below
     git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},e/.gitattributes`);
     git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "c1");
     const blob = git("rev-parse", "HEAD:d/.gitattributes");

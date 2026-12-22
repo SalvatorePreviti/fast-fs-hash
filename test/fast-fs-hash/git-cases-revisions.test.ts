@@ -128,7 +128,7 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
   it.runIf(gitIs(56))(
     "read from the right: a name git describe gives, what follows a ^{type}, more digits",
     async () => {
-      const dir = cases.repo(FILES, ...init);
+      const dir = cases.looseRepo(FILES, ...init);
       cases.git(dir, "tag", "-a", "-m", "t", "v1");
       const id = cases.git(dir, "rev-parse", "HEAD");
       const some = id.slice(0, 9);
@@ -188,7 +188,7 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
   );
 
   it("are none for a short id of several objects, but the one core.disambiguate asks for", async () => {
-    const dir = cases.repo(FILES, ...init);
+    const dir = cases.looseRepo(FILES, ...init);
     const commits = Array.from({ length: 500 }, (_, i) =>
       ["commit refs/heads/more", `committer a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
     );

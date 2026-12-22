@@ -12,8 +12,11 @@ const TMP = realpathSync.native(tmpdir());
  */
 export const TMP_ROOTS = basename(TMP) === NAME ? TMP : join(TMP, NAME);
 
-/** What a git that makes a repository in a test copies into it, one for all runs (_run-git.ts). */
-export const GIT_TEMPLATE = join(TMP_ROOTS, "git-template");
+/** What is made once for all runs, and only read: the reaper leaves it. */
+export const SHARED = join(TMP_ROOTS, "shared");
+
+/** What a git that makes a repository in a test copies into it (_run-git.ts). */
+export const GIT_TEMPLATE = join(SHARED, "git-template");
 
 /**
  * Fixture root `<TMP_ROOTS>/<name>-<pid>`, scoped to this process.

@@ -17,10 +17,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { watcherStartTaskDone } from "../../../packages/fast-fs-hash/src/watch/Watcher";
 import { addIndexExtension } from "../_git-index";
+import { runGit } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
 import { WATCH_BACKENDS } from "./_backends";
 import { renameSync, writeWhole } from "./_fs-steps";
-import { buildRepo, git, gitTemplates } from "./_git-repo";
+import { buildRepo, git, GIT_ENV, gitTemplates } from "./_git-repo";
 import { foldLoadSplits, LOOP_BACKENDS } from "./_load-splits";
 import { waitFor } from "./_wait-for";
 
@@ -716,12 +717,9 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
   it("reads a split index whose bitmaps delete past 128 shared entries and replace one", async () => {
     const dir = template("split-200", (real) => {
       ignoringRepo(real);
-      mkdirSync(join(real, "src"));
-      for (let i = 0; i < 200; ++i) {
-        writeFileSync(join(real, "src", `f${String(i).padStart(3, "0")}`), "1");
-      }
-      git(real, "add", "src");
-      git(real, "commit", "-qm", "src");
+      const blob = git(real, "rev-parse", "HEAD:a.txt");
+      const lines = Array.from({ length: 200 }, (_, i) => `100644 ${blob}\tsrc/f${String(i).padStart(3, "0")}\n`);
+      runGit(real, ["update-index", "--index-info"], { env: GIT_ENV, input: lines.join("") }); // with no file on disk
       git(real, "update-index", "--split-index");
     })(join(TMP_DIR, `r${dirSeq++}`));
     const s = await started(dir, { backend, paths: dir, gitTracked: true });

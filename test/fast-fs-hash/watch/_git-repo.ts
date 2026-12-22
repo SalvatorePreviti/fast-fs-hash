@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterAll } from "vite-plus/test";
@@ -41,6 +41,9 @@ export function gitTemplates(
       rmSync(template, { recursive: true, force: true });
       mkdirSync(template, { recursive: true });
       build(template);
+      if (existsSync(join(template, ".git"))) {
+        git(template, "repack", "-adkq"); // each copy has one pack in place of a file for each object
+      }
       built.add(name);
     }
     cpSync(template, dir, { recursive: true, preserveTimestamps: true });
