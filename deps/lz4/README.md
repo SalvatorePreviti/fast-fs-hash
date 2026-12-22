@@ -30,5 +30,9 @@ alloc functions). No SIMD intrinsics — relies on compiler auto-vectorization;
 ## Updating
 
 Manually re-copy `lz4.c`, `lz4.h`, and `LICENSE` from `lib/` of the desired upstream
-release tag. Kept verbatim (no local modifications) so upstream fixes apply
-cleanly.
+release tag. Kept verbatim but for one line, so upstream fixes apply cleanly:
+
+- `LZ4_DECOMPRESS_INPLACE_MARGIN` in `lz4.h` is upstream's of 1.11.2
+  (https://github.com/lz4/lz4/pull/2104): with that of 1.11.0 and 1.11.1 a block
+  decompressed in place, as the cache's body is, could fail or come out wrong. It
+  goes with the update to 1.11.2.
