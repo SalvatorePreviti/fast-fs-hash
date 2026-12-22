@@ -625,6 +625,7 @@ namespace fast_fs_hash {
     bool asksBranch = false;  // an include hangs on the branch checked out
     bool branchInTables = false;  // that was looked for in reftables
     bool own = false;  // an include hangs on what this reader alone has: its spelling of a folder, its work tree
+    bool partial = false;  // the environment's entries set no value, as git refuses one of them (bareRefused)
     std::vector<GitIncludePattern> missed;  // `gitdir:` ones no spelling of this reader's meets: another's may
 
     /** Whether git opens a repository of this `version`, as the latest git known here does: false for an extension not
@@ -1704,6 +1705,9 @@ namespace fast_fs_hash {
       // others
       GitConfig unused;
       git_read_env_(env, env.config.bareRefused ? unused : config, reads, scope);
+      if (scope.entries != nullptr) {
+        scope.entries->partial = env.config.bareRefused;
+      }
     }
   }
 

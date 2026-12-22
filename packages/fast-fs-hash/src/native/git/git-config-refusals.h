@@ -72,6 +72,9 @@ namespace fast_fs_hash {
     NONE = 0,
     IGNORES = 1 << 0,  // which files are ignored
     NAMES = 1 << 1,  // which names are the same
+    SPARSE = 1 << 2,  // which files a sparse checkout leaves out
+    OBJECTS = 1 << 3,  // which objects are read, and how deep
+    ATTRIBUTES = 1 << 4,  // the attributes and line ends of a file
   };
   constexpr GitDecides operator|(GitDecides one, GitDecides other) noexcept {
     return static_cast<GitDecides>(static_cast<uint16_t>(one) | static_cast<uint16_t>(other));
@@ -277,7 +280,16 @@ namespace fast_fs_hash {
   inline constexpr GitDecidingKeys GIT_DECIDING_KEYS[] = {
     {"core.", "excludesfile", GitDecides::IGNORES},
     {"core.", "ignorecase precomposeunicode", GitDecides::NAMES},
+    {"core.", "sparsecheckout sparsecheckoutcone", GitDecides::SPARSE},
+    {"sparse.", "expectfilesoutsideofpatterns", GitDecides::SPARSE},
+    {"core.", "commitgraph usereplacerefs maxtreedepth", GitDecides::OBJECTS},
+    {"core.", "attributesfile autocrlf", GitDecides::ATTRIBUTES},
+    {"attr.", "tree", GitDecides::ATTRIBUTES},
   };
+
+  /** What a list of the index's files, or of those beside them, rests on. */
+  inline constexpr GitDecides GIT_DECIDES_FILES =
+    GitDecides::NAMES | GitDecides::SPARSE | GitDecides::OBJECTS | GitDecides::ATTRIBUTES;
 
   /** Cuts the first word off `words`, up to one of `ends`. */
   constexpr std::string_view git_cut_word_(std::string_view & words, std::string_view ends = " ") noexcept {

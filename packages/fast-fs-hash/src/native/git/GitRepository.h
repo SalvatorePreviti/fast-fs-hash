@@ -118,7 +118,9 @@ namespace fast_fs_hash {
 
     /** Whether an answer that rests on the keys that decide `needs` is told, of the whole config's read: git opens the
      *  repository and takes their values, whatever it refuses in others. */
-    bool opens(GitDecides needs) const noexcept { return this->placed_() && !this->entries.refusals.untold(needs); }
+    bool opens(GitDecides needs) const noexcept {
+      return this->placed_() && !this->entries.partial && !this->entries.refusals.untold(needs);
+    }
 
     /** The folder of the refs all work trees share. */
     const std::string & refsFolder() const noexcept { return this->refs ? *this->refs : this->place->refs; }
@@ -309,9 +311,10 @@ namespace fast_fs_hash {
 
     /** open() for an answer git gives by the whole config or not at all: null too where git fails on it or only git can
      *  tell. */
-    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files, uint16_t command, uint64_t since) {
+    template <typename Asked>
+    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files, Asked asked, uint64_t since) {
       std::shared_ptr<const GitSettings> settings = this->open(files, since);
-      return settings != nullptr && settings->opens(command) ? settings : nullptr;
+      return settings != nullptr && settings->opens(asked) ? settings : nullptr;
     }
 
     /** openWhole() for a command that goes to the work tree's top first, from outside it: the settings git reads there
@@ -1206,10 +1209,11 @@ namespace fast_fs_hash {
       programs(std::move(programEnv)) {}
 
     std::shared_ptr<const GitSettings> open(GitConfigFiles files) { return this->state_->open(files, this->since); }
-    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files, uint16_t command = 0) {
-      return this->state_->openWhole(files, command, this->since);
+    /** `asked`, here and below: the command, or what the answer rests on (GitDecides). */
+    template <typename Asked = uint16_t>
+    std::shared_ptr<const GitSettings> openWhole(GitConfigFiles files, Asked asked = {}) {
+      return this->state_->openWhole(files, asked, this->since);
     }
-    /** `asked`: the command, or what the answer rests on (GitDecides). */
     template <typename Asked>
     std::shared_ptr<const GitSettings> openTree(GitConfigFiles files, Asked asked) {
       return this->state_->openTree(files, asked, this->since);
