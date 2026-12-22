@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
 import { GitCases } from "./_git-cases";
 import { text, treesIn } from "./_git-trees";
+import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-headings");
 
@@ -74,6 +75,10 @@ const LANGUAGES: Record<string, Rule> = {
     heads: ["/ {", "\t/{ // a", "a: b@1 {", "&a {", "  _a", "a (b)"],
     not: ["a;", "a = <1> {", "/a {", "/dts-v1/;", "#a", "& a {", "};", "/ { a;", "1a {"],
   },
+  elixir: {
+    heads: ["def f do", "  defp f", "defmodule A do", "defmacro a", "defprotocol A", "defimpl A", 'test "a" do'],
+    not: ["def", "defmacrop a", "defstruct a", "defguard a", "x def f", "describe a"],
+  },
   golang: {
     heads: [
       "func f() {",
@@ -90,6 +95,14 @@ const LANGUAGES: Record<string, Rule> = {
   html: {
     heads: ["<h1>A</h1>", '  <H6 class="a">A', "<h2\t>"],
     not: ["<h7>A", "<h0>", "<h1", "<h1 a", "<h1-a>", "<p><h1>A", "</h1>", "<hr>", "<h12>"],
+  },
+  ini: {
+    heads: [
+      ["[a] ; b", "[a]"],
+      ["  [a b]c]", "  [a b]"],
+      ["\t[[]", "\t[[]"],
+    ],
+    not: ["[]", "[a", "a = [b]", ";[a]"],
   },
   java: {
     heads: [
@@ -120,6 +133,10 @@ const LANGUAGES: Record<string, Rule> = {
       "class",
       "1a b(",
     ],
+  },
+  kotlin: {
+    heads: ["fun f()", "  private suspend fun f() = 1", "data class A(", "fun ", "interface A"],
+    not: ["fun", "@A fun f()", "val a = 1", "object A", "funs a", "aB fun f()"],
   },
   markdown: {
     heads: ["# A", ["   ###### A ##  ", "   ###### A ##"], ["## ", "##"], "#\tA"],
@@ -177,6 +194,10 @@ const LANGUAGES: Record<string, Rule> = {
     heads: ["def f():", "  async  def f():", "def ", "class\tA:"],
     not: ["def", "async class A:", "asyncdef f", "classA", "x def f", "\vdef f", "@def f"],
   },
+  r: {
+    heads: ["f <- function(a) {", "  a.b1=functions", "_a<-  function"],
+    not: ["f <<- function(a)", "1f <- function(a)", "f <- 1", "f(function", ".a <- function(", "f == function"],
+  },
   ruby: {
     heads: ["def f", "  class A < B", "module A", "class "],
     not: ["def", "classA", "private def f", "attr :a", "modules a"],
@@ -210,7 +231,27 @@ const LANGUAGES: Record<string, Rule> = {
       "default fn f",
     ],
   },
+  swift: {
+    heads: [
+      "func f()",
+      "  @a @b(c d) private static func f<T>()",
+      "init?(",
+      "deinit {",
+      "subscript<T>(",
+      "final class A",
+      "extension A",
+      "protocol A",
+      "struct A",
+      "enum A",
+      "actor A",
+      "@a() init!",
+    ],
+    not: ["func", "init{", "private(set) func f", "@a(b(c)) func f", "@a.b func f", "@ func f", "aB func f", "var a"],
+  },
 };
+
+/** The release of git 2 that has the languages of late, by its notes. */
+const SINCE = new Map(Object.entries({ ini: 50, r: 51, swift: 56 }));
 
 /** `lines`, each with a line that changes after it: a hunk a line. */
 const FROM = (lines: readonly string[]): string => text(lines.flatMap((line) => [line, "}"]));
@@ -225,6 +266,7 @@ const headingsOf = (file: GitDiffFile | undefined) => file?.hunks.map((hunk) => 
 
 describe("the heading of a hunk where the file's diff attribute names a language", () => {
   const names = Object.keys(LANGUAGES);
+  const known = names.filter((name) => gitIs(SINCE.get(name) ?? 0));
   let dir = "";
   let files = new Map<string, GitDiffFile>();
   let options = { from: "", to: "", context: 0 };
@@ -245,8 +287,9 @@ describe("the heading of a hunk where the file's diff attribute names a language
     expect(headingsOf(files.get(name))).toEqual([...shown, ...not.map(() => shown.at(-1))]);
   });
 
-  it("is git's", async () => {
-    expect(await cases.expectDiff(dir, { ...options, format: "patch" })).not.toBeNull();
+  it("is git's, of each language it knows", async () => {
+    await cases.expectDiff(dir, { ...options, folders: known, format: "patch" });
+    expect(cases.repository(dir).diffSync({ ...options, folders: names, format: "patch" })).not.toBeNull();
   });
 });
 
@@ -268,10 +311,11 @@ describe("the heading of a hunk by a language's rule", () => {
   const utf8 = (line: string): string => Buffer.from(line).toString("latin1");
   const LONG = "x".repeat(77);
 
-  it("is the line without its CR, cut at 80 bytes and before a character cut in two", async () => {
+  it("is the line without its CR, cut at 80 bytes and before a character cut in two, and may be of nothing", async () => {
     const options = changeOf({
       cpp: ["a: \r", "int f()\r", "a:\r"],
       css: ["a", "b;\r"],
+      ini: ["[a]", "\t".repeat(81) + "[b]", "[" + "b".repeat(90) + "]"],
       markdown: ["# " + LONG + "xy", "# " + LONG + utf8("é"), utf8("# é ")],
       perl: ["sub f {\r", "sub g {\r\r"],
     });
@@ -279,10 +323,12 @@ describe("the heading of a hunk by a language's rule", () => {
     expect(found!.files.map(headingsOf)).toEqual([
       ["", "int f()", "int f()"],
       ["a", "a"],
+      ["[a]", "", "[" + "b".repeat(79)],
       ["# " + LONG + "x", "# " + LONG, "# é"],
       ["sub f {", "sub f {"],
     ]);
-    await cases.expectDiff(dir, { ...options, format: "patch" });
+    const known = ["cpp", "css", "markdown", "perl", ...(gitIs(50) ? ["ini"] : [])];
+    await cases.expectDiff(dir, { ...options, folders: known, format: "patch" });
   });
 
   it("is null, until one is nearer, where git's depends on its locale: a byte that is no UTF-8, a letter past ASCII", async () => {

@@ -226,6 +226,11 @@ namespace fast_fs_hash {
       return line.is(Line::FIRST);
     }
 
+    inline bool elixir(Line & line) noexcept {
+      line.indent();
+      return line.key("def defimpl defmacro defmodule defp defprotocol test");
+    }
+
     /** A type's heading ends with its last `struct` or `interface`, and the `{` after it. */
     inline bool golang(Line & line) noexcept {
       line.indent();
@@ -244,6 +249,13 @@ namespace fast_fs_hash {
     inline bool html(Line & line) noexcept {
       line.indent();
       return (line.word("<h") || line.word("<H")) && line.wordOf("1 2 3 4 5 6", Line::BLANK, ">") && line.has('>');
+    }
+
+    /** A section's name in its brackets, with the blanks before them. */
+    inline bool ini(Line & line) noexcept {
+      const bool found = line.skip(Line::BLANK) && line.group('[', "]");
+      line.end = line.at;
+      return found;
     }
 
     /** A type, or a name after a type or a modifier with a `(` and no `;`; a word that only starts as a statement's
@@ -274,6 +286,16 @@ namespace fast_fs_hash {
           return false;
         }
       }
+      return false;
+    }
+
+    inline bool kotlin(Line & line) noexcept {
+      line.indent();
+      do {
+        if (line.key("class fun interface")) {
+          return true;
+        }
+      } while (line.take(Line::LOWER) && line.take(Line::BLANK));
       return false;
     }
 
@@ -342,6 +364,13 @@ namespace fast_fs_hash {
       return line.key("async") ? line.key("def") : line.key("class def");
     }
 
+    inline bool r(Line & line) noexcept {
+      line.indent();
+      return line.is(Line::FIRST, "[]\\^`") && line.word(line.rest().substr(0, 1)) && line.skip(Line::NAME, ".") &&
+        line.skip(Line::BLANK) && (line.word("<-") || line.word("=")) && line.skip(Line::BLANK) &&
+        line.word("function");
+    }
+
     inline bool ruby(Line & line) noexcept {
       line.indent();
       return line.key("class def module");
@@ -362,6 +391,20 @@ namespace fast_fs_hash {
       return line.wordOf("enum fn impl macro_rules! mod struct trait union", Line::BLANK, "<") && !line.has(';');
     }
 
+    inline bool swift(Line & line) noexcept {
+      line.indent();
+      while (line.word("@")) {
+        if (!line.name()) return false;
+        line.group('(', ")(", 0);
+        if (!line.take(Line::BLANK)) return false;
+      }
+      do {
+        if (line.wordOf("actor class deinit enum extension func init protocol struct subscript", Line::BLANK, "(<!?")) {
+          return true;
+        }
+      } while (line.take(Line::LOWER) && line.take(Line::BLANK));
+      return false;
+    }
   }  // namespace git_headings
 
   /** The values of `diff` that name a language git finds a hunk's heading for by a rule of its own. */
@@ -378,14 +421,14 @@ namespace fast_fs_hash {
     {"csharp", git_headings::csharp},
     {"css", git_headings::css},
     {"dts", git_headings::dts},
-    {"elixir"},
+    {"elixir", git_headings::elixir},
     {"fortran"},
     {"fountain"},
     {"golang", git_headings::golang},
     {"html", git_headings::html},
-    {"ini"},
+    {"ini", git_headings::ini},
     {"java", git_headings::java},
-    {"kotlin"},
+    {"kotlin", git_headings::kotlin},
     {"markdown", git_headings::markdown},
     {"matlab"},
     {"objc"},
@@ -393,11 +436,11 @@ namespace fast_fs_hash {
     {"perl", git_headings::perl},
     {"php", git_headings::php},
     {"python", git_headings::python},
-    {"r"},
+    {"r", git_headings::r},
     {"ruby", git_headings::ruby},
     {"rust", git_headings::rust},
     {"scheme"},
-    {"swift"},
+    {"swift", git_headings::swift},
     {"tex"},
   };
 

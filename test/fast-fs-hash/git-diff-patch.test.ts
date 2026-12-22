@@ -8,7 +8,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { FORMATS, GitCases, INDEX } from "./_git-cases";
 import type { Tree } from "./_git-trees";
 import { changed, indented, link, program, submodule, text, treesIn } from "./_git-trees";
-import { gitIs } from "./_git-version";
 
 const cases = new GitCases("git-diff-patch");
 
@@ -342,17 +341,12 @@ describe("a patch by the config and the attributes", () => {
   const LANGUAGES = {
     ada: "  procedure Run is",
     bibtex: "@article{run",
-    elixir: "  def run do",
     fortran: "  subroutine run",
     fountain: ".RUN",
-    ini: "[run]",
-    kotlin: "  fun run() {",
     matlab: "  function run",
     objc: "- (void)run",
     pascal: "  TRun = class",
-    r: "  run <- function() {",
     scheme: "(define (run)",
-    swift: "  func run() {",
     tex: "\\section{Run}",
   };
 
@@ -363,12 +357,9 @@ describe("a patch by the config and the attributes", () => {
       ...Object.fromEntries(Object.entries(LANGUAGES).map(([name, line]) => [name, text(["base", line]) + end])),
     });
     const options = { ...staged(files(late[0]), files(late[1])), format: "patch" } as const;
-    // the release notes of git 2.50, 2.51 and 2.56
-    const since = new Map(Object.entries({ ini: 50, r: 51, swift: 56 }));
-    const known = Object.entries(LANGUAGES).filter(([name]) => gitIs(since.get(name) ?? 0));
-    const patch = await cases.diff(dir, { ...options, folders: known.map(([name]) => name) });
+    const patch = await cases.diff(dir, options);
     const heads = headsOf(patch!).map((line) => line.split(" @@ ")[1]?.trim());
-    expect(heads).toEqual(known.map(([, line]) => line.trim()));
+    expect(heads).toEqual(Object.values(LANGUAGES).map((line) => line.trim()));
     const repository = cases.repository(dir);
     const patches = names.map((name) => repository.diffSync({ ...options, folders: [name] }));
     expect(patches).toEqual(names.map(() => null));
