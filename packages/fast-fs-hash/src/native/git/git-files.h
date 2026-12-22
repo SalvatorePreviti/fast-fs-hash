@@ -307,8 +307,16 @@ namespace fast_fs_hash {
   /** The index's copy of the file `name`, from the top, into `text` when READ. */
   using GitInIndex = std::function<GitIndexCopy(const std::string & name, std::string & text)>;
 
-  /** How many files git_read_ was asked for, in the process: a kept answer asks for none (gitReadsForTests). */
-  inline std::atomic<uint64_t> git_reads_{0};
+  /** How often git_read_ was called, by thread, 64 at most apart, for gitReadsForTests. */
+  struct alignas(128) GitReadCount {
+    std::atomic<uint64_t> reads{0};
+  };
+  inline GitReadCount git_read_counts_[64];
+  inline void git_count_read_() noexcept {
+    static std::atomic<size_t> threads{0};
+    thread_local GitReadCount & own = git_read_counts_[threads.fetch_add(1, std::memory_order_relaxed) % 64];
+    own.reads.fetch_add(1, std::memory_order_relaxed);
+  }
 
   /** A regular file's bytes into `out`, its stamp into `stamp` when given (the file as opened). `noFollow`: git reads a
    *  tree's `.gitignore` only when it is a regular file. POSIX, given `folderFd`: `path` is relative to that folder. */
@@ -319,7 +327,7 @@ namespace fast_fs_hash {
     GitFileStamp * stamp = nullptr,
     [[maybe_unused]] int folderFd = -1
   ) {
-    git_reads_.fetch_add(1, std::memory_order_relaxed);
+    git_count_read_();
     out.clear();
 #ifdef _WIN32
     const GitFileStamp s = git_stamp_(path, noFollow, !noFollow);

@@ -632,6 +632,19 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
   });
 });
 
+it.skipIf(WINDOWS || process.getuid?.() === 0)("reads an included config file again until it opens", async () => {
+  const dir = repo();
+  put(`${dir}/ign`, "*.x\n");
+  put(`${dir}/inc`, `[core]\n\texcludesFile = ${dir}/ign\n`);
+  git(dir, "config", "include.path", `${dir}/inc`);
+  chmodSync(`${dir}/inc`, 0);
+  await sleep(50); // past the file system's tick, within which a file read is read again
+  const w = await watching({ paths: [dir], backend: "poll" });
+  expect(w.isIgnored(`${dir}/a.x`)).toBe(false);
+  chmodSync(`${dir}/inc`, 0o644); // its stamp but for the ctime, which a root check leaves out
+  await expect.poll(() => w.isIgnored(`${dir}/a.x`)).toBe(true);
+});
+
 describe("the memory a Watcher tells JS of", () => {
   setFlagsFromString("--expose-gc");
   const collectGarbage: () => void = runInNewContext("gc");

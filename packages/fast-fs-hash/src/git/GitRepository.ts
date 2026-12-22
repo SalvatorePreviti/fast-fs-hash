@@ -403,9 +403,10 @@ function diffSide(to: GitDiffOptions["to"] | null): number {
  *   and {@link diff} answer whatever value is refused, but where an object is replaced, unless it is the last of a key
  *   the answer rests on, or any of `diff.orderFile`: as each method needs them, the keys of ignored files, of names
  *   (`core.ignoreCase`), of objects, of attributes and line ends, of a sparse checkout, of what a stat tells
- *   (`core.fileMode`), and of renames and submodules. `diff` takes those of all its kinds, whatever it compares, with
- *   `diff.autoRefreshIndex`, `core.hooksPath` where a revision walks (`HEAD~1`), `diff.algorithm` and
- *   `diff.*.binary` for the formats that count lines, and `diff.indentHeuristic` for `"hunks"`. A
+ *   (`core.fileMode`), and, for `changes` alone, of renames, of untracked files and of `diff.ignoreSubmodules`. `diff`
+ *   takes the others whatever it compares, with `diff.submodule`, `diff.autoRefreshIndex`, `core.hooksPath` where a
+ *   revision walks (`HEAD~1`), `diff.algorithm` and `diff.*.binary` for the formats that count lines, and
+ *   `diff.indentHeuristic` for `"hunks"`. A
  *   `filter.*` git refuses counts where git reads it: for `status`, `changes` and `diff`, at the first file whose
  *   content must tell, under that filter or not. A `core.bigFileThreshold` git refuses counts where git reads it: for
  *   `status`, `changes` and `diff`, where git hashes a file of the work tree (one racy, or whose stat changed for

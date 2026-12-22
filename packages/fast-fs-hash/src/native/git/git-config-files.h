@@ -959,7 +959,7 @@ namespace fast_fs_hash {
 
   /** The branch HEAD leads to, born or not; empty: detached, another ref or a broken one. By loose refs a watcher goes
    *  no further than HEAD, the one file it reads. Where the format is not told, HEAD's file tells reftables and the ids
-   *  are taken for SHA-1's: the one that then reads otherwise asks again (GitRepository::read_). */
+   *  are taken for SHA-1's: the one that then reads otherwise asks again (GitRepositoryState::read_). */
   inline std::string git_head_branch_(GitReads & reads, const GitConfigScope & scope) {
     const bool known = scope.start != nullptr && scope.start->refs;
     GitConfigStart::Refs refs =
@@ -1557,23 +1557,6 @@ namespace fast_fs_hash {
     return commonDir.empty();
   }
 
-  /** The folders a repository's names lead to where another file or variable gives them: a link on their way turned
-   *  leads to others, by the same names. Of a name not asked, no stamp. */
-  struct GitDirsFound {
-    GitFileStamp gitDir;
-    GitFileStamp commonDir;
-
-    bool operator==(const GitDirsFound &) const = default;
-
-    /** Asks `reads` for them; `named`: a file names `gitDir`, whose own entry was not asked. */
-    static GitDirsFound of(GitReads & reads, bool named, const std::string & gitDir, const std::string & commonDir) {
-      return {
-        .gitDir = named ? reads.entry(gitDir) : GitFileStamp(),
-        .commonDir = git_common_above_(commonDir, gitDir) ? GitFileStamp() : reads.entry(commonDir),
-      };
-    }
-  };
-
   /** The git directory and common directory of the work tree `top`; `.git` is the first asked of `reads`.
    *  `oversized`: set where the .git file is too large for git, before the commondir is read. */
   inline void git_top_dirs_(
@@ -1710,7 +1693,6 @@ namespace fast_fs_hash {
         // git_read_configs_ reads every URL, the files' and these, then all again
         scope.wantsUrls = scope.wantsUrls || apart.wantsUrls;
         entries.failed = entries.failed || unlisted.failed;
-        entries.unread = entries.unread || unlisted.unread;
         entries.entersApart = entries.entersApart || unlisted.entersApart;
         entries.asksBranch = entries.asksBranch || unlisted.asksBranch;
         entries.branchInTables = entries.branchInTables || unlisted.branchInTables;

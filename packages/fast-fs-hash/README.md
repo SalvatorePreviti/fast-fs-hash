@@ -754,7 +754,7 @@ There is no answer where
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
   `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `changes` and `diff` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
-  may. `diff` takes the keys of all its kinds, whatever it compares.
+  may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
 
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the
 environment's entries alone, so what is wrong with the user's goes unseen there: a value git refuses in the user's, the

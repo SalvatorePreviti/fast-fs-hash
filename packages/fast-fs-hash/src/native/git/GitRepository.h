@@ -63,14 +63,17 @@ namespace fast_fs_hash {
     bool named = false;  // GIT_WORK_TREE names the top: the config has no say
     std::string real;  // gitDir with its links followed, where finding it told so; else empty
     GitFileStamp found;  // of the .git at top or of GIT_DIR: a link turned leads to another git directory
-    GitDirsFound led;
+    // Which folders the names in a file or GIT_COMMON_DIR led to: the same names through a link turned lead to others
+    GitFileStamp ledGitDir;
+    GitFileStamp ledCommonDir;
     GitReads reads;
 
     /** Whether the config read for `other` is this place's. */
     bool same(const GitPlace & other) const {
       return static_cast<const GitDirs &>(*this) == other && this->root == other.root && this->top == other.top &&
         this->gone == other.gone && this->dotGit == other.dotGit && this->treeless == other.treeless &&
-        this->named == other.named && this->found == other.found && this->led == other.led;
+        this->named == other.named && this->found == other.found && this->ledGitDir == other.ledGitDir &&
+        this->ledCommonDir == other.ledCommonDir;
     }
   };
 
@@ -110,7 +113,7 @@ namespace fast_fs_hash {
       record(std::move(read)), config(this->record->values), entries(this->record->entries) {}
 
     /** Whether the config was read and leads to refs git knows. One whose refs alone are unknown is kept all the same
-     *  (GitRepository::kept_): its files tell when to read it again. */
+     *  (GitRepositoryState::kept_): its files tell when to read it again. */
     bool parsed() const noexcept { return !this->entries.failed && !this->storageUnknown; }
 
     /** Whether git opens the repository, and `command` (GIT_LOG and the like) takes its config, as far as this read
@@ -1057,7 +1060,15 @@ namespace fast_fs_hash {
         this->settle_(place, formatAt);
       }
       const bool named = !place.treeless && !place.found.folder();
-      place.led = GitDirsFound::of(place.reads, named, place.gitDir, place.commonDir);
+      if (named) {  // no question: another folder's HEAD is another file, which at_ asked for
+        place.ledGitDir = git_entry_stamp_(place.gitDir);
+      }
+      if (!git_common_above_(
+            place.commonDir, place.gitDir
+          )) {  // asked by its real path alone, and that for the variable
+        place.ledCommonDir =
+          this->env.commonDir ? git_entry_stamp_(place.commonDir) : place.reads.entry(place.commonDir);
+      }
       return held;
     }
 

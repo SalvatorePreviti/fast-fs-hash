@@ -575,9 +575,13 @@ namespace fast_fs_hash {
     return Napi::Number::New(info.Env(), static_cast<double>(total));
   }
 
-  /** () → the files read for git's answers in this process so far: tests tell by it what a kept answer reads. */
+  /** () → the small files read whole (git_read_) in this process so far, by every thread: what a kept answer reads. */
   static Napi::Value bindGitReadsForTests(const Napi::CallbackInfo & info) {
-    return Napi::Number::New(info.Env(), static_cast<double>(git_reads_.load(std::memory_order_relaxed)));
+    uint64_t reads = 0;
+    for (const GitReadCount & count : git_read_counts_) {
+      reads += count.reads.load(std::memory_order_relaxed);
+    }
+    return Napi::Number::New(info.Env(), static_cast<double>(reads));
   }
 
   static void git_repository_exports(Napi::Object & exports) {

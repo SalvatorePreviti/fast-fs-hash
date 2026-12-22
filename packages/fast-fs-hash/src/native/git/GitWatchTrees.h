@@ -824,7 +824,12 @@ namespace fast_fs_hash {
       auto place = std::make_shared<GitReads>();
       std::string gitDir;
       git_top_dirs_(top.top, *place, gitDir, top.commonDir);
-      GitDirsFound::of(*place, gitDir != watch_child_path(top.top, ".git"), gitDir, top.commonDir);
+      // Which folders the names lead to, a link on their way turned: a commondir's own stamp tells it of gitDir's
+      if (top.commonDir == gitDir && gitDir != watch_child_path(top.top, ".git")) {
+        place->entry(gitDir);
+      } else if (!git_common_above_(top.commonDir, gitDir)) {
+        place->entry(top.commonDir);
+      }
       top.place = std::move(place);
       const GitConfigStart start{.workTree = [&top](GitReads & asked) {
         return asked.real(top.top);
