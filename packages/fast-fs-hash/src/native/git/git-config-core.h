@@ -78,7 +78,9 @@ namespace fast_fs_hash {
    *  read; null for `-`, git's own input. */
   inline GitConfigList git_config_named_(const std::string & root, const std::string & named) {
     std::string text;
-    const bool none = named == "-" || git_read_(git_path_from_(root, named), text) == GitFileRead::LARGE;
+    const std::string path = git_path_from_(root, named);
+    const GitFileRead got = named == "-" ? GitFileRead::LARGE : git_read_(path, text);
+    const bool none = got == GitFileRead::LARGE || (git_read_broke_(got) && !git_null_device_(got, path));
     return none ? nullptr : git_config_list_(text, false);
   }
 
