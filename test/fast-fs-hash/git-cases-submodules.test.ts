@@ -15,11 +15,15 @@ afterAll(() => cases.clean());
 
 const remove = (path: string) => rmSync(path, { recursive: true, force: true });
 const fifo = (path: string, mode = "644") => execFileSync("mkfifo", ["-m", mode, path]);
+/** The objects in one pack, no folder for each. */
+const FETCH = ["-c", "fetch.unpackLimit=1", "fetch", "-q"];
 const commitIn = (dir: string) => cases.git(dir, "commit", "-q", "--allow-empty", "-am", "x");
 
 /** A repository whose submodules, one per name, are each at a commit of their own of the file `f`. */
 function withSubmodules(names: readonly string[], ...format: string[]): string {
   const one = cases.repo({ f: "1\n" }, ...format);
+  // Empty, and git goes without them: each state of a copy is looked at folder by folder
+  ["info", "objects/info", "refs/tags"].forEach((name) => remove(`${one}/.git/${name}`));
   const dir = cases.init(...format);
   cases.puts(dir, { a: "1\n" });
   for (const name of names) {
@@ -28,6 +32,9 @@ function withSubmodules(names: readonly string[], ...format: string[]): string {
   cases.commit(dir);
   return dir;
 }
+
+/** {@link withSubmodules} of one, `s`, for the rows that only read it, or make their own of a copy. */
+const withOne = () => cases.shared("with s", () => withSubmodules(["s"]));
 
 /** The submodule at `path` made a repository of no commit, its files kept. */
 function unborn(path: string, ...format: string[]): void {
@@ -40,6 +47,14 @@ function conflict(dir: string, name: string, stages: readonly (readonly [mode: s
   const lines = stages.map((stage, i) => (stage ? `${stage[0]} ${stage[1]} ${i + 1}\t${name}\n` : ""));
   cases.gitIn(dir, `0 ${"0".repeat(40)}\t${name}\n${lines.join("")}`, "update-index", "--index-info");
 }
+
+/** Writes the config of `dir`, a copy, as it is now with `more` at its end. */
+function configOf(dir: string): (more: string) => void {
+  const own = readFileSync(`${dir}/.git/config`, "utf8");
+  return (more) => writeFileSync(`${dir}/.git/config`, own + more);
+}
+
+const ignoring = (value: string) => `[diff]\n\tignoreSubmodules = ${value}\n`;
 
 async function expectDiffs(dir: string, formats: readonly GitDiffFormat[] = ["raw", "numstat", "hunks"]) {
   const says: (string | null)[] = [];
@@ -77,27 +92,32 @@ describe("GitRepository: a submodule's own entry", () => {
       "in/unborn-staged": "modified",
       unchecked: "clean",
     };
-    const dir = withSubmodules(Object.keys(states), ...format);
-    cases.git(dir, "update-index", "--assume-unchanged", "unchecked");
-    commitIn(`${dir}/in/moved`);
-    commitIn(`${dir}/unchecked`);
-    cases.puts(dir, { "in/dirty/f": "2\n", "in/new/n": "1\n", "in/moved/f": "2\n" });
-    for (const name of ["emptied", "file", "gone", "plain/.git"]) {
-      remove(`${dir}/in/${name}`);
-    }
-    mkdirSync(`${dir}/in/emptied`);
-    cases.puts(dir, { "in/file": "1\n" });
-    for (const name of ["unborn", "unborn-new", "unborn-staged"]) {
-      unborn(`${dir}/in/${name}`, ...format);
-    }
-    remove(`${dir}/in/unborn/f`);
-    cases.git(`${dir}/in/unborn-staged`, "add", "f");
+    const dir = cases.kept(() => {
+      const dir = withSubmodules(Object.keys(states), ...format);
+      cases.git(dir, "update-index", "--assume-unchanged", "unchecked");
+      commitIn(`${dir}/in/moved`);
+      commitIn(`${dir}/unchecked`);
+      cases.puts(dir, { "in/dirty/f": "2\n", "in/new/n": "1\n", "in/moved/f": "2\n" });
+      for (const name of ["emptied", "file", "gone", "plain/.git"]) {
+        remove(`${dir}/in/${name}`);
+      }
+      mkdirSync(`${dir}/in/emptied`);
+      cases.puts(dir, { "in/file": "1\n" });
+      for (const name of ["unborn", "unborn-new", "unborn-staged"]) {
+        unborn(`${dir}/in/${name}`, ...format);
+      }
+      remove(`${dir}/in/unborn/f`);
+      cases.git(`${dir}/in/unborn-staged`, "add", "f");
+      return dir;
+    });
 
     await cases.expectStates(dir, states);
     // Named as a folder, `x/`, a submodule is the same entry
     const slashed = Object.keys(states).map((name) => `${name}/`);
     const named = ["diff", "--ignore-submodules=none", "--name-status", "--"];
-    expect(cases.git(dir, ...named, ...slashed)).toBe(cases.git(dir, ...named));
+    const listed = await cases.ask(dir, named); // not by git(), which may write to the index of each submodule
+    expect(listed?.toString()).toContain("in/dirty");
+    expect(await cases.ask(dir, [...named, ...slashed])).toEqual(listed);
     const paths = slashed.map((name) => `${dir}/${name}`);
     expect(cases.repository(dir).statusSync(paths)).toEqual(Object.values(states));
     expect(await cases.expectChanges(dir)).toEqual([
@@ -151,25 +171,30 @@ describe("GitRepository: a submodule's own entry", () => {
       "T\0s",
     ],
   ])("has no answer where a link is in its place and git looks inside: %s", async (_, change, entries, listed) => {
-    const dir = withSubmodules(["s"]);
-    change(dir);
-    remove(`${dir}/s`);
-    symlinkSync("a", `${dir}/s`);
+    const made = cases.next(withOne(), (dir) => {
+      change(dir);
+      remove(`${dir}/s`);
+      symlinkSync("a", `${dir}/s`);
+    });
+    const dir = cases.copied(made);
+    const configure = configOf(dir);
     for (const [ignore, left] of Object.entries(entries)) {
-      cases.git(dir, "config", "diff.ignoreSubmodules", ignore);
-      expect(await cases.expectChanges(dir), ignore).toEqual(left ?? []);
+      configure(ignoring(ignore));
+      expect(await cases.keepAnswers(() => cases.expectChanges(dir)), ignore).toEqual(left ?? []);
       expect(cases.repository(dir).changesSync() === null, ignore).toBe(left === null);
     }
-    expect(await expectDiffs(dir)).toEqual([expect.stringContaining(listed!), expect.stringContaining("\ts\0"), null]);
+    expect(await cases.keepAnswers(() => expectDiffs(dir))).toEqual([
+      expect.stringContaining(listed!),
+      expect.stringContaining("\ts\0"),
+      null,
+    ]);
   });
 
   it.skipIf(isWindows)("is not checked out where its .git is neither a file nor a folder", async () => {
-    const dir = cases.kept(() => {
-      const dir = withSubmodules(["s"]);
+    const dir = cases.next(withOne(), (dir) => {
       remove(`${dir}/s/.git`);
       fifo(`${dir}/s/.git`);
       cases.puts(dir, { "s/f": "2\n" });
-      return dir;
     });
     await cases.expectStates(dir, { s: "clean" });
     expect(await cases.expectChanges(dir)).toEqual([]);
@@ -188,63 +213,76 @@ describe("GitRepository: a submodule's own entry", () => {
       },
     ],
   ])("has git fail, unmerged, by our side's alone: %s", async (what, change) => {
-    const dir = withSubmodules(["s"]);
-    const stage = ["160000", cases.git(`${dir}/s`, "rev-parse", "HEAD")] as const;
+    const stage = ["160000", cases.git(`${withOne()}/s`, "rev-parse", "HEAD")] as const;
+    let dir = cases.next(withOne(), (dir) => conflict(dir, "s", [stage, stage, stage]));
     const listed = async () => {
       const entries = await cases.expectChanges(dir, ["s"]);
       return cases.repository(dir).changesSync({ folders: ["s"] }) && entries;
     };
-    conflict(dir, "s", [stage, stage, stage]);
     expect(await listed()).toEqual(["UU s"]);
     await cases.expectStates(dir, { s: "unmerged" });
-    change(dir);
+    dir = cases.next(dir, change);
     expect(await listed()).toBeNull();
     const failed = !what.startsWith("a .gitmodules"); // which git diff, told what to ignore, does not read
     expect(await cases.states(dir, ["s"])).toEqual(failed ? null : ["unmerged"]);
     expect(cases.repository(dir).statusSync([`${dir}/s`])).toEqual([failed ? "unknown" : "unmerged"]);
-    conflict(dir, "s", [stage, null, stage]);
+    dir = cases.next(dir, (dir) => conflict(dir, "s", [stage, null, stage]));
     expect(await listed()).toEqual(["DU s"]);
     await cases.expectStates(dir, { s: "unmerged" });
   });
 
   it.each([true, false])("is one kind of a name unmerged that is a file too, core.ignoreCase %s", async (fold) => {
-    const top = cases.repo({ a: "1\n" });
-    const file = ["100644", cases.git(top, "rev-parse", "HEAD:a")] as const;
-    const link = ["160000", cases.git(top, "rev-parse", "HEAD")] as const;
-    const dir = cases.repo({ a: "1\n" });
-    cases.git(dir, "config", "core.ignoreCase", String(fold));
-    for (const stages of [
-      [file, file, link],
-      [file, link, file],
-      [link, file, file],
-      [null, link, file],
-    ]) {
+    const {
+      dir: made,
+      stages,
+      file,
+    } = cases.shared("unmerged beside what is there", () => {
+      const dir = cases.repo({ a: "1\n" });
+      const file = cases.git(dir, "rev-parse", "HEAD:a");
+      const [ours, link] = [["100644", file] as const, ["160000", cases.git(dir, "rev-parse", "HEAD")] as const];
+      const stages = [
+        [ours, ours, link],
+        [ours, link, ours],
+        [link, ours, ours],
+        [null, link, ours],
+      ];
+      for (const [i, each] of stages.entries()) {
+        conflict(dir, "s", each); // in place of the one before
+        cpSync(`${dir}/.git/index`, `${dir}/.git/index-${i}`);
+      }
+      cases.puts(`${dir}-there`, { file: "1\n", "folder/f": "1\n", "repository/f": "1\n" });
+      cases.git(`${dir}-there/repository`, "init", "-q");
+      cases.commit(`${dir}-there/repository`);
+      return { dir, stages, file };
+    });
+    const dir = cases.copied(made);
+    configOf(dir)(`[core]\n\tignoreCase = ${fold}\n`);
+    for (const [i, each] of stages.entries()) {
+      writeFileSync(`${dir}/.git/index`, readFileSync(`${dir}/.git/index-${i}`));
       for (const there of ["file", "folder", "repository"]) {
-        conflict(dir, "s", stages); // in place of the one before
-        rmSync(`${dir}/s`, { recursive: true, force: true });
-        cases.puts(dir, there === "file" ? { s: "1\n" } : { "s/f": "1\n" });
-        if (there === "repository") {
-          cases.git(`${dir}/s`, "init", "-q");
-          cases.commit(`${dir}/s`);
-        }
+        renameSync(`${dir}-there/${there}`, `${dir}/s`);
         // Where it folds case git goes by the last stage: a folder is a file's, entered, or a submodule's
-        const entered = fold && there === "folder" && stages[2] === file;
-        const entries = [stages[0] ? "UU s" : "AA s", ...(entered ? ["?? s/f"] : [])];
-        expect(await cases.expectChanges(dir), there).toEqual(entries);
-        await cases.expectUntracked(dir);
+        const entered = fold && there === "folder" && each[2]![1] === file;
+        const entries = [each[0] ? "UU s" : "AA s", ...(entered ? ["?? s/f"] : [])];
+        await cases.keepAnswers(async () => {
+          expect(await cases.expectChanges(dir), there).toEqual(entries);
+          await cases.expectUntracked(dir);
+        });
+        renameSync(`${dir}/s`, `${dir}-there/${there}`);
       }
     }
   });
 
   it("has the line a change inside it makes of its commit, its hunk unless git lists the commits", async () => {
-    const dir = withSubmodules(["s"]);
-    cases.puts(dir, { "s/f": "2\n" });
+    let dir = cases.next(withOne(), (dir) => cases.puts(dir, { "s/f": "2\n" }));
     expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0@@ -1 +1 @@\n");
     const id = cases.git(`${dir}/s`, "rev-parse", "HEAD");
     const lines = `@@ -1 +1 @@\n-Subproject commit ${id}\n+Subproject commit ${id}-dirty\n`;
     const patch = `diff --git a/s b/s\n--- a/s\n+++ b/s\n${lines}`;
     expect(await cases.expectDiff(dir, { format: "patch" })).toBe(patch);
-    cases.git(dir, "config", "diff.submodule", "log");
+    dir = cases.next(dir, (dir) => {
+      cases.git(dir, "config", "diff.submodule", "log");
+    });
     expect(await cases.expectDiff(dir, { format: "hunks" })).toBe("M\0s\0");
     expect(await cases.expectDiff(dir, { format: "patch" })).toBe(patch);
   });
@@ -252,60 +290,71 @@ describe("GitRepository: a submodule's own entry", () => {
   it.runIf(gitIs(56))(
     "is compared by its own refs, whatever GIT_REFERENCE_BACKEND names for a git started in it",
     async () => {
-      const dir = withSubmodules(["clean", "dirty", "moved"]);
-      const other = cases.repo({ f: "other\n" });
-      cases.puts(dir, { "dirty/f": "2\n" });
-      commitIn(`${dir}/moved`);
-      cases.git(dir, "fetch", "-q", other, "main");
-      const folders = ["", "://", `://${dir}/.git`, `://${other}/.git`];
-      for (const [i, folder] of [...folders, ...folders].entries()) {
-        if (i === folders.length) {
-          for (const name of ["clean", "dirty", "moved"]) {
-            cases.git(`${dir}/${name}`, "fetch", "-q", dir, "main"); // now a git there finds the commit of that HEAD
-            cases.git(`${dir}/${name}`, "fetch", "-q", other, "main");
-          }
+      const names = ["clean", "dirty", "moved"];
+      const apart = cases.kept(() => {
+        const dir = withSubmodules(names);
+        const other = cases.repo({ f: "other\n" });
+        cases.puts(dir, { "dirty/f": "2\n" });
+        commitIn(`${dir}/moved`);
+        cases.git(dir, ...FETCH, other, "main");
+        return { dir, other };
+      });
+      const fetched = cases.next(apart, ({ dir, other }) => {
+        for (const name of names) {
+          cases.git(`${dir}/${name}`, ...FETCH, dir, "main"); // now a git there finds the commit of that HEAD
+          cases.git(`${dir}/${name}`, ...FETCH, other, "main");
         }
-        const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files${folder}` };
+      });
+      for (const { dir, other } of [cases.copied(apart), cases.copied(fetched)]) {
+        const configure = configOf(dir);
+        const paths = names.map((name) => `${dir}/${name}`);
+        // Each config with every folder: git's answers in a state of the copy are kept at once
         for (const ignore of [undefined, "none", "dirty", "all"]) {
-          if (ignore !== undefined) {
-            cases.git(dir, "config", "diff.ignoreSubmodules", ignore);
-          }
-          for (const format of ["raw", "numstat"] as const) {
-            await cases.expectDiff(dir, { format }, { env });
-          }
-          const changes = await cases.expectChanges(dir, undefined, { env });
-          if (ignore === "dirty") {
-            const within = changes.filter((change) => change[1] !== " "); // against what is checked out there
-            expect(within, folder).toEqual([expect.stringMatching(/^.M moved$/)]);
-          }
+          configure(ignore === undefined ? "" : ignoring(ignore));
+          await cases.keepAnswers(async () => {
+            for (const folder of ["", "://", `://${dir}/.git`, `://${other}/.git`]) {
+              const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files${folder}` };
+              for (const format of ["raw", "numstat"] as const) {
+                await cases.expectDiff(dir, { format }, { env });
+              }
+              const changes = await cases.expectChanges(dir, undefined, { env });
+              if (ignore === "dirty") {
+                const within = changes.filter((change) => change[1] !== " "); // against what is checked out there
+                expect(within, folder).toEqual([expect.stringMatching(/^.M moved$/)]);
+              }
+              if (ignore === undefined) {
+                const states = await Promise.all(
+                  names.map(async (name) => {
+                    const args = ["diff", "--ignore-submodules=none", "--name-only", "--", name];
+                    const said = await cases.ask(dir, args, env);
+                    return said && (said.length === 0 ? "clean" : "modified");
+                  }),
+                );
+                const ours = cases.repository(dir, env).statusSync(paths);
+                expect(ours, folder).toEqual(states.map((state) => state ?? "unknown"));
+              }
+            }
+          });
         }
-        cases.git(dir, "config", "--unset", "diff.ignoreSubmodules");
-        const states = await Promise.all(
-          ["clean", "dirty", "moved"].map(async (name) => {
-            const said = await cases.ask(dir, ["diff", "--ignore-submodules=none", "--name-only", "--", name], env);
-            return said && (said.length === 0 ? "clean" : "modified");
-          }),
-        );
-        const paths = ["clean", "dirty", "moved"].map((name) => `${dir}/${name}`);
-        expect(cases.repository(dir, env).statusSync(paths), folder).toEqual(states.map((state) => state ?? "unknown"));
       }
     },
   );
 
   it("is told by its commit alone where git does not look inside, and not at all where that fails, throwing GitRepositoryDamagedError for an index of its own that does not parse", async () => {
-    const dir = withSubmodules(["s"]);
+    const dir = cases.copied(cases.next(withOne(), (dir) => void commitIn(`${dir}/s`)));
+    const configure = configOf(dir);
     const config = readFileSync(`${dir}/s/.git/config`, "utf8");
     const index = readFileSync(`${dir}/s/.git/index`);
-    commitIn(`${dir}/s`);
+    const states = () => cases.keepAnswers(() => cases.states(dir, ["s"]));
     const status = (): GitFileStatus => cases.repository(dir).statusSync([`${dir}/s`])[0]!;
 
     // an index of its own that does not parse: git tells by the commit alone for two formats, and fails for the third,
     // where our answer is that the repository is damaged
     writeFileSync(`${dir}/s/.git/index`, "no index");
-    const raw = await cases.diff(dir, { format: "raw" });
+    const raw = await cases.keepAnswers(() => cases.diff(dir, { format: "raw" }));
     expect(raw).toEqual(expect.stringContaining("M\0s"));
-    expect(await cases.diff(dir, { format: "numstat" })).toBe("1\t1\ts\0");
-    expect(await cases.diff(dir, { format: "hunks" })).toBeNull();
+    expect(await cases.keepAnswers(() => cases.diff(dir, { format: "numstat" }))).toBe("1\t1\ts\0");
+    expect(await cases.keepAnswers(() => cases.diff(dir, { format: "hunks" }))).toBeNull();
     expect(() => cases.repository(dir).diffSync({ format: "hunks" })).toThrow(
       expect.objectContaining({
         code: "EDAMAGED",
@@ -320,31 +369,29 @@ describe("GitRepository: a submodule's own entry", () => {
     expect(cases.repository(dir).diffSync({ format: "numstat" })?.toString()).toBe("1\t1\ts\0");
     expect(status()).toBe("modified");
     expect(() => cases.repository(dir).changesSync()).toThrow(GitRepositoryDamagedError);
-    cases.git(dir, "config", "diff.ignoreSubmodules", "dirty");
-    expect(await cases.expectChanges(dir)).toEqual([" M s"]);
+    configure(ignoring("dirty"));
+    expect(await cases.keepAnswers(() => cases.expectChanges(dir))).toEqual([" M s"]);
 
     writeFileSync(`${dir}/s/.git/index`, index);
     writeFileSync(`${dir}/s/.git/config`, `${config}<<<\n`);
-    expect(await expectDiffs(dir)).toEqual([null, null, null]);
-    expect([await cases.states(dir, ["s"]), status()]).toEqual([null, "unknown"]);
+    expect(await cases.keepAnswers(() => expectDiffs(dir))).toEqual([null, null, null]);
+    expect([await states(), status()]).toEqual([null, "unknown"]);
 
     for (const leftover of ["gitdir: ../none\n", "text\n", ""]) {
       remove(`${dir}/s/.git`);
       writeFileSync(`${dir}/s/.git`, leftover);
-      expect(await expectDiffs(dir)).toEqual([null, null, null]);
-      expect([await cases.states(dir, ["s"]), status()]).toEqual([null, "unknown"]);
-      expect(await cases.expectChanges(dir)).toEqual([]);
+      expect(await cases.keepAnswers(() => expectDiffs(dir))).toEqual([null, null, null]);
+      expect([await states(), status()]).toEqual([null, "unknown"]);
+      expect(await cases.keepAnswers(() => cases.expectChanges(dir))).toEqual([]);
       expect(cases.repository(dir).changesSync()?.toString()).toBe("");
-      cases.git(dir, "config", "diff.ignoreSubmodules", "untracked");
-      await cases.expectChanges(dir);
+      configure(ignoring("untracked"));
+      await cases.keepAnswers(() => cases.expectChanges(dir));
       expect(cases.repository(dir).changesSync()).toBeNull();
-      cases.git(dir, "config", "diff.ignoreSubmodules", "dirty");
+      configure(ignoring("dirty"));
     }
   });
 
   it("is what is there now where git add -N put it in the index", async () => {
-    const dir = withSubmodules([]);
-    const one = cases.repo({ f: "1\n" });
     const states: Record<string, GitFileStatus> = {
       badgit: "added",
       dirty: "added",
@@ -353,26 +400,35 @@ describe("GitRepository: a submodule's own entry", () => {
       same: "added",
       ...(isWindows ? {} : { pipe: "added" as const }),
     };
-    for (const name of Object.keys(states)) {
-      cpSync(one, `${dir}/${name}`, { recursive: true });
-    }
-    cases.git(dir, "add", "-N", ...Object.keys(states));
-    cases.puts(dir, { "dirty/f": "2\n" });
-    remove(`${dir}/badgit/.git`);
-    cases.puts(dir, { "badgit/.git": "text\n" });
-    for (const name of ["file", "gone", "pipe"]) {
-      remove(`${dir}/${name}`);
-    }
-    cases.puts(dir, { file: "1\n" });
+    const added = cases.kept(() => {
+      const dir = withSubmodules([]);
+      const one = cases.repo({ f: "1\n" });
+      for (const name of Object.keys(states)) {
+        cpSync(one, `${dir}/${name}`, { recursive: true });
+      }
+      cases.git(dir, "add", "-N", ...Object.keys(states));
+      cases.puts(dir, { "dirty/f": "2\n" });
+      remove(`${dir}/badgit/.git`);
+      cases.puts(dir, { "badgit/.git": "text\n" });
+      for (const name of ["file", "gone", "pipe"]) {
+        remove(`${dir}/${name}`);
+      }
+      cases.puts(dir, { file: "1\n" });
+      return dir;
+    });
+    const dir = cases.copied(added);
     if (!isWindows) {
-      fifo(`${dir}/pipe`);
+      fifo(`${dir}/pipe`); // no copy may have one
     }
-    await cases.expectStates(dir, states);
     const entries = [" A badgit", " A dirty", " A file", " D gone", ...(isWindows ? [] : [" A pipe"]), " A same"];
-    expect(await cases.expectChanges(dir)).toEqual(entries);
-    await cases.expectDiff(dir, { format: "raw" });
-    cases.git(dir, "config", "diff.ignoreSubmodules", "all");
-    expect(await cases.expectChanges(dir)).toEqual([" A file", ...(isWindows ? [] : [" A pipe"])]);
+    await cases.keepAnswers(async () => {
+      await cases.expectStates(dir, states);
+      expect(await cases.expectChanges(dir)).toEqual(entries);
+      await cases.expectDiff(dir, { format: "raw" });
+    });
+    configOf(dir)(ignoring("all"));
+    const left = await cases.keepAnswers(() => cases.expectChanges(dir));
+    expect(left).toEqual([" A file", ...(isWindows ? [] : [" A pipe"])]);
   });
 
   it("is compared with its first stage where it is unmerged", async () => {
@@ -424,38 +480,42 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
   const NAMES = ["clean", "dirty", "file", "gone", "moved", "new", "outer", "staged", "unborn"];
   const MODULES = NAMES.map((name) => `[submodule "${name}"]\n\tpath = ${name}\n`).join("");
   const ALL = [" M dirty", " T file", " D gone", " M moved", " M new", " M outer", "M  staged", " M unborn"];
-  let dir: string;
-  let config: string;
+  let dir: string; // for each row to write its files in
+  let configure: (more: string) => void;
 
   const ignore = (value: string) => NAMES.map((name) => `[submodule "${name}"]\n\tignore = ${value}\n`).join("");
 
   /** git's entries with these files, .gitmodules' own left out; null where it fails. */
   const listed = async (own: string, modules: string | null, env?: Record<string, string>) => {
-    writeFileSync(`${dir}/.git/config`, config + own);
+    configure(own);
     remove(`${dir}/.gitmodules`);
     if (modules !== null) {
       writeFileSync(`${dir}/.gitmodules`, modules);
     }
     const asked = { env: { ...cases.env, ...env } };
-    const entries = await cases.expectChanges(dir, undefined, asked);
+    const entries = await cases.keepAnswers(() => cases.expectChanges(dir, undefined, asked));
     const ours = cases.repository(dir, asked.env).changesSync({ untracked: "all" });
     return ours && entries.filter((entry) => !entry.endsWith(".gitmodules"));
   };
 
   beforeAll(() => {
-    dir = withSubmodules(NAMES);
-    cpSync(`${dir}/clean`, `${dir}/outer/in`, { recursive: true });
-    cases.commit(`${dir}/outer`);
-    cases.puts(dir, { ".gitmodules": MODULES });
-    cases.commit(dir);
-    commitIn(`${dir}/moved`);
-    commitIn(`${dir}/staged`);
-    cases.git(dir, "add", "staged");
-    remove(`${dir}/file`);
-    remove(`${dir}/gone`);
-    cases.puts(dir, { "dirty/f": "2\n", "new/n": "1\n", "outer/in/n": "1\n", file: "1\n" });
-    unborn(`${dir}/unborn`);
-    config = readFileSync(`${dir}/.git/config`, "utf8");
+    const made = cases.shared("passed over", () => {
+      const dir = withSubmodules(NAMES);
+      cpSync(`${dir}/clean`, `${dir}/outer/in`, { recursive: true });
+      cases.commit(`${dir}/outer`);
+      cases.puts(dir, { ".gitmodules": MODULES });
+      cases.commit(dir);
+      commitIn(`${dir}/moved`);
+      commitIn(`${dir}/staged`);
+      cases.git(dir, "add", "staged");
+      remove(`${dir}/file`);
+      remove(`${dir}/gone`);
+      cases.puts(dir, { "dirty/f": "2\n", "new/n": "1\n", "outer/in/n": "1\n", file: "1\n" });
+      unborn(`${dir}/unborn`);
+      return dir;
+    });
+    dir = cases.copied(made);
+    configure = configOf(dir);
   });
 
   it.each([
@@ -502,27 +562,35 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
     const all = "[diff]\n\tignoreSubmodules = all\n";
     expect(await listed(all, MODULES)).toEqual(["M  staged"]);
     const alone = cases.repository(dir).changesSync();
-    writeFileSync(`${dir}/.git/config`, config + all.replace("all", "x") + all);
-    expect(await cases.ask(dir, ["status", "--porcelain"])).toBeNull();
+    configure(all.replace("all", "x") + all);
+    expect(await cases.keepAnswers(() => cases.ask(dir, ["status", "--porcelain"]))).toBeNull();
     expect(cases.repository(dir).changesSync()).toEqual(alone);
   });
 
   it("fails as git on diff.ignoreSubmodules with no submodule, and on .gitmodules only with one asked", async () => {
-    const none = cases.repo({ a: "1\n", "in/b": "1\n", ".gitmodules": "<<<\n" });
-    cases.puts(none, { a: "2\n" });
+    const none = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n", "in/b": "1\n", ".gitmodules": "<<<\n" });
+      cases.puts(dir, { a: "2\n" });
+      return dir;
+    });
     expect(await cases.expectChanges(none)).toEqual([" M a"]);
-    cases.git(none, "config", "diff.ignoreSubmodules", "x");
-    await cases.expectChanges(none);
-    expect(cases.repository(none).changesSync()).toBeNull();
+    const refused = cases.next(none, (dir) => {
+      cases.git(dir, "config", "diff.ignoreSubmodules", "x");
+    });
+    await cases.expectChanges(refused);
+    expect(cases.repository(refused).changesSync()).toBeNull();
 
-    const one = withSubmodules(["s", "in/t"]);
-    cases.puts(one, { ".gitmodules": "<<<\n" });
+    let one = cases.kept(() => {
+      const dir = withSubmodules(["s", "in/t"]);
+      cases.puts(dir, { ".gitmodules": "<<<\n" });
+      return dir;
+    });
     for (const folders of [["a"], ["s"], ["in"], ["a", "in/t"]]) {
       await cases.expectChanges(one, folders);
     }
-    remove(`${one}/s/.git`);
+    one = cases.next(one, (dir) => remove(`${dir}/s/.git`));
     await cases.expectChanges(one, ["s"]);
-    remove(`${one}/s`);
+    one = cases.next(one, (dir) => remove(`${dir}/s`));
     await cases.expectChanges(one, ["s"]);
     expect(cases.repository(one).changesSync({ folders: ["s"] })).toBeNull();
   });
@@ -574,16 +642,42 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
   });
 
   it("reads .gitmodules in the index, else in HEAD, where none is on disk, and none in conflict", async () => {
-    const top = withSubmodules(["s"]);
-    cases.puts(top, { "s/f": "2\n" });
-    const said = async () => (await cases.expectChanges(top)).includes(" M s");
-    const put = (text: string) => {
-      cases.puts(top, { ".gitmodules": text });
-      cases.git(top, "add", ".gitmodules");
-    };
     const named = '[submodule "s"]\n\tpath = s\n';
+    const bads = ["<<<\n", "\turl\n"].map((bad) => `${named}\tignore = all\n${bad}\tignore = none\n`);
+    const made = cases.nextOf(withOne(), (dir) => {
+      cases.puts(dir, { "s/f": "2\n" });
+      /** Keeps the index as it is now beside it. */
+      const keep = (name: string) => cpSync(`${dir}/.git/index`, `${dir}/.git/index-${name}`);
+      const put = (name: string, text: string) => {
+        cases.puts(dir, { ".gitmodules": text });
+        cases.git(dir, "add", ".gitmodules");
+        keep(name);
+      };
+      put("all", `${named}\tignore = all\n`);
+      cases.git(dir, "update-index", "--force-remove", ".gitmodules");
+      keep("none");
+      put("dirty", `${named}\tignore = dirty\n`);
+      cases.git(dir, "commit", "-qm", "m");
+      const later = cases.git(dir, "rev-parse", "HEAD");
+      cases.git(dir, "rm", "-qf", ".gitmodules");
+      keep("removed");
+      bads.forEach((text, i) => put(`bad${i}`, text));
+      put("refused", `${named}\tupdate = x\n`);
+      put("all-later", `${named}\tignore = all\n`);
+      const stage = ["100644", cases.git(dir, "rev-parse", ":.gitmodules")] as const;
+      conflict(dir, ".gitmodules", [null, stage, stage]);
+      keep("conflict");
+      remove(`${dir}/.gitmodules`);
+      cases.git(dir, "update-ref", "refs/heads/main", "HEAD~1");
+      return { dir, later };
+    });
+    const top = cases.copied(made.dir);
     const path = `${top}/.gitmodules`;
-    put(`${named}\tignore = all\n`);
+    const take = (index: string) => writeFileSync(`${top}/.git/index`, readFileSync(`${top}/.git/index-${index}`));
+    const changes = (folders?: readonly string[]) => cases.keepAnswers(() => cases.expectChanges(top, folders));
+    const said = async () => (await changes()).includes(" M s");
+    take("all");
+    cases.puts(top, { ".gitmodules": `${named}\tignore = all\n` });
     expect(await said()).toBe(false);
     remove(path);
     expect(await said()).toBe(false); // the index's
@@ -601,29 +695,23 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
       remove(path);
     }
 
-    cases.git(top, "update-index", "--force-remove", ".gitmodules");
+    take("none");
     expect(await said()).toBe(true);
-    put(`${named}\tignore = dirty\n`);
-    cases.git(top, "commit", "-qm", "m");
-    cases.git(top, "rm", "-qf", ".gitmodules");
+    take("removed");
+    writeFileSync(`${top}/.git/refs/heads/main`, `${made.later}\n`);
     expect(await said()).toBe(false); // HEAD's
-    expect(await cases.expectChanges(top, ["s"])).toEqual([]);
+    expect(await changes(["s"])).toEqual([]);
 
     // What comes before a line git refuses counts, where it is no file's
-    for (const bad of ["<<<\n", "\turl\n"]) {
-      put(`${named}\tignore = all\n${bad}\tignore = none\n`);
-      remove(path);
+    for (const i of bads.keys()) {
+      take(`bad${i}`);
       expect(await said()).toBe(false);
     }
-    put(`${named}\tupdate = x\n`);
-    remove(path);
-    await cases.expectChanges(top);
+    take("refused");
+    await changes();
     expect(cases.repository(top).changesSync()).toBeNull();
 
-    put(`${named}\tignore = all\n`);
-    const stage = ["100644", cases.git(top, "rev-parse", ":.gitmodules")] as const;
-    remove(path);
-    conflict(top, ".gitmodules", [null, stage, stage]);
+    take("conflict");
     expect(await said()).toBe(true);
     cases.puts(top, { ".gitmodules": `${named}\tignore = all\n` });
     expect(await said()).toBe(true);
@@ -632,10 +720,10 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
   it.skipIf(!gitIs(45))(
     "takes a boolean status.showUntrackedFiles, in the submodule and in the work tree",
     async () => {
-      const top = withSubmodules(["s"]);
+      const top = cases.copied(withOne());
       cases.puts(top, { "s/new": "1\n", new: "1\n" });
-      const own = readFileSync(`${top}/.git/config`, "utf8");
-      const inner = readFileSync(`${top}/s/.git/config`, "utf8");
+      const [outer, inner] = [configOf(top), configOf(`${top}/s`)];
+      const changes = () => cases.keepAnswers(() => cases.expectChanges(top));
       for (const [value, shown] of [
         [" = true", true],
         [" = 2", true],
@@ -649,14 +737,12 @@ describe("GitRepository.changes: what git passes over of a submodule", () => {
         [" = x", null],
       ] as const) {
         const text = `[status]\n\tshowUntrackedFiles${value}\n`;
-        writeFileSync(`${top}/s/.git/config`, inner + text);
-        expect(await cases.expectChanges(top), value).toEqual(
-          shown === null ? [] : [...(shown ? [" M s"] : []), "?? new"],
-        );
-        writeFileSync(`${top}/s/.git/config`, inner);
-        writeFileSync(`${top}/.git/config`, own + text);
-        expect(await cases.expectChanges(top), value).toEqual(shown === null ? [] : [" M s", "?? new"]);
-        writeFileSync(`${top}/.git/config`, own);
+        inner(text);
+        expect(await changes(), value).toEqual(shown === null ? [] : [...(shown ? [" M s"] : []), "?? new"]);
+        inner("");
+        outer(text);
+        expect(await changes(), value).toEqual(shown === null ? [] : [" M s", "?? new"]);
+        outer("");
       }
     },
   );
@@ -720,21 +806,26 @@ describe("GitRepository: what is in a file's place", () => {
   });
 
   it.skipIf(isWindows)("compares a FIFO by its mode, and git diff by nothing in it", async () => {
-    const dir = cases.init();
-    cases.puts(dir, { empty: "", "empty-run": "", file: "1\n", run: "1\n" });
-    execFileSync("chmod", ["755", `${dir}/run`]);
-    symlinkSync("file", `${dir}/link`);
-    cases.commit(dir);
-    cases.puts(dir, { meant: "1\n" });
-    cases.git(dir, "add", "-N", "meant");
-    for (const name of ["empty", "file", "link", "meant"]) {
-      remove(`${dir}/${name}`);
-      fifo(`${dir}/${name}`);
-    }
-    for (const name of ["empty-run", "run"]) {
-      remove(`${dir}/${name}`);
-      fifo(`${dir}/${name}`, "755");
-    }
+    /** One for each state, as no copy may have a FIFO. */
+    const fifos = (fileMode: string): string => {
+      const dir = cases.init();
+      cases.puts(dir, { empty: "", "empty-run": "", file: "1\n", run: "1\n" });
+      execFileSync("chmod", ["755", `${dir}/run`]);
+      symlinkSync("file", `${dir}/link`);
+      cases.commit(dir);
+      cases.puts(dir, { meant: "1\n" });
+      cases.git(dir, "add", "-N", "meant");
+      for (const name of ["empty", "file", "link", "meant"]) {
+        remove(`${dir}/${name}`);
+        fifo(`${dir}/${name}`);
+      }
+      for (const name of ["empty-run", "run"]) {
+        remove(`${dir}/${name}`);
+        fifo(`${dir}/${name}`, "755");
+      }
+      cases.git(dir, "config", "core.fileMode", fileMode);
+      return dir;
+    };
     const states: Record<string, GitFileStatus> = {
       empty: "clean",
       "empty-run": "modified",
@@ -744,7 +835,7 @@ describe("GitRepository: what is in a file's place", () => {
       run: "modified",
     };
     for (const fileMode of ["true", "false"]) {
-      cases.git(dir, "config", "core.fileMode", fileMode);
+      const dir = cases.kept(() => fifos(fileMode));
       await cases.expectStates(dir, states);
       const entries = [" M empty", " M empty-run", " M file", " T link", " A meant", " M run"];
       expect(await cases.expectChanges(dir)).toEqual(entries);
@@ -752,12 +843,16 @@ describe("GitRepository: what is in a file's place", () => {
       expect(raw!.match(/[A-Z]\0[^\0]+/g)).toEqual(["M\0empty-run", "M\0file", "T\0link", "A\0meant", "M\0run"]);
       expect(counts).toBeNull();
     }
-    cases.git(dir, "reset", "-q", "--", "meant");
-    for (const name of ["empty-run", "file", "link", "run"]) {
-      remove(`${dir}/${name}`);
-    }
-    cases.git(dir, "checkout", "-q", "--", "empty-run", "file", "link", "run");
-    expect(await expectDiffs(dir)).toEqual(["", "", ""]); // the empty one alone, which git diff finds nothing in
+    const left = cases.kept(() => {
+      const dir = fifos("false");
+      cases.git(dir, "reset", "-q", "--", "meant");
+      for (const name of ["empty-run", "file", "link", "run"]) {
+        remove(`${dir}/${name}`);
+      }
+      cases.git(dir, "checkout", "-q", "--", "empty-run", "file", "link", "run");
+      return dir;
+    });
+    expect(await expectDiffs(left)).toEqual(["", "", ""]); // the empty one alone, which git diff finds nothing in
   });
 });
 

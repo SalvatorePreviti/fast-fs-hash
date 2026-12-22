@@ -34,60 +34,85 @@ function twoCommits(...init: readonly string[]): { dir: string; one: string; two
   return { dir, one: cases.commit(dir), two: cases.commit(dir) };
 }
 
+/** {@link twoCommits}, in one pack, for the rows that only read it, or make their own of a copy. */
+const made = (init: readonly string[]) =>
+  cases.shared(`two commits ${init.join(" ")}`, () => {
+    const repo = twoCommits(...init);
+    cases.git(repo.dir, "repack", "-adq");
+    return repo;
+  });
+
 const heads = (refs: readonly { name: string }[]) => refs.map((ref) => ref.name.replace("refs/heads/", ""));
 
 describe.each(BOTH_FORMATS)("GitRepository's refs, %s", (_name, init) => {
   const isReftable = init.includes("--ref-format=reftable");
 
   it("follow a ref through its life: made, packed, moved, deleted, a folder's name taken, packed again", async () => {
-    const { dir, one, two } = twoCommits(...init);
-    cases.git(dir, "commit", "-q", "--amend", "--allow-empty", "-m", "other");
+    const { one, two } = made(init);
     const names = ["main", "a", "b", "b/c", "b/d", "e"];
-    const update = (lines: string) => cases.gitIn(dir, lines, "update-ref", "--stdin");
+    let dir = made(init).dir;
+    const change = (by: (dir: string) => void) => {
+      dir = cases.next(dir, by);
+    };
+    const update = (dir: string, lines: string) => cases.gitIn(dir, lines, "update-ref", "--stdin");
     const list = async () => heads(await cases.expectRefs(dir, names, [...PREFIXES, "refs/heads"]));
 
-    update(["a", "b/c", "b/d", "e"].map((name) => `create refs/heads/${name} ${one}\n`).join(""));
+    change((dir) => {
+      cases.git(dir, "commit", "-q", "--amend", "--allow-empty", "-m", "other");
+      update(dir, ["a", "b/c", "b/d", "e"].map((name) => `create refs/heads/${name} ${one}\n`).join(""));
+    });
     expect(await list()).toEqual(["a", "b/c", "b/d", "e", "main"]);
-    cases.git(dir, "pack-refs", "--all");
+    change((dir) => void cases.git(dir, "pack-refs", "--all"));
     expect(await list()).toEqual(["a", "b/c", "b/d", "e", "main"]);
-    update(`update refs/heads/a ${two}\ndelete refs/heads/b/c\n`);
+    change((dir) => void update(dir, `update refs/heads/a ${two}\ndelete refs/heads/b/c\n`));
     expect(await list()).toEqual(["a", "b/d", "e", "main"]);
-    update("delete refs/heads/b/d\n");
-    update(`create refs/heads/b ${two}\n`);
+    change((dir) => {
+      update(dir, "delete refs/heads/b/d\n");
+      update(dir, `create refs/heads/b ${two}\n`);
+    });
     expect(await list()).toEqual(["a", "b", "e", "main"]);
-    cases.git(dir, "pack-refs", "--all", "--prune");
+    change((dir) => void cases.git(dir, "pack-refs", "--all", "--prune"));
     expect(await list()).toEqual(["a", "b", "e", "main"]);
-    update("delete refs/heads/b\n");
-    update(`create refs/heads/b/c ${one}\n`);
+    change((dir) => {
+      update(dir, "delete refs/heads/b\n");
+      update(dir, `create refs/heads/b/c ${one}\n`);
+    });
     expect(await list()).toEqual(["a", "b/c", "e", "main"]);
   });
 
   it("follow symbolic ones: to another, to themselves, to nothing, out of refs/, one deleted beneath", async () => {
-    const { dir, one } = twoCommits(...init);
-    const link = (name: string, to: string) => cases.git(dir, "symbolic-ref", name, to);
-    link("refs/heads/s1", "refs/heads/main");
-    link("refs/heads/s2", "refs/heads/s1");
-    link("refs/heads/self", "refs/heads/self");
-    link("refs/heads/none", "refs/heads/nothing");
-    link("refs/heads/tag", "refs/tags/t");
-    link("refs/remotes/o/HEAD", "refs/remotes/o/main");
-    link("TOP", "refs/heads/main");
-    cases.git(dir, "tag", "-a", "-m", "t", "t", one);
+    const one = made(init).one;
+    let dir = cases.next(made(init).dir, (dir) => {
+      const link = (name: string, to: string) => cases.git(dir, "symbolic-ref", name, to);
+      link("refs/heads/s1", "refs/heads/main");
+      link("refs/heads/s2", "refs/heads/s1");
+      link("refs/heads/self", "refs/heads/self");
+      link("refs/heads/none", "refs/heads/nothing");
+      link("refs/heads/tag", "refs/tags/t");
+      link("refs/remotes/o/HEAD", "refs/remotes/o/main");
+      link("TOP", "refs/heads/main");
+      cases.git(dir, "tag", "-a", "-m", "t", "t", one);
+    });
     const names = ["HEAD", "@", "s1", "s2", "self", "none", "tag", "TOP", "o", "o/HEAD", "t"];
     expect(heads(await cases.expectRefs(dir, names, [...PREFIXES, "refs/heads"]))).toEqual(["main", "s1", "s2", "tag"]);
 
-    cases.git(dir, "update-ref", "refs/remotes/o/main", one);
+    dir = cases.next(dir, (dir) => {
+      cases.git(dir, "update-ref", "refs/remotes/o/main", one);
+    });
     const remotes = await cases.expectRefs(dir, names, ["refs/remotes/o"]);
     expect(remotes).toEqual([
       { name: "refs/remotes/o/HEAD", oid: one, target: "refs/remotes/o/main" },
       { name: "refs/remotes/o/main", oid: one, target: null },
     ]);
-    cases.git(dir, "symbolic-ref", "-d", "refs/heads/s1");
+    dir = cases.next(dir, (dir) => {
+      cases.git(dir, "symbolic-ref", "-d", "refs/heads/s1");
+    });
     expect(heads(await cases.expectRefs(dir, names, ["refs/heads"]))).toEqual(["main", "tag"]);
   });
 
   it("follow HEAD: detached, on a branch not born, on one deleted under it, on a ref that is no branch", async () => {
-    const { dir, two } = twoCommits(...init);
+    const two = made(init).two;
+    let dir = made(init).dir;
     const answers = [];
     for (const args of [
       ["checkout", "-q", "--detach"],
@@ -97,7 +122,9 @@ describe.each(BOTH_FORMATS)("GitRepository's refs, %s", (_name, init) => {
       ["update-ref", "refs/worktree/q", two],
       ["symbolic-ref", "HEAD", "refs/worktree/q"],
     ]) {
-      cases.git(dir, ...args);
+      dir = cases.next(dir, (dir) => {
+        cases.git(dir, ...args);
+      });
       await cases.expectRefs(dir, ["HEAD", "@", "main", "unborn"]);
       answers.push(cases.repository(dir).refsSync(["HEAD"])![0]);
     }
@@ -112,20 +139,25 @@ describe.each(BOTH_FORMATS)("GitRepository's refs, %s", (_name, init) => {
   });
 
   it("find a name that is a ref of every kind in git's order, as each goes", async () => {
-    const { dir, one, two } = twoCommits(...init);
+    const { one, two } = made(init);
     const kinds = ["refs/q", "refs/tags/q", "refs/heads/q", "refs/remotes/q", "refs/remotes/q2/HEAD"];
-    cases.gitIn(dir, kinds.map((name, i) => `create ${name} ${i % 2 ? one : two}\n`).join(""), "update-ref", "--stdin");
+    let dir = cases.next(made(init).dir, (dir) => {
+      const lines = kinds.map((name, i) => `create ${name} ${i % 2 ? one : two}\n`);
+      cases.gitIn(dir, lines.join(""), "update-ref", "--stdin");
+    });
     const found = [];
     for (const name of kinds) {
       await cases.expectRefs(dir, ["q", "q2", "tags/q", "heads/q", "remotes/q", "refs/q"]);
       found.push(cases.repository(dir).refsSync(["q"])![0]?.name ?? null);
-      cases.git(dir, "update-ref", "-d", name);
+      dir = cases.next(dir, (dir) => {
+        cases.git(dir, "update-ref", "-d", name);
+      });
     }
     expect(found).toEqual([...kinds.slice(0, 4), null]);
   });
 
   it("read names that are long, or of every byte a ref may hold", async () => {
-    const { dir, one, two } = twoCommits(...init);
+    const { one, two } = made(init);
     const long = `refs/heads/${`${"d".repeat(120)}/`.repeat(isWindows ? 1 : 3)}${"x".repeat(isWindows ? 20 : 120)}`;
     // What Windows keeps no file of is asked of the reftable alone
     const refused = isWindows && !isReftable ? `"<>|~^:?*[\\./@{` : "~^:?*[\\./@{";
@@ -140,47 +172,52 @@ describe.each(BOTH_FORMATS)("GitRepository's refs, %s", (_name, init) => {
       "refs/heads/ünï",
       "refs/heads/@x",
     ];
-    cases.gitIn(
-      dir,
-      names.map((name, i) => `create ${name}\0${i % 2 ? one : two}\0`).join(""),
-      "update-ref",
-      "--stdin",
-      "-z",
-    );
-    cases.git(dir, "symbolic-ref", "refs/heads/link", long);
+    const loose = cases.next(made(init).dir, (dir) => {
+      const lines = names.map((name, i) => `create ${name}\0${i % 2 ? one : two}\0`);
+      cases.gitIn(dir, lines.join(""), "update-ref", "--stdin", "-z");
+      cases.git(dir, "symbolic-ref", "refs/heads/link", long);
+    });
     const asked = [...names, ...names.map((name) => name.slice("refs/heads/".length)), "link"];
-    expect(await cases.expectRefs(dir, asked)).toHaveLength(9);
-    cases.git(dir, "pack-refs", "--all");
-    expect(await cases.expectRefs(dir, asked)).toHaveLength(9);
+    expect(await cases.expectRefs(loose, asked)).toHaveLength(9);
+    const packed = cases.next(loose, (dir) => {
+      cases.git(dir, "pack-refs", "--all");
+    });
+    expect(await cases.expectRefs(packed, asked)).toHaveLength(9);
   });
 
   it("find a full name below what each of git's rules puts before it, one missing beside it", async () => {
-    const { dir, one, two } = twoCommits(...init);
-    const tree = `${dir}-full`;
-    cases.git(dir, "worktree", "add", "-q", "--detach", tree, two);
+    const { one, two } = made(init);
+    let dir = cases.next(made(init).dir, (dir) => {
+      cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-full`, two);
+    });
     const asked = ["refs/heads/none", "refs/heads/full", "refs/tags/none", "main"];
     for (const ref of ["refs/", "tags/refs/", "heads/refs/", "remotes/refs/"].map((at) => `refs/${at}heads/full`)) {
       for (const full of ref.startsWith("refs/remotes/") ? [ref, `${ref}/HEAD`] : [ref]) {
         const expectFull = async () => {
-          for (const root of [dir, tree]) {
+          for (const root of [dir, `${dir}-full`]) {
             await cases.expectRefs(root, asked);
             const found = cases.repository(root).refsSync(asked)!;
             expect(found.map((own) => own?.name ?? null)).toEqual([null, full, null, "refs/heads/main"]);
           }
         };
-        cases.git(dir, "update-ref", full, one);
+        dir = cases.next(dir, (dir) => {
+          cases.git(dir, "update-ref", full, one);
+        });
         await expectFull();
-        cases.git(dir, "pack-refs", "--all");
+        dir = cases.next(dir, (dir) => {
+          cases.git(dir, "pack-refs", "--all");
+        });
         await expectFull();
-        cases.git(dir, "update-ref", "-d", full);
+        dir = cases.next(dir, (dir) => {
+          cases.git(dir, "update-ref", "-d", full);
+        });
         expect(cases.repository(dir).refsSync(["refs/heads/full"])).toEqual([null]);
       }
     }
   });
 
   it("keep those of each work tree apart, and find them from another by its name", async () => {
-    const { trees, kinds, ids } = cases.kept(() => {
-      const { dir, one, two } = twoCommits(...init);
+    const { trees, kinds, ids } = cases.nextOf(made(init), ({ dir, one, two }) => {
       const trees = [dir, `${dir}-l1`, `${dir}-l2`];
       for (const tree of trees.slice(1)) {
         cases.git(dir, "worktree", "add", "-q", "--detach", tree, one);
@@ -227,8 +264,7 @@ describe("GitRepository's refs where packed-refs is there but does not read", ()
     makers.push(["unreadable (a pin: it failed so before)", (path) => writeFileSync(path, "", { mode: 0 })]);
   }
   it.each(makers)("fails as git wherever a lookup reaches it, %s, and answers where none does", async (_kind, make) => {
-    const { dir, one } = cases.kept(() => {
-      const { dir, one } = twoCommits();
+    const { dir, one } = cases.nextOf(made([]), ({ dir, one }) => {
       cases.git(dir, "pack-refs", "--all");
       cases.git(dir, "update-ref", "refs/heads/loose", one);
       rmSync(`${dir}/.git/packed-refs`);
@@ -252,23 +288,29 @@ describe("GitRepository's refs where packed-refs is there but does not read", ()
 
 describe.runIf(gitIs(45))("GitRepository's refs in a reftable", () => {
   it("read a table for each write, deletions over older ones, and files beside that are none", async () => {
-    const { dir, one, two } = twoCommits("--ref-format=reftable");
+    const { one, two } = made(["--ref-format=reftable"]);
     const writes = Array.from({ length: 24 }, (_, i) => {
       const oid = i % 2 ? one : two;
       const change = i % 3 === 2 ? `delete refs/heads/r${(i - 2) % 12}` : `update refs/heads/r${i % 12} ${oid}`;
       return `start\n${change}\ncommit\n`;
     });
     const env = { ...cases.env, GIT_TEST_REFTABLE_AUTOCOMPACTION: "false" };
-    expect(await cases.ask(dir, ["update-ref", "--stdin"], env, writes.join(""))).not.toBe(null);
-    const tables = readFileSync(`${dir}/.git/reftable/tables.list`, "utf8").split("\n");
+    const { dir, code, tables } = cases.nextOf(made(["--ref-format=reftable"]).dir, (dir) => {
+      const code = cases.askSync(dir, ["update-ref", "--stdin"], env, writes.join("")).code;
+      const tables = readFileSync(`${dir}/.git/reftable/tables.list`, "utf8").split("\n");
+      cases.puts(dir, { ".git/reftable/stray.ref": "junk", ".git/reftable/x.tmp": "junk" });
+      return { dir, code, tables };
+    });
+    expect(code).toBe(0);
     expect(tables.length).toBeGreaterThan(20);
-    cases.puts(dir, { ".git/reftable/stray.ref": "junk", ".git/reftable/x.tmp": "junk" });
 
     const names = Array.from({ length: 13 }, (_, i) => `r${i}`);
     const before = await cases.expectRefs(dir, names, PREFIXES);
-    cases.git(dir, "pack-refs", "--all");
-    expect(await cases.expectRefs(dir, names, PREFIXES)).toEqual(before);
-    expect(heads(await cases.expectRefs(dir, names, ["refs/heads"]))).toEqual([
+    const packed = cases.next(dir, (dir) => {
+      cases.git(dir, "pack-refs", "--all");
+    });
+    expect(await cases.expectRefs(packed, names, PREFIXES)).toEqual(before);
+    expect(heads(await cases.expectRefs(packed, names, ["refs/heads"]))).toEqual([
       "main",
       ...[1, 10, 4, 7].map((i) => `r${i}`),
     ]);
@@ -279,29 +321,35 @@ describe.runIf(gitIs(45))("GitRepository's refs in a reftable", () => {
     ["blocks of 128 bytes, each name whole", ["blockSize=128", "restartInterval=1"], 200],
     ["the largest blocks", ["blockSize=16777215", "restartInterval=65535"], 200],
   ])("read %s", async (_name, options, count) => {
-    const { dir, one, two } = twoCommits("--ref-format=reftable");
-    for (const option of options) {
-      const [key, value] = option.split("=");
-      cases.git(dir, "config", `reftable.${key}`, value!);
-    }
+    const { one, two } = made(["--ref-format=reftable"]);
     const name = (i: number) => `refs/heads/d${i % 7}/b${i}`;
-    const lines = Array.from({ length: count }, (_, i) => `create ${name(i)} ${i % 2 ? one : two}\n`);
-    cases.gitIn(dir, lines.join(""), "update-ref", "--stdin");
-    cases.git(dir, "pack-refs", "--all");
+    const dir = cases.next(made(["--ref-format=reftable"]).dir, (dir) => {
+      for (const option of options) {
+        const [key, value] = option.split("=");
+        cases.git(dir, "config", `reftable.${key}`, value!);
+      }
+      const lines = Array.from({ length: count }, (_, i) => `create ${name(i)} ${i % 2 ? one : two}\n`);
+      cases.gitIn(dir, lines.join(""), "update-ref", "--stdin");
+      cases.git(dir, "pack-refs", "--all");
+    });
 
     const asked = [0, 1, count >> 1, count - 2, count - 1, count].map(name);
     expect(await cases.expectRefs(dir, asked, ["refs/heads/d3", "refs/"])).toHaveLength(count + 1);
   });
 
   it.runIf(gitIs(46))("read a repository whose refs moved from files to a reftable and back", async () => {
-    const { dir, one } = twoCommits("--ref-format=files");
-    cases.git(dir, "tag", "-a", "-m", "t", "t", one);
-    cases.git(dir, "symbolic-ref", "refs/heads/link", "refs/heads/main");
+    let dir = cases.nextOf(made(["--ref-format=files"]), ({ dir, one }) => {
+      cases.git(dir, "tag", "-a", "-m", "t", "t", one);
+      cases.git(dir, "symbolic-ref", "refs/heads/link", "refs/heads/main");
+      return dir;
+    });
     const names = ["HEAD", "main", "t", "link"];
     const before = await cases.expectRefs(dir, names);
     expect(before).toHaveLength(3);
     for (const format of ["reftable", "files"]) {
-      cases.git(dir, "refs", "migrate", `--ref-format=${format}`);
+      dir = cases.next(dir, (dir) => {
+        cases.git(dir, "refs", "migrate", `--ref-format=${format}`);
+      });
       expect(existsSync(`${dir}/.git/reftable`)).toBe(format === "reftable");
       expect(await cases.expectRefs(dir, names)).toEqual(before);
     }
@@ -311,8 +359,18 @@ describe.runIf(gitIs(45))("GitRepository's refs in a reftable", () => {
 describe("GitRepository's refs in files", () => {
   const FILES = FORMATS[0]![1];
 
+  /** {@link made} with a tag `t` and a branch `b` of the first commit, all packed. */
+  const tagged = (init: readonly string[]) =>
+    cases.shared(`tagged ${init.join(" ")}`, () => {
+      const { dir, one, two } = twoCommits(...init);
+      cases.git(dir, "tag", "-a", "-m", "t", "t", one);
+      cases.git(dir, "branch", "b", one);
+      cases.git(dir, "pack-refs", "--all");
+      return { dir, one, two, tag: cases.git(dir, "rev-parse", "t") };
+    });
+
   it("read HEAD however it is written, where git takes it for one", async () => {
-    const { dir, one } = twoCommits(...FILES);
+    const { dir, one } = cases.copied(made(FILES));
     const head = `${dir}/.git/HEAD`;
     const texts = [
       "ref: refs/heads/main",
@@ -331,8 +389,10 @@ describe("GitRepository's refs in files", () => {
     const answers = [];
     for (const text of texts) {
       writeFileSync(head, text);
-      await cases.expectRefs(dir, ["HEAD", "main"], ["refs/heads/main"]);
-      await cases.expectWorktrees(dir);
+      await cases.keepAnswers(async () => {
+        await cases.expectRefs(dir, ["HEAD", "main"], ["refs/heads/main"]);
+        await cases.expectWorktrees(dir);
+      });
       const answer = cases.repository(dir).refsSync(["HEAD"])?.[0];
       answers.push(answer ? (answer.target ?? answer.oid) : null);
     }
@@ -353,22 +413,23 @@ describe("GitRepository's refs in files", () => {
   });
 
   it.skipIf(isWindows)("read a HEAD that is a link, to a branch and to none", async () => {
-    const { dir, two } = twoCommits(...FILES);
+    const { dir, two } = cases.copied(made(FILES));
     for (const [to, oid] of [
       ["refs/heads/main", two],
       ["refs/heads/unborn", null],
     ] as const) {
       rmSync(`${dir}/.git/HEAD`);
       symlinkSync(to, `${dir}/.git/HEAD`);
-      await cases.expectRefs(dir, ["HEAD"]);
-      await cases.expectWorktrees(dir);
+      await cases.keepAnswers(async () => {
+        await cases.expectRefs(dir, ["HEAD"]);
+        await cases.expectWorktrees(dir);
+      });
       expect(cases.repository(dir).refsSync(["HEAD"])).toEqual([{ name: "HEAD", oid, target: to }]);
     }
   });
 
   it("leave out what lies below refs/ and is none: locks, hidden files, bad names, empty folders, beside many", async () => {
-    const { dir, many } = cases.kept(() => {
-      const { dir, one } = twoCommits(...FILES);
+    const { dir, many } = cases.nextOf(made(FILES), ({ dir, one }) => {
       cases.git(dir, "update-ref", "refs/heads/packed", one);
       cases.git(dir, "pack-refs", "--all", "--prune");
       const id = `${one}\n`;
@@ -399,11 +460,11 @@ describe("GitRepository's refs in files", () => {
   });
 
   it.skipIf(!isMac || process.getuid?.() === 0)("list beside an empty folder the user may not read", async () => {
-    const dir = twoCommits(...FILES).dir;
+    const dir = cases.copied(made(FILES)).dir;
     const shut = `${dir}/.git/refs/heads/shut`;
     mkdirSync(shut, { mode: 0 });
     try {
-      const listed = await cases.expectRefs(dir, ["main"]);
+      const listed = await cases.keepAnswers(() => cases.expectRefs(dir, ["main"]));
       expect(listed.map((ref) => ref.name)).toEqual(["refs/heads/main"]);
     } finally {
       chmodSync(shut, 0o755);
@@ -411,7 +472,7 @@ describe("GitRepository's refs in files", () => {
   });
 
   it.skipIf(!MOUNTS)("are read of a volume mounted on an empty folder below refs/", async () => {
-    const { dir, one } = twoCommits(...FILES);
+    const { dir, one } = cases.copied(made(FILES));
     const at = `${dir}/.git/refs/heads/volume`;
     mkdirSync(at);
     const volume = new TestVolume("git-cases-refs-volume");
@@ -420,7 +481,7 @@ describe("GitRepository's refs in files", () => {
       const unmount = volume.mount(at);
       try {
         writeFileSync(`${at}/far`, `${one}\n`);
-        const listed = await cases.expectRefs(dir, ["volume/far"]);
+        const listed = await cases.keepAnswers(() => cases.expectRefs(dir, ["volume/far"]));
         expect(listed.map((ref) => ref.name)).toEqual(["refs/heads/main", "refs/heads/volume/far"]);
       } finally {
         unmount();
@@ -431,9 +492,12 @@ describe("GitRepository's refs in files", () => {
   });
 
   it("read a packed-refs cut at its last line end, with no header, or ids in capitals", async () => {
-    const { dir, one } = twoCommits(...FILES);
-    cases.git(dir, "tag", "-a", "-m", "t", "t", one);
-    cases.git(dir, "pack-refs", "--all");
+    const withTag = cases.nextOf(made(FILES), ({ dir, one }) => {
+      cases.git(dir, "tag", "-a", "-m", "t", "t", one);
+      cases.git(dir, "pack-refs", "--all");
+      return dir;
+    });
+    const dir = cases.copied(withTag);
     const packed = readFileSync(`${dir}/.git/packed-refs`, "utf8");
     const sizes = [];
     for (const text of [
@@ -442,7 +506,7 @@ describe("GitRepository's refs in files", () => {
       packed.replace(/^[0-9a-f]+/gm, (id) => id.toUpperCase()),
     ]) {
       writeFileSync(`${dir}/.git/packed-refs`, text);
-      const listed = await cases.expectRefs(dir, ["t", "main"]);
+      const listed = await cases.keepAnswers(() => cases.expectRefs(dir, ["t", "main"]));
       sizes.push(listed.length);
     }
     expect(sizes).toEqual([0, 2, 2]);
@@ -451,18 +515,16 @@ describe("GitRepository's refs in files", () => {
   it.each([["sha1"], ["sha256"]])(
     "read a packed-refs with a tab or a carriage return after the id, %s",
     async (format) => {
-      const { dir, one, two } = twoCommits(`--object-format=${format}`, ...FILES.slice(1));
-      cases.git(dir, "tag", "-a", "-m", "t", "t", one);
-      const tag = cases.git(dir, "rev-parse", "t");
-      cases.git(dir, "branch", "b", one);
-      cases.git(dir, "pack-refs", "--all");
+      const { dir, one, two, tag } = cases.copied(tagged([`--object-format=${format}`, ...FILES.slice(1)]));
       const packed = readFileSync(`${dir}/.git/packed-refs`, "utf8");
       for (const text of [packed, packed.replace(" sorted", "")]) {
         for (const blank of ["\t", "\r"]) {
           const asked = text.replace(/^([0-9a-f]+) /gm, `$1${blank}`);
           for (const written of [asked, text.replace(`${one} refs/heads/b`, `${one}${blank}refs/heads/b`)]) {
             writeFileSync(`${dir}/.git/packed-refs`, written);
-            const listed = await cases.expectRefs(dir, ["t", "main", "b", "none", "HEAD"], ["refs/tags/", "refs/"]);
+            const listed = await cases.keepAnswers(() =>
+              cases.expectRefs(dir, ["t", "main", "b", "none", "HEAD"], ["refs/tags/", "refs/"]),
+            );
             expect(listed.map((ref) => [ref.name, ref.oid])).toEqual([
               ["refs/heads/b", one],
               ["refs/heads/main", two],
@@ -476,17 +538,19 @@ describe("GitRepository's refs in files", () => {
   );
 
   it("read a packed-refs rewritten while loose ones stay, a tag's commit beside it", async () => {
-    const { dir, one, two } = twoCommits(...FILES);
-    cases.git(dir, "tag", "-a", "-m", "t", "t", one);
-    cases.git(dir, "pack-refs", "--all");
-    cases.git(dir, "update-ref", "refs/tags/light", one);
-    cases.git(dir, "update-ref", "refs/heads/main", one);
+    const { one, two } = made(FILES);
+    const dir = cases.next(made(FILES).dir, (dir) => {
+      cases.git(dir, "tag", "-a", "-m", "t", "t", one);
+      cases.git(dir, "pack-refs", "--all");
+      cases.git(dir, "update-ref", "refs/tags/light", one);
+      cases.git(dir, "update-ref", "refs/heads/main", one);
+    });
     expect(readFileSync(`${dir}/.git/packed-refs`, "utf8")).toContain(`\n^${one}\n`);
     expect(readdirSync(`${dir}/.git/refs/tags`)).toEqual(["light"]);
     const before = await cases.expectRefs(dir, ["t", "light", "main", "HEAD"]);
     expect(before.map((ref) => ref.oid)).not.toContain(two);
-    unlinkSync(`${dir}/.git/refs/heads/main`);
-    expect((await cases.expectRefs(dir, ["t", "light", "main", "HEAD"])).map((ref) => ref.oid)).toContain(two);
+    const without = cases.next(dir, (dir) => unlinkSync(`${dir}/.git/refs/heads/main`));
+    expect((await cases.expectRefs(without, ["t", "light", "main", "HEAD"])).map((ref) => ref.oid)).toContain(two);
   });
 
   it.each([
@@ -496,8 +560,7 @@ describe("GitRepository's refs in files", () => {
   ])(
     "find a full name's ref in a packed-refs out of order that says it is sorted, as git's search does: %s, …",
     async (...names) => {
-      const { dir, one } = cases.kept(() => {
-        const { dir, one } = twoCommits(...FILES);
+      const { dir, one } = cases.nextOf(made(FILES), ({ dir, one }) => {
         const lines = names.map((name) => `${one} ${name}\n`).join("");
         writeFileSync(`${dir}/.git/packed-refs`, `# pack-refs with: peeled fully-peeled sorted \n${lines}`);
         return { dir, one };
@@ -508,7 +571,7 @@ describe("GitRepository's refs in files", () => {
   );
 
   it("answer as git across rewrites of packed-refs in place, a repository kept across", async () => {
-    const { dir, one } = twoCommits(...FILES);
+    const { dir, one } = cases.copied(made(FILES));
     const kept = cases.repository(dir);
     const asked = ["refs/heads/x", "refs/heads/a", "refs/heads/z", "refs/tags/t"];
     const names = ["refs/heads/z", "refs/tags/t", "refs/tags/refs/heads/x", "refs/heads/a", "refs/heads/refs/heads/x"];
@@ -516,17 +579,19 @@ describe("GitRepository's refs in files", () => {
       `# pack-refs with: peeled fully-peeled sorted \n${order.map((name) => `${one} ${name}\n`).join("")}`;
     for (const order of [[...names].sort(), names, [...names].sort(), names]) {
       writeFileSync(`${dir}/.git/packed-refs`, text(order)); // in place, the same size each time
-      await cases.expectRefs(dir, asked, []);
+      await cases.keepAnswers(() => cases.expectRefs(dir, asked, []));
       expect(kept.refsSync(asked), order.join(" ")).toEqual(cases.repository(dir).refsSync(asked));
     }
   });
 
   it("find the refs packed-refs holds outside refs/, first, last or out of order, but for FETCH_HEAD and MERGE_HEAD", async () => {
-    const { dir, one, two } = twoCommits(...FILES);
-    cases.git(dir, "branch", "b");
-    cases.git(dir, "config", "branch.b.remote", ".");
-    cases.git(dir, "config", "branch.b.merge", "refs/heads/main");
-    writeFileSync(`${dir}/.git/refs/x`, `${two}\n`); // refs/x found loose before packed-refs is read
+    const withB = cases.next(made(FILES), ({ dir, two }) => {
+      cases.git(dir, "branch", "b");
+      cases.git(dir, "config", "branch.b.remote", ".");
+      cases.git(dir, "config", "branch.b.merge", "refs/heads/main");
+      writeFileSync(`${dir}/.git/refs/x`, `${two}\n`); // refs/x found loose before packed-refs is read
+    });
+    const { dir, one } = cases.copied(withB);
     const outside = ["A-B", "FETCH_HEAD", "FOO", "FOO/BAR", "FOO_HEAD", "Foo", "HEAD2", "MERGE_HEAD", "ORIG_HEAD"];
     const names = [...outside, "foo", "foo/bar", "main", "refs", "x", "zzz"];
     const asked = [...names, "heads/main", "refs/heads/main", "t"];
@@ -541,14 +606,17 @@ describe("GitRepository's refs in files", () => {
       text("", ["refs/tags/t", "x", "refs/tags/u"]), // no header: not sorted either
     ]) {
       writeFileSync(`${dir}/.git/packed-refs`, packed);
-      await cases.expectRefs(dir, asked, []);
-      await cases.expectRevisions(dir, [...asked, "b@{u}", "b@{u}@{0}"]);
+      await cases.keepAnswers(async () => {
+        await cases.expectRefs(dir, asked, []);
+        await cases.expectRevisions(dir, [...asked, "b@{u}", "b@{u}@{0}"]);
+      });
     }
     writeFileSync(`${dir}/.git/packed-refs`, text(sorted, ["main", "refs/tags/t"]));
     expect(cases.repository(dir).refsSync(["main"])?.[0]?.name).toBe("main"); // before refs/heads/main
     // A difference left (GitRepository's class JSDoc): a file wrongly called sorted, the name neither first nor last.
     writeFileSync(`${dir}/.git/packed-refs`, text(sorted, ["refs/heads/a", "FOO", "refs/tags/t"]));
-    expect(cases.git(dir, "rev-parse", "--verify", "FOO")).toBe(one); // git's search meets it in the middle
+    const found = await cases.keepAnswers(() => cases.ask(dir, ["rev-parse", "--verify", "FOO"]));
+    expect(found?.toString().trimEnd()).toBe(one); // git's search meets it in the middle
     expect(cases.repository(dir).refsSync(["FOO"])).toEqual([null]); // not searched: nothing outside refs/ at the ends
   });
 
@@ -562,8 +630,7 @@ describe("GitRepository's refs in files", () => {
       (id: string) => `# pack-refs with: peeled fully-peeled sorted \n${id} refs/heads/p\nxyz\n`,
     ],
   ])("fail with git on a damaged packed-refs read for the names asked, with %s", async (_name, packed) => {
-    const { dir, two } = cases.kept(() => {
-      const { dir, two } = twoCommits(...FILES);
+    const { dir, two } = cases.nextOf(made(FILES), ({ dir, two }) => {
       writeFileSync(`${dir}/.git/packed-refs`, packed(two));
       return { dir, two };
     });
@@ -591,7 +658,7 @@ describe("GitRepository's refs in files", () => {
     ["a writer that wrote an id", "main"],
     ["a writer that wrote a ref: and more than one window of whitespace", `ref: refs/heads/main${" ".repeat(6000)}`],
   ])("fails a ref whose own file is a FIFO with %s, and lists the others", (_name, text) => {
-    const { dir, two: id } = twoCommits(...FILES);
+    const { dir, two: id } = cases.copied(made(FILES));
     const fifo = `${dir}/.git/refs/heads/f`;
     execFileSync("mkfifo", [fifo]);
     const writer = text === undefined ? undefined : openSync(fifo, "r+"); // held open: a read finds what was written
@@ -614,9 +681,11 @@ describe("GitRepository's refs in files", () => {
 
 describe("ref names in other letters", () => {
   it("are listed and resolved by what the refs folder's file system finds, whatever core.ignoreCase says", async () => {
-    const dir = cases.init();
-    cases.commit(dir);
-    cases.git(dir, "branch", "sub/x");
+    const kept = cases.nextOf(made([]), (was) => {
+      cases.git(was.dir, "branch", "sub/x");
+      return was.dir;
+    });
+    const dir = cases.copied(kept);
     const own = readFileSync(`${dir}/.git/config`, "utf8");
     const sources: Readonly<Record<string, () => GitCases["env"]>> = {
       unset: () => cases.env,
@@ -636,10 +705,11 @@ describe("ref names in other letters", () => {
       const env = set();
       const repository = cases.repository(dir, env);
       for (const prefix of ["refs/heads/Sub/", "refs/heads/MAIN", "refs/heads/sub/", "refs/heads/main"]) {
-        expect(repository.refListSync({ prefix }), `${name}: ${prefix}`).toEqual(await cases.refList(dir, prefix, env));
+        const listed = await cases.keepAnswers(() => cases.refList(dir, prefix, env));
+        expect(repository.refListSync({ prefix }), `${name}: ${prefix}`).toEqual(listed);
       }
       for (const asked of ["refs/heads/MAIN", "Sub/x", "sub/x"]) {
-        const said = await cases.ask(dir, ["rev-parse", "-q", "--verify", asked], env);
+        const said = await cases.keepAnswers(() => cases.ask(dir, ["rev-parse", "-q", "--verify", asked], env));
         expect(repository.resolveSync([asked]), `${name}: ${asked}`).toEqual([said?.toString().trim() || null]);
       }
     }

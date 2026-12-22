@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import {
-  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -69,8 +69,48 @@ const ATTRIBUTES = [
 
 const FORMATS = ["raw", "numstat", "hunks"] as const;
 
-describe("GitRepository and what git converts", () => {
-  const dir = `${cases.dir}/line-ends`;
+type Row = readonly [name: string, onDisk: string | Buffer, indexed: readonly (string | Buffer)[]];
+
+/** What the index holds in the turn `turn` of {@link expectTurns}: each file that has so many texts, with that one. */
+const heldIn = (rows: readonly Row[], turn: number) => rows.filter((row) => row[2].length > turn);
+
+/** A repository with `rows` on disk, and the index of each turn beside its own, with no stat git could trust. */
+function withTurns(attributes: string, rows: readonly Row[]): string {
+  const dir = cases.init();
+  cases.puts(dir, { ".gitattributes": attributes, ...Object.fromEntries(rows) });
+  const texts = [...new Set(rows.flatMap((row) => row[2]))];
+  const ids = cases.blobs(dir, texts);
+  const idOf = new Map(texts.map((text, i) => [text, ids[i]]));
+  for (let turn = 0; heldIn(rows, turn).length > 0; ++turn) {
+    const info = heldIn(rows, turn).map(([name, , indexed]) => `100644 ${idOf.get(indexed[turn]!)}\t${name}\0`);
+    cases.gitIn(dir, info.join(""), "update-index", "-z", "--index-info");
+    renameSync(`${dir}/.git/index`, `${dir}/.git/turn-${turn}`);
+  }
+  return dir;
+}
+
+/** Expects in `dir`, a copy of what {@link withTurns} made of `rows`, git's status, hunks and patch of each turn, and
+ *  its ids of the files once; gives how many are clean and modified, of all turns. */
+async function expectTurns(dir: string, rows: readonly Row[]): Promise<{ clean: number; modified: number }> {
+  const sums = { clean: 0, modified: 0 };
+  for (let turn = 0; heldIn(rows, turn).length > 0; ++turn) {
+    const names = heldIn(rows, turn).map((row) => row[0]);
+    writeFileSync(`${dir}/.git/index`, readFileSync(`${dir}/.git/turn-${turn}`));
+    const { clean, modified } = await cases.keepAnswers(async () => {
+      const counted = await cases.expectSame(dir, names);
+      if (turn === 0) {
+        await cases.expectBlobIds(dir, names);
+      }
+      return counted;
+    });
+    sums.clean += clean;
+    sums.modified += modified;
+  }
+  return sums;
+}
+
+describe("GitRepository and what git converts, by a setting of its line ends", () => {
+  let dir: string;
   const kinds = Object.keys(TEXTS);
   const files = ATTRIBUTES.flatMap((_, i) =>
     kinds.flatMap((kind) => {
@@ -83,11 +123,9 @@ describe("GitRepository and what git converts", () => {
 
   /** Each kind on disk, under each attribute, against the index's; no stat known, so every file is compared. */
   beforeAll(() => {
-    cases.git(cases.dir, "init", "-q", "-b", "main", dir);
+    const attributes = ATTRIBUTES.map((attributes, i) => (attributes ? `a${i}/** ${attributes}\n` : ""));
+    dir = cases.copied(cases.shared("line ends", () => withTurns(attributes.join(""), files)));
     config = readFileSync(`${dir}/.git/config`, "utf8");
-    cases.puts(dir, {
-      ".gitattributes": ATTRIBUTES.map((attributes, i) => (attributes ? `a${i}/** ${attributes}\n` : "")).join(""),
-    });
   });
 
   it.each([
@@ -98,19 +136,16 @@ describe("GitRepository and what git converts", () => {
     ["core.eol crlf", "autocrlf = False\n\teol = CRLF"],
   ])("converts line ends as git: %s", async (_name, setting) => {
     writeFileSync(`${dir}/.git/config`, `${config}[core]\n\tsafecrlf = false\n\t${setting}\n`);
-    const counted = await cases.expectIndexed(dir, files);
+    const counted = await expectTurns(dir, files);
     expect([counted.clean > 200, counted.modified > 500]).toEqual([true, true]);
   });
+});
 
+describe("GitRepository and what git converts", () => {
   it("converts a file longer than a read, a CRLF or an ident cut between two", async () => {
-    const root = cases.init();
     const id = "$" + "Id";
     const ATTRIBUTE = { t: "text", a: "text=auto", i: "ident", ti: "text ident", ai: "text=auto ident" };
-    cases.puts(root, {
-      ".gitattributes": Object.entries(ATTRIBUTE)
-        .map(([name, states]) => `${name}/* ${states}\n`)
-        .join(""),
-    });
+    const attributes = Object.entries(ATTRIBUTE).map(([name, states]) => `${name}/* ${states}\n`);
     // Each ends its first read (64 KiB) at another byte of what follows it
     const cuts = ["\r\n", `${id}: 1 $\n`, `${id}: ${"x".repeat(70_000)} $\r\n`, `${id}: 1\r\n$\n`, "\r\r\n", `${id}:`];
     const texts = cuts.flatMap((cut) =>
@@ -124,14 +159,14 @@ describe("GitRepository and what git converts", () => {
         return [`${folder}/${i}`, text, [text, lf, short(lf), short(text)]] as const;
       }),
     );
-    const counted = await cases.expectIndexed(root, rows);
+    const root = cases.copied(cases.kept(() => withTurns(attributes.join(""), rows)));
+    const counted = await expectTurns(root, rows);
     expect([counted.clean > 100, counted.modified > 100]).toEqual([true, true]);
   });
 
   it("gives `$Id: …$` back its short form as git, whatever stands around it", async () => {
-    const root = cases.init();
     const id = "$" + "Id";
-    cases.puts(root, { ".gitattributes": "on/* ident\nauto/* ident text=auto\noff/* -ident\nvalue/* ident=x\n" });
+    const attributes = "on/* ident\nauto/* ident text=auto\noff/* -ident\nvalue/* ident=x\n";
     const onDisk = [
       `${id}$\n`,
       `${id}: 1 $\n`,
@@ -153,12 +188,12 @@ describe("GitRepository and what git converts", () => {
           [`${folder}/${i}`, text, [text, short(text), short(text).replaceAll("\r\n", "\n"), "other\n"]] as const,
       ),
     );
-    const counted = await cases.expectIndexed(root, rows);
+    const root = cases.copied(cases.kept(() => withTurns(attributes, rows)));
+    const counted = await expectTurns(root, rows);
     expect([counted.clean > 40, counted.modified > 60]).toEqual([true, true]);
   });
 
   it.skipIf(isWindows)("decodes a working-tree-encoding as git, or takes what it cannot decode as it is", async () => {
-    const root = cases.init();
     const text = `a\r\né $${"Id"}: 1 $\r\n\u{1F600}\n`;
     const utf16 = Buffer.from(text, "utf16le");
     const utf32 = Buffer.from(new Uint32Array(Array.from(text, (each) => each.codePointAt(0)!)).buffer);
@@ -205,15 +240,13 @@ describe("GitRepository and what git converts", () => {
         return [`${folder}/${onDisk}`, bytes, [...indexed.map(([, text]) => text), bytes]] as const;
       }),
     );
-    cases.puts(root, {
-      ".gitattributes": folders.map(([folder, state]) => `${folder}/** working-tree-encoding=${state}\n`).join(""),
-    });
-    const counted = await cases.expectIndexed(root, rows);
+    const attributes = folders.map(([folder, state]) => `${folder}/** working-tree-encoding=${state}\n`).join("");
+    const root = cases.copied(cases.kept(() => withTurns(attributes, rows)));
+    const counted = await expectTurns(root, rows);
     expect([counted.clean > 100, counted.modified > 1000]).toEqual([true, true]);
   });
 
   describe.skipIf(isWindows)("a file with a character across any place it may be read in parts at", () => {
-    let root = "";
     const utf16 = (text: string) => Buffer.from(`\u{FEFF}${text}`, "utf16le");
     const base64 = (run: string) => Buffer.from(run, "utf16le").swap16().toString("base64").replace(/=+$/, "");
     const encoded: Readonly<Record<string, readonly [char: string, encode: (text: string) => Buffer]>> = {
@@ -245,15 +278,18 @@ describe("GitRepository and what git converts", () => {
       );
     });
 
-    beforeAll(() => {
-      root = cases.init();
-      cases.puts(root, {
-        ".gitattributes": names.map((name, i) => `e${i}/** working-tree-encoding=${name}\n`).join(""),
+    const staged = () =>
+      cases.shared("in parts", () => {
+        const root = cases.init();
+        cases.puts(root, {
+          ".gitattributes": names.map((name, i) => `e${i}/** working-tree-encoding=${name}\n`).join(""),
+        });
+        cases.stage(root, rows);
+        return root;
       });
-      cases.stage(root, rows);
-    });
 
     it("is decoded as git does", async () => {
+      const root = staged();
       const counted = await cases.expectSame(
         root,
         rows.map(([name]) => name),
@@ -266,11 +302,19 @@ describe("GitRepository and what git converts", () => {
     });
 
     it("has its lines counted as git does", async () => {
-      expect(await cases.expectDiff(root, { format: "numstat" })).toContain("1\t0\te0/600-0/less\0");
+      expect(await cases.expectDiff(staged(), { format: "numstat" })).toContain("1\t0\te0/600-0/less\0");
     });
   });
 
   it("stops where git does: an encoding with no name, a filter required with no command or with a bare entry", async () => {
+    const root = cases.copied(
+      cases.kept(() => {
+        const root = cases.repo({ f: "a\n", ".gitattributes": "" });
+        cases.puts(root, { f: "b\n" });
+        return root;
+      }),
+    );
+    const config = readFileSync(`${root}/.git/config`, "utf8");
     for (const [attributes, filter] of [
       ["working-tree-encoding", ""],
       ["filter=x", "required = true"],
@@ -278,12 +322,15 @@ describe("GitRepository and what git converts", () => {
       ["filter=x", "process"],
       ["filter=x", "smudge"],
     ] as const) {
-      const root = cases.repo({ f: "a\n", ".gitattributes": "" });
-      appendFileSync(`${root}/.git/config`, `[filter "x"]\n\t${filter}\n`);
-      cases.puts(root, { ".gitattributes": `f ${attributes}\n`, f: "b\n" });
-      for (const format of FORMATS) {
-        expect(await cases.expectDiff(root, { format }), `${attributes} ${filter} ${format}`).toBeNull();
-      }
+      cases.puts(root, {
+        ".git/config": `${config}[filter "x"]\n\t${filter}\n`,
+        ".gitattributes": `f ${attributes}\n`,
+      });
+      await cases.keepAnswers(async () => {
+        for (const format of FORMATS) {
+          expect(await cases.expectDiff(root, { format }), `${attributes} ${filter} ${format}`).toBeNull();
+        }
+      });
       expect(cases.repository(root).statusSync([`${root}/f`]), filter).toEqual(["unknown"]);
     }
   });
@@ -340,20 +387,24 @@ describe("GitRepository and what git converts", () => {
       return `version https://git-lfs.github.com/spec/v1\noid sha256:${id}\nsize ${Buffer.byteLength(text)}\n`;
     };
     /** A PATH of git alone, whatever is installed beside it, and one with the git-lfs above too. */
-    const alone = { ...cases.env, PATH: `${cases.dir}/git` };
-    const env = { ...cases.env, PATH: `${cases.dir}/lfs:${cases.dir}/git` };
-
-    beforeAll(() => {
-      const script = `${cases.dir}/lfs/clean.cjs`;
-      cases.puts(`${cases.dir}/lfs`, {
-        "clean.cjs": CLEAN,
-        "git-lfs": `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,
+    const paths = () => {
+      const bin = cases.shared(`programs of ${process.execPath}`, () => {
+        const script = `${cases.dir}/lfs/clean.cjs`;
+        cases.puts(`${cases.dir}/lfs`, {
+          "clean.cjs": CLEAN,
+          "git-lfs": `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,
+        });
+        chmodSync(`${cases.dir}/lfs/git-lfs`, 0o755);
+        const folder = cases.env.PATH!.split(":").find((each) => existsSync(`${each}/git`));
+        mkdirSync(`${cases.dir}/git`);
+        symlinkSync(`${folder}/git`, `${cases.dir}/git/git`);
+        return cases.dir;
       });
-      chmodSync(`${cases.dir}/lfs/git-lfs`, 0o755);
-      const folder = cases.env.PATH!.split(":").find((each) => existsSync(`${each}/git`));
-      mkdirSync(`${cases.dir}/git`);
-      symlinkSync(`${folder}/git`, `${cases.dir}/git/git`);
-    });
+      return {
+        alone: { ...cases.env, PATH: `${bin}/git` },
+        env: { ...cases.env, PATH: `${bin}/lfs:${bin}/git` },
+      };
+    };
 
     const contents: Readonly<Record<string, string>> = {
       text: "abc\n",
@@ -364,40 +415,50 @@ describe("GitRepository and what git converts", () => {
       "1023": "x".repeat(1023),
       long: "0123456789abcde\n".repeat(20_000),
     };
-    const repository = () => {
-      const root = cases.init();
-      const rows = Object.entries(contents).flatMap(([name, text]): [string, string, string][] => [
-        [`${name}.bin`, text && !name.endsWith("pointer") ? pointer(text) : text, text],
-        [`${name}-raw.bin`, text, text],
-        [`${name}-other.bin`, pointer("other\n"), text],
-      ]);
-      cases.puts(root, { ".gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n" });
-      cases.stage(root, rows);
-      cases.git(root, "config", "filter.lfs.clean", "git-lfs clean -- %f");
-      cases.git(root, "config", "filter.lfs.required", "true");
-      return { root, names: rows.map(([name]) => name) };
-    };
+    const rows = Object.entries(contents).flatMap(([name, text]): [string, string, string][] => [
+      [`${name}.bin`, text && !name.endsWith("pointer") ? pointer(text) : text, text],
+      [`${name}-raw.bin`, text, text],
+      [`${name}-other.bin`, pointer("other\n"), text],
+    ]);
+    const repository = () =>
+      cases.shared("under Git LFS", () => {
+        const root = cases.init();
+        cases.puts(root, { ".gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n" });
+        cases.stage(root, rows);
+        cases.git(root, "config", "filter.lfs.clean", "git-lfs clean -- %f");
+        cases.git(root, "config", "filter.lfs.required", "true");
+        return root;
+      });
 
     it("compares the pointer git-lfs would write, in process", async () => {
-      const { root, names } = repository();
-      const counted = await cases.expectSame(root, names, env);
+      const env = paths().env;
+      const root = repository();
+      const counted = await cases.expectSame(
+        root,
+        rows.map(([name]) => name),
+        env,
+      );
       expect([counted.clean > 5, counted.modified > 8]).toEqual([true, true]);
       const printed = await cases.ask(root, ["status", "--porcelain", "-z", "--no-renames"], env);
       expect(cases.repository(root, env).changesSync()).toEqual(printed);
-      cases.puts(root, { new: "n\n", "new.bin": contents.long! });
-      rmSync(`${root}/long.bin`);
-      const text = await cases.expectDiff(root, { untracked: true, renames: true, format: "raw-numstat" }, { env });
+      const moved = cases.next(root, (root) => {
+        cases.puts(root, { new: "n\n", "new.bin": contents.long! });
+        rmSync(`${root}/long.bin`);
+      });
+      const text = await cases.expectDiff(moved, { untracked: true, renames: true, format: "raw-numstat" }, { env });
       expect(text).toContain("new.bin");
     });
 
     it("has the id of its pointer from blobIds, with no program started", async () => {
-      const root = repository().root;
+      const env = paths().env;
+      const root = repository();
       const kinds = Object.keys(contents);
-      const paths = kinds.map((name) => `${root}/${name}.bin`);
       const own = (name: string) => name === "empty" || name.endsWith("pointer");
       const blobs = kinds.map((name) => (own(name) ? contents[name]! : pointer(contents[name]!)));
-      const ids = await new GitRepository({ root, env, filters: false }).blobIds(paths);
-      expect(ids).toEqual(blobs.map((text) => cases.blob(root, text)));
+      const ids = await new GitRepository({ root, env, filters: false }).blobIds(
+        kinds.map((name) => `${root}/${name}.bin`),
+      );
+      expect(ids).toEqual(blobs.map((text) => cases.gitIn(root, text, "hash-object", "--no-filters", "--stdin")));
       expect(await cases.expectBlobIds(root, ["text.bin", "empty.bin", "old-pointer.bin"], env)).toEqual([
         ids[kinds.indexOf("text")],
         ids[kinds.indexOf("empty")],
@@ -406,35 +467,35 @@ describe("GitRepository and what git converts", () => {
     });
 
     it("starts git-lfs where the filter does more, or only it can tell a content", async () => {
-      const root = repository().root;
+      const { alone, env } = paths();
+      const root = cases.copied(repository());
+      const config = readFileSync(`${root}/.git/config`, "utf8");
+      const configure = (more = "") =>
+        writeFileSync(`${root}/.git/config`, `${config}[filter "lfs"]\n\trequired = false\n${more}`);
       const file = "text.bin";
       const asked = (on: typeof env, filters = true) =>
         new GitRepository({ root, env: on, filters }).statusSync([`${root}/${file}`])[0];
       const expectGits = async (on: typeof env, name: string) => {
-        const state = asked(on); // first: git diff writes the stats it finds
-        expect(state, name).toBe((await cases.states(root, [file], false, on))?.[0] ?? "unknown");
+        const state = asked(on);
+        const says = await cases.keepAnswers(() => cases.states(root, [file], false, on));
+        expect(state, name).toBe(says?.[0] ?? "unknown");
         return state;
       };
       expect(await expectGits(alone, "git-lfs not on PATH, the filter required")).toBe("unknown");
       expect(cases.failure).toContain("clean filter 'lfs' failed");
-      cases.git(root, "config", "filter.lfs.required", "false");
+      configure();
       expect(asked(alone, false)).toBe("unknown");
       expect(await expectGits(alone, "git-lfs not on PATH")).toBe("modified");
       for (const process of ["git-lfs filter-process", "git-lfs filter-process --skip"]) {
-        cases.git(root, "config", "filter.lfs.process", process);
+        configure(`\tprocess = ${process}\n`);
         expect([asked(env), asked(env, false)], process).toEqual(["clean", "clean"]);
       }
-      cases.git(root, "config", "--unset", "filter.lfs.process");
-      for (const [key, value] of [
-        ["filter.lfs.clean", "git-lfs clean %f; echo more"],
-        ["lfs.extension.foo.clean", "foo"],
-      ] as const) {
-        const before = cases.git(root, "config", "--default", "", key);
-        cases.git(root, "config", key, value);
-        expect(asked(env, false), key).toBe("unknown");
-        await expectGits(env, key);
-        cases.git(root, "config", ...(before ? [key, before] : ["--unset", key]));
+      for (const more of ['\tclean = "git-lfs clean %f; echo more"\n', '[lfs "extension.foo"]\n\tclean = foo\n']) {
+        configure(more);
+        expect(asked(env, false), more).toBe("unknown");
+        await expectGits(env, more);
       }
+      configure();
       cases.puts(root, { [file]: `${pointer("a")}more git-lfs\n` });
       expect(asked(env, false)).toBe("unknown");
       expect(await expectGits(env, "perhaps a pointer")).toBe("modified");
@@ -442,28 +503,33 @@ describe("GitRepository and what git converts", () => {
   });
 
   it("tells a file whose size moved by what git makes of it, where git converts it", async () => {
-    const root = cases.init();
-    cases.git(root, "config", "core.autocrlf", "true");
-    cases.puts(root, {
-      ".gitattributes": "i ident\n",
-      crlf: "a\r\nb\r\n",
-      lf: "a\nb\n",
-      i: `$${"Id"}$\n`,
-      same: "a\r\nb\n",
+    let root = cases.kept(() => {
+      const root = cases.init();
+      cases.git(root, "config", "core.autocrlf", "true");
+      cases.puts(root, {
+        ".gitattributes": "i ident\n",
+        crlf: "a\r\nb\r\n",
+        lf: "a\nb\n",
+        i: `$${"Id"}$\n`,
+        same: "a\r\nb\n",
+      });
+      const past = new Date(1e12);
+      for (const name of ["crlf", "lf", "i", "same", ".gitattributes"]) {
+        utimesSync(`${root}/${name}`, past, past);
+      }
+      cases.commit(root);
+      cases.puts(root, { crlf: "a\nb\n", lf: "a\r\nb\r\n", i: `$${"Id"}: 1 $\n`, same: "a\nb\r\n" });
+      return root;
     });
-    const past = new Date(1e12);
-    for (const name of ["crlf", "lf", "i", "same", ".gitattributes"]) {
-      utimesSync(`${root}/${name}`, past, past);
-    }
-    cases.commit(root);
-    cases.puts(root, { crlf: "a\nb\n", lf: "a\r\nb\r\n", i: `$${"Id"}: 1 $\n`, same: "a\nb\r\n" });
     const changes = async () =>
       gitIs(98) ? cases.expectChanges(root) : namesOf(cases.repository(root).changesSync({ renames: false })!);
     expect(await changes()).toEqual([]);
     expect(await cases.expectDiff(root, { format: "name-status" })).toBe("");
     await cases.expectStates(root, { crlf: "clean", lf: "clean", i: "clean", same: "clean" });
 
-    cases.puts(root, { crlf: "a\nc\n", i: `$${"Id"}: 1 $\nx\n` });
+    root = cases.next(root, (root) => {
+      cases.puts(root, { crlf: "a\nc\n", i: `$${"Id"}: 1 $\nx\n` });
+    });
     expect(await changes()).toEqual([" M crlf", " M i"]);
   });
 
@@ -491,23 +557,29 @@ describe("GitRepository and what git converts", () => {
   });
 
   it("reads our side of a conflict for the line ends the index has", async () => {
-    const root = cases.repo({ ".gitattributes": "", crlf: "0\n", lf: "0\n" });
-    const sides = (crlf: string, lf: string) => {
-      cases.puts(root, { crlf, lf });
-      return cases.commit(root);
-    };
-    cases.git(root, "checkout", "-q", "-b", "theirs");
-    sides("2\n", "2\r\n");
-    cases.git(root, "checkout", "-q", "main");
-    const ours = sides("1\r\n", "1\n");
-    expect(() => cases.git(root, "merge", "theirs")).toThrow("exit 1:");
-    cases.puts(root, { ".gitattributes": "* text=auto\n", crlf: "3\r\n", lf: "3\r\n" });
+    const { root, ours, merged } = cases.kept(() => {
+      const root = cases.repo({ ".gitattributes": "", crlf: "0\n", lf: "0\n" });
+      const sides = (crlf: string, lf: string) => {
+        cases.puts(root, { crlf, lf });
+        return cases.commit(root);
+      };
+      cases.git(root, "checkout", "-q", "-b", "theirs");
+      sides("2\n", "2\r\n");
+      cases.git(root, "checkout", "-q", "main");
+      const ours = sides("1\r\n", "1\n");
+      const merged = cases.askSync(root, ["merge", "theirs"]).code;
+      cases.puts(root, { ".gitattributes": "* text=auto\n", crlf: "3\r\n", lf: "3\r\n" });
+      return { root, ours, merged };
+    });
+    expect(merged).toBe(1);
     for (const from of [ours, "theirs"]) {
       for (const format of FORMATS) {
         await cases.expectDiff(root, { from, format });
       }
     }
-    cases.puts(root, { crlf: "1\r\n", lf: "1\r\n" });
-    expect(await cases.expectDiff(root, { from: ours, format: "name-status" })).not.toContain("M\0crlf");
+    const taken = cases.next(root, (root) => {
+      cases.puts(root, { crlf: "1\r\n", lf: "1\r\n" });
+    });
+    expect(await cases.expectDiff(taken, { from: ours, format: "name-status" })).not.toContain("M\0crlf");
   });
 });
