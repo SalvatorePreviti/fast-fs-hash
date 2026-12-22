@@ -275,7 +275,7 @@ namespace fast_fs_hash {
   };
 
   /** A call on GitIgnoreRules: begin()'s number, and the first call whose asking of the disk still serves it: itself
-   *  where it revalidates, else the one that met the last change told. */
+   *  where it revalidates, else the later of its object's making and the one that met the last change told. */
   struct GitIgnoreCall {
     uint64_t number = 0;
     uint64_t since = 0;

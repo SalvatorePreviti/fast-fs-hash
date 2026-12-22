@@ -1,41 +1,4 @@
-/**
- * Child Process helper for locking tests.
- *
- * Plain .mjs file so Node.js child_process.fork() can load it directly
- * without any TypeScript transform.
- *
- * Modes:
- *   lock-and-hang: opens a cache (acquiring exclusive lock), sends { acquired: true },
- *                  then waits for a "release" message from the parent to close/dispose
- *                  the cache and send { released: true }. If no release message arrives,
- *                  the process hangs until killed or its parent is gone — the OS releases the lock on exit.
- *   watch-flush: an unref'd watcher with a flush() pending; sends { events } once it resolves.
- *   watch-error-codes: a watcher started and flushed once; prints its error codes as JSON.
- *   watch-close-then-start: a watcher closed and another started at once on the same files; prints the second's
- *                { backend, codes } as JSON.
- *   watch-limit: a watcher past its OS limit; writes files at once and another after a flush(), prints
- *                { codes, backend, events: [by the first flush, by the second], freeFds: [before, after] } as JSON
- *                (freeFds counted with `countFds`);
- *                with `small`, then a second watcher on it: { again: { codes, backend } }.
- *   watch-limit-racy, watch-limit-tracked: kqueue swapping to polling at its limit (each described at its code).
- *   watch-drop: a watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
- *   poll-close-early: polling watchers closed at once or within 3 ms of their start, their walk under way.
- *   poll-threads: a polling watcher's pool threads after a tick and after a flush(); prints { tick, flush } as JSON.
- *   clone-trees: clones `from` to each of `to`, `rounds` times over, all at once; prints how each call ended as JSON.
- *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
- *              then submits fresh work. Used to catch the race where new work
- *              could be stranded while the last idle thread detaches.
- *   ignored-no-descriptor: prints isIgnored of a/b/f, a/f and a/ with no descriptor left, then of a/b/f and
- *     a/f with them back, a/f by a new object.
- *   git-filter-pipe: prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE;
- *                with `closeStderr`, fd 2 closed first.
- *   ignored-here: prints isIgnored of each name against the working directory.
- *   git-calls: calls on a GitRepository of `dir` in turn, each `[method, ...args]`, or `["append", file, text]` to
- *              append to a file between them; prints their answers as JSON, a Buffer as its latin1 text.
- *   watch-ref: starts a watcher and reports ready, then lets the event loop decide.
- *              Whether this process exits on its own is the assertion — keepalive
- *              is only observable in a process the test runner does not hold open.
- */
+/** Child processes of the tests, each a `mode` described at its code. Plain .mjs, which fork() loads as it is. */
 
 import { appendFileSync, closeSync, readFileSync } from "node:fs";
 
@@ -53,6 +16,8 @@ if (process.channel) {
   }
 }
 
+// Opens a cache (its exclusive lock taken), sends { acquired: true }, then waits for a "release" message to close it
+// and send { released: true }; without one it hangs until killed or its parent is gone, the OS releasing the lock.
 if (args.mode === "lock-and-hang") {
   const cache = new FileHashCache({
     cachePath: args.cachePath,
@@ -77,6 +42,8 @@ if (args.mode === "lock-and-hang") {
   setTimeout(() => {}, 2147483647);
 }
 
+// Starts a watcher and reports ready, then lets the event loop decide: whether this process exits on its own is the
+// assertion, seen only in a process the test runner does not hold open.
 if (args.mode === "watch-ref") {
   const w = watch({ paths: args.dir, backend: args.backend, ref: args.ref, onChange: () => {} });
   if (args.unrefAfterStart) {
@@ -86,6 +53,7 @@ if (args.mode === "watch-ref") {
   process.channel.unref(); // the IPC channel would otherwise hold us open and mask the watcher's ref state
 }
 
+// An unref'd watcher with a flush() pending; sends { events } once it resolves.
 if (args.mode === "watch-flush") {
   // An unref'd watcher whose only pending work is a flush(): the barrier alone must keep us alive.
   const events = [];
@@ -104,6 +72,7 @@ if (args.mode === "watch-flush") {
   void w.flush().then(() => process.send({ events }, () => w.close()));
 }
 
+// A watcher started and flushed once; prints its error codes as JSON.
 if (args.mode === "watch-error-codes") {
   // Starts a watcher, flushes once, prints the error codes it reported as JSON and exits.
   const codes = [];
@@ -125,6 +94,7 @@ if (args.mode === "watch-close-await") {
   console.log("closed while watching");
 }
 
+// A watcher closed and another started at once on the same files; prints the second's { backend, codes } as JSON.
 if (args.mode === "watch-close-then-start") {
   // Watcher A closed, then B started on the same files in the same turn, the loop held while B's walk opens them
   // (A's handles cannot finish closing meanwhile); prints B's { backend, codes } as JSON.
@@ -142,10 +112,13 @@ if (args.mode === "watch-close-then-start") {
   writeSync(1, `${JSON.stringify({ backend, codes })}\n`);
 }
 
+// Prints isIgnored of each name against the working directory.
 if (args.mode === "ignored-here") {
   console.log(JSON.stringify(new GitRepository({ root: args.dir }).isIgnoredSync(args.names)));
 }
 
+// Calls on a GitRepository of `dir` in turn, each `[method, ...args]`, or `["append", file, text]` to append to a file
+// between them; prints their answers as JSON, a Buffer as its latin1 text.
 if (args.mode === "git-calls") {
   const repository = new GitRepository({ root: args.dir });
   const answers = [];
@@ -160,6 +133,8 @@ if (args.mode === "git-calls") {
   console.log(JSON.stringify(answers, text));
 }
 
+// Prints isIgnored of a/b/f, a/f and a/ with no descriptor left, then of a/b/f and a/f with them back, a/f by a new
+// object.
 if (args.mode === "ignored-no-descriptor") {
   const { closeSync, openSync } = await import("node:fs");
   const ignored = (repository, name) => repository.isIgnoredSync([`${args.dir}/${name}`]);
@@ -180,6 +155,8 @@ if (args.mode === "ignored-no-descriptor") {
   console.log(JSON.stringify(answers));
 }
 
+// A watcher past its OS limit: files written at once, another after a flush(); prints what each brought, as JSON (its
+// free descriptors with `countFds`); with `small`, a second watcher on it too.
 if (args.mode === "watch-limit") {
   const { closeSync, openSync, renameSync, writeFileSync, writeSync } = await import("node:fs");
   const { join, relative } = await import("node:path");
@@ -325,6 +302,7 @@ if (args.mode === "watch-limit-tracked") {
   console.log(JSON.stringify({ codes, backend: w.backend, xy: events.filter((e) => / [xy]\.txt$/.test(e)) }));
 }
 
+// A watcher reporting ready once its baseline is taken; on a message, flush() and send { paths, overflow }.
 if (args.mode === "watch-drop") {
   // Reports ready; on "flush" awaits flush() and replies with the distinct paths delivered and any overflow.
   const paths = new Set();
@@ -348,6 +326,7 @@ if (args.mode === "watch-drop") {
   process.send("ready");
 }
 
+// Polling watchers closed at once or within 3 ms of their start, their walk under way.
 if (args.mode === "poll-close-early") {
   for (let i = 0; i < args.rounds; ++i) {
     const w = watch({
@@ -365,6 +344,7 @@ if (args.mode === "poll-close-early") {
   }
 }
 
+// A polling watcher's pool threads after a tick and after a flush(); prints { tick, flush } as JSON.
 if (args.mode === "poll-threads") {
   const childProcess = await import("node:child_process");
   const { promises, readdirSync, writeFileSync, writeSync } = await import("node:fs");
@@ -407,6 +387,8 @@ if (args.mode === "poll-threads") {
   writeSync(1, `${JSON.stringify({ tick, flush })}\n`);
 }
 
+// Prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE; with `closeStderr`, fd 2
+// closed first.
 if (args.mode === "git-filter-pipe") {
   // Node ignores the signal, until a listener is taken off: then it ends the process
   const ignore = () => {};
@@ -420,6 +402,7 @@ if (args.mode === "git-filter-pipe") {
   console.log(JSON.stringify([repository.statusSync(file), await repository.status(file)]));
 }
 
+// Clones `from` to each of `to`, `rounds` times over, all at once; prints how each call ended as JSON.
 if (args.mode === "clone-trees") {
   const ends = [];
   for (let round = 0; round < args.rounds; ++round) {
@@ -429,6 +412,8 @@ if (args.mode === "clone-trees") {
   console.log(JSON.stringify(ends));
 }
 
+// Trims idle pool threads, waits for their end, then submits fresh work, over and over: new work must not be stranded
+// while the last idle thread detaches.
 if (args.mode === "trim-race") {
   const iterations = args.iterations ?? 200;
   const pauseMs = args.pauseMs ?? 5;

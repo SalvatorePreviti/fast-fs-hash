@@ -493,10 +493,9 @@ namespace fast_fs_hash {
       uint64_t ticket = 0;  // of the last look at the part, or of the clear() that emptied it: GitReadOrder
     };
 
-    /** What `slot` holds, as it is where its last look is `since` or newer, else while it `fits` and the disk answers
-     *  as when it was read, a look for the calls that take one unchecked; else what `read` gives off the lock,
-     * published by GitReadOrder's rule, or the newer read found then where this call takes it; `source`: the place it
-     * is read from, if any. */
+    /** What `slot` holds: as it is where its last look is `since` or newer, else while it `fits` and its reads hold, a
+     *  look too. Else what `read` gives off the lock (from `source`, if any), published by GitReadOrder's rule, or the
+     *  newer read found then where this call takes it. */
     template <typename Part, typename Fits, typename Read>
     std::shared_ptr<const Part> current_(
       Slot<Part> & slot, uint64_t since, const Fits & fits, const Read & read, const GitPlace * source = nullptr
@@ -1131,8 +1130,8 @@ namespace fast_fs_hash {
   };
 
   /** A JS object's or a call's repository: its folder's and environment's shared state, and its own policy:
-   * `revalidate` (false: what is kept is taken as read, never older than another call published) and `programs`, the
-   * environment of the programs a filter names (null: none is started). */
+   * `revalidate` (false: what was looked at since its making is taken as read, what was before is checked) and
+   * `programs`, the environment of the programs a filter names (null: none is started). */
   class GitRepository : NonCopyable {
     std::shared_ptr<GitRepositoryState> state_;
 

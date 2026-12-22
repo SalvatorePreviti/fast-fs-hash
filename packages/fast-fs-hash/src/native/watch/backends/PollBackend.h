@@ -258,8 +258,11 @@ namespace fast_fs_hash {
         this->scannedTreeRoots_ = cfg.treeRoots;
         this->scannedMembers_ = cfg.members;
         // A `.gitignore` changed: the walk judged its folder by the old rules, so it walks again under the new.
-        if ((git == nullptr) || !git_forget_changed(*git, this->scanEvents_, from, *cfg.treeRoots, nullptr))
-          [[likely]] {
+        std::vector<std::string> changed;
+        if (git != nullptr) {
+          git_forget_changed(*git, this->scanEvents_, from, *cfg.treeRoots, changed);
+        }
+        if (changed.empty()) [[likely]] {
           break;
         }
         from = this->scanEvents_.size();

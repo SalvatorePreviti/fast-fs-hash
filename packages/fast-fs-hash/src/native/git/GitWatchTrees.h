@@ -198,11 +198,11 @@ namespace fast_fs_hash {
      *  per-thread memo of their frames keys on it. */
     uint64_t id() const noexcept { return this->id_.load(std::memory_order_acquire); }
 
-    /** Forget what `folder` says (its `.gitignore`), read again when next needed: it changed on disk. Frames already
-     *  handed out keep the old rules. */
-    void forget(const std::string & folder) {
+    /** Forget what `folder` says (its `.gitignore`), read again when next needed: it changed on disk; to `governed`,
+     * the folders it judged (drop_). Frames already handed out keep the old rules. */
+    void forget(const std::string & folder, std::vector<std::string> & governed) {
       const std::scoped_lock lk(this->mu_);
-      this->drop_(folder);
+      this->drop_(folder, governed);
       this->id_.store(nextId_(), std::memory_order_release);
     }
 
@@ -522,8 +522,7 @@ namespace fast_fs_hash {
         if (check->kind == Kind::EXCLUDES) {
           if (const auto it = this->shared_.find(check->path); it != this->shared_.end()) {
             for (const std::string & top : it->second.tops) {  // each read again with the file
-              this->drop_(top);
-              governed.push_back(top);
+              this->drop_(top, governed);
             }
             this->shared_.erase(it);
             any = true;
@@ -536,6 +535,7 @@ namespace fast_fs_hash {
             continue;  // seen since
           }
           this->setTop_(it->second, check->folder, !check->was.present);
+          governed.push_back(check->folder);
         } else if (check->kind == Kind::CONFIG) {
           if (it->second.top == nullptr) {
             continue;  // read again since, or no top any more
@@ -547,14 +547,10 @@ namespace fast_fs_hash {
           if (same) {
             continue;
           }
-          this->drop_(check->folder);
+          this->drop_(check->folder, governed);
         } else {
-          if (check->kind == Kind::REAL) {
-            this->dropTree_(check->folder);
-          }
-          this->drop_(check->folder);
+          this->drop_(check->folder, governed);
         }
-        governed.push_back(check->folder);
         any = true;
       }
       if (any) {
@@ -644,8 +640,10 @@ namespace fast_fs_hash {
       state.held = {};
     }
 
-    /** Forgets what `folder` says, an ignore file of its changed, and tells the repositories on its work tree. */
-    void drop_(const std::string & folder) {
+    /** Forgets what `folder` says, an ignore file of its changed, and all its work tree says where the top leads
+     *  elsewhere now; tells the repositories there. The folders to judge again, to `governed`. */
+    void drop_(const std::string & folder, std::vector<std::string> & governed) {
+      governed.push_back(folder);
       if (const auto it = this->folders_.find(folder); it != this->folders_.end()) {
         forget_(it->second);
       }
@@ -657,6 +655,7 @@ namespace fast_fs_hash {
         WatchTop * top = this->topOf_(it->first, it->second);
         if (GitWorkTree::realOf(top->top) != top->work->top()) [[unlikely]] {
           this->dropTree_(it->first);
+          governed.push_back(it->first);
           top = this->topOf_(it->first, it->second);
         }
         top->work->folders(top->work)->changed(std::string_view(folder).substr(length));
@@ -664,11 +663,10 @@ namespace fast_fs_hash {
       }
     }
 
-    /** `state`, in `top`'s work tree, was read: where it had been dropped, tells the repositories there again, which
-     * may have asked before a change this read saw. */
+    /** `state`, in `top`'s work tree, was read: where it had been dropped or had failed to be read, tells the
+     *  repositories there again, which may have asked before a change this read saw. */
     static void filled_(Folder & state, const WatchTop & top) {
-      if (state.dropped) [[unlikely]] {
-        state.dropped = state.held.files->failed;
+      if (std::exchange(state.dropped, state.held.files->failed)) [[unlikely]] {
         top.work->folders(top.work)->recheck();
       }
     }

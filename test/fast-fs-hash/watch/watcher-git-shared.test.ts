@@ -12,7 +12,7 @@ import { describe, expect, it, onTestFinished } from "vite-plus/test";
 import { binding } from "../../../packages/fast-fs-hash/src/core/init-native";
 import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, git, GIT_ENV } from "./_git-repo";
-import { collect, FAST, freshDir, sleep, useWatchFolders, WINDOWS } from "./_watcher-kit";
+import { collect, FAST, freshDir, seenIn, sleep, useWatchFolders, WINDOWS } from "./_watcher-kit";
 
 useWatchFolders();
 
@@ -120,8 +120,8 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
     const w = await watching({ paths: [dir] });
     put(join(dir, name), "*.two\n# changed\n");
-    await expect.poll(() => asked.map((path) => w.isIgnored(path))).toEqual([false, true]);
-    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+    await expect.poll(() => repository.isIgnoredSync(asked)).toEqual([false, true]);
+    expect(asked.map((path) => w.isIgnored(path))).toEqual([false, true]);
   });
 
   it.each(WATCH_BACKENDS)(
@@ -136,8 +136,8 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
       const w = await watching({ paths: [dir], backend });
       git(dir, "config", "core.excludesFile", `${dir}/ign`);
       put(`${dir}/.git/info/exclude`, "*.two\n# changed\n");
+      await expect.poll(() => repository.isIgnoredSync(asked)).toEqual([false, true]);
       await expect.poll(() => [...asked, `${dir}/x.ign`].map((path) => w.isIgnored(path))).toEqual([false, true, true]);
-      expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
     },
   );
 
@@ -146,40 +146,47 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     const moved = `${dir}-moved`;
     put(`${dir}/.git/info/exclude`, "*.one\n");
     const w = await watching({ paths: [dir], backend: "poll" });
-    const judged = () => [`${dir}/x.one`, `${dir}/x.two`].map((path) => w.isIgnored(path));
-    expect(judged()).toEqual([true, false]);
     renameSync(dir, moved);
     symlinkSync(moved, dir);
     const repository = keeping(moved);
     const asked = [`${moved}/x.one`, `${moved}/x.two`];
     expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
     put(`${moved}/.git/info/exclude`, "*.two\n# changed\n");
-    await expect.poll(judged).toEqual([false, true]);
-    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+    await expect.poll(() => repository.isIgnoredSync(asked)).toEqual([false, true]);
+    expect([`${dir}/x.one`, `${dir}/x.two`].map((path) => w.isIgnored(path))).toEqual([false, true]);
   });
 
-  it.skipIf(WINDOWS).each(WATCH_BACKENDS)(
-    "has it read again info/exclude, changed after an event dropped the watcher's own read and before the next (%s)",
-    async (backend) => {
+  // No isIgnored() of the watcher's: the test's own read would have it tell
+  it
+    .skipIf(WINDOWS)
+    .each(WATCH_BACKENDS.flatMap((backend) => [["before", backend] as const, ["after", backend] as const]))(
+    "has it read again a nested info/exclude, changed %s an event that finds the top moved, and reports what it ignores (%s)",
+    async (when, backend) => {
       const dir = repo();
       const moved = `${dir}-moved`;
       mkdirSync(`${dir}/nested`);
       buildRepo(`${dir}/nested`);
+      put(`${dir}/nested/x.two`, "f");
       put(`${dir}/nested/.git/info/exclude`, "*.one\n");
-      const w = await watching({ paths: [dir], backend });
-      const judged = () => [`${dir}/nested/x.one`, `${dir}/nested/x.two`].map((path) => w.isIgnored(path));
-      expect(judged()).toEqual([true, false]);
-      // An event past a link in the place of the top drops what the tops below it say, and has the watcher read none
+      const { w, batches } = collect({ ...OPTIONS, paths: [dir], backend });
+      await w.start().flush();
       renameSync(dir, moved);
       symlinkSync(moved, dir);
-      put(`${dir}/sub/.gitignore`, "*.new\n");
-      await w.flush();
       const repository = keeping(`${moved}/nested`);
       const asked = [`${moved}/nested/x.one`, `${moved}/nested/x.two`];
       expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
-      put(`${moved}/nested/.git/info/exclude`, "*.two\n# changed\n");
-      await expect.poll(judged).toEqual([false, true]);
-      expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+      const change = () => put(`${moved}/nested/.git/info/exclude`, "*.two\n# changed\n");
+      if (when === "before") {
+        change();
+      }
+      put(`${dir}/sub/.gitignore`, "*.new\n");
+      await w.flush();
+      if (when === "after") {
+        repository.isIgnoredSync(asked);
+        change();
+      }
+      await expect.poll(() => repository.isIgnoredSync(asked), { timeout: 5000 }).toEqual([false, true]);
+      await expect.poll(() => seenIn(dir, batches), { timeout: 5000 }).toContain("delete nested/x.two");
     },
   );
 

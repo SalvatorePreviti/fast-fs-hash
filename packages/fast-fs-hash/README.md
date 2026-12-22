@@ -676,7 +676,9 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `log(options?)`            | `git log --format=%H`                                | the commits' ids                                        |
 | `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
 
-Make one object per repository and keep it, or make more: objects asked the same `root` with the same environment share one state in the process, in any thread, each with its own `revalidate` and `filters`. The first call finds the repository and reads its config, later ones only
+Objects asked the same `root` with the same environment share one state in the process, in any thread, each with its
+own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests
+holds one object per repository, as one made for each request may read everything again. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
 `isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
