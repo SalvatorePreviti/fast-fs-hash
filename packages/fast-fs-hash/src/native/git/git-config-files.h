@@ -586,8 +586,8 @@ namespace fast_fs_hash {
     }
   };
 
-  /** Every entry of a config, for a query answering as git: the read ends where git would fail or only git can tell
-   *  (GitConfigScope::refuse). */
+  /** Every entry of a config, for a query answering as git: `failed` where git would, or only git can tell
+   *  (GitConfigScope::refuse); the read goes on past it, as far as it can. */
   struct GitConfigEntries {
     std::vector<GitConfigEntry> list;
     GitConfigFiles of = GitConfigFiles::ALL;
@@ -725,19 +725,18 @@ namespace fast_fs_hash {
     GitConfigEntries * entries = nullptr;  // takes every entry; null: only the GitConfig fields are asked
     bool userFile = false;  // the file is the user's own: git goes on without one it may not read
     bool inIncludeIf = false;  // where git refuses a remote's URL while it reads them all
+    bool tooDeep = false;  // the includes went past git's depth: it dies, and no other is followed
 
     /** `path`, GitEnv's, as git opens it. */
     std::string at(const std::string & path) const {
       return this->start == nullptr || this->start->folder.empty() ? path : git_path_from_(this->start->folder, path);
     }
 
-    /** The read meets what git refuses, or only git can tell: true when it must end, for an answer that is git's. */
-    bool refuse() const noexcept {
-      if (this->entries == nullptr) [[likely]] {
-        return false;
+    /** The read meets what git refuses, or only git can tell: noted for an answer that is git's, and passed over. */
+    void refuse() const noexcept {
+      if (this->entries != nullptr) {
+        this->entries->failed = true;
       }
-      this->entries->failed = true;
-      return true;
     }
   };
 
@@ -774,8 +773,8 @@ namespace fast_fs_hash {
         return {};
       }
       const std::string home = reads.real(scope.at(scope.env.home));
-      if (home.empty() && scope.refuse()) {
-        return {};
+      if (home.empty()) {
+        scope.refuse();
       }
       pattern.replace(0, 1, home.empty() ? scope.env.home : home);
     } else if (const GitExpanded expanded = git_expand_path_(pattern, scope.env); expanded != GitExpanded::DONE) {
@@ -1097,7 +1096,7 @@ namespace fast_fs_hash {
     }
 
     /** Takes an entry of the section, `key` in lower case, `bare`: with no value. An included file is read where its
-     *  include stands. False where the read must end. */
+     *  include stands. True: the read goes on. */
     bool take(const std::string & key, std::string value, bool bare) {
       const auto given = [&] {
         return bare ? std::nullopt : std::optional(value);
@@ -1116,7 +1115,6 @@ namespace fast_fs_hash {
           !this->scope_.entries->takeFormat(entry, this->role_ == GitConfigRole::WORKTREE)
         ) {
           this->scope_.refuse();
-          return false;
         }
       }
       if (this->section_ == Section::CORE && key == "excludesfile") {
@@ -1170,8 +1168,8 @@ namespace fast_fs_hash {
       } else if (this->section_ == Section::EXTENSIONS && key == "worktreeconfig") {
         this->config_.worktreeConfig = truth();
       } else if (this->section_ == Section::REMOTE && key == "url" && this->scope_.collectUrls != nullptr) {
-        if (this->scope_.inIncludeIf && this->scope_.refuse()) {
-          return false;  // git fails on one
+        if (this->scope_.inIncludeIf) {
+          this->scope_.refuse();  // git fails on one
         }
         if (!bare) {
           this->scope_.collectUrls->push_back(std::move(value));
@@ -1185,13 +1183,13 @@ namespace fast_fs_hash {
         );  // git asks it, reading every URL, whatever the key
       } else if (
         (this->section_ == Section::INCLUDE || this->section_ == Section::INCLUDE_IF) && key == "path" &&
-        (this->scope_.entries != nullptr || (!value.empty() && this->depth_ < GIT_CONFIG_MAX_INCLUDE_DEPTH)) &&
+        !this->scope_.tooDeep &&
         (this->section_ == Section::INCLUDE ||
          git_include_condition_(this->condition_, this->path_, this->reads_, this->scope_))
       ) {
         this->include_(std::move(value));
       }
-      return this->scope_.entries == nullptr || !this->scope_.entries->failed;
+      return true;
     }
 
    private:
@@ -1396,7 +1394,7 @@ namespace fast_fs_hash {
   }
 
   /** Reads a config file into `config` in git-config(1)'s syntax; a file it cannot read sets nothing, a line git
-   *  refuses what it can (`scope.entries`: both end the read). Each file read goes to `reads`. */
+   *  refuses what it can (GitConfigScope::refuse). Each file read goes to `reads`. */
   inline void git_config_read_(
     const std::string & path,
     GitConfig & config,
@@ -1415,13 +1413,18 @@ namespace fast_fs_hash {
       }
       return;
     }
-    if (scope.entries != nullptr && (depth > GIT_CONFIG_MAX_INCLUDE_DEPTH || text.find('\0') != std::string::npos)) {
+    if (depth > GIT_CONFIG_MAX_INCLUDE_DEPTH) {
       scope.refuse();
+      scope.tooDeep = true;
       return;
+    }
+    if (text.find('\0') != std::string::npos) {
+      scope.refuse();
     }
     GitConfigReader reader(path, config, reads, scope, role, depth);
     git_config_lines_(text, reader, [&scope] {
-      return scope.refuse();
+      scope.refuse();
+      return false;
     });
     if (role == GitConfigRole::REPOSITORY && config.version == -1) {  // known only now: the version may come last
       config.worktreeConfig = false;
@@ -1565,9 +1568,7 @@ namespace fast_fs_hash {
       const size_t last = key.rfind('.');
       const bool sub = dot != last;
       reader.section(key.substr(0, dot), sub, sub ? key.substr(dot + 1, last - dot - 1) : std::string());
-      if (!reader.take(key.substr(last + 1), value.value_or(std::string()), !value)) {
-        return;
-      }
+      reader.take(key.substr(last + 1), value.value_or(std::string()), !value);
     }
   }
 
@@ -1599,7 +1600,7 @@ namespace fast_fs_hash {
     if (scope.entries != nullptr && scope.entries->of != GitConfigFiles::ALL && !shielded) {
       GitConfigEntries & entries = *scope.entries;
       own();
-      if (config.worktreeConfig && !entries.failed) {
+      if (config.worktreeConfig) {
         const size_t listedSize = entries.list.size();
         const size_t urlCount = scope.collectUrls == nullptr ? 0 : scope.collectUrls->size();
         git_config_read_(gitDir + "/config.worktree", config, reads, scope, GitConfigRole::WORKTREE);
@@ -1657,10 +1658,11 @@ namespace fast_fs_hash {
     if (config.worktreeConfig) {
       git_config_read_(gitDir + "/config.worktree", config, reads, scope, GitConfigRole::WORKTREE);
     }
-    // Who answers though git fails leaves the entries out; GitConfigRefusals tells it to the others
-    const bool refused = env.config.refused || (scope.entries == nullptr && env.config.bareRefused);
-    if (!refused && !env.config.entries.empty()) {
-      git_read_env_(env, config, reads, scope);
+    if (!env.config.refused && !env.config.entries.empty()) {
+      // With one git refuses their values are left out, for who answers all the same; GitConfigRefusals tells the
+      // others
+      GitConfig unused;
+      git_read_env_(env, env.config.bareRefused ? unused : config, reads, scope);
     }
   }
 
@@ -1679,7 +1681,6 @@ namespace fast_fs_hash {
   ) {
     if (env.config.refused && entries != nullptr) {
       entries->failed = true;
-      return;
     }
     GitConfigScope scope{.env = env, .gitDir = gitDir, .commonDir = commonDir, .start = start, .entries = entries};
     const size_t mark = reads.size();
@@ -1710,6 +1711,7 @@ namespace fast_fs_hash {
       reads.cut(mark);
       config = GitConfig();
       scope.remoteUrls = &urls;
+      scope.tooDeep = false;
       git_read_configs_once_(env, system, xdgGit, config, reads, scope, gitDir, commonDir);
     }
     if (entries != nullptr && env.config.bare) {

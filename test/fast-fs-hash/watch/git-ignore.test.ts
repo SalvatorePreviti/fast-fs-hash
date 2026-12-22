@@ -242,6 +242,7 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
       }),
       missing: verdict(`[include]\n\tpath = absent\n[core]\n\texcludesFile = ${posix("bak")}\n`, {}),
       cycle: verdict(`[core]\n\texcludesFile = ${posix("bak")}\n[include]\n\tpath = cfg\n`, {}),
+      cycles: verdict(`[core]\n\texcludesFile = ${posix("bak")}\n${"[include]\n\tpath = cfg\n".repeat(4)}`, {}),
     }).toEqual({
       relative: ["a.tmp"],
       home: ["a.bak"],
@@ -250,8 +251,9 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
       includedLaterWins: ["a.tmp"],
       missing: ["a.bak"],
       cycle: ["a.bak"],
+      cycles: ["a.bak"],
     });
-  });
+  }, 20_000); // each cycle followed anew at every depth is a million reads
 
   it("follows includeIf gitdir: and worktree: where the git directory or the work tree matches, as git does", () => {
     const dir = tree({ "work/repo/.git/": "", "other/repo/.git/": "", "home/repo/.git/": "", tmp: "*.tmp\n" });
