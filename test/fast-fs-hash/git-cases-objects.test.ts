@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
+import { become } from "./_become";
 import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
 import type { Env } from "./_run-git";
 
@@ -67,6 +69,20 @@ function commits(...init: string[]): string {
   return dir;
 }
 
+/** {@link commits} for the rows that only read it, or make their own of a copy. */
+const twoCommits = (...init: string[]) => cases.shared(`commits ${init.join(" ")}`, () => commits(...init));
+
+/** {@link twoCommits} in one pack, its index of `version`. */
+const onePack = (version: number, ...init: string[]) =>
+  cases.shared(`one pack ${version} ${init.join(" ")}`, () => {
+    const dir = commits(...init);
+    cases.git(dir, "-c", `pack.indexVersion=${version}`, "repack", "-adq");
+    return dir;
+  });
+
+/** One commit of one file, as {@link twoCommits}. */
+const oneFile = () => cases.shared("one file", () => cases.repo({ a: "a\n" }));
+
 const objectsOf = (dir: string) => `${dir}/.git/objects`;
 
 /** The file of the loose object `id` in `dir`. */
@@ -104,16 +120,15 @@ describe.each(BOTH_FORMATS)("a pack index of version 1, %s", (_, init) => {
     readdirSync(`${objectsOf(dir)}/pack`)
       .filter((name) => name.endsWith(".idx"))
       .map((name) => `${objectsOf(dir)}/pack/${name}`);
-  const repack = (dir: string, version: number, ...options: string[]) =>
-    cases.git(dir, "-c", `pack.indexVersion=${version}`, "repack", "-dq", ...options);
+  const repack = (dir: string, version: number) =>
+    cases.git(dir, "-c", `pack.indexVersion=${version}`, "repack", "-dq");
 
   it.each([
     ["alone", [1]],
     ["beside one of version 2", [2, 1]],
     ["under a multi-pack-index", [1, 1]],
   ] as const)("is read %s", async (name, versions) => {
-    const { dir, found } = cases.kept(() => {
-      const dir = commits(...init);
+    const { dir, found } = cases.nextOf(twoCommits(...init), (dir) => {
       for (const version of versions) {
         repack(dir, version);
         cases.puts(dir, { [`more${version}`]: `${version}\n` });
@@ -144,14 +159,11 @@ describe.each(BOTH_FORMATS)("a pack index of version 1, %s", (_, init) => {
       false,
     ],
   ])("is none of its pack's %s: damaged where git wrote none so", async (_name, broken, damaged) => {
-    const dir = cases.kept(() => {
-      const dir = commits(...init);
-      repack(dir, 1, "-a");
+    const dir = cases.next(onePack(1, ...init), (dir) => {
       const [index] = indexes(dir);
       const bytes = readFileSync(index!);
       rmSync(index!);
       writeFileSync(index!, broken(bytes));
-      return dir;
     });
     expect(await cases.ask(dir, ["cat-file", "blob", "HEAD:a"])).toBeNull();
     const repository = cases.repository(dir);
@@ -167,54 +179,67 @@ describe.each(BOTH_FORMATS)("a pack index of version 1, %s", (_, init) => {
 
 describe.each(BOTH_FORMATS)("a GitRepository kept between calls, %s", (_, init) => {
   it("reads the packs as they are at each call: packed, under a multi-pack-index, added, removed", async () => {
-    const dir = commits(...init);
+    const first = twoCommits(...init);
+    const dir = cases.copied(first);
     const names = ["HEAD:a", "HEAD~1:a", "HEAD:s/b"];
     const kept = cases.repository(dir);
     let settled = 1e9;
     // its pack folder older than the second it is listed in: kept from the second call, asked again at the third
-    const step = async () => {
+    const step = async (state: string) => {
+      become(dir, state);
       settled += 10;
       utimesSync(`${objectsOf(dir)}/pack`, settled, settled);
+      const says = await Promise.all(names.map((name) => cases.ask(state, ["cat-file", "blob", name])));
       for (let i = 0; i < 3; ++i) {
-        const says = await Promise.all(names.map((name) => cases.ask(dir, ["cat-file", "blob", name])));
         const ours = kept.readSync(names)?.map((object) => object?.data.toString() ?? null);
         expect(ours).toEqual(says.map((said) => said?.toString() ?? null));
       }
     };
-    await step();
-    cases.git(dir, "repack", "-adq");
-    await step();
-    cases.git(dir, "multi-pack-index", "write");
-    await step();
-    cases.puts(dir, { a: "later\n" });
-    cases.commit(dir);
-    cases.git(dir, "repack", "-dq"); // a pack beside the multi-pack-index
-    await step();
-    const ask = async (args: string[], input?: string) =>
-      (await cases.ask(dir, args, cases.env, input))!.toString().trimEnd();
-    const gone = await ask(["hash-object", "-w", "--stdin"], "gone\n");
-    const pack = `${objectsOf(dir)}/pack/pack-${await ask(["pack-objects", "-q", ".git/objects/pack/pack"], `${gone}\n`)}`;
-    cases.git(dir, "prune-packed");
+    await step(first);
+    const packed = onePack(2, ...init);
+    await step(packed);
+    const indexed = cases.next(packed, (dir) => {
+      cases.git(dir, "multi-pack-index", "write");
+    });
+    await step(indexed);
+    const later = cases.next(indexed, (dir) => {
+      cases.puts(dir, { a: "later\n" });
+      cases.commit(dir);
+      cases.git(dir, "repack", "-dq"); // a pack beside the multi-pack-index
+    });
+    await step(later);
+    const added = cases.nextOf(later, (dir) => {
+      const gone = cases.gitIn(dir, "gone\n", "hash-object", "-w", "--stdin");
+      const id = cases.gitIn(dir, `${gone}\n`, "pack-objects", "-q", ".git/objects/pack/pack");
+      cases.git(dir, "prune-packed");
+      return { dir, gone, id };
+    });
+    const gone = added.gone;
     names.push(gone);
-    await step();
-    rmSync(`${pack}.pack`); // as gc prunes it
-    rmSync(`${pack}.idx`);
-    expect(await cases.ask(dir, ["cat-file", "blob", gone])).toBeNull();
-    await step();
+    await step(added.dir);
+    const pruned = cases.next(added.dir, (dir) => {
+      const pack = `${objectsOf(dir)}/pack/pack-${added.id}`;
+      rmSync(`${pack}.pack`); // as gc prunes it
+      rmSync(`${pack}.idx`);
+    });
+    expect(await cases.ask(pruned, ["cat-file", "blob", gone])).toBeNull();
+    await step(pruned);
   });
 
   it("walks the history as it is at each call, where its packs keep what their commits say: replaced, a loose parent gone", async () => {
-    const dir = commits(...init);
-    cases.puts(dir, { "s/b": "c\n" });
-    cases.commit(dir);
-    cases.git(dir, "repack", "-adq");
+    const first = cases.next(twoCommits(...init), (dir) => {
+      cases.puts(dir, { "s/b": "c\n" });
+      cases.commit(dir);
+      cases.git(dir, "repack", "-adq");
+    });
+    const dir = cases.copied(first);
     utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
     const kept = cases.repository(dir);
-    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
-    const root = (await said(["rev-list", "--max-parents=0", "HEAD"]))!;
+    const root = cases.git(first, "rev-list", "--max-parents=0", "HEAD");
     /** `gone`: the commit git fails at, gone from the store: each call throws GitRepositoryDamagedError for it. */
-    const step = async (gone?: string) => {
-      const log = await said(["log", "--format=%H", root, "HEAD"]);
+    const step = async (state: string, gone?: string) => {
+      become(dir, state);
+      const log = (await cases.ask(state, ["log", "--format=%H", root, "HEAD"]))?.toString().trimEnd() ?? null;
       for (let i = 0; i < 3; ++i) {
         // the third call reads what the second kept with the packs; the root, packed, first: the packs are listed
         // before any loose commit is read
@@ -228,41 +253,50 @@ describe.each(BOTH_FORMATS)("a GitRepository kept between calls, %s", (_, init) 
         }
       }
     };
-    await step();
-    const instead = await said(["commit-tree", "HEAD~1^{tree}", "-m", "instead"]);
-    cases.git(dir, "replace", "HEAD~1", instead!);
-    await step();
-    cases.git(dir, "replace", "-d", "HEAD~1");
-    await step();
-    cases.puts(dir, { a: "loose\n" });
-    cases.commit(dir);
-    const parent = (await said(["rev-parse", "HEAD"]))!;
-    cases.puts(dir, { a: "on top\n" });
-    cases.commit(dir);
-    await step();
-    rmSync(`${objectsOf(dir)}/${parent.slice(0, 2)}/${parent.slice(2)}`); // no pack holds it
-    await step(parent);
+    await step(first);
+    const replaced = cases.next(first, (dir) => {
+      cases.git(dir, "replace", "HEAD~1", cases.git(dir, "commit-tree", "HEAD~1^{tree}", "-m", "instead"));
+    });
+    await step(replaced);
+    const restored = cases.next(replaced, (dir) => {
+      cases.git(dir, "replace", "-d", "HEAD~1");
+    });
+    await step(restored);
+    const { dir: loose, parent } = cases.nextOf(restored, (dir) => {
+      cases.puts(dir, { a: "loose\n" });
+      const parent = cases.commit(dir);
+      cases.puts(dir, { a: "on top\n" });
+      cases.commit(dir);
+      return { dir, parent };
+    });
+    await step(loose);
+    const cut = cases.next(loose, (dir) => {
+      rmSync(looseFile(dir, parent)); // no pack holds it
+    });
+    await step(cut, parent);
   });
 
   it("answers several history calls together as git while they build what the packs keep", async () => {
-    const dir = commits(...init);
-    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
-    const main = (await said(["symbolic-ref", "--short", "HEAD"]))!;
-    cases.git(dir, "checkout", "-qb", "side", "HEAD~1");
-    for (let i = 0; i < 6; ++i) {
-      cases.puts(dir, { [`side${i}`]: `${i}\n` });
-      cases.commit(dir);
-    }
-    cases.git(dir, "checkout", "-q", main);
-    for (let i = 0; i < 6; ++i) {
-      cases.puts(dir, { [`main${i}`]: `${i}\n` });
-      cases.commit(dir);
-      if (i === 3) {
-        cases.git(dir, "merge", "-q", "--no-ff", "-m", "merged", "side~2");
+    const { dir, main } = cases.nextOf(twoCommits(...init), (dir) => {
+      const main = cases.git(dir, "symbolic-ref", "--short", "HEAD");
+      cases.git(dir, "checkout", "-qb", "side", "HEAD~1");
+      for (let i = 0; i < 6; ++i) {
+        cases.puts(dir, { [`side${i}`]: `${i}\n` });
+        cases.commit(dir);
       }
-    }
-    cases.git(dir, "repack", "-adq");
-    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+      cases.git(dir, "checkout", "-q", main);
+      for (let i = 0; i < 6; ++i) {
+        cases.puts(dir, { [`main${i}`]: `${i}\n` });
+        cases.commit(dir);
+        if (i === 3) {
+          cases.git(dir, "merge", "-q", "--no-ff", "-m", "merged", "side~2");
+        }
+      }
+      cases.git(dir, "repack", "-adq");
+      utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+      return { dir, main };
+    });
+    const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
     const kept = cases.repository(dir);
     const split = (text: string | null) => text?.split("\n") ?? null;
     const [log, logNot, counts, bases, ancestor] = await Promise.all([
@@ -289,27 +323,21 @@ describe.each(BOTH_FORMATS)("a GitRepository kept between calls, %s", (_, init) 
   });
 
   it("keeps what a commit that does not read says as git reads it: a parent line that is no id", async () => {
-    const dir = commits(...init);
-    cases.git(dir, "repack", "-adq");
+    const { dir, head, broken, child } = cases.nextOf(onePack(2, ...init), (dir) => {
+      const head = cases.git(dir, "rev-parse", "HEAD");
+      const tree = cases.git(dir, "rev-parse", "HEAD^{tree}");
+      const people = "author a <a@b.c> 1700000000 +0000\ncommitter a <a@b.c> 1700000000 +0000\n";
+      const text = `tree ${tree}\nparent ${head}\nparent ${"z".repeat(head.length)}\n${people}\nbroken\n`;
+      const broken = cases.gitIn(dir, text, "hash-object", "-t", "commit", "-w", "--literally", "--stdin");
+      cases.gitIn(dir, `${broken}\n`, "pack-objects", "-q", ".git/objects/pack/pack");
+      cases.git(dir, "prune-packed");
+      // a child, loose: a call reads the broken commit as a parent, where what the packs keep is asked
+      const last = `tree ${tree}\nparent ${broken}\n${people}\nchild\n`;
+      const child = cases.gitIn(dir, last, "hash-object", "-t", "commit", "-w", "--stdin");
+      utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
+      return { dir, head, broken, child };
+    });
     const said = async (args: string[]) => (await cases.ask(dir, args))?.toString().trimEnd() ?? null;
-    const head = (await said(["rev-parse", "HEAD"]))!;
-    const tree = (await said(["rev-parse", "HEAD^{tree}"]))!;
-    const people = "author a <a@b.c> 1700000000 +0000\ncommitter a <a@b.c> 1700000000 +0000\n";
-    const text = `tree ${tree}\nparent ${head}\nparent ${"z".repeat(head.length)}\n${people}\nbroken\n`;
-    const broken = cases.gitIn(dir, text, "hash-object", "-t", "commit", "-w", "--literally", "--stdin");
-    cases.gitIn(dir, `${broken}\n`, "pack-objects", "-q", ".git/objects/pack/pack");
-    cases.git(dir, "prune-packed");
-    // a child, loose: a call reads the broken commit as a parent, where what the packs keep is asked
-    const child = cases.gitIn(
-      dir,
-      `tree ${tree}\nparent ${broken}\n${people}\nchild\n`,
-      "hash-object",
-      "-t",
-      "commit",
-      "-w",
-      "--stdin",
-    );
-    utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9); // older than its listing: kept from the second call
     const kept = cases.repository(dir);
     expect(await said(["log", "--format=%H", head, child])).toBeNull();
     for (let i = 0; i < 3; ++i) {
@@ -346,8 +374,7 @@ describe.each(BOTH_FORMATS)("a GitRepository kept between calls, %s", (_, init) 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "maps again a pack index that failed to map at the calls before",
     async () => {
-      const dir = commits(...init);
-      cases.git(dir, "repack", "-adq");
+      const dir = cases.copied(onePack(2, ...init));
       utimesSync(`${objectsOf(dir)}/pack`, 1e9, 1e9);
       const [index] = readdirSync(`${objectsOf(dir)}/pack`).filter((name) => name.endsWith(".idx"));
       const path = `${objectsOf(dir)}/pack/${index}`;
@@ -357,7 +384,7 @@ describe.each(BOTH_FORMATS)("a GitRepository kept between calls, %s", (_, init) 
         kept.shortIdSync("HEAD"); // its answer while the index cannot be opened is not what this asks
       }
       chmodSync(path, 0o444);
-      const short = await cases.ask(dir, ["rev-parse", "--short", "HEAD"]);
+      const short = await cases.keepAnswers(() => cases.ask(dir, ["rev-parse", "--short", "HEAD"]));
       expect(kept.shortIdSync("HEAD")).toEqual(short!.toString().trimEnd());
     },
   );
@@ -366,19 +393,23 @@ describe.each(BOTH_FORMATS)("a GitRepository kept between calls, %s", (_, init) 
 describe("objects borrowed from another repository", () => {
   const octal = (text: string) =>
     [...Buffer.from(text)].map((byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("");
-  let home: string;
-  let dir: string;
-  let ids: string[];
+  /** Two stores of an object each, and a repository beside them that is to borrow from them. */
+  const lent = () =>
+    cases.shared("lent", () => {
+      const home = `${cases.dir}/lent`;
+      const ids = ["one", "two"].map((from) => {
+        mkdirSync(`${home}/${from}`, { recursive: true });
+        cases.git(`${home}/${from}`, "init", "-q");
+        return cases.blob(`${home}/${from}`, `${from}\n`);
+      });
+      const made = commits();
+      renameSync(made, `${home}/own`);
+      return { home, dir: `${home}/own`, ids };
+    });
+  let own: ReturnType<typeof lent>; // for each row to write its file in
 
   beforeAll(() => {
-    home = `${cases.dir}/lent`;
-    dir = `${home}/own`;
-    ids = ["one", "two"].map((from) => {
-      mkdirSync(`${home}/${from}`, { recursive: true });
-      cases.git(`${home}/${from}`, "init", "-q");
-      return cases.blob(`${home}/${from}`, `${from}\n`);
-    });
-    cpSync(commits(), dir, { recursive: true, preserveTimestamps: true });
+    own = cases.copied(lent());
   });
 
   it.each([
@@ -393,35 +424,40 @@ describe("objects borrowed from another repository", () => {
     ["relative", (_one: string, _two: string, _end: string, up: string) => `${up}one/.git/objects`],
     ["relative and quoted", (_one: string, _two: string, _end: string, up: string) => `"${up}one/.git/objects"`],
   ])("are read where the name is %s", async (_name, name) => {
-    rmSync(`${dir}/.git/objects/info/alternates`, { force: true }); // the row before's
-    const [one, two] = [`${home}/one/.git/objects`, `${home}/two/.git/objects`];
+    const storesOf = (home: string) => [`${home}/one/.git/objects`, `${home}/two/.git/objects`] as const;
     const separator = process.platform === "win32" ? ";" : ":";
+    const { home, dir, ids } = lent();
     for (const root of [dir, `${dir}/s`]) {
-      const env = { ...cases.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: name(one, two, separator, "../") };
+      const env = { ...cases.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: name(...storesOf(home), separator, "../") };
       expect(await expectObjects(root, ids, env)).toContainEqual(expect.any(String));
     }
-    cases.puts(dir, { ".git/objects/info/alternates": name(one, two, "\n", "../../../") });
-    expect(await expectObjects(dir, ids)).toContainEqual(expect.any(String));
+    cases.puts(own.dir, { ".git/objects/info/alternates": name(...storesOf(own.home), "\n", "../../../") });
+    expect(await cases.keepAnswers(() => expectObjects(own.dir, ids))).toContainEqual(expect.any(String));
   });
 });
 
 describe("stores that borrow from each other", () => {
   const separator = process.platform === "win32" ? ";" : ":";
 
-  /** `count` stores of an object each, each borrowing from the next and the last from `last`. */
-  function chain(count: number, last?: number) {
+  /** `count` stores of an object each, each borrowing from the next. */
+  function chain(count: number) {
     const dir = commits();
     const stores = Array.from({ length: count }, (_, i) => `${dir}/store${i + 1}`);
     const ids = stores.map((store, i) => {
-      const next = i + 1 === count ? last : i + 2;
       mkdirSync(`${store}/info`, { recursive: true });
-      if (next !== undefined) {
-        writeFileSync(`${store}/info/alternates`, `../store${next}\n`);
+      if (i + 1 < count) {
+        writeFileSync(`${store}/info/alternates`, `../store${i + 2}\n`);
       }
       return loose(store, Buffer.from(`${i + 1}\n`));
     });
     return { dir, stores, ids };
   }
+
+  let nine: ReturnType<typeof chain>; // for each row to write what they borrow in
+
+  beforeAll(() => {
+    nine = cases.copied(cases.shared("chain", () => chain(9)));
+  });
 
   // By number, the stores each place names; git goes six deep, the environment's first
   it.each<readonly [name: string, file: number[], environment: number[], last: number | undefined, found: number]>([
@@ -431,12 +467,13 @@ describe("stores that borrow from each other", () => {
     ["a chain the environment enters further on than the file", [1], [5], undefined, 9],
     ["a chain the file enters further on than the environment", [5], [1], undefined, 6],
   ])("are read as deep as git reads them: %s", async (_name, inFile, inEnvironment, last, found) => {
-    const { dir, stores, ids } = chain(9, last);
+    const { dir, stores, ids } = nine;
+    writeFileSync(`${stores[8]!}/info/alternates`, last === undefined ? "" : `../store${last}\n`);
     const named = (numbers: number[]) => numbers.map((number) => stores[number - 1]!);
     cases.puts(dir, { ".git/objects/info/alternates": named(inFile).join("\n") });
     const env = { ...cases.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: named(inEnvironment).join(separator) };
     const texts = ids.map((_, i) => (i < found ? `${i + 1}\n` : null));
-    expect(await expectObjects(dir, ids, env)).toEqual(texts);
+    expect(await cases.keepAnswers(() => expectObjects(dir, ids, env))).toEqual(texts);
   });
 
   it("are those before the file's first NUL", async () => {
@@ -452,22 +489,23 @@ describe("stores that borrow from each other", () => {
 
 describe("an object in a file of its own", () => {
   it("is read whatever its size", async () => {
-    const dir = cases.repo({ a: "a\n" });
-    const sizes = [
-      0, 1, 1000, 1015, 1016, 1017, 4000, 16_300, 16_400, 65_520, 65_530, 65_540, 70_000, 300_000, 3_000_000,
-    ];
-    const datas = sizes.flatMap((size) => [randomBytes(size), Buffer.alloc(size, "line\n")]);
-    const ids = datas.map((data) => loose(objectsOf(dir), data));
+    const { dir, ids, lengths } = cases.nextOf(oneFile(), (dir) => {
+      const sizes = [
+        0, 1, 1000, 1015, 1016, 1017, 4000, 16_300, 16_400, 65_520, 65_530, 65_540, 70_000, 300_000, 3_000_000,
+      ];
+      const datas = sizes.flatMap((size) => [randomBytes(size), Buffer.alloc(size, "line\n")]);
+      const ids = datas.map((data) => loose(objectsOf(dir), data));
+      return { dir, ids, lengths: datas.map((data) => data.length) };
+    });
     expect(cases.gitIn(dir, `${ids.join("\n")}\n`, "cat-file", "--batch-check")).toBe(
-      ids.map((id, i) => `${id} blob ${datas[i]!.length}`).join("\n"),
+      ids.map((id, i) => `${id} blob ${lengths[i]}`).join("\n"),
     );
     const read = cases.repository(dir).readSync(ids);
     expect(read?.map((object) => object && blobId(object.data))).toEqual(ids);
   });
 
   it("is read without a zero before its size", async () => {
-    const { dir, id } = cases.kept(() => {
-      const dir = cases.repo({ a: "a\n" });
+    const { dir, id } = cases.nextOf(oneFile(), (dir) => {
       const id = loose(objectsOf(dir), Buffer.from("0123456789"), "blob 10\0");
       return { dir, id };
     });
@@ -484,8 +522,7 @@ describe("an object in a file of its own", () => {
     ["with a zero before it", "blob 010\0"],
     ["and no digit", "blob \0"],
   ])("throws GitRepositoryDamagedError where its header has a size %s", async (_name, header) => {
-    const { dir, id } = cases.kept(() => {
-      const dir = cases.repo({ a: "a\n" });
+    const { dir, id } = cases.nextOf(oneFile(), (dir) => {
       const id = loose(objectsOf(dir), Buffer.from("0123456789"), header);
       return { dir, id };
     });
@@ -498,7 +535,7 @@ describe("an object in a file of its own", () => {
   it.each([true, false])(
     "that does not inflate is read from a pack holding it, packed first: %s",
     async (packedFirst) => {
-      const { dir, id, packed } = cases.kept(() => {
+      const { dir, id, packed } = cases.shared("no zlib stream", () => {
         const dir = cases.repo({ a: "a\n", p: "p\n" });
         cases.git(dir, "repack", "-a", "-q"); // the loose files kept
         const [id, packed] = ["HEAD:a", "HEAD:p"].map((name) => cases.git(dir, "rev-parse", name));
@@ -529,8 +566,7 @@ it.each([
   ["tag", "v1", false],
   ["blob", "HEAD:a", true],
 ])("bytes after the end of a %s's file are refused as git refuses them", async (type, name, told) => {
-  const { dir, id, path } = cases.kept(() => {
-    const dir = cases.repo({ a: "a\n" });
+  const { dir, id, path } = cases.nextOf(oneFile(), (dir) => {
     cases.git(dir, "tag", "-a", "-m", "one", "v1");
     const id = cases.git(dir, "rev-parse", name);
     const path = looseFile(dir, id);
@@ -565,7 +601,8 @@ it.each([
 ] as const)(
   "a loose blob with bytes after its stream is read by cat-file alone: %s throws GitRepositoryDamagedError where git fails",
   async (_, asked) => {
-    const dir = cases.keptRepo({ a: "a\n", c: lines(0, 20) }, (dir) => {
+    const dir = cases.shared("bytes after two blobs", () => {
+      const dir = cases.repo({ a: "a\n", c: lines(0, 20) });
       writeFileSync(`${dir}/a`, "a\nb\n");
       rmSync(`${dir}/c`);
       writeFileSync(`${dir}/d`, lines(0, 21));
@@ -577,6 +614,7 @@ it.each([
         rmSync(path);
         writeFileSync(path, Buffer.concat([bytes, Buffer.from("xyz")]));
       }
+      return dir;
     });
     expect(cases.repository(dir).readSync(["HEAD:a"])?.[0]?.data.toString()).toBe("a\nb\n");
     const form = { from: "HEAD~1", to: "HEAD", ...asked };
@@ -655,8 +693,7 @@ describe("a pack whose entry says more than it holds", () => {
     ["nothing", [10, 10, ...COPY], (delta: Buffer) => delta.length, "0123456789"],
     ["nothing, it being of 4 bytes", [0x8a, 0x80, 0, 0], (delta: Buffer) => delta.length, ""],
   ])("is refused where that is, of a delta, %s", async (_name, bytes, size, text) => {
-    const dir = cases.repo({ a: "a\n" });
-    const { baseId, id } = deltaPack(dir, bytes, size);
+    const { dir, baseId, id } = cases.nextOf(oneFile(), (dir) => ({ dir, ...deltaPack(dir, bytes, size) }));
     expect(await Promise.all([baseId, id].map((one) => cases.ask(dir, ["cat-file", "blob", one])))).toEqual([
       BASE,
       Buffer.from(text),
@@ -670,8 +707,7 @@ describe("a pack whose entry says more than it holds", () => {
     ["the size it makes", [10, 0x80, 0x80, 0x40, ...COPY], (delta: Buffer) => delta.length],
     ["nothing, it being under 4 bytes", [10, 0], (delta: Buffer) => delta.length],
   ])("throws GitRepositoryDamagedError where that is, of a delta, %s", async (_name, bytes, size) => {
-    const dir = cases.repo({ a: "a\n" });
-    const { baseId, id, file } = deltaPack(dir, bytes, size);
+    const { dir, baseId, id, file } = cases.nextOf(oneFile(), (dir) => ({ dir, ...deltaPack(dir, bytes, size) }));
     expect(await Promise.all([baseId, id].map((one) => cases.ask(dir, ["cat-file", "blob", one])))).toEqual([
       BASE,
       null, // git refuses it too
@@ -683,8 +719,7 @@ describe("a pack whose entry says more than it holds", () => {
   });
 
   it("throws GitRepositoryDamagedError where that is the size of a whole object", async () => {
-    const { dir, id } = cases.kept(() => {
-      const dir = cases.repo({ a: "a\n" });
+    const { dir, id } = cases.nextOf(oneFile(), (dir) => {
       const id = blobId(BASE);
       pack(objectsOf(dir), [[id, entry(3, 8 * GIB, Buffer.alloc(0), BASE)]]);
       return { dir, id };
@@ -696,14 +731,19 @@ describe("a pack whose entry says more than it holds", () => {
   });
 });
 
-it("gives many objects in memory of a bounded size", async () => {
-  const MIB = 2 ** 20;
-  const { dir, smallId, largeId } = cases.kept(() => {
+const MIB = 2 ** 20;
+
+/** A repository with a blob of 3 MiB and one of 5. */
+const large = () =>
+  cases.shared("large", () => {
     const dir = cases.repo({ a: "a\n" });
     const [small, large] = [randomBytes(3 * MIB), randomBytes(5 * MIB)];
     const [smallId, largeId] = [loose(objectsOf(dir), small), loose(objectsOf(dir), large)];
     return { dir, smallId, largeId };
   });
+
+it("gives many objects in memory of a bounded size", async () => {
+  const { dir, smallId, largeId } = large();
   const names = Array.from({ length: 50 }, (_, i) => (i % 10 === 5 ? largeId : i % 10 === 7 ? "none" : smallId));
   const read = await cases.repository(dir).read(names);
   expect(read?.map((object) => object && object.id + blobId(object.data))).toEqual(
@@ -715,13 +755,8 @@ it("gives many objects in memory of a bounded size", async () => {
 });
 
 it("holds no memory of the objects read one after the other on the JS thread", () => {
-  const MIB = 2 ** 20;
-  const { dir, ids } = cases.kept(() => {
-    const dir = cases.repo({ a: "a\n" });
-    const ids = [loose(objectsOf(dir), randomBytes(5 * MIB)), loose(objectsOf(dir), randomBytes(3 * MIB))];
-    return { dir, ids };
-  });
-  const names = [ids[0]!, ...Array<string>(10).fill(ids[1]!)];
+  const { dir, smallId, largeId } = large();
+  const names = [largeId, ...Array<string>(10).fill(smallId)];
   const repository = cases.repository(dir);
   const before = process.memoryUsage.rss();
   for (let i = 0; i < 60; ++i) {
@@ -733,7 +768,25 @@ it("holds no memory of the objects read one after the other on the JS thread", (
 describe("GIT_OBJECT_DIRECTORY, relative", () => {
   const FULL = "full";
   const EMPTY = "empty";
-  let template: string | undefined;
+
+  /** The repository `dir` and a folder `out` beside it, with two stores of each kind to put in either. */
+  const named = () =>
+    cases.shared("named", () => {
+      const home = `${cases.dir}/named`;
+      mkdirSync(`${home}/out`, { recursive: true });
+      const made = commits();
+      renameSync(made, `${home}/dir`);
+      for (const at of ["here", "there"]) {
+        mkdirSync(`${home}/${at}/${EMPTY}`, { recursive: true });
+        cpSync(objectsOf(`${home}/dir`), `${home}/${at}/${FULL}`, { recursive: true });
+      }
+      return home;
+    });
+  let home: string; // for each row to put them in
+
+  beforeAll(() => {
+    home = cases.copied(named());
+  });
 
   it.each([
     ["the top", "dir", "dir", {}],
@@ -745,32 +798,27 @@ describe("GIT_OBJECT_DIRECTORY, relative", () => {
   ])(
     "is looked for in the folder git starts in, and read from the one it goes to: %s",
     async (_name, start, top, set) => {
-      template ??= commits();
-      const home = `${cases.dir}/named${cases.init().split("/").pop()}`;
-      mkdirSync(`${home}/out`, { recursive: true });
-      cpSync(template, `${home}/dir`, { recursive: true, preserveTimestamps: true });
       const env = {
         ...cases.env,
         ...Object.fromEntries(Object.entries(set).map(([key, value]) => [key, `${home}/${value}`])),
         GIT_OBJECT_DIRECTORY: "store",
       };
-      const place = (at: string, kind: string | undefined) => {
-        rmSync(`${home}/${at}/store`, { recursive: true, force: true });
-        if (kind === EMPTY) {
-          mkdirSync(`${home}/${at}/store`);
-        } else if (kind === FULL) {
-          cpSync(objectsOf(template!), `${home}/${at}/store`, { recursive: true });
-        }
-      };
       const read: string[] = [];
       for (const here of [undefined, EMPTY, FULL]) {
-        for (const there of start === top ? [here] : [undefined, EMPTY, FULL]) {
-          place(top, there);
-          place(start, here);
-          const [text] = await expectObjects(`${home}/${start}`, ["HEAD:s/b"], env);
-          expect(existsSync(`${home}/${start}/store`)).toBe(here !== undefined);
-          if (text !== null) {
-            read.push(`${here}, ${there}`);
+        for (const there of start === top ? [undefined] : [undefined, EMPTY, FULL]) {
+          const stores = [
+            ...(here === undefined ? [] : [{ from: `${home}/here/${here}`, to: `${home}/${start}/store` }]),
+            ...(there === undefined ? [] : [{ from: `${home}/there/${there}`, to: `${home}/${top}/store` }]),
+          ];
+          stores.forEach(({ from, to }) => renameSync(from, to));
+          try {
+            const [text] = await cases.keepAnswers(() => expectObjects(`${home}/${start}`, ["HEAD:s/b"], env));
+            expect(existsSync(`${home}/${start}/store`)).toBe(here !== undefined);
+            if (text !== null) {
+              read.push(`${here}, ${there}`);
+            }
+          } finally {
+            stores.forEach(({ from, to }) => renameSync(to, from));
           }
         }
       }
@@ -780,28 +828,34 @@ describe("GIT_OBJECT_DIRECTORY, relative", () => {
 });
 
 describe("core.abbrev", () => {
+  let dir: string; // for each row to write its config in
+  let config: string;
+
+  beforeAll(() => {
+    dir = cases.copied(oneFile());
+    config = readFileSync(`${dir}/.git/config`, "utf8");
+  });
+
   it.each(["0x8", "010", "1k", " 9", "9 ", "-1", "auto"])("of %j gives the digits git reads in it", async (value) => {
-    const dir = cases.keptRepo({ a: "a\n" }, (dir) => cases.git(dir, "config", "core.abbrev", value));
-    const said = await cases.ask(dir, ["rev-parse", "--short", "HEAD"]);
+    writeFileSync(`${dir}/.git/config`, `${config}[core]\n\tabbrev = "${value}"\n`);
+    const said = await cases.keepAnswers(() => cases.ask(dir, ["rev-parse", "--short", "HEAD"]));
     expect(cases.repository(dir).shortIdSync("HEAD")).toEqual(said?.toString().trimEnd() ?? null);
   });
 });
 
 describe("GIT_BASENAME_FACTOR", () => {
   // old/f's likeness to new/f is 60%, to other 90%
-  let dir: string;
-  let from: string;
-  let to: string;
-
   // HEAD is at `from` and the index holds `to`: a rename of what is staged too
-  beforeAll(() => {
-    dir = cases.repo({ "old/f": lines(100, 200) });
-    from = cases.git(dir, "rev-parse", "HEAD");
-    rmSync(`${dir}/old`, { recursive: true });
-    cases.puts(dir, { "new/f": lines(100, 160) + lines(500, 540), other: lines(100, 190) + lines(600, 610) });
-    to = cases.commit(dir);
-    cases.git(dir, "reset", "-q", "--soft", from);
-  });
+  const renamed = () =>
+    cases.shared("renamed", () => {
+      const dir = cases.repo({ "old/f": lines(100, 200) });
+      const from = cases.git(dir, "rev-parse", "HEAD");
+      rmSync(`${dir}/old`, { recursive: true });
+      cases.puts(dir, { "new/f": lines(100, 160) + lines(500, 540), other: lines(100, 190) + lines(600, 610) });
+      const to = cases.commit(dir);
+      cases.git(dir, "reset", "-q", "--soft", from);
+      return { dir, from, to };
+    });
 
   it.each([
     [undefined, "other"],
@@ -814,6 +868,7 @@ describe("GIT_BASENAME_FACTOR", () => {
     ["100", "other"],
     ["0x32", "new/f"],
   ])("of %j pairs a file by its name where git does", async (factor, name) => {
+    const { dir, from, to } = renamed();
     const env = { ...cases.env, ...(factor === undefined ? {} : { GIT_BASENAME_FACTOR: factor }) };
     const list = await cases.expectDiff(dir, { from, to, renames: true }, { env });
     expect(list).toContain(`old/f\0${name}\0`);
@@ -821,6 +876,7 @@ describe("GIT_BASENAME_FACTOR", () => {
   });
 
   it.each(["-1", "101", "99999999999999999999"])("of %s, which git aborts on, leaves a rename untold", (factor) => {
+    const { dir, from, to } = renamed();
     const repository = cases.repository(dir, { ...cases.env, GIT_BASENAME_FACTOR: factor });
     expect(repository.diffSync({ from, to, renames: true })).toBeNull();
     expect(repository.diffSync({ from, to })).not.toBeNull();
