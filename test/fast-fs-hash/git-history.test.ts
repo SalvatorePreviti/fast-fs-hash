@@ -32,10 +32,16 @@ const made = new Map<string, Names>();
 /** A repository of two commits, a merge, tags of each kind, a submodule and names that could be ids: made once per
  *  format (some thirty git processes), each call given a copy of its own to change. */
 function names(formats: readonly string[] = FORMATS[0]![1]): Names {
+  const once = asMade(formats);
+  return { ...once, dir: git.copy(once.dir) };
+}
+
+/** The one names() copies, for a test that changes nothing in it. */
+function asMade(formats: readonly string[] = FORMATS[0]![1]): Names {
   const key = formats.join(" ");
   const once = made.get(key) ?? make(formats);
   made.set(key, once);
-  return { ...once, dir: git.copy(once.dir) };
+  return once;
 }
 
 function make(formats: readonly string[]): Names {
@@ -134,7 +140,7 @@ describe.each(FORMATS)("GitRepository.resolve, in %s", (_, formats) => {
     expect(git.open(dir).resolveSync(["HEAD", "main", "HEAD^"])).toEqual([null, null, null]);
     expect(git.open(dir).resolveSync([])).toEqual([]);
     expect(git.open(git.root).resolveSync(["HEAD"])).toBeNull();
-    const full = names(formats).dir;
+    const full = asMade(formats).dir;
     const revisions = ["HEAD", "none", ":/one"];
     expect(await git.open(full).resolve(revisions)).toEqual(git.open(full).resolveSync(revisions));
   });
@@ -297,7 +303,7 @@ describe("GitRepository.tree", () => {
   }
 
   it.each(FORMATS)("gives git ls-tree's records, of the names asked alone too, in %s", (_, formats) => {
-    const dir = names(formats).dir;
+    const dir = asMade(formats).dir;
     const asked =
       `a|a/|a/b|a/b/|a a/b|a a/b/|a/b a/b/f|a/ a|a/g|top|top/|top top|sub|sub/|sub/x|a/b/f|a/b/f/|a/b/f/x|none`
         .concat("|a/none|a.x a|a-|*|a/b top none")
@@ -385,7 +391,7 @@ describe("GitRepository.tree", () => {
   it.skipIf(process.platform !== "darwin")(
     "gives null for names asked where git fails on the global config it reads them by, as git ls-tree does",
     () => {
-      const dir = names().dir;
+      const dir = asMade().dir;
       const global = `${dir}-global`;
       writeFileSync(global, "[core\n");
       const env = { ...git.env, GIT_CONFIG_GLOBAL: global };
@@ -395,7 +401,7 @@ describe("GitRepository.tree", () => {
   );
 
   it("gives null for no tree and for what is no name from the top", () => {
-    const dir = names().dir;
+    const dir = asMade().dir;
     for (const revision of ["of-blob", "HEAD:top", "none", ":/none", "f".repeat(40)]) {
       expect(git.open(dir).treeSync(revision), revision).toBeNull();
     }

@@ -128,6 +128,7 @@ it.skipIf(isWindows)(
     const dir = cases.init();
     const name = `${"a/".repeat(levelsBelow(dir))}f`;
     cases.puts(dir, { [name]: "" });
+    cases.trees(dir, [{ [name]: "" }]); // its trees in one pack: git commit then writes no file for each
     cases.git(dir, "add", "-A");
     cases.git(dir, "commit", "-q", "-m", "c");
     rmSync(`${dir}/a`, { recursive: true });
