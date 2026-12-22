@@ -2701,7 +2701,7 @@ npm run bench:ffh   # run this package's benchmarks
 
 ### Git submodule (xxHash)
 
-The `deps/xxHash/` directory is a git submodule pointing to [xxHash](https://github.com/Cyan4973/xxHash) v0.8.3.
+The `deps/xxHash/` directory is a git submodule pointing to [xxHash](https://github.com/Cyan4973/xxHash) v0.8.4.
 
 If you cloned without `--recurse-submodules`, initialize the submodule manually:
 

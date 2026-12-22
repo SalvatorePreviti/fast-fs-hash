@@ -2,7 +2,7 @@
 #
 # Uses cmake-js for Node.js addon compilation.
 #
-# xxHash (v0.8.3, header-only): included via XXH_INLINE_ALL — all functions
+# xxHash (v0.8.4, header-only): included via XXH_INLINE_ALL — all functions
 # are static inline, no compiled library needed. On x86_64, separate binaries
 # are built per ISA level (SSE2/AVX2/AVX-512) with the appropriate -march flag,
 # so the compiler auto-vectorizes using the target's SIMD instructions.
@@ -29,7 +29,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Native C++ source directory
 set(NATIVE_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/fast-fs-hash/src/native)
 
-# - xxHash (v0.8.3, header-only via XXH_INLINE_ALL)
+# - xxHash (v0.8.4, header-only via XXH_INLINE_ALL)
 #
 # XXH_INLINE_ALL in includes.h makes all xxHash functions static inline —
 # no compiled library needed, just the include path.

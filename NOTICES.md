@@ -2,7 +2,7 @@
 
 ## xxHash
 
-This project uses [xxHash](https://github.com/Cyan4973/xxHash) (v0.8.3),
+This project uses [xxHash](https://github.com/Cyan4973/xxHash) (v0.8.4),
 a fast non-cryptographic hash algorithm, for its native C++ hashing engine.
 
 xxHash is licensed under the BSD 2-Clause License:
