@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -231,6 +231,69 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     },
   );
 
+  it.skipIf(WINDOWS)("tells the tree the top leads to once a link took the place of a folder above it", async () => {
+    const dir = repo();
+    const moved = `${dir}-moved`;
+    mkdirSync(`${dir}/in/top`, { recursive: true });
+    buildRepo(`${dir}/in/top`);
+    put(`${dir}/in/top/sub/.gitignore`, "*.one\n");
+    const w = await watching({ paths: [`${dir}/in/top`], backend: "poll" });
+    renameSync(`${dir}/in`, moved);
+    symlinkSync(moved, `${dir}/in`);
+    const repository = keeping(`${moved}/top`);
+    const asked = [`${moved}/top/sub/x.one`, `${moved}/top/sub/x.two`];
+    expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
+    put(`${dir}/in/top/sub/.gitignore`, "*.two\n# changed\n");
+    await w.flush();
+    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+  });
+
+  it.skipIf(WINDOWS)("has it read again what it read through a link that became a folder", async () => {
+    const dir = repo();
+    put(`${dir}/target/other/.gitignore`, "*.one\n");
+    symlinkSync("target", `${dir}/link`);
+    const repository = keeping(dir);
+    const asked = [`${dir}/link/other/x.one`, `${dir}/link/in/x.two`];
+    expect(repository.isIgnoredSync(asked), "git goes past no link").toEqual([null, null]);
+    const w = await watching({ paths: [dir] });
+    rmSync(`${dir}/link`);
+    put(`${dir}/link/other/f.txt`, "f");
+    put(`${dir}/link/in/.gitignore`, "*.two\n");
+    await w.flush();
+    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+  });
+
+  it("has it read again a folder asked in other letters, where the volume takes them", async (context) => {
+    const dir = repo();
+    put(`${dir}/sub/.gitignore`, "*.one\n");
+    context.skip(!existsSync(`${dir}/SUB`), "a case-sensitive volume");
+    const repository = keeping(dir);
+    const asked = [`${dir}/SUB/x.one`, `${dir}/SUB/x.two`];
+    expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
+    const w = await watching({ paths: [dir] });
+    put(`${dir}/sub/.gitignore`, "*.two\n# changed\n");
+    await w.flush();
+    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+  });
+
+  it("has it read a .gitignore made in a folder a walk listed none in", async () => {
+    const dir = repo();
+    put(`${dir}/sub/tracked`, "t");
+    put(`${dir}/sub/x.one`, "f");
+    git(dir, "add", "sub/tracked");
+    const repository = keeping(dir);
+    const untracked = async () =>
+      String(await repository.untracked())
+        .split("\0")
+        .filter(Boolean);
+    expect(await untracked()).toEqual(["sub/x.one"]);
+    const w = await watching({ paths: [dir] });
+    put(`${dir}/sub/.gitignore`, "*.one\n");
+    await w.flush();
+    expect(repository.isIgnoredSync([`${dir}/sub/x.one`])).toEqual([true]);
+    expect(await untracked()).toEqual(["sub/.gitignore"]);
+  });
+
   it.skipIf(WINDOWS)("tells the tree a link leads to once it took the place of the top's own folder", async () => {
     const dir = repo();
     const moved = `${dir}-moved`;
@@ -349,6 +412,20 @@ describe("the memory a Watcher tells JS of", () => {
     near(await external(), before, "given back with the last");
   });
 
+  it("is one copy again once each repository asked after a clear() of one", async () => {
+    const dir = repo();
+    put(`${dir}/sub/.gitignore`, Array.from({ length: LINES }, (_, i) => `name${i}\n`).join(""));
+    await sleep(100); // as above
+    const [first, second] = [keeping(dir), new GitRepository({ root: `${dir}/sub`, env: GIT_ENV, revalidate: false })];
+    onTestFinished(() => second.dispose());
+    const ask = () => [first, second].map((one) => one.isIgnoredSync([`${dir}/sub/name7`]));
+    expect(ask()).toEqual([[true], [true]]);
+    const one = await external();
+    first.clear();
+    expect(ask()).toEqual([[true], [true]]);
+    near(await external(), one, "one copy");
+  });
+
   it("is one copy of a core.excludesFile the work trees below one root share", async () => {
     const dir = repo();
     const trees = ["one", "two", "three", "four"].map((name) => join(dir, name));
@@ -379,7 +456,8 @@ describe("the memory a Watcher tells JS of", () => {
       renameSync(dir, moved);
       symlinkSync(moved, dir);
       expect(keeping(moved).isIgnoredSync([`${moved}/sub/name7`])).toEqual([true]);
-      expect((await external()) - one, "a copy of each tree's").toBeGreaterThan(LINES * 40);
+      // Before any await, as the watcher lets the old tree's go at a tick
+      expect(binding.externalMemoryForTests() - one, "a copy of each tree's").toBeGreaterThan(LINES * 40);
       await expect.poll(async () => Math.abs((await external()) - one)).toBeLessThan(LINES * 20);
     },
   );

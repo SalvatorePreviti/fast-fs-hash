@@ -507,7 +507,7 @@ namespace fast_fs_hash {
         } else if (check.kind == Kind::EXCLUDES) {
           same = git_stamp_(check.path, false) == check.was;
         } else if (check.kind == Kind::REAL) {
-          same = leadsTo_(check.folder, check.path);
+          same = GitWorkTree::realOf(check.folder) == check.path;
         } else {
           same = (check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path) : git_stamp_(check.path, false)) ==
             check.was;
@@ -657,13 +657,7 @@ namespace fast_fs_hash {
       return it->second;
     }
 
-    /** Whether the top `path` leads to `real`, as when read: at once where it held no link and is a folder still. */
-    static bool leadsTo_(const std::string & path, const std::string & real) {
-      return (path == real && git_entry_kind_(path) == GitEntryKind::FOLDER) || GitWorkTree::realOf(path) == real;
-    }
-
-    /** Tells the repositories on `folder`'s work tree that an ignore file of its changed, by its name as they compose
-     *  it. */
+    /** Tells the repositories on `folder`'s work tree that an ignore file of its changed. */
     void tellChanged_(const std::string & folder) {
       for (size_t length = folder.size(); length != 0; length = watch_parent_folder_len({folder.data(), length})) {
         const auto it = this->folders_.find(std::string_view(folder).substr(0, length));
@@ -671,13 +665,11 @@ namespace fast_fs_hash {
           continue;
         }
         WatchTop * top = this->topOf_(it->first, it->second);
-        if (!leadsTo_(top->top, top->work->top())) [[unlikely]] {
+        if (GitWorkTree::realOf(top->top) != top->work->top()) [[unlikely]] {
           this->dropTree_(it->first);
           top = this->topOf_(it->first, it->second);
         }
-        std::string below(folder, length);
-        GitNameComposer(top->config.precomposeUnicode).compose(below);
-        top->work->folders(top->work)->changed(below);
+        top->work->folders(top->work)->changed(std::string_view(folder).substr(length));
         return;
       }
     }
@@ -904,7 +896,7 @@ namespace fast_fs_hash {
     const GitEnv env_;
     const std::string xdgGit_;  // XDG git/ (else HOME's .config/git), from env_: the stores refer to it
     std::optional<GitSystemFiles> system_;  // under mu_: env_'s, found at the first top read
-    // About the heap bytes of folders_ and of the records in it that no work tree counts
+    // About the heap bytes of folders_, of the records in it that no work tree counts and of shared_'s rules
     const std::shared_ptr<std::atomic<int64_t>> held_ = std::make_shared<std::atomic<int64_t>>(0);
     std::mutex mu_;
     GitIgnoreCall call_;  // under mu_: the stores' call, one per lookup, by which they read again what failed

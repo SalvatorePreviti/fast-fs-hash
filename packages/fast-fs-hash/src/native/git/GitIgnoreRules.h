@@ -25,7 +25,6 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -182,13 +181,13 @@ namespace fast_fs_hash {
       return it != this->records_.end() ? it->second[pruned ? 1 : 0] : nullptr;
     }
 
-    /** Publishes `files` of the folder `below` the top in place of what was, unless a change of it was told after
-     *  `since`, changes() as their read began. Past KEPT_MAX folders it forgets them all first. */
+    /** Publishes `files` of the folder `below` the top in place of what was, unless a change was told since their
+     *  read began, at `since`. Past KEPT_MAX folders it forgets them all first. */
     void put(std::string_view below, bool pruned, std::shared_ptr<const GitFolderFiles> files, uint64_t since) {
       std::shared_ptr<const GitFolderFiles> dropped;  // released past the lock
       std::unordered_map<std::string, Pair, Hash, std::equal_to<>> forgotten;
       const std::scoped_lock lock(this->mutex_);
-      if (since != this->changes() && this->changedSince_(since, below)) [[unlikely]] {
+      if (since != this->changes()) [[unlikely]] {
         return;
       }
       if (this->records_.size() >= KEPT_MAX) [[unlikely]] {
@@ -202,23 +201,15 @@ namespace fast_fs_hash {
       dropped = std::exchange(it->second[pruned ? 1 : 0], std::move(files));
     }
 
-    /** Moves at each changed() and clear(): a reader then forgets, at its next call, what changes() names. */
+    /** Moves at each changed() and clear(): what a reader took before may not hold. */
     uint64_t changes() const noexcept { return this->changes_.load(std::memory_order_acquire); }
 
-    /** The folders below the top told changed since `since`, which becomes changes(); none: any may have. */
-    std::optional<std::vector<std::string>> changes(uint64_t & since) {
-      const std::scoped_lock lock(this->mutex_);
-      const uint64_t from = std::exchange(since, this->changes());
-      if (from < this->changedFrom_) {
-        return std::nullopt;
-      }
-      return std::vector<std::string>(
-        this->changed_.begin() + static_cast<std::ptrdiff_t>(from - this->changedFrom_), this->changed_.end()
-      );
-    }
+    /** changes() as the last clear() left it: a reader forgets what it took before. */
+    uint64_t cleared() const noexcept { return this->cleared_.load(std::memory_order_relaxed); }
 
-    /** The .gitignore of the folder `below` the top (empty: the top's) changed on disk, a watcher tells: every reader
-     *  reads it again. */
+    /** An ignore file on the tree changed, a watcher tells: every reader asks the disk again for what it keeps,
+     * whatever it calls the folder. `below`: the folder below the top (empty: the top) as the watcher spells it, whose
+     * record its next read does not take. */
     void changed(std::string_view below) {
       Pair dropped;  // released past the lock
       const std::scoped_lock lock(this->mutex_);
@@ -227,11 +218,6 @@ namespace fast_fs_hash {
         this->count_(-keyBytes_(it->first));
         this->records_.erase(it);
       }
-      if (this->changed_.size() == CHANGED_MAX) [[unlikely]] {
-        this->changedAll_();
-        return;
-      }
-      this->changed_.emplace_back(below);
       this->changes_.store(this->changes() + 1, std::memory_order_release);
     }
 
@@ -241,12 +227,12 @@ namespace fast_fs_hash {
       const std::scoped_lock lock(this->mutex_);
       forgotten.swap(this->records_);
       this->count_(-this->bytes_);
-      this->changedAll_();
+      this->cleared_.store(this->changes() + 1, std::memory_order_relaxed);
+      this->changes_.store(this->cleared(), std::memory_order_release);
     }
 
    private:
     static constexpr size_t KEPT_MAX = size_t{1} << 15;  // as GitIgnoreRules'
-    static constexpr size_t CHANGED_MAX = 64;  // each asked of every folder a reader keeps
     using Pair = std::array<std::shared_ptr<const GitFolderFiles>, 2>;  // by pruned
     /** About a key's bytes, with its node and bucket. */
     static int64_t keyBytes_(const std::string & key) noexcept {
@@ -263,27 +249,11 @@ namespace fast_fs_hash {
       this->held->fetch_add(change, std::memory_order_relaxed);
     }
 
-    /** Whether `below` may have changed after `since`; under mutex_. */
-    bool changedSince_(uint64_t since, std::string_view below) const {
-      return since < this->changedFrom_ ||
-        std::find(
-          this->changed_.begin() + static_cast<std::ptrdiff_t>(since - this->changedFrom_), this->changed_.end(), below
-        ) != this->changed_.end();
-    }
-
-    /** Any folder may have changed: every reader forgets all it took; under mutex_. */
-    void changedAll_() {
-      this->changed_.clear();
-      this->changedFrom_ = this->changes() + 1;
-      this->changes_.store(this->changedFrom_, std::memory_order_release);
-    }
-
     std::mutex mutex_;  // those below
     std::unordered_map<std::string, Pair, Hash, std::equal_to<>> records_;
     int64_t bytes_ = 0;  // the keys'
-    std::vector<std::string> changed_;  // the folders told changed, the last CHANGED_MAX at most
-    uint64_t changedFrom_ = 0;  // changes() before the first of changed_
-    std::atomic<uint64_t> changes_ = 0;  // changedFrom_ and changed_'s size; written under mutex_
+    std::atomic<uint64_t> changes_ = 0;  // written under mutex_
+    std::atomic<uint64_t> cleared_ = 0;  // before the changes_ that tells of it
   };
 
   /** What decides of a folder's entries: what it says, after the folders above it. */
@@ -297,16 +267,18 @@ namespace fast_fs_hash {
     bool dirOnly = false;  // a line of `frames` is for folders only
   };
 
-  /** A call on GitIgnoreRules: begin()'s number, and whether it asks the disk whether what is kept holds. */
+  /** A call on GitIgnoreRules: begin()'s number, and the first call whose asking of the disk still serves it: itself
+   *  where it revalidates, else the one that met the last change told. */
   struct GitIgnoreCall {
     uint64_t number = 0;
+    uint64_t since = 0;
     bool revalidate = false;
   };
 
   /** What is kept of a folder's own say. */
   struct GitHeldFiles {
     std::shared_ptr<const GitFolderFiles> files;  // the one copy kept
-    uint64_t filesAsked = 0;  // the call files were last read for, or found to hold for by a revalidating one
+    uint64_t filesAsked = 0;  // the call files were last read for, or found to hold for
   };
 
   /** The ignore rules of one read of a repository's config, which outlives them. Each folder's are kept and, unless
@@ -317,7 +289,7 @@ namespace fast_fs_hash {
     /** What is kept of a folder. */
     struct Held : GitHeldFiles {
       std::shared_ptr<const GitFolderRules> rules;  // made of files and those above: rules->files is files
-      uint64_t asked = 0;  // the revalidating call the disk was asked for, the folders above for it or a later one
+      uint64_t asked = 0;  // the call the disk was asked for, the folders above for it or a later one
     };
 
     /** `top`: as the paths asked spell it; `config`: git check-ignore's; `held`: the owner's byte count (null: none);
@@ -350,13 +322,19 @@ namespace fast_fs_hash {
      * folders a revalidating one forgets them, which the others keep as read. */
     GitIgnoreCall begin(bool revalidate) {
       const std::scoped_lock lock(this->mutex_);
-      if (this->tree_ != nullptr && this->tree_->changes() != this->changes_) [[unlikely]] {
-        this->forgetChanged_();
+      ++this->calls_;
+      if (const uint64_t changes = this->tree_ != nullptr ? this->tree_->changes() : 0; changes != this->changes_)
+        [[unlikely]] {
+        if (this->tree_->cleared() > this->changes_) {
+          this->forget_();
+        }
+        this->changes_ = changes;
+        this->since_ = this->calls_;
       }
       if (revalidate && this->folders_.size() > KEPT_MAX) [[unlikely]] {
         this->forget_();
       }
-      return {.number = ++this->calls_, .revalidate = revalidate};
+      return {.number = this->calls_, .since = revalidate ? this->calls_ : this->since_, .revalidate = revalidate};
     }
 
     /** GIT_IGNORED_* for `path`, below the top, a repository in the work tree a folder like any other; `folder`: judged
@@ -509,47 +487,6 @@ namespace fast_fs_hash {
       this->count_(-this->bytes_);
     }
 
-    /** Forgets what tree_ tells changed since the last call: each folder's own say, that of one above it kept as not
-     *  there or no folder, and the rules made of them, theirs and those of the folders below. */
-    void forgetChanged_() {
-      const std::optional<std::vector<std::string>> changed = this->tree_->changes(this->changes_);
-      if (!changed) {
-        this->forget_();
-        return;
-      }
-      std::unordered_set<std::string_view> told;  // views into folders_' keys, those not kept left out
-      size_t shortest = SIZE_MAX;
-      for (const std::string & below : *changed) {
-        const std::string folder = this->top_ + below;
-        for (size_t length = folder.size(); length >= this->top_.size() && length != 0;
-             length = watch_parent_folder_len({folder.data(), length})) {
-          const auto it = this->folders_.find(std::string_view(folder).substr(0, length));
-          if (it == this->folders_.end()) {
-            continue;
-          }
-          const GitFolderFiles * const files = it->second.files.get();
-          if (length == folder.size() || (files != nullptr && !files->entered && files != git_folder_none_().get())) {
-            told.insert(it->first);
-            shortest = std::min(shortest, length);
-          }
-        }
-      }
-      for (auto & [key, held] : this->folders_) {
-        for (size_t length = key.size(); length >= shortest; length = watch_parent_folder_len({key.data(), length})) {
-          if (!told.contains(key.substr(0, length))) [[likely]] {
-            continue;
-          }
-          this->changing_(held, [&held] {
-            held.rules = nullptr;
-          });
-          if (length == key.size()) {
-            held.files = nullptr;
-          }
-          break;
-        }
-      }
-    }
-
     /** folderFrames' with `held`, the record of `key`, the folder as the top is spelled. */
     bool ownFrames_(
       GitHeldFiles & held,
@@ -560,7 +497,7 @@ namespace fast_fs_hash {
       std::vector<GitFrame> & frames,
       bool walked = false
     ) {
-      if (!listed && held.files == nullptr) {
+      if (!listed && (held.files == nullptr || held.files == git_folder_none_())) {
         held.files = git_folder_none_();  // none, as the listing showed
         held.filesAsked = call.number;
         return true;
@@ -585,8 +522,8 @@ namespace fast_fs_hash {
 
     bool stands_(const Held & held, GitIgnoreCall call) const noexcept {
       // Made of the files kept (another caller may have read them again), none failed to read before this call
-      return held.rules != nullptr && held.rules->files == held.files &&
-        (call.revalidate ? held.asked >= call.number : !(held.files->failed && held.filesAsked < call.number));
+      return held.rules != nullptr && held.rules->files == held.files && held.asked >= call.since &&
+        !(held.files->failed && held.filesAsked < call.number);
     }
 
     /** `folder`'s rules, the top's or below it, as they are or were since `call` began: up to a folder whose rules
@@ -621,9 +558,7 @@ namespace fast_fs_hash {
         this->changing_(step.second, [&] {
           this->renew_(step.second, above, this->path_, call);
         });
-        if (call.revalidate) {  // else renewed by what is kept, the disk not asked
-          step.second.asked = call.number;
-        }
+        step.second.asked = std::max(step.second.asked, call.since);
         above = step.second.rules.get();
       }
       return *above;
@@ -683,21 +618,23 @@ namespace fast_fs_hash {
       const GitFolderFiles * kept = held.files.get();
       if (
         kept == nullptr || kept->top != top || kept->pruned != pruned || (moved && kept->gone) ||
-        (held.filesAsked < call.number && (kept->failed || (call.revalidate && !holds_(*kept, folder))))
+        (kept->failed && held.filesAsked < call.number) || (held.filesAsked < call.since && !holds_(*kept, folder))
       ) {
         held.files = this->tree_ != nullptr && !top && !gone && !this->inIndex_ && folder.starts_with(this->top_)
           ? this->readShared_(folder, pruned, walked, kept)
           : git_counted_files_(this->read_(folder, top, gone, pruned, this->top_, -1, walked), this->held_);
         held.filesAsked = call.number;
-      } else if (call.revalidate) {  // else taken as kept, the disk not asked
-        held.filesAsked = call.number;
+      } else {
+        held.filesAsked = std::max(held.filesAsked, call.since);
       }
       return held.files;
     }
 
-    /** Whether `files`, `folder`'s, are what the disk says now, `folder` itself asked where a listing told of it. */
+    /** Whether `files`, `folder`'s, are what the disk says now, `folder` itself asked where a listing told of it;
+     *  never what a listing alone gave. */
     static bool holds_(const GitFolderFiles & files, const std::string & folder) {
-      return files.reads.hold() && (!files.listed || enters_(git_entry_kind_(folder)));
+      return &files != git_folder_none_().get() && files.reads.hold() &&
+        (!files.listed || enters_(git_entry_kind_(folder)));
     }
 
     static bool enters_(GitEntryKind kind) noexcept {
@@ -926,6 +863,7 @@ namespace fast_fs_hash {
     const IgnoreSet none_;  // no rules but git's
     std::mutex mutex_;  // those below
     uint64_t calls_ = 0;
+    uint64_t since_ = 0;  // the first call after the last change tree_ told
     uint64_t joins_ = 0;
     uint64_t changes_ = 0;  // tree_'s changes() as last seen
     std::vector<Entry *> way_;  // folder_'s alone, empty between its calls
