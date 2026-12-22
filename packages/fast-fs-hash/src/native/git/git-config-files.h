@@ -1719,6 +1719,14 @@ namespace fast_fs_hash {
     }
   }
 
+  /** One read of a config: its values, as far as it can be read, and beside them what its text tells of git's verdict.
+   */
+  struct GitConfigRecord {
+    GitConfig values;
+    GitConfigEntries entries;
+    GitReads reads;  // its files, and what its conditions asked
+  };
+
 }  // namespace fast_fs_hash
 
 #endif
