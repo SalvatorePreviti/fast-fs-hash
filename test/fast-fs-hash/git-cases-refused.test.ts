@@ -359,20 +359,14 @@ describe("a config value git refuses", () => {
 
   /** The questions answered whatever value git refuses, but of the keys the answer rests on: those. */
   const NAMES = ["core.ignoreCase", "core.precomposeUnicode"];
-  const FILES = [
-    ...NAMES,
-    "core.sparseCheckout",
-    "core.commitGraph",
-    "core.useReplaceRefs",
-    "core.maxTreeDepth",
-    "core.attributesFile",
-    "core.autocrlf",
-  ];
+  const ATTRIBUTE = [...NAMES, "core.commitGraph", "core.useReplaceRefs", "core.maxTreeDepth", "core.attributesFile"];
+  const FILES = [...ATTRIBUTE, "core.sparseCheckout"];
   const RESTS: Readonly<Record<string, readonly string[]>> = {
     ignored: ["core.excludesFile", ...NAMES],
     tracked: FILES,
     others: FILES,
     untracked: ["core.excludesFile", ...FILES],
+    attribute: ATTRIBUTE,
   };
   /** Those of `names`, on which git fails for a value of `key`, that GitRepository gives no answer to either. */
   const unanswered = (names: readonly string[], key: string) =>

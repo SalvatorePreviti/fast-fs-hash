@@ -217,7 +217,7 @@ namespace fast_fs_hash {
     GitRepository & repository, std::vector<std::string> paths, std::vector<std::optional<std::string>> & out
   ) {
     out.assign(paths.size(), std::nullopt);
-    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_LS_OTHERS);
+    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_ATTRIBUTE);
     if (paths.empty() || settings == nullptr || !settings->hasTree()) {
       return;
     }

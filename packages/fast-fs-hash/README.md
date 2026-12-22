@@ -752,7 +752,7 @@ There is no answer where
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
   `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
-  `isIgnored`, `tracked` and `untracked` answer all the same where the answer does not rest on that key: on
+  `isIgnored`, `tracked`, `untracked` and `attribute` answer all the same where the answer does not rest on that key: on
   `push.default` or `core.fileMode` it does not, on `core.excludesFile` or `core.ignoreCase` it may.
 
 Of the config, `info`, the refs, `worktrees` and the methods on revisions read the repository's own files and the

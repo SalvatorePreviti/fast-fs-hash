@@ -479,7 +479,6 @@ describe("GitRepository: the folders it goes by", () => {
     ["a version git does not know", "[core]\nrepositoryformatversion = 9\n"],
     ["a config git cannot parse", "[core\n"],
     ["a core.ignoreCase that is no boolean", "[core]\nignoreCase = maybe\n"],
-    ["a core.excludesFile with no value", "[core]\nexcludesFile\n"],
   ])("has no state and no attribute of any path, where git refuses the repository: %s", async (_name, config) => {
     const dir = repo();
     put(`${dir}/.git/config`, config);

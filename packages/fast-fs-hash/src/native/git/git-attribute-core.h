@@ -715,7 +715,7 @@ namespace fast_fs_hash {
     if (paths.empty() || name.starts_with(GIT_ATTRIBUTE_RESERVED)) {
       return;
     }
-    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_LS_OTHERS);
+    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_ATTRIBUTE);
     // A bare repository's paths are git's as given in its git directory, whose folders' files it reads from no index
     const bool bare = settings != nullptr && !settings->hasTree() && settings->bare();
     if (settings == nullptr || !(settings->hasTree() || bare)) {
