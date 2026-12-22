@@ -696,14 +696,15 @@ to the GC once in each thread, and `clear()` on any of those objects forgets the
 tree's index and the ignore rules of its folders below the top: every `GitRepository` on that work tree (by its git
 directory and top), from any folder in it or any environment, shares them. So does a `Watcher` with its `gitignore`
 rules, until its `close()`, but for those its `kqueue` backend reads from a folder it holds open, which are its own.
-After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next `isIgnored()`, `status()` or `untracked()` call,
-which reads them again, or its `dispose()`.
+After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next
+`isIgnored()`, `status()` or `untracked()` call, which reads them again, or its `dispose()`.
 
-With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; it takes what an
-object sharing its state read since, never older, and the ignore files are read again after a `clear()` of any object
+With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
+sharing its state read before this one was made is checked once, what it read since is taken, never older, and the ignore files are read again after a `clear()` of any object
 on the same work tree too. Beside a started `Watcher` (with its `gitignore` rules, the default) on that work tree, in
 any thread, it answers by each ignore file the watcher finds changed (a `.gitignore`, `info/exclude`, the file
-`core.excludesFile` names), from its next call on; a changed config waits for `clear()` still:
+`core.excludesFile` names), from its next call on, which then checks every ignore file it needs, one the watcher does not
+watch too; a changed config waits for `clear()` still:
 
 ```ts
 const moment = new GitRepository({ root: "/repo", revalidate: false });

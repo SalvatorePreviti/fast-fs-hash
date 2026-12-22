@@ -124,7 +124,41 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
   });
 
-  it("has it read again after more .gitignore changes than are listed one by one", async () => {
+  it.each(WATCH_BACKENDS)(
+    "has it read again info/exclude, changed between two root checks with the config, whose change drops the watcher's own read (%s)",
+    async (backend) => {
+      const dir = repo();
+      put(`${dir}/ign`, "*.ign\n");
+      put(`${dir}/.git/info/exclude`, "*.one\n");
+      const repository = keeping(dir);
+      const asked = [`${dir}/x.one`, `${dir}/x.two`];
+      expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
+      const w = await watching({ paths: [dir], backend });
+      git(dir, "config", "core.excludesFile", `${dir}/ign`);
+      put(`${dir}/.git/info/exclude`, "*.two\n# changed\n");
+      await expect.poll(() => [...asked, `${dir}/x.ign`].map((path) => w.isIgnored(path))).toEqual([false, true, true]);
+      expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+    },
+  );
+
+  it.skipIf(WINDOWS)("has it read again info/exclude, changed before the root check finds the top moved", async () => {
+    const dir = repo();
+    const moved = `${dir}-moved`;
+    put(`${dir}/.git/info/exclude`, "*.one\n");
+    const w = await watching({ paths: [dir], backend: "poll" });
+    const judged = () => [`${dir}/x.one`, `${dir}/x.two`].map((path) => w.isIgnored(path));
+    expect(judged()).toEqual([true, false]);
+    renameSync(dir, moved);
+    symlinkSync(moved, dir);
+    const repository = keeping(moved);
+    const asked = [`${moved}/x.one`, `${moved}/x.two`];
+    expect(repository.isIgnoredSync(asked)).toEqual([true, false]);
+    put(`${moved}/.git/info/exclude`, "*.two\n# changed\n");
+    await expect.poll(judged).toEqual([false, true]);
+    expect(repository.isIgnoredSync(asked)).toEqual([false, true]);
+  });
+
+  it("has it read again each of 200 .gitignore files changed at once", async () => {
     const dir = repo();
     const count = 200;
     for (let i = 0; i < count; ++i) {

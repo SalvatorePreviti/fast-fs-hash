@@ -763,6 +763,10 @@ namespace fast_fs_hash {
       }
       this->index_ = std::make_unique<GitUntrackedIndex>(this->fold_);
       this->index_->read(index, this->lsFiles_ ? std::string_view(this->within_()) : std::string_view());
+      if (this->options_.excludeStandard) {
+        this->ignore_ = this->settings_->rules.get();
+        this->call_ = this->ignore_->begin(this->repository_.since);  // before any folder is asked of the disk
+      }
       return true;
     }
 
@@ -774,8 +778,6 @@ namespace fast_fs_hash {
       this->full_ = full;
       std::vector<GitFrame> & frames = this->frames_.emplace_back();
       if (this->options_.excludeStandard) {
-        this->ignore_ = this->settings_->rules.get();
-        this->call_ = this->ignore_->begin(this->repository_.revalidate);
         const std::string & started = this->settings_->startedIn();
         const std::string * from = this->lsFiles_ && &started != &top ? &started : nullptr;  // below the top
         if (!this->ignore_->topFrames(top, this->call_, from, frames) || !this->indexRules_(top, 0, frames)) {

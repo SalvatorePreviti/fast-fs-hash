@@ -10,6 +10,7 @@
 #include "core/includes.h"
 #include "git/git-config-files.h"
 #include "git/git-files.h"
+#include "git/git-shared-registry.h"
 #include "io/path-spelling.h"
 
 #include <algorithm>
@@ -290,6 +291,7 @@ namespace fast_fs_hash {
     struct Held : GitHeldFiles {
       std::shared_ptr<const GitFolderRules> rules;  // made of files and those above: rules->files is files
       uint64_t asked = 0;  // the call the disk was asked for, the folders above for it or a later one
+      const Held * above = nullptr;  // the folder's above, which stays in place; null: the top's, or no rules yet
     };
 
     /** `top`: as the paths asked spell it; `config`: git check-ignore's; `held`: the owner's byte count (null: none);
@@ -318,23 +320,24 @@ namespace fast_fs_hash {
 
     ~GitIgnoreRules() { this->count_(-this->bytes_); }
 
-    /** A new call, `revalidate` or not: its number, by which of() knows what was asked of the disk since. Past KEPT_MAX
-     * folders a revalidating one forgets them, which the others keep as read. */
-    GitIgnoreCall begin(bool revalidate) {
+    /** A new call, `since` the least look it takes unchecked (GitReadOrder): its number, by which of() knows what was
+     * asked of the disk since. Past KEPT_MAX folders a revalidating one forgets them, which the others keep as read. */
+    GitIgnoreCall begin(uint64_t since) {
       const std::scoped_lock lock(this->mutex_);
-      ++this->calls_;
+      const uint64_t number = GitReadOrder::look();
+      const bool revalidate = since == GitReadOrder::NONE;
       if (const uint64_t changes = this->tree_ != nullptr ? this->tree_->changes() : 0; changes != this->changes_)
         [[unlikely]] {
         if (this->tree_->cleared() > this->changes_) {
           this->forget_();
         }
         this->changes_ = changes;
-        this->since_ = this->calls_;
+        this->since_ = number;
       }
       if (revalidate && this->folders_.size() > KEPT_MAX) [[unlikely]] {
         this->forget_();
       }
-      return {.number = this->calls_, .since = revalidate ? this->calls_ : this->since_, .revalidate = revalidate};
+      return {.number = number, .since = revalidate ? number : std::max(since, this->since_), .revalidate = revalidate};
     }
 
     /** GIT_IGNORED_* for `path`, below the top, a repository in the work tree a folder like any other; `folder`: judged
@@ -520,10 +523,23 @@ namespace fast_fs_hash {
       return this->none_.ruled(path.c_str(), &base, 1, rules.frames.data(), rules.frames.size(), folder);
     }
 
-    bool stands_(const Held & held, GitIgnoreCall call) const noexcept {
-      // Made of the files kept (another caller may have read them again), none failed to read before this call
-      return held.rules != nullptr && held.rules->files == held.files && held.asked >= call.since &&
-        !(held.files->failed && held.filesAsked < call.number);
+    /** Whether `held`'s rules and those of each folder above are made of the files kept and of the present rules above
+     *  (another caller may have read either again), none failed to read before `call`. */
+    static bool stands_(const Held & held, GitIgnoreCall call) noexcept {
+      for (const Held * at = &held;; at = at->above) {
+        if (
+          at->rules == nullptr || at->rules->files != at->files || at->asked < call.since ||
+          (at->files->failed && at->filesAsked < call.number)
+        ) {
+          return false;
+        }
+        if (at->above == nullptr) {
+          return true;
+        }
+        if (at->above->rules == nullptr || at->rules->above != at->above->rules->number) {
+          return false;
+        }
+      }
     }
 
     /** `folder`'s rules, the top's or below it, as they are or were since `call` began: up to a folder whose rules
@@ -544,24 +560,25 @@ namespace fast_fs_hash {
         return &*this->folders_.try_emplace(std::string_view(*text).substr(0, length)).first;
       };
       Entry * entry = at(folder.size());
-      while (!this->stands_(entry->second, call)) {
+      while (!stands_(entry->second, call)) {
         this->way_.push_back(entry);
         if (entry->first.size() <= this->top_.size()) {
           break;
         }
         entry = at(watch_parent_folder_len(entry->first));
       }
-      const GitFolderRules * above = this->stands_(entry->second, call) ? entry->second.rules.get() : nullptr;
+      const Held * above = stands_(entry->second, call) ? &entry->second : nullptr;
       for (; !this->way_.empty(); this->way_.pop_back()) {
         Entry & step = *this->way_.back();
         this->path_.assign(step.first);  // ended by a NUL, as the disk asks
         this->changing_(step.second, [&] {
-          this->renew_(step.second, above, this->path_, call);
+          this->renew_(step.second, above == nullptr ? nullptr : above->rules.get(), this->path_, call);
         });
         step.second.asked = std::max(step.second.asked, call.since);
-        above = step.second.rules.get();
+        step.second.above = above;
+        above = &step.second;
       }
-      return *above;
+      return *above->rules;
     }
 
     /** `folder`'s entry, added empty when new. */
@@ -862,7 +879,6 @@ namespace fast_fs_hash {
     const std::shared_ptr<GitSharedFolders> tree_;
     const IgnoreSet none_;  // no rules but git's
     std::mutex mutex_;  // those below
-    uint64_t calls_ = 0;
     uint64_t since_ = 0;  // the first call after the last change tree_ told
     uint64_t joins_ = 0;
     uint64_t changes_ = 0;  // tree_'s changes() as last seen

@@ -18,12 +18,12 @@ namespace fast_fs_hash {
   /** The order of reads made off a shared state's lock, each published in a slot: a call looks (look()) under the
    *  slot's lock and publishes only over an older read (publishes()), else may take the newer one. An emptied slot's
    *  ticket keeps older reads out. */
-  class GitReadOrder : NonCopyable {
+  class GitReadOrder {
    public:
-    GitReadOrder() = default;
+    static constexpr uint64_t NONE = UINT64_MAX;  // as the least look a call takes unchecked: it checks each
 
-    /** A new ticket, newer than every one before. */
-    uint64_t look() noexcept { return this->looks_.fetch_add(1, std::memory_order_relaxed) + 1; }
+    /** A new ticket, newer than every one before in the process. */
+    static uint64_t look() noexcept { return looks_.fetch_add(1, std::memory_order_relaxed) + 1; }
 
     /** Whether the read of ticket `look` is newer than the slot's ticket `published`, which it becomes then. */
     static bool publishes(uint64_t & published, uint64_t look) noexcept {
@@ -35,7 +35,7 @@ namespace fast_fs_hash {
     }
 
    private:
-    std::atomic<uint64_t> looks_{0};  // taken under the lock of the slot looked at: in its order there
+    static inline std::atomic<uint64_t> looks_{0};  // taken under the lock of the slot looked at: in its order there
   };
 
   /** States of `T` by `Key`, each kept while anything holds it, then freed with its entry: no sweep.

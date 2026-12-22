@@ -25,7 +25,8 @@
  *   trim-race: repeatedly trims idle pool threads, waits for self-termination,
  *              then submits fresh work. Used to catch the race where new work
  *              could be stranded while the last idle thread detaches.
- *   ignored-no-descriptor: prints isIgnored of a/f and a/ with no descriptor left, then of a/f with them back.
+ *   ignored-no-descriptor: prints isIgnored of a/b/f, a/f and a/ with no descriptor left, then of a/b/f and
+ *     a/f with them back, a/f by a new object.
  *   git-filter-pipe: prints twice the status of the file `name`, under a filter, with no handler of SIGPIPE;
  *                with `closeStderr`, fd 2 closed first.
  *   ignored-here: prints isIgnored of each name against the working directory.
@@ -172,8 +173,9 @@ if (args.mode === "ignored-no-descriptor") {
   } catch {
     // EMFILE: every descriptor taken
   }
-  const answers = [ignored(repository, "a/f"), ignored(repository, "a/")];
+  const answers = ["a/b/f", "a/f", "a/"].map((name) => ignored(repository, name));
   fds.forEach((fd) => closeSync(fd));
+  answers.push(ignored(repository, "a/b/f"));
   answers.push(ignored(new GitRepository({ root: args.dir }), "a/f"));
   console.log(JSON.stringify(answers));
 }

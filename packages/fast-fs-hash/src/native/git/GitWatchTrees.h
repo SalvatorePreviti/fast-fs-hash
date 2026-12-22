@@ -522,7 +522,13 @@ namespace fast_fs_hash {
       const std::scoped_lock lk(this->mu_);
       // Each change is applied only if what it compared is still what is kept: a read meanwhile is newer.
       bool any = this->applyMovedLocked_(moved);
+      std::vector<std::string> told;  // whoever dropped what was kept, and once all is
       for (const Check * check : changed) {
+        if (check->kind == Kind::EXCLUDES) {
+          told.insert(told.end(), this->tops_.begin(), this->tops_.end());
+        } else if (check->kind != Kind::GIT) {
+          told.push_back(check->folder);
+        }
         if (check->kind == Kind::GIT) {
           const auto it = this->folders_.find(check->folder);
           if (it == this->folders_.end() || (it->second.isTop == 1) != check->was.present) {
@@ -538,7 +544,6 @@ namespace fast_fs_hash {
             const auto found = this->folders_.find(top);
             if (found != this->folders_.end() && found->second.isTop == 1) {
               found->second.held.files = nullptr;
-              this->tellChanged_(top);
               governed.push_back(top);
             }
           }
@@ -551,7 +556,6 @@ namespace fast_fs_hash {
             continue;
           }
           it->second.held.files = nullptr;
-          this->tellChanged_(check->folder);
         } else if (check->kind == Kind::REAL) {
           const auto it = this->folders_.find(check->folder);
           if (it == this->folders_.end() || it->second.top == nullptr || it->second.top->work->top() != check->path) {
@@ -577,6 +581,9 @@ namespace fast_fs_hash {
         }
         governed.push_back(check->folder);
         any = true;
+      }
+      for (const std::string & folder : told) {
+        this->tellChanged_(folder);
       }
       if (any) {
         this->id_.store(nextId_(), std::memory_order_release);
@@ -674,12 +681,17 @@ namespace fast_fs_hash {
       }
     }
 
-    /** Forgets what the top `path` and the folders below it say, tops too: it leads elsewhere now. */
+    /** Forgets what the top `path` and the folders below it say, tops too: it leads elsewhere now, each told so. */
     void dropTree_(const std::string & path) {
       for (auto & [folder, below] : this->folders_) {
         if (watch_root_covers(path, folder)) {
           below.top = nullptr;
           below.held.files = nullptr;
+        }
+      }
+      for (const std::string & top : this->tops_) {
+        if (watch_root_covers(path, top)) {
+          this->tellChanged_(top);
         }
       }
     }

@@ -13,10 +13,11 @@ export interface GitRepositoryOptions {
    *  filter's program gets of it, as the first one is needed after that. Default `process.env`. */
   env?: Readonly<Record<string, string | undefined>> | undefined;
   /** Whether each call looks on disk whether what the object keeps still holds, and reads again what does not. `false`,
-   *  for many questions on one moment: it stays as first read until {@link GitRepository.clear}, but for what an object
-   *  on the same `root` and environment, which shares what it keeps, read since, never older, and for the ignore files,
-   *  read again after a `clear()` of any object on the same work tree, or once a `Watcher` on it, in any thread,
-   *  found one changed. Default `true`.
+   *  for many questions on one moment, never one before the object was made: it stays as first read until
+   *  {@link GitRepository.clear}, but for what an object on the same `root` and environment, which shares what it
+   *  keeps, read since, never older, and for the ignore files, read again after a `clear()` of any object on the same
+   *  work tree, or once a `Watcher` on it, in any thread, found one changed: then each is checked as it is next
+   *  needed, one the `Watcher` does not watch too. Default `true`.
    *
    *  Kept are where the repository is, or that there is none; its config; and, as {@link GitRepository.isIgnored},
    *  {@link GitRepository.status} with `ignored` and {@link GitRepository.untracked} need them, the ignore files of

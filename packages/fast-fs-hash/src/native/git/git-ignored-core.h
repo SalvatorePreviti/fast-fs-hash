@@ -30,7 +30,7 @@ namespace fast_fs_hash {
       return;
     }
     const std::string & top = settings->spelled;
-    const GitIgnoreCall call = settings->rules->begin(repository.revalidate);
+    const GitIgnoreCall call = settings->rules->begin(repository.since);
     GitAskedPaths asked = settings->askedPaths();
     for (size_t i = 0; i < paths.size(); ++i) {
       std::string & path = paths[i];

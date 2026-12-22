@@ -1662,6 +1662,19 @@ describe("GitRepository objects on one path and environment: one state in the pr
   const value = (repository: GitRepository, key = "x.a") =>
     repository.configSync()?.find(([name]) => name === key)?.[1];
 
+  it("answers a revalidate:false object by one state of a .gitignore in each folder below it, once another read it", () => {
+    const dir = repo();
+    put(`${dir}/sub/.gitignore`, "*.one\n");
+    put(`${dir}/sub/deep/f`, "f");
+    const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const fresh = new GitRepository({ root: dir, env: ENV });
+    const asked = ["sub/deep/x.one", "sub/deep/x.two", "sub/x.one", "sub/x.two"].map((name) => `${dir}/${name}`);
+    expect(kept.isIgnoredSync(asked)).toEqual([true, false, true, false]);
+    put(`${dir}/sub/.gitignore`, "*.two\n");
+    expect(fresh.isIgnoredSync([`${dir}/sub/x.one`])).toEqual([false]);
+    expect(kept.isIgnoredSync(asked)).toEqual([false, true, false, true]);
+  });
+
   it("answers a revalidate:false object with what a revalidating one on its path read since", () => {
     const dir = repo();
     const kept = new GitRepository({ root: dir, env: ENV, revalidate: false });
@@ -1672,6 +1685,64 @@ describe("GitRepository objects on one path and environment: one state in the pr
     expect([value(kept), kept.isIgnoredSync([`${dir}/x.log`])], "as read").toEqual([undefined, [false]]);
     expect([value(fresh), fresh.isIgnoredSync([`${dir}/x.log`])]).toEqual(["1", [true]]);
     expect([value(kept), kept.isIgnoredSync([`${dir}/x.log`])], "as the other read since").toEqual(["1", [true]]);
+  });
+
+  type Ask = (repository: GitRepository, dir: string) => unknown;
+  const ignored: Ask = (repository, dir) => repository.isIgnoredSync([`${dir}/sub/x.one`]);
+  const listed: Ask = (repository) => repository.untrackedSync()?.toString().split("\0").includes("sub/x.one");
+  const config: Ask = (repository) => value(repository);
+  const top: Ask = (repository) => repository.infoSync() !== null;
+  const rule = "sub/.gitignore";
+  it.each<[what: string, before: (dir: string) => void, change: (dir: string) => void, Ask, was: unknown, is: unknown]>(
+    [
+      ["a .gitignore made", () => {}, (dir) => put(`${dir}/${rule}`, "*.one\n"), ignored, [false], [true]],
+      [
+        "one edited",
+        (dir) => put(`${dir}/${rule}`, "*.one\n"),
+        (dir) => put(`${dir}/${rule}`, "*.other\n"),
+        ignored,
+        [true],
+        [false],
+      ],
+      [
+        "one removed",
+        (dir) => put(`${dir}/${rule}`, "*.one\n"),
+        (dir) => rmSync(`${dir}/${rule}`),
+        ignored,
+        [true],
+        [false],
+      ],
+      ["one made in a folder a walk listed", () => {}, (dir) => put(`${dir}/${rule}`, "*.one\n"), listed, true, false],
+      ["the config", () => {}, (dir) => git(dir, "config", "x.a", "1"), config, undefined, "1"],
+      ["the repository gone", () => {}, (dir) => renameSync(`${dir}/.git`, `${dir}/was`), top, true, false],
+    ],
+  )(
+    "answers a new revalidate:false object by the disk as it is made, an older one holding what they share: %s",
+    (_, before, change, ask, was, is) => {
+      const dir = repo();
+      put(`${dir}/sub/x.one`, "f");
+      put(`${dir}/sub/tracked`, "f");
+      git(dir, "add", "sub/tracked");
+      before(dir);
+      const older = new GitRepository({ root: dir, env: ENV, revalidate: false });
+      expect(ask(older, dir)).toEqual(was);
+      change(dir);
+      expect(ask(older, dir), "as read").toEqual(was);
+      const newer = new GitRepository({ root: dir, env: ENV, revalidate: false });
+      expect(ask(newer, dir), "a new one").toEqual(is);
+      expect(ask(older, dir), "never older than another's").toEqual(is);
+    },
+  );
+
+  it("reads an index changed since at each call, a new revalidate:false object and an older one", () => {
+    const dir = repo();
+    const older = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    const tracks = (repository: GitRepository) => repository.trackedSync()?.toString().split("\0").includes("new");
+    expect(tracks(older)).toBe(false);
+    put(`${dir}/new`, "f");
+    git(dir, "add", "new");
+    const newer = new GitRepository({ root: dir, env: ENV, revalidate: false });
+    expect([tracks(newer), tracks(older)]).toEqual([true, true]);
   });
 
   it("finds at clear() of one object the git on PATH again, though another object holds the state", () => {
