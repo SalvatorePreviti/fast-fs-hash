@@ -1001,7 +1001,8 @@ export class GitRepository {
    * - a name `untracked` lists is none for `folders`, or neither tracked nor new, nor a folder of such files: gone,
    *   ignored, in a submodule or beyond a link, where `git add` fails; and where it adds nothing and says nothing: an
    *   empty folder, one of ignored files alone, a file in a nested repository, `.git`, or, under `core.ignoreCase`, a
-   *   name in other letters than the disk's or the index's;
+   *   name in other letters than the disk's or the index's (a folder with tracked files so named is taken, and its
+   *   new files are left out, as git leaves them);
    * - with `renames`, a file with CRLF line ends whose `diff` attribute {@link attribute} cannot tell; between two
    *   revisions, as git, no `.gitattributes` of the index decides it. The scores are those of git 2.44 and later;
    * - counting lines, where a file is counted: `binary`, `funcname` or `xfuncname` of the driver `default` is set (for
