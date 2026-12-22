@@ -7,7 +7,16 @@
 import { constants } from "node:buffer";
 
 import type { NativeGitDiffRecords } from "../core/init-native";
-import type { GitDiffFile, GitDiffHunk, GitDiffRecords, GitLineRange, GitRef, GitWorktree } from "./git-types";
+import type {
+  GitDiffFile,
+  GitDiffHunk,
+  GitDiffRecords,
+  GitLineRange,
+  GitLogFile,
+  GitLogRecord,
+  GitRef,
+  GitWorktree,
+} from "./git-types";
 
 const WORKTREE_FIELDS = 5;
 
@@ -95,6 +104,25 @@ export function linesOf(bytes: Buffer | null): string[] | null {
   return bytes.length <= constants.MAX_STRING_LENGTH
     ? bytes.toString("latin1").split("\n").slice(0, -1)
     : recordsOf(bytes, "\n", "latin1");
+}
+
+/** logRecords()'s answer: of each commit its id, the fields of git's name-status for each file, and an empty one. */
+export function logRecordsOf(bytes: Buffer | null): GitLogRecord[] | null {
+  if (bytes === null) {
+    return null;
+  }
+  const fields = recordsOf(bytes, "\0", "utf8");
+  const records: GitLogRecord[] = [];
+  for (let at = 0; at < fields.length;) {
+    const id = fields[at++]!;
+    const files: GitLogFile[] = [];
+    for (let status = fields[at++]!; status !== ""; status = fields[at++]!) {
+      const oldPath = status.length > 1 ? fields[at++]! : null; // a rename has its score
+      files.push({ status: status.charAt(0) as GitLogFile["status"], path: fields[at++]!, oldPath });
+    }
+    records.push({ id, files });
+  }
+  return records;
 }
 
 function rangeAt(numbers: Uint32Array, at: number): GitLineRange {

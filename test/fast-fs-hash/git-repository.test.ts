@@ -1022,6 +1022,7 @@ function every(repository: GitRepository, dir: string, id: string, n: number): P
       repository.isAncestor("HEAD", id),
       repository.aheadBehind("HEAD", id),
       repository.log(),
+      repository.logRecords(),
       repository.mergedInto("HEAD"),
     ]).flat(),
   );
@@ -1079,6 +1080,7 @@ describe("GitRepository: calls at once", () => {
       repository.isAncestorSync("HEAD", id),
       repository.aheadBehindSync("HEAD", id),
       repository.logSync(),
+      repository.logRecordsSync(),
       repository.mergedIntoSync("HEAD"),
     ]).toEqual(await every(repository, dir, id, 1));
   });

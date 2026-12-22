@@ -876,8 +876,8 @@ namespace fast_fs_hash {
 
     /** Takes the commits git's limit_list takes, the lenient marks its uninteresting ones, then on while a commit with
      *  other marks may still get them; past git's end, a commit that does not load under lenient marks is passed over,
-     *  as git never reads it. */
-    void limit() {
+     *  as git never reads it. One of before the second `since` gets them as it is taken (--since). */
+    void limit(uint64_t since = 0) {
       constexpr uint32_t SLOP = 5;
       uint32_t slop = SLOP;
       uint64_t date = UINT64_MAX;  // of the last interesting commit taken
@@ -885,6 +885,9 @@ namespace fast_fs_hash {
         // a commit of the graph leads to none outside it, and git reads those without failing
         this->past_ = this->past_ || this->next() != GitCommitTable::OUTSIDE;
         const uint32_t commit = this->queue_.top().commit;
+        if (this->queue_.top().time < since) {
+          this->mark(commit, this->lenient_);
+        }
         if (!this->step()) {
           return;
         }
@@ -1194,6 +1197,7 @@ namespace fast_fs_hash {
     uint32_t limit = UINT32_MAX;
     uint32_t maxParents = UINT32_MAX;  // only commits with no more, UINT32_MAX: any
     uint64_t before = UINT64_MAX;  // only those of this second or an older one, UINT64_MAX: any
+    uint64_t since = 0;  // an older one than this second is not shown, nor what it alone leads to, 0: any
     GitMessageFilter * message = nullptr;
 
     bool filtered() const noexcept {
@@ -1240,7 +1244,7 @@ namespace fast_fs_hash {
       for (const uint32_t commit : options.without) {
         marks.mark(commit, GitCommitMarks::RIGHT);
       }
-      marks.limit();
+      marks.limit(options.since);
       if (marks.failed()) {
         return false;
       }
@@ -1256,7 +1260,10 @@ namespace fast_fs_hash {
       if (!seen[commit] && marks.side(commit) == shown) {
         seen[commit] = true;
         read = read && commits.load(commit);
-        queue.push(0, read ? commits.time(commit) : 0, commit);
+        const uint64_t time = read ? commits.time(commit) : 0;
+        if (time >= options.since) {
+          queue.push(0, time, commit);
+        }
       }
     };
     for (const uint32_t commit : options.from) {
@@ -1286,6 +1293,60 @@ namespace fast_fs_hash {
       read = read && known;
     }
     return read;
+  }
+
+  /** git_log_ of --ancestry-path: those alone that descend from one of `without` by commits git_log_ gives for the
+   *  walk's options, `before` among them; the other filters and the limit choose of these. False too with no
+   *  `without`, which git refuses. */
+  inline bool git_log_ancestry_(GitCommitTable & commits, const GitLogOptions & options, std::vector<uint32_t> & out) {
+    const GitLogOptions walk{
+      .from = options.from,
+      .without = options.without,
+      .firstParent = options.firstParent,
+      .before = options.before,
+      .since = options.since,
+    };
+    std::vector<uint32_t> walked;
+    if (options.without.empty() || !git_log_(commits, walk, walked)) {
+      return false;
+    }
+    std::vector<bool> descends(commits.count());
+    for (const uint32_t commit : options.without) {
+      descends[commit] = true;
+    }
+    // The oldest first: another pass only where a clock puts a commit before its parent
+    for (bool found = true; found;) {
+      found = false;
+      for (size_t at = walked.size(); at-- > 0;) {
+        const uint32_t commit = walked[at];
+        if (descends[commit]) {
+          continue;
+        }
+        bool leads = false;
+        // every parent, with firstParent too, as git's limit_to_ancestry
+        if (!commits.eachParent(commit, [&](uint32_t parent) {
+              leads = leads || descends[parent];
+            })) [[unlikely]] {
+          return false;
+        }
+        descends[commit] = leads;
+        found = found || leads;
+      }
+    }
+    GitObject object;
+    for (size_t at = 0; at < walked.size() && out.size() < options.limit; ++at) {
+      if (!descends[walked[at]]) {
+        continue;
+      }
+      const GitFound held = git_log_keeps_(commits, options, walked[at], object);
+      if (held == GitFound::UNTOLD) {
+        return false;
+      }
+      if (held == GitFound::YES) {
+        out.push_back(walked[at]);
+      }
+    }
+    return true;
   }
 
 }  // namespace fast_fs_hash

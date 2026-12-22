@@ -678,8 +678,11 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `isAncestor(a, b)`         | `git merge-base --is-ancestor`                       | whether `b` descends from `a`, or is it                 |
 | `aheadBehind(left, right)` | `git rev-list --left-right --count <left>...<right>` | `{ ahead, behind }`                                     |
 | `log(options?)`            | `git log --format=%H`                                | the commits' ids                                        |
-| `log({ maxParents: 0 })`   | `git log --format=%H --max-parents=0`                | those of the commits with no parent; 1: no merges       |
+| `log({ maxParents: 0 })`   | `git log --format=%H --max-parents=0`                | those of the commits with no parent; 1: `--no-merges`   |
 | `log({ before })`          | `git log --format=%H --before=<date>`                | those committed by then, in ms since 1970               |
+| `log({ since })`           | `git log --format=%H --since=<date>`                 | those from then on, past no older one                   |
+| `log({ ancestryPath })`    | `git log --format=%H --ancestry-path`                | of a range, those that descend from a commit of `not`   |
+| `logRecords(options?)`     | `git log --name-status`                              | `{ id, files }` per commit, the files it changed        |
 | `mergedInto(revision)`     | `git for-each-ref --merged`                          | the refs whose commit the revision leads to             |
 
 Objects asked the same `root` with the same environment share one state in the process, in any thread, each with its

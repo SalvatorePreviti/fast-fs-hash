@@ -25,7 +25,7 @@ import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
 import type { GitVariables } from "./git-env";
 import { gitRepositoryEnv, programEnv } from "./git-env";
-import { diffRecordsOf, linesOf, refListOf, refsOf, worktreesOf } from "./git-records";
+import { diffRecordsOf, linesOf, logRecordsOf, refListOf, refsOf, worktreesOf } from "./git-records";
 import type {
   GitAheadBehind,
   GitChangesOptions,
@@ -37,6 +37,8 @@ import type {
   GitDiffRecordsOptions,
   GitFileStatus,
   GitLogOptions,
+  GitLogRecord,
+  GitLogRecordsOptions,
   GitObject,
   GitRef,
   GitRefListOptions,
@@ -1254,24 +1256,54 @@ export class GitRepository {
    * The ids of the commits `git log` shows, in its order; its `log.*`, `grep.*` and `i18n.*` config changes nothing but
    * by a value git refuses (the names `log.date` and `format.pretty` take are not judged). With `not`, exact as {@link
    * aheadBehind} is, and at its cost. `null` as {@link resolve}, and where a revision names nothing, a commit on the
-   * way is missing. `message` is searched as git does, in the encoding of `i18n.logOutputEncoding`, else of
-   * `i18n.commitEncoding`, else UTF-8, by the whole config, the system's where it is known (where not, as on Windows by
-   * default, it is `null` for a `message` or a commit past ASCII, or a commit with an `encoding`): each message is
-   * converted to it from its commit's own by the system's `iconv`. So it is `null` also where that config cannot be
-   * read or git refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and
-   * on Windows for one to convert otherwise than from ISO-8859-1 to UTF-8.
-   * @throws TypeError when `from` or `not` is neither a string nor an array of strings, or `maxParents` or
-   *  `before` no number.
+   * way is missing, or `ancestryPath` has no commit in `not` to start from. `message` is searched as git does, in the
+   * encoding of `i18n.logOutputEncoding`, else of `i18n.commitEncoding`, else UTF-8, by the whole config, the
+   * system's where it is known (where not, as on Windows by default, it is `null` for a `message` or a commit past
+   * ASCII, or a commit with an `encoding`): each message is converted to it from its commit's own by the system's
+   * `iconv`. So it is `null` also where that config cannot be read or git refuses a value of it, where a commit's
+   * `encoding` is empty and the one searched in is not UTF-8, and on Windows for one to convert otherwise than from
+   * ISO-8859-1 to UTF-8.
+   * @throws TypeError when `from` or `not` is neither a string nor an array of strings, or `maxParents`, `before` or
+   *  `since` no number.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
   public async log(options?: GitLogOptions): Promise<string[] | null> {
-    return linesOf(await gitLog(...this.#logArgs(options)));
+    return linesOf(await gitLog(...this.#logArgs("log", options, 0)));
   }
 
   /** {@link log} on the JS thread. */
   public logSync(options?: GitLogOptions): string[] | null {
-    return linesOf(gitLogSync(...this.#logArgs(options)));
+    return linesOf(gitLogSync(...this.#logArgs("log", options, 0)));
+  }
+
+  /**
+   * The commits {@link log} gives, each with the files it changed, as `git log --name-status -z --no-renames
+   * --ignore-submodules=untracked` tells them, or with `renames` `-M -l0`: of a commit with no parent (one a shallow
+   * clone was cut at too) every file, added; of a merge none, but with `firstParent` what differs from its first
+   * parent. Files are in the order of {@link diff}, by `diff.orderFile` too; the rest of git's `log.*` and `diff.*`
+   * config changes nothing but by a value git refuses. It costs a {@link diff} of two trees for each commit given.
+   *
+   * `null` as {@link log}, and where {@link diff} between a commit given and its parent is.
+   *
+   * @example
+   * ```ts
+   * const day = Date.now() - 86_400_000;
+   * for (const { id, files } of (await repository.logRecords({ since: day, maxParents: 1 })) ?? []) {
+   *   console.log(id, files.map((file) => `${file.status} ${file.path}`));
+   * }
+   * ```
+   * @throws TypeError as {@link log}.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   */
+  public async logRecords(options?: GitLogRecordsOptions): Promise<GitLogRecord[] | null> {
+    return logRecordsOf(await gitLog(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1)));
+  }
+
+  /** {@link logRecords} on the JS thread. */
+  public logRecordsSync(options?: GitLogRecordsOptions): GitLogRecord[] | null {
+    return logRecordsOf(gitLogSync(...this.#logArgs("logRecords", options, options?.renames ? 2 : 1)));
   }
 
   /**
@@ -1375,10 +1407,11 @@ export class GitRepository {
     return [this.#native, revision, recursive, folders, options?.trees ?? false];
   }
 
-  #logArgs(options: GitLogOptions | undefined): NativeGitLog {
+  #logArgs(method: string, options: GitLogOptions | undefined, names: number): NativeGitLog {
     refusePath(options, "from");
-    const maxParents = Math.trunc(numberOf("log", options, "maxParents") ?? -1);
-    const before = numberOf("log", options, "before");
+    const maxParents = Math.trunc(numberOf(method, options, "maxParents") ?? -1);
+    const before = numberOf(method, options, "before");
+    const since = numberOf(method, options, "since");
     const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
     return [
       this.#native,
@@ -1389,6 +1422,9 @@ export class GitRepository {
       options?.message,
       maxParents < 0 ? undefined : Math.min(0xffffffff, maxParents),
       before === undefined ? undefined : Math.floor(before / 1000),
+      since === undefined ? undefined : Math.floor(since / 1000),
+      options?.ancestryPath ?? false,
+      names,
     ];
   }
 }
