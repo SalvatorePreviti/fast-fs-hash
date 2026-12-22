@@ -900,12 +900,14 @@ describe("GitRepository: what it keeps", () => {
     put(`${dir}/.git/config`, `[x]\na = 1\n${"# a line no answer holds\n".repeat(400_000)}`);
     await pause(50);
     const repository = new GitRepository({ root: dir, env: ENV });
+    // By the processor time the process took, which other processes add nothing to
     const took = (calls: number) => {
-      const start = performance.now();
+      const start = process.cpuUsage();
       for (let i = 0; i < calls; ++i) {
         repository.configSync({ local: true });
       }
-      return performance.now() - start;
+      const spent = process.cpuUsage(start);
+      return spent.user + spent.system;
     };
     const first = took(1);
     expect(took(10)).toBeLessThan(first);

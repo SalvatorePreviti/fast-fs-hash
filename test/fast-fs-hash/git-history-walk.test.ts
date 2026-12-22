@@ -113,6 +113,31 @@ const STATES: Record<string, (dir: string) => void> = {
 };
 
 describe("questions about pairs of commits", () => {
+  it.each(FORMATS)("list the best common ancestors of one time in git's order, in %s", (_, formats) => {
+    const { parents, times } = shape(3, 80, false);
+    const dir = git.init(formats);
+    const at = times[0]!;
+    const ids = git.import(
+      dir,
+      parents,
+      times.map(() => at),
+    ).ids;
+    for (const state of ["no commit-graph", "a commit-graph"]) {
+      STATES[state]!(dir);
+      const several = ids.flatMap((left) =>
+        ids.flatMap((right) => {
+          const bases = git.open(dir).mergeBasesSync(left, right)!;
+          return bases.length > 1 ? [{ left, right, bases }] : [];
+        }),
+      );
+      const some = several.filter((_pair, i) => i % Math.ceil(several.length / 20) === 0);
+      expect(some.length, state).toBeGreaterThan(9);
+      expect(some, state).toEqual(
+        some.map(({ left, right }) => ({ left, right, bases: git.lines(dir, "merge-base", "--all", left, right) })),
+      );
+    }
+  });
+
   describe.each([
     ["true clocks", false, []],
     ...FORMATS.map(([name, formats]) => [`skewed clocks, in ${name}`, true, formats] as const),

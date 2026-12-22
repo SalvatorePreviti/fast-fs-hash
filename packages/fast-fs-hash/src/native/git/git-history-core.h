@@ -861,6 +861,9 @@ namespace fast_fs_hash {
       this->fresh_ -= isFresh_(this->marks_[commit]);
       this->marks_[commit] = (this->marks_[commit] & ~WAITS) | TAKEN;
       --this->waiting_[this->marks_[commit] & BOTH];
+      if ((this->marks_[commit] & (BOTH | BELOW)) == BOTH) {
+        this->common_.push_back(commit);
+      }
       this->failed_ = !this->giveParents_(commit, true) || this->failed_;
       this->spread_();
       return !this->failed_;
@@ -905,7 +908,7 @@ namespace fast_fs_hash {
     }
     /** Whether a commit both marks met at leads to it. */
     bool below(uint32_t commit) const noexcept { return (this->marks_[commit] & BELOW) != 0; }
-    /** The commits both marks met at. */
+    /** The commits taken with both marks, in the order git takes them, none a commit taken with both led to by then. */
     const std::vector<uint32_t> & common() const noexcept { return this->common_; }
 
     /** The commits with exactly the marks `side`, and those of them still to be taken. */
@@ -991,9 +994,6 @@ namespace fast_fs_hash {
           ++this->waiting_[side];
           this->queue_.push(GitCommitTable::OUTSIDE, 0, commit);
         }
-      }
-      if (side == BOTH && was != BOTH) {
-        this->common_.push_back(commit);
       }
       if (was == 0 && (before & WANTED) != 0) {
         --this->wanted_;
