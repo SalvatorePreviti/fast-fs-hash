@@ -195,23 +195,28 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
     const texts = Array.from({ length: 2500 }, (_, i) => `${i}\n`);
     const hash = createHash.bind(undefined, cases.git(dir, "rev-parse", "--show-object-format"));
     const idOf = (type: string, text: string) => hash().update(`${type} ${text.length}\0${text}`).digest("hex");
-    const importing = (parts: readonly string[]) => {
-      writeFileSync(`${dir}/.git/stream`, parts.join(""));
-      cases.git(dir, "-c", "alias.import=!git fast-import --quiet <.git/stream", "import");
-    };
-    importing(commits);
+    const more: string[] = []; // the ids the import gives them, newest first
+    for (let i = 0; i < commits.length; ++i) {
+      const parent = more[0] === undefined ? "" : `parent ${more[0]}\n`;
+      const by = `a <a@b.c> ${i} +0000\n`;
+      more.unshift(idOf("commit", `tree ${idOf("tree", "")}\n${parent}author ${by}committer ${by}\n`));
+    }
     // Of 700 tags, those that share digits with another object: each is a file of refs/tags too
-    const more = cases.git(dir, "rev-list", "more").split("\n");
     const others = new Set([...more, ...texts.map((text) => idOf("blob", text))].map((id) => id.slice(0, 4)));
     const isShared = (i: number) => {
       const text = `object ${more[0]}\ntype commit\ntag t${i}\ntagger a <a@b.c> ${i} +0000\n\n`;
       return others.has(idOf("tag", text).slice(0, 4));
     };
     const tags = Array.from({ length: 700 }, (_, i) => i).filter(isShared);
-    importing(
-      tags.map((i) =>
-        [`tag t${i}`, "from refs/heads/more", `tagger a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
-      ),
+    const tagged = tags.map((i) =>
+      [`tag t${i}`, "from refs/heads/more", `tagger a <a@b.c> ${i} +0000`, "data 0", "", ""].join("\n"),
+    );
+    writeFileSync(`${dir}/.git/stream`, [...commits, ...tagged].join(""));
+    cases.git(dir, "-c", "alias.import=!git fast-import --quiet <.git/stream", "import");
+    expect(cases.git(dir, "rev-list", "more").split("\n")).toEqual(more);
+    // One pack holds both, so a short id may be of a commit and a tag in it
+    expect(cases.git(dir, "count-objects", "-v")).toMatch(
+      new RegExp(`^in-pack: ${commits.length + tags.length + 1}\npacks: 1$`, "m"),
     );
     const objects = () => {
       const listed = cases.git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)");

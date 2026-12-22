@@ -96,6 +96,13 @@ function stdinOf(input: string | Buffer | undefined): { stdin: number | "ignore"
   };
 }
 
+/** Throws where `cwd` is empty, as a folder read before its beforeAll made it: git would run in the checkout. */
+function checkFolder(cwd: string, args: readonly string[]): void {
+  if (!cwd) {
+    throw failure(cwd, args, "no folder");
+  }
+}
+
 /** Runs `git args` in `cwd`, whatever its exit code; throws where it has none, stopped at the limit or ended by a
  *  signal. */
 export function askGitSync(
@@ -103,9 +110,7 @@ export function askGitSync(
   args: readonly string[],
   { env = process.env, input, limit = LIMIT }: GitRun = {},
 ): GitEnd {
-  if (!cwd) {
-    throw failure(cwd, args, "no folder"); // else it would run in the checkout
-  }
+  checkFolder(cwd, args);
   const { stdin, end } = stdinOf(input);
   const { error, status, signal, stdout, stderr } = spawnSync(gitOf(env), args, {
     argv0: "git",
@@ -162,6 +167,7 @@ function started(
   { env = process.env, input, limit = LIMIT }: GitRun = {},
   sink?: (part: Buffer) => void,
 ): Promise<GitEnd> {
+  checkFolder(cwd, args);
   return new Promise((done, failed) => {
     const { stdin, end } = stdinOf(input);
     const git = spawn(gitOf(env), args, {

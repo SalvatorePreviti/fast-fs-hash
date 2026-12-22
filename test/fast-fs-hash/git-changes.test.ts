@@ -143,9 +143,10 @@ describe.each(FORMATS)("GitRepository.changes: %s", (_name, format) => {
         "becomes-folder": "file\n",
         "under/becomes-link/x": "x\n",
       };
-      for (let i = 0; i < 700; ++i) {
-        files[`many/${i % 30}/${i}`] = `${i % 7}\n`; // unlike those beside it
-      }
+      const many = Array.from({ length: 700 }, (_, i) => `many/${i % 30}/${i}`).sort();
+      many.forEach((name, i) => {
+        files[name] = `${i % 7}\n`; // unlike those beside it in the index
+      });
       put(dir, files);
       if (!isWindows) {
         put(dir, { 'with space/"quote"\ttab': "1\n" });
