@@ -278,7 +278,7 @@ describe.each(BOTH_FORMATS)("GitRepository: the variables git finds a repository
     ["GIT_WORK_TREE, relative", A, { GIT_WORK_TREE: "../b" }, B],
     ["GIT_WORK_TREE of a bare repository", BARE, { GIT_WORK_TREE: A }, A],
     ["GIT_WORK_TREE, asked inside .git", `${A}/.git`, { GIT_WORK_TREE: A }, A],
-    ["GIT_WORK_TREE empty", A, { GIT_WORK_TREE: "" }, A],
+    ["GIT_WORK_TREE empty", A, { GIT_WORK_TREE: "" }, A, ["config"]],
     ["GIT_DIR and GIT_WORK_TREE", TMP_DIR, { GIT_DIR: `${A}/.git`, GIT_WORK_TREE: B }, B],
     ["GIT_INDEX_FILE", A, { GIT_INDEX_FILE: `${B}/.git/index` }, A],
     ["GIT_INDEX_FILE, relative to the top", A, { GIT_INDEX_FILE: ".git/other-index" }, A],
@@ -330,6 +330,7 @@ describe.each(BOTH_FORMATS)("GitRepository: the variables git finds a repository
 
     expect(ownAnswers(root, env, file, id)).toEqual({
       ...expected,
+      config: expected.config ?? expect.any(Array), // where git fails, what could be read
       ...Object.fromEntries(nulls.map((method) => [method, NO_ANSWER[method]])),
     });
   });
@@ -964,7 +965,7 @@ describe("GitRepository: what it keeps", () => {
   });
 
   // Windows opens what a mode forbids
-  it.skipIf(isWindows || process.getuid?.() === 0)("gives no config of its own file once that cannot be read", () => {
+  it.skipIf(isWindows || process.getuid?.() === 0)("lists nothing of its own file once that cannot be read", () => {
     const dir = repo();
     const config = `${dir}/.git/config`;
     const repository = new GitRepository({ root: dir, env: ENV });
@@ -972,7 +973,7 @@ describe("GitRepository: what it keeps", () => {
 
     chmodSync(config, 0);
     onTestFinished(() => chmodSync(config, 0o644));
-    expect(repository.configSync({ local: true })).toBeNull();
+    expect(repository.configSync({ local: true })).toEqual([]);
   });
 
   it("takes process.env as it is at the construction and at clear(), not between", () => {

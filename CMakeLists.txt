@@ -2,13 +2,13 @@
 #
 # Uses cmake-js for Node.js addon compilation.
 #
-# xxHash (v0.8.3, header-only): included via XXH_INLINE_ALL — all functions
+# xxHash (v0.8.4, header-only): included via XXH_INLINE_ALL — all functions
 # are static inline, no compiled library needed. On x86_64, separate binaries
 # are built per ISA level (SSE2/AVX2/AVX-512) with the appropriate -march flag,
 # so the compiler auto-vectorizes using the target's SIMD instructions.
 # ARM64 uses NEON (always available on AArch64), single binary.
 #
-# LZ4 (v1.10.0, single-file embed): lz4.c is compiled directly into each
+# LZ4 (v1.11.1, single-file embed): lz4.c is compiled directly into each
 # addon target. No separate static library.
 #
 # Build:
@@ -29,14 +29,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Native C++ source directory
 set(NATIVE_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/fast-fs-hash/src/native)
 
-# - xxHash (v0.8.3, header-only via XXH_INLINE_ALL)
+# - xxHash (v0.8.4, header-only via XXH_INLINE_ALL)
 #
 # XXH_INLINE_ALL in includes.h makes all xxHash functions static inline —
 # no compiled library needed, just the include path.
 
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/xxHash")
 
-# - LZ4 (v1.10.0, single-file embed from deps/lz4)
+# - LZ4 (v1.11.1, single-file embed from deps/lz4)
 #
 # Compiled directly into each addon target. No SIMD intrinsics — LZ4
 # relies on compiler auto-vectorization of tight memcpy-based wildcopy
@@ -55,7 +55,7 @@ include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/lz4")
 set(WILDMATCH_SRC "${CMAKE_CURRENT_SOURCE_DIR}/deps/wildmatch/wildmatch.c")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/deps/wildmatch")
 
-# - libdeflate (v1.25, the zlib decompressor alone, from deps/libdeflate)
+# - libdeflate (v1.27, the zlib decompressor alone, from deps/libdeflate)
 #
 # Inflates git's objects. It picks its SIMD paths at run time. MIT licensed.
 

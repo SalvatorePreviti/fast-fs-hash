@@ -617,6 +617,8 @@ namespace fast_fs_hash {
     GitConfigFiles of = GitConfigFiles::ALL;
     bool failed = false;
     bool unread = false;  // failed for a file that did not open, which may the next time as it stands
+    bool untold = false;  // failed where git may go on, with entries only it can tell
+    bool foreign = false;  // failed for lines of files not the repository's own alone: `refusals` has what they may set
     bool needsVersion1 = false;  // an extension git takes under version 1 only
     bool unknown = false;  // an extension not read here
     GitRefStorage refStorage;  // extensions.refStorage
@@ -764,6 +766,7 @@ namespace fast_fs_hash {
       config.worktree = this->format->worktree;
       if (entries != nullptr) {
         entries->failed = entries->failed || this->formatEntries->failed;
+        entries->foreign = entries->foreign && !this->formatEntries->failed;
         entries->needsVersion1 = this->formatEntries->needsVersion1;
         entries->unknown = this->formatEntries->unknown;
         entries->refStorage = this->formatEntries->refStorage;
@@ -796,17 +799,28 @@ namespace fast_fs_hash {
       return this->start == nullptr || this->start->folder.empty() ? path : git_path_from_(this->start->folder, path);
     }
 
-    /** The read meets what git refuses, or only git can tell: noted for an answer that is git's, and passed over. */
-    void refuse() const noexcept {
+    /** The read meets what git refuses, or (`untold`) only git can tell: noted for an answer that is git's, and passed
+     *  over. */
+    void refuse(bool untold = false) const noexcept {
       if (this->entries != nullptr) {
+        this->entries->failed = true;
+        this->entries->untold = this->entries->untold || untold;
+        this->entries->foreign = false;
+      }
+    }
+
+    /** refuse() of a line of a file not the repository's own. */
+    void refuseForeign() const noexcept {
+      if (this->entries != nullptr) {
+        this->entries->foreign = this->entries->foreign || !this->entries->failed;
         this->entries->failed = true;
       }
     }
 
     /** refuse() of a file that did not open. */
-    void refuseUnread() const noexcept {
+    void refuseUnread(bool untold = false) const noexcept {
       if (this->entries != nullptr) {
-        this->entries->failed = true;
+        this->refuse(untold);
         this->entries->unread = true;
       }
     }
@@ -829,7 +843,7 @@ namespace fast_fs_hash {
       pattern.replace(0, 1, home.empty() ? scope.env.home : home);
     } else if (const GitExpanded expanded = git_expand_path_(pattern, scope.env); expanded != GitExpanded::DONE) {
       if (expanded == GitExpanded::UNTOLD) {
-        scope.refuse();
+        scope.refuse(true);
       }
       return {};
     }
@@ -886,7 +900,7 @@ namespace fast_fs_hash {
     const bool held = !names.plain.empty() && path.matches(names.plain);
     if (held != (!names.entering.empty() && path.matches(names.entering))) {
       if (names.unsure) {
-        scope.refuse();
+        scope.refuse(true);
       } else if (scope.entries != nullptr) {
         scope.entries->entersApart = true;
       }
@@ -989,7 +1003,7 @@ namespace fast_fs_hash {
     };
     const GitResolvedRef ref = told ? git_follow_ref_(read("HEAD"), read) : GitResolvedRef();
     if (!told) {
-      scope.refuseUnread();
+      scope.refuseUnread(!refs.shared.empty());  // git goes on past tables it cannot read, not past a folder
     }
     if (scope.entries != nullptr) {
       scope.entries->branchInTables = refs.reftable;
@@ -1247,8 +1261,8 @@ namespace fast_fs_hash {
 
     /** Reads the file an include names. */
     void include_(std::string value) {
-      if (git_expand_path_(value, this->scope_.env) != GitExpanded::DONE) {
-        this->scope_.refuse();
+      if (const GitExpanded expanded = git_expand_path_(value, this->scope_.env); expanded != GitExpanded::DONE) {
+        this->scope_.refuse(expanded == GitExpanded::UNTOLD);
         return;
       }
       if (!git_absolute_(value)) {
@@ -1457,23 +1471,31 @@ namespace fast_fs_hash {
       const bool needed = role == GitConfigRole::REPOSITORY && scope.entries != nullptr &&
         scope.entries->of != GitConfigFiles::ALL && !scope.entries->formatOnly();
       if (needed || (scope.entries != nullptr && !git_config_skipped_(got, path, scope.userFile && depth == 0))) {
-        scope.refuseUnread();
+        scope.refuseUnread(git_read_broke_(got));
       }
       return;
     }
     if (depth > GIT_CONFIG_MAX_INCLUDE_DEPTH) {
-      scope.refuse();
+      scope.refuse(true);  // git fails, but a file that includes itself is listed at each depth
       scope.tooDeep = true;
       return;
     }
     if (text.find('\0') != std::string::npos) {
-      scope.refuse();
+      scope.refuse(true);  // git ends a value there, and goes on
     }
+    std::optional<size_t> sound;  // the entries listed before the first line git refuses
     GitConfigReader reader(path, config, reads, scope, role, depth);
-    git_config_lines_(text, reader, [&scope] {
-      scope.refuse();
+    git_config_lines_(text, reader, [&] {
+      role == GitConfigRole::OTHER ? scope.refuseForeign() : scope.refuse();
+      if (!sound && scope.entries != nullptr) {
+        sound = scope.entries->list.size();
+      }
       return false;
     });
+    if (sound) [[unlikely]] {
+      scope.entries->list.resize(*sound);
+      scope.entries->refusals.breakOff(std::move(text));
+    }
     if (role == GitConfigRole::REPOSITORY && config.version == -1) {  // known only now: the version may come last
       config.worktreeConfig = false;
       config.sha256 = false;
@@ -1776,6 +1798,7 @@ namespace fast_fs_hash {
         entries->list.clear();
         entries->refusals = {};
         entries->failed = entries->failed || unlisted.failed;
+        entries->foreign = false;  // a URL not read may meet a condition
         entries->unread = entries->unread || unlisted.unread;
         // A URL read by a condition: which, each reader's to ask
         entries->own = entries->own || unlisted.own || !unlisted.missed.empty();

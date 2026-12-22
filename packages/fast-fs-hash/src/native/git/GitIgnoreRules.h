@@ -311,13 +311,15 @@ namespace fast_fs_hash {
       std::shared_ptr<std::atomic<int64_t>> held,
       GitInIndex inIndex = {},
       std::shared_ptr<GitSharedFolders> tree = nullptr,
-      GitSharedRules * shared = nullptr
+      GitSharedRules * shared = nullptr,
+      bool untold = false
     ) :
       xdgGit_(xdgGit),
       top_(top),
       commonDir_(commonDir),
       config_(config),
       shared_(shared),
+      untold_(untold),
       inIndex_(std::move(inIndex)),
       tree_(std::move(tree)),
       held_(std::move(held)) {
@@ -800,6 +802,9 @@ namespace fast_fs_hash {
       files.top = true;
       files.fold = this->config_.ignoreCase == 1;
       files.exclude = rules_(files, this->commonDir_ + "/info/exclude", false, files.told);
+      if (this->untold_) [[unlikely]] {
+        return;
+      }
       const std::optional<std::string> file = git_core_file_(
         this->config_.hasExcludesFile ? &this->config_.excludesFile : nullptr,
         this->xdgGit_.empty() ? std::string() : this->xdgGit_ + "/ignore",
@@ -881,6 +886,7 @@ namespace fast_fs_hash {
     const GitConfig & config_;
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
     GitSharedRules * const shared_;  // null: each read here
+    const bool untold_;  // which core.excludesFile is not known: none is read
     const GitInIndex inIndex_;
     const std::shared_ptr<GitSharedFolders> tree_;
     const IgnoreSet none_;  // no rules but git's

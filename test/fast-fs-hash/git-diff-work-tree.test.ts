@@ -71,6 +71,15 @@ async function every(dir: string, options: GitDiffOptions = {}): Promise<string[
   return entries((await cases.expectForms(dir, options, [...FORMS, last])).at(-1)!);
 }
 
+/** The statuses and names of the index against the work tree, each form and patch expected too. */
+async function unstaged(dir: string, options: GitDiffOptions = {}): Promise<string[]> {
+  const from = { ...options, from: INDEX };
+  const forms: GitDiffOptions[] = [{ format: "hunks" }, { format: "patch" }, { format: "patch", renames: true }];
+  await cases.expectForms(dir, from, [...forms, ...FORMS.filter((form) => !form.untracked)]);
+  await cases.expectDiff(dir, { ...from, format: "raw-numstat", renames: true });
+  return statuses(dir, from);
+}
+
 /** The answer's statuses and names, checked against git's. */
 async function statuses(dir: string, options: GitDiffOptions): Promise<string[]> {
   return entries((await cases.expectDiff(dir, { ...options, format: "name-status" }))!);
@@ -148,6 +157,26 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       "A tofolder/inner",
       "M uncached-mod",
     ]);
+    const changes = [
+      "D a/b",
+      "D added-gone",
+      "M added-mod",
+      "M back",
+      "M both",
+      "M deep/1/2/mod",
+      "D dir/x",
+      "D dir/y",
+      "D gone",
+      "A intended",
+      "D intended-gone",
+      "A itahead",
+      "M mod",
+      "D tofolder",
+    ];
+    expect(await unstaged(dir)).toEqual(changes);
+    expect(await unstaged(dir, { folders: ["dir", "both"] })).toEqual(["M both", "D dir/x", "D dir/y"]);
+    expect(await unstaged(dir, { pathspecs: ["*mod", ":!deep"] })).toEqual(["M added-mod", "M mod"]);
+    expect(await unstaged(dir, { filter: "D" })).toEqual(changes.filter((change) => change.startsWith("D")));
     expect(await statuses(dir, { filter: "D" })).toEqual([
       "D a/b",
       "D dir/x",
@@ -183,10 +212,12 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     utimesSync(join(dir, "second"), 1_700_000_000.25, 1_700_000_000.25); // the same second, to git
     cases.puts(dir, { modified: "33\n" });
     expect(await unnamed(dir)).toEqual(["M modified", "M touched"]);
+    expect(await unstaged(dir)).toEqual(["M modified"]);
     const listed = ["M modified", "M same", "M second", "M touched"];
     expect(await every(dir)).toEqual(listed);
     cases.git(dir, "config", "diff.autoRefreshIndex", "false"); // git then lists what only another stat tells apart
     expect(await every(dir)).toEqual(["M modified", "M only-touched", "M same", "M second", "M touched"]);
+    expect(await unstaged(dir)).toEqual(["M modified", "M only-touched", "M touched"]);
   });
 
   it("gives added files their id once git has looked for renames, which takes a deleted one", async () => {
@@ -248,6 +279,35 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const expected = ["M added-twice", "M both", "D folder", "A folder/in", "D lost", "A ours-gone"];
     expect(await every(dir)).toEqual(expected);
     expect(await every(dir, { from: "other" })).toContain("A theirs-gone");
+    const conflicts = [
+      "U added-twice",
+      "M added-twice",
+      "U as-ours",
+      "U both",
+      "M both",
+      "U folder",
+      "D folder",
+      "U lost",
+      "D lost",
+      "U ours-gone",
+      "U theirs-gone",
+    ];
+    expect(await unstaged(dir)).toEqual(conflicts);
+    cases.git(dir, "checkout", "-q", "--ours", "theirs-gone"); // our side is then of the file's stat
+    expect(await unstaged(dir)).toEqual(conflicts);
+    cases.git(dir, "checkout", "-q", "--ours", "added-twice"); // with no base, the entry git compares with a tree
+    expect(await every(dir, { from: "other" })).toContain("M added-twice");
+    expect(await unnamed(dir, { from: "other" })).not.toContain("M added-twice");
+    expect(await every(dir)).toEqual(expected.slice(1));
+    cases.puts(dir, { twin: text("added-twice"), "added-twice": text("added-twice") });
+    cases.git(dir, "update-index", "--add", "twin");
+    rmSync(join(dir, "twin"));
+    expect(await statuses(dir, { from: INDEX })).toEqual([...conflicts, "D twin"]);
+    // git tells added-twice as "U100 twin" then
+    expect(cases.repository(dir).diffSync({ from: INDEX, renames: true })).toBeNull();
+    cases.git(dir, "update-index", "--force-remove", "twin");
+    expect(await unstaged(dir, { filter: "U" })).toEqual(conflicts.filter((change) => change.startsWith("U")));
+    expect(await unstaged(dir, { filter: "u", folders: ["both", "folder"] })).toEqual(["M both", "D folder"]);
     expect(await statuses(dir, { to: INDEX })).toContain("U both");
     if (!isWindows) {
       cases.git(dir, "config", "core.fileMode", "false");
@@ -263,6 +323,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
         cases.git(dir, "rm", "-q", "--cached", "both");
         cases.gitIn(dir, stages, "update-index", "--index-info");
         await every(dir);
+        expect(await unstaged(dir)).toEqual(conflicts);
       }
     }
   });
@@ -280,8 +341,10 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     }
     expect(await every(dir)).toEqual(["A new-assumed", "A new-skipped"]);
     expect(await unnamed(dir)).toEqual([]);
+    expect(await unstaged(dir)).toEqual([]);
     cases.git(dir, "config", "core.sparseCheckout", "true");
     expect(await every(dir)).toEqual(["A new-assumed", "A new-skipped", "M skipped-there"]);
+    expect(await unstaged(dir)).toEqual(["M skipped-there"]);
   });
 
   it.skipIf(isWindows)("gives the modes git would add, and no change of one it does not trust", async () => {
@@ -300,6 +363,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     chmodSync(join(dir, "new"), 0o755);
     symlinkSync("nowhere", join(dir, "new-link"));
     expect(await every(dir)).toEqual(["A new", "A new-link", "M plain", "M run", "T typed"]);
+    expect(await unstaged(dir)).toEqual(["M plain", "M run", "T typed"]);
     cases.git(dir, "add", "plain");
     chmodSync(join(dir, "plain"), 0o644); // HEAD's again, under another stat
     expect(await every(dir)).toEqual(["A new", "A new-link", "M run", "T typed"]);
@@ -369,10 +433,59 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       "M s/staged-dirty",
     ]);
     expect(await unnamed(dir)).toEqual(["M .gitmodules", "T s/file", "M s/moved"]);
+    const changes = [
+      "M .gitmodules",
+      "M s/dirty",
+      "T s/file",
+      "D s/gone",
+      "M s/ignoring",
+      "M s/moved",
+      "M s/staged-dirty",
+    ];
+    expect(await unstaged(dir)).toEqual(changes);
     rmSync(join(dir, "g")); // so that git hashes what is added, the text of a submodule too
     expect(await unnamed(dir, { from })).toEqual(["A .gitmodules", "A s/file", "A s/moved"]);
     expect(await unnamed(dir, { from, renames: true })).toEqual([]);
     expect(await every(dir, { from })).toContain("A s/moved");
+
+    const [old, now] = ["HEAD~1", "HEAD"].map((revision) => cases.git(inner, "rev-parse", revision));
+    const stages = (name: string, ...ids: readonly [stage: number, id: string][]) =>
+      ids.map(([stage, id]) => `160000 ${id} ${stage}\ts/${name}\n`).join("");
+    cases.git(dir, "update-index", "--force-remove", "s/clean", "s/moved", "s/untracked", "s/gone", "s/empty");
+    const file = cases.blob(dir, "x\n");
+    for (const name of ["kind-file", "kind-link"]) {
+      cases.puts(within(name), { in: "a plain folder\n" });
+    }
+    cases.gitIn(
+      dir,
+      stages("clean", [1, old!], [2, now!], [3, old!]) +
+        stages("moved", [1, old!], [2, now!], [3, old!]) +
+        stages("untracked", [1, old!], [3, now!]) +
+        stages("gone", [1, old!], [3, now!]) +
+        stages("empty", [1, old!], [3, now!]) +
+        stages("kind-file", [1, old!], [3, now!]) +
+        `100644 ${file} 2\ts/kind-file\n100644 ${file} 1\ts/kind-link\n` +
+        stages("kind-link", [2, now!]),
+      "update-index",
+      "--index-info",
+    );
+    expect(await unstaged(dir)).toEqual([
+      "M .gitmodules",
+      "D g",
+      "U s/clean",
+      "M s/dirty",
+      "U s/empty",
+      "T s/file",
+      "U s/gone",
+      "M s/ignoring",
+      "U s/kind-file",
+      "D s/kind-file",
+      "U s/kind-link",
+      "U s/moved",
+      "M s/moved",
+      "M s/staged-dirty",
+      "U s/untracked",
+    ]);
   });
 
   it("lists an untracked repository as a submodule, whatever is in it", async () => {
@@ -681,6 +794,8 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(cases.repository(dir).diffSync({ to: INDEX })).toEqual(said);
     expect(await cases.expectDiff(dir, { from: "HEAD", to: INDEX })).toBeNull();
     expect(await cases.expectDiff(dir, {})).toBeNull();
+    cases.puts(dir, { x: "xx\n" });
+    expect(await unstaged(dir)).toEqual(["M x"]);
     expect(cases.repository(dir).diffSync({ to: INDEX, mergeBase: true })).toBeNull();
 
     // a full id names no ref: git diff answers it whatever HEAD is
@@ -849,6 +964,13 @@ describe("GitRepository.diff, its arguments", () => {
     for (const to of [1, true, [], {}, { index: false }, { index: "x" }]) {
       // @ts-expect-error deliberate wrong type
       expect(() => repository.diffSync({ to }), JSON.stringify(to)).toThrow(TypeError);
+    }
+    for (const from of [1, true, [], {}, { index: false }]) {
+      // @ts-expect-error deliberate wrong type
+      expect(() => repository.diffSync({ from }), JSON.stringify(from)).toThrow(TypeError);
+    }
+    for (const beside of [{ to: "HEAD" }, { to: INDEX }, { mergeBase: true }, { untracked: true }]) {
+      expect(() => repository.diffSync({ from: INDEX, ...beside }), JSON.stringify(beside)).toThrow(TypeError);
     }
     // @ts-expect-error deliberate wrong type
     await expect(repository.diff({ from: 1 })).rejects.toThrow(TypeError);

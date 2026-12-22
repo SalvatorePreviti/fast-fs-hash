@@ -649,6 +649,20 @@ namespace fast_fs_hash {
       }
     }
 
+    /** Git refuses a line of a file that holds `text`: a key it names, or any where it includes files, is untold until
+     * a later file sets it. */
+    void breakOff(std::string text) {
+      std::ranges::transform(text, text.begin(), [](char letter) {
+        return static_cast<char>(letter >= 'A' && letter <= 'Z' ? letter + ('a' - 'A') : letter);
+      });
+      const bool includes = text.find("include") != std::string::npos;
+      for (const GitRefusedKey & known : GIT_REFUSED_KEYS) {
+        if (known.decides != GitDecides::NONE && (includes || text.find(known.key) != std::string::npos)) {
+          this->untold_.push_back(&known);
+        }
+      }
+    }
+
     /** From here on a file not read may set any key again. */
     void forgetLast() {
       for (const GitRefusedKey * bad : this->last_) {

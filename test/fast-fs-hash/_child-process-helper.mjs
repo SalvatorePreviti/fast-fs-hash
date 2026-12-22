@@ -130,8 +130,8 @@ if (args.mode === "git-calls") {
   console.log(JSON.stringify(answers, text));
 }
 
-// Prints isIgnored of a/b/f, a/f and a/ with no descriptor left, then of a/b/f and a/f with them back, a/f by a new
-// object.
+// With no descriptor left, prints isIgnored of a/b/f, a/f and a/, and config of the repository's own files and of
+// GIT_CONFIG's by new objects; then, with them back, isIgnored of a/b/f and, by a new object, a/f, and both configs.
 if (args.mode === "ignored-no-descriptor") {
   const { closeSync, openSync } = await import("node:fs");
   const ignored = (repository, name) => repository.isIgnoredSync([`${args.dir}/${name}`]);
@@ -145,10 +145,15 @@ if (args.mode === "ignored-no-descriptor") {
   } catch {
     // EMFILE: every descriptor taken
   }
-  const answers = ["a/b/f", "a/f", "a/"].map((name) => ignored(repository, name));
+  const configs = () => [
+    new GitRepository({ root: args.dir }).configSync({ local: true }),
+    new GitRepository({ root: args.dir, env: { ...process.env, GIT_CONFIG: ".git/config" } }).configSync(),
+  ];
+  const answers = [...["a/b/f", "a/f", "a/"].map((name) => ignored(repository, name)), ...configs()];
   fds.forEach((fd) => closeSync(fd));
   answers.push(ignored(repository, "a/b/f"));
   answers.push(ignored(new GitRepository({ root: args.dir }), "a/f"));
+  answers.push(...configs().map((list) => list?.some(([key]) => key === "core.bare")));
   console.log(JSON.stringify(answers));
 }
 

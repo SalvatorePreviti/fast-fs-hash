@@ -77,6 +77,9 @@ namespace fast_fs_hash {
     }
   };
 
+  /** What git check-ignore asks of the config (GitSettings::opens). */
+  struct GitAsksRules {};
+
   /** A repository as one read of its config gives it. */
   struct GitSettings {
     std::shared_ptr<const GitConfigRecord> record;
@@ -126,6 +129,13 @@ namespace fast_fs_hash {
      *  repository and takes their values, whatever it refuses in others. */
     bool opens(GitDecides needs) const noexcept {
       return this->placed_() && !this->entries.partial && !this->entries.refusals.untold(needs);
+    }
+
+    /** opens() for the ignore rules, by `rules`: beside a broken file of the user's too, core.excludesFile untold or
+     * not. */
+    bool opens(GitAsksRules /*asked*/) const noexcept {
+      return this->placed_(this->entries.foreign) && !this->entries.partial &&
+        !this->entries.refusals.untold(GitDecides::NAMES);
     }
 
     /** The folder of the refs all work trees share. */
@@ -221,8 +231,9 @@ namespace fast_fs_hash {
 
    private:
     /** Whether git opens the repository, as far as its format and its place tell. */
-    bool placed_() const noexcept {
-      return this->parsed() && !this->misplaced && this->entries.opens(this->config.version);
+    bool placed_(bool broken = false) const noexcept {
+      return (broken || !this->entries.failed) && !this->storageUnknown && !this->misplaced &&
+        this->entries.opens(this->config.version);
     }
   };
 
@@ -792,7 +803,9 @@ namespace fast_fs_hash {
           config,
           this->held_,
           GitInIndex{},
-          settings->work != nullptr ? settings->work->folders(settings->work) : nullptr
+          settings->work != nullptr ? settings->work->folders(settings->work) : nullptr,
+          nullptr,
+          settings->entries.refusals.untold(GitDecides::IGNORES)
         );
         if (settings->entered != nullptr) [[unlikely]] {
           settings->diffed = this->diffed_(*settings);

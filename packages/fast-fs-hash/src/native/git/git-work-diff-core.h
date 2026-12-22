@@ -1,7 +1,7 @@
 /**
- * git-work-diff-core.h — what changed between a tree and the work tree, as git diff lists it: what the index changes of
- * the tree and what the disk changes of the index, put together by name, and only the files of that list read. And git
- * status' renames in the work tree. No answer, never a guess, where only git can tell.
+ * git-work-diff-core.h — git diff against the work tree, of a tree or the index: what the index and the disk change,
+ * put together by name, only those files read; and git status' renames there. No answer, never a guess, where only git
+ * can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_WORK_DIFF_CORE_H
@@ -367,8 +367,10 @@ namespace fast_fs_hash {
     void addTracked_(const GitIndexTable::Entry & entry, uint32_t at, char letter, const GitDiffRecord * staged) {
       const std::string_view name = entry.text();
       const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
-      // One git add --intent-to-add made, or unmerged, stands for the file on disk alone
-      const bool alone = entry.intended() || entry.stage != 0;
+      // One git add --intent-to-add made, or unmerged, stands for the file on disk alone. Of the index itself our side
+      // is the old one, and so is an intent to add whose file is gone
+      const bool ofIndex = this->options_.fromIndex;
+      const bool alone = entry.intended() ? !(ofIndex && letter == 'D') : entry.stage != 0 && !ofIndex;
       const GitIndexTable::Entry * const old = alone ? nullptr : &entry;
       if (letter == ' ' && entry.intended()) {
         // assume-unchanged or skip-worktree: git takes the entry as it is, of the id an intent to add gave it
@@ -380,9 +382,9 @@ namespace fast_fs_hash {
         this->addGone_(name, staged, old);
       } else if (letter == GitChanges::NESTED) {
         this->addMoved_(name, staged, old);
-      } else if (link && letter != 'T') {
+      } else if ((link && letter != 'T') || letter == GitChanges::UNMOVED) {
         const GitLinkSeen * const seen = this->work_.seen(at);
-        const auto same = [&] {  // unmerged, the tree's commit there
+        const auto same = [&] {  // unmerged, the tree's there
           return staged->fromMode == entry.mode &&
             std::memcmp(staged->from, entry.oid, this->work_.objects().oidSize) == 0;
         };
@@ -415,6 +417,35 @@ namespace fast_fs_hash {
         this->files_.back().compared = this->files_.back().compared || letter == GitChanges::COMPARED;
       } else if (staged != nullptr) {
         this->addStaged_(*staged);
+      }
+    }
+
+    /** Of the index against the disk, the unmerged path of asked()'s from `low` to `high`: that it is, then our side of
+     *  it, where it has one, as git has it for --ours. Nothing of one the user may not look at. */
+    void addConflict_(uint32_t low, uint32_t high) {
+      const std::vector<GitIndexTable::Entry> & entries = this->work_.objects().index.entries();
+      const std::vector<uint32_t> & asked = this->work_.asked();
+      uint32_t ours = low;
+      while (ours < high && entries[asked[ours]].stage != 2) {
+        ++ours;
+      }
+      // Its first stage says what git takes for there: a submodule is, with any folder
+      const GitIndexTable::Entry & entry = entries[asked[low]];
+      const char letter = this->work_.letters()[low];
+      if (letter == GitChanges::DENIED) {
+        return;
+      }
+      const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
+      this->conflicts_.push_back(static_cast<uint32_t>(this->changes_.list.size()));
+      if (letter == 'D') {
+        this->add_(entry.text(), nullptr, nullptr);
+      } else if (letter == GitChanges::NESTED || (link && letter != 'T' && letter != 'A')) {
+        this->addMoved_(entry.text(), nullptr, nullptr);
+      } else {
+        this->addFile_(entry.text(), nullptr, nullptr, entry.mode);
+      }
+      if (ours < high && this->work_.letters()[ours] != ' ') {
+        this->addTracked_(entries[asked[ours]], ours, this->work_.letters()[ours], nullptr);
       }
     }
 
@@ -515,13 +546,22 @@ namespace fast_fs_hash {
           }
         }
       };
+      const bool ofIndex = this->options_.fromIndex;
       for (size_t i = 0; i < asked.size();) {
         const GitIndexTable::Entry & entry = entries[asked[i]];
         const char letter = letters[i];
         const std::string_view name = entry.text();
         others(&name);
         const bool both = isStaged(name);
-        if (both || letter != ' ' || (entry.intended() && entry.stage == 0)) {
+        if (ofIndex && entry.stage != 0) {
+          const auto low = static_cast<uint32_t>(i);
+          do {
+            ++i;
+          } while (i < asked.size() && entries[asked[i]].text() == name);
+          this->addConflict_(low, static_cast<uint32_t>(i));
+          continue;
+        }
+        if (both || letter != ' ' || (entry.intended() && entry.stage == 0 && !ofIndex)) {
           this->addTracked_(entry, static_cast<uint32_t>(i), letter, both ? &*nextStaged : nullptr);
         }
         nextStaged += both ? 1 : 0;
@@ -561,7 +601,10 @@ namespace fast_fs_hash {
       const bool hashed = this->config_ != nullptr && !this->config_->bigFile;
       for (const uint32_t record : written) {
         const auto at = std::ranges::lower_bound(this->files_, record, {}, &File::record);
-        if (at != this->files_.end() && at->record == record && (!at->counted || (hashed && !at->stored))) {
+        const bool unmerged = this->changes_.list[record].status == 'U';  // git counts nothing of it
+        if (
+          !unmerged && at != this->files_.end() && at->record == record && (!at->counted || (hashed && !at->stored))
+        ) {
           files.push_back(static_cast<uint32_t>(at - this->files_.begin()));
         }
         const GitDiffRecord & held = this->changes_.list[record];
@@ -858,6 +901,9 @@ namespace fast_fs_hash {
     }
 
     void settle_() {
+      for (const uint32_t i : this->conflicts_) {
+        this->changes_.list[i].status = 'U';  // read as an added one
+      }
       for (const uint32_t i : this->unnamed_) {
         GitDiffRecord & record = this->changes_.list[i];
         record.unnamed = record.fromMode != 0 || !this->pairs_();
@@ -1034,6 +1080,7 @@ namespace fast_fs_hash {
     Crew * crew_ = nullptr;
     GitDamage * const damage_ = git_damage_;  // the call's, from the thread that made it
     std::vector<uint32_t> unnamed_;  // of the changes, addUnnamed_'s
+    std::vector<uint32_t> conflicts_;  // of the changes, those that tell a path is unmerged
     std::mutex readLock_;  // of later_ and cleanings_, while the crew runs
     std::mutex asIsLock_;  // of judge(0), for readAsIs_ from the threads that count
     /** A file held for renames, git counting it after `before` of the count's reads. */

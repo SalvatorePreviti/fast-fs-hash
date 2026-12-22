@@ -48,6 +48,8 @@ namespace fast_fs_hash {
     std::vector<std::string> folders;  // names from the top
     std::vector<std::string> pathspecs;  // as GitDiffOptions'
     bool renames = false;  // those git status finds by the config, else none
+    bool ignored = false;  // what an ignore rule matches is told too
+    std::optional<GitSubmoduleIgnore> submodules;  // what of every submodule is passed over, whatever is configured
     /** A submodule's look where git looks inside only at the index's commit, in hex: at another, its HEAD alone is
      *  read. */
     std::string onlyAt;
@@ -134,7 +136,8 @@ namespace fast_fs_hash {
     static constexpr char COMPARED = 'c';  // a file modified as far as GitEntryJudge::compares goes
     static constexpr char INSIDE = 'm';  // a submodule at the index's commit, with changes of its own
     static constexpr char NESTED = 'r';  // a repository with a commit in a file's place
-    static constexpr char DENIED = 'x';  // GitSubmoduleLook's alone: the user may not look
+    static constexpr char UNMOVED = 'u';  // an unmerged file's of its first entry's stat (git checkout --ours)
+    static constexpr char DENIED = 'x';  // the user may not look: GitSubmoduleLook's, and of denied_()
 
     /** What one thread does at a time. */
     struct Task {
@@ -154,6 +157,7 @@ namespace fast_fs_hash {
       options_(options),
       pool_(pool),
       forDiff_(tree != nullptr),
+      ofIndex_(tree != nullptr && tree->fromIndex),
       diff_(
         tree != nullptr ? *tree
                         : GitDiffOptions{
@@ -169,6 +173,7 @@ namespace fast_fs_hash {
         .empty = false,
         .everything = options.everything,
         .folders = options.folders,
+        .matching = options.ignored,
         .added = tree != nullptr,
       },
       walk_(repository, others_, &pool) {}
@@ -256,11 +261,15 @@ namespace fast_fs_hash {
       for (; staged.letter != 0; staged.next()) {
         append_(out, staged.letter, ' ', staged.name, staged.source);
       }
-      for (std::string_view left = this->untracked_; !left.empty();) {
-        const std::string_view name = left.substr(0, left.find('\0'));
-        append_(out, '?', '?', name, {});
-        left.remove_prefix(name.size() + 1);
-      }
+      const auto others = [&out](std::string_view left, char letter) {
+        while (!left.empty()) {
+          const std::string_view name = left.substr(0, left.find('\0'));
+          append_(out, letter, letter, name, {});
+          left.remove_prefix(name.size() + 1);
+        }
+      };
+      others(this->untracked_, '?');
+      others(this->ignored_, '!');
     }
     GitFilterPrograms & programs() noexcept { return *this->programs_; }
     /** For one thread of a crew, and one crew at a time. */
@@ -276,7 +285,7 @@ namespace fast_fs_hash {
       switch (task.kind) {
         case Task::START: this->start_(); break;
         case Task::HEAD: told = this->head_(); break;
-        case Task::UNTRACKED: told = this->walk_.list(nullptr, this->untracked_); break;
+        case Task::UNTRACKED: told = this->walk_.list(nullptr, this->untracked_, &this->ignored_); break;
         case Task::FOLDERS: this->full_->ask(this->settings_().top, task.low, task.high); break;
         case Task::FILES: told = this->files_(this->judge_(thread), task.low, task.high); break;
       }
@@ -360,6 +369,9 @@ namespace fast_fs_hash {
 
     /** All that comes before the work tree: the settings, the index, HEAD's commit. */
     bool read_() {
+      if (this->options_.ignored && this->options_.untracked == GIT_UNTRACKED_NO) {
+        return false;  // git refuses the two together
+      }
       // git status goes to the top before it reads the config; git diff after
       const std::shared_ptr<const GitSettings> settings = this->forDiff_
         ? this->repository_.openDiffTree(GIT_DECIDES_DIFF)
@@ -415,8 +427,11 @@ namespace fast_fs_hash {
         );
         this->pathspecs_.judge(*this->values_, settings->top);
       }
-      if (!(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
-                           : headRead || git_head_(*settings, this->repository_.revalidate, this->diff_.from))) {
+      if (
+        !this->ofIndex_ &&
+        !(this->forDiff_ ? git_diff_resolve_(this->repository_, this->objects_, this->diff_)
+                         : headRead || git_head_(*settings, this->repository_.revalidate, this->diff_.from))
+      ) {
         return false;
       }
       this->programs_.emplace(this->repository_, *settings, false);
@@ -467,10 +482,11 @@ namespace fast_fs_hash {
         if (this->full_) {
           this->full_->take(i);
         }
-        // An unmerged one git diff compares by its first stage, and git status by ours, to fail where that fails
+        // An unmerged one git diff compares with a tree by its first stage; the index, as git status, by ours
         const bool compared = entry.stage == 0 ||
-          (this->forDiff_ ? this->asked_.empty() || entries[this->asked_.back()].text() != entry.text()
-                          : entry.stage == 2);
+          (this->forDiff_ && !this->ofIndex_
+             ? this->asked_.empty() || entries[this->asked_.back()].text() != entry.text()
+             : entry.stage == 2);
         if (type == GIT_MODE_TYPE_GITLINK && compared) {
           this->links_.push_back(static_cast<uint32_t>(this->asked_.size()));
         }
@@ -493,7 +509,9 @@ namespace fast_fs_hash {
       if (this->full_) {
         ranges(Task::FOLDERS, this->full_->size(), FOLDERS_AT_ONCE);
       }
-      tasks.push_back({.kind = Task::HEAD});
+      if (!this->ofIndex_) {
+        tasks.push_back({.kind = Task::HEAD});
+      }
       if (this->options_.untracked != GIT_UNTRACKED_NO && !this->full_) {
         tasks.push_back({.kind = Task::UNTRACKED});
       }
@@ -516,7 +534,7 @@ namespace fast_fs_hash {
       std::string found;  // on disk
       for (uint32_t i = low; i < high; ++i) {
         const GitIndexTable::Entry & entry = index.entries()[this->asked_[i]];
-        if (entry.stage != 0) {
+        if (entry.stage != 0 && !(this->ofIndex_ && entry.stage == 2)) {
           this->open_(this->asked_[i]);
           if (this->forDiff_ && !this->unmerged_(judge, path, base, i)) {
             return false;
@@ -544,7 +562,7 @@ namespace fast_fs_hash {
         }
         if (code != GIT_STATUS_CLEAN && code != GIT_STATUS_NESTED) {
           this->letters_[i] = code == GIT_STATUS_DELETED ? 'D'
-            : code == GIT_STATUS_DENIED                  ? this->denied_()
+            : code == GIT_STATUS_DENIED                  ? this->denied_(entry)
             : code == GIT_STATUS_ADDED                   ? 'A'
             : code == GIT_STATUS_RETYPED                 ? 'T'
             : this->forDiff_ && judge.compares           ? COMPARED
@@ -594,9 +612,11 @@ namespace fast_fs_hash {
       return told;
     }
 
-    /** The letter of what the user may not look at: git status passes over it, git diff against a tree finds it gone.
-     */
-    char denied_() const noexcept { return this->forDiff_ ? 'D' : ' '; }
+    /** The letter of `entry`, which the user may not look at: git diff against a tree finds it gone, all else passes
+     *  over it, told as such where an unmerged path would be listed. */
+    char denied_(const GitIndexTable::Entry & entry) const noexcept {
+      return this->ofIndex_ && entry.stage != 0 ? DENIED : this->forDiff_ && !this->ofIndex_ ? 'D' : ' ';
+    }
 
     /** The letter of asked_'s `i`th, a file's, where the folder `path` may be a repository: false where only git can
      *  tell. */
@@ -610,21 +630,35 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The letter of the unmerged path whose entry is asked_'s `i`th, at its first one: A for a file there, D for none.
-     *  `path`: the top's in its first `base` bytes. Not a submodule's. */
+    /** The letter of the unmerged path whose entry is asked_'s `i`th, at its first one: A for a file there, UNMOVED for
+     *  one git takes for that entry's against a tree, D for none. `path`: the top's in its first `base` bytes. A
+     *  submodule's of the index alone, NESTED for any folder there. */
     bool unmerged_(GitEntryJudge & judge, std::string & path, size_t base, uint32_t i) {
-      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
+      const GitIndexTable & index = this->objects_.index;
+      const std::vector<GitIndexTable::Entry> & entries = index.entries();
       const GitIndexTable::Entry & entry = entries[this->asked_[i]];
-      if (
-        (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK || (i != 0 && entries[this->asked_[i - 1]].text() == entry.text())
-      ) {
+      const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
+      if ((link && !this->ofIndex_) || (i != 0 && entries[this->asked_[i - 1]].text() == entry.text())) {
         return true;
       }
       path.replace(base, std::string::npos, entry.text());
       GitWorkStat st;
       const uint8_t code = git_status_lstat_(path, judge.folders, st, nullptr);
-      this->letters_[i] = code == GIT_STATUS_DELETED || code == GIT_STATUS_DENIED ? 'D' : 'A';  // against a tree alone
-      return code == GIT_STATUS_NESTED ? this->nested_(path, i) : code != GIT_STATUS_UNKNOWN;
+      const bool folder = link &&
+        (code == GIT_STATUS_NESTED ||
+         (code == GIT_STATUS_DELETED &&
+          judge.folders.read(path.substr(0, watch_parent_folder_len(path))) != GIT_STATUS_DELETED &&
+          git_entry_kind_(path) == GitEntryKind::FOLDER));
+      const GitIndexEntry fields = index.fields(entry);
+      // A merge records no stat
+      const bool unmoved = !this->ofIndex_ && !link && code == GIT_STATUS_CLEAN && fields.field(2) != 0 &&
+        judge.of(path, fields) == GIT_STATUS_CLEAN && !judge.touched;
+      this->letters_[i] = folder     ? NESTED
+        : unmoved                    ? UNMOVED
+        : code == GIT_STATUS_DELETED ? 'D'
+        : code == GIT_STATUS_DENIED  ? this->denied_(entry)
+                                     : 'A';
+      return code == GIT_STATUS_NESTED && !folder ? this->nested_(path, i) : code != GIT_STATUS_UNKNOWN;
     }
 
     /** Goes on with the submodules, up to one to look into, left in `look`: linkTold_ is to take what that tells. */
@@ -682,6 +716,7 @@ namespace fast_fs_hash {
     const GitChangesOptions & options_;
     ThreadPool & pool_;
     const bool forDiff_;
+    const bool ofIndex_;  // for one of the index, which stands in the tree's place: nothing is staged
     GitPathspecs pathspecs_;
     GitDiffOptions diff_;
     GitStatusConfig config_;  // git status'
@@ -710,6 +745,7 @@ namespace fast_fs_hash {
     GitDiffAnswer staged_;  // HEAD's tree against the index, as git diff --name-status -z prints it, or
     GitDiffRecords records_;
     std::string untracked_;
+    std::string ignored_;  // what GitChangesOptions::ignored asks for
   };
 
   /** A submodule compared with its index entry: by its folder and, where that does not tell, by what git status started
@@ -860,7 +896,7 @@ namespace fast_fs_hash {
       }
       if (told && at->full_) {  // the untracked files that waited
         at->full_->settle();
-        told = at->walk_.list(&*at->full_, at->untracked_);
+        told = at->walk_.list(&*at->full_, at->untracked_, &at->ignored_);
       }
       told = told && at->ordered_();  // its own level gathered whole, the letters of its submodules told
       if (looks.empty()) {
@@ -880,11 +916,11 @@ namespace fast_fs_hash {
     const size_t link = this->link_++;
     const uint32_t i = this->links_[link];
     char letter = look.letter;
+    const GitIndexTable::Entry & entry = this->objects_.index.entries()[this->asked_[i]];
     if (letter == DENIED) {
-      letter = this->denied_();
+      letter = this->denied_(entry);
     } else if (!this->forDiff_) {
-      const bool intended = this->objects_.index.entries()[this->asked_[i]].intended();
-      letter = letter == INSIDE ? 'M' : letter == 'T' && intended ? 'A' : letter;
+      letter = letter == INSIDE ? 'M' : letter == 'T' && entry.intended() ? 'A' : letter;
     } else {
       this->seen_[link] = std::move(look.seen);
     }
@@ -904,13 +940,14 @@ namespace fast_fs_hash {
       // git diff's is asked for by name, then no config has a say
       GitSubmoduleAsk ask{.ignore = GitSubmoduleIgnore::UNTRACKED, .always = git_diff_shows_(this->diff_.format)};
       if (!this->forDiff_) {
-        ask = {.ignore = this->config_.ignore, .always = !entry.intended()};
-        if (this->options_.untracked == GIT_UNTRACKED_NO) {
+        ask = {.ignore = this->options_.submodules.value_or(this->config_.ignore), .always = !entry.intended()};
+        if (this->options_.untracked == GIT_UNTRACKED_NO && !this->options_.submodules) {
           ask.ignore = std::max(ask.ignore, GitSubmoduleIgnore::UNTRACKED);
         }
         if (
-          (!this->modules_ && !this->readModules_(this->modules_.emplace())) ||
-          !this->modules_->ignored(name, this->settings_().entries.list, ask.ignore)
+          !this->options_.submodules &&
+          ((!this->modules_ && !this->readModules_(this->modules_.emplace())) ||
+           !this->modules_->ignored(name, this->settings_().entries.list, ask.ignore))
         ) {
           return false;
         }

@@ -737,7 +737,9 @@ is a regular expression, one with a special character (`^$.[]|()*+?{}\`) is answ
 later) and on Linux with glibc alone, where git is built with the system's `regcomp`: with musl and on Windows it
 brings an engine of its own.
 
-There is no answer where
+Where `git config --list` fails, whatever the reason, `config` gives what it could read, so its list may be short, and
+nothing in it says so; its documentation says where it is `null`. For the other methods, and for `config` in the first
+two cases, there is no answer where
 
 - `root` is no folder or in no repository, or the repository has a format or an extension this library does not read;
 - the repository belongs to another user and `safe.directory` does not name it, or it is found by its own folder where
@@ -750,14 +752,18 @@ There is no answer where
 - for `status`, `blobIds`, `isIgnored`, `untracked`, `changes`, `diff` and `diffRecords` against the work tree, and for `attribute` but
   in a bare repository: there is no work tree. A repository kept apart from its files (`core.worktree`,
   `GIT_WORK_TREE`) has one;
-- a config file the method reads cannot be read or parsed, or has an include only git can follow;
+- a config file the method reads cannot be read or parsed, or has an include only git can follow. `isIgnored`
+  still answers beside a line that does not parse in the user's, the system's or an included file: every path, but none
+  where that file names `core.ignoreCase`, `core.precomposeUnicode` or an include, or any file has a `hasconfig:`
+  condition, and only those another rule ignores where it names `core.excludesFile` (a later file that sets the key
+  undoes this);
 - a small file of git's own the method reads (a config file, `.gitmodules`, `info/grafts`, `shallow`, a work
   tree's `locked`) is over 512 MiB, or a line of `packed-refs` or of a reflog over 16 MiB, for which git names no
   limit. The index and `packed-refs` are read at any size memory holds, and git's own limits are followed, as 1 MiB
   for a `.git` file. `worktrees` is null too where a work tree's path or lock reason is longer than 2^28 − 16 bytes,
   V8's longest string on 32 bits;
 - git refuses a value of the config, or a boolean of the environment, the command asked reads, such as
-  `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them but for those git opens the repository by, as git does).
+  `core.fileMode=maybe` or `core.abbrev=2` (`config` lists them).
   `isIgnored`, `tracked`, `untracked`, `attribute`, `status`, `blobIds`, `changes`, `diff` and `diffRecords` answer all the same where the answer
   does not rest on that key, but where an object is replaced: on `push.default` it does not, on `core.ignoreCase` it
   may. `diff` rests on the same keys whatever it compares, and on none of `changes`' own, such as `diff.renames`.
@@ -896,18 +902,21 @@ const changes = await repository.changes({ untracked: "all", folders: ["packages
 const dirty = changes && changes.length > 0; // null: ask git
 ```
 
-| Option      | Default    | Meaning                                                                                                                                      |
-| ----------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                                                  |
-| `folders`   | everything | only these files and folders, literal names from the work tree's top or absolute ones in it, `.`, `..` and empty parts taken off as git does |
-| `pathspecs` | everything | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                                       |
-| `renames`   | `false`    | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it                                |
+| Option             | Default       | Meaning                                                                                                                                                     |
+| ------------------ | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `untracked`        | `"normal"`    | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                                                                 |
+| `folders`          | everything    | only these files and folders, literal names from the work tree's top or absolute ones in it, `.`, `..` and empty parts taken off as git does                |
+| `pathspecs`        | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                                                      |
+| `ignored`          | `false`       | `true`: also `!! ` entries, what an ignore rule matches, a folder as one, as `git status --ignored=matching`; not with `untracked: "no"`                    |
+| `ignoreSubmodules` | as configured | `"none"`, `"untracked"` or `"dirty"`, as `--ignore-submodules`, whatever is configured: `"none"` tells one's own untracked files with `untracked: "no"` too |
+| `renames`          | `false`       | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it                                               |
 
 An entry is two letters, a space, a name and a NUL. With `renames`, one whose letters have an `R` (renamed) or, under
 `status.renames` `copies`, a `C` (copied) is followed by its old name and a NUL: `R  new\0old\0`.
 
 Of a submodule's changes it leaves out what `diff.ignoreSubmodules`, `submodule.NAME.ignore` and `.gitmodules` have git
-status pass over.
+status pass over, unless `ignoreSubmodules` says what; with `untracked: "no"`, its own untracked files too, but where
+`submodule.NAME.ignore` or `.gitmodules` is `none`.
 
 #### Git differences of a tree
 
@@ -919,15 +928,16 @@ whose stat does not show them unchanged, as git's does. Two commits cost what th
 const branch = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
 const changed = branch?.toString().split("\0").slice(0, -1);
 const staged = await repository.diff({ to: { index: true }, format: "name-status", renames: true });
+const unstaged = await repository.diff({ from: { index: true }, format: "name-only" });
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
 | Option      | Default       | Meaning                                                                                                                                              |
 | ----------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from`      | `"HEAD"`      | the old side, a revision                                                                                                                             |
+| `from`      | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                |
 | `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                 |
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
-| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                                                       |
+| `untracked` | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`                                                 |
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
 | `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
@@ -971,11 +981,21 @@ git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-inde
 ```
 
 A binary file is one line, `Binary files a/<name> and b/<name> differ`: start git with `--binary` where one is found.
-`"patch"` is `null`, beside where the formats that count lines are, where git looks for the heading of a hunk by an
-expression, which is not covered yet: in a file edited past its first lines whose `diff` attribute names a language git
-knows (`*.py diff=python`), or whose driver has a `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and
-`context: Infinity`, need no heading and have an answer, though git would refuse the driver's expression. It is `null`
-too where a filter makes a text of an empty file, or its program gave up on some files, where the blob of a binary file
+From the index an unmerged file is a `U`, then the change of your side of it, where there is one, with the patch of
+`git diff --ours`: the combined one (`diff --cc`) git shows unasked is not given. With `renames` the answer is `null` where
+a deleted file pairs with an unmerged one.
+
+A hunk is headed as git heads it, by the rule of the language the file's `diff` attribute names (`*.py diff=python`):
+`bash`, `cpp`, `csharp`, `css`, `dts`, `elixir`, `golang`, `html`, `ini`, `java`, `kotlin`, `markdown`, `perl`, `php`,
+`python`, `r`, `ruby`, `rust` and `swift`. The rules are those of git 2.98.
+
+`"patch"` is `null`, beside where the formats that count lines are, where only git can tell the heading of a hunk, looked
+for in a file edited past its first lines: the `diff` attribute names another of git's languages (`ada`, `bibtex`,
+`fortran`, `fountain`, `matlab`, `objc`, `pascal`, `scheme`, `tex`); the driver has a `diff.<driver>.xfuncname` or
+`funcname`, one of a language above too; the line a language's rule finds has bytes that are no UTF-8, or letters or
+spaces past ASCII where the rule asks for one, which git reads by its locale; or a line the rule is asked of has a NUL.
+Files added or deleted, and `context: Infinity`, need no heading and have an answer, though git would refuse the driver's
+expression. It is `null` too where a filter makes a text of an empty file, or its program gave up on some files, where the blob of a binary file
 is replaced, and past the memory there is.
 
 #### Git differences as records
@@ -995,9 +1015,9 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 
 | Field                  | Meaning                                                                                                         |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, against the index, `U` (unmerged)              |
+| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, with the index a side, `U` (unmerged)          |
 | `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                             |
-| `oldMode`, `newMode`   | git's modes (`0o100644`), 0 for no file and as an unmerged one's new mode, `0o160000` for a submodule           |
+| `oldMode`, `newMode`   | git's modes (`0o100644`); 0: no file, or an unmerged one's new side `to` the index; `0o160000`: a submodule     |
 | `binary`               | git shows no lines of a side, taken for binary; the other side of a `T` may have a hunk                         |
 | `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before |
 | `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                |
@@ -2701,7 +2721,7 @@ npm run bench:ffh   # run this package's benchmarks
 
 ### Git submodule (xxHash)
 
-The `deps/xxHash/` directory is a git submodule pointing to [xxHash](https://github.com/Cyan4973/xxHash) v0.8.3.
+The `deps/xxHash/` directory is a git submodule pointing to [xxHash](https://github.com/Cyan4973/xxHash) v0.8.4.
 
 If you cloned without `--recurse-submodules`, initialize the submodule manually:
 

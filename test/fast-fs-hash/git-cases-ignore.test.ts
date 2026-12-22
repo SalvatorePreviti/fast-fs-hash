@@ -225,22 +225,25 @@ describe("GitRepository.isIgnored", () => {
     expect(JSON.parse(own.stdout)).toEqual([true, true, true, false, true]);
   });
 
-  it.skipIf(isWindows)("tells nothing of a folder whose .gitignore fails to be read, nor of what it holds", () => {
-    const dir = cases.kept(() => {
-      const dir = cases.init();
-      cases.puts(dir, { "a/.gitignore": "f\n", "a/f": "", "a/b/f": "", top: "" });
-      return dir;
-    });
-    const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
-    const args = [process.execPath, helper, JSON.stringify({ mode: "ignored-no-descriptor", dir })];
-    const r = spawnSync("sh", ["-c", 'ulimit -n 64 && exec "$0" "$1" "$2"', ...args], {
-      encoding: "utf8",
-      env: cases.env,
-      timeout: 20_000,
-    });
+  it.skipIf(isWindows)(
+    "tells nothing of a file that fails to be read, a .gitignore or the config, nor of what it decides",
+    () => {
+      const dir = cases.kept(() => {
+        const dir = cases.init();
+        cases.puts(dir, { "a/.gitignore": "f\n", "a/f": "", "a/b/f": "", top: "" });
+        return dir;
+      });
+      const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.url));
+      const args = [process.execPath, helper, JSON.stringify({ mode: "ignored-no-descriptor", dir })];
+      const r = spawnSync("sh", ["-c", 'ulimit -n 64 && exec "$0" "$1" "$2"', ...args], {
+        encoding: "utf8",
+        env: cases.env,
+        timeout: 20_000,
+      });
 
-    expect(JSON.parse(r.stdout)).toEqual([[null], [null], [null], [true], [true]]);
-  });
+      expect(JSON.parse(r.stdout)).toEqual([[null], [null], [null], null, null, [true], [true], true, true]);
+    },
+  );
 
   it("ends on patterns of many stars, each tried at no more places than the name has", () => {
     const { dir, long } = cases.kept(() => {

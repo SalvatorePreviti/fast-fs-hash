@@ -524,7 +524,7 @@ describe("changes past the room of those whose lines are counted at once", () =>
     const awaited = await Promise.all(forms.map((form) => cases.repository(dir).diff({ ...options, ...form })));
     expect(awaited.map((text) => text?.toString("latin1"))).toEqual(says);
     // f0 is left to git, which ends the wait of the others
-    cases.puts(dir, { ".git/info/attributes": "f0 diff=python\n" });
+    cases.puts(dir, { ".git/info/attributes": "f0 diff=tex\n" });
     expect(cases.repository(dir).diffSync({ ...options, format: "patch" })).toBeNull();
   });
 });

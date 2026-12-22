@@ -23,11 +23,14 @@ const BOM = String.fromCodePoint(0xfeff);
 
 afterAll(() => cases.clean());
 
+/** What config() gives where git `says` that: the same or, where it fails, what could be read. */
+const listed = (says: GitConfigEntry[] | null) => says ?? expect.any(Array);
+
 /** Expects what git lists of every file and of the repository's own, and gives the first. */
 async function expectConfig(root: string, env = cases.env): Promise<GitConfigEntry[] | null> {
   const repository = cases.repository(root, env);
   const [all, local] = await Promise.all([cases.configEntries(root, false, env), cases.configEntries(root, true, env)]);
-  expect([repository.configSync(), repository.configSync({ local: true })]).toEqual([all, local]);
+  expect([repository.configSync(), repository.configSync({ local: true })]).toEqual([listed(all), listed(local)]);
   return all;
 }
 
@@ -235,8 +238,9 @@ describe("GitRepository.config", () => {
     }
   });
 
-  it("answers null over every text git gives up on", async () => {
+  it("lists what stands above the line in every text git gives up on", async () => {
     const dir = cases.init();
+    const [all, local] = [false, true].map((own) => cases.repository(dir).configSync({ local: own }));
     const own = readFileSync(`${dir}/.git/config`, "utf8");
     cases.puts(dir, Object.fromEntries(BAD.map((text, i) => [`bad/${i}`, text])));
     const says = await Promise.all(BAD.map((_, i) => cases.ask(dir, ["config", "--file", `bad/${i}`, "--list"])));
@@ -246,7 +250,12 @@ describe("GitRepository.config", () => {
       return [text, repository.configSync(), repository.configSync({ local: true })];
     });
     expect(BAD.map((text, i) => [text, says[i]])).toEqual(BAD.map((text) => [text, null]));
-    expect(answers).toEqual(BAD.map((text) => [text, null, null]));
+    expect(answers).toEqual(
+      BAD.map((text) => {
+        const above = text.startsWith("[a]\nb = 1\n") ? [["a.b", "1"]] : [];
+        return [text, [...all!, ...above], [...local!, ...above]];
+      }),
+    );
   });
 
   it("reads each include where it stands, twice the same, from one another, by every spelling of the key", async () => {
@@ -439,7 +448,11 @@ describe("GitRepository.config", () => {
       refused.push("none/..", "lost/", "deep", "round");
     }
     for (const GIT_WORK_TREE of refused) {
-      expect(await expectConfig(dir, { ...env, GIT_DIR, GIT_WORK_TREE })).toBe(null);
+      const led = { ...env, GIT_DIR, GIT_WORK_TREE };
+      expect([await cases.configEntries(dir, false, led), cases.repository(dir, led).configSync()]).toEqual([
+        null,
+        null,
+      ]);
     }
     // Of the environment, which has no folder a `./` could start from
     const rootless = ["gitdir:./", "worktree:./", "worktree/i:./x"];
@@ -511,7 +524,7 @@ describe("GitRepository.config", () => {
     ];
     const says = await Promise.all(rows.map((row) => cases.configEntries(dir, false, { ...cases.env, ...row })));
     const ours = rows.map((row) => cases.repository(dir, { ...cases.env, ...row }).configSync());
-    expect(rows.map((row, i) => [row, ours[i]])).toEqual(rows.map((row, i) => [row, says[i]]));
+    expect(rows.map((row, i) => [row, ours[i]])).toEqual(rows.map((row, i) => [row, listed(says[i])]));
     expect([says[0]?.at(-1), says[1]]).toEqual([["a.b", "v"], null]);
   });
 
@@ -565,7 +578,7 @@ describe("GitRepository.config", () => {
         return [text, await cases.configEntries(dir, false, env), cases.repository(dir, env).configSync()] as const;
       }),
     );
-    expect(rows.map(([text, , ours]) => [text, ours])).toEqual(rows.map(([text, says]) => [text, says]));
+    expect(rows.map(([text, , ours]) => [text, ours])).toEqual(rows.map(([text, says]) => [text, listed(says)]));
     expect(rows.filter(([, says]) => says === null).length).toBeGreaterThan(20);
 
     cases.git(dir, "config", "a.b", "file");
@@ -577,7 +590,7 @@ describe("GitRepository.config", () => {
     ]);
   });
 
-  it("fails whole, as every git command, for what the environment may not say", async () => {
+  it("fails but for the config, as every git command, for what the environment may not say", async () => {
     const dir = cases.kept(() => cases.init());
     const rows = [
       "include.path=in",
@@ -747,7 +760,8 @@ describe("GitRepository.config", () => {
     cases.git(prefixed, "config", "include.path", "%(prefix)/none");
     expect(await expectConfig(prefixed)).not.toBe(null);
     writeFileSync(`${prefixed}/.git/config`, `[include]\npath = %(prefix)/${description}\n`);
-    expect(await expectConfig(prefixed)).toBe(null);
+    expect(await cases.configEntries(prefixed)).toBe(null);
+    expect(cases.repository(prefixed).configSync()).toEqual([["include.path", `%(prefix)/${description}`]]);
     const rules = cases.repo({ f: "" });
     cases.puts(rules, { "# Lines that start with '#' are comments.": "", "*~": "", a: "" });
     cases.git(rules, "config", "core.excludesFile", `%(prefix)/${description}`);
@@ -844,7 +858,7 @@ describe("GitRepository.config", () => {
     }
   });
 
-  it("answers nothing where core.worktree leads to no folder, but in a linked work tree", async () => {
+  it("answers nothing but the config where core.worktree leads to no folder, all in a linked work tree", async () => {
     const dir = cases.keptRepo({ f: "" }, (dir) => {
       cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
       cases.git(dir, "config", "core.worktree", "../none");
@@ -967,7 +981,8 @@ describe("GitRepository.config", () => {
           "no system config",
           "",
           ["config", "--get", "core.bare"],
-          (of) => of.configSync()?.find((entry) => entry[0] === "core.bare")?.[1],
+          // config() lists all the same where the variable is refused, on which git fails: tracked() tells
+          (of) => of.trackedSync() && of.configSync()?.find((entry) => entry[0] === "core.bare")?.[1],
           system,
         ],
       ];

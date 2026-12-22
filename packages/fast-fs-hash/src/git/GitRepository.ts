@@ -46,6 +46,7 @@ import type {
   GitStatusOptions,
   GitTrackedOptions,
   GitTreeOptions,
+  GitIgnoreSubmodules,
   GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
@@ -142,6 +143,8 @@ const NATIVE_RECORDS_TEXT = 8;
 
 /** GitUntrackedMode by the native code. */
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
+
+const GIT_IGNORE_SUBMODULES: readonly GitIgnoreSubmodules[] = ["none", "untracked", "dirty"];
 
 const DEFAULT_PREFIX = "refs/";
 
@@ -388,9 +391,22 @@ function diffFormat(options: GitDiffOptions | undefined): number {
 const NATIVE_WORK_TREE = 0;
 const NATIVE_INDEX = 1;
 const NATIVE_REVISION = 2;
+const NATIVE_INDEX_AND_WORK_TREE = 3;
 
-/** The new side of a diff by its native number. */
-function diffSide(method: DiffMethod, to: GitDiffOptions["to"] | null): number {
+/** The sides of a diff by their native number. */
+function diffSide(method: DiffMethod, { from, to, mergeBase, untracked }: GitDiffRecordsOptions): number {
+  if (typeof from === "object" && from !== null) {
+    if (from.index !== true) {
+      throw new TypeError(`${method}: from must be a revision or { index: true }`);
+    }
+    if ((to ?? undefined) !== undefined || mergeBase || untracked) {
+      throw new TypeError(`${method}: from { index: true } takes no to, no mergeBase and no untracked`);
+    }
+    return NATIVE_INDEX_AND_WORK_TREE;
+  }
+  if (typeof (from ?? "") !== "string") {
+    throw new TypeError(`${method}: from must be a revision or { index: true }`);
+  }
   if (typeof to === "string") {
     return NATIVE_REVISION;
   }
@@ -408,7 +424,8 @@ function diffSide(method: DiffMethod, to: GitDiffOptions["to"] | null): number {
  * attribute, for a file whose content must tell ({@link GitRepositoryOptions.filters}).
  *
  * Each method answers as the git command it names, started in `root`, or `null` where git would fail or only git can
- * tell, never a guess. Nothing is read before the first call; where the repository is, its config and its ignore rules
+ * tell, never a guess; {@link config} alone lists what it could read where git fails. Nothing is read before the
+ * first call; where the repository is, its config and its ignore rules
  * are kept, and read again once a file they came from moved ({@link GitRepositoryOptions.revalidate}), so any number of
  * calls may follow, at once too. What is kept is shared with the other objects on the same `root` and environment, and
  * lives as long as any of them: a long-lived process answering short requests holds one object rather than makes one
@@ -416,7 +433,8 @@ function diffSide(method: DiffMethod, to: GitDiffOptions["to"] | null): number {
  *
  * Each method runs on the native thread pool; its `Sync` twin answers the same and blocks the JS thread.
  *
- * Every method answers `null` (for a list of paths, each of them `null` or `"unknown"`) where:
+ * Every method, {@link config} but where it says otherwise, answers `null` (for a list of paths, each of them `null` or
+ * `"unknown"`) where:
  * - `root` is no folder, git finds no repository from there, or the environment names one git refuses;
  * - the repository is another user's and no `safe.directory` names it, or is found by its own folder where
  *   `safe.bareRepository` is `explicit` (git 3's default, not followed): by the config of the system, the user and the
@@ -694,8 +712,14 @@ export class GitRepository {
    * with a `/` at its end, or ending in `/.` or `/..`, is a folder whatever is there and, as git also judges it, that
    * path with its `/`: `x/` is ignored where `x` is not by a rule `x/*` above it or a `*` in its own `.gitignore`. The
    * work tree's top is ignored by a line of stars alone (`*`). `null` outside the work tree, below a symlink, where an
-   * ignore file fails to be read, and for every path where a config file cannot be read or parsed, or has an include
-   * only git can follow.
+   * ignore file fails to be read, and for every path where a config file cannot be read, the repository's own cannot be
+   * parsed, or one has an include only git can follow.
+   *
+   * Where a line of the user's, the system's or an included config file does not parse, `null` is only what that file
+   * may change: every path where it names `core.ignoreCase`, `core.precomposeUnicode` or an include, and a path no
+   * other rule ignores where it names `core.excludesFile`, unless a file read after it sets the key. So it is too for a
+   * value of `core.excludesFile` git refuses. With an `includeIf` of `hasconfig:` in any file, every path is
+   * `null` there.
    */
   public async isIgnored(paths: readonly string[]): Promise<(boolean | null)[]> {
     const names = paths.map(askedPath);
@@ -779,16 +803,18 @@ export class GitRepository {
   /**
    * What became of the work tree, byte for byte as `git status --porcelain -z --no-renames --untracked-files=normal`
    * prints it: for each path that changed two letters, `HEAD` against the index and the index against the work tree, a
-   * space, its name from the top and a NUL; then `?? ` before each untracked name. With `renames`, as without
-   * `--no-renames`: a renamed entry (`R  new`) is followed by its old name and a NUL, and a file renamed on disk alone
-   * is one once `git add --intent-to-add` tells git of it. A submodule counts as git has it, its own untracked files
-   * too, but for what `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass
-   * over. `null` as {@link untracked} (but for `indexFile`), and where
+   * space, its name from the top and a NUL; then `?? ` before each untracked name, and with `ignored` `!! ` before
+   * each ignored one. With `renames`, as without `--no-renames`: a renamed entry (`R  new`) is followed by its old
+   * name and a NUL, and a file renamed on disk alone is one once `git add --intent-to-add` tells git of it. A
+   * submodule counts as git has it, its own untracked files too, but for what `diff.ignoreSubmodules`,
+   * `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass over, or `ignoreSubmodules` in place of
+   * them all; with `untracked: "no"` those files count only where one of the last three is `none`. `null` as
+   * {@link untracked} (but for `indexFile`), and where
    * - {@link status} says `"unknown"` of a tracked file, but for one in a folder the user may not enter, which git
    *   status passes over, and one nothing converts of another length than the index recorded: that is ` M` whatever its
    *   content, as git status reads no such file (before git 2.98, none that is converted either);
    * - a submodule cannot be answered for itself: its `.git` is no repository's, or a symlink is in its place;
-   * - a submodule is compared and git refuses `submodule.NAME.ignore` or `.gitmodules`;
+   * - a submodule is compared without `ignoreSubmodules` and git refuses `submodule.NAME.ignore` or `.gitmodules`;
    * - with `renames`, where files deleted (for copies, or changed) are to be compared with added ones: an added or
    *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, the
    *   index's blob of a changed file replaced under `core.sparseCheckout`, or, of a file with CRLF line ends, a
@@ -798,6 +824,7 @@ export class GitRepository {
    *   sets a `GIT_BASENAME_FACTOR` that is not 0 to 100;
    * - a pathspec is one git refuses (empty, out of the work tree, of an unknown magic), or asks by a `prefix:` that
    *   goes past its first wildcard or stands with `icase`, or by `attr:` as {@link tracked} does not cover;
+   * - `ignored` is asked with `untracked: "no"`, which git refuses;
    * - untracked files are asked for by a pathspec left with an empty part (`:(top)a//b`) and the folder before that
    *   part is there: git status fails of it, or lists nothing.
    *
@@ -811,8 +838,8 @@ export class GitRepository {
    * const changes = (await repository.changes({ untracked: "all" }))?.toString().split("\0").slice(0, -1);
    * const sources = await repository.changes({ pathspecs: ["src/*.ts", ":(exclude)*.test.ts"] });
    * ```
-   * @throws TypeError when `untracked` is none of git's, `folders` or `pathspecs` is no array of strings, or both are
-   *  given.
+   * @throws TypeError when `untracked` or `ignoreSubmodules` is none of those it takes, `folders` or `pathspecs` is no
+   *  array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -831,22 +858,30 @@ export class GitRepository {
    * Every entry of the config in the order git reads them, as `git config --list` prints them: the system's, the user's
    * and the repository's files, then the entries of `GIT_CONFIG_COUNT` and of `GIT_CONFIG_PARAMETERS`, what each
    * includes where it stands. A key set several times is listed each time: git takes the last one of a single value.
-   * Where the environment sets `GIT_CONFIG`, that file alone, its includes not followed.
-   * `null`, never a part of the list, where
-   * - a file cannot be parsed or read (but one of the user's own that it may not read), or holds a NUL; with `local`
-   *   the repository has none;
+   * Where the environment sets `GIT_CONFIG`, that file alone, its includes not followed (with `local`, which
+   * git refuses together, the repository's).
+   *
+   * Where `git config --list` fails, whatever the reason, the list is what could be read: it may be short, and nothing
+   * in it says so. Of a file with a line that does not parse it holds the entries above that line, of one that cannot
+   * be read or an include git refuses none, of the environment none where git cannot parse its entries, and all of
+   * every other file. With `local` it is empty where the repository has no config file.
+   *
+   * `null` where there is no repository, it is another user's, or the environment names it by a folder git fails on
+   * (`GIT_WORK_TREE`, `GIT_OBJECT_DIRECTORY`), as for every method; and where git may have another list:
+   * - a config file fails to be read, as with no file descriptor left;
+   * - beside a config git refuses, `root` is in a bare repository or a `.git` folder, which that config may forbid;
    * - an include or an `includeIf` condition is one only git can follow: `%(prefix)/` where `git` on `PATH` does not
    *   tell where it is installed (never on Windows), or on Windows a `gitdir:` that matches only one spelling of the
-   *   folder. A condition git 2.98 does not know never holds;
-   * - an include names the home of no user (`~user/`, on Windows any), or one from the environment a relative path;
+   *   folder, or an `onbranch:` of reftables that cannot be read. A condition git 2.98 does not know never holds;
+   * - includes go deeper than git follows them, as those of a file that includes itself;
+   * - a file holds a NUL, where git ends a value;
    * - the `git` on `PATH` does not tell where the system's file is, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
    *   unset: it is a script that does more than `exec` another, or a relative or an empty folder comes before it, and
    *   never on Windows. With no `git` there the file is `/etc/gitconfig`; with no `PATH`, git is looked for where
    *   `exec` looks;
-   * - the environment sets `GIT_CONFIG` and `local` is asked, which git refuses together, or it names `-`, git's input;
-   * - git refuses a value the repository's own files open it by: `core.bare`, `core.repositoryFormatVersion`,
-   *   `core.worktree`, one of `extensions`, or one its format does not take, which git lists; with `local`,
-   *   `core.hooksPath` too. Any other it refuses is listed, as git does;
+   * - `GIT_CONFIG` names `-`, git's input;
+   * - the repository has a version or an extension git does not take: git passes over it, and lists the other files'
+   *   entries. With `local`, where git fails, its own are listed;
    * - a key or a value is not valid UTF-8, which a string cannot hold.
    *
    * @example
@@ -922,7 +957,8 @@ export class GitRepository {
    * The files that differ between a tree and the work tree, the index or another tree, byte for byte as `git diff`
    * prints them at the top, in git's order: `diff.orderFile`'s, else their names'; empty when nothing differs:
    * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
-   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
+   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees, and nothing for
+   * `from: { index: true }`, the index against the work tree; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
    * patterns order the changes as git's, against the work tree `diff.autoRefreshIndex`, `diff.<driver>.binary` and, by
@@ -944,7 +980,9 @@ export class GitRepository {
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
-   * one on disk; a submodule is changed by another commit checked out, or by changes in it but for untracked files.
+   * one on disk; from the index it is a `U`, then the change of our side of it, where there is one, whose hunks and
+   * patch are those of `git diff --ours`: the combined patch (`diff --cc`) git shows unasked is not given. A
+   * submodule is changed by another commit checked out, or by changes in it but for untracked files.
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
@@ -968,10 +1006,14 @@ export class GitRepository {
    *   or {@link config} cannot tell where the system's config is, by the `git` on `PATH`; a side counted is over
    *   1023 MiB, where git fails too; for `"hunks"` and `"patch"`, `diff.indentHeuristic` is false; for `"hunks"`, a
    *   submodule is counted and the last value of `diff.submodule` git knows is `diff`;
-   * - for `"patch"`, a hunk starts after line 1 and git finds its heading by an expression: that of the language the
-   *   file's `diff` attribute names (`cpp`, `python`, `rust` and the others of git), or of
-   *   `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and a `context` of the whole file, need no
-   *   heading and have an answer, though git would refuse the driver's expression;
+   * - for `"patch"`, a hunk starts after line 1 and only git can tell its heading: the file's `diff` attribute names a
+   *   language whose rule is not known here (`ada`, `bibtex`, `fortran`, `fountain`, `matlab`, `objc`, `pascal`,
+   *   `scheme`, `tex`); `diff.<driver>.xfuncname` or `funcname` is set, for a language too; the line found by the rule
+   *   of a language has bytes that are no UTF-8, or letters or spaces past ASCII where the rule asks for one, which
+   *   git reads by its locale; or a line the rule is asked of has a NUL. The rules known, of `bash`, `cpp`, `csharp`,
+   *   `css`, `dts`, `elixir`, `golang`, `html`, `ini`, `java`, `kotlin`, `markdown`, `perl`, `php`, `python`, `r`,
+   *   `ruby`, `rust` and `swift`, are those of git 2.98. Files added or deleted, and a `context` of the whole file,
+   *   need no heading and have an answer, though git would refuse the driver's expression;
    * - for `"patch"`, the blob of a binary file is replaced, or there is no memory for the text;
    * - `core.bigFileThreshold` is a value git refuses, where git reads it: counting lines, where it judges a side by its
    *   size: one counted whose `diff` attribute does not say and that it did not read before, or a link's whatever it
@@ -990,7 +1032,8 @@ export class GitRepository {
    *   of those whose stat is not the index's, one of the mode `from` has it in; with `renames`, an added one where
    *   another is deleted; and, counting lines, each one listed;
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
-   *   git diff has it;
+   *   git diff has it, or from the index not listed;
+   * - from the index with `renames`, a deleted file is told as renamed to an unmerged one;
    * - counting lines: a file listed is so converted, or a FIFO is listed;
    * - for `"patch"`: a filter makes a text of an empty file, which git shows empty beside that text's id, or its
    *   program gave up on a file after it had filtered one listed, whose id git may show as it is;
@@ -1002,10 +1045,12 @@ export class GitRepository {
    * const list = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
    * const changed = list?.toString().split("\0").slice(0, -1);
    * const staged = await repository.diff({ to: { index: true } });
+   * const unstaged = await repository.diff({ from: { index: true } });
    * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
    * ```
-   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, `context` no number, `folders` or `pathspecs` no array of strings, or both are given.
+   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
+   *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
+   *  number, `folders` or `pathspecs` is no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1029,7 +1074,7 @@ export class GitRepository {
    * With a `context` of 1 or more the lines changed are those `--numstat` counts; with 0, those of `-U0`, which git
    * at times finds elsewhere. Each hunk's `runs` leave the context out, so the default serves for the lines alone.
    *
-   * `null` where `diff({ format: "patch" })` is, but for a hunk whose heading only git finds, by an expression: its
+   * `null` where `diff({ format: "patch" })` is, but for a hunk whose heading only git can tell: its
    * `heading` is `null` then, and so is `text`; all else is there.
    *
    * ```ts
@@ -1042,8 +1087,9 @@ export class GitRepository {
    * const whole = await repository.diffRecords({ from: "main", text: true });
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
-   * @throws TypeError when a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, `context` no number, `folders` or `pathspecs` no array of strings, or both are given.
+   * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
+   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `folders` or
+   *  `pathspecs` is no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1093,7 +1139,7 @@ export class GitRepository {
    * groups, each repeat counted as often as it writes out what it repeats. With letters past ASCII in `text`
    * or a message, both are `undefined` on FreeBSD, and on macOS where `LC_ALL`, `LC_CTYPE` or `LANG` of `env` names no
    * locale there is. `@{upstream}`, `@{push}` and a short id of several objects are `undefined` also where the config
-   * cannot be read as {@link config} reads it or git refuses a value of it, the first two where the remote is one of
+   * cannot be read whole or git refuses a value of it, the first two where the remote is one of
    * `.git/remotes` or `.git/branches`, or `transfer.credentialsInUrl` is `die` and a URL of it has an `@`. A date is
    * read as git reads one, from the clock back or from `GIT_TEST_DATE_NOW`; it is `undefined` where that is 2^31 (2038)
    * or later, where it counts back more than 2^31 seconds (68 years) in weekdays, has a larger number that is no
@@ -1277,7 +1323,11 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const [folders, pathspecs] = askedOf(options);
-    return [untracked, folders, options?.renames ?? false, pathspecs];
+    const ignoreSubmodules = options?.ignoreSubmodules ?? undefined;
+    if (ignoreSubmodules !== undefined && !GIT_IGNORE_SUBMODULES.includes(ignoreSubmodules)) {
+      throw new TypeError(`changes: no such ignoreSubmodules: ${String(ignoreSubmodules)}`);
+    }
+    return [untracked, folders, options?.renames ?? false, pathspecs, options?.ignored ?? false, ignoreSubmodules];
   }
 
   #diffArgs(method: DiffMethod, options: GitDiffRecordsOptions | undefined, format: number): NativeGitDiffArgs {
@@ -1285,17 +1335,14 @@ export class GitRepository {
     const from = options?.from;
     const to = options?.to;
     const mergeBase = options?.mergeBase ?? false;
-    if (typeof (from ?? "") !== "string") {
-      throw new TypeError(`${method}: from must be a string`);
-    }
-    const side = diffSide(method, to);
+    const side = diffSide(method, options ?? {});
     const filter = diffFilter(method, options?.filter ?? "");
     const revision = typeof to === "string" ? to : undefined;
     const untracked = options?.untracked ?? false;
     const renames = options?.renames ?? false;
     const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf(method, options, "context") ?? 3)));
     return [
-      from ?? undefined,
+      typeof from === "string" ? from : undefined,
       side,
       revision,
       mergeBase,

@@ -10,6 +10,7 @@
 #include "git/GitRepository.h"
 #include "git/git-files.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -25,8 +26,7 @@ namespace fast_fs_hash {
     if (paths.empty()) {
       return;
     }
-    const std::shared_ptr<const GitSettings> settings =
-      repository.openTree(GitConfigFiles::ALL, GitDecides::IGNORES | GitDecides::NAMES);
+    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GitAsksRules{});
     if (settings == nullptr || !settings->hasTree()) {
       return;
     }
@@ -47,6 +47,10 @@ namespace fast_fs_hash {
         continue;  // beyond a symlink, git takes nothing
       }
       out[i] = settings->rules->of(path, call, folder);
+    }
+    if (settings->entries.refusals.untold(GitDecides::IGNORES)) [[unlikely]] {
+      // Asked last, core.excludesFile may ignore what no other rule does
+      std::ranges::replace(out, GIT_IGNORED_NO, GIT_IGNORED_UNKNOWN);
     }
   }
 

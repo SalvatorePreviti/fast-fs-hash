@@ -242,7 +242,12 @@ describe("GitRepository where core.worktree puts the work tree elsewhere than it
       await cases.expectUntracked(dir);
       await cases.expectPlaced(dir, [`${top}/f`]);
       await cases.expectRefs(dir, ["HEAD", "main"]);
-      expect(repository.configSync(), value).toEqual(await cases.configEntries(dir));
+      const listed = [
+        ["core.repositoryformatversion", "0"],
+        ["core.worktree", value],
+      ];
+      expect(repository.configSync({ local: true }), value).toEqual(listed);
+      expect(repository.configSync(), value).toEqual((await cases.configEntries(dir)) ?? listed);
       expect(repository.logSync()?.length, value).toBe(opens ? 1 : undefined);
     }
   });
@@ -804,7 +809,7 @@ describe("GitRepository where an include hangs on how git names the git director
 });
 
 describe("GitRepository.config where GIT_CONFIG names a file", () => {
-  it("lists that file alone, following no include, or nothing where git fails", async () => {
+  it("lists that file alone, following no include, up to a line git fails on", async () => {
     const dir = cases.keptRepo(FILES, (dir) =>
       cases.puts(dir, {
         own: "[own]\na = 1\nb\n[include]\npath = more\n[core]\nbare = maybe\nrepositoryFormatVersion = 9\n",
@@ -816,7 +821,7 @@ describe("GitRepository.config where GIT_CONFIG names a file", () => {
       }),
     );
     const counted = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "e.nv", GIT_CONFIG_VALUE_0: "1" };
-    const rows: readonly [root: string, env: Env, lists: number | null][] = [
+    const rows: readonly [root: string, env: Env, lists: number, fails?: true][] = [
       [dir, { GIT_CONFIG: "own" }, 5],
       [dir, { GIT_CONFIG: `${dir}/own` }, 5],
       [`${dir}/d`, { GIT_CONFIG: "own" }, 1],
@@ -826,25 +831,27 @@ describe("GitRepository.config where GIT_CONFIG names a file", () => {
       [dir, { GIT_CONFIG: "none" }, 0],
       [dir, { GIT_CONFIG: "./-" }, 1],
       [dir, { GIT_CONFIG: isWindows ? "none" : "/dev/null" }, 0],
-      [dir, { GIT_CONFIG: "missing" }, null],
-      [dir, { GIT_CONFIG: "" }, null],
-      [dir, { GIT_CONFIG: "d" }, null],
-      [dir, { GIT_CONFIG: "~/own" }, null],
-      [dir, { GIT_CONFIG: "bad" }, null],
-      [dir, { GIT_CONFIG: "more", GIT_CONFIG_COUNT: "x" }, null],
-      [dir, { GIT_CONFIG: "more", GIT_CONFIG_GLOBAL: `${dir}/bad` }, null],
+      [dir, { GIT_CONFIG: "missing" }, 0, true],
+      [dir, { GIT_CONFIG: "" }, 0, true],
+      [dir, { GIT_CONFIG: "d" }, 0, true],
+      [dir, { GIT_CONFIG: "~/own" }, 0, true],
+      [dir, { GIT_CONFIG: "bad" }, 1, true],
+      [dir, { GIT_CONFIG: "more", GIT_CONFIG_COUNT: "x" }, 1, true],
+      [dir, { GIT_CONFIG: "more", GIT_CONFIG_GLOBAL: `${dir}/bad` }, 1, true],
       [dir, { GIT_CONFIG: "more", GIT_CONFIG_GLOBAL: `${dir}/own` }, 1],
     ];
-    for (const [root, more, lists] of rows) {
+    for (const [root, more, lists, fails] of rows) {
       const env = { ...cases.env, ...more };
       const repository = cases.repository(root, env);
       const asked = `${JSON.stringify(more)} in ${root}`;
-      expect(repository.configSync(), asked).toEqual(await cases.configEntries(root, false, env));
-      expect(repository.configSync()?.length ?? null, asked).toBe(lists);
-      expect([await cases.configEntries(root, true, env), repository.configSync({ local: true })]).toEqual([
-        null,
-        null,
-      ]);
+      const says = await cases.configEntries(root, false, env);
+      expect(says === null, asked).toBe(fails === true);
+      expect(repository.configSync(), asked).toEqual(says ?? expect.any(Array));
+      expect(repository.configSync(), asked).toHaveLength(lists);
+      // git refuses the two together
+      const own = cases.repository(root, { ...env, GIT_CONFIG: undefined }).configSync({ local: true });
+      expect([await cases.configEntries(root, true, env), repository.configSync({ local: true })]).toEqual([null, own]);
+      expect(own).toContainEqual(["core.repositoryformatversion", "0"]);
       expect(repository.shortIdSync("HEAD")).toBe(
         cases.repository(root, { ...env, GIT_CONFIG: undefined }).shortIdSync("HEAD"), // git config alone reads it
       );
@@ -1239,7 +1246,8 @@ describe("GitRepository where the environment names another repository's parts",
       null,
       null,
     ]);
-    expect([shut.trackedSync(), shut.configSync(), shut.isIgnoredSync([`${own}/f`])]).toEqual([null, null, [null]]);
+    expect([shut.trackedSync(), shut.isIgnoredSync([`${own}/f`])]).toEqual([null, [null]]);
+    expect(shut.configSync()).toEqual(await cases.configEntries(own, false, toSide)); // without the include's
     cases.git(own, "config", "--unset", "includeIf.onbranch:main.path");
     const config = readFileSync(`${own}/.git/config`, "utf8");
     for (const [storage, branch] of rows) {
@@ -1439,7 +1447,7 @@ describe("GitRepository where the environment names another repository's parts",
     expect(cases.repository(dir, unreplaced).diffSync({ to: INDEX })?.toString()).toBe(said?.toString());
   });
 
-  it.runIf(gitIs(56))("answers nothing for a ref storage git does not know", async () => {
+  it.runIf(gitIs(56))("answers nothing but the config for a ref storage git does not know", async () => {
     const dir = cases.keptRepo(FILES);
     for (const storage of ["", "FILES", "no-such", `files:${dir}/.git`]) {
       const env = { ...cases.env, GIT_REFERENCE_BACKEND: storage };
@@ -1453,8 +1461,9 @@ describe("GitRepository where the environment names another repository's parts",
       ]) {
         expect(await cases.ask(dir, args, env), `${storage}: ${args}`).toBeNull();
       }
-      const answers = [repository.trackedSync(), repository.configSync(), repository.changesSync()];
-      expect([...answers, repository.refListSync(), repository.infoSync()]).toEqual([null, null, null, null, null]);
+      const answers = [repository.trackedSync(), repository.changesSync()];
+      expect([...answers, repository.refListSync(), repository.infoSync()]).toEqual([null, null, null, null]);
+      expect(repository.configSync()).toEqual(await cases.configEntries(dir));
       expect(repository.statusSync([`${dir}/f`])).toEqual(["unknown"]);
     }
   });
