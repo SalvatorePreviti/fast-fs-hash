@@ -46,7 +46,7 @@ beforeAll(() => {
 
 afterAll(() => {
   rmSync(TMP_DIR, { recursive: true, force: true });
-  rmSync(WIDE, { recursive: true, force: true });
+  rmSync(APART, { recursive: true, force: true });
 });
 
 /** Assert dirStats (async) and dirStatsSync agree, and return the result. */
@@ -58,7 +58,9 @@ async function stats(dir: string | string[], options: DirStatsOptions = {}): Pro
 
 const WORKER = join(import.meta.dirname, "..", "_worker-thread-helper.mjs");
 
-const WIDE = tmpRoot("dir-stats-wide");
+/** Beside TMP_DIR, whose entries tests count. */
+const APART = tmpRoot("dir-stats-apart");
+const WIDE = join(APART, "wide");
 
 /** 60 folders of 4 folders of a 3-byte file each: one tree, which no test changes. */
 function wide(): string {
@@ -235,7 +237,7 @@ describe("dirStats", () => {
   it("returns all zeros for a missing or empty directory", async () => {
     const zero = { count: 0, files: 0, dirs: 0, others: 0, bytes: 0n };
     expect(await stats(join(TMP_DIR, "nope"))).toEqual(zero);
-    const empty = join(TMP_DIR, "empty");
+    const empty = join(APART, "empty");
     mkdirSync(empty, { recursive: true });
     expect(await stats(empty)).toEqual(zero);
     rmSync(empty, { recursive: true, force: true });
@@ -291,7 +293,7 @@ describe("dirStats", () => {
   });
 
   describe.skipIf(process.platform === "win32")("diskBytes", () => {
-    const ROOT = join(TMP_DIR, "disk");
+    const ROOT = join(APART, "disk");
     const isRoot = process.getuid?.() === 0; // reads what its mode forbids
 
     /** `name` under a fresh `dir`, flushed: some volumes give a file its blocks only then. */
