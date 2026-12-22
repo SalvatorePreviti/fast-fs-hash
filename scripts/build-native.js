@@ -25,15 +25,16 @@ const isDebug = process.argv.includes("--debug");
 const wantType = isDebug ? "Debug" : "Release";
 
 // cmake caches CMAKE_BUILD_TYPE and won't switch it on an existing build tree, and the tree of a copied checkout builds
-// the original's sources: wipe the build dir for either.
+// the original's sources; a configure that failed leaves a cache and nothing to build: wipe the build dir for each.
 try {
   const cache = readFileSync(path.resolve(OUT_DIR, "CMakeCache.txt"), "utf8");
   const cached = /CMAKE_BUILD_TYPE:\w+=(\w+)/.exec(cache)?.[1];
   const madeIn = /^CMAKE_HOME_DIRECTORY:\w+=(.+?)\r?$/m.exec(cache)?.[1];
   const switched = cached && cached !== wantType;
-  if (switched || (madeIn && path.resolve(madeIn) !== ROOT_DIR)) {
+  const unfinished = !existsSync(path.resolve(OUT_DIR, "CMakeFiles", "TargetDirectories.txt"));
+  if (switched || unfinished || (madeIn && path.resolve(madeIn) !== ROOT_DIR)) {
     logInfo(
-      `${switched ? `Switching native build ${cached} → ${wantType}` : `Build tree made in ${madeIn}`}; clearing ${OUT_DIR}`,
+      `${switched ? `Switching native build ${cached} → ${wantType}` : unfinished ? "Unfinished configure" : `Build tree made in ${madeIn}`}; clearing ${OUT_DIR}`,
     );
     rmSync(OUT_DIR, { recursive: true, force: true });
   }
@@ -50,7 +51,8 @@ if (!existsSync(idHeader) || readFileSync(idHeader, "utf8") !== idText) {
   writeFileSync(idHeader, idText);
 }
 
-const args = ["compile", "--out", OUT_DIR];
+// Not "compile": after a failure that wipes OUT_DIR, the id header too, and builds it all again.
+const args = ["build", "--out", OUT_DIR];
 
 // cmake-js defaults to Release, so debug must be requested explicitly (sets
 // CMAKE_BUILD_TYPE=Debug, which CMakeLists uses to keep symbols + skip LTO/strip).
