@@ -82,7 +82,12 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     let made: { dir: string; from: string };
 
     beforeAll(() => {
-      made = tree();
+      made = cases.shared("tree", () => {
+        const made = tree();
+        symlinkSync(made.dir, `${made.dir}-by`, "junction");
+        symlinkSync(`${made.dir}/a`, `${made.dir}-in`, "junction");
+        return made;
+      });
     });
 
     it("are read and matched as git does, in every form", async () => {
@@ -275,8 +280,6 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     });
 
     it("lead to the work tree from anywhere, by an absolute path", async () => {
-      symlinkSync(made.dir, `${made.dir}-by`, "junction");
-      symlinkSync(`${made.dir}/a`, `${made.dir}-in`, "junction");
       await Promise.all(
         [made.dir, `${made.dir}-by`, `${made.dir}/a/../`].map(async (top) => {
           expect(await expectAll(made, [`${top}/a/b/`, `:(glob)${top}/*/x.ts`])).toEqual([
@@ -315,9 +318,11 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     ];
     const told: string[][] = [];
     for (const change of changes) {
-      const dir = cases.repo({ "src/a.ts": "", "src/gen/x.js": "", "src/gen/in/y.js": "", "src/keep/k.js": "" });
-      change(dir);
-      cases.puts(dir, { "src/keep/new.ts": "" });
+      const files = { "src/a.ts": "", "src/gen/x.js": "", "src/gen/in/y.js": "", "src/keep/k.js": "" };
+      const dir = cases.keptRepo(files, (dir) => {
+        change(dir);
+        cases.puts(dir, { "src/keep/new.ts": "" });
+      });
       await Promise.all(
         [["*.ts"], [":!src/gen"], [":(glob)src/*"], [":(glob)src/*/*.ts"], ["src", ":!src/gen"], ["src/gen"]].map(
           async (pathspecs) => {
@@ -339,10 +344,11 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("list nothing of an untracked folder where nothing in it can match", async () => {
-    const dir = cases.repo({ a: "" });
-    cases.puts(dir, { "out/b.js": "", "out/in/c.ts": "", "x.ts": "" });
-    cases.git(dir, "init", "-q", "out/nest");
-    mkdirSync(`${dir}/out/.gitignore`);
+    const dir = cases.keptRepo({ a: "" }, (dir) => {
+      cases.puts(dir, { "out/b.js": "", "out/in/c.ts": "", "x.ts": "" });
+      cases.git(dir, "init", "-q", "out/nest");
+      mkdirSync(`${dir}/out/.gitignore`);
+    });
     expect(await cases.expectChanges(dir, undefined, { pathspecs: [":(glob)*.ts"] })).toEqual(["?? x.ts"]);
     await Promise.all(
       [[":(glob)*/*/*.js"], [":(glob)o*/*.md"], [":(glob)ou?", "a"], [":(glob)*.ts", ":!out"]].map(
@@ -354,19 +360,22 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("take a submodule the index no longer has, or has as a file, as the index has it", async () => {
-    const dir = changed(["x"]).dir;
-    for (const name of ["gone", "file", "moved"]) {
-      cases.puts(dir, { [`${name}/f`]: "1" });
-      cases.git(`${dir}/${name}`, "init", "-q");
-      cases.commit(`${dir}/${name}`);
-    }
-    cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "-A");
-    cases.commit(dir);
-    rmSync(`${dir}/gone`, { recursive: true });
-    rmSync(`${dir}/file`, { recursive: true });
-    cases.puts(dir, { file: "2", "moved/f": "2" });
-    cases.commit(`${dir}/moved`);
-    cases.git(dir, "add", "-A");
+    let dir = cases.kept(() => {
+      const dir = changed(["x"]).dir;
+      for (const name of ["gone", "file", "moved"]) {
+        cases.puts(dir, { [`${name}/f`]: "1" });
+        cases.git(`${dir}/${name}`, "init", "-q");
+        cases.commit(`${dir}/${name}`);
+      }
+      cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "-A");
+      cases.commit(dir);
+      rmSync(`${dir}/gone`, { recursive: true });
+      rmSync(`${dir}/file`, { recursive: true });
+      cases.puts(dir, { file: "2", "moved/f": "2" });
+      cases.commit(`${dir}/moved`);
+      cases.git(dir, "add", "-A");
+      return dir;
+    });
     await Promise.all(
       ["gone", "file", "moved"].map(async (name) => {
         await Promise.all(
@@ -382,12 +391,14 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       }),
     );
     // Of one the index lost, what git add --intent-to-add would make of the name on disk is the index's side
-    cases.puts(dir, { gone: "3" });
-    rmSync(`${dir}/x`);
-    cases.puts(dir, { "x/f": "1" });
-    cases.git(`${dir}/x`, "init", "-q");
-    cases.commit(`${dir}/x`);
-    cases.git(dir, "rm", "-q", "--cached", "x");
+    dir = cases.next(dir, (dir) => {
+      cases.puts(dir, { gone: "3" });
+      rmSync(`${dir}/x`);
+      cases.puts(dir, { "x/f": "1" });
+      cases.git(`${dir}/x`, "init", "-q");
+      cases.commit(`${dir}/x`);
+      cases.git(dir, "rm", "-q", "--cached", "x");
+    });
     await Promise.all(
       [["gone/"], ["gone"], [":!gone/"], ["x/"], ["x"], [":!x/"], ["g*/"], [".", ":!x"]].map(async (pathspecs) => {
         await expectAll({ dir, from: "HEAD" }, pathspecs);
@@ -398,7 +409,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
         await cases.expectDiff(dir, { format: "name-status", untracked: true, folders });
       }),
     );
-    rmSync(`${dir}/gone`);
+    dir = cases.next(dir, (dir) => rmSync(`${dir}/gone`));
     const options = { to: INDEX, format: "name-status", pathspecs: [":!file/"] } as const;
     // git diff leaves out the tree's side too, git status only a pair by the index's
     expect(await cases.expectDiff(dir, options)).toBe("A\0file\0D\0gone\0M\0moved\0D\0x\0");
@@ -486,22 +497,22 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("of attributes have GitRepository.tracked of a bare repository read its own files and attr.tree alone", async () => {
-    const work = cases.repo({ ".gitattributes": "a x\n*.ts x=1\n", a: "", "b.ts": "", c: "" });
-    const dir = `${work}.git`;
-    cases.git(work, "clone", "-q", "--bare", work, dir);
-    cases.git(dir, "read-tree", "HEAD");
+    let work = cases.keptRepo({ ".gitattributes": "a x\n*.ts x=1\n", a: "", "b.ts": "", c: "" }, (work) => {
+      cases.git(work, "clone", "-q", "--bare", work, `${work}.git`);
+      cases.git(`${work}.git`, "read-tree", "HEAD");
+    });
     const rows = (): readonly (readonly [pathspecs: readonly string[], names: readonly string[]])[] => [
       [[":(attr:x)"], []],
       [[":(attr:!x)"], [".gitattributes", "a", "b.ts", "c"]],
     ];
     for (const [pathspecs, names] of rows()) {
-      expect(await cases.expectTracked(dir, { pathspecs }), pathspecs.join(" ")).toEqual(names);
+      expect(await cases.expectTracked(`${work}.git`, { pathspecs }), pathspecs.join(" ")).toEqual(names);
     }
-    cases.puts(dir, { "info/attributes": "c x\n" });
-    expect(await cases.expectTracked(dir, { pathspecs: [":(attr:x)"] })).toEqual(["c"]);
-    cases.git(dir, "config", "attr.tree", "HEAD");
-    expect(await cases.expectTracked(dir, { pathspecs: [":(attr:x)"] })).toEqual(["a", "c"]);
-    expect(await cases.expectTracked(dir, { pathspecs: [":(attr:x=1)"] })).toEqual(["b.ts"]);
+    work = cases.next(work, (work) => cases.puts(`${work}.git`, { "info/attributes": "c x\n" }));
+    expect(await cases.expectTracked(`${work}.git`, { pathspecs: [":(attr:x)"] })).toEqual(["c"]);
+    work = cases.next(work, (work) => cases.git(`${work}.git`, "config", "attr.tree", "HEAD"));
+    expect(await cases.expectTracked(`${work}.git`, { pathspecs: [":(attr:x)"] })).toEqual(["a", "c"]);
+    expect(await cases.expectTracked(`${work}.git`, { pathspecs: [":(attr:x=1)"] })).toEqual(["b.ts"]);
     // its git directory apart from the work tree: git reads the index's, not covered
     expect(cases.repository(`${work}/.git`).trackedSync({ pathspecs: [":(attr:x)"] })).toBeNull();
   });
@@ -509,18 +520,21 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   it("of attributes have changes, diff and untracked list what git does, an untracked folder by its own", async () => {
     const files = ["a", "b.ts", "c.ts", "d/e", "sub/c.ts", "sub/f", "k/m.ts", "k/n"];
     const texts = (text: string) => Object.fromEntries(files.map((name) => [name, `${text} ${name}`]));
-    const dir = cases.repo({
-      ...texts("1"),
-      ".gitattributes": "a x\n*.ts x=1\nb.ts -x\nd/ x\nu/** x\nw x\nfree/ -x\n",
-      "sub/.gitattributes": "c.ts -x\n",
+    let made = cases.kept(() => {
+      const dir = cases.repo({
+        ...texts("1"),
+        ".gitattributes": "a x\n*.ts x=1\nb.ts -x\nd/ x\nu/** x\nw x\nfree/ -x\n",
+        "sub/.gitattributes": "c.ts -x\n",
+      });
+      const from = cases.git(dir, "rev-parse", "HEAD");
+      cases.puts(dir, texts("2"));
+      cases.commit(dir);
+      cases.puts(dir, texts("3"));
+      cases.git(dir, "add", "c.ts", "k/n");
+      cases.puts(dir, { "n.ts": "", "d/new": "", "u/g": "", "u/v/h.ts": "", "w/i": "", "free/j.ts": "", "free/k": "" });
+      return { dir, from };
     });
-    const from = cases.git(dir, "rev-parse", "HEAD");
-    cases.puts(dir, texts("2"));
-    cases.commit(dir);
-    cases.puts(dir, texts("3"));
-    cases.git(dir, "add", "c.ts", "k/n");
-    cases.puts(dir, { "n.ts": "", "d/new": "", "u/g": "", "u/v/h.ts": "", "w/i": "", "free/j.ts": "", "free/k": "" });
-    const made = { dir, from };
+    const { from } = made;
     const rows: readonly (readonly [pathspecs: readonly string[], untracked: readonly string[]])[] = [
       [[":(attr:x)"], []], // u/ and w/: git asks the folder's own attributes, those of u/** none
       [[":(attr:x)a"], []],
@@ -540,18 +554,18 @@ describe("pathspecs of GitRepository.changes and diff", () => {
     ];
     for (const [pathspecs, untracked] of rows) {
       await expectAll(made, pathspecs);
-      const [every] = await cases.expectUntracked(dir, undefined, { pathspecs });
+      const [every] = await cases.expectUntracked(made.dir, undefined, { pathspecs });
       expect(every, pathspecs.join(" ")).toEqual(untracked);
     }
     // an attribute source git fails on: no list, though without `attr:` git reads no attribute here
     const env = { ...cases.env, GIT_ATTR_SOURCE: "nothing" };
     for (const to of ["HEAD", INDEX] as const) {
       expect(
-        await cases.expectDiff(dir, { from, to, format: "name-status", pathspecs: [":(attr:x)"] }, { env }),
+        await cases.expectDiff(made.dir, { from, to, format: "name-status", pathspecs: [":(attr:x)"] }, { env }),
       ).toBeNull();
     }
-    await cases.expectChanges(dir, undefined, { env, pathspecs: [":(attr:x)"] });
-    expect(await cases.expectUntracked(dir, undefined, { pathspecs: [":(attr:x)"], env })).toEqual([
+    await cases.expectChanges(made.dir, undefined, { env, pathspecs: [":(attr:x)"] });
+    expect(await cases.expectUntracked(made.dir, undefined, { pathspecs: [":(attr:x)"], env })).toEqual([
       [],
       [],
       [],
@@ -560,26 +574,29 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       [],
     ]);
     expect(
-      await cases.expectDiff(dir, { from, to: "HEAD", format: "name-status", pathspecs: ["k"] }, { env }),
+      await cases.expectDiff(made.dir, { from, to: "HEAD", format: "name-status", pathspecs: ["k"] }, { env }),
     ).not.toBeNull();
     // a .gitattributes gone from disk: against the index its copy there decides, between two revisions none
-    rmSync(`${dir}/sub/.gitattributes`);
+    made = cases.next(made, ({ dir }) => rmSync(`${dir}/sub/.gitattributes`));
     const decided = { HEAD: "M\0c.ts\0M\0k/m.ts\0M\0sub/c.ts\0", index: "M\0c.ts\0M\0k/m.ts\0" };
     for (const [to, names] of [
       ["HEAD", decided.HEAD],
       [INDEX, decided.index],
     ] as const) {
-      expect(await cases.expectDiff(dir, { from, to, format: "name-status", pathspecs: [":(attr:x=1)"] })).toBe(names);
+      const asked = { from, to, format: "name-status", pathspecs: [":(attr:x=1)"] } as const;
+      expect(await cases.expectDiff(made.dir, asked)).toBe(names);
     }
     // a bare clone reads HEAD's attributes, its trees compared as git does
-    const bare = `${dir}.git`;
-    cases.git(dir, "clone", "-q", "--bare", dir, bare);
+    made = cases.next(made, ({ dir }) => cases.git(dir, "clone", "-q", "--bare", dir, `${dir}.git`));
     for (const pathspecs of [[":(attr:x)"], [":(attr:x=1)"], [":(attr:-x)k"]]) {
-      await cases.expectDiff(bare, { from, to: "HEAD", format: "name-status", pathspecs });
+      await cases.expectDiff(`${made.dir}.git`, { from, to: "HEAD", format: "name-status", pathspecs });
     }
     // and against an index of its own, of which git reads no .gitattributes
-    cases.git(bare, "read-tree", "HEAD");
-    cases.puts(bare, { "info/attributes": "*.ts y\n" });
+    made = cases.next(made, ({ dir }) => {
+      cases.git(`${dir}.git`, "read-tree", "HEAD");
+      cases.puts(`${dir}.git`, { "info/attributes": "*.ts y\n" });
+    });
+    const bare = `${made.dir}.git`;
     for (const pathspecs of [[":(attr:x)"], [":(attr:y)"], [":(attr:!y)k"]]) {
       await cases.expectDiff(bare, { from, to: INDEX, format: "name-status", pathspecs });
     }
@@ -603,7 +620,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("that count a prefix past their own end are refused, where git aborts", () => {
-    const repository = cases.repository(cases.repo({ a: "1" }));
+    const repository = cases.repository(cases.keptRepo({ a: "1" }));
     const pathspecs = [":(prefix:9)a"];
     expect(repository.diffSync({ pathspecs })).toBeNull();
     expect(repository.diffSync({ from: "HEAD", to: "HEAD", pathspecs })).toBeNull();
@@ -615,9 +632,12 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("name an untracked folder as the disk finds it, in other letters or with its accents apart", async () => {
-    const made = tree();
     const accented = String.fromCharCode(0xe9);
-    cases.puts(made.dir, { [`${accented}/${accented}.ts`]: "" });
+    let made = cases.kept(() => {
+      const made = tree();
+      cases.puts(made.dir, { [`${accented}/${accented}.ts`]: "" });
+      return made;
+    });
     await Promise.all(
       [
         ["NEW/a.ts"],
@@ -634,7 +654,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
         await expectAll(made, pathspecs);
       }),
     );
-    cases.git(made.dir, "config", "core.precomposeUnicode", "false");
+    made = cases.next(made, ({ dir }) => cases.git(dir, "config", "core.precomposeUnicode", "false"));
     await expectAll(made, [`${accented}/*.ts`.normalize("NFD")]);
     await expectAll(made, [`${accented}/*.ts`]);
   });
@@ -761,9 +781,12 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("ask a sparse index for what is in a folder it holds as one entry, as git does of a full one", async () => {
-    const { dir, from } = changed(["in/a", "out/a", "out/s/b"]);
-    cases.git(dir, "checkout", "-q", "-f");
-    cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+    const { dir, from } = cases.kept(() => {
+      const { dir, from } = changed(["in/a", "out/a", "out/s/b"]);
+      cases.git(dir, "checkout", "-q", "-f");
+      cases.git(dir, "sparse-checkout", "set", "--cone", "--sparse-index", "in");
+      return { dir, from };
+    });
     expect(cases.git(dir, "ls-files", "--sparse")).toBe("in/a\nout/");
     const repository = cases.repository(dir);
     for (const [spec, name] of [
@@ -815,7 +838,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("throw beside folders, and where they are no strings", () => {
-    const repository = cases.repository(changed(["a"]).dir);
+    const repository = cases.repository(cases.kept(() => changed(["a"])).dir);
     for (const method of ["diffSync", "changesSync", "trackedSync", "untrackedSync"] as const) {
       expect(() => repository[method]({ folders: ["a"], pathspecs: ["a"] })).toThrow(TypeError);
       expect(() => repository[method]({ folders: [], pathspecs: [] })).toThrow(TypeError);
@@ -863,11 +886,14 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
   it.skipIf(isWindows)(
     "read no tree of a folder a sparse index holds as one entry that they do not reach, as git ls-files",
     async () => {
-      const dir = cases.looseRepo({ "w/in/f": "w", "y/g": "y" });
-      cases.git(dir, "sparse-checkout", "init", "--cone", "--sparse-index");
-      cases.git(dir, "sparse-checkout", "set", "y");
-      const tree = cases.git(dir, "rev-parse", "HEAD:w").trim();
-      rmSync(join(dir, ".git", "objects", tree.slice(0, 2), tree.slice(2))); // as in a partial clone
+      const dir = cases.kept(() => {
+        const dir = cases.looseRepo({ "w/in/f": "w", "y/g": "y" });
+        cases.git(dir, "sparse-checkout", "init", "--cone", "--sparse-index");
+        cases.git(dir, "sparse-checkout", "set", "y");
+        const tree = cases.git(dir, "rev-parse", "HEAD:w").trim();
+        rmSync(join(dir, ".git", "objects", tree.slice(0, 2), tree.slice(2))); // as in a partial clone
+        return dir;
+      });
       const repository = cases.repository(dir);
       for (const pathspecs of [["y/g"], ["y"]]) {
         const said = await cases.ask(dir, [
