@@ -340,6 +340,10 @@ export interface GitLogOptions {
    *  history, and in a shallow clone the ones it was cut at); `1`, no merges. Each parent counts, with `firstParent`
    *  too. Below 0, any. Default any. */
   maxParents?: number | undefined;
+  /** Only commits committed at this time or earlier, in milliseconds since 1970 (as `Date.now()`), as `--before`. git
+   *  dates a commit to the second, and one of the second this time is in is given; the author's date is not looked at.
+   *  Older commits are found behind newer ones too. Default any. */
+  before?: number | undefined;
   /** The most commits to give; below 0, all. They are given too where git fails as a parent of the last one is missing.
    *  Default all. */
   limit?: number | undefined;

@@ -214,16 +214,19 @@ namespace fast_fs_hash {
     return told;
   }
 
-  /** (…, from[], not[], firstParent, limit, message, maxParents, the last three or undefined): an id a line. */
+  /** (…, from[], not[], firstParent, limit, message, maxParents, before (a second), the last four or undefined): an id
+   * a line. */
   static GitHistoryQuery git_log_call_(const Napi::CallbackInfo & info) {
     const Napi::Value limit = info[GIT_HISTORY_ASKED + 3];
     const Napi::Value message = info[GIT_HISTORY_ASKED + 4];
     const Napi::Value maxParents = info[GIT_HISTORY_ASKED + 5];
+    const Napi::Value before = info[GIT_HISTORY_ASKED + 6];
     return [from = git_texts_(info[GIT_HISTORY_ASKED]),
             without = git_texts_(info[GIT_HISTORY_ASKED + 1]),
             firstParent = arg_true_(info[GIT_HISTORY_ASKED + 2]),
             limit = limit.IsNumber() ? limit.As<Napi::Number>().Uint32Value() : UINT32_MAX,
             maxParents = maxParents.IsNumber() ? maxParents.As<Napi::Number>().Uint32Value() : UINT32_MAX,
+            before = before.IsNumber() ? arg_max_(before) : UINT64_MAX,
             searched = message.IsString(),
             message = git_text_(message)](const GitHistoryRepository & git, std::string & out) {
       std::optional<std::string> encoding;
@@ -236,6 +239,7 @@ namespace fast_fs_hash {
         .firstParent = firstParent,
         .limit = limit,
         .maxParents = maxParents,
+        .before = before,
         .message = searched ? &filter : nullptr,
       };
       std::vector<uint32_t> commits;

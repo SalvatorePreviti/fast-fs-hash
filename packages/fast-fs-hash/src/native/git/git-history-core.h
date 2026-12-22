@@ -1193,9 +1193,12 @@ namespace fast_fs_hash {
     bool firstParent = false;
     uint32_t limit = UINT32_MAX;
     uint32_t maxParents = UINT32_MAX;  // only commits with no more, UINT32_MAX: any
+    uint64_t before = UINT64_MAX;  // only those of this second or an older one, UINT64_MAX: any
     GitMessageFilter * message = nullptr;
 
-    bool filtered() const noexcept { return this->maxParents != UINT32_MAX || this->message != nullptr; }
+    bool filtered() const noexcept {
+      return this->maxParents != UINT32_MAX || this->before != UINT64_MAX || this->message != nullptr;
+    }
   };
 
   /** Whether git log shows `commit`, by the filters of `options`; its object is read, into `object`, for the message
@@ -1203,6 +1206,9 @@ namespace fast_fs_hash {
   inline GitFound git_log_keeps_(
     GitCommitTable & commits, const GitLogOptions & options, uint32_t commit, GitObject & object
   ) {
+    if (commits.time(commit) > options.before) {
+      return GitFound::NONE;
+    }
     if (options.maxParents != UINT32_MAX) {
       uint32_t parents = 0;
       if (!commits.eachParent(commit, [&](uint32_t /*parent*/) {

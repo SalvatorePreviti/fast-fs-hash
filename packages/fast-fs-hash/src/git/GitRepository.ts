@@ -241,13 +241,13 @@ function askedPath(path: string): string {
   return asksFolder ? `${toAbsPosix(path)}/` : toAbsPosix(path);
 }
 
-/** `options.maxParents`, cut to a whole one: a wrong type would silently stand for a limit of 0, or for none. */
-function numberOf(options: GitLogOptions | undefined, key: "maxParents"): number | undefined {
+/** `options.maxParents` or `options.before`: a wrong type would silently stand for a limit of 0, or for none. */
+function numberOf(options: GitLogOptions | undefined, key: "maxParents" | "before"): number | undefined {
   const given = options?.[key] ?? undefined;
   if (given !== undefined && (typeof given !== "number" || Number.isNaN(given))) {
     throw new TypeError(`log: ${key} must be a number`);
   }
-  return given === undefined ? undefined : Math.trunc(given);
+  return given;
 }
 
 /** `options.folders`, or `options.pathspecs`: a wrong type would silently stand for everything, or for nothing. */
@@ -1129,7 +1129,8 @@ export class GitRepository {
    * converted to it from its commit's own by the system's `iconv`. So it is `null` also where that config cannot be
    * read or git refuses a value of it, where a commit's `encoding` is empty and the one searched in is not UTF-8, and
    * on Windows for one to convert otherwise than from ISO-8859-1 to UTF-8.
-   * @throws TypeError when `from` or `not` is neither a string nor an array of strings, or `maxParents` no number.
+   * @throws TypeError when `from` or `not` is neither a string nor an array of strings, or `maxParents` or
+   *  `before` no number.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1235,8 +1236,9 @@ export class GitRepository {
 
   #logArgs(options: GitLogOptions | undefined): NativeGitLog {
     refusePath(options, "from");
+    const maxParents = Math.trunc(numberOf(options, "maxParents") ?? -1);
+    const before = numberOf(options, "before");
     const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
-    const maxParents = numberOf(options, "maxParents");
     return [
       this.#native,
       revisionsOf(options?.from ?? "HEAD"),
@@ -1244,7 +1246,8 @@ export class GitRepository {
       options?.firstParent ?? false,
       limit < 0 ? undefined : Math.min(0xffffffff, limit),
       options?.message,
-      maxParents === undefined || maxParents < 0 ? undefined : Math.min(0xffffffff, maxParents),
+      maxParents < 0 ? undefined : Math.min(0xffffffff, maxParents),
+      before === undefined ? undefined : Math.floor(before / 1000),
     ];
   }
 }
