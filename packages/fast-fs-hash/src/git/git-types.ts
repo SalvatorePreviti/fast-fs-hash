@@ -30,14 +30,18 @@ export interface GitRepositoryOptions {
   /** Whether a file under a `filter` attribute may be told by the program git's config names for it,
    *  `filter.<name>.clean` or `filter.<name>.process`, started as git starts it (gitattributes(5)): as the user, in
    *  the work tree's top, with {@link env} and this process's stderr. Nothing else is ever started: no smudge filter,
-   *  diff driver, `textconv` or hook. Default `true`, as git has no way to turn them off.
+   *  diff driver, `textconv` or hook. Default `false`: no program is started, and a touched file under such a filter
+   *  has no answer, `"unknown"`, a `null` of its own (`blobIds`) or one for the whole call. One of Git LFS is told
+   *  without its program in both cases, unless only that can tell it.
    *
-   *  A repository's own config can name any command. git, and this, take no config of a repository another user owns
-   *  (`safe.directory`), but one unpacked or copied as your own runs what its `.git/config` says. `false`, for a
-   *  repository not trusted: no program is started, and a touched file under such a filter has no answer, `"unknown"`,
-   *  a `null` of its own (`blobIds`) or one for the whole call. One of Git LFS is told without its program in both
-   *  cases, unless only that can tell it. On Windows none is started, as by `false`. The object's own: another on the
-   *  same repository that may start them does not make this one start any.
+   *  Only `true` turns them on, and nothing in git's config does: a repository's own can name any command. git, and
+   *  this, take no config of a repository another user owns (`safe.directory`), but one unpacked or copied as your own
+   *  would run what its `.git/config` says: give `true` for a repository you trust alone. git itself runs these
+   *  programs, so in one you do not trust leave an `"unknown"` or `null` as it is: asking git for the answer would
+   *  start them.
+   *
+   *  On Windows none is started, as by `false`. The object's own: another on the same repository that may start them
+   *  does not make this one start any.
    *
    *  One is started only where git would, for a file whose stat the index does not settle (for `blobIds`, which asks
    *  no index, for each): once a call, unless the file
@@ -96,7 +100,7 @@ export interface GitRepositoryInfo {
  *   or, for a file there not in the index, may not list; a file that changes at each of three reads; the index, or
  *   what decides the file's attributes, cannot be read; or git fails on a touched file, as where the program of a
  *   `filter` with `required` fails on it, or converts it by what is not worked out here:
- *   - a `filter` with a command, on Windows or with {@link GitRepositoryOptions.filters} `false`: but Git LFS's own
+ *   - a `filter` with a command, on Windows or without {@link GitRepositoryOptions.filters}: but Git LFS's own
  *     (`git-lfs filter-process`, `git-lfs clean -- %f`) with `git-lfs` on `PATH`, no `lfs.extension.*` configured,
  *     and a file that is not under 1,024 bytes, naming Git LFS and no pointer;
  *   - any `filter` where the system's config is not known ({@link GitRepository.config}): on Windows, or by a `git` on

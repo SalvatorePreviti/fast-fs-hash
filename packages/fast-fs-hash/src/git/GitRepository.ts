@@ -423,8 +423,8 @@ function diffSide(method: DiffMethod, { from, to, mergeBase, untracked }: GitDif
 }
 
 /**
- * The git repository a folder is in, read without a git process: the one program it may start is that of a `filter`
- * attribute, for a file whose content must tell ({@link GitRepositoryOptions.filters}).
+ * The git repository a folder is in, read without a git process: the one program it may start, and only where
+ * {@link GitRepositoryOptions.filters} is `true`, is that of a `filter` attribute, for a file whose content must tell.
  *
  * Each method answers as the git command it names, started in `root`, or `null` where git would fail or only git can
  * tell, never a guess; {@link config} alone lists what it could read where git fails. Nothing is read before the
@@ -531,7 +531,7 @@ export class GitRepository {
     this.root = rootOf(options);
     this.#variables = options?.env;
     this.#revalidate = options?.revalidate ?? true;
-    this.#filters = options?.filters ?? true;
+    this.#filters = options?.filters === true;
     this.#env = gitRepositoryEnv(this.#variables ?? process.env);
     this.#native = this.#create();
   }
@@ -688,9 +688,8 @@ export class GitRepository {
    * `null` for a path git has no id for (none there, a folder or a submodule, a link that leads to none or to a folder,
    * a file that cannot be read, a required filter that fails), and for one outside the work tree, a device, a FIFO or a
    * socket, one that changes at each read, one only the program of its filter can tell where
-   * {@link GitRepositoryOptions.filters} is `false`, and on Windows a link or a path through a symlinked folder. Every
-   * path is `null` where a config file cannot be read or parsed, or has an include only git
-   * can follow.
+   * {@link GitRepositoryOptions.filters} is not `true`, and on Windows a link or a path through a symlinked folder.
+   * Every path is `null` where a config file cannot be read or parsed, or has an include only git can follow.
    * @throws GitRepositoryDamagedError where the store of an object it reads (the tree `GIT_ATTR_SOURCE` names, else
    *  `attr.tree`) is damaged (as {@link GitRepositoryDamagedError} lists).
    *

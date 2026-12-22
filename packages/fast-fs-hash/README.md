@@ -641,7 +641,8 @@ answers by git's rules alone.
 `GitRepository` reads the git repository a folder is in without running git; the one program it may start is that of a
 [`filter`](#git-filters) the repository's files are under. Each method answers as the git command it
 stands for, started in `root`, or `null` (a path's status: `"unknown"`) where git would fail or only git can tell: never
-a guess, so ask git then. Every method has a `…Sync` twin that blocks the JS thread.
+a guess, so ask git then, but not in [a repository you do not trust](#git-filters). Every method has a `…Sync` twin
+that blocks the JS thread.
 
 ```ts
 import { GitRepository } from "fast-fs-hash";
@@ -847,7 +848,24 @@ are outside. A linked folder in the work tree `blobIds` follows, as git does.
 #### Git filters
 
 A file under a `filter` attribute is what `filter.<name>.clean` or `filter.<name>.process` of git's config makes of it.
-`blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start it as git 2.98 does, for a
+**No such program is started unless you ask**, as a repository's own config can name any command:
+
+```ts
+const repository = new GitRepository({ root: "/repo", filters: true }); // starts its filters' programs, as git does
+const untrusted = new GitRepository({ root: "/downloads/repo" }); // starts no program
+```
+
+Without `filters: true`, a touched file under such a filter has no answer: `"unknown"`, `null` from `blobIds()`, or
+`null` for the whole call. Git LFS's own filter is worked out without its program in both cases, unless only that can
+tell a file. Nothing in git's config turns the programs on. As git, `GitRepository` reads no config of a repository
+another user owns, but with `filters: true` one you unpacked or copied runs what its `.git/config` says: ask for them
+in a repository you trust alone.
+
+**git itself runs these programs**, so asking git where this library gives no answer (`"unknown"`, `null`) starts them
+after all. In a repository you do not trust, leave the answer unknown and do not ask git. Its ownership check does not
+help there: a repository you unpacked or copied is your own.
+
+With `filters: true`, `blobIds()` starts that program for each such file; `status()`, `changes()` and `diff()` start it as git 2.98 does, for a
 file whose size or time is not the index's (an older `git status` starts none where the size moved), once a
 call (again for one that changes meanwhile, or once a call's converted files pass 64 MiB); one `process` serves all
 files of a call and ends with it. It is the only thing ever started: no smudge filter, diff driver, `textconv` or hook.
@@ -859,16 +877,6 @@ call): git reads such a file again, as it is.
 A program that hangs hangs the call, as it does git; a `…Sync` method waits for it on the JS thread. Each call that waits
 for one keeps a thread of the native pool, of at most 32, from everything else this library does. A program still running
 at `process.exit()` may outlive the process. On Windows none is started.
-
-**A repository's own config can name any command.** As git, `GitRepository` reads no config of a repository another user
-owns, but one you unpacked or copied runs what its `.git/config` says. For a repository you do not trust, turn it off:
-
-```ts
-const untrusted = new GitRepository({ root: "/downloads/repo", filters: false }); // starts no program
-```
-
-A touched file under such a filter then has no answer: `"unknown"`, `null` from `blobIds()`, or `null` for the whole call. Git LFS's own filter is
-worked out without its program in both cases, unless only that can tell a file.
 
 #### Git tracked and untracked files
 

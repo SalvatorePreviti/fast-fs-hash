@@ -455,8 +455,9 @@ export class GitCases {
     return ours;
   }
 
+  /** One to compare with git, which has no way to start no filter's program. */
   public repository(root: string, env: Env = this.env): GitRepository {
-    return new GitRepository({ root, env });
+    return new GitRepository({ root, env, filters: true });
   }
 
   /** The state of each of `names` by what git diff and git ls-files list; null where git fails. git diff may write the

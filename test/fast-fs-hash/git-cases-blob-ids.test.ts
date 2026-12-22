@@ -281,7 +281,7 @@ describe("GitRepository.blobIds", () => {
         enumerable: true,
         get: () => String(++asked),
       });
-      const repository = new GitRepository({ root, env });
+      const repository = new GitRepository({ root, env, filters: true });
       const reads = () => {
         const before = binding.gitReadsForTests();
         const ids = repository.blobIdsSync(paths);
@@ -296,7 +296,7 @@ describe("GitRepository.blobIds", () => {
       expect(first.count - kept.count).toBeLessThan(folders.length / 2);
       expect(asked).toBe(1);
       cases.git(root, "config", "--unset", "filter.up.clean");
-      const plain = new GitRepository({ root, env });
+      const plain = new GitRepository({ root, env, filters: true });
       expect(plain.blobIdsSync(paths)).toEqual(paths.map(() => own));
       expect(asked).toBe(1);
     });

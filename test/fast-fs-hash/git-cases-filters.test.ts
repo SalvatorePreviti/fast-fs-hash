@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
@@ -703,7 +712,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
           return "1";
         },
       });
-      const repository = new GitRepository({ root, env: variables });
+      const repository = new GitRepository({ root, env: variables, filters: true });
       armed = true;
       expect(repository.statusSync([`${root}/f`])).toEqual(["clean"]);
       expect(armed, "the environment was read").toBe(false);
@@ -1305,6 +1314,33 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     }
   });
 
+  it("starts none that a repository's own config names unless `filters` is true", async () => {
+    const root = cases.copied(
+      cases.kept(() =>
+        filtered({ "filter.x.clean": ": >.git/cleaned; cat", "filter.y.process": ": >.git/processed; exit 1" }, [
+          ["c", "ABC\n", "abc\n"],
+          ["p", "ABC\n", "abc\n"],
+        ]),
+      ),
+    );
+    cases.puts(root, { ".git/info/attributes": "c filter=x\np filter=y\n" });
+    const paths = [`${root}/c`, `${root}/p`];
+    const started = () => ["cleaned", "processed"].filter((name) => existsSync(`${root}/.git/${name}`));
+    for (const said of ["{}", '{"filters":null}', '{"filters":1}', '{"filters":"true"}']) {
+      const repository = new GitRepository({ root, env, ...JSON.parse(said) });
+      const answers = [
+        await repository.status(paths),
+        await repository.changes(),
+        await repository.diff(),
+        await repository.blobIds(paths),
+      ];
+      expect(started(), said).toEqual([]);
+      expect(answers, said).toEqual([["unknown", "unknown"], null, null, [null, null]]);
+    }
+    await new GitRepository({ root, env, filters: true }).status(paths);
+    expect(started(), "asked for").toEqual(["cleaned", "processed"]);
+  });
+
   it("starts none for another user's repository, nor with `filters` false", async () => {
     const root = cases.kept(() => filtered({ "filter.x.clean": COUNTED }, [["f", "ABC\n", "abc\n"]]));
     const asked = async (repository: GitRepository) => [
@@ -1321,8 +1357,8 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     expect(await asked(off), "off").toEqual(none);
     off.clear();
     expect(await asked(off), "off, cleared").toEqual(none);
-    const byDefault = new GitRepository({ root, env: logging, filters: undefined });
-    expect(await asked(byDefault), "by default").toEqual([["clean"], "", "", 3]);
+    const on = new GitRepository({ root, env: logging, filters: true });
+    expect(await asked(on), "on").toEqual([["clean"], "", "", 3]);
     expect(await asked(off), "off, beside one that started them").toEqual(none);
   });
 
@@ -1520,7 +1556,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     const root = cases.kept(() => filtered({ "filter.x.clean": command }, rows));
     const code = `
       import(${JSON.stringify(import.meta.resolve("fast-fs-hash"))}).then(({ GitRepository }) => {
-        void new GitRepository({ root: ${JSON.stringify(root)} }).changes();
+        void new GitRepository({ root: ${JSON.stringify(root)}, filters: true }).changes();
       });
     `;
     const worker = new Worker(code, { eval: true, env: logging });
@@ -1540,7 +1576,7 @@ describe.skipIf(isWindows)("GitRepository and the programs a filter names", () =
     const code = `
       process.env.FROM_WORKER = "its own";
       import(${JSON.stringify(import.meta.resolve("fast-fs-hash"))}).then(({ GitRepository }) => {
-        const repository = new GitRepository({ root: ${JSON.stringify(root)} });
+        const repository = new GitRepository({ root: ${JSON.stringify(root)}, filters: true });
         const states = repository.statusSync([${JSON.stringify(`${root}/f`)}]);
         require("node:worker_threads").parentPort.postMessage(states);
       });

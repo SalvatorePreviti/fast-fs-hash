@@ -398,7 +398,7 @@ if (args.mode === "git-filter-pipe") {
   if (args.closeStderr) {
     closeSync(2);
   }
-  const repository = new GitRepository({ root: args.dir });
+  const repository = new GitRepository({ root: args.dir, filters: true });
   const file = [`${args.dir}/${args.name}`];
   console.log(JSON.stringify([repository.statusSync(file), await repository.status(file)]));
 }

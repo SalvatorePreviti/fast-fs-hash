@@ -99,7 +99,7 @@ function printed(
 }
 
 const changed = (dir: string, options?: GitChangesOptions, env = ENV) =>
-  lines(new GitRepository({ root: dir, env }).changesSync(options));
+  lines(new GitRepository({ root: dir, env, filters: true }).changesSync(options));
 
 /** ENV and the config `key` = `value` set in it: counted, or as `git -c` hands it on. */
 const configured = (key: string, value: string, parameters = false): typeof ENV =>
