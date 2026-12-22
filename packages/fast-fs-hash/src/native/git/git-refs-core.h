@@ -29,6 +29,15 @@
 #include <utility>
 #include <vector>
 
+#ifdef __APPLE__
+#  include <fcntl.h>
+#  include <sys/attr.h>
+#  include <sys/stat.h>
+#  include <sys/vnode.h>
+#  include <unistd.h>
+#  include <cerrno>
+#endif
+
 namespace fast_fs_hash {
 
   /** Whether git leaves `name`, none it takes, out of a list; else it fails (refname_is_safe). */
@@ -108,6 +117,62 @@ namespace fast_fs_hash {
     }
     return whole;
 #endif
+  }
+
+  /** As git_each_entry_, but for folders the volume says hold nothing, which none need open. */
+  template <typename Each>
+  bool git_each_filled_(const std::string & folder, const Each & each) {
+#ifdef __APPLE__
+    const int fd = ::open(folder.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (fd < 0) {
+      return errno == ENOENT || errno == ENOTDIR || errno == ELOOP || errno == ENAMETOOLONG;
+    }
+    static constexpr attrgroup_t COUNTED = ATTR_DIR_ENTRYCOUNT | ATTR_DIR_MOUNTSTATUS;
+    struct attrlist asked{};
+    asked.bitmapcount = ATTR_BIT_MAP_COUNT;
+    asked.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_OBJTYPE;
+    asked.dirattr = COUNTED;  // of a folder alone: nothing is asked of a file but its name and kind
+    struct __attribute__((packed)) Told {
+      uint32_t length;
+      attribute_set_t returned;
+      attrreference_t name;
+      fsobj_type_t type;
+      uint32_t entries;  // a folder's, with `mount`, where the volume tells both
+      uint32_t mount;
+    };
+    alignas(8) char buffer[16384];
+    int count = ::getattrlistbulk(fd, &asked, buffer, sizeof(buffer), 0);
+    if (count >= 0) {
+      for (; count > 0; count = ::getattrlistbulk(fd, &asked, buffer, sizeof(buffer), 0)) {
+        const char * at = buffer;
+        for (int i = 0; i < count; ++i) {
+          Told told{};
+          std::memcpy(&told.length, at, sizeof(told.length));
+          std::memcpy(&told, at, std::min<size_t>(told.length, sizeof(told)));
+          const std::string name(at + offsetof(Told, name) + told.name.attr_dataoffset);
+          at += told.length;
+          bool isFolder = told.type == VDIR;
+          if (!isFolder && told.type != VREG) {
+            struct stat st;
+            if (::stat((folder + "/" + name).c_str(), &st) != 0 || !(S_ISDIR(st.st_mode) || S_ISREG(st.st_mode))) {
+              continue;
+            }
+            isFolder = S_ISDIR(st.st_mode);
+          } else if (
+            // One mounted on is another volume's, whose names the count is not of
+            isFolder && (told.returned.dirattr & COUNTED) == COUNTED && told.entries == 0 && told.mount == 0
+          ) {
+            continue;
+          }
+          each(name, isFolder, told.type == VLNK);
+        }
+      }
+      ::close(fd);
+      return count == 0;
+    }
+    ::close(fd);  // a volume that lists no attributes
+#endif
+    return git_each_entry_(folder, each);
   }
 
   /** The refs the work tree of `settings`' repository sees, each read from its files as asked. Once failed(), no answer
@@ -632,7 +697,7 @@ namespace fast_fs_hash {
         path.append("/").append(folder);
         path.pop_back();
         const bool top = this->linked_() && folder == "refs/";
-        const bool listed = git_each_entry_(path, [&](const std::string & entry, bool isFolder, bool) {
+        const bool listed = git_each_filled_(path, [&](const std::string & entry, bool isFolder, bool) {
           if (entry.starts_with('.') || entry.ends_with(".lock")) {
             return;
           }

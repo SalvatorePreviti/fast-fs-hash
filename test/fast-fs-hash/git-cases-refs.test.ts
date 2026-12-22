@@ -355,11 +355,13 @@ describe("GitRepository's refs in files", () => {
     }
   });
 
-  it("leave out what lies below refs/ and is none: locks, hidden files, bad names, empty folders", async () => {
+  it("leave out what lies below refs/ and is none: locks, hidden files, bad names, empty folders, beside many", async () => {
     const { dir, one } = twoCommits(...FILES);
     cases.git(dir, "update-ref", "refs/heads/packed", one);
     cases.git(dir, "pack-refs", "--all", "--prune");
     const id = `${one}\n`;
+    const many = Array.from({ length: 300 }, (_, i) => `refs/many/${"n".repeat(60)}${1000 + i}`);
+    cases.puts(dir, Object.fromEntries(many.map((name) => [`.git/${name}`, id])));
     cases.puts(dir, {
       ".git/refs/heads/main.lock": id,
       ".git/refs/heads/.hidden": id,
@@ -378,6 +380,7 @@ describe("GitRepository's refs in files", () => {
       "refs/heads/main",
       "refs/heads/packed",
       "refs/loose",
+      ...many,
     ]);
   });
 
