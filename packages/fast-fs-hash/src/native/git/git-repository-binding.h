@@ -333,7 +333,9 @@ namespace fast_fs_hash {
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options, GitFolderNames & names) {
     options.from = git_text_(info[1]);
     options.fromEmpty = info[1].IsString() && options.from.empty();
-    options.side = static_cast<GitDiffSide>(git_number_(info[2]));
+    const uint32_t side = git_number_(info[2]);
+    options.fromIndex = side == 3;
+    options.side = options.fromIndex ? GitDiffSide::WORK_TREE : static_cast<GitDiffSide>(side);
     options.to = git_text_(info[3]);
     options.mergeBase = arg_true_(info[4]);
     options.untracked = arg_true_(info[5]);

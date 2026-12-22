@@ -919,12 +919,13 @@ whose stat does not show them unchanged, as git's does. Two commits cost what th
 const branch = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
 const changed = branch?.toString().split("\0").slice(0, -1);
 const staged = await repository.diff({ to: { index: true }, format: "name-status", renames: true });
+const unstaged = await repository.diff({ from: { index: true }, format: "name-only" });
 const between = await repository.diff({ from: "v1", to: "v2", folders: ["packages/a"] });
 ```
 
 | Option      | Default       | Meaning                                                                                                                                              |
 | ----------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from`      | `"HEAD"`      | the old side, a revision                                                                                                                             |
+| `from`      | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                |
 | `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                 |
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
 | `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                                                       |
@@ -971,6 +972,10 @@ git -c core.quotePath=false -c diff.suppressBlankEmpty=false diff -p --full-inde
 ```
 
 A binary file is one line, `Binary files a/<name> and b/<name> differ`: start git with `--binary` where one is found.
+From the index an unmerged file is a `U`, then the change of your side of it, where there is one, with the patch of
+`git diff --ours`: the combined one (`diff --cc`) git shows unasked is not given. With `renames` the answer is `null` where
+a deleted file pairs with an unmerged one.
+
 `"patch"` is `null`, beside where the formats that count lines are, where git looks for the heading of a hunk by an
 expression, which is not covered yet: in a file edited past its first lines whose `diff` attribute names a language git
 knows (`*.py diff=python`), or whose driver has a `diff.<driver>.xfuncname` or `funcname`. Files added or deleted, and
@@ -995,7 +1000,7 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 
 | Field                  | Meaning                                                                                                         |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, against the index, `U` (unmerged)              |
+| `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, with the index a side, `U` (unmerged)          |
 | `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                             |
 | `oldMode`, `newMode`   | git's modes (`0o100644`), 0 for no file, `0o160000` for a submodule                                             |
 | `binary`               | git shows no lines of it                                                                                        |

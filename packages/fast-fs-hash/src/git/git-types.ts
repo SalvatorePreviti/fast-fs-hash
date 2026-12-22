@@ -267,9 +267,11 @@ export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "r
 
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {
-  /** The old side: a revision, a commit's, a tag's or a tree's. Default `"HEAD"`; where that has no commit yet,
-   *  `to: { index: true }` without `mergeBase` lists all the index holds as added, and other sides have no answer. */
-  from?: string | undefined;
+  /** The old side: a revision, a commit's, a tag's or a tree's, or `{ index: true }`: the index against the work tree,
+   *  as `git diff` with no revision, which takes no `to` and no `mergeBase`. Default `"HEAD"`; where that has no
+   *  commit yet, `to: { index: true }` without `mergeBase` lists all the index holds as added, and any other side has
+   *  no answer. */
+  from?: string | { readonly index: true } | undefined;
   /** `--merge-base`: the old side is the best common ancestor of `from` and of `to`, or `HEAD` where `to` is no
    *  revision. Default `false`. */
   mergeBase?: boolean | undefined;
@@ -277,7 +279,8 @@ export interface GitDiffOptions {
    *  work tree. */
   to?: string | { readonly index: true } | undefined;
   /** In the work tree: the files git neither tracks nor ignores are added ones, as after `git add --intent-to-add` of
-   *  them. Default `false`. */
+   *  them; from the index, then, no file is deleted whose name is now a folder's of theirs, or below one of theirs.
+   *  Default `false`. */
   untracked?: boolean | undefined;
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;
@@ -332,8 +335,9 @@ export interface GitDiffHunk extends GitLineRange {
 
 /** A changed file. */
 export interface GitDiffFile {
-  /** Added, deleted, modified, renamed, of another kind (`T`: a file made a link), or unmerged, against the index
-   *  alone. `C`, a copy, is git's: no option here has it looked for. */
+  /** Added, deleted, modified, renamed, of another kind (`T`: a file made a link), or unmerged, against the index or
+   *  from it; from it, our side of the file may follow as a change of its own. `C`, a copy, is git's: no option here
+   *  has it looked for. */
   readonly status: "A" | "C" | "D" | "M" | "R" | "T" | "U";
   /** Its name, a deleted file's last one: from the work tree's top, `/`-separated, never quoted, U+FFFD for a byte that
    *  is no UTF-8. */

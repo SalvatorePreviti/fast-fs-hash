@@ -388,9 +388,22 @@ function diffFormat(options: GitDiffOptions | undefined): number {
 const NATIVE_WORK_TREE = 0;
 const NATIVE_INDEX = 1;
 const NATIVE_REVISION = 2;
+const NATIVE_INDEX_AND_WORK_TREE = 3;
 
-/** The new side of a diff by its native number. */
-function diffSide(method: DiffMethod, to: GitDiffOptions["to"] | null): number {
+/** The sides of a diff by their native number. */
+function diffSide(method: DiffMethod, { from, to, mergeBase }: GitDiffRecordsOptions): number {
+  if (typeof from === "object" && from !== null) {
+    if (from.index !== true) {
+      throw new TypeError(`${method}: from must be a revision or { index: true }`);
+    }
+    if ((to ?? undefined) !== undefined || mergeBase) {
+      throw new TypeError(`${method}: from { index: true } takes no to and no mergeBase`);
+    }
+    return NATIVE_INDEX_AND_WORK_TREE;
+  }
+  if (typeof (from ?? "") !== "string") {
+    throw new TypeError(`${method}: from must be a revision or { index: true }`);
+  }
   if (typeof to === "string") {
     return NATIVE_REVISION;
   }
@@ -922,7 +935,8 @@ export class GitRepository {
    * The files that differ between a tree and the work tree, the index or another tree, byte for byte as `git diff`
    * prints them at the top, in git's order: `diff.orderFile`'s, else their names'; empty when nothing differs:
    * `git diff --raw --no-abbrev -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=untracked`, then
-   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees; `--numstat`,
+   * `<from>` for the work tree, `--cached <from>` for the index, `<from> <to>` for two trees, and nothing for
+   * `from: { index: true }`, the index against the work tree; `--numstat`,
    * `--raw --numstat` or, for `"hunks"`, `--name-status` and the hunks' headers of `-p -U0 --inter-hunk-context=0` in
    * place of `--raw` for the formats that count lines. Git's `diff.*` config is not read, but `diff.orderFile`, whose
    * patterns order the changes as git's, against the work tree `diff.autoRefreshIndex`, `diff.<driver>.binary` and, by
@@ -944,7 +958,9 @@ export class GitRepository {
    *
    * Against the work tree `"raw"` has zeros for an id git has not worked out: that of a file whose stat is not the
    * index's, but for an added one where `renames` had git look for what it was renamed from. An unmerged file is the
-   * one on disk; a submodule is changed by another commit checked out, or by changes in it but for untracked files.
+   * one on disk; from the index it is a `U`, then the change of our side of it, where there is one, whose hunks and
+   * patch are those of `git diff --ours`: the combined patch (`diff --cc`) git shows unasked is not given. A
+   * submodule is changed by another commit checked out, or by changes in it but for untracked files.
    *
    * `null` also where
    * - a revision is none {@link resolve} tells, or leads to no tree;
@@ -990,7 +1006,8 @@ export class GitRepository {
    *   of those whose stat is not the index's, one of the mode `from` has it in; with `renames`, an added one where
    *   another is deleted; and, counting lines, each one listed;
    * - a file changes at each of three reads of it. A tracked one in a folder the user may not enter is deleted, as
-   *   git diff has it;
+   *   git diff has it, or from the index not listed;
+   * - from the index with `renames`, a deleted file is told as renamed to an unmerged one;
    * - counting lines: a file listed is so converted, or a FIFO is listed;
    * - for `"patch"`: a filter makes a text of an empty file, which git shows empty beside that text's id, or its
    *   program gave up on a file after it had filtered one listed, whose id git may show as it is;
@@ -1002,10 +1019,12 @@ export class GitRepository {
    * const list = await repository.diff({ from: "main", mergeBase: true, untracked: true, format: "name-only" });
    * const changed = list?.toString().split("\0").slice(0, -1);
    * const staged = await repository.diff({ to: { index: true } });
+   * const unstaged = await repository.diff({ from: { index: true } });
    * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
    * ```
-   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, `context` no number, `folders` or `pathspecs` no array of strings, or both are given.
+   * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
+   *  `{ index: true }` or null, `from` is the index beside a `to` or `mergeBase`, `context` is no number, `folders` or
+   *  `pathspecs` is no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1042,8 +1061,9 @@ export class GitRepository {
    * const whole = await repository.diffRecords({ from: "main", text: true });
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
-   * @throws TypeError when a letter of `filter` is none git knows, `from` is no string, `to` neither one,
-   *  `{ index: true }` nor null, `context` no number, `folders` or `pathspecs` no array of strings, or both are given.
+   * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
+   *  null, `from` is the index beside a `to` or `mergeBase`, `context` is no number, `folders` or `pathspecs` is no
+   *  array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1285,17 +1305,14 @@ export class GitRepository {
     const from = options?.from;
     const to = options?.to;
     const mergeBase = options?.mergeBase ?? false;
-    if (typeof (from ?? "") !== "string") {
-      throw new TypeError(`${method}: from must be a string`);
-    }
-    const side = diffSide(method, to);
+    const side = diffSide(method, options ?? {});
     const filter = diffFilter(method, options?.filter ?? "");
     const revision = typeof to === "string" ? to : undefined;
     const untracked = options?.untracked ?? false;
     const renames = options?.renames ?? false;
     const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf(method, options, "context") ?? 3)));
     return [
-      from ?? undefined,
+      typeof from === "string" ? from : undefined,
       side,
       revision,
       mergeBase,

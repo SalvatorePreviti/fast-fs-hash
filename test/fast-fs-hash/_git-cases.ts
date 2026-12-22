@@ -928,13 +928,21 @@ export function diffArgs(options: GitDiffOptions, flags = FLAGS[options.format ?
     args.push(...(renames ? ["-M", "-l0"] : ["--no-renames"]));
   }
   args.push(...(mergeBase ? ["--merge-base"] : []));
+  if (typeof from === "object") {
+    args.push("--ours"); // else a patch of an unmerged file is a combined one
+  }
   if (filter !== undefined) {
     args.push(`--diff-filter=${filter}`);
   }
   if (typeof to === "object") {
     args.push("--cached");
   }
-  return args.concat(from, typeof to === "string" ? to : [], "--", pathspecs ?? literals(folders).slice(1));
+  return args.concat(
+    typeof from === "string" ? from : [],
+    typeof to === "string" ? to : [],
+    "--",
+    pathspecs ?? literals(folders).slice(1),
+  );
 }
 
 /** What git diff prints in `format`, from what it prints of --raw, of --numstat where a count is asked for, and of a

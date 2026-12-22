@@ -263,6 +263,7 @@ describe.skipIf(process.platform === "win32")("random states past a low core.big
         [{ from: first }, [first], plain],
         [{ to: { index: true } }, ["--cached", "HEAD"], plain],
         [{ from: first, to: { index: true } }, ["--cached", first], plain],
+        [{ from: { index: true } }, [], plain],
       ];
       if (second !== null) {
         sides.push([{ from: first, to: second }, [first, second], plain]);
