@@ -126,6 +126,7 @@ const GIT_DIFF_FORMATS: readonly GitDiffFormat[] = [
   "numstat",
   "raw-numstat",
   "hunks",
+  "patch",
 ];
 
 /** GitUntrackedMode by the native code. */
@@ -241,11 +242,15 @@ function askedPath(path: string): string {
   return asksFolder ? `${toAbsPosix(path)}/` : toAbsPosix(path);
 }
 
-/** `options.maxParents` or `options.before`: a wrong type would silently stand for a limit of 0, or for none. */
-function numberOf(options: GitLogOptions | undefined, key: "maxParents" | "before"): number | undefined {
+/** `options[key]` of a `method`'s: a wrong type would silently stand for 0, or for the default. */
+function numberOf<Key extends string>(
+  method: string,
+  options: { readonly [K in Key]?: number | undefined } | undefined,
+  key: Key,
+): number | undefined {
   const given = options?.[key] ?? undefined;
   if (given !== undefined && (typeof given !== "number" || Number.isNaN(given))) {
-    throw new TypeError(`log: ${key} must be a number`);
+    throw new TypeError(`${method}: ${key} must be a number`);
   }
   return given;
 }
@@ -1212,7 +1217,20 @@ export class GitRepository {
     const revision = typeof to === "string" ? to : undefined;
     const untracked = options?.untracked ?? false;
     const renames = options?.renames ?? false;
-    return [from ?? undefined, side, revision, mergeBase, untracked, format, filter, renames, folders, pathspecs];
+    const context = Math.min(0x7fffffff, Math.max(0, Math.trunc(numberOf("diff", options, "context") ?? 3)));
+    return [
+      from ?? undefined,
+      side,
+      revision,
+      mergeBase,
+      untracked,
+      format,
+      filter,
+      renames,
+      folders,
+      pathspecs,
+      context,
+    ];
   }
 
   #shortIdArgs(revision: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
@@ -1236,8 +1254,8 @@ export class GitRepository {
 
   #logArgs(options: GitLogOptions | undefined): NativeGitLog {
     refusePath(options, "from");
-    const maxParents = Math.trunc(numberOf(options, "maxParents") ?? -1);
-    const before = numberOf(options, "before");
+    const maxParents = Math.trunc(numberOf("log", options, "maxParents") ?? -1);
+    const before = numberOf("log", options, "before");
     const limit = options?.limit === undefined ? -1 : Math.trunc(options.limit) || 0;
     return [
       this.#native,

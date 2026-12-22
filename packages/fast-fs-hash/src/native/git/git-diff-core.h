@@ -16,6 +16,7 @@
 #include "git/git-history-core.h"
 #include "git/git-lines-core.h"
 #include "git/git-objects-core.h"
+#include "git/git-patch-core.h"
 #include "git/git-pathspec-core.h"
 #include "git/git-refs-core.h"
 #include "git/git-rename-core.h"
@@ -51,9 +52,13 @@ namespace fast_fs_hash {
   inline constexpr uint8_t GIT_DIFF_NUMSTAT = 3;
   inline constexpr uint8_t GIT_DIFF_RAW_NUMSTAT = 4;  // the raw lines, then the numstat ones
   inline constexpr uint8_t GIT_DIFF_HUNKS = 5;  // each name-status record, then the -U0 headers of its hunks
+  inline constexpr uint8_t GIT_DIFF_PATCH = 6;  // git diff -p's text
 
   /** Whether `format` counts lines. */
   inline constexpr bool git_diff_counts_(uint8_t format) noexcept { return format >= GIT_DIFF_NUMSTAT; }
+
+  /** Whether `format` shows which lines, by the rules of git diff -p. */
+  inline constexpr bool git_diff_shows_(uint8_t format) noexcept { return format >= GIT_DIFF_HUNKS; }
 
   /** How git -p shows a submodule (diff.submodule): its hunk, its commits, or the diff inside it. */
   enum class GitDiffSubmodule : uint8_t { SHORT, LOG, DIFF };
@@ -83,6 +88,7 @@ namespace fast_fs_hash {
     bool mergeBase = false;  // of `from` and `to`, or HEAD, in place of `from`
     bool untracked = false;  // in the WORK_TREE: the files git neither tracks nor ignores are added ones
     uint8_t format = GIT_DIFF_RAW;
+    uint32_t context = 0;  // a patch's lines around a change
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
     GitDetect detect = GitDetect::NONE;
     uint32_t renameLimit = 0;  // git's -l, 0 for none
@@ -193,15 +199,6 @@ namespace fast_fs_hash {
 
   inline char git_diff_status_(uint32_t fromMode, uint32_t toMode) noexcept {
     return fromMode == 0 ? 'A' : toMode == 0 ? 'D' : ((fromMode ^ toMode) & 0170000U) != 0 ? 'T' : 'M';
-  }
-
-  /** A hunk side as git heads it: the count left out where it is 1. */
-  inline void git_diff_range_(std::string & out, uint32_t start, uint32_t count) {
-    out += std::to_string(start);
-    if (count != 1) {
-      out += ',';
-      out += std::to_string(count);
-    }
   }
 
   /** What git_diff_read_own_ came to. */
@@ -355,18 +352,30 @@ namespace fast_fs_hash {
     bool listed_ = false;  // the filter listed one
   };
 
+  /** The values of `diff` that name a language git finds a hunk's heading for by an expression of its own, in order. */
+  inline constexpr std::string_view GIT_DIFF_LANGUAGES[] = {
+    "ada",    "bash",   "bibtex", "cpp",  "csharp", "css",      "dts",    "elixir", "fortran", "fountain",
+    "golang", "html",   "ini",    "java", "kotlin", "markdown", "matlab", "objc",   "pascal",  "perl",
+    "php",    "python", "r",      "ruby", "rust",   "scheme",   "swift",  "tex",
+  };
+
   /** What the attribute `diff` makes of each name's content where it is a regular file (git loads no driver for
-   *  another: its callers take the content alone there); `otherAlgorithm`, where given, each name's flag: its driver
-   *  may set diff.<name>.algorithm other than git's default, or the attribute cannot be told. */
+   *  another: its callers take the content alone there). Flags of each name, where given, set too where the attribute
+   *  cannot be told: `otherAlgorithm`, its driver may set one but git's default; `driven`, or an expression that finds
+   *  the headings of hunks. */
   inline std::vector<GitRenames::Content> git_diff_contents_(
     GitRepository & repository,
     GitRepositoryObjects & objects,
     const GitDiffOptions & options,
     const std::vector<std::string> & names,
-    std::vector<bool> * otherAlgorithm = nullptr
+    std::vector<bool> * otherAlgorithm = nullptr,
+    std::vector<bool> * driven = nullptr
   ) {
     using Content = GitRenames::Content;
     std::vector<Content> out(names.size(), Content::UNKNOWN);
+    if (driven != nullptr) {
+      driven->assign(names.size(), true);
+    }
     if (otherAlgorithm != nullptr) {
       otherAlgorithm->assign(names.size(), true);
     }
@@ -386,6 +395,7 @@ namespace fast_fs_hash {
       Content binary = Content::AUTO;
       bool told = false;  // binary is set: a system config read before cannot change it
       bool otherAlgorithm = false;
+      bool heads = false;  // funcname or xfuncname is set
     };
     std::unordered_map<std::string_view, Driver> drivers;
     for (const auto & [key, value] : settings->entries.list) {
@@ -407,8 +417,12 @@ namespace fast_fs_hash {
       } else if (name == "algorithm") {
         drivers[rest.substr(0, dot)].otherAlgorithm =
           !value.has_value() || !(git_config_is_word_(text, "myers") || git_config_is_word_(text, "default"));
+      } else if (driven != nullptr && (name == "funcname" || name == "xfuncname")) {
+        drivers[rest.substr(0, dot)].heads = true;
       }
     }
+    const auto fallback = drivers.find("default");  // the driver of a file that no other one describes
+    const bool allDriven = fallback != drivers.end() && fallback->second.heads;
     const std::string top = tree ? git_diff_folder_(*settings, options.side, options.status) : std::string();
     GitIndexObjects copies(objects);
     const auto inIndex = [&](const std::string & name, std::string & text) {
@@ -437,13 +451,23 @@ namespace fast_fs_hash {
           (*otherAlgorithm)[i] =
             out[i] == Content::UNKNOWN || (driver != drivers.end() && driver->second.otherAlgorithm);
         }
+        if (driven != nullptr) {
+          (*driven)[i] = allDriven || (driver != drivers.end() && driver->second.heads) ||
+            std::ranges::binary_search(GIT_DIFF_LANGUAGES, state);
+        }
       }
     }
     return out;
   }
 
-  /** The lines each change written adds and removes, into its record, as git diff --numstat counts them; or, with
-   *  `hunks`, the hunks of git diff -p -U0, the records' counts then -U0's. */
+  /** What a format that shows lines has of each record. */
+  struct GitDiffShown {
+    std::vector<std::vector<GitHunk>> hunks;  // of the hunks format
+    std::vector<std::vector<GitPatchText>> patch;  // of the patch format, one after the other
+  };
+
+  /** The lines each change written adds and removes, into its record, as git diff --numstat counts them; or, for a
+   *  format that shows them, its hunks, the records' counts then -U0's, or its patch, as git diff -p has them. */
   class GitDiffCounts : NonCopyable {
    public:
     /** A change to count, or (NONE) the first task: all of them. */
@@ -451,7 +475,7 @@ namespace fast_fs_hash {
       uint32_t item = GitDiffRecord::NONE;
     };
 
-    /** `disk`: GitRenames'; `hunks`, where given, each record's, one per record. */
+    /** `disk`: GitRenames'; `shown`: room for each record in what the format has. */
     GitDiffCounts(
       GitRepository & repository,
       GitRepositoryObjects & objects,
@@ -459,7 +483,7 @@ namespace fast_fs_hash {
       const GitDiffConfig & config,
       GitDiffRecords & changes,
       const GitRenames::DiskReader & disk,
-      std::vector<std::vector<GitHunk>> * hunks
+      GitDiffShown & shown
     ) :
       repository_(repository),
       objects_(objects),
@@ -467,7 +491,9 @@ namespace fast_fs_hash {
       config_(config),
       changes_(changes),
       disk_(disk),
-      hunks_(hunks) {}
+      shown_(shown),
+      shows_(git_diff_shows_(options.format)),
+      patch_(options.format == GIT_DIFF_PATCH) {}
 
     /** False where only git can tell: then some records may be counted, others not. */
     bool run(ThreadPool * pool) {
@@ -494,10 +520,10 @@ namespace fast_fs_hash {
           })) {
         return false;
       }
-      if (!config.countsDefault || (this->hunks_ != nullptr && !config.indentHeuristic)) {
+      if (!config.countsDefault || (this->shows_ && !config.indentHeuristic)) {
         return false;
       }
-      if (this->hunks_ != nullptr && config.submodule == GitDiffSubmodule::DIFF) {
+      if (this->shows_ && !this->patch_ && config.submodule == GitDiffSubmodule::DIFF) {
         for (const Item & item : this->items_) {
           if (gitlink_(records[item.record], false) || gitlink_(records[item.record], true)) {
             return false;  // git -p shows the diff inside it
@@ -510,7 +536,14 @@ namespace fast_fs_hash {
         names.emplace_back(this->changes_.nameOf(record));
       }
       std::vector<bool> otherAlgorithm;
-      this->contents_ = git_diff_contents_(this->repository_, this->objects_, this->options_, names, &otherAlgorithm);
+      this->contents_ = git_diff_contents_(
+        this->repository_,
+        this->objects_,
+        this->options_,
+        names,
+        &otherAlgorithm,
+        this->patch_ ? &this->driven_ : nullptr
+      );
       for (const uint32_t i : written) {
         // git takes the algorithm of the old path's driver, then keeps it for every file counted after
         const uint32_t source = records[i].source;
@@ -559,6 +592,7 @@ namespace fast_fs_hash {
    private:
     using Content = GitRenames::Content;
     using Crew = WalkCrew<GitDiffCounts, Task, 5>;
+    static constexpr std::string_view SUBMODULE = "Subproject commit ";  // git's text of one, before the id
 
     struct Item {
       uint32_t record;
@@ -664,7 +698,7 @@ namespace fast_fs_hash {
         return true;
       }
       if (gitlink_(record, to) && !(to && record.disk)) {
-        line = "Subproject commit ";
+        line = SUBMODULE;
         git_append_hex_(line, to ? record.to : record.from, this->objects_.oidSize);
         line += '\n';
         text = line;
@@ -758,9 +792,9 @@ namespace fast_fs_hash {
       ) {
         return false;
       }
-      // git -U0 shows a file that became another kind deleted, and the new one added, each alone; else it judges the
+      // git -p shows a file that became another kind deleted, and the new one added, each alone; else it judges the
       // new side only where the old one is not binary
-      const bool apart = this->hunks_ != nullptr && record.status == 'T';
+      const bool apart = this->shows_ && record.status == 'T';
       const auto binary = [](Judged judged, Content content, std::string_view text) {
         return judged == Judged::BINARY || (content == Content::AUTO && GitLineDiff::isBinary(text, {}));
       };
@@ -776,7 +810,7 @@ namespace fast_fs_hash {
         return false;
       }
       const bool inside = gitlink_(record, true) && gitlink_(record, false) && from == to;  // a submodule's changes
-      if (inside && record.disk && this->hunks_ == nullptr) {
+      if (inside && record.disk && !this->shows_) {
         record.alike = true;  // checked out at the old commit: git --numstat leaves it out, dirty or not
         return true;
       }
@@ -788,24 +822,30 @@ namespace fast_fs_hash {
       const bool toBinary = toJudgedToo && (toStart || binary(toJudged, toContent, to));
       record.binary = fromBinary || toBinary;
       // the sides git -p heads no hunk of: binary, or a submodule whose commits it lists
-      const bool commits = this->hunks_ != nullptr && this->config_.submodule == GitDiffSubmodule::LOG;
+      const bool commits = this->shows_ && this->config_.submodule == GitDiffSubmodule::LOG;
       const bool fromHeadless = fromBinary || (commits && gitlink_(record, false));
       const bool toHeadless = toBinary || (commits && gitlink_(record, true));
       // git --numstat takes one id for one content, replaced or not, but reads a file on disk
-      const bool same = this->hunks_ == nullptr && !record.unnamed && !record.disk && record.fromMode != 0 &&
+      const bool same = !this->shows_ && !record.unnamed && !record.disk && record.fromMode != 0 &&
         record.toMode != 0 && std::memcmp(record.from, record.to, this->objects_.oidSize) == 0;
       // git reads a binary pair's sides: --numstat their sizes where it has two ids, -p their bytes where one is no
       // regular file (one judged by its bytes failed before, at the threshold); one it hashes first fails there
       const auto regular = [](uint32_t mode) {
         return (mode & 0170000U) == 0100000U;
       };
-      const bool sized = this->hunks_ == nullptr ? !same : !regular(record.fromMode) || !regular(record.toMode);
+      const bool sized = !this->shows_ ? !same : !regular(record.fromMode) || !regular(record.toMode);
       if (record.binary && sized && (this->unhashable_(record, false) || this->unhashable_(record, true))) {
         return false;
       }
+      if (this->patch_) {
+        const bool told = this->print_(item.record, thread, from, to, fromBinary, toBinary);
+        item.from = GitSizedObject();
+        item.to = GitSizedObject();
+        return told;
+      }
       GitLineDiff & lines = this->lines_[thread];
       if (apart) {
-        std::vector<GitHunk> & hunks = (*this->hunks_)[item.record];
+        std::vector<GitHunk> & hunks = this->shown_.hunks[item.record];
         for (const bool added : {false, true}) {
           if (!(added ? toHeadless : fromHeadless)) {
             if (!lines.run(added ? std::string_view() : from, added ? to : std::string_view(), GitLinesFor::HUNKS)) {
@@ -815,14 +855,11 @@ namespace fast_fs_hash {
           }
         }
       } else {
-        if (
-          !record.binary && !same &&
-          !lines.run(from, to, this->hunks_ != nullptr ? GitLinesFor::HUNKS : GitLinesFor::COUNTS)
-        ) {
+        if (!record.binary && !same && !lines.run(from, to, this->shows_ ? GitLinesFor::HUNKS : GitLinesFor::COUNTS)) {
           return false;
         }
-        if (this->hunks_ != nullptr && !fromHeadless && !toHeadless) {
-          (*this->hunks_)[item.record] = lines.hunks;
+        if (this->shows_ && !fromHeadless && !toHeadless) {
+          this->shown_.hunks[item.record] = lines.hunks;
         }
       }
       record.alike = !record.binary && !same && record.status == 'M' && record.fromMode == record.toMode &&
@@ -834,6 +871,49 @@ namespace fast_fs_hash {
       return true;
     }
 
+    /** The patch of the record `at`, of the texts `from` and `to`, each submodule's commit in it whatever
+     *  diff.submodule says. */
+    bool print_(uint32_t at, int thread, std::string_view from, std::string_view to, bool fromBinary, bool toBinary) {
+      const GitDiffRecord & record = this->changes_.list[at];
+      const size_t oidSize = this->objects_.oidSize;
+      const uint32_t source = record.source == GitDiffRecord::NONE ? at : record.source;
+      GitPatchSide old{
+        .name = this->changes_.nameOf(this->changes_.list[source]), .mode = record.fromMode, .text = from
+      };
+      GitPatchSide now{.name = this->changes_.nameOf(record), .mode = record.toMode, .text = to};
+      git_append_hex_(old.id, record.from, oidSize);
+      if (gitlink_(record, true) && record.disk) {
+        now.id = to.substr(SUBMODULE.size(), oidSize * 2);  // the commit checked out: record.to is what --raw shows
+      } else {
+        git_append_hex_(now.id, record.to, oidSize);
+      }
+      const auto driven = [&](uint32_t of, uint32_t mode) {
+        return (mode & 0170000U) == 0100000U && this->driven_[of];
+      };
+      const bool heads = driven(source, record.fromMode) || driven(at, record.toMode);
+      const auto print = [&](const GitPatchSide & a, const GitPatchSide & b, bool binary) {
+        return this->printers_[thread].print(
+          a,
+          b,
+          record.score * 100 / GIT_SCORE_MAX,
+          binary,
+          this->lines_[thread],
+          this->options_.context,
+          heads,
+          this->shown_.patch[at].emplace_back()
+        );
+      };
+      // An empty file is alike no file, though an attribute calls it binary
+      const bool apart = record.status == 'T';
+      const bool oldBinary = fromBinary && !((apart || now.mode == 0) && git_is_empty_blob_(record.from, oidSize));
+      const bool nowBinary = toBinary && !((apart || old.mode == 0) && git_is_empty_blob_(record.to, oidSize));
+      if (!apart) {
+        return print(old, now, oldBinary || nowBinary);
+      }
+      const GitPatchSide none{.name = now.name, .id = std::string(oidSize * 2, '0')};
+      return print(old, none, oldBinary) && print(none, now, nowBinary);
+    }
+
     uint64_t held_ = 0;  // the sizes of the bytes items keep, weigh_'s
     GitRepository & repository_;
     GitRepositoryObjects & objects_;
@@ -841,7 +921,10 @@ namespace fast_fs_hash {
     const GitDiffConfig & config_;
     GitDiffRecords & changes_;
     const GitRenames::DiskReader & disk_;
-    std::vector<std::vector<GitHunk>> * hunks_;
+    GitDiffShown & shown_;
+    const bool shows_;  // git_diff_shows_ the format
+    const bool patch_;  // the format is the patch
+    std::vector<bool> driven_;  // for a patch, of each record's name: git_diff_contents_'
     std::vector<Item> items_;
     std::vector<Content> contents_;  // of each record's name
     std::mutex store_;  // the object store's reads, one at a time
@@ -849,6 +932,7 @@ namespace fast_fs_hash {
     std::shared_ptr<GitPackBases> bases_;  // of packs_
     std::array<std::optional<GitObjectReader>, Crew::THREADS> readers_;  // a thread's
     std::array<GitLineDiff, Crew::THREADS> lines_;  // a thread's
+    std::array<GitPatchPrinter, Crew::THREADS> printers_;  // a thread's
     Crew * crew_ = nullptr;
     GitDamage * const damage_ = git_damage_;  // the call's, from the thread that made it
     std::atomic<bool> failed_{false};
@@ -1063,6 +1147,42 @@ namespace fast_fs_hash {
          .run());
   }
 
+  /** The `patch` of the changes `listed` into `out`, in that order, each piece freed once it is there: room reserved
+   *  takes memory only where it is written, so they are not held twice. False past the longest string, shorter than
+   *  the longest Buffer, and where there is no memory. */
+  inline bool git_diff_join_(
+    const GitDiffRecords & changes,
+    std::span<const uint32_t> listed,
+    std::vector<std::vector<GitPatchText>> & patch,
+    std::string & out
+  ) {
+    static constexpr std::string_view UNMERGED = "* Unmerged path ";
+    uint64_t size = 0;
+    for (const uint32_t i : listed) {
+      size += changes.list[i].status == 'U' ? UNMERGED.size() + changes.list[i].nameSize + 1 : 0;
+      for (const GitPatchText & text : patch[i]) {
+        size += text.size;
+      }
+    }
+    // Asked of malloc first, which tells that there is no room where a string ends the process
+    if (size >= out.max_size() || !git_new_bytes_(static_cast<size_t>(size))) {
+      return false;
+    }
+    out.reserve(static_cast<size_t>(size));
+    for (const uint32_t i : listed) {
+      if (changes.list[i].status == 'U') {
+        out.append(UNMERGED).append(changes.nameOf(changes.list[i])).append("\n");  // never quoted
+      }
+      for (GitPatchText & text : patch[i]) {
+        if (text.size != 0) {
+          out.append(reinterpret_cast<const char *>(text.bytes.get()), text.size);
+        }
+        text = GitPatchText();
+      }
+    }
+    return true;
+  }
+
   /** Reads the files of changes, in git's order of writing them, before their lines are counted; false where only git
    *  can tell. */
   using GitDiffCounted = std::function<bool(std::span<const uint32_t>)>;
@@ -1108,13 +1228,18 @@ namespace fast_fs_hash {
         return ranks[i];
       });
     }
-    std::vector<std::vector<GitHunk>> hunks(options.format == GIT_DIFF_HUNKS ? changes.list.size() : 0);
+    GitDiffShown shown;
+    shown.hunks.resize(options.format == GIT_DIFF_HUNKS ? changes.list.size() : 0);
+    shown.patch.resize(options.format == GIT_DIFF_PATCH ? changes.list.size() : 0);
     if (
       git_diff_counts_(options.format) &&
       ((!paired && !git_diff_own_(repository, objects, options, changes)) || (counted && !counted(listed)) ||
-       !GitDiffCounts(repository, objects, options, config, changes, disk, hunks.empty() ? nullptr : &hunks).run(pool))
+       !GitDiffCounts(repository, objects, options, config, changes, disk, shown).run(pool))
     ) {
       return false;
+    }
+    if (options.format == GIT_DIFF_PATCH) {
+      return git_diff_join_(changes, listed, shown.patch, out);
     }
     GitDiffWriter writer(options, objects.oidSize, out);
     const auto pass = [&](uint8_t format) {
@@ -1123,7 +1248,11 @@ namespace fast_fs_hash {
         const bool renamed = record.source != GitDiffRecord::NONE;
         const std::string_view source = renamed ? changes.nameOf(changes.list[record.source]) : std::string_view();
         writer.write(
-          record, changes.nameOf(record), source, format, hunks.empty() ? std::span<const GitHunk>() : hunks[i]
+          record,
+          changes.nameOf(record),
+          source,
+          format,
+          shown.hunks.empty() ? std::span<const GitHunk>() : shown.hunks[i]
         );
       }
     };

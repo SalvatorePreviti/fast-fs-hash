@@ -328,7 +328,7 @@ namespace fast_fs_hash {
     options.pathspecs = git_texts_(info[4]);
   }
 
-  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs) */
+  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs, context) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options, GitFolderNames & names) {
     options.from = git_text_(info[1]);
     options.fromEmpty = info[1].IsString() && options.from.empty();
@@ -341,6 +341,7 @@ namespace fast_fs_hash {
     options.detect = arg_true_(info[8]) ? GitDetect::RENAMES : GitDetect::NONE;
     names = git_folder_names_(info[9], false);
     options.pathspecs = git_texts_(info[10]);
+    options.context = git_number_(info[11]);
   }
 
   /** (handle, revision, length) */

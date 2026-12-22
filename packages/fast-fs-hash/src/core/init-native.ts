@@ -209,6 +209,8 @@ export type NativeGitDiffArgs = [
   folders: readonly string[] | undefined,
   /** As {@link NativeGitChangesArgs}'. */
   pathspecs: readonly string[] | undefined,
+  /** 0 to 2^31 - 1. */
+  context: number,
 ];
 
 /** One gitShortId call's. */
