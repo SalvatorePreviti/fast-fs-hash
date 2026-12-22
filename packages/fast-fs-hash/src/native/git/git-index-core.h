@@ -118,7 +118,7 @@ namespace fast_fs_hash {
         const std::scoped_lock lock(this->mutex_);
         kept = this->index_;
       }
-      if (kept != nullptr && git_stamp_(path, false) == kept->stamp) {
+      if (kept != nullptr && kept->stamp.holds(git_stamp_(path, false))) {
         if (kept->path != path) [[unlikely]] {
           // Read by a caller naming it otherwise: a damage report names it as this one does
           git_spelled_(std::make_shared<const GitSpelling>(GitSpelling{.asked = {path}, .real = {kept->path}}));

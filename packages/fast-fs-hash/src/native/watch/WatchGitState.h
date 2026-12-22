@@ -51,7 +51,7 @@ namespace fast_fs_hash {
     uint8_t refreshHead() {
       uint8_t moved = 0;
       const GitFileStamp headStamp = git_stamp_(this->gitDir + "/HEAD", false);
-      const bool headRead = headStamp != this->headStamp;
+      const bool headRead = !this->headStamp.holds(headStamp);
       if (headRead) {
         this->headStamp = headStamp;
         std::string text;
@@ -84,7 +84,8 @@ namespace fast_fs_hash {
         }
       }
       if (
-        headRead || refStamp != this->refStamp || packedStamp != this->packedStamp || tableStamp != this->tableStamp
+        headRead || !this->refStamp.holds(refStamp) || !this->packedStamp.holds(packedStamp) ||
+        !this->tableStamp.holds(tableStamp)
       ) {
         this->refStamp = refStamp;
         this->packedStamp = packedStamp;
@@ -126,7 +127,7 @@ namespace fast_fs_hash {
       }
       uint8_t moved = 0;
       const GitFileStamp indexStamp = git_stamp_(this->gitDir + "/index", false);
-      if (indexStamp != this->indexStamp) [[unlikely]] {
+      if (!this->indexStamp.holds(indexStamp)) [[unlikely]] {
         this->indexStamp = indexStamp;
         XXH128_hash_t index{};
         if (indexStamp.present && !git_index_digest_(this->gitDir + "/index", this->oidSize, index)) [[unlikely]] {

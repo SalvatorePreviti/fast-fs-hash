@@ -32,6 +32,9 @@
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
+#if defined(__linux__) || defined(__FreeBSD__)
+#  include <ctime>
+#endif
 #ifdef __APPLE__
 #  include <iconv.h>
 #  include <sys/attr.h>
@@ -111,6 +114,9 @@ namespace fast_fs_hash {
     uint64_t size = 0;
     uint64_t ino = 0;
     bool present = false;
+#if defined(__linux__) || defined(__FreeBSD__)
+    bool racy = false;  // changed within the clock tick it was taken in: a later write may leave the same stamp
+#endif
 
     bool folder() const noexcept { return this->size == FOLDER; }
 
@@ -119,6 +125,18 @@ namespace fast_fs_hash {
         this->ino == other.ino;
     }
     bool operator!=(const GitFileStamp & other) const noexcept { return !(*this == other); }
+
+    /** Whether what was read under this stamp, taken before the read, is still the file's, whose stamp is `now`. For
+     *  what is kept, where == tells whether a file moved during one read: a racy stamp never holds, so the next
+     *  question reads again (git's racy rule), at each one while a ctime is ahead of the clock. */
+    bool holds(const GitFileStamp & now) const noexcept {
+#if defined(__linux__) || defined(__FreeBSD__)
+      if (this->racy) [[unlikely]] {
+        return false;
+      }
+#endif
+      return *this == now;
+    }
   };
 
   /** `key` mixed with `stamp`'s fields that GitFileStamp's == compares: a digest no copy of a stamp list needs. */
@@ -158,6 +176,17 @@ namespace fast_fs_hash {
       stamp.ctime = nanoseconds(st.st_ctim);
 #  endif
       stamp.ino = static_cast<uint64_t>(st.st_ino);
+#  if defined(__linux__) || defined(__FreeBSD__)
+      // The kernel's clock for a ctime, by its tick (Linux before 6.13); read after the stat, with no system call
+#    ifdef __linux__
+      constexpr clockid_t ticks = CLOCK_REALTIME_COARSE;
+#    else
+      constexpr clockid_t ticks = CLOCK_REALTIME_FAST;
+#    endif
+      struct timespec tick{};
+      ::clock_gettime(ticks, &tick);
+      stamp.racy = stamp.ctime >= nanoseconds(tick);
+#  endif
     }
     return stamp;
   }
@@ -1109,7 +1138,7 @@ namespace fast_fs_hash {
         this->same_(true, {});
     }
 
-    /** Whether every question has the same answer now, a file as young as its read too, a stamp by its == (a mode
+    /** Whether every question has the same answer now, a file as young as its read too, a stamp by its holds() (a mode
      *  alone changes no rule): for what an event or a later check tells again. `ownSkipped`: a tree's own file
      *  (took(path, true)) taken as the same, its events reporting it. */
     bool same(std::string_view ownSkipped = {}) const { return this->same_(false, ownSkipped); }
@@ -1147,7 +1176,7 @@ namespace fast_fs_hash {
           return true;
         }
         answerNow_(asked.question, asked.path, stamp, text);
-        return stamp == asked.stamp && (!ctime || stamp.ctime == asked.stamp.ctime) && text == asked.text;
+        return asked.stamp.holds(stamp) && (!ctime || stamp.ctime == asked.stamp.ctime) && text == asked.text;
       });
     }
 

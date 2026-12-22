@@ -503,12 +503,13 @@ namespace fast_fs_hash {
         } else if (check.kind == Kind::FILES) {
           same = check.files->reads.same(check.skip);
         } else if (check.kind == Kind::EXCLUDES) {
-          same = git_stamp_(check.path, false) == check.was;
+          same = check.was.holds(git_stamp_(check.path, false));
         } else if (check.kind == Kind::REAL) {
           same = GitWorkTree::realOf(check.folder) == check.path;
         } else {
-          same = (check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path) : git_stamp_(check.path, false)) ==
-            check.was;
+          same = check.was.holds(
+            check.was.size == GitFileStamp::STAT ? git_stat_stamp_(check.path) : git_stamp_(check.path, false)
+          );
         }
         if (!same) [[unlikely]] {
           changed.push_back(&check);

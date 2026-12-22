@@ -191,7 +191,7 @@ namespace fast_fs_hash {
      *  read again is then of the stamp of what was opened, which may have replaced the one stamped. */
     bool refresh(const GitFileStamp & stamp) {
       this->refreshed_ = true;
-      if (stamp != this->stamp_) {
+      if (!this->stamp_.holds(stamp)) {
         this->stamp_ = stamp;
         this->loaded_ = this->load_();
       }

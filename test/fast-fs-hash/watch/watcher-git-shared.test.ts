@@ -121,7 +121,8 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     const w = await watching({ paths: [dir] });
     put(join(dir, name), "*.two\n# changed\n");
     await expect.poll(() => repository.isIgnoredSync(asked)).toEqual([false, true]);
-    expect(asked.map((path) => w.isIgnored(path))).toEqual([false, true]);
+    // Its own at that check, which the repository may be ahead of: a file read as it was written is let go of early
+    await expect.poll(() => asked.map((path) => w.isIgnored(path))).toEqual([false, true]);
   });
 
   it.each(WATCH_BACKENDS)(

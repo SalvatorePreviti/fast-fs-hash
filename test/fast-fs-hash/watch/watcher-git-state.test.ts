@@ -1,4 +1,13 @@
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -13,6 +22,9 @@ import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, GIT_ENV, git, gitTemplates } from "./_git-repo";
 
 const TMP_DIR = tmpRoot("watch-git-state");
+/** How often a file is written again as soon as it is read: often enough on Linux, whose clock for a change has a tick
+ *  of 1 to 10 ms before 6.13, for both writes to fall in one. */
+const IN_ONE_TICK = process.platform === "linux" ? 30 : 2;
 
 let dirSeq = 0;
 const watchers: Watcher[] = [];
@@ -125,6 +137,38 @@ describe.each(WATCH_BACKENDS)("Watcher gitState (%s)", (backend) => {
     expect(await s.events()).toEqual(["git ."]);
     writeFileSync(join(dir, ".git", "index"), "still not an index");
     expect(await s.events()).toEqual(["git ."]);
+  });
+
+  it.each<[string, (dir: string) => [string, string, string]]>([
+    ["HEAD", () => ["HEAD", "ref: refs/heads/main\n", "ref: refs/heads/side\n"]],
+    [
+      "HEAD's ref",
+      (dir) => ["refs/heads/main", `${git(dir, "rev-parse", "main")}\n`, `${git(dir, "rev-parse", "side")}\n`],
+    ],
+    [
+      "packed-refs",
+      (dir) => {
+        git(dir, "pack-refs", "--all");
+        const packed = readFileSync(join(dir, ".git/packed-refs"), "latin1");
+        return ["packed-refs", packed, packed.replace(git(dir, "rev-parse", "main"), git(dir, "rev-parse", "side"))];
+      },
+    ],
+  ])("reports %s written again at the same size as soon as it was read", async (_, writes) => {
+    const dir = repo();
+    git(dir, "branch", "side");
+    git(dir, "commit", "-q", "--allow-empty", "-m", "b");
+    const [name, one, other] = writes(dir);
+    const path = join(dir, ".git", name);
+    writeFileSync(path, one);
+    const s = await started(dir, { backend, paths: dir, gitState: true });
+    const told: string[][] = [];
+    for (let i = 0; i < IN_ONE_TICK; i++) {
+      writeFileSync(path, other);
+      told.push(await s.events());
+      writeFileSync(path, one);
+      told.push(await s.events());
+    }
+    expect(told).toEqual(told.map(() => ["git ."]));
   });
 
   const indexKinds: { name: string; init: string[]; index: string }[] = [
