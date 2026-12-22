@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 
-const cases = new GitCases("git-cases-revisions");
+const cases = new GitCases("git-cases-revisions", { logs: true });
 
 afterAll(() => cases.clean());
 
@@ -311,8 +311,11 @@ describe.each(FORMATS)("GitRepository's revisions, %s", (_name, init) => {
   }
 
   it("take a mark of the branch before it, and read on from what it names", async () => {
-    const dir = branches(init, refs).dir;
-    writeFileSync(`${dir}/.git/config`, readFileSync(`${dir}/.git/config`, "utf8") + both);
+    const dir = cases.kept(() => {
+      const dir = branches(init, refs).dir;
+      writeFileSync(`${dir}/.git/config`, readFileSync(`${dir}/.git/config`, "utf8") + both);
+      return dir;
+    });
     const all = (await expectRevisions(dir, [...marked, ...pushed, ...followed])).map((id) => (id === null ? 0 : 1));
     expect(all.join("")).toBe("1111100" + (gitIs(98) ? "1001110" : "1001") + "1110000");
   });
@@ -667,18 +670,21 @@ describe("GitRepository's revisions of one call", () => {
   ].filter((row) => row.runs);
 
   it.each(damaged)("are each told as alone, beside one read from $of that does not read", ({ init, damage }) => {
-    const dir = cases.repo(FILES, ...init);
-    const names = Array.from({ length: 120 }, (_, i) => `z${String(i).padStart(3, "0")}`);
-    const id = cases.git(dir, "rev-parse", "HEAD");
-    if (init.length === 0) {
-      const lines = names.map((name) => `${id} refs/heads/${name}\n`);
-      const head = "# pack-refs with: peeled fully-peeled sorted \n";
-      cases.puts(dir, { ".git/packed-refs": head + lines.join("") }); // no file for each
-    } else {
-      cases.gitIn(dir, names.map((name) => `create refs/heads/${name} HEAD\n`).join(""), "update-ref", "--stdin");
-    }
-    cases.git(dir, "pack-refs", "--all");
-    damage(dir);
+    const { dir, names, id } = cases.kept(() => {
+      const dir = cases.repo(FILES, ...init);
+      const names = Array.from({ length: 120 }, (_, i) => `z${String(i).padStart(3, "0")}`);
+      const id = cases.git(dir, "rev-parse", "HEAD");
+      if (init.length === 0) {
+        const lines = names.map((name) => `${id} refs/heads/${name}\n`);
+        const head = "# pack-refs with: peeled fully-peeled sorted \n";
+        cases.puts(dir, { ".git/packed-refs": head + lines.join("") }); // no file for each
+      } else {
+        cases.gitIn(dir, names.map((name) => `create refs/heads/${name} HEAD\n`).join(""), "update-ref", "--stdin");
+      }
+      cases.git(dir, "pack-refs", "--all");
+      damage(dir);
+      return { dir, names, id };
+    });
     const asked = ["main", ...names, "none", "HEAD", "main:a"];
     const alone = asked.map((name) => cases.repository(dir).resolveSync([name])![0]);
     expect([alone[0], alone.at(-2)]).toEqual([id, id]);
@@ -688,7 +694,7 @@ describe("GitRepository's revisions of one call", () => {
   });
 
   it("are none for a full id of no object, peeled or followed into a path, as git", async () => {
-    const dir = cases.repo(FILES);
+    const dir = cases.keptRepo(FILES);
     const missing = "1".repeat(40);
     const asked = [`${missing}^{tree}`, `${missing}^{commit}`, `${missing}:a`];
     expect(await expectRevisions(dir, asked)).toEqual([null, null, null]);
@@ -891,9 +897,12 @@ describe("GitRepository's revisions by a message", () => {
   it.runIf(SJIS !== undefined)(
     "reads a text by the letters of a locale of two bytes, and weighs it by them",
     async () => {
-      const dir = cases.repo({ a: "a\n" });
-      cases.git(dir, "commit", "-q", "--allow-empty", "-m", "\u{3041}[x"); // E3 81 81 5B: the last two one letter in SJIS
-      const id = cases.git(dir, "rev-parse", "HEAD");
+      const { dir, id } = cases.kept(() => {
+        const dir = cases.repo({ a: "a\n" });
+        cases.git(dir, "commit", "-q", "--allow-empty", "-m", "\u{3041}[x"); // E3 81 81 5B: the last two one letter in SJIS
+        const id = cases.git(dir, "rev-parse", "HEAD");
+        return { dir, id };
+      });
       const env = { ...cases.env, LC_ALL: SJIS };
       const revisions = [":/^\u{3041}[x", ":/\u{3041}[", ":/\u{3041}[x*\n$", ":/\u{3041}[]"];
       // The helper has git's own LC_ALL be C: an alias of the shell sets another
@@ -906,7 +915,7 @@ describe("GitRepository's revisions by a message", () => {
   );
 
   it("has none for a text holding a NUL, which no message holds", () => {
-    const dir = spoken().dir;
+    const dir = cases.kept(() => spoken().dir);
     const revisions = [":/^fix\0zz", "main^{/^fix\0zz}", ":/fix\0zz", "main^{/fix\0zz}"];
     expect(cases.repository(dir).resolveSync(revisions)).toEqual([null, null, null, null]);
   });
@@ -984,13 +993,16 @@ describe("GitRepository's revisions by a message", () => {
   ])(
     "leaves to git a commit whose object is not there where a partial clone may fetch it, the commit-graph, %s, gone",
     (_, split, file) => {
-      const { dir, ids } = spoken();
-      cases.git(dir, "commit-graph", "write", "--reachable", ...split);
-      for (const name of ["right", "side"]) {
-        rmSync(join(dir, ".git", "objects", ids[name]!.slice(0, 2), ids[name]!.slice(2)));
-      }
-      rmSync(join(dir, ".git", "objects", "info", file));
-      promised(dir); // where git may fetch what is missing, only it can tell
+      const dir = cases.kept(() => {
+        const { dir, ids } = spoken();
+        cases.git(dir, "commit-graph", "write", "--reachable", ...split);
+        for (const name of ["right", "side"]) {
+          rmSync(join(dir, ".git", "objects", ids[name]!.slice(0, 2), ids[name]!.slice(2)));
+        }
+        rmSync(join(dir, ".git", "objects", "info", file));
+        promised(dir); // where git may fetch what is missing, only it can tell
+        return dir;
+      });
       expect(cases.repository(dir).resolveSync([":/first"])).toEqual([undefined]);
     },
   );
@@ -1017,7 +1029,7 @@ describe("GitRepository's revisions by a message", () => {
   });
 
   it.skipIf(isSystems)("has no answer for a special character where git brings its own engine", () => {
-    const dir = spoken().dir;
+    const dir = cases.kept(() => spoken().dir);
     const repository = cases.repository(dir);
     expect(repository.resolveSync([":/^fix", "main^{/fi.}", "main^{/}", ":/!x"])).toEqual([
       undefined,

@@ -2,16 +2,16 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { afterEach, TestRunner } from "vite-plus/test";
 
@@ -65,26 +65,32 @@ function changeOf({ root, entries }: Fixture): string | null {
 
 let building: string | undefined;
 
+const STORE = `${KEPT.replaceAll("\\", "/")}/`;
+
+/** Whether `path` is in a kept fixture, which nothing may write in. */
+export const isKept = (path: string): boolean => path.startsWith(STORE);
+
 /** Where a fixture is made: the folder of the one being built, else `dir`. */
 export const madeIn = (dir: string): string => building ?? dir;
 
 /** The fixtures of the test file `file`, its `import.meta.filename`. Each is known by the text of that file and of the
- *  helpers beside this one, and by git's version, so what made it is always what would make it now. */
+ *  helpers beside this one, and by git's version, so what made it is always what would make it now, and by the half day
+ *  it was made in. */
 export class KeptFixtures {
   readonly #set: string;
+  /** The folder of `file`'s own rows. */
+  readonly #own: string;
   /** Each whose rows may still read it, by its record: a row's own until the row ends. */
   readonly #used = new Map<string, { readonly fixture: Fixture; readonly isShared: boolean }>();
 
   public constructor(file: string, store = KEPT) {
     const helpers = readdirSync(import.meta.dirname).filter((name) => /^_.*\.ts$/.test(name));
     const sources = [file.replace(/\?.*$/, ""), ...helpers.sort().map((name) => join(import.meta.dirname, name))];
-    const set = join(store, sha([runGit(".", ["version"]), ...sources.map((path) => readFileSync(path))]));
-    mkdirSync(set, { recursive: true });
-    const now = new Date();
-    if (now.getTime() - lstatSync(set).mtimeMs > 3_600_000) {
-      utimesSync(set, now, now); // in use, for _reap-tmp.ts
-    }
-    this.#set = set;
+    this.#own = tmpRoot(basename(sources[0]!, ".test.ts"));
+    // None is read for a day, past which git writes to a linked work tree's folder again, and _reap-tmp.ts removes it
+    const halfDay = String(Math.floor(Date.now() / 43_200_000));
+    this.#set = join(store, sha([halfDay, runGit(".", ["version"]), ...sources.map((path) => readFileSync(path))]));
+    mkdirSync(this.#set, { recursive: true });
   }
 
   /** What `build` made for `name`, now or in an earlier run: it makes its files below {@link madeIn}, and gives plain
@@ -116,12 +122,17 @@ export class KeptFixtures {
   #built<T>(record: string, build: () => T): Fixture<T> {
     const root = join(this.#set, randomUUID().slice(0, 13)).replaceAll("\\", "/");
     mkdirSync(root);
+    const before = existsSync(this.#own) ? entriesOf(this.#own) : [];
     building = root;
     let value: T;
     try {
       value = build();
     } finally {
       building = undefined;
+    }
+    const beside = changeOf({ root: this.#own, entries: before, value });
+    if (beside !== null) {
+      throw new Error(`A kept fixture's build wrote beside it, as no later run would: ${beside}`);
     }
     const fixture = { root, entries: entriesOf(root), value };
     const text = JSON.stringify(fixture);

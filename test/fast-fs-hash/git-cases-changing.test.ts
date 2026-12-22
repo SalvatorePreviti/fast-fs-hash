@@ -34,27 +34,29 @@ describe("GitRepository, a file of the stat its index entry has", () => {
   });
 
   it("reads one whose entry has a size of 0 but not the empty blob, where the file is emptied", async () => {
-    const dir = cases.repo({ a: "one\n" });
-    cases.git(dir, "config", "core.checkStat", "minimal"); // the times and the size alone
-    // an entry of no stat, as update-index --cacheinfo makes it, and a file of the same: of no size, at time 0
-    cases.git(dir, "update-index", "--cacheinfo", `100644,${cases.git(dir, "rev-parse", "HEAD:a")},a`);
-    writeFileSync(`${dir}/a`, "");
-    utimesSync(`${dir}/a`, 0, 0);
+    const dir = cases.keptRepo({ a: "one\n" }, (dir) => {
+      cases.git(dir, "config", "core.checkStat", "minimal"); // the times and the size alone
+      // an entry of no stat, as update-index --cacheinfo makes it, and a file of the same: of no size, at time 0
+      cases.git(dir, "update-index", "--cacheinfo", `100644,${cases.git(dir, "rev-parse", "HEAD:a")},a`);
+      writeFileSync(`${dir}/a`, "");
+      utimesSync(`${dir}/a`, 0, 0);
+    });
     expect(cases.git(dir, "ls-files", "--debug", "a")).toMatch(/mtime: 0:0\n[^]*size: 0\t/);
     expect(await both(dir)).toEqual([" M a\0", " M a\0"]);
   });
 
   it("is unknown where git status hashes it, its stat moved but for its size, past a threshold it cannot read", async () => {
     const names = ["a", "b", "c"];
-    const dir = cases.repo({ a: "one\n", b: "two\n", c: "three\n" });
-    for (const name of names) {
-      utimesSync(`${dir}/${name}`, 1_600_000_000, 1_600_000_000);
-    }
-    cases.git(dir, "update-index", "--refresh"); // the index newer than each: none racy
-    utimesSync(`${dir}/a`, 1_600_000_005, 1_600_000_005); // its content the same
-    writeFileSync(`${dir}/c`, "THREE\n"); // of its size
-    utimesSync(`${dir}/c`, 1_600_000_005, 1_600_000_005);
-    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    const dir = cases.keptRepo({ a: "one\n", b: "two\n", c: "three\n" }, (dir) => {
+      for (const name of names) {
+        utimesSync(`${dir}/${name}`, 1_600_000_000, 1_600_000_000);
+      }
+      cases.git(dir, "update-index", "--refresh"); // the index newer than each: none racy
+      utimesSync(`${dir}/a`, 1_600_000_005, 1_600_000_005); // its content the same
+      writeFileSync(`${dir}/c`, "THREE\n"); // of its size
+      utimesSync(`${dir}/c`, 1_600_000_005, 1_600_000_005);
+      cases.git(dir, "config", "core.bigFileThreshold", "k");
+    });
     // git status refreshes the index of the paths asked first, hashing a and c; b's stat stands
     const says = await Promise.all(names.map((name) => cases.ask(dir, [...status, "--", name], unlocked)));
     expect(says.map((said) => said?.toString() ?? null)).toEqual([null, "", null]);

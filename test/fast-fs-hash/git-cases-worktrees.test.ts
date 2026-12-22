@@ -128,22 +128,25 @@ describe("GitRepository.worktrees over records written by hand", () => {
 
   it("reads a lock's text, what a gitdir or HEAD file holds, and what is missing, as git does", async () => {
     const names = ["why", "cr", "ends", "blank", "g0", "g1", "gcr", "gsp", "gdir", "h0", "hjunk", "c0", "rel"];
-    const top = parent(names);
-    const record = (name: string, file: string) => `${top}/m/.git/worktrees/${name}/${file}`;
-    writeFileSync(record("why", "locked"), "why");
-    writeFileSync(record("cr", "locked"), "why\r\n");
-    writeFileSync(record("ends", "locked"), "why\n\n\n");
-    writeFileSync(record("blank", "locked"), "\n");
-    unlinkSync(record("g0", "gitdir"));
-    writeFileSync(record("g1", "gitdir"), "");
-    writeFileSync(record("gcr", "gitdir"), `${top}/gcr/.git\r\n`);
-    writeFileSync(record("gsp", "gitdir"), `${top}/gsp/.git  \n`);
-    writeFileSync(record("gdir", "gitdir"), `${top}/gdir\n`);
-    unlinkSync(record("h0", "HEAD"));
-    writeFileSync(record("hjunk", "HEAD"), "junk\n");
-    unlinkSync(record("c0", "commondir"));
-    cases.puts(top, { "m/.git/worktrees/stray": "x" });
-    mkdirSync(`${top}/m/.git/worktrees/empty`);
+    const top = cases.kept(() => {
+      const top = parent(names);
+      const record = (name: string, file: string) => `${top}/m/.git/worktrees/${name}/${file}`;
+      writeFileSync(record("why", "locked"), "why");
+      writeFileSync(record("cr", "locked"), "why\r\n");
+      writeFileSync(record("ends", "locked"), "why\n\n\n");
+      writeFileSync(record("blank", "locked"), "\n");
+      unlinkSync(record("g0", "gitdir"));
+      writeFileSync(record("g1", "gitdir"), "");
+      writeFileSync(record("gcr", "gitdir"), `${top}/gcr/.git\r\n`);
+      writeFileSync(record("gsp", "gitdir"), `${top}/gsp/.git  \n`);
+      writeFileSync(record("gdir", "gitdir"), `${top}/gdir\n`);
+      unlinkSync(record("h0", "HEAD"));
+      writeFileSync(record("hjunk", "HEAD"), "junk\n");
+      unlinkSync(record("c0", "commondir"));
+      cases.puts(top, { "m/.git/worktrees/stray": "x" });
+      mkdirSync(`${top}/m/.git/worktrees/empty`);
+      return top;
+    });
 
     const listed = marks(await cases.expectWorktrees(`${top}/m`));
     expect([listed.why, listed.cr, listed.ends, listed.blank]).toEqual([
@@ -278,8 +281,7 @@ describe("GitRepository.worktrees over records written by hand", () => {
   it.skipIf(isWindows || process.getuid?.() === 0)(
     "reads a record's commondir again once it can be read, a repository not revalidated too",
     async () => {
-      const dir = cases.repo({ a: "1\n" });
-      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+      const dir = cases.keptRepo({ a: "1\n" }, (dir) => cases.git(dir, "worktree", "add", "-q", "-b", "in", "in"));
       const record = `${dir}/.git/worktrees/in/commondir`;
       const repository = new GitRepository({ root: dir, env: cases.env, revalidate: false });
       chmodSync(record, 0o000);
@@ -297,11 +299,14 @@ describe("GitRepository.worktrees over records written by hand", () => {
     ["the record's folder", "worktrees/in"],
     ["the folder of the records", "worktrees"],
   ])("reads the HEAD of a record reached by a link (%s) by where the link leads, as git", async (_what, linked) => {
-    const top = parent();
-    cases.git(`${top}/m`, "worktree", "add", "-q", "-b", "in", "../in");
-    mkdirSync(`${top}/moved/deep`, { recursive: true });
-    renameSync(`${top}/m/.git/${linked}`, `${top}/moved/deep/${basename(linked)}`);
-    symlinkSync(`${top}/moved/deep/${basename(linked)}`, `${top}/m/.git/${linked}`);
+    const top = cases.kept(() => {
+      const top = parent();
+      cases.git(`${top}/m`, "worktree", "add", "-q", "-b", "in", "../in");
+      mkdirSync(`${top}/moved/deep`, { recursive: true });
+      renameSync(`${top}/m/.git/${linked}`, `${top}/moved/deep/${basename(linked)}`);
+      symlinkSync(`${top}/moved/deep/${basename(linked)}`, `${top}/m/.git/${linked}`);
+      return top;
+    });
     const trees = await cases.expectWorktrees(`${top}/m`);
     expect(trees.map((tree) => [basename(tree.path), tree.head === null, tree.branch])).toEqual([
       ["m", false, "refs/heads/main"],
@@ -310,10 +315,13 @@ describe("GitRepository.worktrees over records written by hand", () => {
   });
 
   it("reads the linked ones from one of them where the main one's commondir is '.' and the refs are named elsewhere", async () => {
-    const other = cases.repo({ a: "2\n" });
-    const dir = cases.repo({ a: "1\n" });
-    cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
-    writeFileSync(`${dir}/.git/commondir`, ".");
+    const { other, dir } = cases.kept(() => {
+      const other = cases.repo({ a: "2\n" });
+      const dir = cases.repo({ a: "1\n" });
+      cases.git(dir, "worktree", "add", "-q", "-b", "in", "in");
+      writeFileSync(`${dir}/.git/commondir`, ".");
+      return { other, dir };
+    });
     // asked from the main tree, git 2.56.1 crashes here (BUG in refs.c): asked from the linked one only
     const env = { ...cases.env, GIT_REFERENCE_BACKEND: `files://${other}/.git` };
     const trees = await cases.expectWorktrees(`${dir}/in`, env);
@@ -346,15 +354,18 @@ describe("GitRepository.worktrees over records written by hand", () => {
   });
 
   it("calls prunable one whose folder or .git is gone, unless it is locked", async () => {
-    const top = parent(["gone", "kept", "no-git", "elsewhere", "a-folder"]);
-    cases.git(`${top}/m`, "worktree", "lock", "../kept");
-    for (const name of ["gone", "kept"]) {
-      rmSync(`${top}/${name}`, { recursive: true });
-    }
-    unlinkSync(`${top}/no-git/.git`);
-    writeFileSync(`${top}/elsewhere/.git`, "gitdir: /nowhere\n");
-    unlinkSync(`${top}/a-folder/.git`);
-    mkdirSync(`${top}/a-folder/.git`);
+    const top = cases.kept(() => {
+      const top = parent(["gone", "kept", "no-git", "elsewhere", "a-folder"]);
+      cases.git(`${top}/m`, "worktree", "lock", "../kept");
+      for (const name of ["gone", "kept"]) {
+        rmSync(`${top}/${name}`, { recursive: true });
+      }
+      unlinkSync(`${top}/no-git/.git`);
+      writeFileSync(`${top}/elsewhere/.git`, "gitdir: /nowhere\n");
+      unlinkSync(`${top}/a-folder/.git`);
+      mkdirSync(`${top}/a-folder/.git`);
+      return top;
+    });
     expect(marks(await cases.expectWorktrees(`${top}/m`))).toEqual({
       m: "main",
       gone: "detached prunable",

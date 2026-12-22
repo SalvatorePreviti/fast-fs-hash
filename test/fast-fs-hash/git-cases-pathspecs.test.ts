@@ -406,26 +406,30 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("of attributes have GitRepository.tracked list what git ls-files does", async () => {
-    const dir = cases.repo({
-      ".gitattributes": "[attr]m y\na x\n*.ts x=1\nb.ts -x\ne x=set\n*.m m\nidx x=two\n",
-      a: "",
-      "b.ts": "",
-      "c.ts": "",
-      d: "",
-      e: "",
-      "z.m": "",
-      "sub/.gitattributes": "c x=Two_2,-\n",
-      "sub/c": "",
-      "sub/d.ts": "",
-      "gone/.gitattributes": "idx -x\n",
-      "gone/idx": "",
-    });
-    rmSync(`${dir}/gone`, { recursive: true }); // its rules read from the index
-    mkdirSync(`${dir}/nest`);
-    cases.git(dir, "init", "-q", "nest");
-    cases.commit(`${dir}/nest`);
-    cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "nest");
-    cases.puts(dir, { ".gitattributes": "[attr]m y\na x\n*.ts x=1\nb.ts -x\ne x=set\n*.m m\nidx x=two\nnest x\n" });
+    const dir = cases.keptRepo(
+      {
+        ".gitattributes": "[attr]m y\na x\n*.ts x=1\nb.ts -x\ne x=set\n*.m m\nidx x=two\n",
+        a: "",
+        "b.ts": "",
+        "c.ts": "",
+        d: "",
+        e: "",
+        "z.m": "",
+        "sub/.gitattributes": "c x=Two_2,-\n",
+        "sub/c": "",
+        "sub/d.ts": "",
+        "gone/.gitattributes": "idx -x\n",
+        "gone/idx": "",
+      },
+      (dir) => {
+        rmSync(`${dir}/gone`, { recursive: true }); // its rules read from the index
+        mkdirSync(`${dir}/nest`);
+        cases.git(dir, "init", "-q", "nest");
+        cases.commit(`${dir}/nest`);
+        cases.git(dir, "-c", "advice.addEmbeddedRepo=false", "add", "nest");
+        cases.puts(dir, { ".gitattributes": "[attr]m y\na x\n*.ts x=1\nb.ts -x\ne x=set\n*.m m\nidx x=two\nnest x\n" });
+      },
+    );
     const rows: readonly (readonly [pathspecs: readonly string[], names: readonly string[]])[] = [
       [[":(attr:x)"], ["a", "nest"]],
       [[":(attr:x)a"], ["a"]],
@@ -585,12 +589,15 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("of attributes leave the attributes of an untracked folder no pathspec reaches unread", async () => {
-    const dir = cases.looseRepo({ ".gitattributes": "n* x\n", "q/t": "", "q/.gitattributes": "t y\n" });
-    // its .gitattributes only in the index, whose blob is gone: what it says no one can tell
-    const blob = cases.git(dir, "rev-parse", ":q/.gitattributes");
-    rmSync(`${dir}/q/.gitattributes`);
-    rmSync(`${dir}/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`);
-    cases.puts(dir, { n1: "", "q/r/u": "" });
+    const dir = cases.kept(() => {
+      const dir = cases.looseRepo({ ".gitattributes": "n* x\n", "q/t": "", "q/.gitattributes": "t y\n" });
+      // its .gitattributes only in the index, whose blob is gone: what it says no one can tell
+      const blob = cases.git(dir, "rev-parse", ":q/.gitattributes");
+      rmSync(`${dir}/q/.gitattributes`);
+      rmSync(`${dir}/.git/objects/${blob.slice(0, 2)}/${blob.slice(2)}`);
+      cases.puts(dir, { n1: "", "q/r/u": "" });
+      return dir;
+    });
     const [every] = await cases.expectUntracked(dir, undefined, { pathspecs: [":(attr:x)n*"] });
     expect(every).toEqual(["n1"]);
   });
@@ -633,12 +640,15 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("are applied before renames are paired", async () => {
-    const dir = cases.repo({ "a/x": "one\ntwo\nthree\n", "b/y": "four\nfive\nsix\n" });
-    const from = cases.git(dir, "rev-parse", "HEAD");
-    mkdirSync(`${dir}/c`);
-    renameSync(`${dir}/a/x`, `${dir}/c/x`);
-    renameSync(`${dir}/b/y`, `${dir}/a/y`);
-    cases.git(dir, "add", "-A");
+    const { dir, from } = cases.kept(() => {
+      const dir = cases.repo({ "a/x": "one\ntwo\nthree\n", "b/y": "four\nfive\nsix\n" });
+      const from = cases.git(dir, "rev-parse", "HEAD");
+      mkdirSync(`${dir}/c`);
+      renameSync(`${dir}/a/x`, `${dir}/c/x`);
+      renameSync(`${dir}/b/y`, `${dir}/a/y`);
+      cases.git(dir, "add", "-A");
+      return { dir, from };
+    });
     const told = async (...pathspecs: string[]) => {
       const options = { from, format: "name-status", renames: true, pathspecs } as const;
       await cases.expectDiff(dir, { ...options, to: INDEX });
@@ -651,13 +661,16 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("match an unmerged path, one with a conflict's deleted side too", async () => {
-    const { dir, from } = changed(["a/f", "a/g", "b/f"]);
-    const id = cases.blob(dir, "x");
-    const none = "0".repeat(id.length);
-    const lines = ["a/f", "a/g"].map(
-      (name, i) => `0 ${none}\t${name}\n100644 ${id} 1\t${name}\n100644 ${id} ${2 + i}\t${name}\n`,
-    );
-    cases.gitIn(dir, lines.join(""), "update-index", "--index-info");
+    const { dir, from } = cases.kept(() => {
+      const { dir, from } = changed(["a/f", "a/g", "b/f"]);
+      const id = cases.blob(dir, "x");
+      const none = "0".repeat(id.length);
+      const lines = ["a/f", "a/g"].map(
+        (name, i) => `0 ${none}\t${name}\n100644 ${id} 1\t${name}\n100644 ${id} ${2 + i}\t${name}\n`,
+      );
+      cases.gitIn(dir, lines.join(""), "update-index", "--index-info");
+      return { dir, from };
+    });
     await Promise.all(
       [["a/f"], ["*/f"], [":!a/f"], [":(glob)*/g", "b"]].map(async (pathspecs) => {
         await expectAll({ dir, from }, pathspecs);
@@ -684,7 +697,7 @@ describe("pathspecs of GitRepository.changes and diff", () => {
       "b\\s/x.ts",
       ":c",
     ];
-    const made = changed(names);
+    const made = cases.kept(() => changed(names));
     const trees: [pathspecs: string[], names: string[]][] = [
       [["app/[id]/*.ts"], [page, "app/i/page.ts"]],
       [["app/\\[id]/*.ts"], [page]],
@@ -731,12 +744,15 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("match what is in a folder that became a file, and the file", async () => {
-    const dir = cases.repo({ "x/y": "1", z: "1", "x.ts": "1" });
-    const from = cases.git(dir, "rev-parse", "HEAD");
-    rmSync(`${dir}/x`, { recursive: true });
-    rmSync(`${dir}/z`);
-    cases.puts(dir, { x: "2", "z/x": "2" });
-    cases.commit(dir);
+    const { dir, from } = cases.kept(() => {
+      const dir = cases.repo({ "x/y": "1", z: "1", "x.ts": "1" });
+      const from = cases.git(dir, "rev-parse", "HEAD");
+      rmSync(`${dir}/x`, { recursive: true });
+      rmSync(`${dir}/z`);
+      cases.puts(dir, { x: "2", "z/x": "2" });
+      cases.commit(dir);
+      return { dir, from };
+    });
     await Promise.all(
       [["x"], ["x/"], ["x/*"], ["z"], ["z/"], [":!x/"], [":(glob)*"], [":(glob)*/*"]].map(async (pathspecs) => {
         await expectAll({ dir, from }, pathspecs);
@@ -763,7 +779,10 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it.skipIf(isWindows)("lead by an absolute path to a work tree that is /", async () => {
-    const { dir, from } = changed(["x/y", "z"]);
+    const { dir, from } = cases.kept(() => {
+      const { dir, from } = changed(["x/y", "z"]);
+      return { dir, from };
+    });
     const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: "/" };
     await Promise.all(
       (
@@ -785,8 +804,11 @@ describe("pathspecs of GitRepository.changes and diff", () => {
   });
 
   it("take a bare repository's trees", async () => {
-    const { dir, from } = changed(["a/f.ts", "b.ts"]);
-    cases.git(dir, "clone", "-q", "--bare", ".", `${dir}.git`);
+    const { dir, from } = cases.kept(() => {
+      const { dir, from } = changed(["a/f.ts", "b.ts"]);
+      cases.git(dir, "clone", "-q", "--bare", ".", `${dir}.git`);
+      return { dir, from };
+    });
     const options = { from, to: "HEAD", format: "name-only" } as const;
     expect(await cases.expectDiff(`${dir}.git`, { ...options, pathspecs: ["*.ts", ":!b*"] })).toBe("a/f.ts\0");
     expect(await cases.expectDiff(`${dir}.git`, { ...options, pathspecs: [`${dir}/a`] })).toBeNull();
@@ -806,8 +828,11 @@ describe("pathspecs of GitRepository.changes and diff", () => {
 
 describe("pathspecs of GitRepository.tracked and untracked", () => {
   it("list what git ls-files lists of the index and of the work tree, in every form", async () => {
-    const dir = tree().dir;
-    cases.puts(dir, { ".gitignore": "*.log\nig/\n", "ig/a": "", "ig/deep/b": "", "i/c.log": "", "a/b/x.log": "" });
+    const dir = cases.kept(() => {
+      const dir = tree().dir;
+      cases.puts(dir, { ".gitignore": "*.log\nig/\n", "ig/a": "", "ig/deep/b": "", "i/c.log": "", "a/b/x.log": "" });
+      return dir;
+    });
     const lists = [
       [],
       ["*.ts"],
@@ -861,8 +886,9 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
   );
 
   it("list an ignored folder unmatched, by the start of a pathspec before its wildcards, as git ls-files does", async () => {
-    const dir = cases.repo({ "t/f": "" });
-    cases.puts(dir, { ".gitignore": "ig/\n", "ig/a": "", "t/ig/b": "", "u/ig/c": "", "x.ts": "" });
+    const dir = cases.keptRepo({ "t/f": "" }, (dir) =>
+      cases.puts(dir, { ".gitignore": "ig/\n", "ig/a": "", "t/ig/b": "", "u/ig/c": "", "x.ts": "" }),
+    );
     // git asks of an ignored folder only that a pathspec starts as it does or it as one, up to the first wildcard; it
     // enters a tracked folder whatever is asked, and an untracked one any wildcard may lead into
     const told: [pathspecs: string[], ignored: string[]][] = [
@@ -887,11 +913,12 @@ describe("pathspecs of GitRepository.tracked and untracked", () => {
   });
 
   it.runIf(gitIs(98))("list an ignored repository in the work tree where they match it, as git ls-files", async () => {
-    const dir = cases.repo({ ".gitignore": "ig*/\n", "t/f": "" });
-    cases.puts(dir, { "t/ig/a": "", "t/igs/a": "" });
-    for (const nested of ["ig", "igs/in", "t/ig/nest", "t/ignored"]) {
-      cases.git(dir, "init", "-q", nested);
-    }
+    const dir = cases.keptRepo({ ".gitignore": "ig*/\n", "t/f": "" }, (dir) => {
+      cases.puts(dir, { "t/ig/a": "", "t/igs/a": "" });
+      for (const nested of ["ig", "igs/in", "t/ig/nest", "t/ignored"]) {
+        cases.git(dir, "init", "-q", nested);
+      }
+    });
     const lists = [
       ["ig"],
       ["ig/"],

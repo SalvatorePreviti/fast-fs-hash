@@ -343,32 +343,35 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
   it.skipIf(isWindows)(
     "takes a link or a submodule for binary by its content, as git loads no diff driver for them, and binary=auto as unset",
     async () => {
-      const dir = cases.init(...init);
-      cases.puts(dir, {
-        ".gitattributes": "lnk -diff\ndrv diff=on\nsub -diff\nau diff=au\nauz diff=au\n",
-        au: "a\n",
-        auz: "x\0a\n",
+      const { dir, first, second } = cases.kept(() => {
+        const dir = cases.init(...init);
+        cases.puts(dir, {
+          ".gitattributes": "lnk -diff\ndrv diff=on\nsub -diff\nau diff=au\nauz diff=au\n",
+          au: "a\n",
+          auz: "x\0a\n",
+        });
+        cases.git(dir, "config", "diff.on.binary", "true");
+        cases.git(dir, "config", "diff.au.binary", "AUTO");
+        symlinkSync("t1", join(dir, "lnk"));
+        symlinkSync("t1", join(dir, "drv"));
+        const commitId = (n: number) => String(n).repeat(init.includes("--object-format=sha256") ? 64 : 40);
+        // a gitlink staged after add -A, which would take it out, with no folder on disk
+        const withLink = (n: number) => {
+          age(dir);
+          cases.git(dir, "add", "-A");
+          cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${commitId(n)},sub`);
+          cases.git(dir, "commit", "-qm", "c");
+          return cases.git(dir, "rev-parse", "HEAD");
+        };
+        const first = withLink(1);
+        for (const name of ["lnk", "drv"]) {
+          rmSync(join(dir, name));
+          symlinkSync("t2", join(dir, name));
+        }
+        cases.puts(dir, { au: "bb\n", auz: "x\0bb\n" }); // sizes apart: the stat the index trusts tells them
+        const second = withLink(2);
+        return { dir, first, second };
       });
-      cases.git(dir, "config", "diff.on.binary", "true");
-      cases.git(dir, "config", "diff.au.binary", "AUTO");
-      symlinkSync("t1", join(dir, "lnk"));
-      symlinkSync("t1", join(dir, "drv"));
-      const commitId = (n: number) => String(n).repeat(init.includes("--object-format=sha256") ? 64 : 40);
-      // a gitlink staged after add -A, which would take it out, with no folder on disk
-      const withLink = (n: number) => {
-        age(dir);
-        cases.git(dir, "add", "-A");
-        cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${commitId(n)},sub`);
-        cases.git(dir, "commit", "-qm", "c");
-        return cases.git(dir, "rev-parse", "HEAD");
-      };
-      const first = withLink(1);
-      for (const name of ["lnk", "drv"]) {
-        rmSync(join(dir, name));
-        symlinkSync("t2", join(dir, name));
-      }
-      cases.puts(dir, { au: "bb\n", auz: "x\0bb\n" }); // sizes apart: the stat the index trusts tells them
-      const second = withLink(2);
 
       expect(await counted(dir, { from: first, to: second })).toEqual([
         "1\t1\tau",
@@ -414,7 +417,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "checkout", "-qb", "side");
     cases.puts(dir, { u: "on the side\n" }); // sizes apart: the stat the index trusts tells them
     commit(dir);
-    cases.git(dir, "checkout", "-q", "-");
+    cases.git(dir, "checkout", "-q", "main");
     cases.puts(dir, { u: "on main\n" });
     commit(dir);
     expect(() => cases.git(dir, "merge", "side"), "u conflicts").toThrow("exit 1:");
@@ -432,7 +435,7 @@ describe.each(FORMATS)("GitRepository.diff counting lines, %s", (_name, init) =>
     cases.git(dir, "checkout", "-qb", "side");
     cases.puts(dir, { u: "on the side\n" }); // sizes apart: the stat the index trusts tells them
     commit(dir);
-    cases.git(dir, "checkout", "-q", "-");
+    cases.git(dir, "checkout", "-q", "main");
     cases.puts(dir, { u: "on main\n" });
     commit(dir);
     expect(() => cases.git(dir, "merge", "side"), "u conflicts").toThrow("exit 1:");
@@ -914,24 +917,26 @@ describe("a file past core.bigFileThreshold", () => {
     ["k", null],
     ["1kb", null],
   ])("is past %j as git reads it", async (value, expected) => {
-    const dir = cases.repo({ a: long(1) });
-    cases.puts(dir, { a: long(30) });
-    cases.git(dir, "add", "-A");
-    cases.git(dir, "config", "core.bigFileThreshold", value);
+    const dir = cases.keptRepo({ a: long(1) }, (dir) => {
+      cases.puts(dir, { a: long(30) });
+      cases.git(dir, "add", "-A");
+      cases.git(dir, "config", "core.bigFileThreshold", value);
+    });
     const said = await cases.expectDiff(dir, { format: "numstat", to: INDEX });
     expect(said).toBe(expected);
     await cases.expectDiff(dir, { format: "hunks", to: INDEX });
   });
 
   it("is not asked of the new side where the old one is binary by its attribute, as git's || stops there", async () => {
-    const dir = cases.repo({ ".gitattributes": "*.bin -diff\n", "a.bin": long(30), "c.bin": long(20) });
-    cases.git(dir, "mv", "a.bin", "b");
-    rmSync(join(dir, "c.bin"));
-    if (!isWindows) {
-      symlinkSync("b", join(dir, "c.bin"));
-    }
-    cases.commit(dir);
-    cases.git(dir, "config", "core.bigFileThreshold", "k");
+    const dir = cases.keptRepo({ ".gitattributes": "*.bin -diff\n", "a.bin": long(30), "c.bin": long(20) }, (dir) => {
+      cases.git(dir, "mv", "a.bin", "b");
+      rmSync(join(dir, "c.bin"));
+      if (!isWindows) {
+        symlinkSync("b", join(dir, "c.bin"));
+      }
+      cases.commit(dir);
+      cases.git(dir, "config", "core.bigFileThreshold", "k");
+    });
     const two = { from: "HEAD~1", to: "HEAD", format: "numstat", renames: true } as const;
     expect(await cases.expectDiff(dir, two)).toBe(`-\t-\t\0a.bin\0b\0-\t-\tc.bin\0`);
     // git -U0 shows the link added alone, so judges it by its size; with none, the deleted file is binary by attribute
@@ -1067,7 +1072,7 @@ describe("a file past core.bigFileThreshold", () => {
       [true, "!/*/\n/in/\n/in/\n!/in/*/\n", ["a", "in/a", "in/deep/a"]], // one of two `/in/` left whole
       [true, "/in/\n\r\n", ["in/a", "in/deep/a"]], // an empty one ends cone mode, where a top file is in
     ] as const)("takes the files of patterns %j %j as git does", async (cone, patterns, taken) => {
-      const dir = staged(cone, patterns);
+      const dir = cases.kept(() => staged(cone, patterns));
       expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe(counted(taken));
     });
 
@@ -1083,16 +1088,19 @@ describe("a file past core.bigFileThreshold", () => {
     });
 
     it("reads the patterns of the work tree asked, a linked one's of its own", async () => {
-      const dir = staged(false, "/*\n");
-      cases.git(dir, "worktree", "add", "-q", "--detach", "wt");
-      const linked = `${dir}/wt`;
-      cases.puts(linked, Object.fromEntries(NAMES.map((name) => [name, "2\n2\n"])));
-      age(linked);
-      cases.git(linked, "add", "-A");
-      cases.puts(linked, Object.fromEntries(NAMES.map((name) => [name, "3333"])));
-      age(linked);
-      cases.puts(linked, {
-        [join(cases.git(linked, "rev-parse", "--absolute-git-dir"), "info/sparse-checkout")]: "/in/\n",
+      const { dir, linked } = cases.kept(() => {
+        const dir = staged(false, "/*\n");
+        cases.git(dir, "worktree", "add", "-q", "--detach", "wt");
+        const linked = `${dir}/wt`;
+        cases.puts(linked, Object.fromEntries(NAMES.map((name) => [name, "2\n2\n"])));
+        age(linked);
+        cases.git(linked, "add", "-A");
+        cases.puts(linked, Object.fromEntries(NAMES.map((name) => [name, "3333"])));
+        age(linked);
+        cases.puts(linked, {
+          [join(cases.git(linked, "rev-parse", "--absolute-git-dir"), "info/sparse-checkout")]: "/in/\n",
+        });
+        return { dir, linked };
       });
       expect(await cases.expectDiff(linked, { to: INDEX, format: "numstat" })).toBe(counted(["in/a", "in/deep/a"]));
       expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe(counted(NAMES));

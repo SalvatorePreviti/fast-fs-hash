@@ -65,17 +65,17 @@ describe("GitRepository.blobIds", () => {
   });
 
   it("gives null for a path git fails at, and the others' ids beside it", async () => {
-    const root = cases.repo({ a: "a\n", "d/f": "f\n" });
-    cases.git(root, "init", "-q", "sub");
-    cases.puts(root, { "sub/f": "f\n" });
+    const root = cases.keptRepo({ a: "a\n", "d/f": "f\n" }, (root) => {
+      cases.git(root, "init", "-q", "sub");
+      cases.puts(root, { "sub/f": "f\n" });
+    });
     const names = ["a", "d", "gone", "sub", "d/gone", "a/x", "gone/x", "a/", "d/f", "."];
     const ids = await cases.expectBlobIds(root, names);
     expect(ids.map((id) => id !== null)).toEqual(names.map((name) => name === "a" || name === "d/f"));
   });
 
   it.skipIf(isWindows || process.getuid?.() === 0)("gives null for a file it may not read", async () => {
-    const root = cases.repo({ a: "a\n", b: "b\n" });
-    chmodSync(`${root}/a`, 0);
+    const root = cases.keptRepo({ a: "a\n", b: "b\n" }, (root) => chmodSync(`${root}/a`, 0));
     expect(await cases.expectBlobIds(root, ["a", "b"])).toEqual([null, expect.any(String)]);
   });
 
@@ -122,26 +122,32 @@ describe("GitRepository.blobIds", () => {
   });
 
   it("takes a submodule's file as the outer repository's, by the .gitattributes on its way", async () => {
-    const root = cases.init();
-    cases.git(root, "init", "-q", "sub");
-    cases.puts(root, {
-      ".gitattributes": "*.txt text\n",
-      "sub/.gitattributes": "f text\n",
-      "sub/.git/info/attributes": "raw text\n",
-      "sub/f": CRLF,
-      "sub/raw": CRLF,
-      "sub/a.txt": CRLF,
+    const { root, lf, crlf } = cases.kept(() => {
+      const root = cases.init();
+      cases.git(root, "init", "-q", "sub");
+      cases.puts(root, {
+        ".gitattributes": "*.txt text\n",
+        "sub/.gitattributes": "f text\n",
+        "sub/.git/info/attributes": "raw text\n",
+        "sub/f": CRLF,
+        "sub/raw": CRLF,
+        "sub/a.txt": CRLF,
+      });
+      const [lf, crlf] = [cases.blob(root, LF), cases.blob(root, CRLF)];
+      return { root, lf, crlf };
     });
-    const [lf, crlf] = [cases.blob(root, LF), cases.blob(root, CRLF)];
     expect(await cases.expectBlobIds(root, ["sub/f", "sub/raw", "sub/a.txt"])).toEqual([lf, crlf, lf]);
   });
 
   it("takes a path relative to the working directory, and by a link to the top; none is outside the work tree", async () => {
-    const root = cases.repo({ "d/f": "f\n" });
-    symlinkSync(root, `${root}-by`, "junction");
-    symlinkSync(`${root}/d`, `${root}-in`, "junction");
-    cases.puts(cases.dir, { outside: "f\n" });
-    const id = cases.blob(root, "f\n");
+    const { root, id } = cases.kept(() => {
+      const root = cases.repo({ "d/f": "f\n" });
+      symlinkSync(root, `${root}-by`, "junction");
+      symlinkSync(`${root}/d`, `${root}-in`, "junction");
+      cases.puts(cases.dir, { outside: "f\n" });
+      const id = cases.blob(root, "f\n");
+      return { root, id };
+    });
     const paths = [relative(process.cwd(), `${root}/d/f`), `${root}-by/d/f`, `${root}/d/../d/f`];
     const none = [root, `${root}-in/f`, `${cases.dir}/outside`, `${root}/../outside`, ""];
     expect(await cases.repository(`${root}/d`).blobIds([...none, ...paths])).toEqual([
@@ -151,15 +157,21 @@ describe("GitRepository.blobIds", () => {
   });
 
   it("gives null for a path that holds a NUL, not the id of the file it is cut to", async () => {
-    const root = cases.repo({ a: "a\n" });
-    const paths = [`${root}/a\0b`, `${root}/a\0`, `${root}/a`, `${root}\0/a`];
-    const id = cases.blob(root, "a\n");
+    const { root, paths, id } = cases.kept(() => {
+      const root = cases.repo({ a: "a\n" });
+      const paths = [`${root}/a\0b`, `${root}/a\0`, `${root}/a`, `${root}\0/a`];
+      const id = cases.blob(root, "a\n");
+      return { root, paths, id };
+    });
     expect(await cases.repository(root).blobIds(paths)).toEqual([null, null, id, null]);
   });
 
   it.skipIf(isWindows)("gives null for a device a link leads to", async () => {
-    const root = cases.init();
-    symlinkSync("/dev/null", `${root}/null`);
+    const root = cases.kept(() => {
+      const root = cases.init();
+      symlinkSync("/dev/null", `${root}/null`);
+      return root;
+    });
     expect(await cases.repository(root).blobIds([`${root}/null`])).toEqual([null]);
   });
 
@@ -171,9 +183,12 @@ describe("GitRepository.blobIds", () => {
   });
 
   it("rejects, and throws in the Sync twin, where the tree the attributes are read from is damaged", async () => {
-    const root = cases.looseRepo({ a: CRLF, ".gitattributes": "a text\n" });
-    const object = cases.git(root, "rev-parse", "HEAD:.gitattributes");
-    rmSync(`${root}/.git/objects/${object.slice(0, 2)}/${object.slice(2)}`);
+    const { root, object } = cases.kept(() => {
+      const root = cases.looseRepo({ a: CRLF, ".gitattributes": "a text\n" });
+      const object = cases.git(root, "rev-parse", "HEAD:.gitattributes");
+      rmSync(`${root}/.git/objects/${object.slice(0, 2)}/${object.slice(2)}`);
+      return { root, object };
+    });
     const repository = cases.repository(root, { ...cases.env, GIT_ATTR_SOURCE: "HEAD" });
     const damaged = expect.objectContaining({ code: "EDAMAGED", object });
     await expect(repository.blobIds([`${root}/a`])).rejects.toThrow(damaged);
@@ -181,9 +196,12 @@ describe("GitRepository.blobIds", () => {
   });
 
   it("gives null for every path of a bare repository and where there is none", async () => {
-    const bare = cases.init("--bare");
-    cases.puts(bare, { f: "f\n" });
-    cases.puts(cases.dir, { "none/f": "f\n" });
+    const bare = cases.kept(() => {
+      const bare = cases.init("--bare");
+      cases.puts(bare, { f: "f\n" });
+      cases.puts(cases.dir, { "none/f": "f\n" });
+      return bare;
+    });
     const env = { ...cases.env, GIT_CEILING_DIRECTORIES: cases.dir };
     for (const root of [bare, `${cases.dir}/none`]) {
       expect(await cases.repository(root, env).blobIds([`${root}/f`, `${root}/g`])).toEqual([null, null]);
@@ -222,17 +240,20 @@ describe("GitRepository.blobIds", () => {
     };
 
     it("gives the id of what its program makes; of one that fails, the file's own, or null where it is required", async () => {
-      const { root, names } = filtered({
-        "up.clean": "tr a-z A-Z",
-        "named.clean": "echo %f",
-        "fails.clean": "false",
-        "must.clean": "false",
-        "must.required": "true",
-        "lacks.required": "true",
-        "empty.clean": "",
+      const { root, names, made } = cases.kept(() => {
+        const { root, names } = filtered({
+          "up.clean": "tr a-z A-Z",
+          "named.clean": "echo %f",
+          "fails.clean": "false",
+          "must.clean": "false",
+          "must.required": "true",
+          "lacks.required": "true",
+          "empty.clean": "",
+        });
+        const own = cases.blob(root, "abc\n");
+        const made = [cases.blob(root, "ABC\n"), cases.blob(root, "d/x.named\n"), own, null, null, own, own];
+        return { root, names, made };
       });
-      const own = cases.blob(root, "abc\n");
-      const made = [cases.blob(root, "ABC\n"), cases.blob(root, "d/x.named\n"), own, null, null, own, own];
       expect(await cases.expectBlobIds(root, names)).toEqual(made);
     });
 

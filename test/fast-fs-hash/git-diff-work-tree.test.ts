@@ -718,12 +718,15 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
   });
 
   it("reads the attributes from the tree GIT_ATTR_SOURCE names, and fails as git where it names nothing", async () => {
-    const dir = made({ a: "1\n2\n", b: "1\n", ".gitattributes": "a -diff\n" }, init);
-    cases.git(dir, "tag", "c1");
-    cases.git(dir, "rm", "-q", ".gitattributes");
-    cases.git(dir, "commit", "-q", "-m", "c2");
-    cases.puts(dir, { a: "1\n3\n", b: "2\n" }); // of the same size: git reads them
-    cases.git(dir, "add", "b");
+    const dir = cases.kept(() => {
+      const dir = made({ a: "1\n2\n", b: "1\n", ".gitattributes": "a -diff\n" }, init);
+      cases.git(dir, "tag", "c1");
+      cases.git(dir, "rm", "-q", ".gitattributes");
+      cases.git(dir, "commit", "-q", "-m", "c2");
+      cases.puts(dir, { a: "1\n3\n", b: "2\n" }); // of the same size: git reads them
+      cases.git(dir, "add", "b");
+      return dir;
+    });
     const rows: readonly (readonly [source: string, numstat: string | null])[] = [
       ["c1", "-\t-\ta\x001\t1\tb\0"], // a binary by c1's .gitattributes, on disk no more
       ["c1^{tree}", "-\t-\ta\x001\t1\tb\0"],

@@ -58,8 +58,11 @@ describe("a path of 5,000 folders", () => {
   const files = { ".gitignore": "x\n/out/\nin/**/a/a/y\n", "in/.gitignore": "*.log\n!a/**/kept.log\n" };
 
   it("is judged by the rules of the folders there are, where those below are missing", async () => {
-    const dir = cases.init();
-    cases.puts(dir, files);
+    const dir = cases.kept(() => {
+      const dir = cases.init();
+      cases.puts(dir, files);
+      return dir;
+    });
     const ignored = [`${DEEP}x`, `in/${DEEP}b.log`, `in/${DEEP}y`, `out/${DEEP}z`, `${DEEP}x/`];
     const asked = [...ignored, `${DEEP}y`, `in/${DEEP}kept.log`, `${DEEP}b.log`, DEEP];
     const said = await cases.ask(
@@ -83,8 +86,11 @@ describe("a path of 5,000 folders", () => {
   });
 
   it("has no state git can tell, and the attributes of the folders there are", async () => {
-    const dir = cases.init();
-    cases.puts(dir, { ".gitattributes": "x k=1\na/** k=2\n" });
+    const dir = cases.kept(() => {
+      const dir = cases.init();
+      cases.puts(dir, { ".gitattributes": "x k=1\na/** k=2\n" });
+      return dir;
+    });
     const asked = [`${dir}/${DEEP}x`];
     const [, says] = (await cases.ask(dir, ["check-attr", "-z", "k", "--", `${DEEP}x`]))!.toString().split(/\0k\0/);
     expect(says).toBe("2\0");
@@ -125,13 +131,16 @@ const levelsBelow = (dir: string) => Math.floor((PATH_MAX - 124 - dir.length) / 
 it.skipIf(isWindows)(
   `tells a file deleted in as many folders as PATH_MAX (${PATH_MAX}) holds, those gone`,
   async () => {
-    const dir = cases.init();
-    const name = `${"a/".repeat(levelsBelow(dir))}f`;
-    cases.puts(dir, { [name]: "" });
-    cases.trees(dir, [{ [name]: "" }]); // its trees in one pack: git commit then writes no file for each
-    cases.git(dir, "add", "-A");
-    cases.git(dir, "commit", "-q", "-m", "c");
-    rmSync(`${dir}/a`, { recursive: true });
+    const { dir, name } = cases.kept(() => {
+      const dir = cases.init();
+      const name = `${"a/".repeat(levelsBelow(dir))}f`;
+      cases.puts(dir, { [name]: "" });
+      cases.trees(dir, [{ [name]: "" }]); // its trees in one pack: git commit then writes no file for each
+      cases.git(dir, "add", "-A");
+      cases.git(dir, "commit", "-q", "-m", "c");
+      rmSync(`${dir}/a`, { recursive: true });
+      return { dir, name };
+    });
     expect(String(await cases.ask(dir, ["status", "--porcelain", "-z"]))).toBe(` D ${name}\0`);
     const asked = [`${dir}/${name}`];
     expect(inChild(dir, ["statusSync", asked], ["status", asked])).toEqual([["deleted"], ["deleted"]]);
@@ -139,13 +148,16 @@ it.skipIf(isWindows)(
 );
 
 it.skipIf(isWindows)(`lists a ref in as many folders as PATH_MAX (${PATH_MAX}) holds`, async () => {
-  const dir = cases.repo({ f: "" });
-  const oid = cases.git(dir, "rev-parse", "HEAD");
-  const levels = levelsBelow(dir);
-  const names = [1, levels >> 1, levels].map((count) => `refs/heads/${"r/".repeat(count)}z`);
-  for (const name of names) {
-    cases.puts(`${dir}/.git`, { [name]: `${oid}\n` });
-  }
+  const { dir, oid, names } = cases.kept(() => {
+    const dir = cases.repo({ f: "" });
+    const oid = cases.git(dir, "rev-parse", "HEAD");
+    const levels = levelsBelow(dir);
+    const names = [1, levels >> 1, levels].map((count) => `refs/heads/${"r/".repeat(count)}z`);
+    for (const name of names) {
+      cases.puts(`${dir}/.git`, { [name]: `${oid}\n` });
+    }
+    return { dir, oid, names };
+  });
   const listed = [...names].sort().map((name) => expect.objectContaining({ name, oid }));
   expect(inChild(dir, ["refList", { prefix: "refs/heads/r" }])).toEqual([listed]);
   await cases.expectRefs(dir, names, ["refs/heads/r"]);
@@ -214,10 +226,13 @@ describe("120 repositories, each in the one before it", () => {
 describe("a submodule whose work tree is that of the repository it lies in", () => {
   // git asked to look into it starts itself in it for ever: it is not asked
   it("is told by no method that looks into it", () => {
-    const dir = cases.init();
-    holdSubmodule(dir, sha1("any"));
-    cases.puts(dir, { "s/.git": "gitdir: ../.git\n" });
-    appendFileSync(`${dir}/.git/config`, `\tworktree = ${dir}\n`);
+    const dir = cases.kept(() => {
+      const dir = cases.init();
+      holdSubmodule(dir, sha1("any"));
+      cases.puts(dir, { "s/.git": "gitdir: ../.git\n" });
+      appendFileSync(`${dir}/.git/config`, `\tworktree = ${dir}\n`);
+      return dir;
+    });
     const asked = [`${dir}/s`];
     const calls = [
       ["changesSync"],

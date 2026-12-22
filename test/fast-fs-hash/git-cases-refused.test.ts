@@ -16,7 +16,7 @@ import { GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
 import { askGit } from "./_run-git";
 
-const cases = new GitCases("git-cases-refused");
+const cases = new GitCases("git-cases-refused", { logs: true });
 const isWindows = process.platform === "win32";
 /** The user's config, none between two tests. */
 const global = `${cases.dir}/home/.gitconfig`;
@@ -127,7 +127,7 @@ describe("a repository of another owner", () => {
   });
 
   it("is never asked for its owner where GIT_DIR names it, and by what git takes for true", async () => {
-    const dir = cases.repo({ a: "a" });
+    const dir = cases.keptRepo({ a: "a" });
     configured("");
     await expectOpened(dir, { ...other, GIT_DIR: ".git" }, true, "GIT_DIR");
     const rows: readonly (readonly [value: string, opens: boolean])[] = [
@@ -147,7 +147,7 @@ describe("a repository of another owner", () => {
   });
 
   it("is told by SUDO_UID to root alone", async () => {
-    const dir = cases.repo({ a: "a" });
+    const dir = cases.keptRepo({ a: "a" });
     configured("");
     await expectOpened(dir, { ...cases.env, SUDO_UID: "1" }, true);
   });
@@ -167,9 +167,12 @@ describe("a repository of another owner", () => {
   });
 
   it("is named by the top of its work tree, by its folder where it has none", async () => {
-    const dir = realpathSync.native(cases.repo({ a: "a" })).replaceAll("\\", "/");
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
-    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
+    const dir = cases.kept(() => {
+      const dir = realpathSync.native(cases.repo({ a: "a" })).replaceAll("\\", "/");
+      cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
+      cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
+      return dir;
+    });
     const only = (named: string) => configured(`[safe]\ndirectory = ${named}\n`);
     await expectOpened(`${dir}-l`, only(dir), false, "a linked work tree by the main one");
     await expectOpened(`${dir}-l`, only(`${dir}-l`), true, "a linked work tree by itself");
@@ -182,8 +185,7 @@ describe("a repository of another owner", () => {
   });
 
   it("gives no answer at all, and is answered as any other once named", async () => {
-    const dir = cases.repo({ a: "a", ".gitignore": "x\n" });
-    cases.puts(dir, { a: "b", x: "" });
+    const dir = cases.keptRepo({ a: "a", ".gitignore": "x\n" }, (dir) => cases.puts(dir, { a: "b", x: "" }));
     const refused = cases.repository(dir, configured(""));
     const head = cases.git(dir, "rev-parse", "HEAD");
     const asked = [`${dir}/a`];
@@ -227,11 +229,14 @@ describe("a repository of another owner", () => {
   });
 
   it("leaves a submodule's changes to the superproject's, as git asks no owner of it", async () => {
-    const inner = cases.repo({ a: "a" });
-    const dir = realpathSync.native(cases.repo({ b: "b" })).replaceAll("\\", "/");
-    cases.git(dir, "submodule", "--quiet", "add", inner, "m");
-    cases.commit(dir);
-    cases.puts(dir, { "m/a": "changed" });
+    const dir = cases.kept(() => {
+      const inner = cases.repo({ a: "a" });
+      const dir = realpathSync.native(cases.repo({ b: "b" })).replaceAll("\\", "/");
+      cases.git(dir, "submodule", "--quiet", "add", inner, "m");
+      cases.commit(dir);
+      cases.puts(dir, { "m/a": "changed" });
+      return dir;
+    });
     const env = configured(`[safe]\ndirectory = ${dir}\n`);
     const said = await cases.ask(dir, ["status", "--porcelain", "-z", "--no-renames"], env);
     expect(said?.toString()).toBe(" M m\0");
@@ -242,12 +247,15 @@ describe("a repository of another owner", () => {
 
 describe("safe.bareRepository", () => {
   it("turns down a repository found by its own folder, but for a .git and what lies in one", async () => {
-    const dir = cases.repo({ a: "a" });
-    cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
-    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
-    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}.git`);
-    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}/.git/modules/m`);
-    const linked = cases.git(`${dir}-l`, "rev-parse", "--absolute-git-dir");
+    const { dir, linked } = cases.kept(() => {
+      const dir = cases.repo({ a: "a" });
+      cases.git(dir, "worktree", "add", "-q", "--detach", `${dir}-l`);
+      cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
+      cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}.git`);
+      cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}/.git/modules/m`);
+      const linked = cases.git(`${dir}-l`, "rev-parse", "--absolute-git-dir");
+      return { dir, linked };
+    });
     const by = (value: string): Env => ({
       ...cases.env,
       GIT_CONFIG_PARAMETERS: `'safe.barerepository${value}'`,
@@ -281,17 +289,17 @@ describe("safe.bareRepository", () => {
   });
 
   it("turns down a bare repository for a key of no value, where git crashes", () => {
-    const dir = cases.repo({ a: "a" });
-    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
+    const dir = cases.keptRepo({ a: "a" }, (dir) => cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`));
     const env = { ...cases.env, GIT_CONFIG_PARAMETERS: "'safe.barerepository'" };
     const repository = cases.repository(`${dir}-b`, env);
     expect([repository.infoSync(), repository.refsSync(["HEAD"]), repository.configSync()]).toEqual([null, null, null]);
   });
 
   it("is not read from the repository's own config, and from the user's again once that moves", async () => {
-    const dir = cases.repo({ a: "a" });
-    cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
-    cases.git(`${dir}-b`, "config", "safe.bareRepository", "explicit");
+    const dir = cases.keptRepo({ a: "a" }, (dir) => {
+      cases.git(cases.dir, "clone", "-q", "--bare", dir, `${dir}-b`);
+      cases.git(`${dir}-b`, "config", "safe.bareRepository", "explicit");
+    });
     writeFileSync(global, "");
     await expectOpened(`${dir}-b`, cases.env, true);
     const repository = cases.repository(`${dir}-b`);
@@ -722,10 +730,13 @@ describe("a config value git refuses", () => {
   });
 
   it("of the user's ends a branch's upstream, and no name read without it", async () => {
-    const [dir] = configured();
-    cases.git(dir, "branch", "up");
-    cases.git(dir, "branch", "-q", "--set-upstream-to=up");
-    const id = cases.git(dir, "rev-parse", "HEAD").trim();
+    const { dir, id } = cases.kept(() => {
+      const [dir] = configured();
+      cases.git(dir, "branch", "up");
+      cases.git(dir, "branch", "-q", "--set-upstream-to=up");
+      const id = cases.git(dir, "rev-parse", "HEAD").trim();
+      return { dir, id };
+    });
     expect(cases.repository(dir).resolveSync(["@{u}", "HEAD"])).toEqual([id, id]);
     writeFileSync(global, "[core]\nfileMode = maybe\n");
     expect(await cases.ask(dir, ["rev-parse", "--verify", "@{u}"])).toBeNull();
@@ -733,9 +744,12 @@ describe("a config value git refuses", () => {
   });
 
   it("of the user's ends what reads the whole config anyway: named folders of a tree on macOS, work trees ordered by core.ignoreCase", async () => {
-    const [dir] = configured();
-    cases.git(dir, "worktree", "add", "-q", `${dir}-B`);
-    cases.git(dir, "worktree", "add", "-q", `${dir}-a`); // its name sorts before -B but by bytes
+    const dir = cases.kept(() => {
+      const [dir] = configured();
+      cases.git(dir, "worktree", "add", "-q", `${dir}-B`);
+      cases.git(dir, "worktree", "add", "-q", `${dir}-a`); // its name sorts before -B but by bytes
+      return dir;
+    });
     for (const text of ["[core\n", "[core]\nprecomposeUnicode = maybe\n", "[push]\ndefault = foo\n"]) {
       writeFileSync(global, text);
       const repository = cases.repository(dir);
@@ -773,8 +787,11 @@ describe("a config value git refuses", () => {
   });
 
   it("counts in a boolean of the environment too, where git asks for it", async () => {
-    const [dir] = configured();
-    cases.puts(dir, { a: "c\n" });
+    const dir = cases.kept(() => {
+      const [dir] = configured();
+      cases.puts(dir, { a: "c\n" });
+      return dir;
+    });
     const across = { ...cases.env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "08" };
     expect(await refused(dir, ALL, across), "looking for a .git").toEqual([ALL, ALL]);
     expect(await refused(dir, ALL, { ...across, GIT_DIR: ".git" }), "told where it is").toEqual([[], []]);
@@ -808,11 +825,12 @@ describe("a damaged file", () => {
   }
 
   it("of rules has each line end at its first NUL", async () => {
-    const dir = cases.repo({ "x/y": "", z: "" });
-    cases.puts(dir, { a: "", b: "", c: "", d: "", aq: "" });
-    writeFileSync(`${dir}/.gitignore`, "a\0q\n\0b\nc\0\r\n");
-    writeFileSync(`${dir}/.git/info/exclude`, "d\0\n");
-    writeFileSync(`${dir}/.gitattributes`, "a k=1\0 k=2\nb k\0=3\n\0c k\nd\0 k\naq k=4\0\r\n");
+    const dir = cases.keptRepo({ "x/y": "", z: "" }, (dir) => {
+      cases.puts(dir, { a: "", b: "", c: "", d: "", aq: "" });
+      writeFileSync(`${dir}/.gitignore`, "a\0q\n\0b\nc\0\r\n");
+      writeFileSync(`${dir}/.git/info/exclude`, "d\0\n");
+      writeFileSync(`${dir}/.gitattributes`, "a k=1\0 k=2\nb k\0=3\n\0c k\nd\0 k\naq k=4\0\r\n");
+    });
     expect(await placed(dir, ["a", "b", "c", "d", "aq"])).toEqual([
       "a true 1 ignored",
       "b false set untracked",
@@ -944,12 +962,15 @@ describe("a damaged file", () => {
   });
 
   it.skipIf(isWindows)("that is a link leading nowhere hides a packed ref too", async () => {
-    const dir = cases.init();
-    cases.commit(dir);
-    cases.git(dir, "branch", "a");
-    cases.git(dir, "pack-refs", "--all");
-    mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
-    symlinkSync("nowhere", `${dir}/.git/refs/heads/a`);
+    const dir = cases.kept(() => {
+      const dir = cases.init();
+      cases.commit(dir);
+      cases.git(dir, "branch", "a");
+      cases.git(dir, "pack-refs", "--all");
+      mkdirSync(`${dir}/.git/refs/heads`, { recursive: true });
+      symlinkSync("nowhere", `${dir}/.git/refs/heads/a`);
+      return dir;
+    });
     expect(await asked(dir, ["refs/heads/a", "main"], ["refs/heads/", "refs/heads/a"], "a link")).toBe("01 21");
   });
 
@@ -976,10 +997,13 @@ describe("a damaged file", () => {
   });
 
   it.skipIf(isWindows)("of packed refs is none where a name is too long for a file's: git lists it alone", async () => {
-    const dir = cases.init();
-    const id = cases.commit(dir);
-    const name = `refs/heads/${"l".repeat(256)}`;
-    writeFileSync(`${dir}/.git/packed-refs`, `# pack-refs with: peeled fully-peeled sorted \n${id} ${name}\n`);
+    const { dir, name } = cases.kept(() => {
+      const dir = cases.init();
+      const id = cases.commit(dir);
+      const name = `refs/heads/${"l".repeat(256)}`;
+      writeFileSync(`${dir}/.git/packed-refs`, `# pack-refs with: peeled fully-peeled sorted \n${id} ${name}\n`);
+      return { dir, name };
+    });
     expect(await asked(dir, [name], ["refs/heads/", name, `${name}/`], "too long")).toBe("0 210");
   });
 

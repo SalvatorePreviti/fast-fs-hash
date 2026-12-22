@@ -57,34 +57,37 @@ function linkedRepo(): string {
 
 describe("names given to GitRepository's lists as folders", () => {
   it("lose their `.`, `..` and empty parts as git takes them off, the top itself being everything", async () => {
-    const dir = linkedRepo();
-    // The top beside other names: ls-tree without -r enters the folders on their way
-    const lists = [
-      ["./a"],
-      ["a//b/"],
-      ["a/../a/b", "new"],
-      ["a/b/.."],
-      ["a/b/x.b/."],
-      ["."],
-      ["./"],
-      ["a/.."],
-      ["a/b", "."],
-      [`${dir}/a`],
-      [`${dir}/`, "new"],
-      [`${dir}/a/b`, "."],
-    ];
-    // one git refuses fails the whole list, the top beside it too
-    const refused = [
-      [".."],
-      ["a/../.."],
-      ["../a"],
-      [""],
-      ["./a", ".."],
-      [".", "../a"],
-      [".", "/elsewhere"],
-      [".", `${dir}x/a`],
-    ];
-    const from = cases.git(dir, "mktree", "--missing");
+    const { dir, lists, refused, from } = cases.kept(() => {
+      const dir = linkedRepo();
+      // The top beside other names: ls-tree without -r enters the folders on their way
+      const lists = [
+        ["./a"],
+        ["a//b/"],
+        ["a/../a/b", "new"],
+        ["a/b/.."],
+        ["a/b/x.b/."],
+        ["."],
+        ["./"],
+        ["a/.."],
+        ["a/b", "."],
+        [`${dir}/a`],
+        [`${dir}/`, "new"],
+        [`${dir}/a/b`, "."],
+      ];
+      // one git refuses fails the whole list, the top beside it too
+      const refused = [
+        [".."],
+        ["a/../.."],
+        ["../a"],
+        [""],
+        ["./a", ".."],
+        [".", "../a"],
+        [".", "/elsewhere"],
+        [".", `${dir}x/a`],
+      ];
+      const from = cases.git(dir, "mktree", "--missing");
+      return { dir, lists, refused, from };
+    });
     const repository = cases.repository(dir);
     const given: number[] = [];
     const beside = ["a/b", "."];
@@ -120,8 +123,11 @@ describe("names given to GitRepository's lists as folders", () => {
   });
 
   it("may be absolute, below the top or through a link to the top, as git takes them; elsewhere they fail", async () => {
-    const dir = linkedRepo();
-    const from = cases.git(dir, "mktree", "--missing");
+    const { dir, from } = cases.kept(() => {
+      const dir = linkedRepo();
+      const from = cases.git(dir, "mktree", "--missing");
+      return { dir, from };
+    });
     const repository = cases.repository(dir);
     expect(repository.trackedSync({ folders: [`${dir}/a`] })).toEqual(repository.trackedSync({ folders: ["a"] }));
     const lists = [[`${dir}/a`], [dir], [`${dir}/`, "new"], [`${dir}/a/b/`], [`${dir}-by/a`]];
@@ -153,7 +159,7 @@ describe("names given to GitRepository's lists as folders", () => {
 
 describe("a path given to GitRepository's isIgnored, attribute and status", () => {
   it("leads to the work tree's top by its own name or through a link, whichever way root does", async () => {
-    const dir = linkedRepo();
+    const dir = cases.kept(() => linkedRepo());
     const ways = [dir, `${dir}-by`];
     const paths = ways.flatMap((way) => BELOW.map((name) => `${way}${name}`));
     await Promise.all(
@@ -169,9 +175,12 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   });
 
   it("is outside through a link to a folder below the top, beside it, above it or where nothing is", async () => {
-    const dir = linkedRepo();
-    const name = dir.slice(cases.dir.length + 1);
-    symlinkSync(cases.dir, `${dir}-above`, "junction");
+    const { dir, name } = cases.kept(() => {
+      const dir = linkedRepo();
+      const name = dir.slice(cases.dir.length + 1);
+      symlinkSync(cases.dir, `${dir}-above`, "junction");
+      return { dir, name };
+    });
     const outside = [
       `${dir}-in`,
       `${dir}-in/f`,
@@ -189,13 +198,16 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   });
 
   it.skipIf(process.platform === "win32")("is outside past the links git follows in one path", async () => {
-    const dir = linkedRepo();
-    const chain = `${dir}-chain`;
-    for (let i = 0; i < 40; ++i) {
-      mkdirSync(`${chain}/${i}`, { recursive: true });
-      symlinkSync(`../${i + 1}`, `${chain}/${i}/on`);
-      symlinkSync(dir, `${chain}/${i}/top`);
-    }
+    const { dir, chain } = cases.kept(() => {
+      const dir = linkedRepo();
+      const chain = `${dir}-chain`;
+      for (let i = 0; i < 40; ++i) {
+        mkdirSync(`${chain}/${i}`, { recursive: true });
+        symlinkSync(`../${i + 1}`, `${chain}/${i}/on`);
+        symlinkSync(dir, `${chain}/${i}/top`);
+      }
+      return { dir, chain };
+    });
     const ways = Array.from({ length: 12 }, (_, i) => `${chain}/0${"/on".repeat(i + 25)}/top`);
     const paths = ways.map((way) => `${way}/a/f`);
     const says = await cases.expectPlaced(dir, [...paths, ...ways]);
@@ -206,7 +218,7 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   });
 
   it("answers for paths of many ways asked at once, in any order, as for each alone", async () => {
-    const dir = linkedRepo();
+    const dir = cases.kept(() => linkedRepo());
     const states = {
       "-gone/x": "unknown",
       "-by/a/f": "clean",
@@ -243,9 +255,12 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   it.skipIf(isWindows)(
     "has the first folder on its way that leads to the top for it, not a link back below",
     async () => {
-      const dir = linkedRepo();
-      symlinkSync("..", `${dir}/a/up`);
-      symlinkSync("gone", `${dir}/a/dangling`);
+      const dir = cases.kept(() => {
+        const dir = linkedRepo();
+        symlinkSync("..", `${dir}/a/up`);
+        symlinkSync("gone", `${dir}/a/dangling`);
+        return dir;
+      });
       const names = ["/a/up", "/a/up/", "/a/up/changed", "/a/up/a/f", "/a/dangling", "/a/dangling/x"];
       const paths = [dir, `${dir}-by`].flatMap((way) => names.map((name) => `${way}${name}`));
       await Promise.all(
@@ -261,7 +276,7 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   );
 
   it("leads to the top of a GIT_WORK_TREE by its own name and through a link, asked from in it and elsewhere", async () => {
-    const dir = linkedRepo();
+    const dir = cases.kept(() => linkedRepo());
     const env = { ...cases.env, GIT_DIR: `${dir}/.git`, GIT_WORK_TREE: `${dir}-by` };
     const paths = [dir, `${dir}-by`].flatMap((way) => ["", "/a/f", "/a/x.log", "/changed"].map((name) => way + name));
     await Promise.all(
@@ -275,15 +290,18 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   it.each(["true", "false"])(
     "leads to the top in other letters where the volume folds them and core.ignoreCase is true, whatever root's: %s",
     async (ignoreCase) => {
-      const dir = linkedRepo();
-      cases.git(dir, "config", "core.ignoreCase", ignoreCase);
-      const upper = `${cases.dir}/${dir.slice(cases.dir.length + 1).toUpperCase()}`;
-      const paths = ["", "/a/f", "/a/x.log", "-BY/changed", "-IN/f"].map((name) => upper + name);
-      if (!isWindows) {
-        symlinkSync("..", `${dir}/a/up`);
-        paths.push(`${upper}/a/up`, `${upper}/a/up/changed`);
-      }
-      const folds = existsSync(upper);
+      const { dir, upper, paths, folds } = cases.kept(() => {
+        const dir = linkedRepo();
+        cases.git(dir, "config", "core.ignoreCase", ignoreCase);
+        const upper = `${cases.dir}/${dir.slice(cases.dir.length + 1).toUpperCase()}`;
+        const paths = ["", "/a/f", "/a/x.log", "-BY/changed", "-IN/f"].map((name) => upper + name);
+        if (!isWindows) {
+          symlinkSync("..", `${dir}/a/up`);
+          paths.push(`${upper}/a/up`, `${upper}/a/up/changed`);
+        }
+        const folds = existsSync(upper);
+        return { dir, upper, paths, folds };
+      });
       const below = isWindows ? ["", "/a"] : ["", "/a", "/a/up"];
       for (const root of folds ? [dir, ...below.map((name) => upper + name)] : [dir]) {
         const says = await cases.expectPlaced(root, paths);
@@ -334,7 +352,7 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   );
 
   it.runIf(process.platform === "darwin")("is outside by a firmlink, which git does not see", async () => {
-    const path = `/System/Volumes/Data${linkedRepo()}/a/f`;
+    const path = cases.kept(() => `/System/Volumes/Data${linkedRepo()}/a/f`);
     expect(existsSync(path)).toBe(true);
     expect(await cases.expectPlaced(path.slice("/System/Volumes/Data".length, -"/a/f".length), [path])).toEqual({
       [path]: [null, null, "unknown"],
@@ -418,11 +436,12 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
   });
 
   it("names no file with a `/` at its end: it has the state of a folder, or none", async () => {
-    const dir = cases.repo({ f: "f", "d/f": "f", "was/f": "f", gone: "g" });
-    mkdirSync(`${dir}/empty`);
-    rmSync(`${dir}/was`, { recursive: true });
-    rmSync(`${dir}/gone`);
-    cases.puts(dir, { new: "", f: "more", was: "a file now" });
+    const dir = cases.keptRepo({ f: "f", "d/f": "f", "was/f": "f", gone: "g" }, (dir) => {
+      mkdirSync(`${dir}/empty`);
+      rmSync(`${dir}/was`, { recursive: true });
+      rmSync(`${dir}/gone`);
+      cases.puts(dir, { new: "", f: "more", was: "a file now" });
+    });
     const states = {
       f: "modified",
       "f/": "unknown",
@@ -446,8 +465,9 @@ describe("a path given to GitRepository's isIgnored, attribute and status", () =
 
 describe("status of a path neither on disk nor in the index", () => {
   it("is absent where it holds a NUL, never the state of the file it is cut to; its rules and attributes are null", () => {
-    const dir = cases.repo({ f: "f", ".gitattributes": "* k=1\n", ".gitignore": "new\n" });
-    cases.puts(dir, { new: "", more: "" });
+    const dir = cases.keptRepo({ f: "f", ".gitattributes": "* k=1\n", ".gitignore": "new\n" }, (dir) =>
+      cases.puts(dir, { new: "", more: "" }),
+    );
     const paths = ["f\0", "f\0x", "new\0x", "more\0x", "more\0/", "more"].map((name) => `${dir}/${name}`);
     const repository = cases.repository(dir);
     const nul = paths.slice(1);

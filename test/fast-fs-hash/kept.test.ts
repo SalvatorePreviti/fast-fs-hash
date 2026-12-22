@@ -67,6 +67,16 @@ it.each<[string, (path: string) => void]>([
   run.check();
 });
 
+it("refuses a fixture whose build writes to the folder of the test file's own rows, too", () => {
+  const own = tmpRoot("a");
+  const run = new KeptFixtures(FILE, STORE);
+  try {
+    expect(() => run.take("beside", false, () => mkdirSync(own))).toThrow("wrote beside it");
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
+});
+
 it("refuses a fixture that names a folder only this process has", () => {
   const run = new KeptFixtures(FILE, STORE);
   expect(() => run.take("other", false, () => writeFileSync(join(madeIn("none"), "file"), `path = ${ROOT}/x`))).toThrow(

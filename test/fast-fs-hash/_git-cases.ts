@@ -19,8 +19,9 @@ import { expect } from "vite-plus/test";
 import type { Files } from "./_git-import";
 import { commitFirst, dataOf, filesOf, imported, importFirst } from "./_git-import";
 import { gitIs } from "./_git-version";
+import { isKept, keeper, madeIn } from "./_kept";
 import type { Env } from "./_run-git";
-import { askGit, runGit } from "./_run-git";
+import { askGit, type GitRun, runGit } from "./_run-git";
 import { tmpRoot } from "./_tmp-root";
 
 /** Where a question is asked: the folder git is started in, default the repository's, and its environment. */
@@ -112,23 +113,22 @@ export function onDisk(path: string): GitFileStatus {
  * the one expected. git is started with no config but the repository's own and that of an empty home.
  */
 export class GitCases {
-  /** The file's folder, `/`-separated; its home is `home` in it. */
-  public readonly dir: string;
   public readonly env: Env;
   /** The last git {@link ask} gave null for: its arguments, its exit code and what it said. */
   public failure = "";
+  /** A fixture of the row that runs, which only reads it: see _kept.ts. */
+  public readonly kept: <T>(build: () => T) => T;
+  readonly #dir: string;
+  readonly #run: GitRun;
   #made = 0;
   /** Index copies no git reads now, each with its lock: written again rather than made anew. */
   readonly #copies: string[] = [];
 
-  /** With `loose`, what repo() and `git add` store is a file each: for a test file that reads or changes those.
-   *  blobs(), trees() and stage() import a pack all the same. */
-  public constructor(
-    name: string,
-    private readonly loose = false,
-  ) {
+  /** `name`: the test file's. With `loose`, what repo() and `git add` store is a file each: for a test file that reads
+   *  or changes those. blobs(), trees() and stage() import a pack all the same. With `logs`, git writes reflogs. */
+  public constructor(name: string, { loose = false, logs = false }: Pick<GitRun, "loose" | "logs"> = {}) {
     const dir = tmpRoot(name).replaceAll("\\", "/");
-    this.dir = dir;
+    this.#dir = dir;
     this.env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
       HOME: `${dir}/home`,
@@ -142,12 +142,19 @@ export class GitCases {
       GIT_AUTHOR_DATE: "1700000000 +0000",
       GIT_COMMITTER_DATE: "1700000000 +0000",
     };
+    this.#run = { env: this.env, loose, logs };
+    this.kept = keeper(join(import.meta.dirname, `${name}.test.ts`)).kept;
     this.clean();
     mkdirSync(`${dir}/home`, { recursive: true });
   }
 
+  /** The file's folder, `/`-separated, or that of the fixture being built; its home is `home` in the first. */
+  public get dir(): string {
+    return madeIn(this.#dir);
+  }
+
   public clean(): void {
-    rmSync(this.dir, { recursive: true, force: true });
+    rmSync(this.#dir, { recursive: true, force: true });
   }
 
   /** What git prints, its last line end cut; throws where it fails. */
@@ -157,7 +164,9 @@ export class GitCases {
 
   /** {@link git} reading `input`. */
   public gitIn(cwd: string, input: string | Buffer | undefined, ...args: string[]): string {
-    return runGit(cwd, args, { env: this.env, input, loose: this.loose }).toString().trimEnd();
+    return runGit(cwd, args, { ...this.#run, input })
+      .toString()
+      .trimEnd();
   }
 
   /** What git prints, writing no index; null where it fails, an exit code of 1 being a plain no. One that a signal ends
@@ -183,15 +192,24 @@ export class GitCases {
   public repo(files: Files, ...options: string[]): string {
     const dir = this.init(...options);
     this.puts(dir, files);
-    commitFirst(dir, files, { env: this.env, loose: this.loose });
+    commitFirst(dir, files, this.#run);
     return dir;
+  }
+
+  /** {@link repo}, of the row that runs, which `change` alone changes. */
+  public keptRepo(files: Files, change: (dir: string) => void = () => {}, ...options: string[]): string {
+    return this.kept(() => {
+      const dir = this.repo(files, ...options);
+      change(dir);
+      return dir;
+    });
   }
 
   /** {@link repo} with a file for each object, for what is told of such a file. */
   public looseRepo(files: Files, ...options: string[]): string {
     const dir = this.init(...options);
     this.puts(dir, files);
-    commitFirst(dir, files, { env: this.env, loose: true });
+    commitFirst(dir, files, { ...this.#run, loose: true });
     return dir;
   }
 
@@ -218,7 +236,7 @@ export class GitCases {
   /** Stores `texts` as blobs in one pack, no file for each, or `loose`, and gives their ids. */
   public blobs(dir: string, texts: readonly (string | Buffer)[], loose = false): string[] {
     const parts = texts.flatMap((text, i) => [`blob\nmark :${i + 1}\n`, ...dataOf(text), `get-mark :${i + 1}\n`]);
-    return imported(dir, parts, { env: this.env }, loose ? texts.length + 1 : 0);
+    return imported(dir, parts, this.#run, loose ? texts.length + 1 : 0);
   }
 
   /** Commits each of `states`, a work tree's files, in one pack and none of them on disk; the commits' ids. */
@@ -228,7 +246,7 @@ export class GitCases {
       ...filesOf(files),
       `\nget-mark :${i + 1}\n`,
     ]);
-    return imported(dir, parts, { env: this.env });
+    return imported(dir, parts, this.#run);
   }
 
   /** Puts `rows` on disk and in the index, with no stat git could trust, and commits the index. */
@@ -236,7 +254,7 @@ export class GitCases {
     dir: string,
     rows: readonly (readonly [name: string, indexed: string | Buffer, onDisk: string | Buffer])[],
   ): void {
-    importFirst(dir, Object.fromEntries(rows), { env: this.env });
+    importFirst(dir, Object.fromEntries(rows), this.#run);
     this.git(dir, "read-tree", "HEAD");
     this.puts(dir, Object.fromEntries(rows.map(([name, , onDisk]) => [name, onDisk])));
   }
@@ -249,7 +267,9 @@ export class GitCases {
     if (says === null) {
       throw new Error(this.failure);
     }
-    writeFileSync(`${dir}/.git/index`, index); // git diff writes the stats it found, and nothing is compared after
+    if (!isKept(dir)) {
+      writeFileSync(`${dir}/.git/index`, index); // git diff writes the stats it found, and nothing is compared after
+    }
     const wrong = names.flatMap((name, i) => (ours[i] === says[i] ? [] : [[name, says[i], ours[i]]]));
     expect(wrong, "[name, git's, ours]").toEqual([]);
     await this.expectDiff(dir, { format: "hunks" }, { env });
@@ -324,11 +344,17 @@ export class GitCases {
   ): Promise<GitFileStatus[] | null> {
     const diff = ["diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-status", "-z"];
     const others = ["ls-files", "-z", "--others"];
+    // git diff writes the stats it read to the index, a copy where that may not change
+    const isCopied = isKept(dir) && env["GIT_INDEX_FILE"] === undefined && existsSync(`${dir}/.git/index`);
+    const copy = isCopied ? await this.#copied(dir, env, false) : undefined;
     const [changes, listed, left] = await Promise.all([
-      this.ask(dir, diff, env),
+      this.ask(dir, diff, copy === undefined ? env : { ...env, GIT_INDEX_FILE: copy }),
       this.ask(dir, ["ls-files", "-z", "-t", "--cached", "--others"], env), // "? " before the name of an untracked one
       ignored ? this.ask(dir, [...others, "--ignored", "--exclude-standard"], env) : Buffer.alloc(0),
     ]);
+    if (copy !== undefined) {
+      this.#copies.push(copy);
+    }
     if (changes === null || listed === null || left === null) {
       return null;
     }

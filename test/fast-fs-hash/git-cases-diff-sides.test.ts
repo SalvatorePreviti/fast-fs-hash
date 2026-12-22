@@ -38,10 +38,11 @@ const cached = async (dir: string, flags: readonly string[]) =>
 
 describe("GitRepository.diff against the index without a revision", () => {
   it("compares the index with nothing where HEAD names a commit git finds nowhere, as git diff --cached does", async () => {
-    const dir = cases.repo({ a: "1\n", "s/b": "2\n" });
-    writeFileSync(join(dir, ".git/refs/heads/main"), `${"1234567890".repeat(4)}\n`);
-    cases.puts(dir, { c: "3\n" });
-    cases.git(dir, "add", "c");
+    const dir = cases.keptRepo({ a: "1\n", "s/b": "2\n" }, (dir) => {
+      writeFileSync(join(dir, ".git/refs/heads/main"), `${"1234567890".repeat(4)}\n`);
+      cases.puts(dir, { c: "3\n" });
+      cases.git(dir, "add", "c");
+    });
     const repository = cases.repository(dir);
     expect(await cached(dir, ["--name-status"])).toBe("A\0a\0A\0c\0A\0s/b\0");
     for (const format of ["raw", "name-status", "numstat"] as const) {
@@ -53,9 +54,12 @@ describe("GitRepository.diff against the index without a revision", () => {
   });
 
   it("compares the index with nothing before the first commit, and fails at a merge base", async () => {
-    const dir = cases.init();
-    cases.puts(dir, { a: "1\n" });
-    cases.git(dir, "add", "a");
+    const dir = cases.kept(() => {
+      const dir = cases.init();
+      cases.puts(dir, { a: "1\n" });
+      cases.git(dir, "add", "a");
+      return dir;
+    });
     const repository = cases.repository(dir);
     const git = await cached(dir, ["--raw"]);
     expect(git).toMatch(/^:000000 100644 0{40} \w{40} A\0a\0$/);
@@ -96,13 +100,14 @@ describe("GitRepository.diff against the work tree: what git lists", () => {
   });
 
   it("reads no file to compare where diff.autoRefreshIndex is false, its conversion one only git can tell", async () => {
-    const dir = cases.repo({ f: "f\n", g: "g\n" });
-    age(dir);
-    cases.git(dir, "update-index", "-q", "--refresh");
-    utimesSync(join(dir, "f"), 1_600_000_100, 1_600_000_100);
-    rmSync(join(dir, "g"));
-    cases.puts(dir, { ".git/info/attributes": "f working-tree-encoding\n" }); // set with no name: git stops at it
-    cases.git(dir, "config", "diff.autoRefreshIndex", "false");
+    const dir = cases.keptRepo({ f: "f\n", g: "g\n" }, (dir) => {
+      age(dir);
+      cases.git(dir, "update-index", "-q", "--refresh");
+      utimesSync(join(dir, "f"), 1_600_000_100, 1_600_000_100);
+      rmSync(join(dir, "g"));
+      cases.puts(dir, { ".git/info/attributes": "f working-tree-encoding\n" }); // set with no name: git stops at it
+      cases.git(dir, "config", "diff.autoRefreshIndex", "false");
+    });
     expect(await cases.expectDiff(dir, { format: "numstat", filter: "D" })).toBe("0\t1\tg\0");
   });
 
@@ -247,14 +252,15 @@ describe("GitRepository.diff: where git reads a side's content", () => {
   });
 
   it("counts in a sparse checkout what git reads alike from the file or the blob", async () => {
-    const dir = cases.repo({ a: "1\n", b: "1\n" });
-    cases.puts(dir, { a: "2\n" });
-    cases.git(dir, "commit", "-qam", "2");
-    age(dir);
-    cases.git(dir, "update-index", "--refresh");
-    cases.puts(dir, { b: "3\n" });
-    cases.git(dir, "config", "core.sparseCheckout", "true");
-    cases.puts(dir, { ".git/info/sparse-checkout": "/*\n" });
+    const dir = cases.keptRepo({ a: "1\n", b: "1\n" }, (dir) => {
+      cases.puts(dir, { a: "2\n" });
+      cases.git(dir, "commit", "-qam", "2");
+      age(dir);
+      cases.git(dir, "update-index", "--refresh");
+      cases.puts(dir, { b: "3\n" });
+      cases.git(dir, "config", "core.sparseCheckout", "true");
+      cases.puts(dir, { ".git/info/sparse-checkout": "/*\n" });
+    });
     expect((await every(dir, { from: "HEAD~1" }))[2]).toBe("1\t1\ta\x001\t1\tb\0");
     await every(dir, { from: "HEAD~1", to: INDEX, renames: true });
   });
@@ -292,11 +298,12 @@ describe("GitRepository.diff: what each git diff reads", () => {
 
   it("counts a file past what it holds at once, the blob's and the file git reads for the index's", async () => {
     const big = Array.from({ length: 2_700_000 }, (_, i) => `line ${String(i).padStart(7, "0")}\n`).join(""); // 35 MB
-    const dir = cases.repo({ big });
-    cases.puts(dir, { big: `${big}more\n` });
-    cases.git(dir, "add", "big");
-    age(dir);
-    cases.git(dir, "update-index", "-q", "--refresh");
+    const dir = cases.keptRepo({ big }, (dir) => {
+      cases.puts(dir, { big: `${big}more\n` });
+      cases.git(dir, "add", "big");
+      age(dir);
+      cases.git(dir, "update-index", "-q", "--refresh");
+    });
     expect(await cases.expectDiff(dir, { to: INDEX, format: "numstat" })).toBe("1\t0\tbig\0");
   });
 });

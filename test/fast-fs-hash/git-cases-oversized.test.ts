@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { GitCases } from "./_git-cases";
 import { hasHugeFiles, HUGE, writeSparse } from "./_sparse-file";
 
-const cases = new GitCases("git-cases-oversized");
+const cases = new GitCases("git-cases-oversized", { logs: true });
 const TOO_LONG = 512 * 1024 * 1024 + 1;
 
 afterAll(() => cases.clean());
@@ -50,10 +50,13 @@ describe("GitRepository over files of sizes rare or damaged", () => {
   });
 
   it.skipIf(!hasHugeFiles)("leaves a revision to git where its reflog is one line with no end", () => {
-    const dir = cases.repo({ a: "1\n" });
-    const branch = cases.git(dir, "symbolic-ref", "HEAD");
-    mkdirSync(`${dir}/.git/logs/refs/heads`, { recursive: true });
-    writeSparse(`${dir}/.git/logs/${branch}`, HUGE);
+    const { dir, branch } = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n" });
+      const branch = cases.git(dir, "symbolic-ref", "HEAD");
+      mkdirSync(`${dir}/.git/logs/refs/heads`, { recursive: true });
+      writeSparse(`${dir}/.git/logs/${branch}`, HUGE);
+      return { dir, branch };
+    });
     expect(open(dir).resolveSync([`${branch}@{1}`])).toEqual([undefined]);
   });
 
@@ -182,8 +185,7 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     ["a name past the window", `ref: refs/heads/${"a".repeat(5000)}\n`, false],
     ["a name past the window to a NUL", `ref: refs/heads/main${"b".repeat(5000)}\0x`, false],
   ])("reads a ref: with %s whole, as git", async (_name, text, found) => {
-    const dir = cases.repo({ a: "1\n" });
-    writeFileSync(`${dir}/.git/refs/heads/l`, text);
+    const dir = cases.keptRepo({ a: "1\n" }, (dir) => writeFileSync(`${dir}/.git/refs/heads/l`, text));
     await cases.expectRefs(dir, ["refs/heads/l"]);
     const oid = cases.git(dir, "rev-parse", "main");
     if (found) {
@@ -197,8 +199,9 @@ describe("GitRepository over files of sizes rare or damaged", () => {
   });
 
   it("reads a ref: whose name runs past any path in a file of 64 MiB as git, keeping none of it past that", async () => {
-    const dir = cases.repo({ a: "1\n" });
-    writeSparse(`${dir}/.git/refs/heads/l`, 64 * 1024 * 1024, `ref: refs/heads/${"a".repeat(8192)}`, "x\n");
+    const dir = cases.keptRepo({ a: "1\n" }, (dir) => {
+      writeSparse(`${dir}/.git/refs/heads/l`, 64 * 1024 * 1024, `ref: refs/heads/${"a".repeat(8192)}`, "x\n");
+    });
     await cases.expectRefs(dir, ["refs/heads/l"]);
     expect(
       open(dir)
@@ -243,11 +246,14 @@ describe("GitRepository over files of sizes rare or damaged", () => {
     ["a ref and more after it", `ref: refs/heads/main\n${"x".repeat(300)}`],
     ["an id and more after it", `${"1".repeat(40)}${"x".repeat(300)}`],
   ])("judges a HEAD by its first 255 bytes, as git: %s", (_name, head) => {
-    const dir = cases.repo({ a: "1\n" });
-    const inner = `${dir}/inner`;
-    mkdirSync(inner);
-    cases.git(inner, "init", "-q");
-    writeFileSync(`${inner}/.git/HEAD`, head);
+    const inner = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n" });
+      const inner = `${dir}/inner`;
+      mkdirSync(inner);
+      cases.git(inner, "init", "-q");
+      writeFileSync(`${inner}/.git/HEAD`, head);
+      return inner;
+    });
     expect(open(inner).infoSync()?.gitDir).toBe(cases.git(inner, "rev-parse", "--absolute-git-dir"));
   });
 

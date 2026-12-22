@@ -175,13 +175,16 @@ describe.each([
   });
 
   it("compares the index with trees that changed on both sides of the cone, in folders too", async () => {
-    const dir = sparse();
-    const old = cases.git(dir, "rev-parse", "HEAD");
-    cases.git(dir, "checkout", "-q", "-b", "other");
-    cases.puts(dir, { "out/a": "2\n" });
-    cases.git(dir, "add", "--sparse", "out/a");
-    cases.git(dir, "mv", "--sparse", "in/a", "in/moved");
-    cases.git(dir, "commit", "-q", "-m", "2");
+    const { dir, old } = cases.kept(() => {
+      const dir = sparse();
+      const old = cases.git(dir, "rev-parse", "HEAD");
+      cases.git(dir, "checkout", "-q", "-b", "other");
+      cases.puts(dir, { "out/a": "2\n" });
+      cases.git(dir, "add", "--sparse", "out/a");
+      cases.git(dir, "mv", "--sparse", "in/a", "in/moved");
+      cases.git(dir, "commit", "-q", "-m", "2");
+      return { dir, old };
+    });
     const folders = [undefined, ["out"], ["out/s/"], ["in"], ["far", "out/a"], ["out/s/t/c"]];
     const lists = await Promise.all(
       folders.map((asked) => cases.expectDiff(dir, { from: old, to: INDEX, folders: asked, format: "name-status" })),
@@ -597,9 +600,10 @@ describe.each(FORMATS)("GitRepository and rules the index alone holds, %s", (_na
 
 it("GitRepository tells files of one folder in and out of a sparse checkout by patterns", async () => {
   const text = "1\n";
-  const dir = cases.repo({ "a.c": text, "a.h": text, "d/a.c": text, "d/a.h": text, "d/e/b.c": text });
-  cases.git(dir, "sparse-checkout", "set", "--no-cone", "*.c", "!/d/e/*");
-  cases.puts(dir, { "d/a.h": "2\n", "d/new.h": text });
+  const dir = cases.keptRepo({ "a.c": text, "a.h": text, "d/a.c": text, "d/a.h": text, "d/e/b.c": text }, (dir) => {
+    cases.git(dir, "sparse-checkout", "set", "--no-cone", "*.c", "!/d/e/*");
+    cases.puts(dir, { "d/a.h": "2\n", "d/new.h": text });
+  });
 
   expect(await cases.expectUnchecked(dir)).toEqual(["a.h", "d/e/b.c"]);
   await cases.expectStates(dir, {
@@ -856,12 +860,13 @@ describe("GitRepository.status where git has to look twice", () => {
   });
 
   it.skipIf(isWindows)("reads files whose links, or whose modes but the owner's executable bit, changed", async () => {
-    const dir = cases.repo({ a: "1\n", b: "1\n", c: "1\n", d: "1\n", e: "" });
-    chmodSync(`${dir}/a`, 0o600);
-    chmodSync(`${dir}/b`, 0o711);
-    chmodSync(`${dir}/c`, 0o655);
-    linkSync(`${dir}/d`, `${dir}/d2`);
-    chmodSync(`${dir}/e`, 0o444);
+    const dir = cases.keptRepo({ a: "1\n", b: "1\n", c: "1\n", d: "1\n", e: "" }, (dir) => {
+      chmodSync(`${dir}/a`, 0o600);
+      chmodSync(`${dir}/b`, 0o711);
+      chmodSync(`${dir}/c`, 0o655);
+      linkSync(`${dir}/d`, `${dir}/d2`);
+      chmodSync(`${dir}/e`, 0o444);
+    });
     await cases.expectStates(dir, {
       a: "clean",
       b: "modified",
@@ -968,11 +973,14 @@ it.each(FORMATS)("GitRepository tells every kind of conflict one merge leaves: %
 });
 
 it("GitRepository lists nothing asked for below a submodule, as git", async () => {
-  const inner = cases.repo({ "x/a": "1\n", b: "1\n" });
-  const dir = cases.repo({ top: "1\n" });
-  cases.git(dir, "submodule", "add", "-q", inner, "sub");
-  cases.git(dir, "commit", "-qm", "s");
-  cases.puts(dir, { "sub/x/new": "n\n", "sub/new": "n\n", "sub/x/a": "2\n", new: "n\n" });
+  const dir = cases.kept(() => {
+    const inner = cases.repo({ "x/a": "1\n", b: "1\n" });
+    const dir = cases.repo({ top: "1\n" });
+    cases.git(dir, "submodule", "add", "-q", inner, "sub");
+    cases.git(dir, "commit", "-qm", "s");
+    cases.puts(dir, { "sub/x/new": "n\n", "sub/new": "n\n", "sub/x/a": "2\n", new: "n\n" });
+    return dir;
+  });
   await Promise.all(
     [["sub/x"], ["sub/x/a"], ["sub/new"], ["sub/x", "new"], ["sub"]].map(async (folders) => {
       await cases.expectTracked(dir, { folders });
@@ -1005,16 +1013,19 @@ it("GitRepository lists what lies in a submodule not checked out as git does", a
 });
 
 it("GitRepository lists the ignored folders whose names start as one asked for does, as git", async () => {
-  const dir = cases.repo({ ".gitignore": "foobar/\nf/\nig/\n", "foot/t": "1\n", "fort/t": "1\n" });
-  cases.git(dir, "init", "-q", "foobar/nest");
-  const matched = ["foo", "foobar/n", "foo,other/ig", "fo"]; // git 2.98 lists foobar/nest for none of these
-  cases.puts(dir, {
-    "foobar/in/x": "",
-    "f/y": "",
-    "foot/ig/z": "",
-    "fort/ig/z": "",
-    "other/ig/z": "",
-    "foo.txt": "",
+  const { dir, matched } = cases.kept(() => {
+    const dir = cases.repo({ ".gitignore": "foobar/\nf/\nig/\n", "foot/t": "1\n", "fort/t": "1\n" });
+    cases.git(dir, "init", "-q", "foobar/nest");
+    const matched = ["foo", "foobar/n", "foo,other/ig", "fo"]; // git 2.98 lists foobar/nest for none of these
+    cases.puts(dir, {
+      "foobar/in/x": "",
+      "f/y": "",
+      "foot/ig/z": "",
+      "fort/ig/z": "",
+      "other/ig/z": "",
+      "foo.txt": "",
+    });
+    return { dir, matched };
   });
   await Promise.all(
     [
@@ -1039,9 +1050,10 @@ it("GitRepository lists the ignored folders whose names start as one asked for d
 });
 
 it("GitRepository asked for the top beside names in it goes into the folders on their way, as git", async () => {
-  const dir = cases.repo({ top: "1\n" });
-  cases.puts(dir, { "a/b/x": "", "a/y": "", "c/d": "" });
-  cases.git(dir, "init", "-q", "g/h");
+  const dir = cases.keptRepo({ top: "1\n" }, (dir) => {
+    cases.puts(dir, { "a/b/x": "", "a/y": "", "c/d": "" });
+    cases.git(dir, "init", "-q", "g/h");
+  });
   const repository = cases.repository(dir);
   const list = ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard"];
   for (const folders of [
@@ -1142,7 +1154,7 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
     ["a submodule and a folder", { S: LINK, "s/x": "1" }, ["S/x", "S/y"]],
     ["a folder in one of another name", { "b/c": "1" }, ["B/b/A"]],
   ])("answers as git: %s", async (_title, index, disk) => {
-    const dir = twins(index, disk);
+    const dir = cases.kept(() => twins(index, disk));
     const folders = new Set(
       disk.flatMap((name) => name.split("/").map((_, i, parts) => parts.slice(0, i + 1).join("/"))),
     );
@@ -1192,13 +1204,14 @@ describe("GitRepository, names that differ in case alone under core.ignoreCase",
 it.each(["2", "4"])(
   "GitRepository lists a name of 4,095 bytes or more, whose flags hold 0xFFF, in an index of version %s",
   (version) => {
-    const dir = cases.repo({ a: "1\n" });
-    const blob = cases.git(dir, "rev-parse", "HEAD:a");
-    for (const length of [4094, 4095, 4200]) {
-      const name = `l/${"n".repeat(200)}/`.repeat(25).slice(0, length - 1) + "z";
-      cases.git(dir, "update-index", "--add", "--cacheinfo", `100644,${blob},${name}`); // no file of it
-    }
-    cases.git(dir, "update-index", "--index-version", version);
+    const dir = cases.keptRepo({ a: "1\n" }, (dir) => {
+      const blob = cases.git(dir, "rev-parse", "HEAD:a");
+      for (const length of [4094, 4095, 4200]) {
+        const name = `l/${"n".repeat(200)}/`.repeat(25).slice(0, length - 1) + "z";
+        cases.git(dir, "update-index", "--add", "--cacheinfo", `100644,${blob},${name}`); // no file of it
+      }
+      cases.git(dir, "update-index", "--index-version", version);
+    });
     const tracked = cases.repository(dir).trackedSync()?.toString();
     // z sorts after what it replaces in the longer names
     expect(tracked?.split("\0").map((name) => name.length)).toEqual([1, 4200, 4095, 4094, 0]);
@@ -1213,14 +1226,17 @@ it.each([
 ])(
   "GitRepository throws GitRepositoryDamagedError where a name in an index of version %s holds a NUL",
   async (_name, write) => {
-    const dir = cases.repo({ ab_cd: "1\n", z: "1\n" });
-    cases.git(dir, ...write);
-    const shared = readdirSync(`${dir}/.git`).find((name) => name.startsWith("sharedindex."));
-    const path = `${dir}/.git/${shared ?? "index"}`;
-    const bytes = readFileSync(path);
-    bytes[bytes.indexOf("ab_cd") + 2] = 0;
-    const body = bytes.subarray(0, -20);
-    writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+    const { dir, path } = cases.kept(() => {
+      const dir = cases.repo({ ab_cd: "1\n", z: "1\n" });
+      cases.git(dir, ...write);
+      const shared = readdirSync(`${dir}/.git`).find((name) => name.startsWith("sharedindex."));
+      const path = `${dir}/.git/${shared ?? "index"}`;
+      const bytes = readFileSync(path);
+      bytes[bytes.indexOf("ab_cd") + 2] = 0;
+      const body = bytes.subarray(0, -20);
+      writeFileSync(path, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+      return { dir, path };
+    });
     const repository = cases.repository(dir);
     const damaged = expect.objectContaining({
       code: "EDAMAGED",
@@ -1315,8 +1331,10 @@ describe.each(FORMATS)("GitRepository kept between calls, %s", (_name, init) => 
 });
 
 it("answers names below folders that share their start with folders nothing is asked of", async () => {
-  const dir = cases.repo({ "a/x": "1\n", "a.b/y": "2\n", "ab/c": "3\n", "ab/d/e": "4\n", abc: "5\n", "b/ab/c": "6\n" });
-  cases.puts(dir, { "ab/d/e": "changed\n", "ab/new": "7\n", "b/ab/c": "changed\n" });
+  const dir = cases.keptRepo(
+    { "a/x": "1\n", "a.b/y": "2\n", "ab/c": "3\n", "ab/d/e": "4\n", abc: "5\n", "b/ab/c": "6\n" },
+    (dir) => cases.puts(dir, { "ab/d/e": "changed\n", "ab/new": "7\n", "b/ab/c": "changed\n" }),
+  );
   await cases.expectStates(dir, {
     "ab/c": "clean",
     "ab/d/e": "modified",

@@ -11,7 +11,7 @@ import { hashGit } from "./_run-git";
 // Each git size limit set small, in this file's own process (pool: forks). Where both ways answer alike (copied or
 // handed over, kept or asked again, read whole or in pieces) one row past it; else rows at it and one byte past.
 
-const cases = new GitCases("git-cases-limits", true);
+const cases = new GitCases("git-cases-limits", { loose: true });
 const SHIPPED = binding.gitLimitsForTests();
 const KiB = 1024;
 const MiB = KiB * KiB;
@@ -91,12 +91,13 @@ describe.skipIf(isWindows)("a file whose filter's text is past the texts kept", 
   // with the same answer
   it("is paired by a rename as git a KiB past it", async () => {
     const text = Buffer.alloc(LIMIT + KiB, "a line\n");
-    const dir = cases.repo({ ".gitattributes": "* filter=cat\n", old: text });
-    cases.git(dir, "config", "filter.cat.clean", "cat");
-    unlinkSync(`${dir}/old`);
-    writeFileSync(`${dir}/big`, "");
-    cases.git(dir, "add", "--intent-to-add", "big");
-    writeFileSync(`${dir}/big`, Buffer.concat([text, Buffer.from("more\n")]));
+    const dir = cases.keptRepo({ ".gitattributes": "* filter=cat\n", old: text }, (dir) => {
+      cases.git(dir, "config", "filter.cat.clean", "cat");
+      unlinkSync(`${dir}/old`);
+      writeFileSync(`${dir}/big`, "");
+      cases.git(dir, "add", "--intent-to-add", "big");
+      writeFileSync(`${dir}/big`, Buffer.concat([text, Buffer.from("more\n")]));
+    });
     expect(await cases.expectChanges(dir, undefined, { renames: true })).toEqual([" R big", "old"]);
   });
 });

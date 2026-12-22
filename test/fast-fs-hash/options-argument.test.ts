@@ -82,11 +82,14 @@ describe("a call whose options name the path", () => {
   );
 
   it("takes null options as none in diff, as changes does", async () => {
-    const dir = cases.init();
-    cases.puts(dir, { a: "a\n" });
-    cases.git(dir, "add", "a");
-    cases.git(dir, "commit", "-qm", "c");
-    cases.puts(dir, { a: "b\n" });
+    const dir = cases.kept(() => {
+      const dir = cases.init();
+      cases.puts(dir, { a: "a\n" });
+      cases.git(dir, "add", "a");
+      cases.git(dir, "commit", "-qm", "c");
+      cases.puts(dir, { a: "b\n" });
+      return dir;
+    });
     const repository = cases.repository(dir);
     const modified = /^:100644 100644 [\da-f]+ 0+ M\0a\0$/;
 
@@ -112,7 +115,7 @@ describe("a call whose options name the path", () => {
   );
 
   it("throws or answers for a Symbol in place of any text, node going on", async () => {
-    const dir = cases.repo({ a: "1\n" });
+    const dir = cases.keptRepo({ a: "1\n" });
     // @ts-expect-error deliberate wrong type
     const symbol: string = Symbol("x");
     const git = new GitRepository({ root: dir, env: cases.env });
@@ -243,7 +246,7 @@ describe("a call whose options name the path", () => {
   });
 
   it("rejects with what the making of an answer throws, and settles the calls after it", async () => {
-    const dir = cases.repo({ a: "1\n" });
+    const dir = cases.keptRepo({ a: "1\n" });
     const repository = cases.repository(dir);
     Object.defineProperty(Object.prototype, "gitDir", {
       configurable: true,
@@ -262,7 +265,7 @@ describe("a call whose options name the path", () => {
   });
 
   it("rejects a watcher's getWatched with what the making of its list throws, and settles the calls after it", async () => {
-    const dir = cases.repo({ a: "1\n" });
+    const dir = cases.keptRepo({ a: "1\n" });
     const w = new Watcher({ paths: dir, onChange: () => {} });
     onTestFinished(() => w.close());
     await w.start().flush();

@@ -59,12 +59,17 @@ function configure(dir: string, ...config: readonly string[]): void {
 
 describe.each(FORMATS)("GitRepository.changes with renames, %s", (_, format) => {
   it("names what a staged file was renamed from, then edited or not, and a folder's files each", async () => {
-    const dir = cases.repo({ a: text("a"), b: text("b"), c: "", "d/e/f": text("f"), "d/g": text("g") }, ...format);
-    for (const [from, to] of ["a a2", "b b2", "c c2", "d e"].map((pair) => pair.split(" "))) {
-      cases.git(dir, "mv", from!, to!);
-    }
-    appendFileSync(`${dir}/b2`, "more\n");
-    cases.git(dir, "add", "b2");
+    const dir = cases.keptRepo(
+      { a: text("a"), b: text("b"), c: "", "d/e/f": text("f"), "d/g": text("g") },
+      (dir) => {
+        for (const [from, to] of ["a a2", "b b2", "c c2", "d e"].map((pair) => pair.split(" "))) {
+          cases.git(dir, "mv", from!, to!);
+        }
+        appendFileSync(`${dir}/b2`, "more\n");
+        cases.git(dir, "add", "b2");
+      },
+      ...format,
+    );
     expect(await renamed(dir)).toBe("R  a2|a|R  b2|b|R  c2|c|R  e/e/f|d/e/f|R  e/g|d/g");
     expect(await cases.expectChanges(dir), "unasked").toEqual(
       ["a", "a2", "b", "b2", "c", "c2", "d/e/f", "d/g", "e/e/f", "e/g"].map((name) =>
@@ -102,13 +107,14 @@ describe.each(FORMATS)("GitRepository.changes with renames, %s", (_, format) => 
 
 describe("GitRepository.changes with renames", () => {
   it("tells both letters of a file renamed in the index, its old name there again, and one staged then moved", async () => {
-    const dir = cases.repo({ a: text("a"), b: text("b"), c: text("c") });
-    cases.git(dir, "mv", "a", "a2");
-    cases.git(dir, "mv", "b", "b2");
-    cases.puts(dir, { a: "other\n", a2: `${text("a")}more\n`, c: `${text("c")}more\n` });
-    rmSync(`${dir}/b2`);
-    cases.git(dir, "add", "c");
-    moveOnDisk(dir, "c", "c2");
+    const dir = cases.keptRepo({ a: text("a"), b: text("b"), c: text("c") }, (dir) => {
+      cases.git(dir, "mv", "a", "a2");
+      cases.git(dir, "mv", "b", "b2");
+      cases.puts(dir, { a: "other\n", a2: `${text("a")}more\n`, c: `${text("c")}more\n` });
+      rmSync(`${dir}/b2`);
+      cases.git(dir, "add", "c");
+      moveOnDisk(dir, "c", "c2");
+    });
     expect(await renamed(dir)).toBe("RM a2|a|RD b2|b|M  c| R c2|c|?? a");
   });
 
@@ -162,11 +168,12 @@ describe("GitRepository.changes with renames", () => {
   });
 
   it("copies from the first of one content that is unused or of the same base name, deleted or not", async () => {
-    const dir = cases.repo({ "x/a": text("a"), "y/b": text("a") });
-    configure(dir, "status.renames = copies");
-    cases.puts(dir, { "x/a": "other\n", "z/a": text("a") });
-    rmSync(`${dir}/y/b`);
-    cases.git(dir, "add", "-A");
+    const dir = cases.keptRepo({ "x/a": text("a"), "y/b": text("a") }, (dir) => {
+      configure(dir, "status.renames = copies");
+      cases.puts(dir, { "x/a": "other\n", "z/a": text("a") });
+      rmSync(`${dir}/y/b`);
+      cases.git(dir, "add", "-A");
+    });
     expect(await renamed(dir)).toBe("M  x/a|D  y/b|C  z/a|x/a");
   });
 
@@ -300,12 +307,13 @@ describe("GitRepository.changes with renames", () => {
   });
 
   it("takes line ends for one another in a file its attributes make text", async () => {
-    const dir = cases.repo({ a: text("a"), b: text("b"), ".gitattributes": "b2 -diff\n" });
-    for (const name of ["a", "b"]) {
-      cases.git(dir, "mv", name, `${name}2`);
-      cases.puts(dir, { [`${name}2`]: text(name).replaceAll("\n", "\r\n") });
-    }
-    cases.git(dir, "-c", "core.autocrlf=false", "add", "-A");
+    const dir = cases.keptRepo({ a: text("a"), b: text("b"), ".gitattributes": "b2 -diff\n" }, (dir) => {
+      for (const name of ["a", "b"]) {
+        cases.git(dir, "mv", name, `${name}2`);
+        cases.puts(dir, { [`${name}2`]: text(name).replaceAll("\n", "\r\n") });
+      }
+      cases.git(dir, "-c", "core.autocrlf=false", "add", "-A");
+    });
     expect(await renamed(dir)).toBe("R  a2|a|D  b|A  b2");
   });
 

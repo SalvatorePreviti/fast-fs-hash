@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { GitCases } from "./_git-cases";
 import { addIndexExtension } from "./_git-index";
 
-const cases = new GitCases("git-damaged", true);
+const cases = new GitCases("git-damaged", { loose: true });
 
 afterAll(() => cases.clean());
 
@@ -51,10 +51,13 @@ const sha1 = (data: Buffer) => createHash("sha1").update(data).digest();
 
 describe("GitRepositoryDamagedError", () => {
   it("is thrown, and rejected, for a loose object whose file does not inflate to an object", async () => {
-    const dir = cases.repo({ a: "1\n" });
-    const id = "ab".repeat(20);
-    const path = `${dir}/.git/objects/ab/${id.slice(2)}`;
-    cases.puts(dir, { [path]: deflateSync(Buffer.from("blob three\0abc")) }); // a size that is no number
+    const { dir, id, path } = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n" });
+      const id = "ab".repeat(20);
+      const path = `${dir}/.git/objects/ab/${id.slice(2)}`;
+      cases.puts(dir, { [path]: deflateSync(Buffer.from("blob three\0abc")) }); // a size that is no number
+      return { dir, id, path };
+    });
     const repository = cases.repository(dir);
     expectDamaged(
       thrown(() => repository.readSync([id])),
@@ -67,11 +70,14 @@ describe("GitRepositoryDamagedError", () => {
   });
 
   it("is thrown for a loose object whose file is empty, on each platform", () => {
-    const dir = cases.repo({ a: "1\n" });
-    const id = cases.git(dir, "rev-parse", "HEAD:a");
-    const path = `${dir}/.git/objects/${id.slice(0, 2)}/${id.slice(2)}`;
-    chmodSync(path, 0o644);
-    writeFileSync(path, "");
+    const { dir, id, path } = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n" });
+      const id = cases.git(dir, "rev-parse", "HEAD:a");
+      const path = `${dir}/.git/objects/${id.slice(0, 2)}/${id.slice(2)}`;
+      chmodSync(path, 0o644);
+      writeFileSync(path, "");
+      return { dir, id, path };
+    });
     expectDamaged(
       thrown(() => cases.repository(dir).readSync([id])),
       path,
@@ -80,29 +86,32 @@ describe("GitRepositoryDamagedError", () => {
   });
 
   it("is thrown, and rejected, for an object a pack lists whose entry does not inflate", async () => {
-    const dir = cases.repo({ a: "1\n" });
-    cases.git(dir, "repack", "-adq");
-    const id = cases.git(dir, "rev-parse", "HEAD:a");
-    const folder = `${dir}/.git/objects/pack`;
-    const name = readdirSync(folder)
-      .find((each) => each.endsWith(".idx"))!
-      .replace(/\.idx$/, "");
-    // <id> blob <size> <size in the pack> <offset>: the entry's own header is one byte for a size below 16
-    const row = cases
-      .git(dir, "verify-pack", "-v", `${folder}/${name}.idx`)
-      .split("\n")
-      .find((line) => line.startsWith(id))!;
-    const [, , , inPack, offset] = row.split(/\s+/).map(Number);
-    // the stream of the entry made no zlib stream, the pack and its index otherwise whole, their checksums right
-    const pack = readFileSync(`${folder}/${name}.pack`);
-    pack.fill(0xff, offset! + 1, offset! + inPack!);
-    const packed = Buffer.concat([pack.subarray(0, -20), sha1(pack.subarray(0, -20))]);
-    const index = readFileSync(`${folder}/${name}.idx`);
-    const body = Buffer.concat([index.subarray(0, -40), packed.subarray(-20)]);
-    rmSync(`${folder}/${name}.pack`); // git made them read-only
-    rmSync(`${folder}/${name}.idx`);
-    writeFileSync(`${folder}/${name}.pack`, packed);
-    writeFileSync(`${folder}/${name}.idx`, Buffer.concat([body, sha1(body)]));
+    const { dir, id, folder, name } = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n" });
+      cases.git(dir, "repack", "-adq");
+      const id = cases.git(dir, "rev-parse", "HEAD:a");
+      const folder = `${dir}/.git/objects/pack`;
+      const name = readdirSync(folder)
+        .find((each) => each.endsWith(".idx"))!
+        .replace(/\.idx$/, "");
+      // <id> blob <size> <size in the pack> <offset>: the entry's own header is one byte for a size below 16
+      const row = cases
+        .git(dir, "verify-pack", "-v", `${folder}/${name}.idx`)
+        .split("\n")
+        .find((line) => line.startsWith(id))!;
+      const [, , , inPack, offset] = row.split(/\s+/).map(Number);
+      // the stream of the entry made no zlib stream, the pack and its index otherwise whole, their checksums right
+      const pack = readFileSync(`${folder}/${name}.pack`);
+      pack.fill(0xff, offset! + 1, offset! + inPack!);
+      const packed = Buffer.concat([pack.subarray(0, -20), sha1(pack.subarray(0, -20))]);
+      const index = readFileSync(`${folder}/${name}.idx`);
+      const body = Buffer.concat([index.subarray(0, -40), packed.subarray(-20)]);
+      rmSync(`${folder}/${name}.pack`); // git made them read-only
+      rmSync(`${folder}/${name}.idx`);
+      writeFileSync(`${folder}/${name}.pack`, packed);
+      writeFileSync(`${folder}/${name}.idx`, Buffer.concat([body, sha1(body)]));
+      return { dir, id, folder, name };
+    });
 
     const repository = cases.repository(dir);
     const path = `${folder}/${name}.pack`;
@@ -262,25 +271,28 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
 
   it("is thrown, and rejected, for a text among several counted at once, whose one copy does not inflate", async () => {
     const names = ["a", "b", "c", "d"];
-    const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`.repeat(9)])));
-    cases.puts(dir, Object.fromEntries(names.map((name) => [name, `${name}${name}\n`.repeat(9)])));
-    cases.commit(dir);
-    cases.puts(dir, Object.fromEntries(names.map((name) => [name, ""]))); // else the files are read, not the objects
-    cases.commit(dir);
-    cases.git(dir, "repack", "-adfq", "--window=0"); // whole, so their sizes are read without inflating them
-    const folder = `${dir}/.git/objects/pack`;
-    const stem = `${folder}/${basename(
-      readdirSync(folder).find((name) => name.endsWith(".idx"))!,
-      ".idx",
-    )}`;
-    const id = cases.git(dir, "rev-parse", "HEAD~1:c");
-    const entry = cases
-      .git(dir, "verify-pack", "-v", `${stem}.idx`)
-      .split("\n")
-      .find((line) => line.startsWith(id))!;
-    const [, , , packed, offset] = entry.split(/ +/);
-    const end = Number(offset) + Number(packed);
-    rewrite(`${stem}.pack`, (bytes) => bytes.fill(0, end - 4, end)); // its checksum
+    const { dir, stem, id } = cases.kept(() => {
+      const dir = cases.repo(Object.fromEntries(names.map((name) => [name, `${name}\n`.repeat(9)])));
+      cases.puts(dir, Object.fromEntries(names.map((name) => [name, `${name}${name}\n`.repeat(9)])));
+      cases.commit(dir);
+      cases.puts(dir, Object.fromEntries(names.map((name) => [name, ""]))); // else the files are read, not the objects
+      cases.commit(dir);
+      cases.git(dir, "repack", "-adfq", "--window=0"); // whole, so their sizes are read without inflating them
+      const folder = `${dir}/.git/objects/pack`;
+      const stem = `${folder}/${basename(
+        readdirSync(folder).find((name) => name.endsWith(".idx"))!,
+        ".idx",
+      )}`;
+      const id = cases.git(dir, "rev-parse", "HEAD~1:c");
+      const entry = cases
+        .git(dir, "verify-pack", "-v", `${stem}.idx`)
+        .split("\n")
+        .find((line) => line.startsWith(id))!;
+      const [, , , packed, offset] = entry.split(/ +/);
+      const end = Number(offset) + Number(packed);
+      rewrite(`${stem}.pack`, (bytes) => bytes.fill(0, end - 4, end)); // its checksum
+      return { dir, stem, id };
+    });
     const options = { from: "HEAD~2", to: "HEAD~1", format: "numstat" } as const;
     const repository = cases.repository(dir);
     expectDamaged(
@@ -292,10 +304,13 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
   });
 
   it("names a damaged pack by the objects folder asked, though a link leads there", async () => {
-    const { dir, stem, id } = packed();
-    rewrite(`${stem}.pack`, (bytes) => Buffer.concat([Buffer.from("PUCK"), bytes.subarray(4)]));
-    const link = `${dir}-objects`;
-    symlinkSync(`${dir}/.git/objects`, link, "junction");
+    const { dir, stem, id, link } = cases.kept(() => {
+      const { dir, stem, id } = packed();
+      rewrite(`${stem}.pack`, (bytes) => Buffer.concat([Buffer.from("PUCK"), bytes.subarray(4)]));
+      const link = `${dir}-objects`;
+      symlinkSync(`${dir}/.git/objects`, link, "junction");
+      return { dir, stem, id, link };
+    });
     const repository = cases.repository(dir, { ...cases.env, GIT_OBJECT_DIRECTORY: link });
     const path = `${link}/pack/${basename(stem)}.pack`;
     expectDamaged(
@@ -308,8 +323,11 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
 
   for (const [extension, how, change] of damages) {
     it(`is thrown, and rejected, for an object looked for where a pack's ${extension} ${how}, as git fails`, async () => {
-      const { dir, stem, id } = packed();
-      rewrite(`${stem}${extension}`, change);
+      const { dir, stem, id } = cases.kept(() => {
+        const { dir, stem, id } = packed();
+        rewrite(`${stem}${extension}`, change);
+        return { dir, stem, id };
+      });
       const repository = cases.repository(dir);
       expectDamaged(
         thrown(() => repository.readSync([id])),
@@ -322,18 +340,24 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
   }
 
   it("is not thrown for a pack's .idx of a version git does not write: no answer", () => {
-    const { dir, stem, id } = packed();
-    rewrite(`${stem}.idx`, (bytes) => {
-      bytes.writeUInt32BE(3, 4); // after its signature: git writes 2
-      return bytes;
+    const { dir, id } = cases.kept(() => {
+      const { dir, stem, id } = packed();
+      rewrite(`${stem}.idx`, (bytes) => {
+        bytes.writeUInt32BE(3, 4); // after its signature: git writes 2
+        return bytes;
+      });
+      return { dir, id };
     });
     expect(cases.repository(dir).readSync([id])).toEqual([undefined]);
   });
 
   it("is thrown, and rejected, for an index of no bytes, where git fails too", async () => {
-    const dir = cases.repo({ a: "1\n" });
-    const path = `${dir}/.git/index`;
-    writeFileSync(path, "");
+    const { dir, path } = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n" });
+      const path = `${dir}/.git/index`;
+      writeFileSync(path, "");
+      return { dir, path };
+    });
     const repository = cases.repository(dir);
     expectDamaged(
       thrown(() => repository.trackedSync()),
@@ -345,31 +369,34 @@ describe("GitRepositoryDamagedError, of the files of a store", () => {
   });
 
   it("is thrown, and rejected, for a commit-graph whose commit has a parent past the commits it holds, where git fails too", async () => {
-    const dir = cases.repo({ a: "1\n" });
-    for (const text of ["2\n", "3\n"]) {
-      cases.puts(dir, { a: text });
-      cases.commit(dir);
-    }
-    cases.git(dir, "commit-graph", "write", "--reachable");
-    const tip = cases.git(dir, "rev-parse", "HEAD");
-    const path = `${dir}/.git/objects/info/commit-graph`;
-    rewrite(path, (bytes) => {
-      // gitformat-commit-graph(5): a chunk table of 12-byte rows after the 8-byte header; each commit's row in CDAT
-      // is its tree's id, then its first parent's position
-      const chunk = (id: string) => {
-        for (let row = 8; ; row += 12) {
-          if (bytes.toString("latin1", row, row + 4) === id) {
-            return Number(bytes.readBigUInt64BE(row + 4));
-          }
-        }
-      };
-      const names = chunk("OIDL");
-      let at = 0;
-      while (bytes.toString("hex", names + at * 20, names + at * 20 + 20) !== tip) {
-        ++at;
+    const { dir, path } = cases.kept(() => {
+      const dir = cases.repo({ a: "1\n" });
+      for (const text of ["2\n", "3\n"]) {
+        cases.puts(dir, { a: text });
+        cases.commit(dir);
       }
-      bytes.writeUInt32BE(3, chunk("CDAT") + at * 36 + 20); // positions 0 to 2 are the graph's
-      return bytes;
+      cases.git(dir, "commit-graph", "write", "--reachable");
+      const tip = cases.git(dir, "rev-parse", "HEAD");
+      const path = `${dir}/.git/objects/info/commit-graph`;
+      rewrite(path, (bytes) => {
+        // gitformat-commit-graph(5): a chunk table of 12-byte rows after the 8-byte header; each commit's row in CDAT
+        // is its tree's id, then its first parent's position
+        const chunk = (id: string) => {
+          for (let row = 8; ; row += 12) {
+            if (bytes.toString("latin1", row, row + 4) === id) {
+              return Number(bytes.readBigUInt64BE(row + 4));
+            }
+          }
+        };
+        const names = chunk("OIDL");
+        let at = 0;
+        while (bytes.toString("hex", names + at * 20, names + at * 20 + 20) !== tip) {
+          ++at;
+        }
+        bytes.writeUInt32BE(3, chunk("CDAT") + at * 36 + 20); // positions 0 to 2 are the graph's
+        return bytes;
+      });
+      return { dir, path };
     });
     const repository = cases.repository(dir);
     expectDamaged(
@@ -472,9 +499,12 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
   });
 
   it("is thrown for a blob a tree names that is gone, where its lines are counted, as git fails", () => {
-    const dir = twice();
-    const id = cases.git(dir, "rev-parse", "HEAD:a");
-    swap(dir, id);
+    const { dir, id } = cases.kept(() => {
+      const dir = twice();
+      const id = cases.git(dir, "rev-parse", "HEAD:a");
+      swap(dir, id);
+      return { dir, id };
+    });
     expectDamaged(
       thrown(() => cases.repository(dir).diffSync({ from: "HEAD~1", to: "HEAD", format: "numstat" })),
       `${dir}/.git/objects`,
@@ -484,9 +514,12 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
   });
 
   it("is thrown for a commit whose bytes do not parse, as git fails", async () => {
-    const dir = twice();
-    const id = cases.git(dir, "rev-parse", "HEAD~1");
-    swap(dir, id, Buffer.from("commit 8\0garbage\n"));
+    const { dir, id } = cases.kept(() => {
+      const dir = twice();
+      const id = cases.git(dir, "rev-parse", "HEAD~1");
+      swap(dir, id, Buffer.from("commit 8\0garbage\n"));
+      return { dir, id };
+    });
     const repository = cases.repository(dir);
     const at = `${dir}/.git/objects`;
     expectDamaged(
@@ -549,11 +582,14 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
   );
 
   it("is thrown where the config names no promisor remote git takes: one set false, one whose name starts with /", () => {
-    const dir = twice();
-    cases.git(dir, "config", "remote.origin.promisor", "false");
-    cases.git(dir, "config", "remote./x.promisor", "true");
-    const id = cases.git(dir, "rev-parse", "HEAD:a");
-    swap(dir, id);
+    const { dir, id } = cases.kept(() => {
+      const dir = twice();
+      cases.git(dir, "config", "remote.origin.promisor", "false");
+      cases.git(dir, "config", "remote./x.promisor", "true");
+      const id = cases.git(dir, "rev-parse", "HEAD:a");
+      swap(dir, id);
+      return { dir, id };
+    });
     expectDamaged(
       thrown(() => cases.repository(dir).diffSync({ from: "HEAD~1", to: "HEAD", format: "numstat" })),
       `${dir}/.git/objects`,
@@ -570,35 +606,38 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
     "a commit of a tree",
     "a well-formed tag of a tree",
   ])("is thrown alike by tree, resolve and diff for a folder entry naming %s, nothing replaced", (kind) => {
-    const dir = twice();
-    const blob = cases.blob(dir, "no tree\n");
-    const who = "a <a@a> 1700000000 +0000";
-    const write = (type: string, text: string) =>
-      cases.gitIn(dir, text, "hash-object", "-t", type, "--literally", "-w", "--stdin").trim();
-    const named = {
-      "a commit whose tree is a blob": () => write("commit", `tree ${blob}\nauthor ${who}\ncommitter ${who}\n\nc\n`),
-      "a tag of a blob": () => write("tag", `object ${blob}\ntype blob\ntag t\ntagger ${who}\n\nt\n`),
-      "a tag that says tree of a blob": () => write("tag", `object ${blob}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
-      "a tag that says tree of a commit": () =>
-        write("tag", `object ${cases.git(dir, "rev-parse", "HEAD")}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
-      "a commit of a tree": () =>
-        write("commit", `tree ${cases.git(dir, "rev-parse", "HEAD:d")}\nauthor ${who}\ncommitter ${who}\n\nc\n`),
-      "a well-formed tag of a tree": () =>
-        write("tag", `object ${cases.git(dir, "rev-parse", "HEAD:d")}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
-    }[kind]!();
-    const entry = (mode: string, name: string, id: string) =>
-      Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);
-    const tree = cases.gitIn(
-      dir,
-      Buffer.concat([entry("100644", "a", cases.git(dir, "rev-parse", "HEAD:a")), entry("40000", "d", named)]),
-      "hash-object",
-      "-t",
-      "tree",
-      "--literally",
-      "-w",
-      "--stdin",
-    );
-    const commit = cases.git(dir, "commit-tree", tree.trim(), "-p", "HEAD", "-m", "c2");
+    const { dir, named, commit } = cases.kept(() => {
+      const dir = twice();
+      const blob = cases.blob(dir, "no tree\n");
+      const who = "a <a@a> 1700000000 +0000";
+      const write = (type: string, text: string) =>
+        cases.gitIn(dir, text, "hash-object", "-t", type, "--literally", "-w", "--stdin").trim();
+      const named = {
+        "a commit whose tree is a blob": () => write("commit", `tree ${blob}\nauthor ${who}\ncommitter ${who}\n\nc\n`),
+        "a tag of a blob": () => write("tag", `object ${blob}\ntype blob\ntag t\ntagger ${who}\n\nt\n`),
+        "a tag that says tree of a blob": () => write("tag", `object ${blob}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
+        "a tag that says tree of a commit": () =>
+          write("tag", `object ${cases.git(dir, "rev-parse", "HEAD")}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
+        "a commit of a tree": () =>
+          write("commit", `tree ${cases.git(dir, "rev-parse", "HEAD:d")}\nauthor ${who}\ncommitter ${who}\n\nc\n`),
+        "a well-formed tag of a tree": () =>
+          write("tag", `object ${cases.git(dir, "rev-parse", "HEAD:d")}\ntype tree\ntag t\ntagger ${who}\n\nt\n`),
+      }[kind]!();
+      const entry = (mode: string, name: string, id: string) =>
+        Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);
+      const tree = cases.gitIn(
+        dir,
+        Buffer.concat([entry("100644", "a", cases.git(dir, "rev-parse", "HEAD:a")), entry("40000", "d", named)]),
+        "hash-object",
+        "-t",
+        "tree",
+        "--literally",
+        "-w",
+        "--stdin",
+      );
+      const commit = cases.git(dir, "commit-tree", tree.trim(), "-p", "HEAD", "-m", "c2");
+      return { dir, named, commit };
+    });
     const repository = cases.repository(dir);
     const at = `${dir}/.git/objects`;
     expectDamaged(
@@ -621,22 +660,25 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
   it.each([false, true])(
     "is thrown for a tag that says blob of a commit, peeled to a commit, with a commit-graph: %s",
     (graph) => {
-      const dir = twice();
-      if (graph) {
-        cases.git(dir, "commit-graph", "write", "--reachable");
-      }
-      const commit = cases.git(dir, "rev-parse", "HEAD");
-      const tag = cases.gitIn(
-        dir,
-        `object ${commit}\ntype blob\ntag x\ntagger a <a@a> 1700000000 +0000\n\nt\n`,
-        "hash-object",
-        "-t",
-        "tag",
-        "--literally",
-        "-w",
-        "--stdin",
-      );
-      cases.git(dir, "update-ref", "refs/tags/x", tag.trim());
+      const { dir, commit } = cases.kept(() => {
+        const dir = twice();
+        if (graph) {
+          cases.git(dir, "commit-graph", "write", "--reachable");
+        }
+        const commit = cases.git(dir, "rev-parse", "HEAD");
+        const tag = cases.gitIn(
+          dir,
+          `object ${commit}\ntype blob\ntag x\ntagger a <a@a> 1700000000 +0000\n\nt\n`,
+          "hash-object",
+          "-t",
+          "tag",
+          "--literally",
+          "-w",
+          "--stdin",
+        );
+        cases.git(dir, "update-ref", "refs/tags/x", tag.trim());
+        return { dir, commit };
+      });
       expectDamaged(
         thrown(() => cases.repository(dir).resolveSync(["refs/tags/x^{commit}"])),
         `${dir}/.git/objects`,
@@ -646,11 +688,14 @@ describe("GitRepositoryDamagedError, of an object another names", () => {
   );
 
   it("names the alternate's objects folder for a tree there whose entries do not parse", () => {
-    const lender = twice();
-    const dir = cases.repo({ x: "1\n" });
-    writeFileSync(`${dir}/.git/objects/info/alternates`, `${lender}/.git/objects\n`);
-    const id = cases.git(lender, "rev-parse", "HEAD:d");
-    swap(lender, id, Buffer.from("tree 9\u{0}100644 1\u{0}"));
+    const { lender, dir, id } = cases.kept(() => {
+      const lender = twice();
+      const dir = cases.repo({ x: "1\n" });
+      writeFileSync(`${dir}/.git/objects/info/alternates`, `${lender}/.git/objects\n`);
+      const id = cases.git(lender, "rev-parse", "HEAD:d");
+      swap(lender, id, Buffer.from("tree 9\u{0}100644 1\u{0}"));
+      return { lender, dir, id };
+    });
     expectDamaged(
       thrown(() => cases.repository(dir).treeSync(cases.git(lender, "rev-parse", "HEAD"), { recursive: true })),
       `${lender}/.git/objects`,
