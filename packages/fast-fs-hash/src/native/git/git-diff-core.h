@@ -808,14 +808,17 @@ namespace fast_fs_hash {
         std::vector<GitHunk> & hunks = (*this->hunks_)[item.record];
         for (const bool added : {false, true}) {
           if (!(added ? toHeadless : fromHeadless)) {
-            if (!lines.run(added ? std::string_view() : from, added ? to : std::string_view(), true)) {
+            if (!lines.run(added ? std::string_view() : from, added ? to : std::string_view(), GitLinesFor::HUNKS)) {
               return false;
             }
             hunks.insert(hunks.end(), lines.hunks.begin(), lines.hunks.end());
           }
         }
       } else {
-        if (!record.binary && !same && !lines.run(from, to, this->hunks_ != nullptr)) {
+        if (
+          !record.binary && !same &&
+          !lines.run(from, to, this->hunks_ != nullptr ? GitLinesFor::HUNKS : GitLinesFor::COUNTS)
+        ) {
           return false;
         }
         if (this->hunks_ != nullptr && !fromHeadless && !toHeadless) {

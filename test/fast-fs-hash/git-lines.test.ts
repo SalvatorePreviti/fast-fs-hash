@@ -1,4 +1,4 @@
-/** The line comparison of git-lines-core.h against git diff --numstat and git diff -U0. */
+/** The line comparison of git-lines-core.h against git diff --numstat, -U0 and -U1. */
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 
@@ -7,11 +7,14 @@ import { GitCases } from "./_git-cases";
 
 type Text = string | Buffer;
 
-/** What is told of a pair: the counts of --numstat, null for a binary one, then -U0's hunks, a line each. */
+/** What is told of a pair: the counts of --numstat, null for a binary one, then the changes, a line each. */
 interface Told {
   readonly removed: number | null;
   readonly added: number | null;
+  /** -U0's hunks. */
   readonly hunks: string;
+  /** What -U1 shows changed, a hunk of -U0 each. */
+  readonly context: string;
 }
 
 const numbered = (n: number, prefix = "line "): string[] => Array.from({ length: n }, (_, i) => prefix + i);
@@ -205,21 +208,57 @@ const bytes = (content: Text): Buffer => (typeof content === "string" ? Buffer.f
 function ours([from, to]: readonly [Text, Text]): Told {
   const counts = binding.gitLines(bytes(from), bytes(to), false)!;
   if (counts.binary) {
-    return { removed: null, added: null, hunks: "" };
+    return { removed: null, added: null, hunks: "", context: "" };
   }
-  const hunks = binding.gitLines(bytes(from), bytes(to), true)!.hunks;
-  return {
-    removed: counts.removed,
-    added: counts.added,
-    hunks: Array.from({ length: hunks.length / 4 }, (_, i) => hunks.subarray(i * 4, (i + 1) * 4).join(" ") + "\n").join(
-      "",
-    ),
+  const changes = (context: boolean): string => {
+    const hunks = binding.gitLines(bytes(from), bytes(to), true, context)!.hunks;
+    return text(Array.from({ length: hunks.length / 4 }, (_, i) => hunks.subarray(i * 4, (i + 1) * 4).join(" ")));
   };
+  return { removed: counts.removed, added: counts.added, hunks: changes(false), context: changes(true) };
+}
+
+/** The changes in git's patch of files named by numbers, by their names: the lines removed and added side by side. */
+function changesOf(patch: string): Map<string, string> {
+  const changes = new Map<string, string>();
+  let name = "";
+  const next = [0, 0]; // the number of each side's next line
+  let change = [0, 0];
+  const end = () => {
+    if (change[0] !== 0 || change[1] !== 0) {
+      const fields = change.flatMap((count, side) => [next[side]! - (count === 0 ? 1 : count), count]);
+      changes.set(name, `${changes.get(name) ?? ""}${fields.join(" ")}\n`);
+    }
+    change = [0, 0];
+  };
+  for (const line of patch.split("\n")) {
+    const hunk = /^@@ -(\d+)(,0)?\S* \+(\d+)(,0)?/.exec(line);
+    const side = "-+".indexOf(line[0] ?? " ");
+    if (hunk !== null) {
+      end();
+      next[0] = Number(hunk[1]) + (hunk[2] === undefined ? 0 : 1);
+      next[1] = Number(hunk[3]) + (hunk[4] === undefined ? 0 : 1);
+    } else if (line.startsWith("diff --git ")) {
+      end();
+      name = /^diff --git a\/(\d+) /.exec(line)![1]!;
+      next.fill(0);
+    } else if (next[0] === 0 && next[1] === 0) {
+      continue; // between a file's name and its first hunk
+    } else if (side >= 0) {
+      ++next[side]!;
+      ++change[side]!;
+    } else if (line[0] !== "\\") {
+      end();
+      ++next[0]!;
+      ++next[1]!;
+    }
+  }
+  end();
+  return changes;
 }
 
 const cases = new GitCases("git-lines");
 
-/** What git tells of each pair, read by one git for the counts and one for the hunks. */
+/** What git tells of each pair, read by one git for the counts and one for each kind of changes. */
 function gits(pairs: readonly (readonly [Text, Text])[]): Told[] {
   const repo = cases.init();
   const [from, to] = cases.trees(
@@ -231,20 +270,14 @@ function gits(pairs: readonly (readonly [Text, Text])[]): Told[] {
     const [added, removed, name] = line.split("\t");
     counts.set(name!, [added!, removed!]);
   }
-  const hunks = new Map<string, string>();
-  let name = "";
-  for (const line of cases.git(repo, "diff", "--no-renames", "-U0", from!, to!).split("\n")) {
-    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-    if (hunk !== null) {
-      hunks.set(name, `${hunks.get(name) ?? ""}${hunk[1]} ${hunk[2] ?? 1} ${hunk[3]} ${hunk[4] ?? 1}\n`);
-    } else {
-      name = /^diff --git a\/(\d+) /.exec(line)?.[1] ?? name;
-    }
-  }
+  const [hunks, context] = ["-U0", "-U1"].map((lines) =>
+    changesOf(cases.git(repo, "diff", "--no-renames", lines, from!, to!)),
+  );
   const count = (figure: string): number | null => (figure === "-" ? null : Number(figure));
   return pairs.map((_, i) => {
     const [added, removed] = counts.get(String(i)) ?? ["0", "0"];
-    return { removed: count(removed), added: count(added), hunks: hunks.get(String(i)) ?? "" };
+    const of = (changes: Map<string, string>) => changes.get(String(i)) ?? "";
+    return { removed: count(removed), added: count(added), hunks: of(hunks!), context: of(context!) };
   });
 }
 
@@ -261,17 +294,18 @@ describe("the lines two texts differ in", () => {
     expect(ours(PAIRS[name]!)).toEqual(told[names.indexOf(name)]);
   });
 
-  it("are counted as --numstat does without the hunks, as -U0 does with them", () => {
+  it("are counted as --numstat does without the hunks and as -U1 shows them, as -U0 does for its hunks", () => {
     const name = "a line frequent only without the equal end";
     const [from, to] = PAIRS[name]!;
-    const { removed, hunks } = told[names.indexOf(name)]!;
-    const shown = hunks.split("\n").reduce((sum, hunk) => sum + Number(hunk.split(" ")[1] ?? 0), 0);
+    const { removed, hunks, context } = told[names.indexOf(name)]!;
+    const sum = (changes: string) =>
+      changes.split("\n").reduce((lines, change) => lines + Number(change.split(" ")[1] ?? 0), 0);
+    const ofPair = (...asked: [hunks: boolean, context?: boolean]) =>
+      binding.gitLines(bytes(from), bytes(to), ...asked)!.removed;
 
-    expect(shown).not.toBe(removed);
-    expect([false, true].map((asked) => binding.gitLines(bytes(from), bytes(to), asked)!.removed)).toEqual([
-      removed,
-      shown,
-    ]);
+    expect(sum(hunks)).not.toBe(removed);
+    expect(sum(context)).toBe(removed);
+    expect([ofPair(false), ofPair(true, true), ofPair(true)]).toEqual([removed, removed, sum(hunks)]);
   });
 
   it.each([
