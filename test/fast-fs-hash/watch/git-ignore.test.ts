@@ -1,14 +1,4 @@
-import { execFileSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -18,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 
 import { askGitSync } from "../_run-git";
 import { tmpRoot } from "../_tmp-root";
+import { MOUNTS, TestVolume } from "../_volume";
 import { WATCH_BACKENDS } from "./_backends";
 
 const TMP_DIR = tmpRoot("git-ignore");
@@ -818,49 +809,17 @@ describe("Watcher.isIgnored by git's rules, before start", () => {
   });
 });
 
-// Discovery bounds (a ceiling, a volume's edge) stop git only on its way up from the root. A mount: a disk image on
-// macOS, a tmpfs on Linux as root (the container given FFH_TEST_AT_ROOT=1, run --privileged).
-const MOUNTS =
-  process.platform === "darwin" ||
-  (process.platform === "linux" && process.env["FFH_TEST_AT_ROOT"] === "1" && process.getuid?.() === 0);
-
+// Discovery bounds (a ceiling, a volume's edge) stop git only on its way up from the root.
 describe("a discovery bound below a watched root", () => {
-  const IMAGES = tmpRoot("git-ignore-volume");
-  const IMAGE = join(IMAGES, "v.dmg");
+  const VOLUME = new TestVolume("git-ignore-volume");
 
   beforeAll(() => {
-    if (MOUNTS && process.platform === "darwin") {
-      rmSync(IMAGES, { recursive: true, force: true });
-      mkdirSync(IMAGES, { recursive: true });
-      execFileSync("hdiutil", ["create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "ffh", IMAGE]);
+    if (MOUNTS) {
+      VOLUME.create();
     }
   });
 
-  afterAll(() => {
-    rmSync(IMAGES, { recursive: true, force: true });
-  });
-
-  /** An empty volume mounted on the folder `at`; the unmount it returns. */
-  function mount(at: string): () => void {
-    const darwin = process.platform === "darwin";
-    if (darwin) {
-      execFileSync("hdiutil", ["attach", "-quiet", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", at, IMAGE]);
-    } else {
-      execFileSync("mount", ["-t", "tmpfs", "tmpfs", at]);
-    }
-    const unmount = () => {
-      execFileSync(darwin ? "hdiutil" : "umount", darwin ? ["detach", "-quiet", "-force", at] : [at]);
-    };
-    try {
-      for (const name of readdirSync(at)) {
-        rmSync(join(at, name), { recursive: true, force: true }); // the image's files from the row before
-      }
-    } catch (error) {
-      unmount();
-      throw error;
-    }
-    return unmount;
-  }
+  afterAll(() => VOLUME.clean());
 
   const BOUNDS = MOUNTS ? (["ceiling", "volume"] as const) : (["ceiling"] as const);
 
@@ -876,7 +835,7 @@ describe("a discovery bound below a watched root", () => {
         ...(bound === "ceiling" ? { GIT_CEILING_DIRECTORIES: sub } : {}),
       };
       askGitSync(dir, ["init", "-q"], { env });
-      const unmount = bound === "volume" ? mount(sub) : () => {};
+      const unmount = bound === "volume" ? VOLUME.mount(sub) : () => {};
       const batches: WatchBatch[] = [];
       let w: Watcher | undefined;
       try {
@@ -963,7 +922,7 @@ describe("a discovery bound below a watched root", () => {
       let unmount = () => {};
       try {
         await w.start().flush();
-        unmount = mount(at);
+        unmount = VOLUME.mount(at);
         const mounted = await step();
         writeFileSync(join(at, "vol.txt"), "v");
         const written = await step();
@@ -1005,10 +964,10 @@ describe("a discovery bound below a watched root", () => {
       };
       const unmounts: (() => void)[] = [];
       try {
-        unmounts.push(mount(at));
+        unmounts.push(VOLUME.mount(at));
         writeFileSync(join(at, "first.txt"), "1");
         await w.start().flush();
-        unmounts.push(mount(at));
+        unmounts.push(VOLUME.mount(at));
         const stacked = await step();
         unmounts.pop()!();
         const unstacked = await step();
@@ -1040,7 +999,7 @@ describe("a discovery bound below a watched root", () => {
       let unmount = () => {};
       try {
         await w.start().flush();
-        unmount = mount(at);
+        unmount = VOLUME.mount(at);
         await w.flush();
         const told = new Promise<readonly string[]>((resolve) => {
           heard = resolve;
@@ -1074,7 +1033,7 @@ describe("a discovery bound below a watched root", () => {
       let unmount = () => {};
       try {
         await w.start().flush();
-        unmount = mount(join(dir, "mnt"));
+        unmount = VOLUME.mount(join(dir, "mnt"));
         w.setPaths([dir, other]);
         await w.flush();
 

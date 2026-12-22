@@ -208,7 +208,7 @@ namespace fast_fs_hash {
       uint32_t bytes;
     };
 
-    /** The first source an added file is held against, and the file's size then. */
+    /** The first source of a size to share half with an added file, and the file's size until it is read for it. */
     struct First {
       uint32_t from = GitDiffRecord::NONE;
       uint64_t size = 0;

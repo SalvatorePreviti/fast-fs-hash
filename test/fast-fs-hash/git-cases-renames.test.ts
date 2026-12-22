@@ -283,7 +283,10 @@ describe("GitRepository.changes with renames", () => {
 
   it("scores files of each length up to 200 against one another as git, lines shared, cut and past 64 bytes", async () => {
     const lines = ["}\n", "\n", "  return value;\n", `${"wide ".repeat(13)}\n`, `${"é".repeat(32)}\n`, "x".repeat(130)];
-    const long = Array.from({ length: 60 }, (_, i) => `${i * 7919}${lines[(i * i) % 7] ?? `own ${i}\n`}`).join("");
+    const long = Array.from({ length: 60 }, (_, i) => `${i * 7919}${lines[i % 7] ?? `own ${i}\n`}`).join("");
+    for (const line of [...lines, "own 6\n"]) {
+      expect(long).toContain(line);
+    }
     const lengths = Array.from({ length: 201 }, (_, i) => i);
     const cut = (length: number) => Buffer.from(long).subarray(length * 3, length * 4);
     const dir = cases.repo(Object.fromEntries(lengths.map((length) => [`old/${length}`, cut(length)])));

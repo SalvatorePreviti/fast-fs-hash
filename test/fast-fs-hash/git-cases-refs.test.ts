@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -17,9 +18,11 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { FORMATS, GitCases } from "./_git-cases";
 import { gitIs } from "./_git-version";
+import { MOUNTS, TestVolume } from "./_volume";
 
 const cases = new GitCases("git-cases-refs");
 const isWindows = process.platform === "win32";
+const isMac = process.platform === "darwin";
 
 afterAll(() => cases.clean());
 
@@ -382,6 +385,38 @@ describe("GitRepository's refs in files", () => {
       "refs/loose",
       ...many,
     ]);
+  });
+
+  it.skipIf(!isMac || process.getuid?.() === 0)("list beside an empty folder the user may not read", async () => {
+    const dir = twoCommits(...FILES).dir;
+    const shut = `${dir}/.git/refs/heads/shut`;
+    mkdirSync(shut, { mode: 0 });
+    try {
+      const listed = await cases.expectRefs(dir, ["main"]);
+      expect(listed.map((ref) => ref.name)).toEqual(["refs/heads/main"]);
+    } finally {
+      chmodSync(shut, 0o755);
+    }
+  });
+
+  it.skipIf(!MOUNTS)("are read of a volume mounted on an empty folder below refs/", async () => {
+    const { dir, one } = twoCommits(...FILES);
+    const at = `${dir}/.git/refs/heads/volume`;
+    mkdirSync(at);
+    const volume = new TestVolume("git-cases-refs-volume");
+    try {
+      volume.create();
+      const unmount = volume.mount(at);
+      try {
+        writeFileSync(`${at}/far`, `${one}\n`);
+        const listed = await cases.expectRefs(dir, ["volume/far"]);
+        expect(listed.map((ref) => ref.name)).toEqual(["refs/heads/main", "refs/heads/volume/far"]);
+      } finally {
+        unmount();
+      }
+    } finally {
+      volume.clean();
+    }
   });
 
   it("read a packed-refs cut at its last line end, with no header, or ids in capitals", async () => {
