@@ -46,6 +46,7 @@ import type {
   GitStatusOptions,
   GitTrackedOptions,
   GitTreeOptions,
+  GitIgnoreSubmodules,
   GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
@@ -142,6 +143,8 @@ const NATIVE_RECORDS_TEXT = 8;
 
 /** GitUntrackedMode by the native code. */
 const GIT_UNTRACKED_MODES: readonly GitUntrackedMode[] = ["no", "normal", "all"];
+
+const GIT_IGNORE_SUBMODULES: readonly GitIgnoreSubmodules[] = ["none", "untracked", "dirty"];
 
 const DEFAULT_PREFIX = "refs/";
 
@@ -795,14 +798,14 @@ export class GitRepository {
    * space, its name from the top and a NUL; then `?? ` before each untracked name, and with `ignored` `!! ` before
    * each ignored one. With `renames`, as without `--no-renames`: a renamed entry (`R  new`) is followed by its old
    * name and a NUL, and a file renamed on disk alone is one once `git add --intent-to-add` tells git of it. A
-   * submodule counts as git has it, its own untracked files too, but for what `diff.ignoreSubmodules`,
-   * `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass over. `null` as {@link untracked} (but for
-   * `indexFile`), and where
+   * submodule counts as git has it, its own untracked files too unless `untracked` is `"no"`, but for what
+   * `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass over, or
+   * `ignoreSubmodules` in place of them all. `null` as {@link untracked} (but for `indexFile`), and where
    * - {@link status} says `"unknown"` of a tracked file, but for one in a folder the user may not enter, which git
    *   status passes over, and one nothing converts of another length than the index recorded: that is ` M` whatever its
    *   content, as git status reads no such file (before git 2.98, none that is converted either);
    * - a submodule cannot be answered for itself: its `.git` is no repository's, or a symlink is in its place;
-   * - a submodule is compared and git refuses `submodule.NAME.ignore` or `.gitmodules`;
+   * - a submodule is compared without `ignoreSubmodules` and git refuses `submodule.NAME.ignore` or `.gitmodules`;
    * - with `renames`, where files deleted (for copies, or changed) are to be compared with added ones: an added or
    *   unmerged one that cannot be read or of which only git can tell what it converts to, an object missing, the
    *   index's blob of a changed file replaced under `core.sparseCheckout`, or, of a file with CRLF line ends, a
@@ -826,8 +829,8 @@ export class GitRepository {
    * const changes = (await repository.changes({ untracked: "all" }))?.toString().split("\0").slice(0, -1);
    * const sources = await repository.changes({ pathspecs: ["src/*.ts", ":(exclude)*.test.ts"] });
    * ```
-   * @throws TypeError when `untracked` is none of git's, `folders` or `pathspecs` is no array of strings, or both are
-   *  given.
+   * @throws TypeError when `untracked` or `ignoreSubmodules` is none of those it takes, `folders` or `pathspecs` is no
+   *  array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1299,7 +1302,11 @@ export class GitRepository {
       throw new TypeError(`changes: no such untracked: ${options?.untracked}`);
     }
     const [folders, pathspecs] = askedOf(options);
-    return [untracked, folders, options?.renames ?? false, pathspecs, options?.ignored ?? false];
+    const ignoreSubmodules = options?.ignoreSubmodules ?? undefined;
+    if (ignoreSubmodules !== undefined && !GIT_IGNORE_SUBMODULES.includes(ignoreSubmodules)) {
+      throw new TypeError(`changes: no such ignoreSubmodules: ${String(ignoreSubmodules)}`);
+    }
+    return [untracked, folders, options?.renames ?? false, pathspecs, options?.ignored ?? false, ignoreSubmodules];
   }
 
   #diffArgs(method: DiffMethod, options: GitDiffRecordsOptions | undefined, format: number): NativeGitDiffArgs {

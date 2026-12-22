@@ -49,6 +49,7 @@ namespace fast_fs_hash {
     std::vector<std::string> pathspecs;  // as GitDiffOptions'
     bool renames = false;  // those git status finds by the config, else none
     bool ignored = false;  // what an ignore rule matches is told too
+    std::optional<GitSubmoduleIgnore> submodules;  // what of every submodule is passed over, whatever is configured
     /** A submodule's look where git looks inside only at the index's commit, in hex: at another, its HEAD alone is
      *  read. */
     std::string onlyAt;
@@ -926,13 +927,14 @@ namespace fast_fs_hash {
       // git diff's is asked for by name, then no config has a say
       GitSubmoduleAsk ask{.ignore = GitSubmoduleIgnore::UNTRACKED, .always = git_diff_shows_(this->diff_.format)};
       if (!this->forDiff_) {
-        ask = {.ignore = this->config_.ignore, .always = !entry.intended()};
-        if (this->options_.untracked == GIT_UNTRACKED_NO) {
+        ask = {.ignore = this->options_.submodules.value_or(this->config_.ignore), .always = !entry.intended()};
+        if (this->options_.untracked == GIT_UNTRACKED_NO && !this->options_.submodules) {
           ask.ignore = std::max(ask.ignore, GitSubmoduleIgnore::UNTRACKED);
         }
         if (
-          (!this->modules_ && !this->readModules_(this->modules_.emplace())) ||
-          !this->modules_->ignored(name, this->settings_().entries.list, ask.ignore)
+          !this->options_.submodules &&
+          ((!this->modules_ && !this->readModules_(this->modules_.emplace())) ||
+           !this->modules_->ignored(name, this->settings_().entries.list, ask.ignore))
         ) {
           return false;
         }

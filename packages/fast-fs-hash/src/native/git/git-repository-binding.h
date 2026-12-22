@@ -319,7 +319,7 @@ namespace fast_fs_hash {
     options.pathspecs = git_texts_(info[6]);
   }
 
-  /** (handle, untracked, folders, renames, pathspecs, ignored) */
+  /** (handle, untracked, folders, renames, pathspecs, ignored, ignoreSubmodules) */
   static void git_options_from_js_(
     const Napi::CallbackInfo & info, GitChangesOptions & options, GitFolderNames & names
   ) {
@@ -328,6 +328,7 @@ namespace fast_fs_hash {
     options.renames = arg_true_(info[3]);
     options.pathspecs = git_texts_(info[4]);
     options.ignored = arg_true_(info[5]);
+    options.submodules = git_submodule_ignore_(git_text_(info[6]));
   }
 
   /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs, context) */

@@ -896,19 +896,20 @@ const changes = await repository.changes({ untracked: "all", folders: ["packages
 const dirty = changes && changes.length > 0; // null: ask git
 ```
 
-| Option      | Default    | Meaning                                                                                                                                      |
-| ----------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `untracked` | `"normal"` | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                                                  |
-| `folders`   | everything | only these files and folders, literal names from the work tree's top or absolute ones in it, `.`, `..` and empty parts taken off as git does |
-| `pathspecs` | everything | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                                       |
-| `ignored`   | `false`    | `true`: also `!! ` entries, what an ignore rule matches, a folder as one, as `git status --ignored=matching`; not with `untracked: "no"`     |
-| `renames`   | `false`    | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it                                |
+| Option             | Default       | Meaning                                                                                                                                                     |
+| ------------------ | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `untracked`        | `"normal"`    | git's `--untracked-files`: `"all"`, `"normal"` (an untracked folder is one entry) or `"no"`                                                                 |
+| `folders`          | everything    | only these files and folders, literal names from the work tree's top or absolute ones in it, `.`, `..` and empty parts taken off as git does                |
+| `pathspecs`        | everything    | [git's pathspecs](#git-pathspecs), as after `--` in `git status`; not beside `folders`                                                                      |
+| `ignored`          | `false`       | `true`: also `!! ` entries, what an ignore rule matches, a folder as one, as `git status --ignored=matching`; not with `untracked: "no"`                    |
+| `ignoreSubmodules` | as configured | `"none"`, `"untracked"` or `"dirty"`, as `--ignore-submodules`, whatever is configured: `"none"` tells one's own untracked files with `untracked: "no"` too |
+| `renames`          | `false`       | `true`: those git status finds by itself, as `status.renames`, `diff.renames` and their `renameLimit` have it                                               |
 
 An entry is two letters, a space, a name and a NUL. With `renames`, one whose letters have an `R` (renamed) or, under
 `status.renames` `copies`, a `C` (copied) is followed by its old name and a NUL: `R  new\0old\0`.
 
 Of a submodule's changes it leaves out what `diff.ignoreSubmodules`, `submodule.NAME.ignore` and `.gitmodules` have git
-status pass over.
+status pass over, unless `ignoreSubmodules` says what; with `untracked: "no"`, its own untracked files too.
 
 #### Git differences of a tree
 

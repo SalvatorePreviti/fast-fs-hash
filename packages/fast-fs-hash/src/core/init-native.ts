@@ -190,6 +190,8 @@ export type NativeGitChangesArgs = [
   /** As git takes them; `undefined`, or none: every path. Not beside `folders`. */
   pathspecs: readonly string[] | undefined,
   ignored: boolean,
+  /** git's word for it; `undefined`: as configured. */
+  ignoreSubmodules: string | undefined,
 ];
 
 /** What gitDiffRecords gives: the files and their hunks as numbers, the files' names, the hunks' headings, and the

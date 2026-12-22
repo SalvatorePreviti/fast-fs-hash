@@ -84,9 +84,14 @@ const lines = (list: Buffer | null) => list && list.toString().split("\0");
 
 /** What git prints for the same options, an item per entry and an empty one. Not through `git -c`, which would hand the
  *  commands git status runs a config of their own, so not by runGit. */
-function printed(dir: string, { untracked = "normal", folders = [] }: GitChangesOptions = {}, env = ENV): string[] {
+function printed(
+  dir: string,
+  { untracked = "normal", folders = [], ignoreSubmodules }: GitChangesOptions = {},
+  env = ENV,
+): string[] {
   const args = ["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", `--untracked-files=${untracked}`];
-  return lines(readGit(dir, [...args, "--", ...folders], { env }))!;
+  const submodules = ignoreSubmodules === undefined ? [] : [`--ignore-submodules=${ignoreSubmodules}`];
+  return lines(readGit(dir, [...args, ...submodules, "--", ...folders], { env }))!;
 }
 
 const changed = (dir: string, options?: GitChangesOptions, env = ENV) =>
@@ -547,6 +552,27 @@ describe("GitRepository.changes: submodules", () => {
     ]);
   });
 
+  it("passes over what ignoreSubmodules says of a submodule, whatever is configured", () => {
+    const all = configured("diff.ignoreSubmodules", "all");
+    for (const ignoreSubmodules of ["none", "untracked", "dirty"] as const) {
+      for (const untracked of MODES) {
+        const expected = printed(dir, { untracked, ignoreSubmodules });
+        expect(changed(dir, { untracked, ignoreSubmodules }), `${ignoreSubmodules} ${untracked}`).toEqual(expected);
+        for (const env of [all, configured("submodule.new.ignore", "all")]) {
+          const says = printed(dir, { untracked, ignoreSubmodules }, env); // a submodule's own ones are as configured
+          expect(says).toContain(" M sub/commit");
+          expect(changed(dir, { untracked, ignoreSubmodules }, env)).toEqual(says);
+        }
+      }
+    }
+    const without = printed(dir, { untracked: "no" });
+    const own = [" M sub/all", " M sub/new"].filter((entry) => !without.includes(entry));
+    expect(own).toEqual([" M sub/all", " M sub/new"]);
+    expect(changed(dir, { untracked: "no", ignoreSubmodules: "none" })).toEqual(
+      [...without.slice(0, -1), ...own].sort((a, b) => (a.slice(3) < b.slice(3) ? -1 : 1)).concat(""),
+    );
+  });
+
   it("answers for a submodule that replaces objects, GIT_NO_REPLACE_OBJECTS set or not", () => {
     const top = init();
     const inner = join(top, "sub");
@@ -685,6 +711,8 @@ describe("GitRepository.changes: what only git can tell", () => {
 
   it("refuses a mode git has not", async () => {
     const repository = new GitRepository({ root: dir, env: ENV });
+    // @ts-expect-error deliberate wrong type
+    expect(() => repository.changesSync({ ignoreSubmodules: "all" })).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type
     expect(() => repository.changesSync({ untracked: "some" })).toThrow(TypeError);
     // @ts-expect-error deliberate wrong type

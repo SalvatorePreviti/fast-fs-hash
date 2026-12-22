@@ -181,6 +181,10 @@ export interface GitUntrackedOptions {
  *  as one entry, or none. */
 export type GitUntrackedMode = "all" | "normal" | "no";
 
+/** What {@link GitRepository.changes} passes over in a submodule, as git's `--ignore-submodules`: nothing, its own
+ *  untracked files, or all but another commit checked out. */
+export type GitIgnoreSubmodules = "none" | "untracked" | "dirty";
+
 /** Options for {@link GitRepository.changes}. */
 export interface GitChangesOptions {
   /** Default `"normal"`, git's own: `status.showUntrackedFiles` changes nothing but by a value git refuses. */
@@ -189,6 +193,10 @@ export interface GitChangesOptions {
    *  folder as one entry (`!! dist/`), whether `untracked` is `"all"` or `"normal"`: one in an untracked folder too.
    *  `null` with `"no"`, which git refuses. Default `false`. */
   ignored?: boolean | undefined;
+  /** `--ignore-submodules`, for every submodule, in place of `diff.ignoreSubmodules`, `submodule.NAME.ignore` and
+   *  `.gitmodules`. `"none"` tells one with untracked files of its own with `untracked: "no"` too, where git by itself
+   *  passes over it, but for one whose own `status.showUntrackedFiles` is `no`. Default: as those say. */
+  ignoreSubmodules?: GitIgnoreSubmodules | undefined;
   /** Files and folders to compare, literal names from the work tree's top or absolute ones in it (`"packages/a"`,
    *  `/`-separated; `.`, `..` and empty parts taken off as git does). None (`[]`) compares nothing. Default
    *  everything. */
