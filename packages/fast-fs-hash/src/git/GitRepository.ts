@@ -394,13 +394,13 @@ const NATIVE_REVISION = 2;
 const NATIVE_INDEX_AND_WORK_TREE = 3;
 
 /** The sides of a diff by their native number. */
-function diffSide(method: DiffMethod, { from, to, mergeBase }: GitDiffRecordsOptions): number {
+function diffSide(method: DiffMethod, { from, to, mergeBase, untracked }: GitDiffRecordsOptions): number {
   if (typeof from === "object" && from !== null) {
     if (from.index !== true) {
       throw new TypeError(`${method}: from must be a revision or { index: true }`);
     }
-    if ((to ?? undefined) !== undefined || mergeBase) {
-      throw new TypeError(`${method}: from { index: true } takes no to and no mergeBase`);
+    if ((to ?? undefined) !== undefined || mergeBase || untracked) {
+      throw new TypeError(`${method}: from { index: true } takes no to, no mergeBase and no untracked`);
     }
     return NATIVE_INDEX_AND_WORK_TREE;
   }
@@ -798,9 +798,10 @@ export class GitRepository {
    * space, its name from the top and a NUL; then `?? ` before each untracked name, and with `ignored` `!! ` before
    * each ignored one. With `renames`, as without `--no-renames`: a renamed entry (`R  new`) is followed by its old
    * name and a NUL, and a file renamed on disk alone is one once `git add --intent-to-add` tells git of it. A
-   * submodule counts as git has it, its own untracked files too unless `untracked` is `"no"`, but for what
-   * `diff.ignoreSubmodules`, `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass over, or
-   * `ignoreSubmodules` in place of them all. `null` as {@link untracked} (but for `indexFile`), and where
+   * submodule counts as git has it, its own untracked files too, but for what `diff.ignoreSubmodules`,
+   * `submodule.NAME.ignore` or its `ignore` in `.gitmodules` have git pass over, or `ignoreSubmodules` in place of
+   * them all; with `untracked: "no"` those files count only where one of the last three is `none`. `null` as
+   * {@link untracked} (but for `indexFile`), and where
    * - {@link status} says `"unknown"` of a tracked file, but for one in a folder the user may not enter, which git
    *   status passes over, and one nothing converts of another length than the index recorded: that is ` M` whatever its
    *   content, as git status reads no such file (before git 2.98, none that is converted either);
@@ -1028,8 +1029,8 @@ export class GitRepository {
    * const patch = await repository.diff({ from: "main", format: "patch", context: 1 });
    * ```
    * @throws TypeError when `format` or a letter of `filter` is none git knows, `from` or `to` is no string,
-   *  `{ index: true }` or null, `from` is the index beside a `to` or `mergeBase`, `context` is no number, `folders` or
-   *  `pathspecs` is no array of strings, or both are given.
+   *  `{ index: true }` or null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no
+   *  number, `folders` or `pathspecs` is no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */
@@ -1067,8 +1068,8 @@ export class GitRepository {
    * const parts = whole?.files.map((file) => whole.text?.subarray(file.textStart, file.textEnd));
    * ```
    * @throws TypeError when a letter of `filter` is none git knows, `from` or `to` is no string, `{ index: true }` or
-   *  null, `from` is the index beside a `to` or `mergeBase`, `context` is no number, `folders` or `pathspecs` is no
-   *  array of strings, or both are given.
+   *  null, `from` is the index beside `to`, `mergeBase` or `untracked`, `context` is no number, `folders` or
+   *  `pathspecs` is no array of strings, or both are given.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
    */

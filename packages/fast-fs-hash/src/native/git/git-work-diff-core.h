@@ -1,8 +1,7 @@
 /**
- * git-work-diff-core.h — what changed between a tree and the work tree, as git diff lists it: what the index changes of
- * the tree and what the disk changes of the index, put together by name, and only the files of that list read; or, of
- * the index itself, what the disk changes. And git status' renames in the work tree. No answer, never a guess, where
- * only git can tell.
+ * git-work-diff-core.h — git diff against the work tree, of a tree or the index: what the index and the disk change,
+ * put together by name, only those files read; and git status' renames there. No answer, never a guess, where only git
+ * can tell.
  */
 
 #ifndef _FAST_FS_HASH_GIT_WORK_DIFF_CORE_H
@@ -383,9 +382,9 @@ namespace fast_fs_hash {
         this->addGone_(name, staged, old);
       } else if (letter == GitChanges::NESTED) {
         this->addMoved_(name, staged, old);
-      } else if (link && letter != 'T') {
+      } else if ((link && letter != 'T') || letter == GitChanges::UNMOVED) {
         const GitLinkSeen * const seen = this->work_.seen(at);
-        const auto same = [&] {  // unmerged, the tree's commit there
+        const auto same = [&] {  // unmerged, the tree's there
           return staged->fromMode == entry.mode &&
             std::memcmp(staged->from, entry.oid, this->work_.objects().oidSize) == 0;
         };
@@ -430,23 +429,23 @@ namespace fast_fs_hash {
       while (ours < high && entries[asked[ours]].stage != 2) {
         ++ours;
       }
-      const uint32_t at = ours < high ? ours : low;
-      const GitIndexTable::Entry & entry = entries[asked[at]];
-      const char letter = this->work_.letters()[at];
-      const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
+      // Its first stage says what git takes for there: a submodule is, with any folder
+      const GitIndexTable::Entry & entry = entries[asked[low]];
+      const char letter = this->work_.letters()[low];
       if (letter == GitChanges::DENIED) {
         return;
       }
+      const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
       this->conflicts_.push_back(static_cast<uint32_t>(this->changes_.list.size()));
       if (letter == 'D') {
         this->add_(entry.text(), nullptr, nullptr);
       } else if (letter == GitChanges::NESTED || (link && letter != 'T' && letter != 'A')) {
         this->addMoved_(entry.text(), nullptr, nullptr);
       } else {
-        this->addFile_(entry.text(), nullptr, nullptr, entries[asked[low]].mode);
+        this->addFile_(entry.text(), nullptr, nullptr, entry.mode);
       }
-      if (ours < high && letter != ' ') {
-        this->addTracked_(entry, ours, letter, nullptr);
+      if (ours < high && this->work_.letters()[ours] != ' ') {
+        this->addTracked_(entries[asked[ours]], ours, this->work_.letters()[ours], nullptr);
       }
     }
 
@@ -547,20 +546,6 @@ namespace fast_fs_hash {
           }
         }
       };
-      // git add --intent-to-add of a file takes from the index what cannot be there beside it: a name of a folder on
-      // the way to it, and all names below its own
-      const auto taken = [&](std::string_view name) {
-        const auto below = std::ranges::lower_bound(untracked, std::string(name) + "/", {}, nameOf);
-        if (below != untracked.end() && below->starts_with(name) && below->substr(name.size()).starts_with('/')) {
-          return true;
-        }
-        for (size_t end = name.find('/'); end != std::string_view::npos; end = name.find('/', end + 1)) {
-          if (std::ranges::binary_search(untracked, name.substr(0, end), {}, nameOf)) {
-            return true;
-          }
-        }
-        return false;
-      };
       const bool ofIndex = this->options_.fromIndex;
       for (size_t i = 0; i < asked.size();) {
         const GitIndexTable::Entry & entry = entries[asked[i]];
@@ -574,10 +559,6 @@ namespace fast_fs_hash {
             ++i;
           } while (i < asked.size() && entries[asked[i]].text() == name);
           this->addConflict_(low, static_cast<uint32_t>(i));
-          continue;
-        }
-        if (ofIndex && letter == 'D' && !untracked.empty() && taken(name)) {
-          ++i;
           continue;
         }
         if (both || letter != ' ' || (entry.intended() && entry.stage == 0 && !ofIndex)) {

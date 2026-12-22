@@ -195,7 +195,8 @@ export interface GitChangesOptions {
   ignored?: boolean | undefined;
   /** `--ignore-submodules`, for every submodule, in place of `diff.ignoreSubmodules`, `submodule.NAME.ignore` and
    *  `.gitmodules`. `"none"` tells one with untracked files of its own with `untracked: "no"` too, where git by itself
-   *  passes over it, but for one whose own `status.showUntrackedFiles` is `no`. Default: as those say. */
+   *  passes over it unless `submodule.NAME.ignore` or `.gitmodules` is `none`, but for one whose own
+   *  `status.showUntrackedFiles` is `no`. Default: as those say. */
   ignoreSubmodules?: GitIgnoreSubmodules | undefined;
   /** Files and folders to compare, literal names from the work tree's top or absolute ones in it (`"packages/a"`,
    *  `/`-separated; `.`, `..` and empty parts taken off as git does). None (`[]`) compares nothing. Default
@@ -280,9 +281,9 @@ export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "r
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {
   /** The old side: a revision, a commit's, a tag's or a tree's, or `{ index: true }`: the index against the work tree,
-   *  as `git diff` with no revision, which takes no `to` and no `mergeBase`. Default `"HEAD"`; where that has no
-   *  commit yet, `to: { index: true }` without `mergeBase` lists all the index holds as added, and any other side has
-   *  no answer. */
+   *  as `git diff` with no revision, which takes no `to`, `mergeBase` or `untracked`. Default `"HEAD"`; where that has
+   *  no commit yet, `to: { index: true }` without `mergeBase` lists all the index holds as added, and any other side
+   *  has no answer. */
   from?: string | { readonly index: true } | undefined;
   /** `--merge-base`: the old side is the best common ancestor of `from` and of `to`, or `HEAD` where `to` is no
    *  revision. Default `false`. */
@@ -291,8 +292,7 @@ export interface GitDiffOptions {
    *  work tree. */
   to?: string | { readonly index: true } | undefined;
   /** In the work tree: the files git neither tracks nor ignores are added ones, as after `git add --intent-to-add` of
-   *  them; from the index, then, no file is deleted whose name is now a folder's of theirs, or below one of theirs.
-   *  Default `false`. */
+   *  them. Not from `{ index: true }`. Default `false`. */
   untracked?: boolean | undefined;
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;
@@ -356,7 +356,8 @@ export interface GitDiffFile {
   readonly path: string;
   /** What a renamed or copied file was named; `null` for any other. */
   readonly oldPath: string | null;
-  /** Git's mode, `0o100644`; 0: no file on that side, or an unmerged one's new side; `0o160000`: a submodule. */
+  /** Git's mode, `0o100644`; 0: no file on that side, or an unmerged one's new side against the index, which from
+   *  the index has the mode of what is on disk; `0o160000`: a submodule. */
   readonly oldMode: number;
   readonly newMode: number;
   /** Git shows no lines of a side, taking it for binary. With a `T`, the other side may have a hunk. */

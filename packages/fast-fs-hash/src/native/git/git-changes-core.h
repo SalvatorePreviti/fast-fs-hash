@@ -136,6 +136,7 @@ namespace fast_fs_hash {
     static constexpr char COMPARED = 'c';  // a file modified as far as GitEntryJudge::compares goes
     static constexpr char INSIDE = 'm';  // a submodule at the index's commit, with changes of its own
     static constexpr char NESTED = 'r';  // a repository with a commit in a file's place
+    static constexpr char UNMOVED = 'u';  // an unmerged file's of its first entry's stat (git checkout --ours)
     static constexpr char DENIED = 'x';  // the user may not look: GitSubmoduleLook's, and of denied_()
 
     /** What one thread does at a time. */
@@ -629,10 +630,12 @@ namespace fast_fs_hash {
       return true;
     }
 
-    /** The letter of the unmerged path whose entry is asked_'s `i`th, at its first one: A for a file there, D for none.
-     *  `path`: the top's in its first `base` bytes. A submodule's of the index alone, NESTED for a folder there. */
+    /** The letter of the unmerged path whose entry is asked_'s `i`th, at its first one: A for a file there, UNMOVED for
+     *  one git takes for that entry's against a tree, D for none. `path`: the top's in its first `base` bytes. A
+     *  submodule's of the index alone, NESTED for any folder there. */
     bool unmerged_(GitEntryJudge & judge, std::string & path, size_t base, uint32_t i) {
-      const std::vector<GitIndexTable::Entry> & entries = this->objects_.index.entries();
+      const GitIndexTable & index = this->objects_.index;
+      const std::vector<GitIndexTable::Entry> & entries = index.entries();
       const GitIndexTable::Entry & entry = entries[this->asked_[i]];
       const bool link = (entry.mode >> 12) == GIT_MODE_TYPE_GITLINK;
       if ((link && !this->ofIndex_) || (i != 0 && entries[this->asked_[i - 1]].text() == entry.text())) {
@@ -641,11 +644,21 @@ namespace fast_fs_hash {
       path.replace(base, std::string::npos, entry.text());
       GitWorkStat st;
       const uint8_t code = git_status_lstat_(path, judge.folders, st, nullptr);
-      this->letters_[i] = code == GIT_STATUS_DELETED ? 'D'
-        : code == GIT_STATUS_DENIED                  ? this->denied_(entry)
-        : link && code == GIT_STATUS_NESTED          ? NESTED
-                                                     : 'A';
-      return code == GIT_STATUS_NESTED && !link ? this->nested_(path, i) : code != GIT_STATUS_UNKNOWN;
+      const bool folder = link &&
+        (code == GIT_STATUS_NESTED ||
+         (code == GIT_STATUS_DELETED &&
+          judge.folders.read(path.substr(0, watch_parent_folder_len(path))) != GIT_STATUS_DELETED &&
+          git_entry_kind_(path) == GitEntryKind::FOLDER));
+      const GitIndexEntry fields = index.fields(entry);
+      // A merge records no stat
+      const bool unmoved = !this->ofIndex_ && !link && code == GIT_STATUS_CLEAN && fields.field(2) != 0 &&
+        judge.of(path, fields) == GIT_STATUS_CLEAN && !judge.touched;
+      this->letters_[i] = folder     ? NESTED
+        : unmoved                    ? UNMOVED
+        : code == GIT_STATUS_DELETED ? 'D'
+        : code == GIT_STATUS_DENIED  ? this->denied_(entry)
+                                     : 'A';
+      return code == GIT_STATUS_NESTED && !folder ? this->nested_(path, i) : code != GIT_STATUS_UNKNOWN;
     }
 
     /** Goes on with the submodules, up to one to look into, left in `look`: linkTold_ is to take what that tells. */

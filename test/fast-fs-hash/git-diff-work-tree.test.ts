@@ -71,13 +71,12 @@ async function every(dir: string, options: GitDiffOptions = {}): Promise<string[
   return entries((await cases.expectForms(dir, options, [...FORMS, last])).at(-1)!);
 }
 
-/** The statuses and names of the index against the work tree, without the untracked files, each form and patch expected
- *  too, with those files and without. */
+/** The statuses and names of the index against the work tree, each form and patch expected too. */
 async function unstaged(dir: string, options: GitDiffOptions = {}): Promise<string[]> {
   const from = { ...options, from: INDEX };
-  const forms: GitDiffOptions[] = [{ format: "hunks" }, { format: "patch" }];
-  await every(dir, from);
-  await cases.expectForms(dir, from, [...forms, { format: "patch", untracked: true, renames: true }]);
+  const forms: GitDiffOptions[] = [{ format: "hunks" }, { format: "patch" }, { format: "patch", renames: true }];
+  await cases.expectForms(dir, from, [...forms, ...FORMS.filter((form) => !form.untracked)]);
+  await cases.expectDiff(dir, { ...from, format: "raw-numstat", renames: true });
   return statuses(dir, from);
 }
 
@@ -296,6 +295,10 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     expect(await unstaged(dir)).toEqual(conflicts);
     cases.git(dir, "checkout", "-q", "--ours", "theirs-gone"); // our side is then of the file's stat
     expect(await unstaged(dir)).toEqual(conflicts);
+    cases.git(dir, "checkout", "-q", "--ours", "added-twice"); // with no base, the entry git compares with a tree
+    expect(await every(dir, { from: "other" })).toContain("M added-twice");
+    expect(await unnamed(dir, { from: "other" })).not.toContain("M added-twice");
+    expect(await every(dir)).toEqual(expected.slice(1));
     cases.puts(dir, { twin: text("added-twice"), "added-twice": text("added-twice") });
     cases.git(dir, "update-index", "--add", "twin");
     rmSync(join(dir, "twin"));
@@ -448,13 +451,21 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const [old, now] = ["HEAD~1", "HEAD"].map((revision) => cases.git(inner, "rev-parse", revision));
     const stages = (name: string, ...ids: readonly [stage: number, id: string][]) =>
       ids.map(([stage, id]) => `160000 ${id} ${stage}\ts/${name}\n`).join("");
-    cases.git(dir, "update-index", "--force-remove", "s/clean", "s/moved", "s/untracked", "s/gone");
+    cases.git(dir, "update-index", "--force-remove", "s/clean", "s/moved", "s/untracked", "s/gone", "s/empty");
+    const file = cases.blob(dir, "x\n");
+    for (const name of ["kind-file", "kind-link"]) {
+      cases.puts(within(name), { in: "a plain folder\n" });
+    }
     cases.gitIn(
       dir,
       stages("clean", [1, old!], [2, now!], [3, old!]) +
         stages("moved", [1, old!], [2, now!], [3, old!]) +
         stages("untracked", [1, old!], [3, now!]) +
-        stages("gone", [1, old!], [3, now!]),
+        stages("gone", [1, old!], [3, now!]) +
+        stages("empty", [1, old!], [3, now!]) +
+        stages("kind-file", [1, old!], [3, now!]) +
+        `100644 ${file} 2\ts/kind-file\n100644 ${file} 1\ts/kind-link\n` +
+        stages("kind-link", [2, now!]),
       "update-index",
       "--index-info",
     );
@@ -463,9 +474,13 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       "D g",
       "U s/clean",
       "M s/dirty",
+      "U s/empty",
       "T s/file",
       "U s/gone",
       "M s/ignoring",
+      "U s/kind-file",
+      "D s/kind-file",
+      "U s/kind-link",
       "U s/moved",
       "M s/moved",
       "M s/staged-dirty",
@@ -954,7 +969,7 @@ describe("GitRepository.diff, its arguments", () => {
       // @ts-expect-error deliberate wrong type
       expect(() => repository.diffSync({ from }), JSON.stringify(from)).toThrow(TypeError);
     }
-    for (const beside of [{ to: "HEAD" }, { to: INDEX }, { mergeBase: true }]) {
+    for (const beside of [{ to: "HEAD" }, { to: INDEX }, { mergeBase: true }, { untracked: true }]) {
       expect(() => repository.diffSync({ from: INDEX, ...beside }), JSON.stringify(beside)).toThrow(TypeError);
     }
     // @ts-expect-error deliberate wrong type

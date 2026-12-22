@@ -342,6 +342,10 @@ describe.each(FORMATS)("GitRepository.changes: %s", (name, format) => {
         const says = [...printed(dir, { untracked }).slice(0, -1), ...ignored.map((name) => `!! ${name}`), ""];
         expect(lines(git(dir, [...status, `--untracked-files=${untracked}`]))).toEqual(says);
         expect(changed(dir, { ignored: true, untracked })).toEqual(says);
+        const renaming = status.filter((arg) => arg !== "--no-renames");
+        const renamed = lines(git(dir, [...renaming, `--untracked-files=${untracked}`]))!;
+        expect(renamed.join("\n"), "a renamed file").toMatch(/^R /m);
+        expect(changed(dir, { ignored: true, renames: true, untracked })).toEqual(renamed);
       }
       expect(() => git(dir, [...status, "--untracked-files=no"])).toThrow("Unsupported combination");
       expect(changed(dir, { ignored: true, untracked: "no" })).toBeNull();

@@ -241,13 +241,12 @@ describe.each(FORMATS)("the records of a diff are git's, in %s:", (_, format) =>
     const id = cases.git(made, "rev-parse", "HEAD:edited");
     cases.git(made, "rm", "-q", "--cached", "edited");
     cases.gitIn(made, [1, 2, 3].map((n) => `100644 ${id} ${n}\tedited\n`).join(""), "update-index", "--index-info");
-    const files = await expectRecords(made, { from: INDEX, untracked: true });
+    const files = await expectRecords(made, { from: INDEX });
     expect(files.map((file) => `${file.status} ${file.path} ${file.hunks.length}`)).toEqual([
       "U edited 0",
       "M edited 1",
       "D gone 1",
       "M to.txt 1",
-      "A untracked 1",
     ]);
   });
 
@@ -276,6 +275,7 @@ it("refuses a wrong option under its own name", async () => {
   const repository = cases.repository(cases.dir);
   for (const [options, says] of [
     [{ from: 1 }, "diffRecords: from must be a revision or { index: true }"],
+    [{ from: INDEX, untracked: true }, "diffRecords: from { index: true } takes no to, no mergeBase and no untracked"],
     [{ to: {} }, "diffRecords: to must be a revision or { index: true }"],
     [{ filter: "Q" }, "diffRecords: no such filter: Q"],
     [{ context: "1" }, "diffRecords: context must be a number"],

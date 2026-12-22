@@ -909,7 +909,8 @@ An entry is two letters, a space, a name and a NUL. With `renames`, one whose le
 `status.renames` `copies`, a `C` (copied) is followed by its old name and a NUL: `R  new\0old\0`.
 
 Of a submodule's changes it leaves out what `diff.ignoreSubmodules`, `submodule.NAME.ignore` and `.gitmodules` have git
-status pass over, unless `ignoreSubmodules` says what; with `untracked: "no"`, its own untracked files too.
+status pass over, unless `ignoreSubmodules` says what; with `untracked: "no"`, its own untracked files too, but where
+`submodule.NAME.ignore` or `.gitmodules` is `none`.
 
 #### Git differences of a tree
 
@@ -930,7 +931,7 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 | `from`      | `"HEAD"`      | the old side: a revision, or `{ index: true }` for what is not staged, as `git diff` with no revision                                                |
 | `mergeBase` | `false`       | `--merge-base`: the old side is the common ancestor of `from` and of `to`, or `HEAD`                                                                 |
 | `to`        | the work tree | the new side: a revision, or `{ index: true }` for what is staged                                                                                    |
-| `untracked` | `false`       | against the work tree: files git neither tracks nor ignores are added ones, as by `git add -N`                                                       |
+| `untracked` | `false`       | a revision against the work tree: files git neither tracks nor ignores are added, as by `git add -N`                                                 |
 | `format`    | `"raw"`       | `"raw"`, `"name-only"`, `"name-status"`, `"numstat"`, `"raw-numstat"` (lines added, removed), `"hunks"` or `"patch"`                                 |
 | `context`   | `3`           | `-U<n>` for `"patch"` and `diffRecords`: the unchanged lines shown around each change; `Infinity` for the whole file                                 |
 | `filter`    | all           | `--diff-filter`: the status letters to list, in lower case those to leave out of them, as git 2.36 and later                                         |
@@ -1004,7 +1005,7 @@ for (const { status, path, oldPath, binary, hunks, textStart, textEnd } of chang
 | ---------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `status`               | git's letter: `A`, `D`, `M`, `R`, `T` (another kind of file) or, with the index a side, `U` (unmerged)          |
 | `path`, `oldPath`      | the names, never quoted; `oldPath` is `null` for a file not renamed                                             |
-| `oldMode`, `newMode`   | git's modes (`0o100644`), 0 for no file and as an unmerged one's new mode, `0o160000` for a submodule           |
+| `oldMode`, `newMode`   | git's modes (`0o100644`); 0: no file, or an unmerged one's new side `to` the index; `0o160000`: a submodule     |
 | `binary`               | git shows no lines of a side, taken for binary; the other side of a `T` may have a hunk                         |
 | `hunks`                | the four numbers of the `@@` line, its `heading` and the `runs` changed; a count of 0 starts at the line before |
 | `textStart`, `textEnd` | of a file and of a hunk: its bytes in `text`, 0 and 0 without it                                                |
