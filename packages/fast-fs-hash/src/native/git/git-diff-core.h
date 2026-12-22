@@ -1869,13 +1869,13 @@ namespace fast_fs_hash {
     GitDetect detect,
     std::string & out
   ) {
-    const std::optional<GitDiffConfig> config = git_diff_config_(repository, GitDiffSide::REVISION);
+    GitDiffOptions options{.side = GitDiffSide::REVISION, .format = GIT_DIFF_NAME_STATUS, .detect = detect};
+    const std::optional<GitDiffConfig> config = git_diff_config_(repository, options);
     GitRepositoryObjects objects;
     if (!config || !objects.open(repository, repository.open(GitConfigFiles::WORKTREE), config->maxTreeDepth)) {
       return false;
     }
     objects.shallow.clear();  // read once by `commits`, not again for each diff
-    GitDiffOptions options{.side = GitDiffSide::REVISION, .format = GIT_DIFF_NAME_STATUS, .detect = detect};
     GitDiffAnswer answer;  // of them all: a diff's bytes follow those there
     for (const uint32_t commit : shown) {
       uint32_t parents = 0;
