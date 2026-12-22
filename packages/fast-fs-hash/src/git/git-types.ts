@@ -302,8 +302,9 @@ export interface GitDiffOptions {
     | undefined;
   /** In the work tree: the files git neither tracks nor ignores are added ones, as after `git add --intent-to-add` of
    *  them, with no index written. A list, names as in `folders`: those of them that are or lie below one, `"."` for all
-   *  and none for `[]`; a tracked name changes nothing. What `folders` or `pathspecs` leave out stays out. Not from
-   *  `{ index: true }`. Default `false`. See {@link GitRepository.diff} for a name that has no answer. */
+   *  and none for `[]`; a tracked name changes nothing, even one `git add` refuses, in an ignored folder. What
+   *  `folders` or `pathspecs` leave out stays out. Not from `{ index: true }`. Default `false`. See
+   *  {@link GitRepository.diff} for a name that has no answer. */
   untracked?: boolean | readonly string[] | undefined;
   /** Default `"raw"`. */
   format?: GitDiffFormat | undefined;

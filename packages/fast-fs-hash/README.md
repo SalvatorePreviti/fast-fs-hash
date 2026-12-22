@@ -948,7 +948,8 @@ const between = await repository.diff({ from: "v1", to: "v2", folders: ["package
 A submodule is compared as with `--ignore-submodules=untracked`, git's own default, whatever the config says, and a file
 whose stat alone moved is left out. The changes are in the order `diff.orderFile` gives, as git's. The answer is `null`
 where the last `diff.orderFile` names a file git cannot read and a change is found, where an order file is from the home or git's install folder or `:(optional)` with a stat that fails but for its absence, where a revision names no object there is (a partial clone),
-where there is no merge base or more than one, where against the index or the
+where there is no merge base or more than one, where a name `untracked` lists is neither new nor tracked, nor a folder of such
+files (gone, ignored, in a submodule), where against the index or the
 work tree under `core.sparseCheckout` lines are counted, or deleted files compared with added ones for `renames`, and
 the blob the index has of a changed file is replaced, where against the work tree or the index `from` is left out or
 `mergeBase` asked and `HEAD` has no commit yet, but for `{ index: true }` without
