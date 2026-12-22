@@ -42,6 +42,8 @@ interface Asked {
   readonly env?: Env;
   /** In place of the folders. */
   readonly pathspecs?: readonly string[];
+  /** Of a patch: the lines git marks as moved, in reverse. */
+  readonly moved?: boolean;
 }
 
 type Formats = readonly (readonly [name: string, init: readonly string[]])[];
@@ -661,14 +663,15 @@ export class GitCases {
     dir: string,
     options: GitDiffOptions,
     flags: readonly string[],
-    { root = dir, env = this.env }: Asked,
+    { root = dir, env = this.env, moved = false }: Asked,
   ): Promise<string | null> {
+    const args = moved ? movedArgs(diffArgs(options)) : diffArgs(options, flags);
     // From a copy of the index, locked: else git diff, its answer given, refreshes it, which may fail at a filter
     if (options.to !== undefined) {
-      return (await this.ask(root, diffArgs(options, flags), env))?.toString("latin1") ?? null;
+      return (await this.ask(root, args, env))?.toString("latin1") ?? null;
     }
     const by = { dir, untracked: options.untracked ?? false };
-    return (await this.#asked(root, diffArgs(options, flags), env, undefined, by))?.toString("latin1") ?? null;
+    return (await this.#asked(root, args, env, undefined, by))?.toString("latin1") ?? null;
   }
 
   /** The git directory of `dir`, asked of git where it is neither `dir` nor a folder in it. */
@@ -1117,6 +1120,19 @@ export function diffArgs(options: GitDiffOptions, flags = FLAGS[options.format ?
     pathspecs ?? literals(folders).slice(1),
   );
 }
+
+/** `args` of a patch, with the lines moved in reverse. */
+const movedArgs = (args: readonly string[]): string[] => [
+  "-c",
+  "color.diff.oldMoved=reverse",
+  "-c",
+  "color.diff.newMoved=reverse",
+  ...args.flatMap((arg) =>
+    arg === "--no-color"
+      ? ["--color", "--color-moved=blocks", "--color-moved-ws=allow-indentation-change", "--ws-error-highlight=none"]
+      : arg,
+  ),
+];
 
 /** What git diff prints in `format`, from what it prints of --raw, of --numstat where a count is asked for, and of a
  *  patch at once: each list in that order, and a NUL before the patch. */

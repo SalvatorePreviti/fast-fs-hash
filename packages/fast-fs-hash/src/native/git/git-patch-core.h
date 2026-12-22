@@ -9,6 +9,7 @@
 #include "core/NonCopyable.h"
 #include "git/git-headings-core.h"
 #include "git/git-lines-core.h"
+#include "git/git-moved-core.h"
 #include "git/git-objects-core.h"
 
 #include <algorithm>
@@ -157,6 +158,7 @@ namespace fast_fs_hash {
     uint32_t after = 0;  // the text's bytes past its last hunk
     bool shown = false;  // git writes something of the change
     bool untold = false;  // a heading is not known
+    GitMovedLines moved;  // its lines, where its tab is set
 
     void hunk(
       uint64_t size, const GitHunk & range, bool told, std::string_view heading, std::span<const GitHunk> changes
@@ -309,8 +311,17 @@ namespace fast_fs_hash {
           this->add_(' ', from, at, oldAt, between);
           at = change.oldCount != 0 ? lines.offsetOf(false, pastOld) : oldAt;
           this->add_('-', from, oldAt, at, change.oldCount);
+          const bool compared = facts != nullptr && facts->moved.tab != 0;
+          if (compared && change.oldCount != 0) {
+            facts->moved.removed.add(from.substr(oldAt, at - oldAt), change.oldCount, facts->moved.tab);
+          }
           if (change.newCount != 0) {
-            this->add_('+', to, lines.offsetOf(true, now), lines.offsetOf(true, pastNew), change.newCount);
+            const uint32_t nowAt = lines.offsetOf(true, now);
+            const uint32_t nowEnd = lines.offsetOf(true, pastNew);
+            this->add_('+', to, nowAt, nowEnd, change.newCount);
+            if (compared) {
+              facts->moved.added.add(to.substr(nowAt, nowEnd - nowAt), change.newCount, facts->moved.tab);
+            }
           }
           between = i < changes.size() ? before_(changes[i].oldStart, changes[i].oldCount) - pastOld : 0;
         } while (i < changes.size() && between <= uint64_t{context} * 2);

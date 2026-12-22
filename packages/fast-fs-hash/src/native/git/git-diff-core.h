@@ -82,6 +82,7 @@ namespace fast_fs_hash {
     bool indentHeuristic = true;
     GitDiffSubmodule submodule = GitDiffSubmodule::SHORT;
     bool unread = false;  // git fails at the first content it reads, of a file or of a blob: at a `filter.*` value
+    uint8_t tab = 8;  // core.whitespace's width of a tab
     bool refreshes = true;  // diff.autoRefreshIndex: against the work tree, a file of another stat alone is no change
   };
 
@@ -100,6 +101,7 @@ namespace fast_fs_hash {
     GitFolderNames added;  // with untracked: where names are listed, those these hold alone
     uint8_t format = GIT_DIFF_RAW;
     uint32_t context = 0;  // a patch's lines around a change
+    bool moved = false;  // of the records' formats: which lines were moved too
     std::string filter;  // the statuses listed, empty for all; a '*': everything where one is among them, else nothing
     GitDetect detect = GitDetect::NONE;
     uint32_t renameLimit = 0;  // git's -l, 0 for none
@@ -363,11 +365,13 @@ namespace fast_fs_hash {
     bool listed_ = false;  // the filter listed one
   };
 
-  /** What git's diff driver says of a file; as made, that it cannot be told. */
+  /** What git's diff driver says of a file, and where moved lines are asked for its whitespace attribute; as made, that
+   *  it cannot be told. */
   struct GitDiffDriver {
     GitRenames::Content binary = GitRenames::Content::UNKNOWN;  // AUTO: the content tells
     bool otherAlgorithm = true;  // it may set one but git's default
     GitHeadingRule rule = git_heading_untold_;  // what finds the headings of its hunks, null for git's default
+    uint8_t tab = GIT_TAB_UNKNOWN;
   };
 
   /** The driver of each name, of a regular file: no other kind has one. */
@@ -430,7 +434,11 @@ namespace fast_fs_hash {
     const auto inIndex = [&](const std::string & name, std::string & text) {
       return indexed ? copies.copy(objects.index.copyOf(name), name, text) : GitIndexCopy::NONE;
     };
-    GitAttributeValues values(repository, *settings, top, inIndex, {"diff"}, tree);
+    std::vector<std::string_view> asked{"diff"};
+    if (options.moved) {
+      asked.push_back("whitespace");
+    }
+    GitAttributeValues values(repository, *settings, top, inIndex, std::move(asked), tree);
     for (size_t i = 0; i < names.size(); ++i) {
       if (values.resolve(watch_child_path(top, names[i]))) {
         const std::string_view state = values.state(0);
@@ -450,6 +458,17 @@ namespace fast_fs_hash {
                                                    : Content::UNKNOWN;
         if (binary != Content::UNKNOWN) {
           out[i] = {binary, driver.otherAlgorithm, driver.rule};
+        }
+        if (options.moved) {
+          const std::string_view space = values.state(1);
+          const auto * const rule = space.data();
+          const bool words = rule != nullptr && rule != GIT_ATTRIBUTE_SET.data() &&
+            rule != GIT_ATTRIBUTE_UNSET.data() && rule != GIT_ATTRIBUTE_UNSPECIFIED.data();
+          if (words) {
+            out[i].tab = git_is_space_(space) ? git_tab_width_(space) : GIT_TAB_REFUSED;
+          } else if (rule != nullptr || !values.attributesUnknown()) {
+            out[i].tab = GIT_TAB_CONFIGURED;
+          }
         }
       }
     }
@@ -931,6 +950,13 @@ namespace fast_fs_hash {
       };
       GitHeadingRule rule = ruleOf(source, record.fromMode);  // git asks the new name where the old one has none
       rule = rule != nullptr ? rule : ruleOf(at, record.toMode);
+      if (this->options_.moved) {
+        const uint8_t tab = this->drivers_[at].tab;  // the new name's, for the old side too
+        if (tab == GIT_TAB_REFUSED) {
+          return false;
+        }
+        this->shown_.facts[at].moved.tab = tab == GIT_TAB_CONFIGURED ? this->config_.tab : tab;
+      }
       const auto print = [&](const GitPatchSide & a, const GitPatchSide & b, bool binary) {
         return this->printers_[thread].print(
           a,
@@ -1010,9 +1036,10 @@ namespace fast_fs_hash {
 
   /** The config git diff of `side` reads; nullopt where git fails at an entry (a value it refuses, an `:(optional)`
    *  path whose stat fails) or only git can tell (`~`, `%(prefix)/`). */
-  inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository, GitDiffSide side) {
+  inline std::optional<GitDiffConfig> git_diff_config_(GitRepository & repository, const GitDiffOptions & options) {
+    const GitDiffSide side = options.side;
     const std::shared_ptr<const GitSettings> settings = git_diff_settings_(repository, side, false);
-    if (settings == nullptr) {
+    if (settings == nullptr || (options.moved && settings->entries.refusals.untold(GitDecides::TABS))) {
       return std::nullopt;
     }
     GitDiffConfig config{.bigFile = settings->config.bigFileThreshold, .maxTreeDepth = settings->config.maxTreeDepth};
@@ -1025,6 +1052,8 @@ namespace fast_fs_hash {
           return value && git_config_is_word_(*value, word);
         };
         myers = is("myers") || is("default");
+      } else if (key == "core.whitespace") {
+        config.tab = git_tab_width_(value.value_or(std::string()));
       } else if (key == "diff.autorefreshindex") {
         config.refreshes = git_config_truth_(value).value_or(false);
       } else if (key == "diff.indentheuristic") {
@@ -1247,6 +1276,9 @@ namespace fast_fs_hash {
     std::vector<uint32_t> numbers;
     std::string names;  // two a file, the old one's empty where it has the same, each ended by a NUL
     std::string headings;  // GitPatchFacts', of every hunk
+    // Of each hunk, where moved lines are asked for: how many spans of them the old side and the new one have, then
+    // each one's first line and how many it holds
+    std::vector<uint32_t> moved;
     bool text = false;  // of the formats with the patch: bytes is one
   };
 
@@ -1283,6 +1315,52 @@ namespace fast_fs_hash {
       out.headings += of.headings;
       out.text = out.text && !of.untold;
     }
+  }
+
+  /** Which lines of the changes `listed` were moved, among them all, into `out`; false where only git can tell. */
+  inline bool git_diff_moved_(
+    std::span<const uint32_t> listed, std::vector<GitPatchFacts> & facts, std::vector<uint32_t> & out
+  ) {
+    const auto all = [&](GitMovedSide GitMovedLines::* of) {
+      size_t size = 0;
+      for (const uint32_t i : listed) {
+        size += (facts[i].moved.*of).size();
+      }
+      GitMovedSide side;
+      for (const uint32_t i : listed) {
+        side.take(facts[i].moved.*of, size);
+      }
+      return side;
+    };
+    GitMovedSide removed = all(&GitMovedLines::removed);
+    GitMovedSide added = all(&GitMovedLines::added);
+    if (!removed.match(added)) {
+      return false;
+    }
+    size_t removedAt = 0;
+    size_t addedAt = 0;
+    for (const uint32_t i : listed) {
+      const std::vector<uint32_t> & numbers = facts[i].numbers;
+      for (size_t at = 0; at < numbers.size();) {
+        const uint32_t changes = numbers[at + 7];
+        const size_t counts = out.size();
+        out.insert(out.end(), {0, 0});
+        const auto tell = [&](const GitMovedSide & side, size_t from, size_t range, size_t count) {
+          return side.spans(from, numbers[range + 1], [&](uint32_t first, uint32_t lines) {
+            out.insert(out.end(), {numbers[range] + first, lines});
+            ++out[count];
+          });
+        };
+        for (uint32_t change = 0; change < changes; ++change) {
+          removedAt = tell(removed, removedAt, at + 8 + size_t{change} * 4, counts);
+        }
+        for (uint32_t change = 0; change < changes; ++change) {
+          addedAt = tell(added, addedAt, at + 10 + size_t{change} * 4, counts + 1);
+        }
+        at += 8 + size_t{changes} * 4;
+      }
+    }
+    return true;
   }
 
   /** Reads the files of changes, in git's order of writing them, before their lines are counted; false where only git
@@ -1349,6 +1427,9 @@ namespace fast_fs_hash {
     }
     if (git_diff_patches_(options.format)) {
       if (!shown.facts.empty()) {
+        if (options.moved && !git_diff_moved_(listed, shown.facts, out.moved)) {
+          return false;
+        }
         git_diff_tell_(changes, listed, shown.facts, out);
       }
       return !out.text || git_diff_join_(changes, listed, shown.patch, out.bytes);

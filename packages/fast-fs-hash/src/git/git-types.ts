@@ -334,6 +334,8 @@ export interface GitDiffRecordsOptions extends Omit<GitDiffOptions, "format"> {
   /** Give the patch's text too, that of `diff({ format: "patch" })`, which the records then point into. It is the
    *  most of the memory a large change takes. Default `false`. */
   text?: boolean | undefined;
+  /** Tell which lines were moved, in each hunk's `moved`. Default `false`. */
+  moved?: boolean | undefined;
 }
 
 /** Lines of both sides, numbered from 1. A side with a count of 0 has none: its start is the line before them, 0 at the
@@ -349,6 +351,24 @@ export interface GitLineRange {
   readonly newCount: number;
 }
 
+/** Lines of one side, side by side. */
+export interface GitLineSpan {
+  /** The first of them, from 1. */
+  readonly start: number;
+  /** How many there are, 1 at least. */
+  readonly count: number;
+}
+
+/** The lines of a hunk that git marks as moved: those of a block of lines, with 20 ASCII letters and digits or more,
+ *  that the diff's other side has too, all indented by as much more or less; a blank line in it is alike any other.
+ *  Each side is told by its own match: of a block removed once and added twice, all three are. */
+export interface GitMovedLines {
+  /** Those removed, in order. */
+  readonly old: readonly GitLineSpan[];
+  /** Those added, in order. */
+  readonly new: readonly GitLineSpan[];
+}
+
 /** A hunk of a {@link GitDiffFile}: the lines its `@@` line has, the unchanged ones around a change among them. */
 export interface GitDiffHunk extends GitLineRange {
   /** What git writes after the second `@@`, `""` for nothing; `null`: only git can tell, see
@@ -356,6 +376,8 @@ export interface GitDiffHunk extends GitLineRange {
   readonly heading: string | null;
   /** The lines changed alone, in order: removed on the old side, added on the new one. */
   readonly runs: readonly GitLineRange[];
+  /** Those of them that were moved; `null`: not asked for. */
+  readonly moved: GitMovedLines | null;
   /** Where it is in {@link GitDiffRecords.text}, from its `@@` line on; 0 and 0 with no text. */
   readonly textStart: number;
   /** The offset after its last byte there. */

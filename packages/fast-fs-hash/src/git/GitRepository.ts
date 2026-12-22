@@ -1085,8 +1085,15 @@ export class GitRepository {
    * With a `context` of 1 or more the lines changed are those `--numstat` counts; with 0, those of `-U0`, which git
    * at times finds elsewhere. Each hunk's `runs` leave the context out, so the default serves for the lines alone.
    *
+   * With `moved`, each hunk tells the lines `git diff --color-moved=blocks --color-moved-ws=allow-indentation-change`
+   * marks as moved, looked for among all the files the call gives, those of `untracked` too, and no other: what
+   * `folders`, `pathspecs` or `filter` leave out moved nowhere.
+   *
    * `null` where `diff({ format: "patch" })` is, but for a hunk whose heading only git can tell: its
-   * `heading` is `null` then, and so is `text`; all else is there.
+   * `heading` is `null` then, and so is `text`; all else is there. With `moved`, `null` too where git refuses
+   * `core.whitespace` or a changed file's `whitespace` attribute, and where how wide git takes a tab to be cannot be
+   * told: on Windows, of a changed line indented by one, where no file of the repository or the user sets that
+   * attribute, as git's system attributes are not known there.
    *
    * ```ts
    * const changed = await repository.diffRecords({ from: "main", renames: true });
@@ -1397,6 +1404,7 @@ export class GitRepository {
       folders,
       pathspecs,
       context,
+      method === "diffRecords" && (options?.moved ?? false),
     ];
   }
 

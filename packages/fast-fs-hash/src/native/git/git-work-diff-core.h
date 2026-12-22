@@ -1202,7 +1202,7 @@ namespace fast_fs_hash {
   inline bool git_diff_run(
     GitRepository & repository, const GitDiffOptions & options, ThreadPool * pool, GitDiffAnswer & out
   ) {
-    const std::optional<GitDiffConfig> config = git_diff_config_(repository, options.side);
+    const std::optional<GitDiffConfig> config = git_diff_config_(repository, options);
     if (!config) {
       return false;
     }

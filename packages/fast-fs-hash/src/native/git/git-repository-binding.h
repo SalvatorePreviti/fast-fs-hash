@@ -331,7 +331,7 @@ namespace fast_fs_hash {
     options.submodules = git_submodule_ignore_(git_text_(info[6]));
   }
 
-  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs, context) */
+  /** (handle, from, side, to, mergeBase, untracked, format, filter, renames, folders, pathspecs, context, moved) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitDiffOptions & options, GitFolderNames & names) {
     options.from = git_text_(info[1]);
     options.fromEmpty = info[1].IsString() && options.from.empty();
@@ -348,6 +348,7 @@ namespace fast_fs_hash {
     names = git_folder_names_(info[9], false);
     options.pathspecs = git_texts_(info[10]);
     options.context = git_number_(info[11]);
+    options.moved = arg_true_(info[12]);
   }
 
   /** (handle, revision, length) */
@@ -420,7 +421,8 @@ namespace fast_fs_hash {
     static bool walks(const GitDiffCall & call) noexcept { return call.options.side == GitDiffSide::WORK_TREE; }
   };
 
-  /** GitDiffCall of a records' format → [numbers, names, headings, text | null] | null, as GitDiffAnswer has them */
+  /** GitDiffCall of a records' format → [numbers, names, headings, text | null, moved | null] | null, as GitDiffAnswer
+   * has them */
   struct GitDiffRecordsCall : GitDiffCall {
     using GitDiffCall::GitDiffCall;
 
@@ -428,16 +430,19 @@ namespace fast_fs_hash {
       if (!this->told) {
         return env.Null();
       }
-      const std::vector<uint32_t> & told = this->answer.numbers;
-      auto numbers = Napi::Uint32Array::New(env, told.size());
-      if (!told.empty()) {
-        std::memcpy(numbers.Data(), told.data(), told.size() * sizeof(uint32_t));
-      }
-      auto out = Napi::Array::New(env, 4);
-      out.Set(0U, numbers);
+      const auto numbersOf = [env](const std::vector<uint32_t> & told) {
+        auto numbers = Napi::Uint32Array::New(env, told.size());
+        if (!told.empty()) {
+          std::memcpy(numbers.Data(), told.data(), told.size() * sizeof(uint32_t));
+        }
+        return numbers;
+      };
+      auto out = Napi::Array::New(env, 5);
+      out.Set(0U, numbersOf(this->answer.numbers));
       out.Set(1U, git_bytes_to_js_(env, this->answer.names));
       out.Set(2U, git_bytes_to_js_(env, this->answer.headings));
       out.Set(3U, this->answer.text ? git_bytes_to_js_(env, this->answer.bytes) : env.Null());
+      out.Set(4U, this->options.moved ? Napi::Value(numbersOf(this->answer.moved)) : env.Null());
       return out;
     }
   };
