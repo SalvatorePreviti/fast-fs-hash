@@ -864,7 +864,7 @@ export class GitRepository {
    * lines, and an empty one for every file but an empty one. The tracked files are searched as the work tree has them,
    * but a submodule, a symlink, one deleted, one that cannot be read, and one marked skip-worktree; one marked
    * assume-unchanged as the index has it. A file whose stat is the index's, and which git does not convert, is searched
-   * in the index's blob, not opened.
+   * in the index's blob where a pack has it, not opened.
    *
    * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
    * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` too);

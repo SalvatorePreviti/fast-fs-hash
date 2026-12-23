@@ -896,7 +896,7 @@ const left = await repository.untracked({ ignored: true, directory: true });
 
 `search` names the files whose text holds one of some strings: whole words (`words`), in any ASCII case (`ignoreCase`),
 without the binary files (`binary: false`), in the index's content (`index`) or with the untracked files (`untracked`),
-stopped by a `signal`. A file whose stat is the index's is searched in the index's blob, not opened:
+stopped by a `signal`. A file whose stat is the index's is searched in the blob a pack has, not opened:
 
 ```ts
 const users = await repository.search(["useCallback", "useMemo"], { words: true, binary: false, pathspecs: ["*.ts"] });
