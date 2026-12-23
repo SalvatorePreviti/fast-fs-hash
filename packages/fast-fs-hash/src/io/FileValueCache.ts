@@ -1,12 +1,20 @@
 /**
- * A value derived from a file, kept in memory while the file is unchanged.
+ * A value derived from a file, kept while the file is unchanged: in memory, and on disk between runs when asked.
  *
  * @module
  */
 
-import { stat, statSync, type Stats } from "node:fs";
+import { readFileSync, stat, statSync, type Stats } from "node:fs";
+import { resolve as absolutePath } from "node:path";
 
 import type { FileValueCacheOptions } from "../core/public-types";
+import { writeFileAtomicSync } from "./files";
+
+/** The layout of the file values are saved in: `[FORMAT, version, SavedRow[]]`. A file of another is read as empty. */
+const FORMAT = 1;
+
+/** The least recently asked first, as in the cache. */
+type SavedRow<T> = [path: string, size: number, mtimeMs: number, ctimeMs: number, ino: number, value: T];
 
 /** What tells one state of a file from another. */
 type FileStamp = Pick<Stats, "size" | "mtimeMs" | "ctimeMs" | "ino">;
@@ -72,6 +80,8 @@ function sameStamp(a: FileStamp | null, b: FileStamp | null): boolean {
  * A file changed within the last 50 ms (3 s where the volume keeps whole seconds), or whose time is ahead of the clock,
  * could change again under the same stat: its value is given but not kept.
  *
+ * With `disk`, the values saved by {@link saveSync} are read back when a later run makes its cache.
+ *
  * @example
  * ```ts
  * const configs = new FileValueCache<Config>();
@@ -80,6 +90,9 @@ function sameStamp(a: FileStamp | null, b: FileStamp | null): boolean {
  */
 export class FileValueCache<T> {
   readonly #maxFiles: number;
+  readonly #disk: FileValueCacheOptions["disk"];
+  /** Whether a value was kept since the disk was read or written. */
+  #unsaved = false;
   /** By path, the least recently asked first. */
   readonly #kept = new Map<string, Kept<T>>();
   /** By path, while a `get` of it is not answered. */
@@ -88,6 +101,14 @@ export class FileValueCache<T> {
 
   public constructor(options?: FileValueCacheOptions) {
     this.#maxFiles = options?.maxFiles ?? 10_000;
+    const disk = options?.disk;
+    if (disk !== undefined) {
+      // Its own copy, the file made absolute: the save goes where the read did, whatever changes meanwhile.
+      const file = absolutePath(disk.file);
+      const version = disk.version;
+      this.#disk = { file, version };
+      this.#read(file, version);
+    }
   }
 
   /**
@@ -162,6 +183,50 @@ export class FileValueCache<T> {
     return value;
   }
 
+  /**
+   * Writes all the values held to `disk.file`, those read from it and not asked for since included. Does nothing
+   * without `disk`, or when no value was kept since the file was read or saved: the order the files were asked in is
+   * saved with a new value alone. Nothing else saves, nor does the process's exit.
+   *
+   * The file is replaced whole, its folders made: of two processes that save, the last one's values stay. Throws the
+   * system's error when it cannot be written, and JSON's for a value it cannot hold; the values stay held.
+   */
+  public saveSync(): void {
+    const disk = this.#disk;
+    if (disk === undefined || !this.#unsaved) {
+      return;
+    }
+    const rows: SavedRow<T>[] = [];
+    for (const [path, { stamp, value }] of this.#kept) {
+      // JSON would give it back as null.
+      if (value !== undefined) {
+        rows.push([path, stamp.size, stamp.mtimeMs, stamp.ctimeMs, stamp.ino, value]);
+      }
+    }
+    // Unflushed: a file that a power cut leaves empty or cut is read as empty.
+    writeFileAtomicSync(disk.file, JSON.stringify([FORMAT, disk.version, rows]), { flush: false });
+    this.#unsaved = false;
+  }
+
+  #read(file: string, version: string): void {
+    try {
+      const [format, savedVersion, rows] = JSON.parse(readFileSync(file, "utf8")) as [number, string, SavedRow<T>[]];
+      if (format === FORMAT && savedVersion === version) {
+        for (const row of rows) {
+          if (!Array.isArray(row) || row.length !== 6) {
+            throw new TypeError("malformed row");
+          }
+          const [path, size, mtimeMs, ctimeMs, ino, value] = row;
+          this.#keep(path, { size, mtimeMs, ctimeMs, ino }, value);
+        }
+      }
+    } catch {
+      // None yet, not JSON, or with a malformed row: every value is computed again.
+      this.#kept.clear();
+    }
+    this.#unsaved = false;
+  }
+
   /** What is kept for `path` under `stamp`, now the most recently asked; what is kept under another is dropped. */
   #find(path: string, stamp: FileStamp | null): Kept<T> | undefined {
     const kept = this.#kept.get(path);
@@ -181,6 +246,7 @@ export class FileValueCache<T> {
       return;
     }
     this.#kept.set(path, { stamp, value });
+    this.#unsaved = true;
     // So written, a NaN bound keeps nothing rather than everything.
     if (!(this.#kept.size <= this.#maxFiles)) {
       this.#kept.delete(this.#kept.keys().next().value!);
