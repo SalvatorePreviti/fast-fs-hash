@@ -198,17 +198,24 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
         expect(() => packed.writeIndexSync([{ path: "a", mode: FILE, id }])).toThrow("whose blob is not in");
       }
     }
-    // Of a replaced blob, what git reads in its place tells
+    // Of a replaced blob, what git reads in its place tells, once the packs are listed for the entry before it
     const other = blob("replaced\n");
-    for (const [by, taken] of [...ids.map((id) => [id, true] as const), [inner[0]!, false] as const]) {
-      runGit(root, ["replace", "-f", other, by]);
-      const write = () =>
-        new GitRepository({ root }).writeIndexSync([...files(ids[1]!), { path: "a", mode: FILE, id: other }]);
+    for (const [id, by, taken] of [
+      [other, ids[0]!, true],
+      [other, ids[1]!, true],
+      [ids[0]!, inner[0]!, false],
+    ] as const) {
+      runGit(root, ["replace", "-f", id, by]);
+      const entries = [
+        { path: "a", mode: FILE, id: ids[1]! },
+        { path: "z", mode: FILE, id },
+      ];
+      const write = () => new GitRepository({ root }).writeIndexSync(entries);
       if (taken) {
         expect(write()).toBe(true);
         rmSync(index);
       } else {
-        expect(write).toThrow("whose blob is not in the repository: 'a'");
+        expect(write).toThrow("whose blob is not in the repository: 'z'");
       }
     }
   });
