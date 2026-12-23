@@ -62,7 +62,7 @@ namespace fast_fs_hash {
     uint32_t added = 0;  // the lines the new side adds, once counted
     uint32_t removed = 0;
     char status = 0;
-    bool moved = false;  // a deleted file's: it is the source of a rename
+    bool moved = false;  // not told: a deleted file that is the source of a rename, or git_diff_pass_link_'s
     bool disk = false;  // its new side is the work tree's file, which no object may hold
     bool unnamed = false;  // `to` is known here but git shows zeros, not having worked it out
     bool binary = false;  // once counted: git counts no lines of it
@@ -77,6 +77,9 @@ namespace fast_fs_hash {
     // Its new side's text was freed once held against others for a rename (the matrix, or a basename match), after
     // which git reads it anew
     bool likened = false;
+    bool untracked = false;  // the index does not hold its new side
+    bool apart = false;  // untracked, and told as git status tells it: no rename's new side
+    bool unread = false;  // apart, and the user may not read it: nothing of it is counted or shown
     uint16_t cleaned = 0;  // with `disk`: how git converts the file, in GitWorkDiff's cleanings_; 0: it does not
   };
 
@@ -191,7 +194,9 @@ namespace fast_fs_hash {
     }
 
    private:
-    static bool isAdded_(const GitDiffRecord & record) { return record.fromMode == 0 && record.toMode != 0; }
+    static bool isAdded_(const GitDiffRecord & record) {
+      return record.fromMode == 0 && record.toMode != 0 && !record.apart;
+    }
     static bool isSource_(const GitDiffRecord & record, bool copies) {
       return record.fromMode != 0 && (record.status == 'D' || copies);
     }

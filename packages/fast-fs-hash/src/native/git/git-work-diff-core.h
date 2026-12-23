@@ -108,6 +108,7 @@ namespace fast_fs_hash {
         &this->pool_,
         out
       );
+      out.nested = std::move(this->nested_);
       return told && this->openUnread_() && !(this->dropped_.load(std::memory_order_relaxed) && this->refreshFails_());
     }
 
@@ -313,6 +314,30 @@ namespace fast_fs_hash {
          .compared = staged != nullptr || replaced,
          .lost = replaced && !this->work_.objects().store->readSize(from, object)}
       );
+    }
+
+    /** The untracked file `name`, told apart. One git status lists too though the user may not read it is unread. */
+    void addApart_(std::string_view name) {
+      const bool adds = this->adds_;
+      this->addFile_(name, nullptr, nullptr, 0);
+      this->adds_ = adds;  // it pairs with none, so its id is not asked for
+      GitDiffRecord & record = this->changes_.list.back();
+      record.apart = true;
+#ifndef _WIN32  // no question there tells but opening it
+      const std::string path = this->pathOf_(record);
+      if (::faccessat(AT_FDCWD, path.c_str(), R_OK, AT_EACCESS) == 0 || errno != EACCES) [[likely]] {
+        return;
+      }
+      GitWorkStat st;  // a link's own, whose target may be what is not to be read
+      if (
+        git_status_lstat_(path, this->work_.judge(0).folders, st, nullptr) == GIT_STATUS_CLEAN && !st.link && !st.other
+      ) {
+        this->files_.pop_back();
+        record.toMode = git_work_mode_(st, 0, this->settings_().config);
+        record.status = 'A';
+        record.unread = true;
+      }
+#endif
     }
 
     void addGone_(std::string_view name, const GitDiffRecord * staged, const GitIndexTable::Entry * entry) {
@@ -537,6 +562,9 @@ namespace fast_fs_hash {
         }
         return pathspecs == nullptr || pathspecs->told();
       }
+      if (this->options_.apart) {
+        return true;  // what is there now is a change of its own
+      }
       GitUntrackedOptions lost{.everything = false, .added = true, .indexed = true};
       for (const GitDiffRecord & record : staged.list) {
         std::string name(staged.nameOf(record));
@@ -574,6 +602,7 @@ namespace fast_fs_hash {
       }
       std::ranges::sort(untracked, {}, entryOf_);
       auto nextUntracked = untracked.begin();
+      const bool apart = this->options_.apart;
 
       // Those the index does not have, up to `name`, or (null) all.
       const auto others = [&](const std::string_view * name) {
@@ -591,15 +620,26 @@ namespace fast_fs_hash {
             return;
           }
           const GitDiffRecord * const old = takesStaged ? &*nextStaged++ : nullptr;
-          if (!anyUntracked || second != next) {
+          if (!anyUntracked || second != next || (apart && takesStaged)) {
             if (!this->retaken_.contains(std::string(next))) {
               this->addStaged_(*old);
             }
-          } else if ((nextUntracked++)->ends_with('/')) {
+            continue;
+          }
+          const bool nested = nextUntracked->ends_with('/');
+          if (apart && nested) {
+            this->nested_.append(*nextUntracked++) += '\0';
+            continue;
+          }
+          ++nextUntracked;
+          if (nested) {
             this->addMoved_(next, old, nullptr);
+          } else if (apart) {
+            this->addApart_(next);
           } else {
             this->addFile_(next, old, nullptr, 0);
           }
+          this->changes_.list.back().untracked = true;
         }
       };
       const bool ofIndex = this->options_.fromIndex;
@@ -634,11 +674,14 @@ namespace fast_fs_hash {
         this->work_.programs().outlived(std::string(this->changes_.nameOf(record)));
     }
 
-    /** Of files_, all, or (`added`) those with no old side. */
+    /** Whether git hashes the new side to find renames. */
+    static bool isNamed_(const GitDiffRecord & record) noexcept { return record.fromMode == 0 && !record.apart; }
+
+    /** Of files_, all, or (`added`) those isNamed_ holds of. */
     std::vector<uint32_t> filesOf_(bool added) const {
       std::vector<uint32_t> files;
       for (uint32_t i = 0; i < this->files_.size(); ++i) {
-        if (!added || (!this->files_[i].stored && this->changes_.list[this->files_[i].record].fromMode == 0)) {
+        if (!added || (!this->files_[i].stored && isNamed_(this->changes_.list[this->files_[i].record]))) {
           files.push_back(i);
         }
       }
@@ -1128,6 +1171,7 @@ namespace fast_fs_hash {
     GitDiffRecords changes_;
     const GitDiffConfig * config_ = nullptr;  // run()'s, where lines are counted
     bool refreshes_ = true;  // run()'s GitDiffConfig::refreshes
+    std::string nested_;  // GitDiffAnswer's nested
     std::unordered_set<std::string> retaken_;  // findRetaken_'s: new files not asked for
     std::unordered_map<std::string, std::string>
       heads_;  // a moved submodule's name: what a look into it saw checked out

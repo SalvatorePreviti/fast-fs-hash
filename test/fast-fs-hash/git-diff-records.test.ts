@@ -1,12 +1,12 @@
 /** diffRecords() against what git prints for the same sides. */
 
-import { appendFileSync, existsSync, rmSync, utimesSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, readFileSync, rmSync, utimesSync } from "node:fs";
 
 import type { GitDiffFile, GitDiffRecords, GitDiffRecordsOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
 import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
-import { gitRecords, withoutText } from "./_git-diff-records";
+import { gitRecords, markUntracked, withoutText } from "./_git-diff-records";
 import type { Tree } from "./_git-trees";
 import { changed, indented, link, program, submodule, text, treesIn } from "./_git-trees";
 
@@ -14,13 +14,49 @@ const cases = new GitCases("git-diff-records");
 
 afterAll(() => cases.clean());
 
+/** What git lists as untracked, a repository's name ending in `/`. */
+const othersOf = (dir: string): string[] =>
+  cases.git(dir, "ls-files", "-z", "--others", "--exclude-standard").split("\0").slice(0, -1);
+
 /** What git prints for the options, as records. */
 async function git(dir: string, options: GitDiffRecordsOptions): Promise<GitDiffRecords> {
   const forms = ["raw", "numstat", "patch"] as const;
   const [raw, numstat, patch] = await Promise.all(forms.map((format) => cases.diff(dir, { ...options, format })));
   expect(patch, cases.failure).not.toBeNull();
-  return gitRecords(raw!, numstat!, patch!);
+  const records = gitRecords(raw!, numstat!, patch!);
+  return options.untracked ? markUntracked(records, othersOf(dir).join("\0")) : records;
 }
+
+/** Expects what git says of the untracked files apart: its diff without them, and each it lists as a file added whole;
+ *  the repositories named. */
+async function expectApart(dir: string): Promise<GitDiffRecords> {
+  const tracked = withoutText(await git(dir, { renames: true }));
+  const others = othersOf(dir);
+  const whole = (path: string): GitDiffFile => {
+    const content = readFileSync(`${dir}/${path}`, "utf8");
+    const binary = content.includes("\0");
+    const newCount = binary ? 0 : content.split("\n").length - 1;
+    const run = { oldStart: 0, oldCount: 0, newStart: 1, newCount };
+    const text = { textStart: 0, textEnd: 0 };
+    const hunks = newCount === 0 ? [] : [{ ...run, heading: "", runs: [run], moved: null, ...text }];
+    const modes = { oldMode: 0, newMode: 0o100644 };
+    return { status: "A", path, oldPath: null, ...modes, binary, untracked: true, unread: false, hunks, ...text };
+  };
+  const files = [...tracked.files, ...others.filter((name) => !name.endsWith("/")).map((name) => whole(name))];
+  const says = {
+    files: files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))),
+    nested: others.filter((name) => name.endsWith("/")),
+    text: null,
+  };
+  const options = { renames: true, untracked: true, untrackedApart: true };
+  expect(cases.repository(dir).diffRecordsSync(options)).toEqual(says);
+  expect(await cases.repository(dir).diffRecords(options)).toEqual(says);
+  return says;
+}
+
+/** `files` as git status has them, a letter and the name. */
+const statusOf = (files: readonly GitDiffFile[]): string[] =>
+  files.map((file) => (file.untracked ? "?" : file.status) + file.path);
 
 /** Expects git's records, by both methods, with the text and without, and gives its files. */
 async function expectRecords(dir: string, options: GitDiffRecordsOptions): Promise<readonly GitDiffFile[]> {
@@ -143,11 +179,16 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
     const { dir, sides } = made();
     const repository = cases.repository(dir);
     const same = { from: sides.from, to: sides.from };
-    expect(await repository.diffRecords({ ...same, text: true })).toEqual({ files: [], text: Buffer.alloc(0) });
-    expect(repository.diffRecordsSync(same)).toEqual({ files: [], text: null });
+    expect(await repository.diffRecords({ ...same, text: true })).toEqual({
+      files: [],
+      nested: [],
+      text: Buffer.alloc(0),
+    });
+    expect(repository.diffRecordsSync(same)).toEqual({ files: [], nested: [], text: null });
     // of a kind no file is
     expect(repository.diffRecordsSync({ ...sides, filter: "U*", text: true })).toEqual({
       files: [],
+      nested: [],
       text: Buffer.alloc(0),
     });
   });
@@ -247,7 +288,7 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
     const untold = { ...driven!, hunks: driven!.hunks.map((hunk) => ({ ...hunk, heading: null })) };
     expect(plain!.hunks[0]!.heading).toBe("name");
     for (const asked of [{ ...options, text: true }, options]) {
-      expect(await repository.diffRecords(asked)).toEqual({ files: [plain, untold, added], text: null });
+      expect(await repository.diffRecords(asked)).toEqual({ files: [plain, untold, added], nested: [], text: null });
     }
     expect(repository.diffSync({ ...options, format: "patch" })).toBeNull();
     appendFileSync(`${dir}/.git/config`, '[diff "default"]\n\txfuncname = ^x\n');
@@ -294,6 +335,98 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
     ]);
   });
 
+  it("the untracked files apart, as git status has them: beside what had the name, no rename's, repositories named", async () => {
+    const dir = cases.kept(() => {
+      const before = { dropped: changed(9), edited: changed(9), gone: changed(20), module: "1\n", moved: changed(30) };
+      const dir = cases.repo({ ...before, "mixed/a": "1\n", "old.log": "log\n" }, ...format);
+      cases.git(dir, "update-index", "--cacheinfo", `160000,${cases.git(dir, "rev-parse", "HEAD")},module`);
+      cases.git(dir, "commit", "-qm", "module");
+      cases.git(dir, "rm", "-q", "--cached", "dropped", "edited", "module", "old.log");
+      cases.git(dir, "mv", "moved", "to");
+      rmSync(`${dir}/gone`);
+      cases.puts(dir, {
+        ".git/info/exclude": "*.log\n",
+        edited: changed(9, 3),
+        empty: "",
+        held: "1\n",
+        intended: "1\n",
+      });
+      cases.puts(dir, {
+        moved: changed(8),
+        now: changed(20),
+        "out.log": "1\n",
+        "nested/in": "1\n",
+        "unborn/in": "1\n",
+      });
+      cases.puts(dir, { "mixed/b": "1\n", "mixed/repo/in": "1\n", nul: "\0\n" });
+      cases.git(dir, "add", "held");
+      cases.git(dir, "add", "--intent-to-add", "intended");
+      for (const name of ["nested", "unborn", "mixed/repo"]) {
+        cases.git(`${dir}/${name}`, "init", "-q", ...format);
+      }
+      cases.commit(`${dir}/nested`);
+      return dir;
+    });
+    const { files, nested } = await expectApart(dir);
+    expect(statusOf(files)).toEqual(
+      "Ddropped ?dropped Dedited ?edited ?empty Dgone Aheld Aintended ?mixed/b Dmodule ?module ?moved ?now ?nul Dold.log Rto".split(
+        " ",
+      ),
+    );
+    expect(nested).toEqual(["mixed/repo/", "nested/", "unborn/"]);
+    const says = cases.git(dir, "--no-optional-locks", "status", "--porcelain=v2", "-uall").split("\n");
+    expect(says.filter((line) => line.startsWith("? ")).map((line) => line.slice(2))).toEqual(
+      [...files.filter((file) => file.untracked).map((file) => file.path), ...nested].sort(),
+    );
+    const repository = cases.repository(dir);
+    for (const [options, listed] of [
+      [{ untracked: ["dropped", "now"], folders: ["dropped", "gone"] }, "Ddropped ?dropped Dgone"],
+      [{ pathspecs: ["mo*"] }, "Dmodule ?module Dmoved ?moved"],
+      [{ pathspecs: ["module/"] }, "Dmodule"], // what git diff lists, and ls-files --others does not
+      [{ filter: "D" }, "Ddropped Dedited Dgone Dmodule Dmoved Dold.log"],
+    ] as const) {
+      const told = repository.diffRecordsSync({ untracked: true, untrackedApart: true, ...options });
+      expect(statusOf(told!.files), JSON.stringify(options)).toEqual(listed.split(" "));
+    }
+    // As after git add --intent-to-add, the mark on a rename's new side too
+    const added = repository.diffRecordsSync({ untracked: ["now", "nested"], renames: true })!;
+    expect(added.nested).toEqual([]);
+    expect(
+      added.files.filter((file) => file.untracked).map((file) => [file.status, file.oldPath, file.path, file.newMode]),
+    ).toEqual([
+      ["A", null, "nested", 0o160000],
+      ["R", "gone", "now", 0o100644],
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "an untracked file the user may not read, apart: named as unread, the rest told",
+    () => {
+      const dir = cases.kept(() => {
+        const dir = cases.repo({ a: "1\n" }, ...format);
+        cases.puts(dir, { a: "2\n", empty: "", unread: "1\n", z: "1\n" });
+        chmodSync(`${dir}/unread`, 0);
+        return dir;
+      });
+      expect(cases.git(dir, "--no-optional-locks", "status", "--porcelain")).toBe(" M a\n?? empty\n?? unread\n?? z");
+      const repository = cases.repository(dir);
+      for (const text of [false, true]) {
+        const told = repository.diffRecordsSync({ untracked: true, untrackedApart: true, text })!;
+        expect(told.files.map((file) => [file.path, file.untracked, file.unread, file.hunks.length])).toEqual([
+          ["a", false, false, 1],
+          ["empty", true, false, 0],
+          ["unread", true, true, 0],
+          ["z", true, false, 1],
+        ]);
+        const [, , unread, last] = told.files;
+        expect([unread!.textEnd, text]).toEqual([unread!.textStart, text]);
+        const part = told.text?.subarray(last!.textStart, last!.textEnd).toString();
+        expect(part?.startsWith("diff --git a/z b/z\n") ?? !text).toBe(true);
+      }
+      expect(repository.diffRecordsSync({ untracked: true }), "as git diff fails").toBeNull();
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "the work tree's, of a file a filter converts and one changed meanwhile",
     async () => {
@@ -327,6 +460,8 @@ it("refuses a wrong option under its own name", async () => {
     [{ from: INDEX, untracked: true }, "diffRecords: from { index: true } takes no to, no mergeBase and no untracked"],
     [{ to: {} }, "diffRecords: to must be a revision or { index: true }"],
     [{ filter: "Q" }, "diffRecords: no such filter: Q"],
+    [{ untrackedApart: true }, "diffRecords: untrackedApart takes untracked too"],
+    [{ untrackedApart: true, untracked: false }, "diffRecords: untrackedApart takes untracked too"],
     [{ context: "1" }, "diffRecords: context must be a number"],
     [{ srcPrefix: 1 }, "diffRecords: srcPrefix must be a string with no NUL and no slash in front"],
     [{ srcPrefix: "/a/" }, "diffRecords: srcPrefix must be a string with no NUL and no slash in front"],
