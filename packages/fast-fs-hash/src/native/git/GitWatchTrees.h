@@ -141,14 +141,15 @@ namespace fast_fs_hash {
       return {this->tops_.begin(), this->tops_.end()};
     }
 
-    /** Of `held`, those the disk now answers otherwise, found again whole (the ceilings' links, the volumes, the
-     *  owners, the config naming safe directories), the folders above shared between roots. Reads no member but the
-     *  environment: its owner calls it out of its lock. */
+    /** Of `held`, those the disk now answers otherwise, none once a read breaks (git_broken_reads_), found again whole
+     * (the ceilings' links, the volumes, the owners, the config naming safe directories), the folders above shared
+     * between roots. Reads no member but the environment: its owner calls it out of its lock. */
     Held moved(const Held & held) const {
       Held moved;
       Walked walked;
+      const uint64_t broken = git_broken_reads_;
       for (const auto & answer : held) {
-        if (this->find_(answer.first, walked) != answer.second) [[unlikely]] {
+        if (this->find_(answer.first, walked) != answer.second && broken == git_broken_reads_) [[unlikely]] {
           moved.push_back(answer);
         }
       }

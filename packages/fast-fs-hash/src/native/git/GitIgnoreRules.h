@@ -872,13 +872,14 @@ namespace fast_fs_hash {
     ) {
       std::string text;
       GitFileStamp stamp;
+      const uint64_t broken = git_broken_reads_;
       const GitFileRead got = git_read_(".gitignore", text, true, &stamp, fd);
       files.reads.took(path, true, stamp);
       if (read != nullptr) {
         *read = got;
       }
       GitRulesFile rules = git_rules_file_(got, text, stamp, path, true);
-      files.failed = files.failed || rules.failed;
+      files.failed = files.failed || rules.failed || broken != git_broken_reads_;
       told = told && !rules.failed && !rules.refused;
       return std::move(rules.rules);
     }

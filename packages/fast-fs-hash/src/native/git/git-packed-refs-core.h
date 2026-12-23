@@ -98,6 +98,7 @@ namespace fast_fs_hash {
       struct stat st{};
       while (::fstat(this->file_.fd, &st) != 0) {
         if (errno != EINTR) {
+          git_note_broken_(errno);
           return false;
         }
       }
@@ -135,8 +136,9 @@ namespace fast_fs_hash {
           return nullptr;
         }
       }
-      if (this->file_.pread_at_most(this->bytes_.ptr, want, offset) != static_cast<int64_t>(want)) [[unlikely]] {
-        git_note_broken_(errno);
+      const int64_t got = this->file_.pread_at_most(this->bytes_.ptr, want, offset);
+      if (got != static_cast<int64_t>(want)) [[unlikely]] {
+        git_note_broken_(got < 0 ? errno : 0);  // a short read leaves errno as it was
         return nullptr;
       }
       this->held_ = want;

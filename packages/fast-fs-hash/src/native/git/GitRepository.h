@@ -356,7 +356,8 @@ namespace fast_fs_hash {
          this->openWhole(GitConfigFiles::ALL, command, since) != nullptr);
     }
 
-    /** git's system files, of the git on PATH: those first published since clear(), for every call begun since. */
+    /** git's system files, of the git on PATH: those first published since clear(), for every call begun since;
+     *  this call's alone where a read of them broke (git_broken_reads_). */
     std::shared_ptr<const GitSystemFiles> system() {
       uint64_t look = 0;
       {

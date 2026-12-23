@@ -202,6 +202,20 @@ namespace fast_fs_hash {
   }
 #endif
 
+  /** How many reads and stats of git's files that go through the helpers here failed on this thread for a reason of the
+   *  moment, not of the file. What was read while it moved is the call's alone: no publisher keeps it. */
+  inline thread_local uint64_t git_broken_reads_ = 0;
+
+  /** Counts a call that failed with `error`, errno's, in git_broken_reads_ where it is the moment's; on Windows none is
+   *  told apart. */
+  inline void git_note_broken_([[maybe_unused]] int error) noexcept {
+#ifndef _WIN32
+    if (error == EMFILE || error == ENFILE || error == ENOMEM || error == EINTR || error == EIO) [[unlikely]] {
+      ++git_broken_reads_;
+    }
+#endif
+  }
+
   /** `path`'s stamp as a check takes it, the fields a read gives (so an unreadable file never reads as changed);
    *  `noFollow`: a symlink is absent, as git_read_file_ refuses it; `folders` (links followed): a folder has one too.
    */
@@ -245,6 +259,7 @@ namespace fast_fs_hash {
 #else
     struct stat st;
     if ((noFollow ? ::lstat(path.c_str(), &st) : ::stat(path.c_str(), &st)) != 0) {
+      git_note_broken_(errno);
       return GitFileStamp();
     }
     if (folders && S_ISDIR(st.st_mode)) {
@@ -262,6 +277,7 @@ namespace fast_fs_hash {
 #ifndef _WIN32
     struct stat st;
     if (::lstat(path.c_str(), &st) != 0) {
+      git_note_broken_(errno);
       return GitFileStamp();
     }
     if (plain != nullptr) {
@@ -289,20 +305,6 @@ namespace fast_fs_hash {
     OTHER,  // a device, with `noFollow` a symlink, or a failure
     LARGE,  // past GIT_LIMIT_READ: left unread
   };
-
-  /** How many reads of git's files failed on this thread for a reason of the moment, not of the file: what was read
-   *  while it moved is the call's alone, and never kept. */
-  inline thread_local uint64_t git_broken_reads_ = 0;
-
-  /** Counts a read that failed with `error`, errno's, in git_broken_reads_ where it is the moment's; on Windows none is
-   *  told apart. */
-  inline void git_note_broken_([[maybe_unused]] int error) noexcept {
-#ifndef _WIN32
-    if (error == EMFILE || error == ENFILE || error == ENOMEM || error == EINTR || error == EIO) [[unlikely]] {
-      ++git_broken_reads_;
-    }
-#endif
-  }
 
   /** The most read of one line of packed-refs or a reflog, files of any size read in pieces. Git holds a line as long
    * as memory does, but writes none near it: a ref's name is a path's length, a reflog's message a command's argument.
@@ -389,6 +391,7 @@ namespace fast_fs_hash {
       return failed;
     }
     const bool fstated = ::fstat(fd, &st) == 0;
+    git_note_broken_(fstated ? 0 : errno);
     const GitFileStamp fileStamp = fstated ? git_stamp_of_(st) : GitFileStamp();
     if (stamp != nullptr) {
       *stamp = fileStamp;
@@ -437,7 +440,11 @@ namespace fast_fs_hash {
     return git_wide_(path, w) && ::GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES;
 #else
     struct stat st;
-    return ::stat(path.c_str(), &st) == 0;
+    if (::stat(path.c_str(), &st) == 0) {
+      return true;
+    }
+    git_note_broken_(errno);
+    return false;
 #endif
   }
 

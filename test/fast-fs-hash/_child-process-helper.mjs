@@ -1,6 +1,16 @@
 /** Child processes of the tests, each a `mode` described at its code. Plain .mjs, which fork() loads as it is. */
 
-import { appendFileSync, closeSync, openSync, readFileSync, utimesSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  utimesSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { join, relative } from "node:path";
 
 import { cloneTree, digestFile, FileHashCache, GitRepository, LockFile, threadPoolTrim, watch } from "fast-fs-hash";
 
@@ -98,7 +108,7 @@ if (args.mode === "lock-file-parent") {
 // Takes one lock over and over (none unless `locked`), its pid in dir/marks while it holds it: takes, holder, the
 // holder's turn, takes in which another wrote there too. A holder found there is one line of dir/takeovers.
 if (args.mode === "lock-file-hammer") {
-  const { openSync, readSync, writeSync } = await import("node:fs");
+  const { readSync } = await import("node:fs");
   const locks = new LockFile(args.path);
   const file = openSync(`${args.dir}/marks`, "r+");
   const takeovers = openSync(`${args.dir}/takeovers`, "a");
@@ -151,8 +161,6 @@ if (args.mode === "watch-flush") {
     maxDebounceMs: 60_000,
     onChange: (b) => events.push(...b.events.map((e) => e.path)),
   });
-  const { writeFileSync } = await import("node:fs");
-  const { join } = await import("node:path");
   await w.flush(); // the baseline taken, while the IPC channel still holds the process
   process.channel.unref();
   writeFileSync(join(args.dir, "a.txt"), "1");
@@ -165,7 +173,6 @@ if (args.mode === "watch-error-codes") {
   const w = watch({ paths: args.paths ?? args.dir, backend: args.backend, onError: (e) => codes.push(e.code) });
   await w.flush();
   void w.close();
-  const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify(codes)}\n`); // fd 1 is open; console.log would need a new fd, and none may be left
 }
 
@@ -193,7 +200,6 @@ if (args.mode === "watch-close-then-start") {
   await b.flush();
   const backend = b.backend;
   void b.close();
-  const { writeSync } = await import("node:fs");
   writeSync(1, `${JSON.stringify({ backend, codes })}\n`);
 }
 
@@ -280,11 +286,39 @@ if (args.mode === "few-descriptors") {
   console.log(JSON.stringify([...few, value(repository), value(asking())]));
 }
 
+// A watcher of each of args.trees: no descriptor left, each of `touches` gets an old mtime and of `renames` is made;
+// once they are back come `writes` ([path, text] each). Prints each one's events past the shortage and past the writes.
+if (args.mode === "watch-shortage") {
+  const watched = args.trees.map(({ dir, options }) => {
+    const events = [];
+    const onChange = (b) => void events.push(...b.events.map((e) => `${e.type} ${relative(dir, e.path) || "."}`));
+    const w = watch({ paths: dir, gitState: true, debounceMs: 10_000, maxDebounceMs: 10_000, ...options, onChange });
+    return { w, events };
+  });
+  const told = async () => {
+    await Promise.all(watched.map((one) => one.w.flush()));
+    return watched.map((one) => one.events.splice(0).sort());
+  };
+  await told();
+  const taken = takeDescriptors();
+  for (const { touches, renames } of args.trees) {
+    touches?.forEach((path) => utimesSync(path, 1e9, 1e9));
+    renames?.forEach(([from, to]) => renameSync(from, to));
+  }
+  // real wait: two root checks, which no state shows; a flush() on FSEvents would walk, finding no folder open
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  taken.release();
+  const past = await told();
+  for (const [path, text] of args.trees.flatMap((tree) => tree.writes ?? [])) {
+    writeFileSync(path, text);
+  }
+  console.log(JSON.stringify([past, await told()]));
+  await Promise.all(watched.map((one) => one.w.close()));
+}
+
 // A watcher past its OS limit: files written at once, another after a flush(); prints what each brought, as JSON (its
 // free descriptors with `countFds`); with `small`, a second watcher on it too.
 if (args.mode === "watch-limit") {
-  const { renameSync, writeFileSync, writeSync } = await import("node:fs");
-  const { join, relative } = await import("node:path");
   const freeFds = () => {
     if (!args.countFds) {
       return -1; // opening every descriptor the process may hold takes seconds at a high limit
@@ -334,8 +368,6 @@ if (args.mode === "watch-limit") {
 // Its baseline holding files within their whole-second mtime's tick: `rewrite` written again keeping size and mtime as
 // the swap is reported, `open` left as it is, `closed` read in its tick but swapped after it.
 if (args.mode === "watch-limit-racy") {
-  const { utimesSync, writeFileSync } = await import("node:fs");
-  const { join, relative } = await import("node:path");
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); // to a tick's edge: the clock is the condition
   const closedS = Math.ceil((Date.now() - 2500) / 1000); // whole seconds: a 3 s tick (HFS+, FAT)
   await sleep(closedS * 1000 + 2500 - Date.now()); // closed.txt read 0.5 s before its tick ends, before the swap
@@ -388,7 +420,6 @@ if (args.mode === "watch-limit-racy") {
 if (args.mode === "watch-limit-tracked") {
   const fs = await import("node:fs");
   const writeFileSync = fs.writeFileSync;
-  const { join, relative } = await import("node:path");
   const codes = [];
   const events = [];
   const w = watch({
@@ -462,7 +493,7 @@ if (args.mode === "poll-close-early") {
 // A polling watcher's pool threads after a tick and after a flush(); prints { tick, flush } as JSON.
 if (args.mode === "poll-threads") {
   const childProcess = await import("node:child_process");
-  const { promises, readdirSync, writeFileSync, writeSync } = await import("node:fs");
+  const { promises, readdirSync } = await import("node:fs");
   await promises.stat(args.dir); // libuv's own threads are there before the first count
   const threads = () =>
     process.platform === "linux"
