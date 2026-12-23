@@ -97,7 +97,12 @@ namespace fast_fs_hash {
     const std::shared_ptr<const std::vector<std::string>> oldRoots = this->trackedRoots_;  // `tree` may be this field
     this->trackedRoots_ = tree;
     const std::vector<std::string> & treeRoots = *tree;
+    const uint64_t broken = git_broken_reads_;
     std::vector<std::string> next = this->trackedIgnored_(treeRoots);
+    if (broken != git_broken_reads_) [[unlikely]] {
+      this->trackedRulesId_ = 0;  // no rules' id: read again at the next check
+      return false;
+    }
     if (next == this->tracked_) [[likely]] {
       return false;
     }

@@ -1238,6 +1238,9 @@ namespace fast_fs_hash {
         const auto kept = std::ranges::find(this->gitTrees_, top, &GitWorkTreeState::top);
         const bool known = kept != this->gitTrees_.end();
         GitWorkTreeState & state = known ? next.emplace_back(std::move(*kept)) : next.emplace_back(std::move(top));
+        if (known && read && state.broke) [[unlikely]] {
+          state.find();  // on the loop thread, past the start: nothing else reads it
+        }
         const uint8_t parts = read ? this->refreshGit_(state) : 0;
         if (read && (parts != 0 || !known) && moved != nullptr) [[unlikely]] {
           moved->push_back(RawEvent{.path = state.top, .type = WatchEventType::Git, .isDir = true});
@@ -1633,7 +1636,9 @@ namespace fast_fs_hash {
           }
           if (watcher->gitTracked_) {
             watcher->trackedRulesId_ = watcher->ignore_->git->id();  // taken first: a renewal meanwhile reads again
+            const uint64_t broken = git_broken_reads_;
             watcher->tracked_ = watcher->trackedIgnored_(*tree);
+            watcher->trackedRulesId_ = broken == git_broken_reads_ ? watcher->trackedRulesId_ : 0;
             watcher->trackedRoots_ = std::move(tree);
             const std::scoped_lock lk(watcher->cfgMu_);
             if (!watcher->tracked_.empty()) {

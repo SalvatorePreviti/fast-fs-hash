@@ -55,9 +55,13 @@ namespace fast_fs_hash {
         return kept;
       }
 #endif
+      [[maybe_unused]] const uint64_t broken = git_broken_reads_;
       auto graph = std::make_shared<GitCommitGraph>();
       graph->open(this->folders, this->oidSize);
 #ifndef _WIN32
+      if (broken != git_broken_reads_) [[unlikely]] {
+        return graph;
+      }
       std::shared_ptr<const GitCommitGraph> dropped;  // released past the lock
       const std::scoped_lock lock(this->commitGraphMutex_);
       const uint64_t seen = std::exchange(this->commitGraphSeen_, graph->filesKey());
