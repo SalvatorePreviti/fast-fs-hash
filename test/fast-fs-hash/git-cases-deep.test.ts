@@ -1,6 +1,6 @@
 // Inputs of more levels than a pool thread's stack has room for: a call a level ends node, so our calls on them are
 // made in a child process, where an end is a failed row.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -18,15 +18,20 @@ const helper = fileURLToPath(new URL("_child-process-helper.mjs", import.meta.ur
 
 /** The answers of `calls` on a GitRepository of `dir`, made in a child process (_child-process-helper's git-calls),
  *  or how that process ended. */
-function inChild(dir: string, ...calls: readonly unknown[][]): unknown {
-  const said = spawnSync(process.execPath, [helper], {
-    input: JSON.stringify({ mode: "git-calls", dir, calls }),
-    encoding: "utf8",
-    env: cases.env,
-    maxBuffer: 1 << 26,
-    timeout: 60_000,
+function inChild(dir: string, ...calls: readonly unknown[][]): Promise<unknown> {
+  return new Promise((done, failed) => {
+    const child = spawn(process.execPath, [helper], {
+      env: cases.env,
+      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 60_000,
+    });
+    let said = "";
+    child.stdout.setEncoding("utf8").on("data", (part: string) => (said += part));
+    child.stdin.on("error", () => {}); // a child that ended early, told by its status
+    child.stdin.end(JSON.stringify({ mode: "git-calls", dir, calls }));
+    child.on("error", failed);
+    child.on("close", (status, signal) => done(status === 0 ? JSON.parse(said) : { status, signal }));
   });
-  return said.status === 0 ? JSON.parse(said.stdout) : { status: said.status, signal: said.signal };
 }
 
 describe("a pattern of 5,000 stars", () => {
@@ -49,7 +54,7 @@ describe("a pattern of 5,000 stars", () => {
     writeFileSync(`${dir}/.gitignore`, many.map(([text]) => `${text}\n`).join(""));
     const asked = many.flatMap(([, ignored, kept]) => [`${dir}/${ignored}`, `${dir}/${kept}`]);
     const says = many.flatMap(() => [true, false]);
-    expect(inChild(dir, ["isIgnoredSync", asked], ["isIgnored", asked])).toEqual([says, says]);
+    expect(await inChild(dir, ["isIgnoredSync", asked], ["isIgnored", asked])).toEqual([says, says]);
   });
 });
 
@@ -74,15 +79,15 @@ describe("a path of 5,000 folders", () => {
     expect(String(said)).toBe(ignored.map((name) => `${name}\0`).join(""));
     const says = asked.map((name) => ignored.includes(name));
     const paths = asked.map((name) => `${dir}/${name}`);
-    expect(inChild(dir, ["isIgnoredSync", paths], ["isIgnored", paths])).toEqual([says, says]);
+    expect(await inChild(dir, ["isIgnoredSync", paths], ["isIgnored", paths])).toEqual([says, says]);
   });
 
-  it("leaves its rules to be freed by a call on another thread", () => {
+  it("leaves its rules to be freed by a call on another thread", async () => {
     const dir = cases.init();
     cases.puts(dir, files);
     const config = ["append", `${dir}/.git/config`, "[core]\n\tignoreCase = true\n"]; // none of them stands
     const after = ["isIgnored", [`${dir}/X`, `${dir}/${DEEP}X`]];
-    expect(inChild(dir, ["isIgnoredSync", [`${dir}/${DEEP}x`]], config, after)).toEqual([[true], [true, true]]);
+    expect(await inChild(dir, ["isIgnoredSync", [`${dir}/${DEEP}x`]], config, after)).toEqual([[true], [true, true]]);
   });
 
   it("has no state git can tell, and the attributes of the folders there are", async () => {
@@ -100,7 +105,7 @@ describe("a path of 5,000 folders", () => {
       ["attributeSync", asked, "k"],
       ["attribute", asked, "k"],
     ];
-    expect(inChild(dir, ...calls)).toEqual([["unknown"], ["unknown"], ["2"], ["2"]]);
+    expect(await inChild(dir, ...calls)).toEqual([["unknown"], ["unknown"], ["2"], ["2"]]);
   });
 });
 
@@ -143,7 +148,7 @@ it.skipIf(isWindows)(
     });
     expect(String(await cases.ask(dir, ["status", "--porcelain", "-z"]))).toBe(` D ${name}\0`);
     const asked = [`${dir}/${name}`];
-    expect(inChild(dir, ["statusSync", asked], ["status", asked])).toEqual([["deleted"], ["deleted"]]);
+    expect(await inChild(dir, ["statusSync", asked], ["status", asked])).toEqual([["deleted"], ["deleted"]]);
   },
 );
 
@@ -159,7 +164,7 @@ it.skipIf(isWindows)(`lists a ref in as many folders as PATH_MAX (${PATH_MAX}) h
     return { dir, oid, names };
   });
   const listed = [...names].sort().map((name) => expect.objectContaining({ name, oid }));
-  expect(inChild(dir, ["refList", { prefix: "refs/heads/r" }])).toEqual([listed]);
+  expect(await inChild(dir, ["refList", { prefix: "refs/heads/r" }])).toEqual([listed]);
   await cases.expectRefs(dir, names, ["refs/heads/r"]);
 });
 
@@ -198,24 +203,28 @@ function holdSubmodule(dir: string, commit: Buffer): Buffer {
 
 describe("120 repositories, each in the one before it", () => {
   it("are looked into as git looks, to the last", async () => {
-    const top = cases.init();
-    const levels = Array.from({ length: 120 }, (_, i) => `${top}${"/s".repeat(i)}`);
-    const last = `${levels.at(-1)}/s`;
-    mkdirSync(last, { recursive: true });
-    cases.git(last, "init", "-q");
-    cases.puts(last, { f: "" });
-    let commit: Buffer = Buffer.from(cases.commit(last), "hex");
-    for (const level of [...levels].reverse()) {
-      commit = holdSubmodule(level, commit);
-    }
-    const asked = [`${top}/s`];
-    const diff = ["diff", { format: "name-status" }];
-    const calls = [["changesSync"], ["changes"], ["statusSync", asked], ["status", asked], diff];
-    const status = async () => String(await cases.ask(top, ["status", "--porcelain", "-z"]));
-    const clean = [inChild(top, ...calls), await status()];
-    writeFileSync(`${last}/f`, "1");
-    const changed = [inChild(top, ...calls), await status()];
+    const asMade = cases.kept(() => {
+      const top = cases.init();
+      const levels = Array.from({ length: 120 }, (_, i) => `${top}${"/s".repeat(i)}`);
+      const last = `${levels.at(-1)}/s`;
+      mkdirSync(last, { recursive: true });
+      cases.git(last, "init", "-q");
+      cases.puts(last, { f: "" });
+      let commit: Buffer = Buffer.from(cases.commit(last), "hex");
+      for (const level of [...levels].reverse()) {
+        commit = holdSubmodule(level, commit);
+      }
+      return top;
+    });
+    const withChange = cases.next(asMade, (top) => writeFileSync(`${top}${"/s".repeat(120)}/f`, "1"));
+    const told = async (top: string) => {
+      const asked = [`${top}/s`];
+      const diff = ["diff", { format: "name-status" }];
+      const calls = [["changesSync"], ["changes"], ["statusSync", asked], ["status", asked], diff];
+      return [await inChild(top, ...calls), String(await cases.ask(top, ["status", "--porcelain", "-z"]))];
+    };
 
+    const [clean, changed] = await Promise.all([told(asMade), told(withChange)]);
     expect({ clean, changed }).toEqual({
       clean: [["", "", ["clean"], ["clean"], ""], ""],
       changed: [[" M s\0", " M s\0", ["modified"], ["modified"], "M\0s\0"], " M s\0"],
@@ -225,7 +234,7 @@ describe("120 repositories, each in the one before it", () => {
 
 describe("a submodule whose work tree is that of the repository it lies in", () => {
   // git asked to look into it starts itself in it for ever: it is not asked
-  it("is told by no method that looks into it", () => {
+  it("is told by no method that looks into it", async () => {
     const dir = cases.kept(() => {
       const dir = cases.init();
       holdSubmodule(dir, sha1("any"));
@@ -242,6 +251,6 @@ describe("a submodule whose work tree is that of the repository it lies in", () 
       ["statusSync", asked],
       ["status", asked],
     ];
-    expect(inChild(dir, ...calls)).toEqual([null, null, null, "M\0s\0", ["modified"], ["modified"]]);
+    expect(await inChild(dir, ...calls)).toEqual([null, null, null, "M\0s\0", ["modified"], ["modified"]]);
   });
 });

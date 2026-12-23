@@ -22,7 +22,7 @@ import { GitRepository, Watcher } from "fast-fs-hash";
 import { describe, expect, it, onTestFinished } from "vite-plus/test";
 
 import { binding } from "../../../packages/fast-fs-hash/src/core/init-native";
-import { askGitSync } from "../_run-git";
+import { replayAskGit } from "../_replayed-git";
 import { WATCH_BACKENDS } from "./_backends";
 import { buildRepo, git, GIT_ENV } from "./_git-repo";
 import { collect, FAST, freshDir, seenIn, sleep, useWatchFolders, WINDOWS } from "./_watcher-kit";
@@ -490,7 +490,7 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
         };
         const watcherFirst = first === "the watcher's" ? watcher() : undefined;
         const answer = repository();
-        const said = askGitSync(root, ["check-ignore", "x.log"], { env }).code === 0;
+        const said = replayAskGit(root, ["check-ignore", "x.log"], env).code === 0;
         return { watcher: watcherFirst ?? watcher(), repository: answer, git: said };
       });
       expect(answers).toEqual([
@@ -570,7 +570,7 @@ describe("a Watcher and the GitRepository objects on its work trees keep one set
     const asked = [`${dir}/x.one`, `${dir}/x.two`];
     const judged = () => w && asked.map((path) => w.isIgnored(path));
     const check = (answer: boolean[]) => {
-      const said = askGitSync(dir, ["check-ignore", ...asked], { env }).out;
+      const said = replayAskGit(dir, ["check-ignore", ...asked], env).out;
       expect(asked.map((path) => said.includes(path))).toEqual(answer);
       expect(repository.isIgnoredSync(asked), "the repository's").toEqual(answer);
     };
