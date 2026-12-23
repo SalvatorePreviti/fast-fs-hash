@@ -227,6 +227,7 @@ describe("the data of a binary patch", () => {
   it("is the shortest delta of what moved", async () => {
     const zeros = Buffer.alloc(100_000);
     const [block, blocks] = [noise(16), noise(48)];
+    const alike = Buffer.concat([block, block.subarray(0, 8), noise(8, 2)]);
     await expectHunks([
       ["cut", base, base.subarray(0, 0x10000), "delta 7"], // 3 + 3, 1
       ["cut-more", base, base.subarray(0, 0x10001), "delta 10"], // 3 + 3, 1, 1 + 1 + 1
@@ -238,6 +239,7 @@ describe("the data of a binary patch", () => {
       ["zeros", zeros, spliced(zeros, 50_000, 1, "1"), "delta 14"], // 3 + 3, 1 + 2, 1 + 1, 1 + 2: each from the start
       ["one-block", block, spliced(block, 16, 0, "more"), "delta 9"], // 1 + 1, 1 + 1, 1 + 4
       ["last-block", blocks, spliced(blocks.subarray(32), 16, 0, "x"), "delta 7"], // 1 + 1, 1 + 1 + 1, 1 + 1
+      ["half-alike", alike, spliced(alike.subarray(16), 16, 0, "x"), "delta 7"], // as the last block
       ["at-128", base.subarray(0, 128), base.subarray(0, 129), "delta 8"], // 2 + 2, 1 + 1, 1 + 1
       ["no-block", noise(15), noise(16), "literal 16"],
       ["other", base, noise(200_000, 9), "literal 200000"],
@@ -296,12 +298,14 @@ describe("the data of a binary patch", () => {
     expect([kinds[0], kinds.at(-1)]).toEqual(["literal", "delta"]);
   });
 
-  // Past 32 MiB the blocks looked for are further apart
+  // Past 32 MiB the blocks looked for are further apart, so that their table keeps its size: at 34 MiB each 18th byte
+  // starts one. The 16 bytes at 272 of the noise are a block there at each 16th or 17th
   it.each([16, 34])("copies from past %s MiB", async (size) => {
     const far = noise(4000);
     const from = Buffer.concat([Buffer.alloc((size << 20) + 5), far]);
-    // 4 + 2, 1 + 2 or 3 + 2, 1 + 3
-    await expectHunks([["f", from, Buffer.concat([far, Buffer.from("end")]), size === 16 ? "delta 15" : "delta 16"]]);
+    const to = Buffer.concat([far, from.subarray((size << 20) + 272, (size << 20) + 288), Buffer.from("end")]);
+    // 4 + 2, then 1 + 2 + 2, 1 + 3 + 1 and 1 + 3, or 1 + 3 + 2 and 1 + 16 + 3
+    await expectHunks([["f", from, to, size === 16 ? "delta 20" : "delta 32"]]);
   });
 });
 

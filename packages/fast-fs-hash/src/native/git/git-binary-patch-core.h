@@ -175,7 +175,6 @@ namespace fast_fs_hash {
           }
           out += 5;
         }
-        at = end;
         *out++ = '\n';
       }
       *out++ = '\n';
