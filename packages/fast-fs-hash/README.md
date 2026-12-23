@@ -34,6 +34,7 @@ a "watched-set" change signal, and stat-metadata change confirmation (size/mtime
 - Reading files fast
 - Filesystem helpers
   - [File Comparison](#file-comparison) — byte-exact `filesEqual`
+  - [Values Kept per File](#values-kept-per-file) — `get(path, compute)`, computed again only when the file changes
   - [Atomic File Writes](#atomic-file-writes) — temp + rename, and a write that skips an unchanged file
   - [Clone a Tree](#clone-a-tree) — a file or folder copied whole, copy-on-write where the disk can
   - [Find Project Root](#find-project-root) / [Find Nearest Project Files](#find-nearest-project-files)
@@ -76,6 +77,7 @@ Every export, grouped by the job it does. Each links to its section.
 | **Let one process at a time do it**           | [`LockFile`](#file-locks)                                                                                              |
 | **Compress a block**                          | [`lz4CompressBlock`, `lz4DecompressBlock`, `lz4ReadAndCompress`](#lz4-block-compression)                               |
 | **Normalize paths**                           | [`toRelativePath`, `normalizeFilePaths`, `findCommonRootPath`](#utility-functions)                                     |
+| **Keep a value while its file is unchanged**  | [`FileValueCache`](#values-kept-per-file)                                                                              |
 | **Release pool memory**                       | [`threadPoolTrim`](#utility-functions)                                                                                 |
 
 Most functions have a `…Sync` counterpart where a synchronous version makes sense
@@ -1807,6 +1809,38 @@ if (await filesEqual("output.bin", "expected.bin")) {
 | Function                   | Description                                                   |
 | -------------------------- | ------------------------------------------------------------- |
 | `filesEqual(pathA, pathB)` | Async byte-equality check on pool thread → `Promise<boolean>` |
+
+---
+
+## Values Kept per File
+
+`FileValueCache` keeps in memory a value derived from a file (a parse, an id, a line map) and computes it again only when
+the file's size, mtime, ctime or inode changes. A kept value costs one `stat`.
+
+```ts
+import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+
+import { FileValueCache } from "fast-fs-hash";
+
+const configs = new FileValueCache<Config>({ maxFiles: 1000 });
+
+const config = await configs.get("app.json", async (path) => JSON.parse(await readFile(path, "utf8")));
+const same = configs.getSync("app.json", (path) => JSON.parse(readFileSync(path, "utf8")));
+```
+
+- Use one cache per kind of value: a path has one value, whichever `compute` made it.
+- Calls of `get` made at once share one `compute`. One made after the file changed starts its own.
+- A `compute` that throws or rejects keeps nothing. A value whose file changed while it was computed is not given again
+  (a link, or a folder above, led elsewhere and back meanwhile is not noticed).
+- A file changed within the last 50 ms (3 s on a volume with whole-second times), or whose time is ahead of the clock,
+  could change again and keep its stat: its value is returned, not kept.
+- For a missing file `compute` still runs, and may throw or return what stands for "none"; that is not kept.
+- `compute` must read the file itself, and must not wait for a `get` that waits for it (a cycle of imports).
+- `maxFiles` (default 10,000) bounds what is held; the file asked longest ago is dropped first.
+
+Nothing is written to disk. To know between runs whether a set of files changed, use
+[`FileHashCache`](#filehashcache--binary-cache-invalidation).
 
 ---
 

@@ -548,3 +548,12 @@ export interface IXxHash128Functions {
  * failure. Negative is that one, so `result < 0` is the whole check.
  */
 export type WriteFileAtomicResult = -1 | 0 | 1 | 2;
+
+/** Options of {@link FileValueCache}. */
+export interface FileValueCacheOptions {
+  /**
+   * Most files whose value is held; past it the one asked longest ago is dropped. Give more than one pass asks for:
+   * a pass over more files than this finds none of them kept the next time. Default: 10,000.
+   */
+  readonly maxFiles?: number;
+}
