@@ -289,7 +289,7 @@ describe("what a binary patch takes for binary", () => {
   });
 
   it.each(["-diff", "!diff"])(
-    "has an answer under a refused core.bigFileThreshold where git has one, of a file %s",
+    "answers under a refused core.bigFileThreshold where git does, of a file %s",
     async (attribute) => {
       const dir = committed({ ".gitattributes": "* " + attribute + "\n", a: nul, mode: nul });
       writeFileSync(`${dir}/a`, "b\0\n");
@@ -314,13 +314,16 @@ describe("what a binary patch takes for binary", () => {
 
   it("changes no other format, and nothing where no file is binary", async () => {
     const dir = committed({ a: nul, t: "1\n" });
+    cases.git(dir, "config", "core.bigFileThreshold", "1"); // a text is binary to all but --binary
     writeFileSync(`${dir}/a`, "b\0\n");
+    writeFileSync(`${dir}/t`, "22\n");
     const repository = cases.repository(dir);
+    expect((await repository.diff({ format: "numstat", binary: true }))!.toString()).toBe("-\t-\ta\0-\t-\tt\0");
     for (const format of ["raw", "numstat", "hunks"] as const) {
       expect(await repository.diff({ format, binary: true })).toEqual(await repository.diff({ format }));
     }
+    cases.git(dir, "config", "--unset", "core.bigFileThreshold");
     writeFileSync(`${dir}/a`, nul);
-    writeFileSync(`${dir}/t`, "2\n");
     const options = { format: "patch" } as const;
     expect(await repository.diff({ ...options, binary: true })).toEqual(await repository.diff(options));
   });
