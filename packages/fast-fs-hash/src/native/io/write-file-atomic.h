@@ -156,8 +156,8 @@ namespace fast_fs_hash {
    * link to a regular file is written through (its target replaced, the link kept), and the file has the mode `mode`,
    * with -1 the one it had (fsh_keep_mode_), or where none was `newMode`.
    *
-   * Beside it, because a rename is only atomic within a filesystem and a sibling always is — which is
-   * also why the parent directory is created for the temp rather than for the target. The temp is created
+   * Beside it, because a rename is only atomic within a filesystem and a sibling always is. The missing parent
+   * `folders` are made with the temp; without `folders` one missing fails it. The temp is created
    * exclusively under a fresh name (pid, a counter and the clock, hashed to 8 hex digits: a name taken is
    * retried), so no two writers, in one process or across PID namespaces sharing a folder, ever share one.
    *

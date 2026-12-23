@@ -203,6 +203,7 @@ describe.each(twins)("%s", (name, write) => {
     await expect((async () => write(missing, "x", { makeFolders: false }))()).rejects.toMatchObject(refused);
     const file = path.join(dir, "there.txt");
     expect([await write(file, "x", { makeFolders: false }), readdirSync(dir)]).toEqual([true, ["there.txt"]]);
+    expect(await write(missing, "x", { makeFolders: true })).toBe(true);
   });
 
   test("a file that cannot be written throws the system's error and leaves no temp file", async () => {
