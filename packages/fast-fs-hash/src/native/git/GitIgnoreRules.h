@@ -186,18 +186,23 @@ namespace fast_fs_hash {
       return slot.files != nullptr ? slot.files : slot.told.lock();
     }
 
-    /** Publishes `files` of the folder `below` the top in place of `seen`, what get() gave before their read, and gives
-     *  them back; else the one another reader published meanwhile, which stays: the caller's to check. Past KEPT_MAX
-     *  folders it forgets them all first. */
+    /** Publishes `files` of the folder `below` the top in place of `seen`, what get() gave before their read, begun at
+     *  `since`, and gives them back; else the one another reader published meanwhile, which stays: the caller's to
+     * check. Told of a change since, they are known only while a reader keeps them; after a clear() they are not
+     * published. Past KEPT_MAX folders it forgets them all first. */
     std::shared_ptr<const GitFolderFiles> put(
       std::string_view below,
       bool pruned,
       const std::shared_ptr<const GitFolderFiles> & files,
-      const GitFolderFiles * seen
+      const GitFolderFiles * seen,
+      uint64_t since
     ) {
       std::shared_ptr<const GitFolderFiles> dropped;  // released past the lock
       std::unordered_map<std::string, Pair, Hash, std::equal_to<>> forgotten;
       const std::scoped_lock lock(this->mutex_);
+      if (this->cleared() > since) [[unlikely]] {
+        return files;
+      }
       auto it = this->records_.find(below);
       if (it == this->records_.end()) {
         if (this->records_.size() >= KEPT_MAX) [[unlikely]] {
@@ -212,7 +217,12 @@ namespace fast_fs_hash {
       if (there != nullptr && there.get() != seen) [[unlikely]] {
         return there;
       }
-      dropped = std::exchange(slot.files, files);
+      if (this->changes() == since) [[likely]] {
+        dropped = std::exchange(slot.files, files);
+      } else {
+        dropped = std::exchange(slot.files, nullptr);
+        slot.told = files;
+      }
       return files;
     }
 
@@ -695,8 +705,9 @@ namespace fast_fs_hash {
     }
 
     /** files_' read of `asked` from its work tree's records: the one published where it holds and is not `kept` (which
-     *  did not), else read by the real path and published, but one that failed or that another reader was before.
-     * `walked` goes through a link git does not: only one whose .gitignore was asked for serves it. */
+     *  did not), else read by the real path and published, unless the read failed; where another reader published
+     *  meanwhile, that one if it holds, else ours in its place. `walked` goes through a link git does not: only one
+     * whose .gitignore was asked for serves it. */
     std::shared_ptr<const GitFolderFiles> readShared_(
       const std::string & asked, bool pruned, bool walked, const GitFolderFiles * kept
     ) {
@@ -704,6 +715,7 @@ namespace fast_fs_hash {
       const auto serves = [&](const GitFolderFiles & files) {
         return &files != kept && (walked ? files.entered && files.reads.hold() : holds_(files, asked));
       };
+      const uint64_t since = this->tree_->changes();
       std::shared_ptr<const GitFolderFiles> published = this->tree_->get(below, pruned);
       if (published != nullptr && serves(*published)) {
         return published;
@@ -713,7 +725,7 @@ namespace fast_fs_hash {
       std::shared_ptr<const GitFolderFiles> files =
         git_counted_files_(this->read_(folder, false, false, pruned, this->top_, -1, walked), this->tree_->held);
       while (!files->failed) {
-        std::shared_ptr<const GitFolderFiles> there = this->tree_->put(below, pruned, files, published.get());
+        std::shared_ptr<const GitFolderFiles> there = this->tree_->put(below, pruned, files, published.get(), since);
         if (there == files || serves(*there)) [[likely]] {
           return there;
         }

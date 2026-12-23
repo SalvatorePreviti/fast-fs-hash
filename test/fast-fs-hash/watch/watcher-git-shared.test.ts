@@ -716,6 +716,29 @@ describe("the memory a Watcher tells JS of", () => {
     near((await external()) - before, one * folders.length, "one copy of each");
   });
 
+  it("answers by the new rules of a folder rewritten while another repository reads it", async () => {
+    const dir = repo();
+    mkdirSync(`${dir}/other`);
+    const [first, second] = [
+      keeping(dir),
+      new GitRepository({ root: `${dir}/other`, env: GIT_ENV, revalidate: false }),
+    ];
+    onTestFinished(() => second.dispose());
+    const old = Array.from({ length: LINES }, (_, i) => `name${i}\n`).join("");
+    const answers: unknown[] = [];
+    for (let round = 0; round < 10; ++round) {
+      const folder = `${dir}/sub${round}`;
+      put(`${folder}/.gitignore`, old);
+      const pooled = second.isIgnored([`${folder}/name7`]);
+      const until = performance.now() + round / 5; // each round meets the other's read at another point
+      while (performance.now() < until) {}
+      put(`${folder}/.gitignore`, `${old}!name7\n`);
+      answers.push(first.isIgnoredSync([`${folder}/name7`])?.[0]);
+      await pooled;
+    }
+    expect(answers).toEqual(answers.map(() => false));
+  });
+
   it("is one copy of a core.excludesFile the work trees below one root share", async () => {
     const dir = repo();
     const trees = ["one", "two", "three", "four"].map((name) => join(dir, name));
