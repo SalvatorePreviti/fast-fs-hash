@@ -621,7 +621,7 @@ namespace fast_fs_hash {
           }
           const GitDiffRecord * const old = takesStaged ? &*nextStaged++ : nullptr;
           if (!anyUntracked || second != next || (apart && takesStaged)) {
-            if (apart || !this->retaken_.contains(std::string(next))) {
+            if (!this->retaken_.contains(std::string(next))) {
               this->addStaged_(*old);
             }
             continue;

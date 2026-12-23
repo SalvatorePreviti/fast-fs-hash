@@ -290,7 +290,7 @@ describe("the lines moved are those git marks:", () => {
       ...file,
       hunks: file.hunks.map((hunk) => ({ ...hunk, moved: null })),
     }));
-    expect({ files: without, text: records.text }).toEqual(plain);
+    expect({ ...records, files: without }).toEqual(plain);
     const patch = await cases.diff(dir, { ...options, format: "patch" });
     expect(records.text?.toString("latin1")).toBe(name === "known" ? patch : undefined);
   });

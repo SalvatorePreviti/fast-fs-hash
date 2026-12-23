@@ -84,8 +84,8 @@ it("ignoreSubmodules: all keeps an unmerged submodule, as git", async () => {
 });
 
 it("algorithm: over the config's and over a driver's own", async () => {
-  const lines = (text: string) => [...text].map((line) => `${line}\n`).join("");
-  const dir = cases.kept(() => {
+  const lines = (text: string) => text.replaceAll(/./g, "$&\n");
+  let dir = cases.kept(() => {
     const old = lines("abcabbaxyzzyxabc" + "{}{}{}q{}{}");
     const dir = cases.repo({ ".gitattributes": "*.d diff=d\n", "f.d": old, g: old });
     const now = lines("cbabacyxzxyzcab" + "{}q{}{}{}{}");
@@ -104,10 +104,11 @@ it("algorithm: over the config's and over a driver's own", async () => {
     told.add(patch);
   }
   expect(told.size, "algorithms that tell other lines").toBeGreaterThan(2);
-  cases.next(dir, (dir) => {
+  dir = cases.next(dir, (dir) => {
     cases.git(dir, "config", "diff.algorithm", "foo");
-    expect(cases.repository(dir).diffSync({ format: "patch", algorithm: "myers" }), "git dies on it").toBeNull();
   });
+  expect(cases.askSync(dir, ["diff", "--diff-algorithm=myers"])).toMatchObject({ code: 128 });
+  expect(cases.repository(dir).diffSync({ format: "patch", algorithm: "myers" })).toBeNull();
 });
 
 it("refuses a word git does not have, under the method's name", async () => {
