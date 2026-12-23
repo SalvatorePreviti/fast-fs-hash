@@ -46,7 +46,12 @@ function stampOf(stats: Stats | undefined, askedMs: number): FileStamp | null {
 /** `path`'s stat, undefined when it has none. By callback: loading node:fs/promises costs each importer 0.6 ms. */
 const statOf = (path: string): Promise<Stats | undefined> =>
   new Promise((resolve) => {
-    stat(path, (error, stats) => resolve(error === null ? stats : undefined));
+    try {
+      stat(path, (error, stats) => resolve(error === null ? stats : undefined));
+    } catch {
+      // A path node refuses (a NUL, as in a bundler's virtual module): as in getSync, compute decides.
+      resolve(undefined);
+    }
   });
 
 function sameStamp(a: FileStamp | null, b: FileStamp | null): boolean {
