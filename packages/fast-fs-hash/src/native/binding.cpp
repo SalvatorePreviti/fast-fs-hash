@@ -112,7 +112,7 @@ namespace {
     // File comparison
     exports.Set("filesEqual", Napi::Function::New(env, fast_fs_hash::bindFilesEqual));
     exports.Set("writeFileAtomic", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomic));
-    exports.Set("writeFileAtomicIfChanged", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomicIfChanged));
+    exports.Set("writeFileAtomicSync", Napi::Function::New(env, fast_fs_hash::bindWriteFileAtomicSync));
 
     // Path normalization (relativize + sort + dedup over the encoded buffer)
     exports.Set("normalizeEncodePaths", Napi::Function::New(env, fast_fs_hash::bindNormalizeEncodePaths));

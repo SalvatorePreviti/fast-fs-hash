@@ -18,7 +18,6 @@ import type {
   NearestProjectFiles,
   ProjectRoot,
   PruneResult,
-  WriteFileAtomicResult,
 } from "./public-types";
 
 /** What the native watcher ignores: absolute paths with all under them, then four levels of gitignore lines, the
@@ -423,12 +422,20 @@ export interface BindingExportNative {
     this: void,
     path: string,
     data: string | ArrayBufferView | ArrayBuffer,
-  ): Promise<WriteFileAtomicResult>;
-  writeFileAtomicIfChanged(
+    mode?: number,
+    newMode?: number,
+    onlyIfChanged?: boolean,
+    flush?: boolean,
+  ): Promise<boolean>;
+  writeFileAtomicSync(
     this: void,
     path: string,
     data: string | ArrayBufferView | ArrayBuffer,
-  ): Promise<WriteFileAtomicResult>;
+    mode?: number,
+    newMode?: number,
+    onlyIfChanged?: boolean,
+    flush?: boolean,
+  ): boolean;
   /** POSIX only. `out` needs `pathCount + 2` slots: [0] kept, [1] rejected, [2…] rejected input indices. */
   normalizeEncodePaths(this: void, rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;
   findProjectRoot(this: void, startPath: string, homePath?: string, stopPath?: string): Promise<ProjectRoot>;

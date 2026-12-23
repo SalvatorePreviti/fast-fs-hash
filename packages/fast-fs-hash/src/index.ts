@@ -43,15 +43,7 @@ export {
   lz4ReadAndCompress,
   lz4DecompressAndWrite,
 } from "./lz4/lz4";
-export {
-  filesEqual,
-  WRITE_FILE_FAILED,
-  WRITE_FILE_UNCHANGED,
-  WRITE_FILE_WRITTEN,
-  WRITE_FILE_RACED,
-  writeFileAtomic,
-  writeFileAtomicIfChanged,
-} from "./io/files";
+export { filesEqual, writeFileAtomic, writeFileAtomicSync } from "./io/files";
 export { FileValueCache } from "./io/FileValueCache";
 export {
   findProjectRoot,
@@ -98,7 +90,7 @@ export type {
   PruneFilesOptions,
   PruneResult,
   RemoveFilesOptions,
-  WriteFileAtomicResult,
+  WriteFileAtomicOptions,
 } from "./core/public-types";
 export type {
   GitAheadBehind,
