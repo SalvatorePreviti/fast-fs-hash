@@ -867,10 +867,10 @@ export class GitRepository {
    * The files whose text holds one of `texts`, as `git grep -l -z -F` names them from the top: names in byte order,
    * each ended by a NUL. A text is taken as it is, never as a pattern; one of several lines stands for each of its
    * lines, and an empty one for every file but an empty one. The tracked files are searched as the work tree has them,
-   * but a submodule, a symlink, one deleted, one that cannot be read, one behind a folder that is now a symlink
-   * (deleted for {@link status}, where git grep follows the link), and one marked skip-worktree; one marked
-   * assume-unchanged as the index has it. A file whose stat is the index's, and which git does not convert, is searched
-   * in the index's blob where a pack has it, not opened.
+   * but a submodule, a symlink, one deleted, one that cannot be read, and one marked skip-worktree; one marked
+   * assume-unchanged as the index has it. One behind a folder that is now a symlink, deleted for {@link status}, is
+   * searched by its path, but with `untracked`, as git does. A file whose stat is the index's, and which git does not
+   * convert, is searched in the index's blob where a pack has it, not opened.
    *
    * `null` where only git can tell: with `ignoreCase`, for a text that is not ASCII, whose case git folds by its
    * locale (an ASCII one matches by ASCII alone, where git in a UTF-8 locale takes the Kelvin sign for a `k` and `ſ`
@@ -881,7 +881,9 @@ export class GitRepository {
    * @throws TypeError when `texts` is no string, nor an array of one or more; when both `folders` and `pathspecs` are
    *   given. The reason of `signal`, once it aborts.
    * @throws GitRepositoryDamagedError where the index, or the store of an object it reads, is damaged (as
-   *   {@link GitRepositoryDamagedError} lists): an object the index names that is gone or no blob too.
+   *   {@link GitRepositoryDamagedError} lists): an object the index names that is gone or no blob too, but for the
+   *   empty blob, whose id gives its content. Without `binary`, a binary file is judged by its start alone: damage past
+   *   it is not told.
    */
   public async search(texts: string | readonly string[], options?: GitSearchOptions): Promise<Buffer | null> {
     const signal = options?.signal;

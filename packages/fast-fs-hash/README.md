@@ -711,7 +711,7 @@ Objects asked the same `root` with the same environment share one state in the p
 own `revalidate` and `filters`. That state lives as long as any of them: a long-lived process answering short requests
 holds one object per repository, as one made for each request may read everything again. The first call finds the repository and reads its config, later ones only
 check that the files these came from did not move, and read them again when they did. So it is with the ignore files
-`isIgnored()`, `status()` and `untracked()` read. The index is checked at each call and its parse kept while it is
+`isIgnored()`, `status()`, `untracked()` and, with `untracked`, `search()` read. The index is checked at each call and its parse kept while it is
 unchanged; the refs, the objects and the attributes files are read at each call. Any number of
 calls may run at once. `clear()` forgets what was read from the disk, for every object sharing its state, the `git` found on its `PATH` and its system files too; the environment a filter's program gets is each object's own, and only this one's is read again.
 
@@ -730,7 +730,7 @@ tree's index and the ignore rules of its folders below the top: every `GitReposi
 directory and top), from any folder in it or any environment, shares them. So does a `Watcher` with its `gitignore`
 rules, until its `close()`, but for those its `kqueue` backend reads from a folder it holds open, which are its own.
 After a `clear()`, the ignore rules another object still holds stay counted until it lets them go: at its next
-`isIgnored()`, `status()` or `untracked()` call, which reads them again, or its `dispose()`.
+`isIgnored()`, `status()`, `untracked()` or `search(text, { untracked: true })` call, which reads them again, or its `dispose()`.
 
 With `revalidate: false` nothing kept is checked until `clear()`, for many questions on one moment; what an object
 sharing its state read before this one was made is checked once (but where git keeps its system config, asked of git
@@ -1118,7 +1118,7 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 
 #### Git pathspecs
 
-`tracked()`, `untracked()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
+`tracked()`, `untracked()`, `search()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
 work tree: a file, a folder (all below it) or a pattern, with any magic, long or short. Folders no pathspec
 leads to are not read but, with `ignored`, as git does, `untracked()` reads an ignored folder whose name starts as a
 pathspec does before its first wildcard, or the other way round.
@@ -1145,7 +1145,7 @@ const sources = await repository.diff({
 `folders` are literal names alone, and `folders: []` is nothing where `pathspecs: []` is everything. The answer is `null`
 where git refuses a pathspec (an empty one, one out of the work tree, an unknown magic), for `attr:` of a built-in
 attribute (`builtin_`), where the system's attributes cannot be read, or in the git directory of a repository with a
-work tree, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
+work tree, for any `attr:` in `search()`, and for a `prefix:` past the first wildcard or with `icase`, which are not covered. `untracked()`, and `changes()` where it looks for
 untracked files, are also `null` by one with an empty part (`:(top)a//b`) where the folder before that part is there,
 as git fails there. `GIT_LITERAL_PATHSPECS`,
 `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and `GIT_ICASE_PATHSPECS` count as for git, never for `folders`.

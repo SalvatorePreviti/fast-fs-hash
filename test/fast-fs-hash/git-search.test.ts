@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 
 import type { GitSearchOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
@@ -313,6 +313,34 @@ describe("GitRepository.search", () => {
     expect(await expectSearch(dir, "real", { index: true })).toEqual([]);
   });
 
+  it.skipIf(isWindows)(
+    "searches a file behind a folder that is now a link by its path, but beside the untracked files",
+    async () => {
+      const files = {
+        "a/b/changed": "none",
+        "a/b/gone": "needle",
+        "a/b/leaf": "needle",
+        "a/f": "needle",
+        top: "needle",
+      };
+      const dir = aged({ ...files, ".gitignore": "ignored\n" });
+      renameSync(`${dir}/a`, `${dir}/moved`);
+      symlinkSync("moved", `${dir}/a`);
+      writeFileSync(`${dir}/moved/b/changed`, "a needle now");
+      rmSync(`${dir}/moved/b/gone`);
+      rmSync(`${dir}/moved/b/leaf`);
+      symlinkSync("../f", `${dir}/moved/b/leaf`);
+      for (const binary of [true, false]) {
+        expect(await expectSearch(dir, "needle", { binary })).toEqual(["a/b/changed", "a/f", "top"]);
+        expect(await expectSearch(dir, "needle", { binary, untracked: true })).toEqual([
+          "moved/b/changed",
+          "moved/f",
+          "top",
+        ]);
+      }
+    },
+  );
+
   it("takes for binary what the diff attribute says", async () => {
     const dir = cases.kept(() => {
       const made = aged({
@@ -406,6 +434,11 @@ describe("GitRepository.search", () => {
     expect(await repository.search("needle", { index: true, untracked: true })).toBeNull();
     cases.git(dir, "config", "status.showUntrackedFiles", "maybe"); // git grep does not read it
     expect(await expectSearch(dir, "needle", { untracked: true })).toEqual(["f"]);
+    cases.git(dir, "config", "diff.autoRefreshIndex", "maybe"); // nor what git diff alone reads
+    writeFileSync(`${dir}/.git/config`, "[diff]\n\torderFile\n", { flag: "a" });
+    for (const index of [false, true]) {
+      expect(await expectSearch(dir, "needle", { binary: false, index })).toEqual(["f"]);
+    }
     cases.git(dir, "config", "core.autocrlf", "maybe");
     expect(await expectSearch(dir, "needle")).toBeNull();
     cases.git(dir, "config", "--unset", "core.autocrlf");
@@ -423,7 +456,7 @@ describe("GitRepository.search", () => {
     const dir = cases.looseRepo({ empty: "", f: "needle", gone: "needle too" });
     const lose = (id: string) => rmSync(`${dir}/.git/objects/${id.slice(0, 2)}/${id.slice(2)}`);
     const empty = cases.git(dir, "rev-parse", ":empty");
-    lose(empty); // git holds it without a file
+    lose(empty); // its id gives its content: git grep names nothing in it either, though it says it cannot read it
     const commit = cases.git(dir, "rev-parse", "HEAD");
     const object = cases.git(dir, "rev-parse", ":gone");
     lose(object);

@@ -381,10 +381,22 @@ namespace fast_fs_hash {
       GitWorkStat st;
       const uint8_t code = reader.judge.recorded(reader.path, entry ? &*entry : nullptr, st);
       const bool same = code == GIT_STATUS_CLEAN && reader.judge.conversion(reader.path, st).linesOnly();
-      if (code != GIT_STATUS_ABSENT && !(same && this->searchBlob_(reader, file, &st))) {
+      const bool there = code != GIT_STATUS_ABSENT || this->behindLink_(reader);
+      if (there && !(same && this->searchBlob_(reader, file, &st))) {
         this->searchDisk_(reader, file);
       }
       return true;
+    }
+
+    /** Whether what the reader's path names, absent as status() has it, is there and no link: behind a folder that is
+     *  one. git opens it by its path, but with the untracked files, which it lists from the disk. */
+    bool behindLink_(const Reader & reader) const {
+      if (this->options_.untracked) {
+        return false;
+      }
+      GitStatusFolders own(reader.path.substr(0, watch_parent_folder_len(reader.path)));  // looks at none above
+      GitWorkStat st;
+      return git_status_lstat_(reader.path, own, st, nullptr) == GIT_STATUS_CLEAN && !st.link;
     }
 
     /** `file` searched in its entry's blob; false where that does not read; with `st` too where no pack has it, or
@@ -416,7 +428,7 @@ namespace fast_fs_hash {
         GitObjectStore & store = *this->objects_.store;
         if (!store.read(oid, blob)) {
           if (git_is_empty_blob_(oid, store.oidSize()) && store.real(oid) == oid) {
-            return true;  // git holds it without a file
+            return true;  // gone, but the id gives its content
           }
           store.lost(oid, false);
           return false;
@@ -491,7 +503,8 @@ namespace fast_fs_hash {
         }
       }
       const GitDiffOptions options{.side = this->options_.index ? GitDiffSide::INDEX : GitDiffSide::WORK_TREE};
-      const std::vector<GitDiffDriver> drivers = git_diff_drivers_(this->repository_, this->objects_, options, names);
+      const std::vector<GitDiffDriver> drivers =
+        git_diff_drivers_(this->repository_, this->objects_.settings, this->objects_, options, names);
       for (size_t i = 0; i < asked.size(); ++i) {
         File & file = *asked[i];
         const Content content = drivers[i].binary;
