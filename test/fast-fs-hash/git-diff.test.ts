@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -24,6 +25,9 @@ import { askGit, runGit } from "./_run-git";
 
 const cases = new GitCases("git-diff");
 const ENV: GitCases["env"] = cases.env;
+
+const isWindows = process.platform === "win32";
+const isRoot = process.getuid?.() === 0; // reads what its mode forbids
 
 afterAll(() => cases.clean());
 
@@ -1382,12 +1386,15 @@ describe("GitRepository.shortId", () => {
     });
     const check = (dir: string, all: string[]) => {
       let more = 0;
+      const each: (string | null)[] = [];
       for (const id of all) {
         const answer = new GitRepository({ root: dir, env: ENV }).shortIdSync(id, { length: 4 });
         more += answer!.length > 4 ? 1 : 0;
         expect(answer).toBe(line(dir, "rev-parse", "--short=4", id));
+        each.push(answer);
       }
       expect(more).toBeGreaterThan(0);
+      expect(new GitRepository({ root: dir, env: ENV }).shortIdsSync(all, { length: 4 })).toEqual(each);
     };
     const alike = startAlike(all);
     check(origin, alike);
@@ -1443,7 +1450,7 @@ describe("GitRepository.shortId", () => {
     expect(repository.shortIdSync("HEAD")).toBe(short(dir, "HEAD"));
   });
 
-  it("gives that of a name, by the refs the environment names too", () => {
+  it("gives that of a name, by the refs the environment names too", async () => {
     const { dir, revisions, bare } = cases.kept(() => {
       const dir = init();
       const id = commit(dir, history(6, 3))[0]!;
@@ -1459,7 +1466,26 @@ describe("GitRepository.shortId", () => {
       });
       const repository = new GitRepository({ root: dir, env });
       expect(revisions.map((revision) => repository.shortIdSync(revision))).toEqual(expected);
+      expect(repository.shortIdsSync(revisions)).toEqual(expected);
+      expect(await repository.shortIds([...revisions, ...revisions])).toEqual([...expected, ...expected]);
+      expect(repository.shortIdsSync([])).toEqual([]);
     }
+  });
+
+  it.skipIf(isWindows || isRoot)("tells of a list which one hangs on a folder that cannot be read", () => {
+    const { dir, ids } = cases.copied(
+      cases.kept(() => {
+        const dir = init();
+        const ids = ["1", "2", "3"].map((text) => git(dir, ["hash-object", "-w", "--stdin"], text).toString().trim());
+        return { dir, ids };
+      }),
+    );
+    const folder = join(dir, ".git/objects", ids[1]!.slice(0, 2));
+    chmodSync(folder, 0);
+    const repository = new GitRepository({ root: dir, env: ENV });
+    const told = [repository.shortIdsSync([...ids, ids[1]!]), repository.shortIdSync(ids[1]!)];
+    chmodSync(folder, 0o755);
+    expect(told).toEqual([[ids[0]!.slice(0, 7), undefined, ids[2]!.slice(0, 7), undefined], null]);
   });
 
   describe("in one repository", () => {
@@ -1501,6 +1527,7 @@ describe("GitRepository.shortId", () => {
         ] as const) {
           expect(cases.askSync(dir, ["rev-parse", arg, id], env).code, arg).not.toBe(0);
           expect(new GitRepository({ root: dir, env }).shortIdSync(id, { length }), arg).toBeNull();
+          expect(new GitRepository({ root: dir, env }).shortIdsSync([id], { length }), arg).toBeNull();
         }
       });
     for (const value of ["2", "0", "08", "09", "x"]) {

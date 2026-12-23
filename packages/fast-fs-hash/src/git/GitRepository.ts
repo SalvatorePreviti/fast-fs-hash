@@ -103,8 +103,8 @@ const {
   gitRefsSync,
   gitResolve,
   gitResolveSync,
-  gitShortId,
-  gitShortIdSync,
+  gitShortIds,
+  gitShortIdsSync,
   gitStatus,
   gitStatusSync,
   gitSearch,
@@ -294,6 +294,12 @@ function revisionsOf(value: string | readonly string[]): readonly string[] {
 }
 
 const GIT_REVISION_REFUSAL = "git: a revision must be a string";
+
+/** The least digits of a short id, 0 for `core.abbrev`'s. */
+function digitsOf(options: GitShortIdOptions | undefined): number {
+  const length = options?.length;
+  return length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
+}
 
 /** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
 const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
@@ -1263,17 +1269,45 @@ export class GitRepository {
    * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
    * {@link config} reads it (the system's, not found, counts where neither `length` nor another file's `core.abbrev`
    * tells the digits), or an objects folder cannot be read.
+   * For more than one, {@link shortIds}.
    * @throws TypeError when `revision` is no string.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
-    const short = await gitShortId(this.#native, ...this.#shortIdArgs(revision, options));
-    return short && short.toString("latin1");
+    return idsOf(await gitShortIds(this.#native, ...this.#shortIdArgs(revision, options)))?.[0] ?? null;
   }
 
   /** {@link shortId} on the JS thread. */
   public shortIdSync(revision: string, options?: GitShortIdOptions): string | null {
-    const short = gitShortIdSync(this.#native, ...this.#shortIdArgs(revision, options));
-    return short && short.toString("latin1");
+    return idsOf(gitShortIdsSync(this.#native, ...this.#shortIdArgs(revision, options)))?.[0] ?? null;
+  }
+
+  /**
+   * {@link shortId} of each of `revisions`, the repository looked at once for all. Of each, `null` where git names no
+   * object by it or it is no string, `undefined` where only git can tell, as {@link resolve}, or where an objects
+   * folder cannot be read; `null` for the whole where the repository or its config cannot be read.
+   *
+   * @example
+   * ```ts
+   * const short = (await repository.shortIds(commits)) ?? [];
+   * ```
+   * @throws TypeError when `revisions` is no array.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   */
+  public async shortIds(
+    revisions: readonly string[],
+    options?: GitShortIdOptions,
+  ): Promise<(string | null | undefined)[] | null> {
+    const [native, asked] = this.#revisionsArgs(revisions);
+    return idsOf(await gitShortIds(native, asked, digitsOf(options)));
+  }
+
+  /** {@link shortIds} on the JS thread. */
+  public shortIdsSync(revisions: readonly string[], options?: GitShortIdOptions): (string | null | undefined)[] | null {
+    const [native, asked] = this.#revisionsArgs(revisions);
+    return idsOf(gitShortIdsSync(native, asked, digitsOf(options)));
   }
 
   /**
@@ -1737,9 +1771,10 @@ export class GitRepository {
   }
 
   #shortIdArgs(revision: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
-    const length = options?.length;
-    const digits = length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
-    return [revision, digits];
+    if (typeof revision !== "string") {
+      throw new TypeError(GIT_REVISION_REFUSAL);
+    }
+    return [[revision], digitsOf(options)];
   }
 
   #newObjectsArgs(objects: readonly GitNewObject[]): NativeGitWriteObjects {

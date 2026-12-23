@@ -677,6 +677,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `diff(options?)`               | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
 | `diffRecords(options?)`        | `git diff -p`                                        | [files and their hunks](#git-differences-as-records)    |
 | `shortId(rev, options?)`       | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
+| `shortIds(revs, options?)`     | `git rev-parse --short`, each                        | as `shortId`, or as `resolve`, each                     |
 | `resolve(revisions)`           | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`              | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
 | `writeObjects(objects)`        | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
@@ -801,7 +802,7 @@ system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on w
 repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
 them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
 `config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
-where git config fails on a line there that does not parse. `shortId`, `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
+where git config fails on a line there that does not parse. `shortId`, `shortIds`, `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
 nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
 replaced.
 

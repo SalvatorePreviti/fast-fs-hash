@@ -374,9 +374,9 @@ namespace fast_fs_hash {
     options.binary = arg_true_(info[13]);
   }
 
-  /** (handle, revision, length) */
+  /** (handle, revisions[], length) */
   static void git_options_from_js_(const Napi::CallbackInfo & info, GitShortIdOptions & options) {
-    options.revision = git_text_(info[1]);
+    options.revisions = git_texts_(info[1]);
     options.length = git_number_(info[2]);
   }
 
@@ -432,13 +432,7 @@ namespace fast_fs_hash {
     using GitBytesCall::GitBytesCall;
     static constexpr bool RETRIES = true;  // git_retries_
   };
-  struct GitShortIdCall : GitBytesCall<GitShortIdOptions, git_short_id_run, false> {
-    using GitBytesCall::GitBytesCall;
-
-    static const char * refusal(const Napi::CallbackInfo & info) {
-      return info[1].IsString() ? nullptr : GIT_REVISION_REFUSAL;
-    }
-  };
+  using GitShortIdsCall = GitBytesCall<GitShortIdOptions, git_short_ids_run, false>;
   struct GitDiffCall : GitBytesCall<GitDiffOptions, git_diff_run, false, GitDiffAnswer> {
     using GitBytesCall::GitBytesCall;
     static constexpr bool RETRIES = true;  // git_retries_
@@ -697,7 +691,7 @@ namespace fast_fs_hash {
     git_export_<GitChangesCall>(exports, "gitChanges");
     git_export_<GitDiffCall>(exports, "gitDiff");
     git_export_<GitDiffRecordsCall>(exports, "gitDiffRecords");
-    git_export_<GitShortIdCall>(exports, "gitShortId");
+    git_export_<GitShortIdsCall>(exports, "gitShortIds");
     git_export_<GitConfigCall>(exports, "gitConfig");
     git_export_<GitRefsCall>(exports, "gitRefs");
     git_export_<GitRefListCall>(exports, "gitRefList");

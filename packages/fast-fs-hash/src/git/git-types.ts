@@ -470,7 +470,7 @@ export interface GitDiffRecords {
   readonly text: Buffer | null;
 }
 
-/** Options for {@link GitRepository.shortId}. */
+/** Options for {@link GitRepository.shortId} and {@link GitRepository.shortIds}. */
 export interface GitShortIdOptions {
   /** The least digits to give, as `--short=<length>`: 4 at least. Default `core.abbrev`'s. */
   length?: number | undefined;

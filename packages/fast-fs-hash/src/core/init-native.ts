@@ -254,9 +254,9 @@ export type NativeGitDiffArgs = [
   binary: boolean,
 ];
 
-/** One gitShortId call's. */
+/** One gitShortIds call's. */
 export type NativeGitShortIdArgs = [
-  revision: string,
+  revisions: readonly string[],
   /** 0 = `core.abbrev`'s. */
   length: number,
 ];
@@ -741,9 +741,9 @@ export interface BindingExportNative {
     repository: NativeGitRepository,
     ...args: NativeGitDiffArgs
   ): NativeGitDiffRecords | null | NativeGitRepository;
-  /** The id's first digits. */
-  gitShortId(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Promise<Buffer | null>;
-  gitShortIdSync(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Buffer | null;
+  /** A line each, as gitResolve's, of the id's first digits. */
+  gitShortIds(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Promise<Buffer | null>;
+  gitShortIdsSync(this: void, repository: NativeGitRepository, ...args: NativeGitShortIdArgs): Buffer | null;
   /** Every entry of the files `of` names, in git's order. */
   gitConfig(
     this: void,
