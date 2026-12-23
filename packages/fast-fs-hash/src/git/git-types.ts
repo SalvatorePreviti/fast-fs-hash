@@ -163,10 +163,19 @@ export interface GitSearchOptions {
   /** `--untracked`: the untracked files too, as {@link GitRepository.untracked} lists them. The tracked ones are those
    *  named without it, where git leaves out the ones an ignore rule matches. Default `false`. */
   untracked?: boolean | undefined;
+  /** A commit, or an annotated tag of one (`"HEAD"`): its files, whatever the index and the disk have since, named
+   *  from the top without the `HEAD:` git puts before each, as every other name here is. Their `diff` attributes are
+   *  those of the `.gitattributes` on the disk, as git takes them. `null` where it names no commit (a tree's own id
+   *  too), and beside `index` or `untracked`, which git refuses. Default: none. */
+  revision?: string | undefined;
   /** `-w`: only as whole words, with no ASCII letter, digit or `_` right before or after. Default `false`. */
   words?: boolean | undefined;
   /** `-i`: the case of ASCII letters does not count. Default `false`. */
   ignoreCase?: boolean | undefined;
+  /** `--all-match`: only the files that hold each of the texts, on one line or on several; a text of several lines
+   *  is several texts. {@link GitRepository.searchLines} gives every line of theirs that holds one. Default
+   *  `false`. */
+  allTexts?: boolean | undefined;
   /** `false` is `-I`: a file git takes for binary, by its `diff` attribute or a NUL near its start, is left out.
    *  Default `true`. */
   binary?: boolean | undefined;
@@ -177,6 +186,9 @@ export interface GitSearchOptions {
   /** Stops the search, between two files: the promise then rejects with its reason. */
   signal?: AbortSignal | null | undefined;
 }
+
+/** Options for {@link GitRepository.searchLines}: a binary file is always left out. */
+export type GitSearchLinesOptions = Omit<GitSearchOptions, "binary">;
 
 /** Options for {@link GitRepository.untracked}. */
 export interface GitUntrackedOptions {
