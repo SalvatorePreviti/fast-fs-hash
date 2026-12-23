@@ -1369,7 +1369,6 @@ namespace fast_fs_hash {
     if (marks.failed() || !git_descend_(commits, walked, descends)) {
       return false;
     }
-    out.clear();
     for (const uint32_t one : asked) {
       out.push_back(descends[one]);
     }
