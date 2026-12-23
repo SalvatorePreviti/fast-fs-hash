@@ -46,11 +46,110 @@ namespace fast_fs_hash {
     std::array<uint8_t, GIT_OID_MAX> oid{};
   };
 
-  /** The entries of a new index, and what it takes to write them. */
+  /** git's lock on the index `path`, the file it is written as: gone with this but where commit() made it the index. */
+  class GitIndexLock : NonCopyable {
+   public:
+    GitIndexLock(std::string path, GitWriteAnswer & answer) :
+      path_(std::move(path)), lock_(this->path_ + ".lock"), answer_(answer) {}
+
+    ~GitIndexLock() {
+      if (this->held_) {
+        this->file_.close();
+        FfshFile::unlink_file(this->lock_.c_str());
+      }
+    }
+
+    /** False where another holds it, or the system refuses the file. */
+    bool take() {
+      this->file_ = FfshFile::create_new(this->lock_.c_str());
+      this->held_ = static_cast<bool>(this->file_);
+      return this->held_ || git_write_failed_(this->answer_, "create", this->lock_);
+    }
+
+    /** Makes `bytes` the index, its time `time` (0: that of the write); false where the system refuses. */
+    bool commit(const std::string & bytes, uint64_t time) {
+      bool written = this->file_.write_all(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()) &&
+        (time == 0 || setTime_(this->file_, time));
+      if (!written) [[unlikely]] {
+        git_write_failed_(this->answer_, "write", this->lock_);
+      }
+      if (!this->file_.close() && written) [[unlikely]] {
+        written = git_write_failed_(this->answer_, "write", this->lock_);
+      }
+      if (written && !FfshFile::rename_file(this->lock_.c_str(), this->path_.c_str())) [[unlikely]] {
+        written = git_write_failed_(this->answer_, "rename", this->lock_);
+      }
+      this->held_ = !written;
+      return written;
+    }
+
+   private:
+    static bool setTime_(const FfshFile & file, uint64_t time) noexcept {
+#ifdef _WIN32
+      const uint64_t ticks = time / 100;
+      const FILETIME stamp{
+        .dwLowDateTime = static_cast<DWORD>(ticks), .dwHighDateTime = static_cast<DWORD>(ticks >> 32)
+      };
+      return ::SetFileTime(reinterpret_cast<HANDLE>(::_get_osfhandle(file.fd)), nullptr, nullptr, &stamp) != 0;
+#else
+      struct timespec stamp{};
+      stamp.tv_sec = static_cast<time_t>(time / 1000000000ULL);
+      stamp.tv_nsec = static_cast<long>(time % 1000000000ULL);
+      const struct timespec times[2] = {stamp, stamp};
+      return ::futimens(file.fd, times) == 0;
+#endif
+    }
+
+    const std::string path_;
+    const std::string lock_;
+    GitWriteAnswer & answer_;
+    FfshFile file_;
+    bool held_ = false;
+  };
+
+  /** The head of an index of `entries` entries, each then appended by git_append_index_entry_, and git_append_sum_. */
+  inline std::string git_index_head_(size_t entries) {
+    std::string out("DIRC\0\0\0\2", 8);
+    git_append_be32_(out, static_cast<uint32_t>(entries));
+    return out;
+  }
+
+  /** Appends `entry`, whose file has the stat `st`. */
+  inline void git_append_index_entry_(
+    std::string & out, const GitNewEntry & entry, const GitWorkStat & st, size_t oidSize
+  ) {
+    const auto low = static_cast<uint32_t>(st.size);
+    for (const uint32_t field : {
+           st.ctimeSec,
+           st.ctimeNsec,
+           st.mtimeSec,
+           st.mtimeNsec,
+           st.dev,
+           st.ino,
+           entry.mode,
+           st.uid,
+           st.gid,
+           low == 0 && st.size != 0 ? 0x80000000U : low,  // 0 would tell git to read the file
+         }) {
+      git_append_be32_(out, field);
+    }
+    out.append(reinterpret_cast<const char *>(entry.oid.data()), oidSize);
+    const size_t length = std::min<size_t>(entry.name.size(), 0xFFF);
+    out += static_cast<char>(length >> 8U);
+    out += static_cast<char>(length & 0xFFU);
+    out += entry.name;
+    out.append(8 - ((40 + oidSize + 2 + entry.name.size()) % 8), '\0');
+  }
+
+  /** The entries of a new index, and what it takes to write them; `method`: the one asked, which a refusal names. */
   class GitIndexWriter : NonCopyable {
    public:
-    GitIndexWriter(GitRepository & repository, GitRepositoryObjects & opened, GitWriteAnswer & answer) :
-      repository_(repository), opened_(opened), answer_(answer) {}
+    GitIndexWriter(
+      GitRepository & repository, GitRepositoryObjects & opened, GitWriteAnswer & answer, std::string_view method
+    ) :
+      repository_(repository), opened_(opened), answer_(answer), method_(method) {}
+
+    const std::vector<GitNewEntry> & entries() const noexcept { return this->entries_; }
 
     /** Takes the files and submodules of the tree `id` is, or leads to as a commit or a tag. */
     bool takeTree(const std::string & id) {
@@ -123,42 +222,41 @@ namespace fast_fs_hash {
 
     /** Writes the index, at `path`, of what was taken; false where git would refuse an entry, or the system a file. */
     bool write(const std::string & path) {
-      std::ranges::sort(this->entries_, {}, &GitNewEntry::name);  // git's order
-      if (!this->checked_()) {
+      if (!this->ordered(true)) {
         return false;
       }
       // The index's time, by which git tells a file it must read again from one it can trust by its stat: not after a
       // file was read here nor may be written with its time kept (fsh_racy); a tick back, as a kernel's clock may lag
       uint64_t time = fsh_clock_ns() - FSH_RACY_FINE_NS;
       const std::string bytes = this->bytes_(time);
-      const std::string lock = path + ".lock";
-      FfshFile file = FfshFile::create_new(lock.c_str());
-      if (!file) [[unlikely]] {
-        return git_write_failed_(this->answer_, "create", lock);
+      GitIndexLock lock(path, this->answer_);
+      if (!lock.take()) [[unlikely]] {
+        return false;
       }
-      bool written = true;
       if (git_entry_kind_(path) != GitEntryKind::GONE) {  // asked under git's own lock: none comes between
 #ifdef _WIN32
         ::SetLastError(ERROR_FILE_EXISTS);
 #else
         errno = EEXIST;
 #endif
-        written = git_write_failed_(this->answer_, "create", path);
-      } else if (
-        !file.write_all(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()) || !setTime_(file, time)
-      ) [[unlikely]] {
-        written = git_write_failed_(this->answer_, "write", lock);
+        return git_write_failed_(this->answer_, "create", path);
       }
-      if (!file.close() && written) [[unlikely]] {
-        written = git_write_failed_(this->answer_, "write", lock);
-      }
-      if (written && !FfshFile::rename_file(lock.c_str(), path.c_str())) [[unlikely]] {
-        written = git_write_failed_(this->answer_, "rename", lock);
-      }
-      if (!written) {
-        FfshFile::unlink_file(lock.c_str());
-      }
-      return written;
+      return lock.commit(bytes, time);
+    }
+
+    /** The entry `name`, once ordered(); null: none. */
+    const GitNewEntry * at(std::string_view name) const noexcept {
+      const auto found = std::ranges::lower_bound(this->entries_, name, {}, [](const GitNewEntry & entry) {
+        return std::string_view(entry.name);
+      });
+      return found != this->entries_.end() && found->name == name ? &*found : nullptr;
+    }
+
+    /** Puts the entries in git's order; whether git takes them and, with `blobs`, the repository holds the file of
+     *  each. */
+    bool ordered(bool blobs) {
+      std::ranges::sort(this->entries_, {}, &GitNewEntry::name);
+      return this->checked_(blobs);
     }
 
    private:
@@ -169,21 +267,12 @@ namespace fast_fs_hash {
 #endif
 
     bool refuse_(std::string_view fault, const std::string & name) {
-      this->answer_.failure = "writeIndex: ";
-      this->answer_.failure.append(fault).append(": '").append(name).append("'");
+      this->answer_.failure = this->method_;
+      this->answer_.failure.append(": ").append(fault).append(": '").append(name).append("'");
       return false;
     }
 
-    /** The entry `name`; null: none. */
-    const GitNewEntry * at_(std::string_view name) const noexcept {
-      const auto found = std::ranges::lower_bound(this->entries_, name, {}, [](const GitNewEntry & entry) {
-        return std::string_view(entry.name);
-      });
-      return found != this->entries_.end() && found->name == name ? &*found : nullptr;
-    }
-
-    /** Whether git takes the entries, in order, and holds the file of each. */
-    bool checked_() {
+    bool checked_(bool blobs) {
       std::string_view last;
       for (const GitNewEntry & entry : this->entries_) {
         const std::string_view name = entry.name;
@@ -207,7 +296,7 @@ namespace fast_fs_hash {
             return this->refuse_("a path with a backslash", entry.name);
           }
 #endif
-          if (!leaf && this->at_(name.substr(0, slash)) != nullptr) {
+          if (!leaf && this->at(name.substr(0, slash)) != nullptr) {
             return this->refuse_("a file where another entry has a folder", std::string(name.substr(0, slash)));
           }
         }
@@ -216,7 +305,9 @@ namespace fast_fs_hash {
             })) {
           return this->refuse_("an entry of the null id", entry.name);  // git writes no index that holds one
         }
-        if (entry.mode != GIT_MODE_GITLINK && this->opened_.store->typeOf(entry.oid.data()) != GIT_OBJECT_BLOB) {
+        if (
+          blobs && entry.mode != GIT_MODE_GITLINK && this->opened_.store->typeOf(entry.oid.data()) != GIT_OBJECT_BLOB
+        ) {
           return this->refuse_("an entry whose blob is not in the repository", entry.name);
         }
         last = name;
@@ -232,7 +323,7 @@ namespace fast_fs_hash {
       GitFilterPrograms programs(this->repository_, settings, true);
       // What git asks the index of while it converts a file: its line ends there, a .gitattributes gone from disk
       const auto inIndex = [&](const std::string & name, std::string & text) {
-        const GitNewEntry * const found = this->at_(name);
+        const GitNewEntry * const found = this->at(name);
         GitIndexTable::Entry entry{};
         if (found != nullptr) {
           entry.mode = found->mode;
@@ -243,34 +334,13 @@ namespace fast_fs_hash {
       GitEntryJudge judge(
         this->repository_, settings, settings.spelled, {}, inIndex, programs, objects, GitEntryJudge::As::INDEX
       );
-      std::string out("DIRC\0\0\0\2", 8);
-      git_append_be32_(out, static_cast<uint32_t>(this->entries_.size()));
+      std::string out = git_index_head_(this->entries_.size());
       for (const GitNewEntry & entry : this->entries_) {
         GitWorkStat st;
         if (!this->statOf_(judge, entry, st, time)) {
           st = {};
         }
-        const auto low = static_cast<uint32_t>(st.size);
-        for (const uint32_t field : {
-               st.ctimeSec,
-               st.ctimeNsec,
-               st.mtimeSec,
-               st.mtimeNsec,
-               st.dev,
-               st.ino,
-               entry.mode,
-               st.uid,
-               st.gid,
-               low == 0 && st.size != 0 ? 0x80000000U : low,  // 0 would tell git to read the file
-             }) {
-          git_append_be32_(out, field);
-        }
-        out.append(reinterpret_cast<const char *>(entry.oid.data()), oidSize);
-        const size_t length = std::min<size_t>(entry.name.size(), 0xFFF);
-        out += static_cast<char>(length >> 8U);
-        out += static_cast<char>(length & 0xFFU);
-        out += entry.name;
-        out.append(8 - ((40 + oidSize + 2 + entry.name.size()) % 8), '\0');
+        git_append_index_entry_(out, entry, st, oidSize);
       }
       git_append_sum_(out, oidSize);
       return out;
@@ -304,25 +374,10 @@ namespace fast_fs_hash {
       return true;
     }
 
-    static bool setTime_(const FfshFile & file, uint64_t time) noexcept {
-#ifdef _WIN32
-      const uint64_t ticks = time / 100;
-      const FILETIME stamp{
-        .dwLowDateTime = static_cast<DWORD>(ticks), .dwHighDateTime = static_cast<DWORD>(ticks >> 32)
-      };
-      return ::SetFileTime(reinterpret_cast<HANDLE>(::_get_osfhandle(file.fd)), nullptr, nullptr, &stamp) != 0;
-#else
-      struct timespec stamp{};
-      stamp.tv_sec = static_cast<time_t>(time / 1000000000ULL);
-      stamp.tv_nsec = static_cast<long>(time % 1000000000ULL);
-      const struct timespec times[2] = {stamp, stamp};
-      return ::futimens(file.fd, times) == 0;
-#endif
-    }
-
     GitRepository & repository_;
     GitRepositoryObjects & opened_;
     GitWriteAnswer & answer_;
+    const std::string_view method_;
     std::vector<GitNewEntry> entries_;
   };
 
@@ -340,7 +395,7 @@ namespace fast_fs_hash {
     if (path.empty()) {
       return false;
     }
-    GitIndexWriter writer(repository, opened, answer);
+    GitIndexWriter writer(repository, opened, answer, "writeIndex");
     if (isTree ? writer.takeTree(from) : writer.takeListed(from)) {
       writer.write(path);
     }

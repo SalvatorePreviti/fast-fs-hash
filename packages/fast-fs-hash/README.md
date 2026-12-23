@@ -680,6 +680,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
 | `writeObjects(objects)`    | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
 | `writeIndex(from)`         | `git read-tree`, `git update-index --refresh`        | `true`: [the index is written](#git-index-written)      |
+| `resetWorkTree(tree)`      | `git read-tree --reset -u`                           | `true`: [files reset](#git-work-tree-reset)             |
 | `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
 | `tree(rev, { recursive })` | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
 | `mergeBases(left, right)`  | `git merge-base --all`                               | the ids of the best common ancestors                    |
@@ -1115,6 +1116,27 @@ repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
 - For now it is for a repository you have just made, as `writeObjects()` is: `core.sharedRepository` and a sparse
   checkout are not followed, and a file only a filter's program can tell looks changed until `git status` or
   `git update-index --refresh` has asked it.
+
+#### Git work tree reset
+
+`resetWorkTree()` brings the files of the work tree and its index to a tree, by its id or a commit's, without a git
+process. **It overwrites and deletes files**: each one the index lists becomes the tree's, or goes. HEAD does not move.
+
+```ts
+if (repository.resetWorkTreeSync(commit) === null) {
+  execFileSync("git", ["read-tree", "--reset", "-u", commit], { cwd: root }); // nothing was changed: it is for git
+}
+```
+
+- A file the index does not list is never changed or deleted, ignored or not. Where one is in the way of a file of the
+  tree, the answer is `null`; git would delete it.
+- `null`, with nothing changed, wherever git does more than write each blob as it is: filters, line ends, `ident` and
+  encodings, submodules, a sparse checkout, a split index, a `post-index-change` hook, replaced objects, names that may
+  be one file on disk (on macOS any that is not ASCII); where `root` is not the work tree's top; and always on Windows.
+- An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`: nothing was changed.
+  A file the system refuses half way throws an `Error` with its `code`: the files done so far stay, the index is the one
+  of before, as git leaves them.
+- It is for a repository you have just made, as `writeObjects()` is, with no other program changing the tree meanwhile.
 
 #### Git pathspecs
 

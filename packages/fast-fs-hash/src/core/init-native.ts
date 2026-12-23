@@ -752,6 +752,12 @@ export interface BindingExportNative {
   /** An empty string, or why it was not written. */
   gitWriteIndex(this: void, ...args: NativeGitWriteIndex): Promise<string | NativeGitWriteFailure | null>;
   gitWriteIndexSync(this: void, ...args: NativeGitWriteIndex): string | NativeGitWriteFailure | null;
+  /** As gitWriteIndex; `tree`: the id of one. */
+  gitReset(
+    this: void,
+    ...args: [...NativeGitHistoryArgs, tree: string]
+  ): Promise<string | NativeGitWriteFailure | null>;
+  gitResetSync(this: void, ...args: [...NativeGitHistoryArgs, tree: string]): string | NativeGitWriteFailure | null;
   gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
   gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
   /** An id a line. */

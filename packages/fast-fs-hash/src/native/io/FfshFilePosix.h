@@ -289,6 +289,16 @@ namespace fast_fs_hash {
       return file;
     }
 
+    /** Creates `name` in the folder `dirFd` for writing, failing when anything is there, a link too: none is followed.
+     *  Its mode is `mode` less the umask. */
+    static FfshFile create_new_at(int dirFd, const char * name, int mode) noexcept {
+      FfshFile file;
+      do {
+        file.fd = ::openat(dirFd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+      } while (file.fd < 0 && errno == EINTR);
+      return file;
+    }
+
     /** Non-blocking check: returns true if the file is currently locked by another holder.
      *  Opens a fresh fd (a new OFD) and tries flock(LOCK_EX|LOCK_NB). Since flock locks
      *  are per-OFD, this correctly competes with holders in this process *and* in others.
