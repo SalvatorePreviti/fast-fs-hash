@@ -730,17 +730,19 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
     const taken = cases.kept(() => {
       const dir = made(texts("src/a"), init);
       const commit = cases.git(dir, "rev-parse", "HEAD");
-      for (const name of ["src/was", "was"]) {
+      for (const name of ["src/deep/was", "src/was", "was"]) {
         cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${commit},${name}`);
       }
       cases.git(dir, "commit", "-qm", "submodules");
-      cases.git(dir, "rm", "-q", "--cached", "src/was", "was");
+      cases.git(dir, "rm", "-q", "--cached", "src/deep/was", "src/was", "was");
       renameSync(join(dir, "src"), join(dir, "s"));
       renameSync(join(dir, "s"), join(dir, "Src"));
-      cases.puts(dir, { "Src/was": "w\n", was: "w\n" });
+      cases.puts(dir, { "Src/deep/was": "w\n", "Src/was": "w\n", was: "w\n" });
       return dir;
     });
-    expect(await statuses(taken, { untracked: true, folders: ["src/was/", "was/"] })).toEqual([]);
+    for (const folders of [["src/deep/was/"], ["src/was/", "was/"]]) {
+      expect(await statuses(taken, { untracked: true, folders }), folders.join()).toEqual([]);
+    }
   });
 
   it("compares any revision, a merge base, the index and two revisions", async () => {

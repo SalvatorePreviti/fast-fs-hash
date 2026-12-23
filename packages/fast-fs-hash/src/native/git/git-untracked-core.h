@@ -829,7 +829,9 @@ namespace fast_fs_hash {
       this->index_ = std::make_unique<GitUntrackedIndex>(this->fold_);
       const bool limited = pathspecs != nullptr || !this->options_.everything;
       this->letters_ = this->options_.indexed && this->fold_ && limited ? this->index_.get() : nullptr;
-      this->index_->read(index, this->lsFiles_ ? std::string_view(this->within_()) : std::string_view());
+      // git add takes the letters of a folder above those asked from any entry
+      const bool part = this->lsFiles_ && this->letters_ == nullptr;
+      this->index_->read(index, part ? std::string_view(this->within_()) : std::string_view());
       if (this->options_.excludeStandard) {
         this->ignore_ = this->settings_->rules.get();
         this->call_ = this->ignore_->begin(this->repository_.since);  // before any folder is asked of the disk
@@ -1025,10 +1027,11 @@ namespace fast_fs_hash {
     }
 
     /** The name git diff matches for the entry `name` of `in`, `last` its last: git add's, kept in added_ where it is
-     *  another. */
-    const char * addedAs_(const Folder & in, const char * name, std::string_view last, bool isFolder) {
+     *  another. `folder`: the one it is, in the index's folders, NONE for another. */
+    const char * addedAs_(const Folder & in, const char * name, std::string_view last, uint32_t folder) {
       const std::string_view above(name, std::strlen(name) - last.size());
-      const std::string_view held = isFolder ? git_held_letters_(this->letters_, above, last) : std::string_view();
+      const std::string_view held =
+        folder == NONE ? std::string_view() : this->index_->folders()[folder].name.substr(above.size());
       if (in.added.empty() && (held.empty() || held == last)) {
         return name;
       }
@@ -1067,7 +1070,9 @@ namespace fast_fs_hash {
       const bool tracked = (held.flags & GitUntrackedIndex::FOLDER) != 0;
       const char * const asked = this->letters_ == nullptr
         ? name
-        : this->addedAs_(this->folders_[parent], name, std::string_view(path).substr(base), isFolder);
+        : this->addedAs_(
+            this->folders_[parent], name, std::string_view(path).substr(base), isFolder ? held.folder : NONE
+          );
       const GitPathspecs * const pathspecs = this->pathspecs_;
       GitPathspecs::Share share =
         pathspecs == nullptr ? GitPathspecs::Share::ALL : this->share_(asked, isFolder, tracked);
