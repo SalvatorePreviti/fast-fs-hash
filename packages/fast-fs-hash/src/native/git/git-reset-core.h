@@ -231,6 +231,7 @@ namespace fast_fs_hash {
     static constexpr std::string_view METHOD = "resetWorkTree";
     static constexpr size_t NAME_BYTES_MAX = 255;  // of one name, on every file system git writes to
     static constexpr ptrdiff_t FOLDERS_MAX = 100;  // on one way, a descriptor each
+    static constexpr uint32_t ASSUMED = 0x8000;  // assume-unchanged, of GitIndexTable::Entry's flags
     static constexpr uint16_t SKIPPED = 0x4000;  // skip-worktree, of GitIndexTable::Entry's marks
 
     const std::vector<GitNewEntry> & entries_() const noexcept { return this->wanted_.entries(); }
@@ -390,12 +391,26 @@ namespace fast_fs_hash {
       const std::vector<GitIndexTable::Entry> & listed = this->index_().entries();
       auto was = listed.begin();
       std::string_view last;
+      // git looks at the file of a marked entry it replaces or deletes, as the mark may hide a change, and stops at one
+      const auto unhides = [&](const GitIndexTable::Entry & of) {
+        if (of.stage != 0 || ((of.flags & ASSUMED) == 0 && (of.extended & SKIPPED) == 0)) {
+          return true;
+        }
+        const std::string name(of.text());
+        bool behind = false;
+        const There there = this->there_(way, name, behind);
+        if (!behind && (there == There::NOTHING || of.mode == GIT_MODE_GITLINK)) {
+          return true;
+        }
+        const uint8_t is = judge.of(watch_child_path(this->settings_.spelled, name), this->index_().fields(of));
+        return (is == GIT_STATUS_CLEAN && !judge.touched) || git_why_("index mark ", name);
+      };
       const auto passed = [&](std::string_view until) {  // those listed before it are not wanted
         for (; was != listed.end() && (until.empty() || was->text() < until); ++was) {
           if (was->text() == last) {
             continue;  // another side of a conflict
           }
-          if (!this->takesListed_(*was, last) || !this->planGone_(way, *was)) {
+          if (!this->takesListed_(*was, last) || !unhides(*was) || !this->planGone_(way, *was)) {
             return false;
           }
           last = was->text();
@@ -410,13 +425,16 @@ namespace fast_fs_hash {
         // One in conflict is none of the tree's, whatever its sides are
         const bool same = known && was->stage == 0 && was->mode == entry.mode &&
           std::memcmp(was->oid, entry.oid.data(), this->opened_.oidSize) == 0;
+        if (known && !same && !unhides(*was)) {
+          return false;
+        }
         const GitIndexEntry fields = known ? this->index_().fields(*was) : GitIndexEntry();
         const bool intended = known && was->intended();
         const bool skipped = known && (was->extended & SKIPPED) != 0;
         // git keeps the marks of one it takes as it is, and of another only that it is skipped
         this->wanted_.mark(
           this->acts_.size(),
-          same && (was->flags & 0x8000U) != 0,
+          same && (was->flags & ASSUMED) != 0,
           same        ? was->extended
             : skipped ? SKIPPED
                       : 0

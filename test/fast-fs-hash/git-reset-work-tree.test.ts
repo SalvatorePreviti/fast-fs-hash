@@ -538,7 +538,7 @@ const AS_GIT: Case[] = [
       git(root, "add", "-N", "n", "o");
       git(root, "update-index", "--assume-unchanged", "a", "b", "f");
       git(root, "update-index", "--skip-worktree", "c", "d", "e");
-      put(root, { a: "changed", c: "changed", d: "changed" });
+      put(root, { a: "changed", c: "changed" });
     },
   ],
   [
@@ -1012,6 +1012,18 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         utimesSync(join(root, "a"), 1e9, 1e9);
       },
     ],
+    ...["--assume-unchanged", "--skip-worktree"].flatMap((mark) =>
+      Object.entries({ "another wanted": AN, "not wanted": { n: "new" } }).map(([what, wanted]): Refused => [
+        `a changed file marked ${mark}, ${what}`,
+        "index mark a",
+        A,
+        wanted,
+        (root) => {
+          git(root, "update-index", mark, "a");
+          put(root, { a: "changed" });
+        },
+      ]),
+    ),
     [
       "a user's file where one side of a conflict is a submodule",
       "in the way c",
