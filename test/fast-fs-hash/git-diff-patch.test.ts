@@ -312,6 +312,10 @@ describe("a patch by the config and the attributes", () => {
     ] as const) {
       set(key, value);
       expect(await cases.keepAnswers(() => patchOf(dir, options)), `${key}=${value}`).toBe(plain);
+      if (/prefix/i.test(key)) {
+        const given = await cases.keepAnswers(() => patchOf(dir, { ...options, srcPrefix: "x/" }));
+        expect(given, `${key}=${value} beside srcPrefix`).toBe(plain.replace(/(?<=^(?:diff --git|---) )a\//gm, "x/"));
+      }
     }
     set("diff.context", "3");
     const env = { ...cases.env, GIT_DIFF_OPTS: "-u0" }; // of ours alone: git's own command reads it
@@ -321,6 +325,31 @@ describe("a patch by the config and the attributes", () => {
         .diffSync({ ...options, format: "patch" })
         ?.toString("latin1"),
     ).toBe(plain);
+  });
+
+  it("names both sides by srcPrefix and dstPrefix, quoted with the name, a tab after a label with a space", async () => {
+    const { dir, options } = staged(
+      { f: "1\n", "g h": "1\n", 'q"q': "1\n", gone: "1\n", b: "\0a", l: "1\n", "old name": late[0], x: program("1\n") },
+      { f: "2\n", "g h": "2\n", 'q"q': "2\n", new: "1\n2\n", b: "\0b", l: link("f"), 'n"n': late[1], x: "1\n" },
+    );
+    for (const [srcPrefix, dstPrefix] of [
+      ["a/lib/", "b/lib/"],
+      ["", ""],
+      ["a b/", "b/"],
+      ['a"/', "b\t/"],
+      ["a/", "b\\\n\x7f\x01/"],
+      ["é/", "/"], // git then tells each file as deleted, or as added
+      ["/", "b/"],
+      ["/", "/"],
+    ] as const) {
+      const patch = await patchOf(dir, { ...options, renames: true, srcPrefix, dstPrefix });
+      expect(patch).toMatch(/^rename from old name\nrename to "n\\"n"$/m);
+    }
+    const label = async (srcPrefix?: string) =>
+      linesOf(await cases.keepAnswers(() => patchOf(dir, { ...options, folders: ["f"], srcPrefix }))).slice(2, 4);
+    expect(await label("a b/")).toEqual(["--- a b/f\t", "+++ b/f"]);
+    expect(await label('"/')).toEqual(['--- "\\"/f"', "+++ b/f"]);
+    expect(await label()).toEqual(["--- a/f", "+++ b/f"]);
   });
 
   it.each([

@@ -43,33 +43,34 @@ namespace fast_fs_hash {
   }
 
   /** `prefix` and `name` as git writes them under core.quotePath=false: between quotes, with C's escapes, where a
-   * control byte, a quote or a backslash is in the name. */
+   * control byte, a quote or a backslash is in either. */
   inline void git_append_quoted_(std::string & out, std::string_view prefix, std::string_view name) {
     const auto escaped = [](char c) {
       return static_cast<uint8_t>(c) < 0x20 || c == 0x7f || c == '"' || c == '\\';
     };
-    if (std::ranges::none_of(name, escaped)) {
+    if (std::ranges::none_of(prefix, escaped) && std::ranges::none_of(name, escaped)) {
       out.append(prefix).append(name);
       return;
     }
     out += '"';
-    out += prefix;
-    for (const char c : name) {
-      if (escaped(c)) {
-        static constexpr std::string_view LETTERS = "abtnvfr";  // of 7 to 13
-        const auto byte = static_cast<uint8_t>(c);
-        out += '\\';
-        if (byte >= 7 && byte <= 13) {
-          out += LETTERS[byte - 7];
-        } else if (byte < 0x20 || byte == 0x7f) {
-          out += static_cast<char>('0' + (byte >> 6));
-          out += static_cast<char>('0' + ((byte >> 3) & 7));
-          out += static_cast<char>('0' + (byte & 7));
+    for (const std::string_view part : {prefix, name}) {
+      for (const char c : part) {
+        if (escaped(c)) {
+          static constexpr std::string_view LETTERS = "abtnvfr";  // of 7 to 13
+          const auto byte = static_cast<uint8_t>(c);
+          out += '\\';
+          if (byte >= 7 && byte <= 13) {
+            out += LETTERS[byte - 7];
+          } else if (byte < 0x20 || byte == 0x7f) {
+            out += static_cast<char>('0' + (byte >> 6));
+            out += static_cast<char>('0' + ((byte >> 3) & 7));
+            out += static_cast<char>('0' + (byte & 7));
+          } else {
+            out += c;
+          }
         } else {
           out += c;
         }
-      } else {
-        out += c;
       }
     }
     out += '"';
@@ -104,6 +105,12 @@ namespace fast_fs_hash {
     uint32_t mode = 0;  // 0: no file
     std::string id;  // in hex, zeros for no file
     std::string_view text;  // empty for a binary one, but as DATA
+  };
+
+  /** What stands before the name of each side where a patch names both: git's --src-prefix and --dst-prefix. */
+  struct GitPatchPrefixes {
+    std::string from;
+    std::string to;
   };
 
   /** What a patch shows of a changed content. */
@@ -203,6 +210,7 @@ namespace fast_fs_hash {
     bool print(
       const GitPatchSide & from,
       const GitPatchSide & to,
+      const GitPatchPrefixes & prefixes,
       uint32_t percent,
       GitPatchAs as,
       GitLineDiff & lines,
@@ -236,7 +244,7 @@ namespace fast_fs_hash {
       if (out == nullptr) {
         return true;
       }
-      this->tellHead_(from, to, percent, differs);
+      this->tellHead_(from, to, prefixes, percent, differs);
       if (data) {
         this->head_ += "GIT binary patch\n";
         if (
@@ -250,8 +258,8 @@ namespace fast_fs_hash {
         this->head_.append("Binary files ").append(this->labels_[0]).append(" and ").append(this->labels_[1]);
         this->head_ += " differ\n";
       } else if (!this->parts_.empty()) {
-        this->tellLabel_("--- ", from, this->labels_[0]);
-        this->tellLabel_("+++ ", to, this->labels_[1]);
+        this->tellLabel_("--- ", this->labels_[0]);
+        this->tellLabel_("+++ ", this->labels_[1]);
       }
       if (facts != nullptr) {
         facts->head(hunks, this->head_.size());
@@ -501,20 +509,31 @@ namespace fast_fs_hash {
     }
 
     /** All git writes of a change before its lines' labels. */
-    void tellHead_(const GitPatchSide & from, const GitPatchSide & to, uint32_t percent, bool differs) {
+    void tellHead_(
+      const GitPatchSide & from,
+      const GitPatchSide & to,
+      const GitPatchPrefixes & prefixes,
+      uint32_t percent,
+      bool differs
+    ) {
       std::string & out = this->head_;
       std::string & old = this->labels_[0];
       std::string & now = this->labels_[1];
       old.clear();
       now.clear();
-      git_append_quoted_(old, "a/", from.name);
-      git_append_quoted_(now, "b/", to.name);
+      git_append_quoted_(old, prefixes.from, from.name);
+      git_append_quoted_(now, prefixes.to, to.name);
       out.assign("diff --git ").append(old).append(" ").append(now).append("\n");
       if (from.mode == 0) {
         old = "/dev/null";
-        this->tellMode_("new file mode ", to.mode);
-      } else if (to.mode == 0) {
+      }
+      if (to.mode == 0) {
         now = "/dev/null";
+      }
+      // git takes any label that starts so for no file's, that of a prefix starting with a slash too
+      if (old.starts_with('/')) {
+        this->tellMode_("new file mode ", to.mode);
+      } else if (now.starts_with('/')) {
         this->tellMode_("deleted file mode ", from.mode);
       } else if (from.mode != to.mode) {
         this->tellMode_("old mode ", from.mode);
@@ -543,10 +562,10 @@ namespace fast_fs_hash {
       this->head_.append(digits, static_cast<size_t>(std::snprintf(digits, sizeof(digits), "%06o\n", mode)));
     }
 
-    /** Which text a sign stands for: a name with a space ends in a tab. */
-    void tellLabel_(const char * sign, const GitPatchSide & side, const std::string & label) {
+    /** Which text a sign stands for: a label with a space ends in a tab. */
+    void tellLabel_(const char * sign, const std::string & label) {
       this->head_.append(sign).append(label);
-      this->head_ += side.mode != 0 && side.name.find(' ') != std::string_view::npos ? "\t\n" : "\n";
+      this->head_ += label.find(' ') != std::string::npos ? "\t\n" : "\n";
     }
 
     /** Writes the head and the parts at `out`, and gives their end. */

@@ -353,6 +353,13 @@ export interface GitDiffOptions {
   /** `--binary`, for `"patch"` alone: a binary file's change with its data, which `git apply` and `git apply -R` take
    *  back; it is not byte for byte git's, see {@link GitRepository.diff}. Default `false`: one line tells it. */
   binary?: boolean | undefined;
+  /** `--src-prefix`, for `"patch"` and the text of {@link GitRepository.diffRecords}: what stands before the old
+   *  side's name in the lines that name both sides, quoted with it. The config's prefixes (`diff.noprefix` and the
+   *  like) are not used, given or not. At one that starts with `/` git, and so this, tells each file as added (as
+   *  deleted, at such a `dstPrefix`). Default `"a/"`. */
+  srcPrefix?: string | undefined;
+  /** `--dst-prefix`: the new side's, as `srcPrefix`. Default `"b/"`. */
+  dstPrefix?: string | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
    *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
    *  Default every change. */
