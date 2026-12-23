@@ -268,6 +268,36 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     ).toEqual(["create gen/new.ts", "update .gitignore"]);
   });
 
+  it("tells a forced add written before a flush() once, in the flush's one batch, though the core's own barrier is met first", async () => {
+    const dir = ignoringRepo();
+    const file = join(dir, "gen", "new.ts");
+    writeFileSync(file, "1"); // ignored, untracked: watched by neither
+    const other = join(TMP_DIR, `o${dirSeq++}`);
+    mkdirSync(other);
+    const batches: WatchBatch[] = [];
+    const w = new Watcher({
+      backend,
+      paths: dir,
+      gitTracked: true,
+      debounceMs: 10_000,
+      maxDebounceMs: 10_000,
+      onChange: (b) => void batches.push(b),
+    });
+    watchers.push(w);
+    await w.start().flush();
+
+    git(dir, "add", "-f", "gen/new.ts");
+    w.add(other); // reads the index: the gain is left to a barrier of the core's own
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve)); // that barrier asked, by the loop turn between the two
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); // met meanwhile, heard of on this thread later
+    writeFileSync(file, "22");
+    await w.flush();
+    expect(batches.map((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`))).toEqual(
+      [["create gen/new.ts"]],
+    );
+  });
+
   it("delivers a forced add written as it is taken over as created, and its later removal and rewrite as updated", async () => {
     const dir = ignoringRepo();
     const file = join(dir, "gen", "new.ts");
@@ -289,15 +319,13 @@ describe.each(WATCH_BACKENDS)("Watcher gitTracked (%s)", (backend) => {
     await waitFor(() => !w.isIgnored(file)); // its member watch's own write event comes before the gain is settled
     writeFileSync(file, "2");
     await w.flush();
-    // The write's own event may come after the barrier that settled the gain: a later batch's update.
     const forced = batches
       .splice(0)
       .map((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path).replaceAll("\\", "/")}`).sort());
     rmSync(file); // paused still: a backend reading beside JS delivers the two as one batch
     writeFileSync(file, "3");
     await w.flush();
-    const created = ["create gen/new.ts", "update .gitignore"];
-    expect([[created], [created, ["update gen/new.ts"]]]).toContainEqual(forced);
+    expect(forced).toEqual([["create gen/new.ts", "update .gitignore"]]);
     expect(batches.flatMap((b) => b.events.map((e) => `${e.type} ${relative(dir, e.path)}`))).toEqual([
       `update ${join("gen", "new.ts")}`,
     ]);

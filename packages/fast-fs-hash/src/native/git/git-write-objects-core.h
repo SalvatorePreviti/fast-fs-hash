@@ -93,14 +93,18 @@ namespace fast_fs_hash {
       return false;
     }
     line.remove_prefix(close + 1);
+    if (!line.starts_with(' ')) {
+      return false;
+    }
+    line.remove_prefix(std::min(line.find_first_not_of(" \t"), line.size()));  // git reads past more of them
     const auto digit = [](char c) {
       return c >= '0' && c <= '9';
     };
-    const size_t space = line.find(' ', 1);
-    if (space == std::string_view::npos || line[0] != ' ') {
+    const size_t space = line.find(' ');
+    if (space == std::string_view::npos) {
       return false;
     }
-    const std::string_view time = line.substr(1, space - 1);
+    const std::string_view time = line.substr(0, space);
     const std::string_view zone = line.substr(space + 1);
     int64_t seconds = 0;  // what git has a time in
     return std::ranges::all_of(time, digit) &&

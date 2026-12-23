@@ -677,9 +677,10 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `diff(options?)`               | `git diff --raw --no-abbrev -z --no-renames <from>`  | a `Buffer` of [changes](#git-differences-of-a-tree)     |
 | `diffRecords(options?)`        | `git diff -p`                                        | [files and their hunks](#git-differences-as-records)    |
 | `shortId(rev, options?)`       | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
+| `shortIds(revs, options?)`     | `git rev-parse --short`, each                        | as `shortId`, or as `resolve`, each                     |
 | `resolve(revisions)`           | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`              | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
-| `writeObjects(objects)`        | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
+| `writeObjects(objects, opts?)` | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
 | `writeIndex(from)`             | `git read-tree`, `git update-index --refresh`        | `true`: [the index is written](#git-index-written)      |
 | `resetWorkTree(tree)`          | `git read-tree --reset -u`                           | `true`: [files reset](#git-work-tree-reset)             |
 | `tree(revision, options?)`     | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
@@ -802,7 +803,7 @@ system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on w
 repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
 them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
 `config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
-where git config fails on a line there that does not parse. `shortId`, `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
+where git config fails on a line there that does not parse. `shortId`, `shortIds`, `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that
 nothing says the type of read it all, as every other method, and so do the methods on revisions where an object is
 replaced.
 
@@ -1166,7 +1167,8 @@ const [tree] = repository.writeObjectsSync([{ type: "tree", data: entry }])!;
 - One or two new objects are a file each; three or more are one pack, two files, a new pack begun past 64 MiB.
 - A file that cannot be written throws an `Error` with the system's `code`; the call may be made again. Where the process
   is killed half way, git reads all it had.
-- For now it is for a repository you have just made, such as a test's fixture. In one people work in, many small packs may
+- For now it is for a repository you have just made, such as a test's fixture: say so with `{ fresh: true }`, which keeps
+  this quick form once the default is one for a repository in use. In one people work in, many small packs may
   pile up until git's upkeep joins them, `core.sharedRepository` is not followed, and a power cut may lose or damage what
   was written just before, as no write waits for the disk.
 
@@ -1204,9 +1206,13 @@ if (repository.resetWorkTreeSync(commit) === null) {
 - A file the index does not list is never changed or deleted, ignored or not. Where one is in the way of a file of the
   tree, the answer is `null`; git would delete it.
 - Line ends, `ident` and encodings are git's, by the attributes and the config.
-- `null`, with nothing changed, for a file whose filter the config has, submodules, a sparse checkout, an index that is split or of version 4, a `post-index-change` hook,
-  `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that is not ASCII); where an
-  object is gone that a partial clone may fetch; where `root` is below the work tree's top; and always on Windows.
+- Of a submodule, only its folder is made, and removed where empty: what it holds is never changed. A file or a link
+  put in its place gives `null`.
+- `null`, with nothing changed, for a file whose filter the config has, submodules under `submodule.recurse` or
+  that become a file, as a folder holding one, a sparse checkout, an index that is split or of version 4, a
+  `post-index-change` hook, `core.ignoreStat`, replaced objects, names that may be one file on disk (on macOS any that
+  is not ASCII); where an object is gone that a partial clone may fetch; where `root` is below the work tree's top; and
+  always on Windows.
 - [`onNull`](#git-why-null) tells which of these it was.
 - An id that is no tree throws a `TypeError`, a locked index an `Error` with the `code` `"EEXIST"`, an object the tree
   names that is gone `GitRepositoryDamagedError`: nothing was changed. A file the system will not write half way throws an

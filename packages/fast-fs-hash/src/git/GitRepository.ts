@@ -64,6 +64,7 @@ import type {
   GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
+  GitWriteObjectsOptions,
 } from "./git-types";
 
 const {
@@ -109,8 +110,8 @@ const {
   gitRefsSync,
   gitResolve,
   gitResolveSync,
-  gitShortId,
-  gitShortIdSync,
+  gitShortIds,
+  gitShortIdsSync,
   gitStatus,
   gitStatusSync,
   gitSearch,
@@ -306,6 +307,12 @@ function revisionsOf(value: string | readonly string[]): readonly string[] {
 
 const GIT_REVISION_REFUSAL = "git: a revision must be a string";
 
+/** The least digits of a short id, 0 for `core.abbrev`'s. */
+function digitsOf(options: GitShortIdOptions | undefined): number {
+  const length = options?.length;
+  return length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
+}
+
 /** An end that makes a path a folder's: `/`, or `.` or `..` as its last part. */
 const FOLDER_END = posixPaths ? /(?:\/|(?:^|\/)\.\.?)$/ : /(?:[\\/]|(?:^|[\\/])\.\.?)$/;
 
@@ -486,6 +493,8 @@ function diffFormat(options: GitDiffOptions | undefined): number {
   }
   return format;
 }
+
+const REPOSITORY_OPTIONS: readonly string[] = ["root", "env", "revalidate", "filters", "onNull"];
 
 const NATIVE_WORK_TREE = 0;
 
@@ -1314,17 +1323,47 @@ export class GitRepository {
    * tells no id, and for other than a full id where it is `null` for the whole; also where the config cannot be read as
    * {@link config} reads it (the system's, not found, counts where neither `length` nor another file's `core.abbrev`
    * tells the digits), or an objects folder cannot be read.
+   * For more than one, {@link shortIds}.
    * @throws TypeError when `revision` is no string.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
    */
   public async shortId(revision: string, options?: GitShortIdOptions): Promise<string | null> {
-    const short = this.#told("shortId", await gitShortId(this.#native, ...this.#shortIdArgs(revision, options)));
-    return short && short.toString("latin1");
+    const short = this.#told("shortId", await gitShortIds(this.#native, ...this.#shortIdArgs(revision, options)));
+    return idsOf(short)?.[0] ?? null;
   }
 
   /** {@link shortId} on the JS thread. */
   public shortIdSync(revision: string, options?: GitShortIdOptions): string | null {
-    const short = this.#told("shortId", gitShortIdSync(this.#native, ...this.#shortIdArgs(revision, options)));
-    return short && short.toString("latin1");
+    const short = this.#told("shortId", gitShortIdsSync(this.#native, ...this.#shortIdArgs(revision, options)));
+    return idsOf(short)?.[0] ?? null;
+  }
+
+  /**
+   * {@link shortId} of each of `revisions`, the repository looked at once for all. Of each, `null` where git names no
+   * object by it or it is no string, `undefined` where only git can tell, as {@link resolve}, or where an objects
+   * folder cannot be read; `null` for the whole where the repository or its config cannot be read.
+   *
+   * @example
+   * ```ts
+   * const short = (await repository.shortIds(commits)) ?? [];
+   * ```
+   * @throws TypeError when `revisions` is no array.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   */
+  public async shortIds(
+    revisions: readonly string[],
+    options?: GitShortIdOptions,
+  ): Promise<(string | null | undefined)[] | null> {
+    const [native, asked] = this.#revisionsArgs(revisions);
+    return idsOf(this.#told("shortIds", await gitShortIds(native, asked, digitsOf(options))));
+  }
+
+  /** {@link shortIds} on the JS thread. */
+  public shortIdsSync(revisions: readonly string[], options?: GitShortIdOptions): (string | null | undefined)[] | null {
+    const [native, asked] = this.#revisionsArgs(revisions);
+    return idsOf(this.#told("shortIds", gitShortIdsSync(native, asked, digitsOf(options))));
   }
 
   /**
@@ -1390,15 +1429,16 @@ export class GitRepository {
    * or tag may name objects of the same call, in any order, or of none: whether they are there is not checked, only its
    * form is, and its bytes are stored as given.
    *
-   * For now it is for a repository the caller has just made, such as a test's fixture. In one people work in, each call
-   * of three new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
+   * For now it is for a repository the caller has just made, such as a test's fixture: say so by `{ fresh: true }`,
+   * which keeps this form once the default is one for a repository in use. In one people work in, each call of three
+   * new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
    * `core.sharedRepository` is not followed; and no write waits for the disk, so that a power cut may lose or damage
    * what was written just before. An object no ref leads to is deleted by git's upkeep after two weeks, as ever.
    *
    * Each file appears whole or not at all: where the process ends half way, git reads all it had, and passes over what
    * is left behind. `null` where git finds no repository or only git can read it: then nothing is written.
    * @throws TypeError, before anything is written, for an object `git hash-object` refuses (a tree out of order, a
-   *  commit without its author), one over 1 GiB, or data that is no `Uint8Array`.
+   *  commit without its author), one over 1 GiB, data that is no `Uint8Array`, or a `fresh` that is no boolean.
    * @throws Error with the system's `code` (`"ENOSPC"`, `"EACCES"`) where a file cannot be written: some of the
    *  objects may be there, and the call may be made again.
    *
@@ -1407,14 +1447,17 @@ export class GitRepository {
    * const [id] = (await repository.writeObjects([{ type: "blob", data: Buffer.from("hello\n") }])) ?? [];
    * ```
    */
-  public async writeObjects(objects: readonly GitNewObject[]): Promise<string[] | null> {
-    const args = this.#newObjectsArgs(objects);
+  public async writeObjects(
+    objects: readonly GitNewObject[],
+    options?: GitWriteObjectsOptions,
+  ): Promise<string[] | null> {
+    const args = this.#newObjectsArgs(objects, options);
     return writtenOf(this.#told("writeObjects", await gitWriteObjects(...args)), args[1].length);
   }
 
   /** {@link writeObjects} on the JS thread. */
-  public writeObjectsSync(objects: readonly GitNewObject[]): string[] | null {
-    const args = this.#newObjectsArgs(objects);
+  public writeObjectsSync(objects: readonly GitNewObject[], options?: GitWriteObjectsOptions): string[] | null {
+    const args = this.#newObjectsArgs(objects, options);
     return writtenOf(this.#told("writeObjects", gitWriteObjectsSync(...args)), args[1].length);
   }
 
@@ -1460,14 +1503,16 @@ export class GitRepository {
    *
    * A file the index does not list, ignored or not, is never changed or deleted, nor is anything outside the work tree
    * or in `.git` but the index: nothing is written through a link. Where such a file is in the way of one of the
-   * tree's, the answer is `null`, though git would delete it.
+   * tree's, the answer is `null`, though git would delete it; so it is of a file or a link put where the index lists a
+   * submodule, in the way or not.
    *
    * `null` is for git to do: nothing was changed. It is the answer for a file to write whose `filter` attribute names
    * one the config has, `core.fileMode` or `core.symlinks` false, `core.sharedRepository`, `core.ignoreStat`,
-   * `index.maxPathLen`, a sparse checkout, a hook `post-index-change`, a submodule, a replaced object, one gone that
-   * a partial clone may fetch, a file marked or in conflict in the index, a split index or one of another version, a
-   * repository inside a folder to write in, and names git refuses or that may be one file on disk (on macOS any name
-   * that is not ASCII); where `root` is below the work tree's top, or not the top the config names; and on Windows.
+   * `index.maxPathLen`, a sparse checkout, a hook `post-index-change`, a submodule, or a folder holding one, that
+   * becomes a file, any under `submodule.recurse`, a replaced object, one gone that a partial clone may fetch, a file
+   * marked or in conflict in the index, a split index or one of another version, a repository inside a folder to
+   * write in, and names git refuses or that may be one file on disk (on macOS any name that is not ASCII); where
+   * `root` is below the work tree's top, or not the top the config names; and on Windows.
    *
    * A file the tree does not have that the system will not delete stays, untracked, and the call goes on, as git's.
    *
@@ -1663,7 +1708,7 @@ export class GitRepository {
 
   /**
    * The refs of {@link refList} whose commit is in the history of `revision`, as `git for-each-ref --merged` lists
-   * them. `null` as {@link mergeBases}, and where a listed ref's commit is missing.
+   * them: a ref whose commit is missing is left out. `null` as {@link mergeBases}.
    * @throws TypeError when `revision` or `prefix` is no string.
    * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
    *  {@link GitRepositoryDamagedError} lists).
@@ -1837,12 +1882,19 @@ export class GitRepository {
   }
 
   #shortIdArgs(revision: string, options: GitShortIdOptions | undefined): NativeGitShortIdArgs {
-    const length = options?.length;
-    const digits = length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
-    return [revision, digits];
+    if (typeof revision !== "string") {
+      throw new TypeError(GIT_REVISION_REFUSAL);
+    }
+    return [revision, digitsOf(options)];
   }
 
-  #newObjectsArgs(objects: readonly GitNewObject[]): NativeGitWriteObjects {
+  #newObjectsArgs(
+    objects: readonly GitNewObject[],
+    options: GitWriteObjectsOptions | undefined,
+  ): NativeGitWriteObjects {
+    if (typeof (options?.fresh ?? false) !== "boolean") {
+      throw new TypeError("writeObjects: fresh must be a boolean");
+    }
     const types: number[] = [];
     const bodies: Uint8Array[] = [];
     for (const { type, data } of objects) {

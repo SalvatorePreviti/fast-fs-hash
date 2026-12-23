@@ -131,6 +131,7 @@ export type {
   GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
+  GitWriteObjectsOptions,
 } from "./git/git-types";
 export { GitRepository, GitRepositoryDamagedError } from "./git/GitRepository";
 export type { WatchSnapshotOptions } from "./watch/Watcher";

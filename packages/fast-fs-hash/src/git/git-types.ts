@@ -491,7 +491,7 @@ export interface GitDiffRecords {
   readonly text: Buffer | null;
 }
 
-/** Options for {@link GitRepository.shortId}. */
+/** Options for {@link GitRepository.shortId} and {@link GitRepository.shortIds}. */
 export interface GitShortIdOptions {
   /** The least digits to give, as `--short=<length>`: 4 at least. Default `core.abbrev`'s. */
   length?: number | undefined;
@@ -513,6 +513,14 @@ export interface GitNewObject {
   /** As git stores it, its header left out: of a tree, for each entry its mode, a space, its name, a NUL and the bytes
    *  of its id. At most 1 GiB. */
   readonly data: Uint8Array;
+}
+
+/** For {@link GitRepository.writeObjects}. */
+export interface GitWriteObjectsOptions {
+  /** `true`: the repository is one the caller has just made, such as a test's fixture, so written the quickest way:
+   *  three new objects or more as a pack, no wait for the disk, `core.sharedRepository` not followed. Left out, it is
+   *  written the same for now; a later release writes there as git does in a repository people work in. */
+  readonly fresh?: boolean | undefined;
 }
 
 /** For {@link GitRepository.mergeTree}. */
