@@ -64,9 +64,11 @@ function apart(path: string, name: string): LockFile {
   return new LockFile(join(ROOT, name));
 }
 
-function child(args: object, stdin: "ignore" | "pipe" = "ignore"): ChildProcess {
-  const process = fork(HELPER, [JSON.stringify(args)], { stdio: [stdin, "inherit", "inherit", "ipc"] });
+/** Its fifth descriptor is a pipe we hold until the test ends, which Node would close with the child were it stdin. */
+function child(args: object): ChildProcess {
+  const process = fork(HELPER, [JSON.stringify(args)], { stdio: ["ignore", "inherit", "inherit", "ipc", "pipe"] });
   onTestFinished(async () => {
+    process.stdio[4]?.destroy();
     if (process.exitCode === null && process.signalCode === null) {
       process.kill("SIGKILL");
       await once(process, "exit");
@@ -100,7 +102,8 @@ function look(key: LockKey): string[] {
   });
 }
 
-/** What a call that ends without the lock throws, as [code, state, message, cause]; empty when it throws nothing. */
+/** What a call that ends without the lock throws, as [code, state, message, cause], the last left out where the error
+ *  has none; empty when it throws nothing. */
 async function refusal(call: () => unknown): Promise<unknown[]> {
   try {
     await call();
@@ -109,7 +112,7 @@ async function refusal(call: () => unknown): Promise<unknown[]> {
     if (!(error instanceof FileLockError)) {
       throw error;
     }
-    return [error.code, error.state, error.message, error.cause];
+    return [error.code, error.state, error.message, ...("cause" in error ? [error.cause] : [])];
   }
 }
 
@@ -270,15 +273,14 @@ describe.skipIf(NONE)("LockFile", () => {
 
     it("ends when that process is killed, though a child it started lives on", async () => {
       const key = newKey();
-      const holder = child({ mode: "lock-file-parent", path: PATH, key }, "pipe");
+      const holder = child({ mode: "lock-file-parent", path: PATH, key });
       const started = Number(await message(holder));
       const pids: (number | null)[] = [];
       const wait = locks.lock(key, { onWait: (pid) => pids.push(pid) });
       holder.kill("SIGKILL");
       const lock = await wait;
       expect([lock.state, pids]).toEqual(["held", [holder.pid]]);
-      expect(process.kill(started, 0)).toBe(true); // its stdin is ours: it ends with it
-      holder.stdin?.destroy();
+      expect(process.kill(started, 0)).toBe(true); // it ends with our pipe
       lock.release();
     });
   });
@@ -470,7 +472,6 @@ describe.skipIf(NONE)("LockFile", () => {
         "ETIMEDOUT",
         "busy",
         `cannot lock '${key}': another still has it after 70 ms`,
-        undefined,
       ]);
       expect(performance.now() - started).toBeGreaterThanOrEqual(70);
       held.release();
@@ -482,7 +483,6 @@ describe.skipIf(NONE)("LockFile", () => {
         "EDEADLK",
         "busy",
         `cannot lock '${key}': this thread has it already`,
-        undefined,
       ]);
       expect((await refusal(() => locks.lockSync(key, { timeoutMs: 0 })))[0]).toBe("EDEADLK");
       expect([own.state, waits]).toEqual(["held", 0]);
@@ -502,6 +502,36 @@ describe.skipIf(NONE)("LockFile", () => {
       expect(locks.lockSync(key, { timeoutMs: 1000, onWait: () => ++waits, orState }).state).toBe("busy");
       expect([linked.state, waits]).toEqual(["held", 0]);
       linked.release();
+    });
+
+    it("is busy after its wait, though this thread's own earlier wait gets the lock as it ends", async () => {
+      const key = newKey();
+      const held = other.tryLock(key, { shared: true });
+      const thread = worker({ hold: newKey(), wait: key, until: PATH });
+      expect(await message(thread)).toBe("held");
+      const earlier = locks.lock(key, { shared: true }); // behind the thread's, which gives up once we block
+      const told = new LockFile(PATH, { tellWaits: true });
+      expect((await refusal(() => told.lockSync(key, { timeoutMs: 100 })))[0]).toBe("ETIMEDOUT");
+      await thread.terminate();
+      (await earlier).release();
+      held.release();
+      expect(look(key)).toEqual(FREE);
+    });
+
+    it("ends at once where its wait goes to a file its own thread has the lock in", async () => {
+      const link = join(ROOT, "own");
+      symlinkSync(join(ROOT, "own from"), link);
+      symlinkSync(join(ROOT, "own to"), `${link} new`);
+      const [from, to] = [join(ROOT, "own from", "locks"), join(ROOT, "own to", "locks")];
+      new LockFile(from).tryLock("a").release(); // makes its folder too
+      linkSync(from, `${from} apart`);
+      const own = new LockFile(to).tryLock("a");
+      const at = join(link, "locks");
+      const thread = worker({ path: `${from} apart`, hold: "a", until: at, renames: [`${link} new`, link] });
+      expect(await message(thread)).toBe("held");
+      expect((await refusal(() => new LockFile(at, { tellWaits: true }).lockSync("a")))[0]).toBe("EDEADLK");
+      expect(own.state).toBe("held");
+      own.release();
     });
 
     it("leaves nothing when its code is cut and the thread lives on: no wait, nor a lock granted meanwhile", async () => {
@@ -695,19 +725,17 @@ describe.skipIf(NONE)("LockFile", () => {
       const [key, path] = [newKey(), join(ROOT, "held elsewhere")];
       const file = new LockFile(path);
       expect([file.holder(key), existsSync(path)]).toEqual([null, false]);
-      const holder = child({ mode: "lock-file-parent", path, key }, "pipe");
+      const holder = child({ mode: "lock-file-parent", path, key });
       await message(holder);
       expect([file.holder(key), file.holder(newKey())]).toEqual([holder.pid, null]);
       renameSync(path, `${path} old`);
       writeFileSync(path, "");
-      const next = child({ mode: "lock-file-parent", path, key }, "pipe");
+      const next = child({ mode: "lock-file-parent", path, key });
       await message(next);
       expect(file.holder(key)).toBe(next.pid);
       next.kill("SIGKILL");
       (await file.lock(key)).release();
       expect(file.holder(key)).toBe(null);
-      holder.stdin?.destroy();
-      next.stdin?.destroy();
     });
 
     it("tells this process's own, by whichever thread, LockFile or file name it has the lock", async () => {
@@ -725,8 +753,11 @@ describe.skipIf(NONE)("LockFile", () => {
       const path = join(ROOT, "held and lost");
       const mine = new LockFile(path);
       const held = mine.tryLock(key);
+      const theirs = apart(path, "held and lost apart").tryLock(its);
       rmSync(path);
-      expect([mine.holder(key), existsSync(path)]).toEqual([process.pid, false]);
+      expect([mine.holder(key), mine.holder(its), existsSync(path)]).toEqual([process.pid, process.pid, false]);
+      expect(new LockFile(path).holder(its)).toBe(process.pid); // the path's file, by any LockFile of this process
+      theirs.release();
       held.release();
       expect(new LockFile(ROOT).holder(key)).toBe(null); // no lock file can be there
     });
@@ -871,7 +902,7 @@ describe.skipIf(NONE)("LockFile", () => {
       const told = new LockFile(at, { tellWaits: true });
       told.tryLock("a").release();
       linkSync(at, `${at} apart`);
-      expect(await message(worker({ path: `${at} apart`, hold: "a", removes: at }))).toBe("held");
+      expect(await message(worker({ path: `${at} apart`, hold: "a", until: at, removes: at }))).toBe("held");
       const lock = await call(told);
       const theirs = apart(at, `told ${how} new`);
       expect([lock.state, theirs.tryLock("a").state, theirs.waits(process.pid)]).toEqual(["held", "busy", false]);
@@ -927,14 +958,23 @@ describe.skipIf(NONE)("LockFile", () => {
       const old = here?.tryLock("a");
       const taken = there?.tryLock("a");
       const waits = [mine.lock("a"), ...[mine, ...others].map((each) => each.lock("a", { timeoutMs: 40, orState }))];
+      const told = new LockFile(mine.path, { tellWaits: true }).lock("a");
+      const waiting = (): (boolean | undefined)[] => [here, there].map((file) => file?.waits(process.pid));
+      expect(waiting()).toEqual([true, false]);
       lead("there");
       old?.release();
+      while (!there?.waits(process.pid)) {
+        await nap(1); // the wait moves on another thread, and tells nobody
+      }
+      expect(waiting()).toEqual([false, true]);
       const ended = (await Promise.all(waits.slice(1))).map((each) => each.state);
       expect([...ended, mine.tryLock("a").state]).toEqual(Array(5).fill("busy"));
       taken?.release();
       const lock = await waits[0];
       expect([lock?.state, there?.tryLock("a").state]).toEqual(["held", "busy"]);
       lock?.release();
+      (await told).release();
+      expect(waiting()).toEqual([false, false]);
     });
   });
 

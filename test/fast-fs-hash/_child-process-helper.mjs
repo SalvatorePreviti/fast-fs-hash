@@ -96,11 +96,11 @@ if (args.mode === "lock-file") {
   process.send({ state: lock.state });
 }
 
-// Holds the lock `key` and sends the pid of a child that lives as long as the stdin it shares with us.
+// Holds the lock `key` and sends the pid of a child that lives as long as the pipe its maker gave us as descriptor 4.
 if (args.mode === "lock-file-parent") {
   const childProcess = await import("node:child_process");
   const lock = new LockFile(args.path).tryLock(args.key);
-  const started = childProcess.spawn("cat", { stdio: ["inherit", "ignore", "ignore"] });
+  const started = childProcess.spawn("cat", { stdio: [4, "ignore", "ignore"] });
   if (lock.state === "held") {
     process.send(started.pid);
   }

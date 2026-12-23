@@ -111,27 +111,33 @@ if (!isMainThread && parentPort && workerData) {
     parentPort.postMessage((await external()) - before);
     setTimeout(() => {}, 2147483647);
   } else if (workerData.mode === "lock-file") {
-    // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated. With `removes`, a lock file:
-    // deletes it once this process is told to wait in it, and only then frees `hold`.
+    // Holds the lock `hold` and waits for `wait`, or blocks for `block`; until terminated. With `until`, a lock file:
+    // once this process is told to wait in it, removes `removes` or renames `renames`, and only then gives up both.
     const { LockFile } = await import("fast-fs-hash");
-    const { path: file, hold, wait, block, maxHeldMs, removes } = workerData;
-    const locks = new LockFile(file, { tellWaits: true });
+    const { path: file, hold, wait, block, maxHeldMs, until, removes, renames } = workerData;
+    const locks = new LockFile(file, { tellWaits: until === undefined });
     if (block) {
       locks.lockSync(block, { onWait: () => parentPort.postMessage("blocking") });
     }
     const lock = locks.tryLock(hold, { maxHeldMs });
+    const abort = new AbortController();
     if (wait) {
-      void locks.lock(wait);
+      void locks.lock(wait, { signal: abort.signal, orState: true });
     }
     parentPort.postMessage(lock.state);
-    if (removes) {
+    if (until) {
       const fs = await import("node:fs");
-      const its = new LockFile(removes);
+      const its = new LockFile(until);
       while (!its.waits(process.pid)) {
         // real wait: a wait tells nobody that it began
         await new Promise((done) => setTimeout(done, 1));
       }
-      fs.rmSync(removes);
+      if (removes) {
+        fs.rmSync(removes);
+      } else if (renames) {
+        fs.renameSync(...renames);
+      }
+      abort.abort();
       lock.release();
     }
     setTimeout(() => {}, 2147483647);

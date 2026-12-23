@@ -5,6 +5,7 @@
  */
 
 import { realpathSync, statSync } from "node:fs";
+import { constants } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { getSystemErrorMap } from "node:util";
 
@@ -34,6 +35,9 @@ export type LockKey = string | { readonly path: string };
 
 /** The longest a timer waits: a longer one would fire at once. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** What fileLockBlock answers for a lock its own thread has. */
+const OWN = -constants.errno.EDEADLK;
 
 const nothing = (): void => {};
 
@@ -102,7 +106,10 @@ export class FileLockError extends Error {
 
   /** @internal */
   public constructor(key: LockKey, why: string, code: string, state: "busy" | "unavailable", cause?: unknown) {
-    super(`cannot lock '${typeof key === "object" ? key.path : key}': ${why}`, { cause });
+    super(
+      `cannot lock '${typeof key === "object" ? key.path : key}': ${why}`,
+      cause === undefined ? undefined : { cause },
+    );
     this.name = "FileLockError";
     this.code = code;
     this.state = state;
@@ -213,9 +220,9 @@ export class LockFile {
 
   /**
    * The pid of a process that has the lock now, one of them when it is shared: this process's own when any thread or
-   * `LockFile` of it has it. `null` when it is free, when the lock file cannot be opened, or for a `{ path }`
-   * whose folder is missing or closed. It takes nothing, so nobody finds the lock busy for it, and makes no file. It
-   * may be another's by the time you read it.
+   * `LockFile` of it has it. `null` when it is free, when the lock file cannot be opened (one deleted since this
+   * process opened it is still asked), or for a `{ path }` whose folder is missing or closed. It takes nothing, so
+   * nobody finds the lock busy for it, and makes no file. It may be another's by the time you read it.
    *
    * The pid is of the process that took the lock. A child given its open lock file (by `stdio`, or forked with no exec)
    * keeps the lock when that process ends, and the pid told stays the first one's. A holder in a container is told by
@@ -267,12 +274,14 @@ export class LockFile {
       return this.#answer(key, result, options);
     }
     const timeoutMs = options?.timeoutMs;
-    if (timeoutMs !== 0 && !this.#isOwn(name)) {
+    let own = fileLockHolder(this.#path, name, false) < 0;
+    if (!own && timeoutMs !== 0) {
       options?.onWait?.(this.#holder(name));
       const ms = timeoutMs !== undefined && isLimit(timeoutMs) ? timeoutMs : -1;
       result = fileLockBlock(this.#path, name, options?.shared === true, ms, nothing, this.#mark);
+      own = result === OWN; // taken by onWait, or had in the file the wait went to
     }
-    return this.#answer(key, result, options, result === 0 && this.#isOwn(name)); // onWait may have taken it
+    return this.#answer(key, own ? 0 : result, options, own);
   }
 
   /**
@@ -373,11 +382,6 @@ export class LockFile {
 
   #take(name: string | NodeJS.ErrnoException, options: FileLockOptions | undefined): number | NodeJS.ErrnoException {
     return typeof name === "object" ? name : fileLockTake(this.#path, name, options?.shared === true);
-  }
-
-  /** Whether this very thread has it. */
-  #isOwn(name: string): boolean {
-    return fileLockHolder(this.#path, name, false) < 0;
   }
 
   #holder(name: string, anew = false): number | null {

@@ -862,6 +862,7 @@ export interface BindingExportNative {
   /**
    * As fileLockWait, blocking `ms` at most (under 0: no limit). `nothing`, called now and then, does nothing: a call
    * that fails tells that this code was cut (a worker ended, a vm's timeout), and then nothing is held.
+   * `-EDEADLK` at once for a lock this thread has itself.
    */
   fileLockBlock(
     this: void,

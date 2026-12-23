@@ -186,9 +186,9 @@ namespace fast_fs_hash {
       }
     }
 
-    /** As wait, blocking the thread of `env` `ms` at most (under 0: no limit); 0 at once for a lock it has itself,
-     * which nobody could free. `goesOn`, asked each BLOCK_SLICE without the mutex: false when JavaScript was cut (a
-     * worker ended, a vm's timeout), and then nothing is waited for nor held. */
+    /** As wait, blocking the thread of `env` `ms` at most (under 0: no limit); -EDEADLK at once for a lock it has
+     * itself, which nobody could free. `goesOn`, asked each BLOCK_SLICE without the mutex: false when JavaScript was
+     * cut (a worker ended, a vm's timeout), and then nothing is waited for nor held. */
     template <typename GoesOn>
     static int64_t block(
       uint32_t path, uint64_t slot, bool shared, AddonData * env, double ms, int64_t mark, GoesOn && goesOn
@@ -237,7 +237,7 @@ namespace fast_fs_hash {
       const std::scoped_lock guard(self.mutex_);
       const Path & p = *self.paths_[path];
       if (anew && (p.file == nullptr || !self.named_(path, *p.file))) {
-        self.open_(path, false);  // where it cannot be, one open before still tells of this process's own locks
+        self.open_(path, false);  // where it cannot be, one open before is still asked
       }
       if (p.file == nullptr) {
         return 0;
@@ -401,12 +401,13 @@ namespace fast_fs_hash {
     }
 
     /** Queues `waiter` in `f`, where it begins or moves to. One that blocks its thread goes before that thread's own
-     *  promises, which would never free the lock meanwhile, and is settled with 0 where the thread has it already. */
+     *  promises, which would never free the lock meanwhile, and is settled with -EDEADLK, no code of libuv's, where the
+     *  thread has it already. */
     void enqueue_(File & f, uint64_t slot, FileLockWaiter * waiter) {
       if (!waiter->blocks()) {
         f.entries[slot].queue.push_back(waiter);
       } else if (this->isOwn_(f, slot, waiter->owner)) {
-        waiter->settle(0);
+        waiter->settle(-EDEADLK);
         return;
       } else {
         auto & queue = f.entries[slot].queue;
