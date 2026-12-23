@@ -246,6 +246,10 @@ export type GitUntrackedMode = "all" | "normal" | "no";
  *  untracked files, or all but another commit checked out. */
 export type GitIgnoreSubmodules = "none" | "untracked" | "dirty";
 
+/** What {@link GitRepository.diff} passes over in a submodule: as {@link GitIgnoreSubmodules}, or `"all"`, any change of
+ *  one, added and deleted too, but where the index or a revision has a file made a submodule or the reverse. */
+export type GitDiffIgnoreSubmodules = GitIgnoreSubmodules | "all";
+
 /** Options for {@link GitRepository.changes}. */
 export interface GitChangesOptions {
   /** Default `"normal"`, git's own: `status.showUntrackedFiles` changes nothing but by a value git refuses. */
@@ -341,6 +345,9 @@ export interface GitWorktree {
  *    user's config has git show a patch changes nothing in it. */
 export type GitDiffFormat = "raw" | "name-only" | "name-status" | "numstat" | "raw-numstat" | "hunks" | "patch";
 
+/** How {@link GitRepository.diff} finds the lines that changed, as git's `--diff-algorithm`. */
+export type GitDiffAlgorithm = "myers" | "minimal" | "patience" | "histogram";
+
 /** Options for {@link GitRepository.diff}. */
 export interface GitDiffOptions {
   /** The old side: a revision, a commit's, a tag's or a tree's, or `{ index: true }`: the index against the work tree,
@@ -371,6 +378,10 @@ export interface GitDiffOptions {
   /** `-U<n>`, for `"patch"` and {@link GitRepository.diffRecords} alone: how many unchanged lines are shown before and
    *  after each change, a fraction cut off; `Infinity`, the whole file, below 0, none. Default 3. */
   context?: number | undefined;
+  /** `--diff-algorithm`: how the lines are paired, for the formats that count or show them and
+   *  {@link GitRepository.diffRecords}, over `diff.algorithm` and over the `diff.<driver>.algorithm` of a file's own.
+   *  Default: as those say, `"myers"` where none does. */
+  algorithm?: GitDiffAlgorithm | undefined;
   /** `--binary`, for `"patch"` alone: a binary file's change with its data, which `git apply` and `git apply -R` take
    *  back; it is not byte for byte git's, see {@link GitRepository.diff}. Default `false`: one line tells it. */
   binary?: boolean | undefined;
@@ -381,6 +392,8 @@ export interface GitDiffOptions {
   srcPrefix?: string | undefined;
   /** `--dst-prefix`: the new side's, as `srcPrefix`. Default `"b/"`. */
   dstPrefix?: string | undefined;
+  /** `--ignore-submodules`, whatever the config says. Default `"untracked"`, git's own. */
+  ignoreSubmodules?: GitDiffIgnoreSubmodules | undefined;
   /** `--diff-filter`: the status letters to list (`"AM"`) or, in lower case, to leave out (`"d"`), of those listed
    *  where both are given, as git 2.36 and later. With a `*`, every change when one of them is there, else nothing.
    *  Default every change. */
@@ -407,6 +420,12 @@ export interface GitDiffRecordsOptions extends Omit<GitDiffOptions, "format" | "
   text?: boolean | undefined;
   /** Tell which lines were moved, in each hunk's `moved`. Default `false`. */
   moved?: boolean | undefined;
+  /** With `untracked`, those files as `git status -uall` lists them, not as `git add --intent-to-add` would have them:
+   *  each is a change of its own, no renamed file's new side, and beside the deletion or the rename of a tracked file
+   *  whose name it has; one the user may not read is told ({@link GitDiffFile.unread}), where the answer is else
+   *  `null`; and a repository is no file but a name in {@link GitDiffRecords.nested}, one with no commit too. The text
+   *  has no part for either. Default `false`. */
+  untrackedApart?: boolean | undefined;
 }
 
 /** Lines of both sides, numbered from 1. A side with a count of 0 has none: its start is the line before them, 0 at the
@@ -473,6 +492,13 @@ export interface GitDiffFile {
   readonly newMode: number;
   /** Git shows no lines of a side, taking it for binary. With a `T`, the other side may have a hunk. */
   readonly binary: boolean;
+  /** The index does not hold the new side, which `untracked` asked for: git status' `?`, not its `A`. A renamed
+   *  file's too, unless {@link GitDiffRecordsOptions.untrackedApart}. */
+  readonly untracked: boolean;
+  /** The user may not read this untracked file: `hunks` is empty for that, not for an empty file, and in a folder the
+   *  user may not enter `newMode` is a plain file's, `0o100644`, whatever it is. With
+   *  {@link GitDiffRecordsOptions.untrackedApart} alone, and never on Windows, where the answer is `null`. */
+  readonly unread: boolean;
   /** None where no line changed (the mode or the name alone, an empty file), for a binary file or an unmerged one.
    *  With a `T`, the old file's, deleted, then the new one's, added. */
   readonly hunks: readonly GitDiffHunk[];
@@ -487,6 +513,10 @@ export interface GitDiffFile {
 export interface GitDiffRecords {
   /** In the patch's order. */
   readonly files: readonly GitDiffFile[];
+  /** The untracked repositories, whose files are not this one's: names as {@link GitRepository.untracked} gives them,
+   *  each ending in `/`, whatever `filter` lists. Empty without {@link GitDiffRecordsOptions.untrackedApart}: each is
+   *  then an added submodule in `files`. */
+  readonly nested: readonly string[];
   /** The patch; `null`: not asked for, or a hunk's heading is `null`. */
   readonly text: Buffer | null;
 }
