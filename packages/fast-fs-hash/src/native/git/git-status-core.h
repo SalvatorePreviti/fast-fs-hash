@@ -832,6 +832,14 @@ namespace fast_fs_hash {
     }
 #endif
 
+    /** Whether the file of `entry` may have changed with its stat kept, as it changed no sooner than the index did. */
+    bool racy(const GitIndexEntry & entry) const noexcept {
+      const uint32_t sec = entry.field(2);
+      return this->settings_.config.useNanosec
+        ? this->indexSec_ < sec || (this->indexSec_ == sec && this->indexNsec_ <= entry.field(3))
+        : this->indexSec_ <= sec;
+    }
+
     /** `entry`, no submodule's, against the file `path`: GIT_STATUS_CLEAN, _MODIFIED, _RETYPED, _ADDED
      *  (git add --intent-to-add), _DELETED, _NESTED, _DENIED, or _UNKNOWN where only git can tell, or it moves at each
      *  of READS_MAX reads. `found`: git_status_lstat_'s. */
@@ -1141,12 +1149,8 @@ namespace fast_fs_hash {
         seen.moves = seen.moves ||
           (!config.checkStatMinimal &&
            (entry.field(3) != st.mtimeNsec || (config.trustCtime && entry.field(1) != st.ctimeNsec)));
-        seen.racy = !seen.moves &&
-          (this->indexSec_ < entry.field(2) ||
-           (this->indexSec_ == entry.field(2) && this->indexNsec_ <= entry.field(3)));
-        return seen;
       }
-      seen.racy = !seen.moves && this->indexSec_ <= entry.field(2);
+      seen.racy = !seen.moves && this->racy(entry);
       return seen;
     }
 

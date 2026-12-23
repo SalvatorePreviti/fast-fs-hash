@@ -254,14 +254,19 @@ namespace fast_fs_hash {
     /** Whether it holds a folder as one entry. */
     bool sparse() const noexcept { return this->sparse_; }
 
-    /** Whether it is one file of version 2, with no extension but those git makes anew and the untracked cache: nothing
-     *  is lost to one that writes its entries and git_append_untracked_ of untracked(). */
-    bool plain() const noexcept { return this->beyond_.empty(); }
+    /** Whether it may hold folders as entries, as git's of a sparse checkout told it (the extension `sdir`). */
+    bool cone() const noexcept { return this->cone_; }
 
-    /** What keeps it from being plain(), the first: "version 4", "split", "sparse" or "extension XYZW". */
-    const std::string & beyond() const noexcept { return this->beyond_; }
+    /** The version of its own file, 2 to 4; 0: there is none. */
+    uint32_t version() const noexcept { return this->version_; }
 
-    /** The untracked cache (gitformat-index(5)) of a file not split; empty: none. */
+    /** Whether it has the file `name`, at any stage. */
+    bool lists(std::string_view name) const noexcept {
+      const Entry * const at = this->first_(name);
+      return at != nullptr && at->mode != GIT_MODE_FOLDER;
+    }
+
+    /** The untracked cache (gitformat-index(5)); empty: none. */
     std::string_view untracked() const noexcept { return this->untracked_; }
 
     /** Puts in place of each folder held as one entry that `wants(name)`, `/` at its end, what `keep` takes of its
@@ -445,9 +450,7 @@ namespace fast_fs_hash {
       const uint8_t * const end = at + map.size() - this->oidSize_;
       const uint32_t version = git_load32_(at + 4);
       const uint32_t count = git_load32_(at + 8);
-      if (version != 2 && this->plain()) {
-        this->beyond_ = "version " + std::to_string(version);
-      }
+      this->version_ = link != nullptr ? version : this->version_;
       at += 12;
       const size_t fixed = 40 + this->oidSize_ + 2;  // stat data, the object id, the flags
       if (version < 2 || version > 4) {
@@ -530,11 +533,7 @@ namespace fast_fs_hash {
         if (size > static_cast<size_t>(end - at)) [[unlikely]] {
           return false;
         }
-        if (
-          id != "TREE" && id != "REUC" && id != "EOIE" && id != "IEOT" && id != "FSMN" && id != "UNTR" && this->plain()
-        ) {
-          this->beyond_ = id == "link" ? "split" : id == "sdir" ? "sparse" : "extension " + std::string(id);
-        }
+        this->cone_ = this->cone_ || id == "sdir";
         if (id == "link" && link != nullptr) {
           GitIndexReader reader(at, size);
           uint64_t left = size;
@@ -580,7 +579,8 @@ namespace fast_fs_hash {
     template <bool Whole, typename Keep>
     void copy_(const GitIndexTable & kept, const Keep & keep) {
       this->sparse_ = kept.sparse_;
-      this->beyond_ = kept.beyond_;
+      this->cone_ = kept.cone_;
+      this->version_ = kept.version_;
       this->untracked_ = kept.untracked_;
       this->held_ = kept.held_;
       this->keptBytes_ = kept.blockBytes_;
@@ -773,7 +773,8 @@ namespace fast_fs_hash {
     std::shared_ptr<const GitIndexFile> file_;
     GitIndexBytes sharedMap_;
     bool sparse_ = false;
-    std::string beyond_;
+    bool cone_ = false;
+    uint32_t version_ = 0;
     std::string_view untracked_;  // in file_'s bytes
     bool refused_ = false;  // of a version or an extension git must know: not damage
     size_t held_ = 0;
