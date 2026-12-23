@@ -64,6 +64,7 @@ import type {
   GitUntrackedMode,
   GitUntrackedOptions,
   GitWorktree,
+  GitWriteObjectsOptions,
 } from "./git-types";
 
 const {
@@ -1387,15 +1388,16 @@ export class GitRepository {
    * or tag may name objects of the same call, in any order, or of none: whether they are there is not checked, only its
    * form is, and its bytes are stored as given.
    *
-   * For now it is for a repository the caller has just made, such as a test's fixture. In one people work in, each call
-   * of three new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
+   * For now it is for a repository the caller has just made, such as a test's fixture: say so by `{ fresh: true }`,
+   * which keeps this form once the default is one for a repository in use. In one people work in, each call of three new
+   * objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
    * `core.sharedRepository` is not followed; and no write waits for the disk, so that a power cut may lose or damage
    * what was written just before. An object no ref leads to is deleted by git's upkeep after two weeks, as ever.
    *
    * Each file appears whole or not at all: where the process ends half way, git reads all it had, and passes over what
    * is left behind. `null` where git finds no repository or only git can read it: then nothing is written.
    * @throws TypeError, before anything is written, for an object `git hash-object` refuses (a tree out of order, a
-   *  commit without its author), one over 1 GiB, or data that is no `Uint8Array`.
+   *  commit without its author), one over 1 GiB, data that is no `Uint8Array`, or a `fresh` that is no boolean.
    * @throws Error with the system's `code` (`"ENOSPC"`, `"EACCES"`) where a file cannot be written: some of the
    *  objects may be there, and the call may be made again.
    *
@@ -1404,14 +1406,17 @@ export class GitRepository {
    * const [id] = (await repository.writeObjects([{ type: "blob", data: Buffer.from("hello\n") }])) ?? [];
    * ```
    */
-  public async writeObjects(objects: readonly GitNewObject[]): Promise<string[] | null> {
-    const args = this.#newObjectsArgs(objects);
+  public async writeObjects(
+    objects: readonly GitNewObject[],
+    options?: GitWriteObjectsOptions,
+  ): Promise<string[] | null> {
+    const args = this.#newObjectsArgs(objects, options);
     return writtenOf(this.#told("writeObjects", await gitWriteObjects(...args)), args[1].length);
   }
 
   /** {@link writeObjects} on the JS thread. */
-  public writeObjectsSync(objects: readonly GitNewObject[]): string[] | null {
-    const args = this.#newObjectsArgs(objects);
+  public writeObjectsSync(objects: readonly GitNewObject[], options?: GitWriteObjectsOptions): string[] | null {
+    const args = this.#newObjectsArgs(objects, options);
     return writtenOf(this.#told("writeObjects", gitWriteObjectsSync(...args)), args[1].length);
   }
 
@@ -1839,7 +1844,13 @@ export class GitRepository {
     return [revision, digits];
   }
 
-  #newObjectsArgs(objects: readonly GitNewObject[]): NativeGitWriteObjects {
+  #newObjectsArgs(
+    objects: readonly GitNewObject[],
+    options: GitWriteObjectsOptions | undefined,
+  ): NativeGitWriteObjects {
+    if (typeof (options?.fresh ?? false) !== "boolean") {
+      throw new TypeError("writeObjects: fresh must be a boolean");
+    }
     const types: number[] = [];
     const bodies: Uint8Array[] = [];
     for (const { type, data } of objects) {

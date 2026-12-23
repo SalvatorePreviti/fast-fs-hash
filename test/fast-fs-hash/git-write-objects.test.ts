@@ -18,6 +18,9 @@ const HELPER = join(import.meta.dirname, "_child-process-helper.mjs");
 const isWindows = process.platform === "win32";
 const PERSON = "A U Thor <a@example.com> 1700000000 +0130";
 
+/** Written as into a repository just made: three objects or more as a pack. */
+const FRESH = { fresh: true };
+
 const blob = (text: string): GitNewObject => ({ type: "blob", data: Buffer.from(text) });
 
 describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
@@ -99,7 +102,7 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
     const ids = objects.map(idOf);
     expect(repository.readSync(ids)).toEqual(ids.map(() => null));
 
-    expect(repository.writeObjectsSync([...objects, objects[0]!])).toEqual([...ids, ids[0]]);
+    expect(repository.writeObjectsSync([...objects, objects[0]!], FRESH)).toEqual([...ids, ids[0]]);
 
     expect(filesOf("")).toEqual([expect.stringMatching(/^pack-[0-9a-f]+\.idx$/), expect.stringMatching(/\.pack$/)]);
     expect(repository.readSync(ids)).toEqual(objects.map((object, i) => ({ ...object, id: ids[i] })));
@@ -108,7 +111,7 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
     runGit(root, ["update-ref", "refs/tags/v", ids[0]!]);
     runGit(root, ["repack", "-a", "-d", "-q"]);
     expectRead(objects);
-    expect(await repository.writeObjects([])).toEqual([]);
+    expect(await repository.writeObjects([], FRESH)).toEqual([]);
   });
 
   it("writes each alone as a loose file, one there already made young and not written again", async () => {
@@ -133,7 +136,7 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
 
   it("indexes a pack of a thousand objects as git does", () => {
     const objects = Array.from({ length: 1000 }, (_unused, i) => blob(`${i}\n`.repeat(i)));
-    repository.writeObjectsSync(objects);
+    repository.writeObjectsSync(objects, FRESH);
     expect(filesOf("").length).toBe(2);
     expectRead(objects);
     expect(fsck()).toBe("");
@@ -209,6 +212,16 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
     expect(filesOf("")).toEqual([]);
   });
 
+  it("refuses a fresh that is no boolean, nothing written", async () => {
+    const untyped = JSON.parse('{ "fresh": "yes" }');
+    expect(() => repository.writeObjectsSync([blob("fine")], untyped)).toThrow(TypeError);
+    await expect(repository.writeObjects([blob("fine")], untyped)).rejects.toThrow(
+      "writeObjects: fresh must be a boolean",
+    );
+    expect(filesOf("")).toEqual([]);
+    expect(repository.writeObjectsSync([blob("fine")], { fresh: undefined })).toEqual([idOf(blob("fine"))]);
+  });
+
   it("takes names that only look like those", () => {
     const id = "2".repeat(width);
     const names = [
@@ -258,7 +271,7 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
     const objects = Array.from({ length: 7 }, (_unused, i) => ({ type: "blob" as const, data: randomBytes(600 + i) }));
     binding.gitLimitsForTests(limits);
     try {
-      repository.writeObjectsSync(objects);
+      repository.writeObjectsSync(objects, FRESH);
     } finally {
       binding.gitLimitsForTests(shipped);
     }
@@ -291,19 +304,19 @@ describe.each(BOTH_FORMATS)("GitRepository.writeObjects in %s", (_, init) => {
     const pack = join(root, ".git", "objects", "pack");
     chmodSync(pack, 0o555);
     try {
-      expect(() => repository.writeObjectsSync(everyKind())).toThrow(
+      expect(() => repository.writeObjectsSync(everyKind(), FRESH)).toThrow(
         expect.objectContaining({ code: "EACCES", message: expect.stringContaining(pack) }),
       );
     } finally {
       chmodSync(pack, 0o755);
     }
     expect(filesOf("")).toEqual([]);
-    expect(repository.writeObjectsSync(everyKind())).toHaveLength(8);
+    expect(repository.writeObjectsSync(everyKind(), FRESH)).toHaveLength(8);
   });
 
   it("leaves a repository git reads where the writer is killed half way", async () => {
     const objects = everyKind();
-    repository.writeObjectsSync(objects);
+    repository.writeObjectsSync(objects, FRESH);
     const pack = join(root, ".git", "objects", "pack");
     const child = spawn(process.execPath, [HELPER, JSON.stringify({ mode: "write-objects", root })], {
       stdio: "inherit",
