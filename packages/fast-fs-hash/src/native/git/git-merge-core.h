@@ -579,8 +579,9 @@ namespace fast_fs_hash {
       this->make_(GIT_OBJECT_TREE, body, folder.oid);
     }
 
-    /** The id of a new object into `oid`. */
-    void make_(uint8_t type, const std::string & body, Oid & oid) {
+    /** The id of a new object into `oid`; `body` moved into `made` where that is kept, so that no text is held twice.
+     */
+    void make_(uint8_t type, std::string & body, Oid & oid) {
       std::string head(GIT_TYPE_NAMES[type]);
       head.append(" ").append(std::to_string(body.size())).append(1, '\0');
       Sha sha(this->store_.oidSize() == GIT_OID_MAX);
@@ -588,7 +589,8 @@ namespace fast_fs_hash {
       sha.update(body.data(), body.size());
       sha.final(oid.data());
       if (this->keeps_) {
-        this->made.push_back({.type = type, .head = head.size(), .text = head + body, .oid = oid});
+        body.insert(0, head);
+        this->made.push_back({.type = type, .head = head.size(), .text = std::move(body), .oid = oid});
       }
     }
 

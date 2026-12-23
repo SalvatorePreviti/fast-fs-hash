@@ -885,8 +885,9 @@ const repository = new GitRepository({
 
 The reason starts with what stands in the way (`config` and the key where one is known, `attribute`, `index`, `in the way` and the path…); the
 rest of it is for a person or a log, and may change in any release. It is `"unknown"`, never a guess, where the call
-cannot tell: for now, in every method but `writeIndex()`, `resetWorkTree()` and, for its config, `writeObjects()`. What
-`onNull` throws goes to `process.emitWarning`, and the answer stays `null`.
+cannot tell: for now, in every method but `writeIndex()`, `resetWorkTree()` and, for the config it writes by,
+`writeObjects()` and `mergeTree()` with `write`. What `onNull` throws goes to `process.emitWarning`, and the answer stays
+`null`.
 
 #### Git filters
 

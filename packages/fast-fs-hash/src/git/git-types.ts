@@ -67,8 +67,8 @@ export interface GitRepositoryOptions {
    *  `in the way` or `platform`, as in `"config core.filemode"`, `"attribute filter a.bin"` or
    *  `"in the way src/new.ts"`. It is for a person or a log: what follows the first word may change in any release. It
    *  is `"unknown"`, never a guess, where the call cannot tell; for now that is every method but
-   *  {@link GitRepository.writeIndex}, {@link GitRepository.resetWorkTree} and, for its config,
-   *  {@link GitRepository.writeObjects}.
+   *  {@link GitRepository.writeIndex}, {@link GitRepository.resetWorkTree} and, for the config it writes by,
+   *  {@link GitRepository.writeObjects} and {@link GitRepository.mergeTree} with `write`.
    *
    *  What it throws, or a promise it returns rejects with, changes nothing of the answer: it is given to
    *  `process.emitWarning`. Not set, no reason is made. */

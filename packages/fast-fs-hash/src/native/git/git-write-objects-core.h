@@ -629,8 +629,8 @@ namespace fast_fs_hash {
     for (const GitNewObject & object : objects) {
       each.push_back(&object);
     }
-    // In the order given: a tree after what it names, where the caller has it so
-    std::ranges::sort(each, {}, &GitNewObject::oid);
+    // In the order given, the first of an id kept: a tree after what it names, where the caller has it so
+    std::ranges::stable_sort(each, {}, &GitNewObject::oid);
     const auto twice = std::ranges::unique(each, {}, &GitNewObject::oid);
     each.erase(twice.begin(), twice.end());
     std::ranges::sort(each);

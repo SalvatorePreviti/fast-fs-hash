@@ -9,6 +9,7 @@ import type { GitMergeTreeOptions } from "fast-fs-hash";
 import { GitRepository, GitRepositoryDamagedError } from "fast-fs-hash";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { binding } from "../../packages/fast-fs-hash/src/core/init-native";
 import { BOTH_FORMATS, GitCases } from "./_git-cases";
 import { dataOf, imported } from "./_git-import";
 import { gitIs } from "./_git-version";
@@ -683,9 +684,31 @@ describe.skipIf(!gitIs(45))("GitRepository.mergeTree", () => {
 
     it("writes nothing for an answer of null, nor under a config git writes nothing by", () => {
       expect(merge(1, { write: true })).toBeNull();
-      expect(merge(0, { write: true }, "core.sharedRepository", "0400")).toBeNull();
+      const told: string[] = [];
+      const refused = new GitRepository({
+        root: dir,
+        env: setting("core.sharedRepository", "0400"),
+        onNull: (method, reason) => told.push(`${method}: ${reason}`),
+      });
+      expect(refused.mergeTreeSync(ids[0]![1], ids[0]![2], { write: true })).toBeNull();
+      expect(told).toEqual(["mergeTree: config core.sharedrepository"]);
       expect(merge(0, {}, "core.sharedRepository", "0400")).not.toBeNull();
       expect(merge(0, { write: false })).not.toBeNull();
+      expect(added()).toEqual([]);
+    });
+
+    it("writes nothing where a merged text is larger than one git compares, and still tells its tree unasked", () => {
+      const shipped = binding.gitLimitsForTests();
+      const limits = [...shipped.slice(0, 5), 120]; // GIT_LIMIT_LINES, the last: each side is below it, the text with markers is not
+      const merged = merge(0);
+      binding.gitLimitsForTests(limits);
+      try {
+        expect(merge(0, { write: true })).toBeNull();
+        expect(merge(0)).toEqual(merged);
+      } finally {
+        binding.gitLimitsForTests(shipped);
+      }
+      expect([TEXT, OURS, THEIRS].map((text) => text.length < 120)).toEqual([true, true, true]);
       expect(added()).toEqual([]);
     });
 
