@@ -1227,7 +1227,7 @@ export class GitRepository {
    * form is, and its bytes are stored as given.
    *
    * For now it is for a repository the caller has just made, such as a test's fixture. In one people work in, each call
-   * of three new objects or more leaves a pack, and many small packs may pile up until git's upkeep joins them;
+   * of three new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
    * `core.sharedRepository` is not followed; and no write waits for the disk, so that a power cut may lose or damage
    * what was written just before. An object no ref leads to is deleted by git's upkeep after two weeks, as ever.
    *
@@ -1244,12 +1244,14 @@ export class GitRepository {
    * ```
    */
   public async writeObjects(objects: readonly GitNewObject[]): Promise<string[] | null> {
-    return writtenOf(await gitWriteObjects(...this.#newObjectsArgs(objects)), objects.length);
+    const args = this.#newObjectsArgs(objects);
+    return writtenOf(await gitWriteObjects(...args), args[1].length);
   }
 
   /** {@link writeObjects} on the JS thread. */
   public writeObjectsSync(objects: readonly GitNewObject[]): string[] | null {
-    return writtenOf(gitWriteObjectsSync(...this.#newObjectsArgs(objects)), objects.length);
+    const args = this.#newObjectsArgs(objects);
+    return writtenOf(gitWriteObjectsSync(...args), args[1].length);
   }
 
   /**
@@ -1481,6 +1483,11 @@ export class GitRepository {
       }
       types.push(number);
       bodies.push(data);
+    }
+    // It would read as empty
+    const gone = bodies.findIndex((body) => "detached" in body.buffer && body.buffer.detached === true);
+    if (gone !== -1) {
+      throw new TypeError(`writeObjects: objects[${gone}]: the buffer of data is detached`);
     }
     return [this.#native, types, bodies];
   }

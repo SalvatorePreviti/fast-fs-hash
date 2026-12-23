@@ -1059,10 +1059,10 @@ const entry = Buffer.concat([Buffer.from("100644 hello.txt\0"), Buffer.from(file
 const [tree] = repository.writeObjectsSync([{ type: "tree", data: entry }])!;
 ```
 
-- `data` is stored byte for byte. What `git hash-object` refuses (a tree out of order, a commit without its author) and
-  an object over 1 GiB throw a `TypeError` before anything is written. Whether the objects a tree, commit or tag names
+- `data` is stored byte for byte. What `git hash-object` refuses (a tree out of order, a commit without its author, an
+  entry macOS or Windows may take for `.git`) and an object over 1 GiB throw a `TypeError` before anything is written. Whether the objects a tree, commit or tag names
   are there is not checked: they may come in the same call, in any order.
-- One or two new objects are a file each; three or more are one pack, two files whatever their number.
+- One or two new objects are a file each; three or more are one pack, two files, a new pack begun past 64 MiB.
 - A file that cannot be written throws an `Error` with the system's `code`; the call may be made again. Where the process
   is killed half way, git reads all it had.
 - For now it is for a repository you have just made, such as a test's fixture. In one people work in, many small packs may

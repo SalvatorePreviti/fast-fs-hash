@@ -191,12 +191,11 @@ namespace fast_fs_hash {
     FSH_FORCE_INLINE explicit operator bool() const noexcept { return this->fd >= 0; }
 
     /** Close the fd, then release+close the lock handle. Safe to call multiple times. */
-    inline void close() noexcept {
-      if (this->fd >= 0) {
-        close_fd(this->fd);
-        this->fd = -1;
-      }
+    inline bool close() noexcept {
+      const bool whole = this->fd < 0 || ::_close(this->fd) == 0;
+      this->fd = -1;
       this->close_lock_handle_();
+      return whole;
     }
 
     /** Alias of close(): the explicit UnlockFileEx-before-close now lives in the

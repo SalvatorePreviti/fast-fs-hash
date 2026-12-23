@@ -10,6 +10,7 @@
 #include "core/Sha.h"
 #include "git/GitRepository.h"
 #include "git/git-config-refusals.h"
+#include "git/git-limits.h"
 #include "git/git-objects-core.h"
 #include "git/git-reftable-core.h"
 #include "git/git-repository-core.h"
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -83,13 +85,16 @@ namespace fast_fs_hash {
       return c >= '0' && c <= '9';
     };
     const size_t space = line.find(' ', 1);
-    if (space == std::string_view::npos || line[0] != ' ' || space < 2 || space > 19) {
-      return false;  // 18 digits: what git has a time in holds them
+    if (space == std::string_view::npos || line[0] != ' ') {
+      return false;
     }
     const std::string_view time = line.substr(1, space - 1);
     const std::string_view zone = line.substr(space + 1);
-    return std::ranges::all_of(time, digit) && (time[0] != '0' || time.size() == 1) && zone.size() == 5 &&
-      (zone[0] == '+' || zone[0] == '-') && std::ranges::all_of(zone.substr(1), digit);
+    int64_t seconds = 0;  // what git has a time in
+    return std::ranges::all_of(time, digit) &&
+      std::from_chars(time.data(), time.data() + time.size(), seconds).ec == std::errc() &&
+      (time[0] != '0' || time.size() == 1) && zone.size() == 5 && (zone[0] == '+' || zone[0] == '-') &&
+      std::ranges::all_of(zone.substr(1), digit);
   }
 
   /** Whether git check-ref-format takes `refs/tags/<name>`. */
@@ -106,6 +111,93 @@ namespace fast_fs_hash {
         return static_cast<uint8_t>(c) <= ' ' || c == 0x7F ||
           std::string_view("~^:?*[\\").find(c) != std::string_view::npos;
       });
+  }
+
+  inline std::string git_lower_(std::string_view name) {
+    std::string lower(name);
+    std::ranges::transform(lower, lower.begin(), [](char c) {
+      return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+    });
+    return lower;
+  }
+
+  /** Whether HFS+ (macOS) opens `plain` by `name`, as git fsck judges it: in any case, the code points it passes over
+   *  left out. */
+  inline bool git_hfs_opens_(std::string_view name, std::string_view plain) {
+    std::string kept;
+    for (size_t i = 0; i < name.size(); ++i) {
+      const std::string_view three = name.substr(i, 3);
+      const auto third = static_cast<uint8_t>(three.back());
+      const bool passed = three == "\xEF\xBB\xBF" ||  // U+FEFF; then U+200C-F, U+202A-E, U+206A-F
+        (three.size() == 3 && three.starts_with("\xE2\x80") &&
+         ((third >= 0x8C && third <= 0x8F) || (third >= 0xAA && third <= 0xAE))) ||
+        (three.size() == 3 && three.starts_with("\xE2\x81") && third >= 0xAA && third <= 0xAF);
+      if (passed) {
+        i += 2;
+      } else {
+        kept += name[i];
+      }
+    }
+    return git_lower_(kept) == plain;
+  }
+
+  /** Whether NTFS may open `plain` by `name`, as git fsck judges it: in any case, with dots, spaces or a stream (`:x`)
+   *  at its end, or by a short name, of `start` and a digit up to `last`, or of `hashed`. */
+  inline bool git_ntfs_opens_(
+    std::string_view name, std::string_view plain, std::string_view start, char last, std::string_view hashed
+  ) {
+    name = name.substr(0, name.find(':'));
+    const std::string cut = git_lower_(name.substr(0, name.find_last_not_of(" .") + 1));
+    const size_t tilde = cut.find('~');
+    if (cut == plain || tilde == std::string::npos) {
+      return cut == plain;
+    }
+    const std::string_view before = std::string_view(cut).substr(0, tilde);
+    const std::string_view digits = std::string_view(cut).substr(tilde + 1);
+    const bool numbered = !digits.empty() && digits[0] != '0' && std::ranges::all_of(digits, [](char c) {
+      return c >= '0' && c <= '9';
+    });
+    return numbered &&
+      ((before == start && digits.size() == 1 && digits[0] <= last) ||
+       (cut.size() == 8 && !hashed.empty() && hashed.starts_with(before)));
+  }
+
+  /** What git hash-object refuses in the name of a tree's entry, `link`: a symlink's; null: nothing. */
+  inline const char * git_name_fault_(std::string_view name, bool link) {
+    if (name == "." || name == "..") {
+      return "an entry named '.' or '..'";
+    }
+    if (name.size() > 4096) {
+      return "a name over 4096 bytes";
+    }
+    bool isGit = git_hfs_opens_(name, ".git");
+    for (size_t from = 0; from <= name.size() && !isGit;) {  // Windows parts folders by a backslash too
+      const std::string_view part = name.substr(from, name.find('\\', from) - from);
+      isGit = git_ntfs_opens_(part, ".git", "git", '1', {});
+      from += part.size() + 1;
+    }
+    if (isGit) {
+      return "an entry macOS or Windows may take for '.git'";
+    }
+    struct Read {
+      std::string_view name;
+      std::string_view start;
+      std::string_view hashed;
+    };
+    static constexpr Read READS[] = {
+      {.name = ".gitmodules", .start = "gitmod", .hashed = "gi7eba"},
+      {.name = ".gitattributes", .start = "gitatt", .hashed = "gi7d29"},
+      {.name = ".gitignore", .start = "gitign", .hashed = "gi250a"},
+      {.name = ".mailmap", .start = "mailma", .hashed = "maba30"},
+    };
+    const bool read =
+      link && std::ranges::any_of(READS, [name](const Read & each) {
+        const std::string_view last =
+          &each == READS ? name.substr(name.rfind('\\') + 1) : name;  // of .gitmodules alone
+        return git_hfs_opens_(name, each.name) || git_ntfs_opens_(last, each.name, each.start, '4', each.hashed);
+      });
+    return read ? "a link named as a file git reads: '.gitmodules', '.gitattributes', '.gitignore' or '.mailmap'"
+                : nullptr;
   }
 
   /** What git hash-object refuses in the tree `body`; null: nothing. */
@@ -126,15 +218,8 @@ namespace fast_fs_hash {
       if (!folder && mode != "100644" && mode != "100755" && mode != "120000" && mode != "160000") {
         return "a mode that is none of 100644, 100755, 120000, 160000 and 40000";
       }
-      std::string lower(entry.name);
-      std::ranges::transform(lower, lower.begin(), [](char c) {
-        return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
-      });
-      if (lower == "." || lower == ".." || lower == ".git" || lower == "git~1") {
-        return "a name git takes for no file: '.', '..' or '.git'";
-      }
-      if (mode == "120000" && (lower == ".gitmodules" || lower == ".gitattributes")) {
-        return "a link git does not follow: '.gitmodules' or '.gitattributes'";
+      if (const char * const fault = git_name_fault_(entry.name, mode == "120000"); fault != nullptr) {
+        return fault;
       }
       if (std::memcmp(entry.oid, NO_OID, oidSize) == 0) {
         return "an entry of the null id";
@@ -216,7 +301,7 @@ namespace fast_fs_hash {
   /** Writes objects into the objects folder `folder`. */
   class GitObjectWriter : NonCopyable {
    public:
-    // From this many on, a pack: two files whatever it holds, and quicker
+    // From this many on, a pack (two files) up to GIT_LIMIT_PACK each: fewer files, and quicker
     static constexpr size_t PACK_FROM = 3;
 
     GitObjectWriter(std::string folder, size_t oidSize, GitWriteAnswer & answer) :
@@ -248,8 +333,6 @@ namespace fast_fs_hash {
     }
 
    private:
-    static constexpr size_t PACK_BYTES = size_t{64} << 20;  // a pack past it is ended and another begun
-
     struct Packed {
       const uint8_t * oid;
       uint32_t offset;
@@ -315,9 +398,16 @@ namespace fast_fs_hash {
       if (!written) [[unlikely]] {
         git_write_failed_(this->answer_, "write", temporary);
       }
-      file.close();
+      if (!file.close() && written) [[unlikely]] {
+        written = git_write_failed_(this->answer_, "write", temporary);
+      }
       if (written && !FfshFile::rename_file(temporary.c_str(), path.c_str())) [[unlikely]] {
         written = git_write_failed_(this->answer_, "rename", temporary);
+        if (this->touch_(path)) {  // another writer's since, which Windows may not replace: the object is there
+          this->answer_ = GitWriteAnswer{.ids = std::move(this->answer_.ids)};
+          FfshFile::unlink_file(temporary.c_str());
+          return true;
+        }
       }
       if (!written) [[unlikely]] {
         FfshFile::unlink_file(temporary.c_str());
@@ -359,7 +449,9 @@ namespace fast_fs_hash {
         this->deflate_(body, pack);
         const auto * const entry = reinterpret_cast<const uint8_t *>(pack.data()) + offset;
         packed.push_back({.oid = object->oid.data(), .offset = offset, .crc = git_crc32_(entry, pack.size() - offset)});
-        if ((pack.size() >= PACK_BYTES || object == objects.back()) && !this->endPack_(pack, packed)) [[unlikely]] {
+        if (
+          (pack.size() >= git_size_limit_(GIT_LIMIT_PACK) || object == objects.back()) && !this->endPack_(pack, packed)
+        ) [[unlikely]] {
           return false;
         }
       }
