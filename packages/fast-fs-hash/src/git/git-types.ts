@@ -64,7 +64,7 @@ export interface GitRepositoryOptions {
    *  The reason starts with what stands in the way: `config` (then the key, where one is known, as
    *  `git config --list` spells it), `env`,
    *  `hook`, `repository`, `root`, `index`, `object`, `tree`, `submodule`, `name`, `attribute`, `file`, `folder`,
-   *  `in the way` or `platform`, as in `"config core.autocrlf"`, `"attribute filter a.bin"` or
+   *  `in the way` or `platform`, as in `"config core.filemode"`, `"attribute filter a.bin"` or
    *  `"in the way src/new.ts"`. It is for a person or a log: what follows the first word may change in any release. It
    *  is `"unknown"`, never a guess, where the call cannot tell; for now that is every method but
    *  {@link GitRepository.writeIndex} and {@link GitRepository.resetWorkTree}.
