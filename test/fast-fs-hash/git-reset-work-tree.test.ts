@@ -683,7 +683,12 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         { process: SAYING },
         hello("smudge") + packets("status=error\n", null) + made("B") + made("C"),
       ],
-      ["a process of another protocol", XN, { process: SAYING }, packets("git-filter-server\n", "version=3\n", null)],
+      [
+        "a process of another protocol",
+        XN,
+        { process: 'echo start >>"$LOG"; cat .git/says' },
+        packets("git-filter-server\n", "version=3\n", null),
+      ],
     ])("runs what git does, each as often: %s", (_name, wanted, driver, says) => {
       const left = [true, false].map((ours) => {
         const { root, tree, env: own, log } = filtered(X, wanted, driver, says);
