@@ -53,6 +53,16 @@ function gitPrints(
 const gitSays = (dir: string, texts: readonly string[], options: GitSearchOptions): string[] | null =>
   namesIn(gitPrints(dir, ["-l"], texts, options));
 
+/** Expects git's bytes, or fails by the first row that differs: vitest takes minutes to diff all of a large file's. */
+function expectRows(got: Buffer | null, says: Buffer | null, about: string): void {
+  if (got === null || says === null ? got !== says : !got.equals(says)) {
+    const [ours, gits] = [got, says].map((rows) => rows?.toString("latin1").split("\n") ?? ["null"]);
+    const at = ours.findIndex((row, i) => row !== gits[i]);
+    const shown = [ours, gits].map((rows) => JSON.stringify(rows.at(at)?.slice(0, 200)));
+    expect.fail(`${about}: row ${at} is ${shown[0]}, git's ${shown[1]}`);
+  }
+}
+
 /** Expects git's lines of both methods, and gives them, each NUL a `|`. */
 async function expectLines(
   dir: string,
@@ -62,8 +72,8 @@ async function expectLines(
   const says = gitPrints(dir, ["-n"], [texts].flat(), { ...options, binary: false });
   using repository = cases.repository(dir);
   const about = `lines of ${JSON.stringify([texts, options])}`;
-  expect((await repository.searchLines(texts, options))?.toString("latin1"), about).toBe(says?.toString("latin1"));
-  expect(repository.searchLinesSync(texts, options)?.toString("latin1"), about).toBe(says?.toString("latin1"));
+  expectRows(await repository.searchLines(texts, options), says, about);
+  expectRows(repository.searchLinesSync(texts, options), says, about);
   return says?.toString().replaceAll("\0", "|").split("\n").slice(0, -1) ?? null;
 }
 

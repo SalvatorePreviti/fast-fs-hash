@@ -937,7 +937,7 @@ the name, a NUL, the line's number, a NUL, the line and a `\n`. It takes the opt
 
 ```ts
 const lines = await repository.searchLines("TODO", { words: true, untracked: true });
-for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0(.*)\n/g) ?? []) {
+for (const [, name, line, text] of lines?.toString().matchAll(/([^\0]*)\0(\d+)\0([^\n]*)\n/g) ?? []) {
   console.log(`${name}:${line}: ${text}`);
 }
 ```
