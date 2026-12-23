@@ -348,11 +348,14 @@ describe.each(BOTH_FORMATS)("GitRepository.writeIndex in %s", (_, init) => {
     for (const depth of [0, 1]) {
       const clone = `${root}-tree${depth}`;
       runGit(root, ["clone", "-q", "--no-checkout", `--filter=tree:${depth}`, `file://${root}`, clone]);
-      const partial = new GitRepository({ root: clone });
+      const told: string[] = [];
+      const partial = new GitRepository({ root: clone, onNull: (...all) => told.push(all.join(": ")) });
       const names = readdirSync(join(clone, ".git"));
       for (const id of [git("rev-parse", "HEAD").trim(), git("rev-parse", "tagged").trim(), tree]) {
         expect(partial.writeIndexSync(id), `tree:${depth} ${id}`).toBeNull();
         expect(await partial.writeIndex(id), `tree:${depth} ${id}`).toBeNull();
+        const why = `writeIndex: object of ${depth === 0 ? id : "in/"}`;
+        expect(told.splice(0)).toEqual([why, why]);
       }
       const [file] = partial.writeObjectsSync([{ type: "blob", data: Buffer.from("here\n") }])!;
       for (const id of ["HEAD", file!]) {
@@ -367,9 +370,15 @@ it("writes where GIT_INDEX_FILE says; answers null outside a repository and with
   const folder = join(ROOT, "none");
   mkdirSync(folder, { recursive: true });
   const env = { ...process.env, GIT_CEILING_DIRECTORIES: ROOT };
-  expect(new GitRepository({ root: folder, env }).writeIndexSync([])).toBeNull();
+  const told: string[] = [];
+  const onNull = (...all: string[]) => told.push(all.join(": "));
+  expect(new GitRepository({ root: folder, env, onNull }).writeIndexSync([])).toBeNull();
   runGit(folder, ["init", "-q", "--bare", "bare"]);
-  expect(new GitRepository({ root: join(folder, "bare"), env }).writeIndexSync([])).toBeNull();
+  expect(new GitRepository({ root: join(folder, "bare"), env, onNull }).writeIndexSync([])).toBeNull();
+  expect(told).toEqual([
+    "writeIndex: repository not found, or a file of it too large",
+    "writeIndex: repository without a work tree",
+  ]);
   runGit(folder, ["init", "-q", "tree"]);
   const root = join(folder, "tree");
   const other = new GitRepository({ root, env: { ...env, GIT_INDEX_FILE: join(folder, "other") } });

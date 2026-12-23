@@ -58,6 +58,19 @@ export interface GitRepositoryOptions {
    *  of the native pool's, at most 32, which everything else here shares. One that still runs at `process.exit()` may
    *  outlive the process. */
   filters?: boolean | undefined;
+  /** Told of each call that answers `null` as a whole, on the JS thread just before it does: the method's name, the
+   *  same for its `Sync` twin, and the reason. Not of one path or revision without an answer in a list of others.
+   *
+   *  The reason starts with what stands in the way: `config` (then the key, as `git config --list` spells it), `env`,
+   *  `hook`, `repository`, `root`, `index`, `object`, `tree`, `submodule`, `name`, `attribute`, `file`, `folder`,
+   *  `in the way` or `platform`, as in `"config core.autocrlf"`, `"attribute filter a.bin"` or
+   *  `"in the way src/new.ts"`. It is for a person or a log: what follows the first word may change in any release. It
+   *  is `"unknown"`, never a guess, where the call cannot tell; for now that is every method but
+   *  {@link GitRepository.writeIndex} and {@link GitRepository.resetWorkTree}.
+   *
+   *  What it throws, or a promise it returns rejects with, changes nothing of the answer: it is given to
+   *  `process.emitWarning`. Not set, no reason is made. */
+  onNull?: ((method: string, reason: string) => void) | undefined;
 }
 
 /** Where a repository is, as `git rev-parse` tells it: absolute, links followed, `/`-separated on Windows too. */

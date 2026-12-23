@@ -1111,6 +1111,92 @@ it("answers each call under an ordinary global config as under none, in an index
   expect(await repository.writeIndex(id)).toBe(true);
 });
 
+describe("GitRepository: onNull", () => {
+  /** Each method that may answer null as a whole, asked where there is no repository. */
+  const ASKED: Record<string, unknown[]> = {
+    info: [],
+    tracked: [],
+    untracked: [],
+    search: ["f"],
+    searchLines: ["f"],
+    changes: [],
+    config: [{ local: true }],
+    refs: [["HEAD"]],
+    refList: [],
+    worktrees: [],
+    diff: [],
+    diffRecords: [],
+    shortId: ["HEAD"],
+    resolve: [["HEAD"]],
+    read: [["HEAD"]],
+    writeObjects: [[{ type: "blob", data: Buffer.from("f") }]],
+    writeIndex: [[]],
+    resetWorkTree: ["1".repeat(40)],
+    tree: ["HEAD"],
+    mergeBases: ["HEAD", "HEAD"],
+    isAncestor: ["HEAD", "HEAD"],
+    aheadBehind: ["HEAD", "HEAD"],
+    log: [],
+    logRecords: [],
+    mergedInto: ["HEAD"],
+    refsContaining: ["HEAD"],
+  };
+  const none = () => {
+    const root = `${TMP_DIR}/none`;
+    mkdirSync(root, { recursive: true });
+    return root;
+  };
+
+  it("is told once of each call that answers null, and its twin, by the method's name", async () => {
+    const byPath = ["status", "attribute", "blobIds", "isIgnored"]; // null is of a path there
+    const others = ["constructor", "clear", "dispose", ...byPath];
+    const methods = Object.getOwnPropertyNames(GitRepository.prototype).filter((name) => !name.endsWith("Sync"));
+    expect(Object.keys(ASKED).sort()).toEqual(methods.filter((name) => !others.includes(name)).sort());
+    const told: string[][] = [];
+    const repository = new GitRepository({ root: none(), env: ENV, onNull: (...all) => told.push(all) });
+    const call = (name: string, args: unknown[]): unknown =>
+      Reflect.apply(Reflect.get(repository, name), repository, args);
+    for (const [name, args] of Object.entries(ASKED)) {
+      expect(call(`${name}Sync`, args), name).toBeNull();
+      expect(await call(name, args), name).toBeNull();
+      const none = "repository not found, or a file of it too large";
+      const reset = isWindows ? "platform Windows" : none;
+      const why = name === "resetWorkTree" ? reset : name === "writeIndex" ? none : "unknown";
+      expect(told.splice(0)).toEqual([
+        [name, why],
+        [name, why],
+      ]);
+    }
+  });
+
+  it("is told of no call that answers, nor of one path without an answer", async () => {
+    const onNull = vi.fn();
+    const dir = repo();
+    const repository = new GitRepository({ root: dir, env: ENV, onNull });
+    expect(await every(repository, dir, git(dir, "rev-parse", "HEAD"), 1)).not.toContain(null);
+    expect(await repository.blobIds([`${dir}/gone`])).toEqual([null]);
+    expect(onNull).not.toHaveBeenCalled();
+  });
+
+  it("answers null where it throws or rejects, which the process is warned of", async () => {
+    const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const asked = (onNull: () => void) => new GitRepository({ root: none(), env: ENV, onNull });
+    const thrown = asked(() => {
+      throw new Error("mine");
+    });
+    expect(thrown.infoSync()).toBeNull();
+    expect(await thrown.info()).toBeNull();
+    expect(await asked(() => Promise.reject(new Error("later"))).info()).toBeNull();
+    await pause(0);
+    expect(warn.mock.calls.map(([text]) => String(text).split("\n")[0])).toEqual([
+      "GitRepository: onNull threw: Error: mine",
+      "GitRepository: onNull threw: Error: mine",
+      "GitRepository: onNull threw: Error: later",
+    ]);
+  });
+});
+
 describe("GitRepository: calls at once", () => {
   it.each(BOTH_FORMATS)(
     "gives many calls at once each its answer, files changing and clear() between: %s",

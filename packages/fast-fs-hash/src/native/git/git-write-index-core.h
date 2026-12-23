@@ -196,6 +196,7 @@ namespace fast_fs_hash {
       if (!whole || !store.readTree(oid, tree, oid, true, false)) {
         // `oid`: where readTree ended, an object that is there but no tree, or one that did not read
         if (whole && !store.absent(oid) && store.typeOf(oid) == 0) {
+          git_why_("object of ", id);
           return Taken::UNREAD;
         }
         this->refuse_("no tree of the repository", id);
@@ -234,6 +235,7 @@ namespace fast_fs_hash {
         }
         GitObject below;
         if (!store.readParsed(entry.oid, below)) [[unlikely]] {
+          git_why_("object of ", name);
           return Taken::UNREAD;  // one gone from a store that holds every object failed the call as damaged
         }
         enter(std::move(below));
@@ -422,18 +424,35 @@ namespace fast_fs_hash {
     std::vector<GitNewEntry> entries_;
   };
 
+  /** Opens in `opened` a repository whose index is to be written, at `path`; false where git finds no work tree or only
+   *  git can read it. */
+  inline bool git_open_index_(GitRepository & repository, GitRepositoryObjects & opened, std::string & path) {
+    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_STATUS);
+    if (settings == nullptr) {
+      return git_why_(
+        repository.tells && repository.open(GitConfigFiles::ALL) == nullptr
+          ? "repository not found, or a file of it too large"
+          : "repository refused, or a value of its config"
+      );
+    }
+    if (!settings->hasTree()) {
+      return git_why_("repository without a work tree");
+    }
+    if (!opened.open(repository, settings)) {
+      return git_why_("repository not read");
+    }
+    path = repository.indexFile(*settings);
+    return !path.empty() || git_why_("env GIT_INDEX_FILE");
+  }
+
   /** Writes the index of the tree `from`, or where not `isTree` of what it lists (GitIndexWriter::takeListed); false
    *  where git finds no work tree, or only git can read the repository or the tree. */
   inline bool git_write_index_run(
     GitRepository & repository, bool isTree, const std::string & from, GitWriteAnswer & answer
   ) {
-    const std::shared_ptr<const GitSettings> settings = repository.openTree(GitConfigFiles::ALL, GIT_DECIDES_STATUS);
     GitRepositoryObjects opened;
-    if (settings == nullptr || !settings->hasTree() || !opened.open(repository, settings)) {
-      return false;
-    }
-    const std::string path = repository.indexFile(*settings);
-    if (path.empty()) {
+    std::string path;
+    if (!git_open_index_(repository, opened, path)) {
       return false;
     }
     GitIndexWriter writer(repository, opened, answer, "writeIndex");

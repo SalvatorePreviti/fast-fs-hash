@@ -540,16 +540,25 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       "latin1",
     );
   };
-  const refused: Case[] = [
-    ["an untracked file in the way", A, AN, (root) => put(root, { n: "mine" })],
-    ["an ignored file in the way", { ...A, ".gitignore": "n" }, AN, (root) => put(root, { n: "mine" })],
-    ["an untracked link in the way", A, AN, (root) => put(root, { n: { link: "a" } })],
-    ["an untracked folder in the way", A, AN, (root) => put(root, { "n/mine": "mine" })],
-    ["an empty folder in the way", { a: "a", z: "z" }, AN, (root) => mkdirSync(join(root, "n"))],
-    ["an untracked file where a folder goes", A, ANF, (root) => put(root, { n: "mine" })],
-    ["an untracked link out where a folder goes", A, ANF, (root, outside) => symlinkSync(outside, join(root, "n"))],
+  /** [the case, the reason told, as Case's others] */
+  type Refused = [name: string, why: string, first: Files, wanted: Files, change?: Case[3]];
+  const refused: Refused[] = [
+    ["an untracked file in the way", "in the way n", A, AN, (root) => put(root, { n: "mine" })],
+    ["an ignored file in the way", "in the way n", { ...A, ".gitignore": "n" }, AN, (root) => put(root, { n: "mine" })],
+    ["an untracked link in the way", "in the way n", A, AN, (root) => put(root, { n: { link: "a" } })],
+    ["an untracked folder in the way", "in the way n", A, AN, (root) => put(root, { "n/mine": "mine" })],
+    ["an empty folder in the way", "in the way n", { a: "a", z: "z" }, AN, (root) => mkdirSync(join(root, "n"))],
+    ["an untracked file where a folder goes", "in the way n", A, ANF, (root) => put(root, { n: "mine" })],
+    [
+      "an untracked link out where a folder goes",
+      "in the way n",
+      A,
+      ANF,
+      (root, outside) => symlinkSync(outside, join(root, "n")),
+    ],
     [
       "a tracked folder now a link out",
+      "in the way n",
       { "n/f": "f" },
       ANF,
       (root, outside) => {
@@ -559,6 +568,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     ],
     [
       "a tracked folder moved out, with a link to it",
+      "in the way n",
       { "n/f": "f" },
       { "n/f": "f" },
       (root, outside) => {
@@ -566,11 +576,24 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         put(root, { n: { link: "../outside/n" } });
       },
     ],
-    ["a .GITATTRIBUTES", A, { ...AN, ".GITATTRIBUTES": "n eol=crlf" }],
-    ["an untracked file in a folder that becomes a file", { "n/f": "f" }, AN, (root) => put(root, { "n/u": "mine" })],
-    ["one in a folder of its own there", { "n/f": "f", z: "z" }, AN, (root) => put(root, { "n/g/u": "mine" })],
+    ["a .GITATTRIBUTES", "attribute file .GITATTRIBUTES", A, { ...AN, ".GITATTRIBUTES": "n eol=crlf" }],
+    [
+      "an untracked file in a folder that becomes a file",
+      "in the way n/u",
+      { "n/f": "f" },
+      AN,
+      (root) => put(root, { "n/u": "mine" }),
+    ],
+    [
+      "one in a folder of its own there",
+      "in the way n/g",
+      { "n/f": "f", z: "z" },
+      AN,
+      (root) => put(root, { "n/g/u": "mine" }),
+    ],
     [
       "a pipe in the place of a file in a folder that becomes a file",
+      "in the way n/p",
       { "n/f": "f", "n/p": "p" },
       AN,
       (root) => {
@@ -578,9 +601,16 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         execFileSync("mkfifo", [join(root, "n/p")]);
       },
     ],
-    ["an empty folder in one that becomes a file", { "n/f": "f", z: "z" }, AN, (root) => mkdirSync(join(root, "n/g"))],
+    [
+      "an empty folder in one that becomes a file",
+      "in the way n/g",
+      { "n/f": "f", z: "z" },
+      AN,
+      (root) => mkdirSync(join(root, "n/g")),
+    ],
     [
       "a tracked file now a folder of others",
+      "in the way n",
       { n: "n" },
       AN,
       (root) => {
@@ -588,17 +618,41 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         put(root, { "n/mine": "mine" });
       },
     ],
-    ["a repository in a folder to write in", { "n/f": "f" }, ANF, (root) => put(root, { "n/.git": "gitdir: x" })],
-    ["a file git filters", A, { ...AN, ".gitattributes": "n filter=x" }],
-    ["a file git gives an id", A, { ...AN, ".gitattributes": "n ident" }],
-    ["a file git encodes", A, { a: "b", n: "ab", ".gitattributes": "n working-tree-encoding=utf-16le" }],
-    ["a file git gives CRLF", A, { ...AN, "d/f": "f", "d/.gitattributes": "f eol=crlf" }],
-    ["the same by a macro", A, { ...AN, ".gitattributes": "[attr]crlfs text eol=crlf\nn crlfs" }],
-    ["the same by an untracked .gitattributes", A, AN, (root) => put(root, { ".gitattributes": "n eol=crlf" })],
-    ["the same by info/attributes", A, AN, (root) => put(root, { ".git/info/attributes": "n eol=crlf" })],
-    ["core.autocrlf", A, AN, config("core.autocrlf", "true")],
+    [
+      "a repository in a folder to write in",
+      "in the way n/.git",
+      { "n/f": "f" },
+      ANF,
+      (root) => put(root, { "n/.git": "gitdir: x" }),
+    ],
+    ["a file git filters", "attribute filter n", A, { ...AN, ".gitattributes": "n filter=x" }],
+    ["a file git gives an id", "attribute ident n", A, { ...AN, ".gitattributes": "n ident" }],
+    [
+      "a file git encodes",
+      "attribute working-tree-encoding n",
+      A,
+      { a: "b", n: "ab", ".gitattributes": "n working-tree-encoding=utf-16le" },
+    ],
+    ["a file git gives CRLF", "attribute eol d/f", A, { ...AN, "d/f": "f", "d/.gitattributes": "f eol=crlf" }],
+    ["the same by a macro", "attribute eol n", A, { ...AN, ".gitattributes": "[attr]crlfs text eol=crlf\nn crlfs" }],
+    [
+      "the same by an untracked .gitattributes",
+      "attribute file .gitattributes",
+      A,
+      AN,
+      (root) => put(root, { ".gitattributes": "n eol=crlf" }),
+    ],
+    [
+      "the same by info/attributes",
+      "attribute eol n",
+      A,
+      AN,
+      (root) => put(root, { ".git/info/attributes": "n eol=crlf" }),
+    ],
+    ["core.autocrlf", "config core.autocrlf", A, AN, config("core.autocrlf", "true")],
     [
       "core.autocrlf after an input",
+      "config core.autocrlf",
       A,
       AN,
       (root) => {
@@ -606,19 +660,20 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         configure(root, "core.autocrlf", "true");
       },
     ],
-    ["core.eol", A, AN, config("core.eol", "crlf")],
-    ["core.fileMode false", A, AN, config("core.fileMode", "false")],
-    ["core.symlinks false", A, AN, config("core.symlinks", "false")],
-    ["core.sharedRepository", A, AN, config("core.sharedRepository", "group")],
-    ["core.ignoreStat", A, AN, config("core.ignoreStat", "true")],
-    ["index.maxPathLen", A, AN, config("index.maxPathLen", "0")],
-    ["core.sparseCheckout", A, AN, config("core.sparseCheckout", "true")],
-    ["attr.tree", A, AN, config("attr.tree", "HEAD")],
-    ["a filter's setting git refuses", A, AN, config("filter.x.required", "maybe")],
-    ["another setting git refuses", A, AN, config("core.abbrev", "nonsense")],
-    ["a core.worktree elsewhere", A, AN, config("core.worktree", "../../outside")],
+    ["core.eol", "config core.eol", A, AN, config("core.eol", "crlf")],
+    ["core.fileMode false", "config core.filemode", A, AN, config("core.fileMode", "false")],
+    ["core.symlinks false", "config core.symlinks", A, AN, config("core.symlinks", "false")],
+    ["core.sharedRepository", "config core.sharedrepository", A, AN, config("core.sharedRepository", "group")],
+    ["core.ignoreStat", "config core.ignorestat", A, AN, config("core.ignoreStat", "true")],
+    ["index.maxPathLen", "config index.maxpathlen", A, AN, config("index.maxPathLen", "0")],
+    ["core.sparseCheckout", "config core.sparsecheckout", A, AN, config("core.sparseCheckout", "true")],
+    ["attr.tree", "config attr.tree", A, AN, config("attr.tree", "HEAD")],
+    ["a filter's setting git refuses", "config filter.x.required", A, AN, config("filter.x.required", "maybe")],
+    ["another setting git refuses", "config of a value git refuses", A, AN, config("core.abbrev", "nonsense")],
+    ["a core.worktree elsewhere", "root not the top of the work tree", A, AN, config("core.worktree", "../../outside")],
     [
       "an index that is a link",
+      "index a link",
       A,
       AN,
       (root) => {
@@ -626,42 +681,83 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         symlinkSync("real", join(root, ".git/index"));
       },
     ],
-    ["a hook of the config", A, AN, config("hook.x.event", "post-index-change")],
-    ["a hook", A, AN, (root) => put(root, { ".git/hooks/post-index-change": { run: "#!/bin/sh\n" } })],
+    ["a hook of the config", "config hook.x.event", A, AN, config("hook.x.event", "post-index-change")],
+    [
+      "a hook",
+      "hook post-index-change",
+      A,
+      AN,
+      (root) => put(root, { ".git/hooks/post-index-change": { run: "#!/bin/sh\n" } }),
+    ],
     [
       "a hook in core.hooksPath",
+      "hook post-index-change",
       { ...A, "h/post-index-change": { run: "#!/bin/sh\n" } },
       { ...AN, "h/post-index-change": { run: "#!/bin/sh\n" } },
       config("core.hooksPath", "h"),
     ],
-    ["an index with an extension not known", A, AN, (root) => addIndexExtension(join(root, ".git", "index"), "XYZW")],
+    [
+      "an index with an extension not known",
+      "index extension XYZW",
+      A,
+      AN,
+      (root) => addIndexExtension(join(root, ".git", "index"), "XYZW"),
+    ],
     [
       "an index naming a path out of the tree",
+      "name ../outside/f",
       { "zz/outside/f": "f" },
       AN,
       (root) => renamed(root, "zz/outside/f", "../outside/f"),
     ],
-    ["an index naming a path with an empty folder", { "zzz/f": "f" }, AN, (root) => renamed(root, "zzz/f", "zz//f")],
-    ["an index naming a path from the root", { "zzz/f": "f" }, AN, (root) => renamed(root, "zzz/f", "/zz/f")],
+    [
+      "an index naming a path with an empty folder",
+      "name zz//f",
+      { "zzz/f": "f" },
+      AN,
+      (root) => renamed(root, "zzz/f", "zz//f"),
+    ],
+    [
+      "an index naming a path from the root",
+      "name /zz/f",
+      { "zzz/f": "f" },
+      AN,
+      (root) => renamed(root, "zzz/f", "/zz/f"),
+    ],
     [
       "an index naming a path in .git",
+      "name .git/config",
       { "zgit/config": "f" },
       AN,
       (root) => renamed(root, "zgit/config", ".git/config"),
     ],
     [
       "a .gitattributes that is a link",
+      "attribute file .gitattributes",
       A,
       { ...AN, attributes: "n eol=crlf", ".gitattributes": { link: "attributes" } },
     ],
   ];
-  const refusedOfGit: Case[] = [
-    ["a split index", A, AN, (root) => git(root, "update-index", "--split-index")],
-    ["an index of version 4", A, AN, (root) => git(root, "update-index", "--index-version", "4")],
-    ["a file marked assume-unchanged", A, AN, (root) => git(root, "update-index", "--assume-unchanged", "a")],
-    ["a file marked skip-worktree", A, AN, (root) => git(root, "update-index", "--skip-worktree", "a")],
+  const refusedOfGit: Refused[] = [
+    ["a split index", "index split", A, AN, (root) => git(root, "update-index", "--split-index")],
+    ["an index of version 4", "index version 4", A, AN, (root) => git(root, "update-index", "--index-version", "4")],
+    [
+      "a file marked assume-unchanged",
+      "index mark a",
+      A,
+      AN,
+      (root) => git(root, "update-index", "--assume-unchanged", "a"),
+    ],
+    [
+      "a file marked skip-worktree",
+      "index version 3",
+      A,
+      AN,
+      (root) => git(root, "update-index", "--skip-worktree", "a"),
+    ],
     [
       "a file intended to be added",
+      "index version 3",
       A,
       { a: "b" },
       (root) => {
@@ -671,6 +767,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     ],
     [
       "a conflict",
+      "index conflict c",
       { ...A, c: "c" },
       AN,
       (root) => {
@@ -684,6 +781,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     ],
     [
       "a submodule not wanted",
+      "submodule sub",
       A,
       AN,
       (root) =>
@@ -697,6 +795,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     ],
     [
       "a replaced object",
+      "object replaced",
       A,
       AN,
       (root) => {
@@ -706,31 +805,38 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     ],
   ];
 
-  /** Expects the call to answer null and change nothing. */
-  const expectRefused = ({ root, outside }: Made, tree: string, own: NodeJS.ProcessEnv = env): void => {
+  /** Expects the call to answer null for the reason `why` and change nothing. */
+  const expectRefused = ({ root, outside }: Made, tree: string, why: string, own: NodeJS.ProcessEnv = env): void => {
     const before = untouched(root);
     const beside = onDisk(outside);
-    expect(new GitRepository({ root, env: own }).resetWorkTreeSync(tree)).toBeNull();
+    const told: string[] = [];
+    const onNull = (...all: string[]) => told.push(all.join(": "));
+    expect(new GitRepository({ root, env: own, onNull }).resetWorkTreeSync(tree)).toBeNull();
+    expect(told).toEqual([`resetWorkTree: ${why}`]);
     expect(untouched(root)).toEqual(before);
     expect(onDisk(outside)).toEqual(beside);
   };
 
-  it.each(refused)("answers null, nothing changed: %s", (_name, first, wanted, change) => {
+  it.each(refused)("answers null, nothing changed: %s", (_name, why, first, wanted, change) => {
     const repository = make(init, first, wanted, change);
-    expectRefused(repository, repository.tree);
+    expectRefused(repository, repository.tree, why);
   });
 
-  it.each(refusedOfGit)("answers null, nothing changed: %s", (_name, first, wanted, change) => {
+  it.each(refusedOfGit)("answers null, nothing changed: %s", (_name, why, first, wanted, change) => {
     const repository = staged(first, wanted, ({ root, outside }) => change?.(root, outside));
-    expectRefused(repository, repository.tree);
+    expectRefused(repository, repository.tree, why);
   });
 
   it.each([
-    ["GIT_ATTR_SOURCE", { GIT_ATTR_SOURCE: "HEAD" }],
-    ["no git to tell the system's config", { PATH: "", GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: "1" }],
-  ])("answers null, nothing changed: %s", (_name, own) => {
+    ["GIT_ATTR_SOURCE", "env GIT_ATTR_SOURCE", { GIT_ATTR_SOURCE: "HEAD" }],
+    [
+      "no git to tell the system's config",
+      "config of the system",
+      { PATH: "", GIT_CONFIG_NOSYSTEM: undefined, GIT_ATTR_NOSYSTEM: "1" },
+    ],
+  ])("answers null, nothing changed: %s", (_name, why, own) => {
     const repository = make(init, A, AN);
-    expectRefused(repository, repository.tree, { ...env, ...own });
+    expectRefused(repository, repository.tree, why, { ...env, ...own });
   });
 
   it("answers null for an empty GIT_INDEX_FILE, with no lock asked for in the process's own folder", () => {
@@ -739,7 +845,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     put(repository.outside, { ".lock": "another's" });
     process.chdir(repository.outside);
     try {
-      expectRefused(repository, repository.tree, { ...env, GIT_INDEX_FILE: "" });
+      expectRefused(repository, repository.tree, "env GIT_INDEX_FILE", { ...env, GIT_INDEX_FILE: "" });
     } finally {
       process.chdir(cwd);
     }
@@ -758,14 +864,20 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
   const treeOf = (root: string, ...names: string[]): string =>
     mktree(root, names.map((name) => `100644 blob ${idIn(root, "a")}\t${name}\0`).join(""));
 
+  const LONG_NAME = "n".repeat(256);
   it("answers null, nothing changed: names git refuses or no folder holds", () => {
     const repository = staged(A, A, ({ root }) =>
-      [".git", ".GIT", "..", "n".repeat(256)].flatMap((name) => {
+      [".git", ".GIT", "..", LONG_NAME].map((name) => {
         const tree = treeOf(root, "b", name);
-        return [tree, mktree(root, `040000 tree ${tree}\tn\0`)];
+        return [name, tree, mktree(root, `040000 tree ${tree}\tn\0`)] as const;
       }),
     );
-    repository.given.forEach((tree) => expectRefused(repository, tree));
+    for (const [name, tree, above] of repository.given) {
+      const fault = name === ".." ? "an entry named '.' or '..'" : "an entry macOS or Windows may take for '.git'";
+      const why = (path: string) => (name === LONG_NAME ? `name ${path}` : `tree ${fault}: '${path}'`);
+      expectRefused(repository, tree, why(name));
+      expectRefused(repository, above, why(`n/${name}`));
+    }
   });
 
   it("answers null, nothing changed: a path of too many folders, or too long", () => {
@@ -777,16 +889,16 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         runGit(root, ["update-index", "--add", "--index-info"], { env: own, input });
         const tree = readGit(root, ["write-tree"], { env: own }).toString().trim();
         rmSync(other);
-        return tree;
+        return [path, tree] as const;
       }),
     );
-    repository.given.forEach((tree) => expectRefused(repository, tree));
+    repository.given.forEach(([path, tree]) => expectRefused(repository, tree, `name ${path}`));
   });
 
   it("never deletes a file by the name another entry has in other letters", () => {
     const repository = make(init, { MMM1: "1", nnn1: "1" }, { nnn1: "1" }, (root) => renamed(root, "MMM1", "NNN1"));
     if (process.platform === "darwin") {
-      expectRefused(repository, repository.tree);
+      expectRefused(repository, repository.tree, "name NNN1");
     } else {
       expect(open(repository.root).resetWorkTreeSync(repository.tree)).toBe(true);
       expect(onDisk(repository.root)).toEqual(["MMM1 644 1", "nnn1 644 1"]);
@@ -803,7 +915,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     for (const [i, names] of all.entries()) {
       const tree = repository.given[i]!;
       if (process.platform === "darwin") {
-        expectRefused(repository, tree);
+        expectRefused(repository, tree, `name ${names[1]}`);
       } else {
         expect(open(root).resetWorkTreeSync(tree)).toBe(true);
         expect(said(root)).toMatchObject({ disk: names.map((name) => `${name} 644 a`), stale: [] });
@@ -813,7 +925,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
 
   it("answers null, nothing changed: a submodule wanted", () => {
     const repository = staged(A, A, ({ root, commit }) => mktree(root, `160000 commit ${commit}\tsub\0`));
-    expectRefused(repository, repository.given);
+    expectRefused(repository, repository.given, "submodule sub");
   });
 
   it.each([
@@ -832,7 +944,7 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       expect(() => open(root).resetWorkTreeSync(tree)).toThrow(GitRepositoryDamagedError);
       expect(untouched(root)).toEqual(before);
       configure(root, "remote.origin.promisor", "true");
-      expectRefused(repository, tree);
+      expectRefused(repository, tree, `object of ${path}${kind.endsWith("tree") ? "/" : ""}`);
     },
   );
 
@@ -842,8 +954,8 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     const root = join(dirname(from), "partial");
     git(from, "clone", "-q", "--no-checkout", "--filter=tree:0", `file://${from}`, root);
     const partial = { root, outside, tree, commit };
-    expectRefused(partial, commit);
-    expectRefused(partial, tree);
+    expectRefused(partial, commit, `object of ${commit}`);
+    expectRefused(partial, tree, `object of ${tree}`);
     const blob = runGit(root, ["hash-object", "-w", "--stdin"], { env, input: "here\n" }).toString().trim();
     for (const id of ["HEAD", blob]) {
       expect(() => open(root).resetWorkTreeSync(id), id).toThrow(TypeError);
@@ -865,11 +977,23 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
     const { root, outside, tree, commit } = staged({ "d/f": "f" }, ANF, (made) =>
       git(made.outside, "clone", "-q", "--bare", made.root, "bare"),
     );
-    expect(open(join(root, "d")).resetWorkTreeSync(tree)).toBeNull();
     const named = { ...env, GIT_DIR: join(root, ".git"), GIT_WORK_TREE: root };
-    expect(new GitRepository({ root: join(root, "d"), env: named }).resetWorkTreeSync(tree)).toBeNull();
-    expect(open(join(outside, "bare")).resetWorkTreeSync(commit)).toBeNull();
-    expect(open(outside).resetWorkTreeSync(tree)).toBeNull();
+    const told: string[] = [];
+    const onNull = (_method: string, reason: string) => told.push(reason);
+    for (const [at, id, own] of [
+      [join(root, "d"), tree, env],
+      [join(root, "d"), tree, named],
+      [join(outside, "bare"), commit, env],
+      [outside, tree, env],
+    ] as const) {
+      expect(new GitRepository({ root: at, env: own, onNull }).resetWorkTreeSync(id)).toBeNull();
+    }
+    expect(told).toEqual([
+      "root not the top of the work tree",
+      "root not the top of the work tree",
+      "repository without a work tree",
+      "repository not found, or a file of it too large",
+    ]);
     expect(onDisk(root)).toEqual(["d/", "d/f 644 f"]);
     expect(new GitRepository({ root, env: named }).resetWorkTreeSync(tree)).toBe(true);
     expect(onDisk(root)).toEqual(["a 644 b", "n/", "n/f 644 new"]);
