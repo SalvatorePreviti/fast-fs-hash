@@ -64,6 +64,11 @@ namespace fast_fs_hash {
       watch_snapshot_serialize(key, this->scannedTreeRoots_, this->scannedMembers_, this->snapshot_, out);
     }
 
+    bool knows(const std::string & path) override {
+      const std::scoped_lock lk(this->scanMu_);
+      return this->snapshot_.contains(path);
+    }
+
     /** Start from another backend's baseline at a swap (Watcher::swapToPoll_): the first scan, on the
      *  pool, diffs against it, so a change since that baseline is delivered; a racy record that may hold a write no
      *  event of which was read (WatchBaseline::unsure) reports an update at its first equal stat. */

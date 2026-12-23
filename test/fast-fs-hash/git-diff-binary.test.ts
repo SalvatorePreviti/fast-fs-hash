@@ -1,12 +1,13 @@
 /** diff()'s "patch" with `binary` beside git diff --binary: git's text around the data, which git apply takes back. */
 
+import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { inflateSync } from "node:zlib";
 
 import type { GitDiffOptions } from "fast-fs-hash";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 
-import { BOTH_FORMATS, diffArgs, GitCases, INDEX } from "./_git-cases";
+import { BOTH_FORMATS, GitCases, INDEX } from "./_git-cases";
 import type { Tree } from "./_git-trees";
 import { changed, link, program, submodule, treesIn } from "./_git-trees";
 import { gitIs } from "./_git-version";
@@ -84,13 +85,11 @@ async function patchOf(dir: string, options: GitDiffOptions = {}): Promise<strin
   const ours = await repository.diff(asked);
   expect(ours).not.toBeNull();
   expect(repository.diffSync(asked)).toEqual(ours);
-  const args = diffArgs(asked).flatMap((arg) => (arg === "--full-index" ? [arg, "--binary"] : arg));
-  const git = await cases.ask(dir, args);
+  const git = await cases.diff(dir, asked);
   expect(git).not.toBeNull();
   const text = ours!.toString("latin1");
-  const gits = git!.toString("latin1");
-  expect(bare(text)).toBe(bare(gits));
-  const theirs = madeBy(gits);
+  expect(bare(text)).toBe(bare(git!));
+  const theirs = madeBy(git!);
   for (const [i, made] of madeBy(text).entries()) {
     const other = theirs[i]!;
     if (typeof made === "object" && typeof other === "object") {
@@ -103,19 +102,28 @@ async function patchOf(dir: string, options: GitDiffOptions = {}): Promise<strin
 }
 
 /** Expects that git apply makes `to` of `from` by the patch and `from` of `to` by its reverse, each in a repository
- *  without the other's files: git takes a blob it has for the result, and never looks at the data then. */
+ *  without the other's files: git takes a blob it has for the result, and never looks at the data then. It is asked
+ *  once for a patch of a row. */
 function expectApplied(format: readonly string[], patch: string, from: Tree, to: Tree): void {
-  for (const [old, now, args] of [
-    [from, to, []],
-    [to, from, ["-R"]],
-  ] as const) {
-    const dir = cases.init(...format);
-    const [tree] = treesIn(cases, dir, old);
-    cases.git(dir, "read-tree", tree!);
-    cases.gitIn(dir, Buffer.from(patch, "latin1"), "apply", "--cached", "--whitespace=nowarn", ...args, "-");
-    const applied = cases.git(dir, "write-tree", "--missing-ok");
-    const [expected] = treesIn(cases, cases.init(...format), now);
-    expect(applied.trim()).toBe(expected);
+  const name = `${expect.getState().currentTestName} ${createHash("sha256").update(patch, "latin1").digest("hex")}`;
+  const trees = cases.shared(name, () =>
+    (
+      [
+        [from, to, []],
+        [to, from, ["-R"]],
+      ] as const
+    ).map(([old, now, args]) => {
+      const dir = cases.init(...format);
+      const [tree] = treesIn(cases, dir, old);
+      cases.git(dir, "read-tree", tree!);
+      cases.gitIn(dir, Buffer.from(patch, "latin1"), "apply", "--cached", "--whitespace=nowarn", ...args, "-");
+      const applied = cases.git(dir, "write-tree", "--missing-ok");
+      const [expected] = treesIn(cases, cases.init(...format), now);
+      return { applied, expected };
+    }),
+  );
+  for (const { applied, expected } of trees) {
+    expect(applied).toBe(expected);
   }
 }
 
@@ -127,12 +135,15 @@ async function between(
   options: GitDiffOptions = {},
   config: readonly (readonly [string, string])[] = [],
 ): Promise<string> {
-  const dir = cases.init(...format);
-  for (const [key, value] of config) {
-    cases.git(dir, "config", key, value);
-  }
-  const [old, now] = treesIn(cases, dir, from, to);
-  const patch = await patchOf(dir, { ...options, from: old!, to: now! });
+  const { dir, old, now } = cases.kept(() => {
+    const dir = cases.init(...format);
+    for (const [key, value] of config) {
+      cases.git(dir, "config", key, value);
+    }
+    const [old, now] = treesIn(cases, dir, from, to);
+    return { dir, old: old!, now: now! };
+  });
+  const patch = await patchOf(dir, { ...options, from: old, to: now });
   expectApplied(format, patch, from, to);
   return patch;
 }
@@ -325,26 +336,21 @@ describe("what a binary patch takes for binary", () => {
 
   it("is told by the diff attribute, an empty file by none", async () => {
     const attributes = "*.bin -diff\n*.txt diff\n*.x diff=x\n";
-    const dir = committed({
-      ".gitattributes": attributes,
-      "a.bin": "1\n",
-      "a.txt": nul,
-      "a.x": "1\n",
-      "deleted-empty.bin": "",
-      "emptied.bin": "1\n",
+    const dir = cases.kept(() => {
+      const dir = committed({
+        ".gitattributes": attributes,
+        "a.bin": "1\n",
+        "a.txt": nul,
+        "a.x": "1\n",
+        "deleted-empty.bin": "",
+        "emptied.bin": "1\n",
+      });
+      cases.git(dir, "config", "diff.x.binary", "true");
+      cases.puts(dir, { "a.bin": "2\n", "a.txt": "b\0\n", "a.x": "2\n", "added-empty.bin": "", "emptied.bin": "" });
+      rmSync(`${dir}/deleted-empty.bin`);
+      cases.git(dir, "add", "-A");
+      return dir;
     });
-    cases.git(dir, "config", "diff.x.binary", "true");
-    for (const [name, data] of [
-      ["a.bin", "2\n"],
-      ["a.txt", "b\0\n"],
-      ["a.x", "2\n"],
-      ["added-empty.bin", ""],
-      ["emptied.bin", ""],
-    ] as const) {
-      writeFileSync(`${dir}/${name}`, data);
-    }
-    rmSync(`${dir}/deleted-empty.bin`);
-    cases.git(dir, "add", "-A");
     const patch = await patchOf(dir, { to: INDEX });
     expect(kindsOf(sectionOf(patch, "a.bin"))).toHaveLength(2);
     expect(kindsOf(sectionOf(patch, "a.x"))).toHaveLength(2);
@@ -378,19 +384,21 @@ describe("what a binary patch takes for binary", () => {
   it.runIf(gitIs(50)).each(["-diff", "!diff"])(
     "answers under a refused core.bigFileThreshold where git does, of a file %s",
     async (attribute) => {
-      const dir = committed({ ".gitattributes": "* " + attribute + "\n", a: nul, mode: nul });
-      writeFileSync(`${dir}/a`, "b\0\n");
-      const trees = [cases.git(dir, "rev-parse", "HEAD^{tree}")];
-      cases.git(dir, "add", "a");
-      trees.push(cases.git(dir, "write-tree"));
-      cases.git(dir, "update-index", "--chmod=+x", "mode");
-      trees.push(cases.git(dir, "write-tree"));
-      appendFileSync(`${dir}/.git/config`, "[core]\n\tbigFileThreshold = x\n");
+      const { dir, trees } = cases.kept(() => {
+        const dir = committed({ ".gitattributes": "* " + attribute + "\n", a: nul, mode: nul });
+        writeFileSync(`${dir}/a`, "b\0\n");
+        const trees = [cases.git(dir, "rev-parse", "HEAD^{tree}")];
+        cases.git(dir, "add", "a");
+        trees.push(cases.git(dir, "write-tree"));
+        cases.git(dir, "update-index", "--chmod=+x", "mode");
+        trees.push(cases.git(dir, "write-tree"));
+        appendFileSync(`${dir}/.git/config`, "[core]\n\tbigFileThreshold = x\n");
+        return { dir, trees };
+      });
       const answers: boolean[] = [];
       for (const sides of [{ from: trees[0]!, to: trees[1]! }, { from: trees[1]!, to: trees[2]! }, { to: INDEX }, {}]) {
         const asked = { ...sides, format: "patch", binary: true } as const;
-        const args = diffArgs(asked).flatMap((arg) => (arg === "--full-index" ? [arg, "--binary"] : arg));
-        const git = await cases.ask(dir, args);
+        const git = await cases.diff(dir, asked);
         const ours = await cases.repository(dir).diff(asked);
         expect(ours === null, JSON.stringify(sides)).toBe(git === null);
         answers.push(ours !== null);
@@ -407,13 +415,16 @@ describe("what a binary patch takes for binary", () => {
   ] as const)(
     "a file and a link of one content, each with its data where told binary by %s",
     async (_, same, attribute) => {
-      const dir = cases.init();
-      cases.git(dir, "config", "core.bigFileThreshold", "1000");
-      writeFileSync(`${dir}/.git/info/attributes`, `* ${attribute}\n`);
-      const [file, target] = treesIn(cases, dir, { a: same }, { a: link(same) });
+      const { dir, file, target } = cases.kept(() => {
+        const dir = cases.init();
+        cases.git(dir, "config", "core.bigFileThreshold", "1000");
+        writeFileSync(`${dir}/.git/info/attributes`, `* ${attribute}\n`);
+        const [file, target] = treesIn(cases, dir, { a: same }, { a: link(same) });
+        return { dir, file: file!, target: target! };
+      });
       for (const [from, to] of [
-        [file!, target!],
-        [target!, file!],
+        [file, target],
+        [target, file],
       ] as const) {
         expect(await patchOf(dir, { from, to })).toContain(
           same === "a".repeat(3000) ? "\n@@ " : "\nliteral " + same.length,
@@ -423,53 +434,66 @@ describe("what a binary patch takes for binary", () => {
   );
 
   it("changes no other format, and nothing where no file is binary", async () => {
-    const dir = committed({ a: nul, t: "1\n" });
-    cases.git(dir, "config", "core.bigFileThreshold", "1"); // a text is binary to all but --binary
-    writeFileSync(`${dir}/a`, "b\0\n");
-    writeFileSync(`${dir}/t`, "22\n");
+    const dir = cases.kept(() => {
+      const dir = committed({ a: nul, t: "1\n" });
+      cases.git(dir, "config", "core.bigFileThreshold", "1"); // a text is binary to all but --binary
+      cases.puts(dir, { a: "b\0\n", t: "22\n" });
+      return dir;
+    });
     const repository = cases.repository(dir);
     expect((await repository.diff({ format: "numstat", binary: true }))!.toString()).toBe("-\t-\ta\0-\t-\tt\0");
     for (const format of ["raw", "numstat", "hunks"] as const) {
       expect(await repository.diff({ format, binary: true })).toEqual(await repository.diff({ format }));
     }
-    cases.git(dir, "config", "--unset", "core.bigFileThreshold");
-    writeFileSync(`${dir}/a`, nul);
-    const options = { format: "patch" } as const;
-    expect(await repository.diff({ ...options, binary: true })).toEqual(await repository.diff(options));
+    const text = cases.next(dir, (now) => {
+      cases.git(now, "config", "--unset", "core.bigFileThreshold");
+      cases.puts(now, { a: nul });
+    });
+    const [plain, binary] = [false, true].map((binary) =>
+      cases.repository(text).diffSync({ format: "patch", binary })!.toString(),
+    );
+    expect(plain).toContain("\n-1\n+22\n");
+    expect(binary).toBe(plain);
   });
 
   it("no answer where the blob of a binary file is replaced", async () => {
-    const dir = committed({ a: nul });
-    const [old, other] = cases.blobs(dir, [nul, "b\0\n"]);
-    writeFileSync(`${dir}/a`, "c\0\n");
-    cases.git(dir, "add", "a");
-    cases.git(dir, "replace", old!, other!);
+    const dir = cases.kept(() => {
+      const dir = committed({ a: nul });
+      const [old, other] = cases.blobs(dir, [nul, "b\0\n"]);
+      writeFileSync(`${dir}/a`, "c\0\n");
+      cases.git(dir, "add", "a");
+      cases.git(dir, "replace", old!, other!);
+      return dir;
+    });
     const options = { to: INDEX, format: "patch", binary: true } as const;
     expect(await cases.repository(dir).diff(options)).toBeNull();
   });
 
   it("the work tree, as git stores it, the index, and what is not staged", async () => {
     const big = noise(3000);
-    const dir = committed({
-      ".gitattributes": "*.crlf eol=crlf text -diff\n",
-      "a.crlf": "1\n2\n",
-      deleted: big,
-      edited: big,
-      mode: big,
-      moved: noise(3000, 2),
-      staged: big,
+    const dir = cases.kept(() => {
+      const dir = committed({
+        ".gitattributes": "*.crlf eol=crlf text -diff\n",
+        "a.crlf": "1\n2\n",
+        deleted: big,
+        edited: big,
+        mode: big,
+        moved: noise(3000, 2),
+        staged: big,
+      });
+      writeFileSync(`${dir}/staged`, spliced(big, 7, 1, "s"));
+      cases.git(dir, "add", "staged");
+      writeFileSync(`${dir}/a.crlf`, "1\r\n3\r\n");
+      rmSync(`${dir}/deleted`);
+      appendFileSync(`${dir}/edited`, "more");
+      if (process.platform !== "win32") {
+        chmodSync(`${dir}/mode`, 0o755);
+      }
+      appendFileSync(`${dir}/staged`, "unstaged");
+      renameSync(`${dir}/moved`, `${dir}/moved-2`);
+      appendFileSync(`${dir}/moved-2`, "more");
+      return dir;
     });
-    writeFileSync(`${dir}/staged`, spliced(big, 7, 1, "s"));
-    cases.git(dir, "add", "staged");
-    writeFileSync(`${dir}/a.crlf`, "1\r\n3\r\n");
-    rmSync(`${dir}/deleted`);
-    appendFileSync(`${dir}/edited`, "more");
-    if (process.platform !== "win32") {
-      chmodSync(`${dir}/mode`, 0o755);
-    }
-    appendFileSync(`${dir}/staged`, "unstaged");
-    renameSync(`${dir}/moved`, `${dir}/moved-2`);
-    appendFileSync(`${dir}/moved-2`, "more");
     const work = await patchOf(dir);
     const index = await patchOf(dir, { to: INDEX });
     const unstaged = await patchOf(dir, { from: { index: true } });

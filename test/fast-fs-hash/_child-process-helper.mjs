@@ -438,8 +438,14 @@ if (args.mode === "watch-limit-tracked") {
   for (let i = 0; i < args.past; ++i) {
     writeFileSync(join(args.dir, `n${i}.txt`), "1");
   }
+  const rules = () => writeFileSync(join(args.dir, ".gitignore"), "x.txt\ny.txt\n");
+  if (args.rulesRead) {
+    rules(); // read with what meets the limit: the rules move, their folder cannot be walked
+  }
   const flushed = w.flush(); // its read of the events meets the limit
-  writeFileSync(join(args.dir, ".gitignore"), "x.txt\ny.txt\n"); // queued, unread at the swap: the rules move
+  if (!args.rulesRead) {
+    rules(); // queued, unread at the swap
+  }
   await flushed;
   await w.flush();
   writeFileSync(join(args.dir, "x.txt"), "22");

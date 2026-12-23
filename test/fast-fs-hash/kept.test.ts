@@ -23,7 +23,7 @@ import { pathToFileURL } from "node:url";
 import { GitRepository } from "fast-fs-hash";
 import { afterAll, beforeAll, expect, it, vi } from "vite-plus/test";
 
-import { KeptFixtures, madeIn, rowsOf, surroundings } from "./_kept";
+import { asksAlone, KeptFixtures, madeIn, refuseInBuild, rowsOf, surroundings } from "./_kept";
 import { TMP_ROOTS, tmpRoot } from "./_tmp-root";
 
 const ROOT = tmpRoot("kept");
@@ -339,6 +339,57 @@ it.each([
   });
   expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(["1", "2", "1"]);
   expect(paths[2]).toBe(paths[0]);
+});
+
+it("tells two copies of one fixture apart whichever is asked first", async () => {
+  /** What is known of the copies "a" and "b", asked in the order of `names`: each first tells its own name. */
+  const known = async (turn: string, names: readonly string[]) => {
+    const run = new KeptFixtures(FILE, STORE);
+    const kept = run.take("two copies", false, () => {
+      const dir = `${madeIn("")}/repo`;
+      mkdirSync(dir);
+      return dir;
+    });
+    const copy = (name: string) => run.copy(kept, `${ROOT.replaceAll("\\", "/")}/${turn}-${name}-`, name);
+    const dirs = new Map(["a", "b"].map((name) => [name, copy(name)]));
+    return run.keepAnswers("two", async () =>
+      names.map((name) => {
+        const answers = run.answers(dirs.get(name)!)!;
+        const told = answers.get("q")?.out.toString();
+        answers.set("q", { code: 0, out: Buffer.from(name), said: "" });
+        return told;
+      }),
+    );
+  };
+  expect(await known("first", ["a", "b"])).toEqual([undefined, undefined]);
+  expect(await known("again", ["a", "b"])).toEqual(["a", "b"]);
+  expect(await known("turned", ["b", "a"])).toEqual([undefined, undefined]);
+});
+
+it("builds no fixture anew for a helper that only asks, whose methods and functions no build may call", () => {
+  class Asks {
+    public ask(): string {
+      return "said";
+    }
+  }
+  const [asking, building] = [join(ROOT, "_asks.ts"), join(ROOT, "_builds.ts")];
+  const take = (asks: string, builds: string) => {
+    writeFileSync(asking, `import "./_builds"; // ${asks}`);
+    writeFileSync(building, builds);
+    return taken(new KeptFixtures(FILE, STORE));
+  };
+  writeFileSync(FILE, 'import "./_asks";\n');
+  expect(take("1", "1")).not.toBe(take("2", "1")); // not told that it asks alone
+  asksAlone(asking, Asks.prototype);
+  const path = take("1", "1");
+  expect(take("2", "1")).toBe(path);
+  expect(take("1", "2")).not.toBe(path);
+
+  const run = new KeptFixtures(FILE, STORE);
+  expect(() => run.take("asks", false, () => new Asks().ask())).toThrow("A kept fixture's build calls Asks.ask");
+  expect(() => run.take("told", false, () => refuseInBuild("told"))).toThrow("A kept fixture's build calls told");
+  expect(new Asks().ask()).toBe("said");
+  writeFileSync(FILE, "5");
 });
 
 it("refuses a test file whose import it cannot follow", () => {

@@ -122,7 +122,8 @@ namespace fast_fs_hash {
       if (held) {
         // Whichever refresh sees it: FSEvents moves the rules on its queue before it pushes the tree's delete. Watched
         // by the tree until the rules moved, or by neither (a forced add): only that delete tells (settleUnsure_).
-        const bool decides = events != nullptr && !listedHere;
+        // One the backend still knows was watched all along: the limit met as the rules moved, no walk deleted it.
+        const bool decides = events != nullptr && !listedHere && !(this->backend_ && this->backend_->knows(path));
         this->handing_.push_back(Handing{.path = path, .unsure = decides});  // ascending; none was tracked, so kept
         unsure = unsure || decides;
       }
