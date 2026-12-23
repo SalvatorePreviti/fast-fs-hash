@@ -76,7 +76,9 @@ it("ignoreSubmodules: all keeps an unmerged submodule, as git", async () => {
   const dir = cases.kept(() => {
     const dir = cases.repo({ a: "1\n" });
     const id = cases.git(dir, "rev-parse", "HEAD");
-    cases.gitIn(dir, `160000 ${id} 1\ts\n160000 ${id} 2\ts\n`, "update-index", "--index-info");
+    cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${id},s`);
+    cases.git(dir, "commit", "-qm", "s");
+    cases.gitIn(dir, `0 ${id}\ts\n160000 ${id} 1\ts\n160000 ${id} 2\ts\n`, "update-index", "--index-info");
     return dir;
   });
   const options = { to: INDEX, format: "name-status", ignoreSubmodules: "all" } as const;

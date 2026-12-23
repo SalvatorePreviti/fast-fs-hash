@@ -382,6 +382,7 @@ describe.each(BOTH_FORMATS)("the records of a diff are git's, in %s:", (_, forma
     for (const [options, listed] of [
       [{ untracked: ["dropped", "now"], folders: ["dropped", "gone"] }, "Ddropped ?dropped Dgone"],
       [{ pathspecs: ["mo*"] }, "Dmodule ?module Dmoved ?moved"],
+      [{ pathspecs: ["module/"] }, "Dmodule"], // what git diff lists, and ls-files --others does not
       [{ filter: "D" }, "Ddropped Dedited Dgone Dmodule Dmoved Dold.log"],
     ] as const) {
       const told = repository.diffRecordsSync({ untracked: true, untrackedApart: true, ...options });
