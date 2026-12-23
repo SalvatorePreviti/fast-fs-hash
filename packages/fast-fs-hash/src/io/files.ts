@@ -6,7 +6,7 @@
  */
 
 import { binding } from "../core/init-native";
-import type { WriteFileAtomicResult } from "../core/public-types";
+import type { WriteFileAtomicOptions } from "../core/public-types";
 
 /**
  * Compare two files for byte-equality asynchronously on a pool thread.
@@ -16,48 +16,50 @@ import type { WriteFileAtomicResult } from "../core/public-types";
  */
 export const filesEqual: (pathA: string, pathB: string) => Promise<boolean> = binding.filesEqual;
 
-/** {@link writeFileAtomic}: the bytes are NOT there. Nothing partial was left behind. */
-export const WRITE_FILE_FAILED = -1;
-
-/** The file already held exactly these bytes: it was left alone, and so was its mtime. */
-export const WRITE_FILE_UNCHANGED = 0;
-
-/** This call put the bytes there. */
-export const WRITE_FILE_WRITTEN = 1;
-
-/** This call's write lost, but a concurrent writer left exactly these bytes — the wanted outcome. */
-export const WRITE_FILE_RACED = 2;
-
 /**
- * Write `data` to `path` so a concurrent reader sees the old file or the new one, never a partial
- * write: the bytes go to a temp file beside the target, which is renamed over it. Missing parent
- * directories are created. Any failure removes the temp file, so nothing partial is ever left behind.
+ * Write a file whole or not at all: a process that stops or a machine that loses power in the middle leaves the old
+ * file or the new one, never an empty or a cut one, and no reader meets a partial file. Nothing is written when the
+ * file already holds these bytes, so it keeps its mtime (see `onlyIfChanged`).
  *
- * A symlink at `path` is written through: its target is replaced and the link stays (a dangling link is
- * replaced by the file). The file keeps the mode it had (an executable script stays executable). On
- * Windows the target is `path` itself and the mode is the default.
+ * The bytes go to a temp file beside the target, are put in order on the disk before the rename, and the temp is
+ * renamed over the target. The rename is not waited for: right after a power cut the file may still be the old one.
+ * The order costs several times the write of a small file: `flush: false` leaves it out, for what can be made again. A
+ * file that already holds the bytes is not put in order.
+ * Missing parent folders are created. A failure removes the temp file; a crash may leave one,
+ * `<name>.<8 hex digits>.tmp` (a long name cut), which nothing removes.
  *
- * Never rejects — see {@link WriteFileAtomicResult}, which the caller is expected to check.
+ * A link to a file is kept and its target replaced; a link to anything else, or to nothing, is replaced by the file. On
+ * Windows every link is replaced.
  *
- * One trip to the thread pool for the whole operation, where `writeFile` + `rename` is four; the temp
- * is created exclusively under a fresh name, so concurrent writers — in this process, another, or a
- * container sharing the folder — never share one. Deliberately no `fsync`: this is for caches and
- * generated files, which a crash rebuilds.
+ * @param path The file to write.
+ * @param data Its whole content: text (written as UTF-8) or bytes, copied before this returns.
+ * @param options The file's mode, one for a new file alone, whether equal bytes are written again, and the order.
+ * @returns Whether it wrote: `false` when the file already held these bytes. Rejects with the system's error (`code`,
+ * `errno`, `syscall`, `path`) when the file could not be written.
  */
-export const writeFileAtomic: (
+export function writeFileAtomic(
   path: string,
   data: string | ArrayBufferView | ArrayBuffer,
-) => Promise<WriteFileAtomicResult> = binding.writeFileAtomic;
+  options?: WriteFileAtomicOptions,
+): Promise<boolean> {
+  return binding.writeFileAtomic(path, data, options?.mode, options?.newMode, options?.onlyIfChanged, options?.flush);
+}
 
 /**
- * {@link writeFileAtomic}, skipped when the file already holds exactly these bytes — so an unchanged
- * file keeps its mtime, which is what everything watching it keys on: a test runner deciding to rerun,
- * a reader gating its own reload, a retention sweep reading age as use.
- *
- * Resolves to whether it wrote. The comparison runs on the pool thread, so an unchanged file costs one
- * trip and never materializes the old contents as a JS string — unlike reading it back here to compare.
+ * Synchronous variant of {@link writeFileAtomic}: blocks the JS thread until the file is written, and throws
+ * its errors.
  */
-export const writeFileAtomicIfChanged: (
+export function writeFileAtomicSync(
   path: string,
   data: string | ArrayBufferView | ArrayBuffer,
-) => Promise<WriteFileAtomicResult> = binding.writeFileAtomicIfChanged;
+  options?: WriteFileAtomicOptions,
+): boolean {
+  return binding.writeFileAtomicSync(
+    path,
+    data,
+    options?.mode,
+    options?.newMode,
+    options?.onlyIfChanged,
+    options?.flush,
+  );
+}

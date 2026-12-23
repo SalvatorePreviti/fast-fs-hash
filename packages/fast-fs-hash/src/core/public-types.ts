@@ -542,12 +542,33 @@ export interface IXxHash128Functions {
   ): Promise<TOut>;
 }
 
-/**
- * What {@link writeFileAtomic} did — see the `WRITE_FILE_*` constants. It never rejects: writing a
- * cache file is something the caller decides how to survive, and only one of these outcomes is a
- * failure. Negative is that one, so `result < 0` is the whole check.
- */
-export type WriteFileAtomicResult = -1 | 0 | 1 | 2;
+/** Options of {@link writeFileAtomic} and {@link writeFileAtomicSync}. */
+export interface WriteFileAtomicOptions {
+  /**
+   * The file's permissions, from `0` to `0o7777`, set exactly (the umask is not applied), on a file already there too.
+   * Default: the ones the file has, less its set-ID bits where its owner or group is not the writer's; for a new file,
+   * `newMode`. Ignored on Windows.
+   */
+  mode?: number | undefined;
+
+  /**
+   * The permissions of a new file alone, from `0` to `0o7777`, set exactly: a file already there keeps its own. Unused
+   * where `mode` is given. Default: those any new file gets (`0o666` less the umask). Ignored on Windows.
+   */
+  newMode?: number | undefined;
+
+  /**
+   * Write nothing when the file already holds exactly these bytes, so that it keeps its mtime. `false` replaces the
+   * file always, which gives it a new mtime. Default: `true`.
+   */
+  onlyIfChanged?: boolean | undefined;
+
+  /**
+   * Put the bytes in order on the disk before the rename. `false` is several times faster on a small file, and a power
+   * cut or a system crash may then leave it empty or cut, never a process that stops: for a cache. Default: `true`.
+   */
+  flush?: boolean | undefined;
+}
 
 /** Options of {@link FileValueCache}. */
 export interface FileValueCacheOptions {

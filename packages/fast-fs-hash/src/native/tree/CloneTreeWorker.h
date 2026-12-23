@@ -7,19 +7,8 @@
 
 namespace fast_fs_hash {
 
-  /** The failure as the error node's fs throws: code, errno, syscall, path, dest. */
   inline Napi::Error clone_tree_error(Napi::Env env, const CloneTreeOptions & options, const CloneTreeResult & result) {
-    const std::string code = uv_err_name(result.error);
-    const Napi::Error error = Napi::Error::New(
-      env, code + ": " + uv_strerror(result.error) + ", cloneTree '" + result.path + "' -> '" + options.to + "'"
-    );
-    Napi::Object obj = error.Value();
-    obj.Set("errno", Napi::Number::New(env, result.error));
-    obj.Set("code", Napi::String::New(env, code));
-    obj.Set("syscall", Napi::String::New(env, "cloneTree"));
-    obj.Set("path", Napi::String::New(env, result.path));
-    obj.Set("dest", Napi::String::New(env, options.to));
-    return error;
+    return fsh_system_error(env, result.error, "cloneTree", result.path, &options.to);
   }
 
   inline Napi::Object clone_tree_result_object(Napi::Env env, const CloneTreeResult & result) {
