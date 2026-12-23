@@ -111,6 +111,8 @@ export type {
   GitLogOptions,
   GitLogRecord,
   GitLogRecordsOptions,
+  GitMergedTree,
+  GitMergeTreeOptions,
   GitMovedLines,
   GitNewIndexEntry,
   GitNewObject,

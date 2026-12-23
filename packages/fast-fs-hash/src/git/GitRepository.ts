@@ -14,6 +14,7 @@ import type {
   NativeGitDiffRecords,
   NativeGitInfo,
   NativeGitLog,
+  NativeGitMergeTree,
   NativeGitRepository,
   NativeGitRepositoryEnv,
   NativeGitShortIdArgs,
@@ -44,6 +45,8 @@ import type {
   GitLogOptions,
   GitLogRecord,
   GitLogRecordsOptions,
+  GitMergedTree,
+  GitMergeTreeOptions,
   GitNewIndexEntry,
   GitNewObject,
   GitObject,
@@ -94,6 +97,8 @@ const {
   gitMergeBasesSync,
   gitMergedInto,
   gitMergedIntoSync,
+  gitMergeTree,
+  gitMergeTreeSync,
   gitRead,
   gitReadSync,
   gitRefList,
@@ -265,6 +270,11 @@ function writtenOf(answer: string | NativeGitWriteFailure | null, count: number)
   }
   const digits = ids.length / count;
   return Array.from({ length: count }, (_, i) => ids.slice(i * digits, (i + 1) * digits));
+}
+
+function mergedTreeOf(answer: string | NativeGitWriteFailure | null): GitMergedTree | null {
+  const parts = wrote(answer)?.split("\0");
+  return parts === undefined ? null : { tree: parts[0]!, conflicts: parts.slice(1) };
 }
 
 function aheadBehindOf(bytes: Buffer | null): GitAheadBehind | null {
@@ -1550,6 +1560,48 @@ export class GitRepository {
   }
 
   /**
+   * The tree a merge of `theirs` into `ours` gives, as `git merge-tree --write-tree` works it out, and the paths in
+   * conflict. No ref, index or file of the work tree changes, and nothing is written.
+   *
+   * `ours` and `theirs` are each a commit, by any name {@link resolve} takes (a branch, an id, `HEAD~2`; one starting
+   * with a dash too), merged from their merge base. With `base` the merge starts from that, and each of the three may
+   * be a tree as well. Where a text conflicts, the tree has it with git's markers, labelled with the two names just as
+   * they were given here.
+   *
+   * `null` as {@link resolve}, where git fails, and wherever git does more than merge texts:
+   * - commits with several merge bases, or none;
+   * - a file renamed on one side that the other side changed or deleted, or that lands on one it added, and one added
+   *   in a folder the other side has no longer (a file merely renamed or moved is told);
+   * - on both sides, a symlink, a submodule or a binary file changed, a file against a folder, or a file added with
+   *   another mode;
+   * - for a text both sides changed: a `merge` attribute that names a driver, `union` or `binary` too,
+   *   `merge.default`, `merge.renormalize`, and `merge.conflictStyle` other than `merge` where it conflicts;
+   * - a path in conflict that is no UTF-8;
+   * - a tree git would refuse or write otherwise: out of order, a name twice, an entry of the null id, and a folder one
+   *   side alone changed whose own entries have modes of old git (`100664`) or an empty folder.
+   *
+   * Below such a folder only what its side changed is read, and only where that side lacks a file or folder of the
+   * base, as git goes there for one renamed: runs beside git found no other case.
+   * @throws TypeError when `ours`, `theirs` or `base` is no string, or `favor` is not `"theirs"`.
+   * @throws GitRepositoryDamagedError where the store of an object it reads is damaged (as
+   *  {@link GitRepositoryDamagedError} lists).
+   *
+   * @example
+   * ```ts
+   * const merged = await repository.mergeTree("main", "feature");
+   * if (merged?.conflicts.length === 0) console.log("merges cleanly");
+   * ```
+   */
+  public async mergeTree(ours: string, theirs: string, options?: GitMergeTreeOptions): Promise<GitMergedTree | null> {
+    return mergedTreeOf(this.#told("mergeTree", await gitMergeTree(...this.#mergeTreeArgs(ours, theirs, options))));
+  }
+
+  /** {@link mergeTree} on the JS thread. */
+  public mergeTreeSync(ours: string, theirs: string, options?: GitMergeTreeOptions): GitMergedTree | null {
+    return mergedTreeOf(this.#told("mergeTree", gitMergeTreeSync(...this.#mergeTreeArgs(ours, theirs, options))));
+  }
+
+  /**
    * Whether `ancestor` is `commit` or one it descends from, as `git merge-base --is-ancestor` tells. `null` as
    * {@link mergeBases}.
    * @throws TypeError when `ancestor` or `commit` is no string.
@@ -1875,6 +1927,18 @@ export class GitRepository {
     const folders = namesOf(options, "folders");
     const recursive = options?.recursive ?? false;
     return [this.#native, revision, recursive, folders, options?.trees ?? false];
+  }
+
+  #mergeTreeArgs(ours: string, theirs: string, options: GitMergeTreeOptions | undefined): NativeGitMergeTree {
+    const base: unknown = options?.base;
+    if (base !== undefined && typeof base !== "string") {
+      throw new TypeError(GIT_REVISION_REFUSAL);
+    }
+    const favor: unknown = options?.favor;
+    if (favor !== undefined && favor !== "theirs") {
+      throw new TypeError('mergeTree: favor must be "theirs"');
+    }
+    return [this.#native, ours, theirs, base, favor === "theirs"];
   }
 
   #logArgs(method: string, options: GitLogOptions | undefined, names: number): NativeGitLog {
