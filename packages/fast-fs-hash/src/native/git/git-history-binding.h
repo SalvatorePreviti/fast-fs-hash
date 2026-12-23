@@ -12,6 +12,8 @@
 #include "git/git-config-core.h"
 #include "git/git-diff-core.h"
 #include "git/git-history-core.h"
+#include "git/git-merge-core.h"
+#include "git/git-merge-text-core.h"
 #include "git/git-objects-core.h"
 #include "git/git-refs-core.h"
 #include "git/git-repository-binding.h"
@@ -25,6 +27,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -58,6 +61,7 @@ namespace fast_fs_hash {
     }
 
     GitRepository & repository() const noexcept { return *this->repository_; }
+    GitRepositoryObjects & opened() noexcept { return this->opened_; }
 
     /** The encoding git log shows messages in into `out`, none where the system's config, not known here, may name it,
      * and `text`, an argument of it, made what git takes it for; false where git fails on the config or only git can
@@ -516,6 +520,98 @@ namespace fast_fs_hash {
     std::vector<GitNewObject> objects;
   };
 
+  /** (handle, ours, theirs, base or undefined, favorTheirs) → GitWriteCall's, its string the tree's id, then each path
+   *  in conflict after a NUL */
+  struct GitMergeTreeCall : GitWriteCall {
+    static const char * refusal(const Napi::CallbackInfo & info) { return git_revisions_refusal_<0, 2>(info); }
+
+    explicit GitMergeTreeCall(const Napi::CallbackInfo & info) :
+      ours(git_text_(info[1])),
+      theirs(git_text_(info[2])),
+      base(git_text_(info[3])),
+      based(info[3].IsString()),
+      favorTheirs(arg_true_(info[4])) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) { this->told = this->merge_(repository); }
+
+    std::string ours;
+    std::string theirs;
+    const std::string base;
+    const bool based;
+    const bool favorTheirs;
+
+   private:
+    using Oid = GitTreeMerge::Oid;
+
+    bool merge_(GitRepository & repository) {
+      GitHistoryRepository git;
+      if (!git.open(repository, GIT_MERGE_TREE)) {
+        return false;
+      }
+      const std::shared_ptr<const GitSettings> settings = git.whole();
+      if (settings == nullptr) {
+        return false;
+      }
+      GitNameComposer composer(settings->config.precomposeUnicode);
+      Oid trees[3];  // the base's, ours and theirs
+      if (
+        !composer.compose(this->ours) || !composer.compose(this->theirs) ||
+        !(this->based ? this->namedTrees_(git, trees) : this->commitTrees_(git, trees))
+      ) {
+        return false;
+      }
+      const GitMergeMarks marks{.ours = this->ours, .theirs = this->theirs, .favorTheirs = this->favorTheirs};
+      GitTreeMerge merge(repository, git.opened(), settings, marks);
+      Oid tree{};
+      if (!merge.run(trees[0], trees[1], trees[2], tree)) {
+        return false;
+      }
+      git_append_hex_(this->answer.ids, tree.data(), git.objects().oidSize());
+      for (const std::string & path : merge.conflicts) {
+        this->answer.ids.append(1, '\0').append(path);
+      }
+      return true;
+    }
+
+    static bool treeOf_(const GitHistoryRepository & git, Oid & oid) {
+      GitObject tree;
+      return git.revisions().peel(oid.data(), GIT_OBJECT_TREE, tree, false, false) == GitFound::YES;
+    }
+
+    bool namedTrees_(const GitHistoryRepository & git, Oid (&trees)[3]) const {
+      const std::string * const names[] = {&this->base, &this->ours, &this->theirs};
+      for (size_t i = 0; i < 3; ++i) {
+        if (
+          git.revisions().resolve(*names[i], trees[i].data(), GitRevisions::Means::TREE) != GitFound::YES ||
+          !treeOf_(git, trees[i])
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    /** False too where the commits have no merge base, on which git fails, or several, which git merges first. */
+    bool commitTrees_(const GitHistoryRepository & git, Oid (&trees)[3]) const {
+      std::vector<uint32_t> sides;
+      std::vector<uint32_t> commits;
+      if (
+        !git.commitsOf({this->ours, this->theirs}, sides, GitRevisions::For::WALK) ||
+        !git_merge_bases_(git.commits(), sides[0], sides[1], commits) || commits.size() != 1
+      ) {
+        return false;
+      }
+      commits.insert(commits.end(), sides.begin(), sides.end());
+      for (size_t i = 0; i < 3; ++i) {
+        std::memcpy(trees[i].data(), git.commits().id(commits[i]), git.objects().oidSize());
+        if (!treeOf_(git, trees[i])) {
+          return false;
+        }
+      }
+      return true;
+    }
+  };
+
   /** (handle, tree, listed), one of the two null. */
   struct GitWriteIndexCall : GitWriteCall {
     explicit GitWriteIndexCall(const Napi::CallbackInfo & info) :
@@ -545,6 +641,7 @@ namespace fast_fs_hash {
     git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
     git_export_<GitReadCall>(exports, "gitRead");
     git_export_<GitWriteObjectsCall>(exports, "gitWriteObjects");
+    git_export_<GitMergeTreeCall>(exports, "gitMergeTree");
     git_export_<GitWriteIndexCall>(exports, "gitWriteIndex");
     git_export_<GitResetCall>(exports, "gitReset");
     git_export_<GitHistoryCall<git_tree_call_, GIT_REV_LIST, git_revisions_refusal_<0, 1>>>(exports, "gitTree");

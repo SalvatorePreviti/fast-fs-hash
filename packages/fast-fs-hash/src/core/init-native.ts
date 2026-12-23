@@ -276,6 +276,7 @@ export interface NativeGitInfo {
 export type NativeGitHistoryArgs = [repository: NativeGitRepository];
 
 type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
+export type NativeGitMergeTree = [...NativeGitHistoryPair, base: string | undefined, favorTheirs: boolean];
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
 /** `types`: git's numbers of them, 1 a commit, 2 a tree, 3 a blob, 4 a tag; `bodies`: a body for each. */
 export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[]];
@@ -635,6 +636,18 @@ export interface BindingExportNative {
     algorithm?: number,
     indents?: boolean,
   ): { binary: boolean; removed: number; added: number; groupMoves: number; hunks: Uint32Array } | null;
+  /** Tests alone: the text a merge of `ours` and `theirs`, both made from `base`, gives, as git-merge-text-core.h
+   *  makes it, and how many conflicts it marks; `size`: a marker's characters. */
+  gitMergeText(
+    this: void,
+    base: Uint8Array,
+    ours: Uint8Array,
+    theirs: Uint8Array,
+    ourLabel: string,
+    theirLabel: string,
+    size: number,
+    favorTheirs: boolean,
+  ): { text: Buffer; conflicts: number } | null;
   /** Tests alone, in a process of their own: sets each git size limit given (git-limits.h's GitLimit order: copy,
    *  filter kept, read, text string, diff held, lines, start, thread object, diff room) to a positive
    *  integer; the limits in force, in that order. */
@@ -779,6 +792,9 @@ export interface BindingExportNative {
   /** The ids one after the other, or why they were not all written. */
   gitWriteObjects(this: void, ...args: NativeGitWriteObjects): Promise<string | NativeGitWriteFailure | null>;
   gitWriteObjectsSync(this: void, ...args: NativeGitWriteObjects): string | NativeGitWriteFailure | null;
+  /** The id of the tree, then each path in conflict after a NUL. */
+  gitMergeTree(this: void, ...args: NativeGitMergeTree): Promise<string | NativeGitWriteFailure | null>;
+  gitMergeTreeSync(this: void, ...args: NativeGitMergeTree): string | NativeGitWriteFailure | null;
   /** An empty string, or why it was not written. */
   gitWriteIndex(this: void, ...args: NativeGitWriteIndex): Promise<string | NativeGitWriteFailure | null>;
   gitWriteIndexSync(this: void, ...args: NativeGitWriteIndex): string | NativeGitWriteFailure | null;
