@@ -47,8 +47,8 @@ const { shared, nextOf, copied } = keeper(import.meta.filename);
 mkdirSync(ROOT, { recursive: true });
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
-/** A text; a program's, `run`; or a link's target, `link`. */
-type File = string | { readonly run: string } | { readonly link: string };
+/** A text; a program's, `run`; a link's target, `link`; or a submodule, at one commit or another. */
+type File = string | { readonly run: string } | { readonly link: string } | { readonly module: 2 | 3 };
 type Files = Readonly<Record<string, File>>;
 
 const put = (root: string, files: Files): void => {
@@ -60,8 +60,10 @@ const put = (root: string, files: Files): void => {
     } else if ("run" in file) {
       writeFileSync(at, file.run);
       chmodSync(at, 0o755);
-    } else {
+    } else if ("link" in file) {
       symlinkSync(file.link, at);
+    } else {
+      mkdirSync(at);
     }
   }
 };
@@ -92,8 +94,9 @@ const onDisk = (root: string, below = ""): string[] =>
           : [`${path} ${(stat.mode & 0o7777).toString(8)} ${readFileSync(at, "latin1")}`];
     });
 
-/** Each entry of the index of `root`, its mode, id, flags and name; and in `stale` each whose file git would read
- *  again, by a stat that is not the one recorded. */
+/** Each entry of the index of `root`, its mode, id, flags and name, and of a submodule whether a stat is recorded; in
+ *  `stale` each whose file git would read again, by a stat that is not the one recorded: none of a submodule, whose
+ *  stat git does not ask. */
 function indexed(root: string): { entries: string[]; stale: string[] } {
   const index = readFileSync(indexOf(root));
   const oidBytes = /objectformat = sha256/i.test(readFileSync(join(root, ".git", "config"), "utf8")) ? 32 : 20;
@@ -118,11 +121,12 @@ function indexed(root: string): { entries: string[]; stale: string[] } {
       of.size,
     ];
     const recorded = [0, 4, 8, 12, 16, 20, 28, 32, 36].map((field) => index.readUInt32BE(at + field));
-    if (!own?.every((value, i) => Number(BigInt.asUintN(32, value)) === recorded[i])) {
+    const mode = index.readUInt32BE(at + 24).toString(8);
+    if (mode !== "160000" && !own?.every((value, i) => Number(BigInt.asUintN(32, value)) === recorded[i])) {
       stale.push(name);
     }
-    const mode = index.readUInt32BE(at + 24).toString(8);
-    entries.push([mode, index.toString("hex", at + 40, flags), index.readUInt16BE(flags) >> 12, name].join(" "));
+    const marks = [index.readUInt16BE(flags) >> 12, ...(mode === "160000" ? [recorded.some(Boolean)] : [])];
+    entries.push([mode, index.toString("hex", at + 40, flags), ...marks, name].join(" "));
     at += (end - at + 8) & ~7;
   }
   return { entries, stale };
@@ -160,9 +164,19 @@ interface Made {
   readonly commit: string;
 }
 
+/** The commits submodules are at. */
+const MODULES = [2, 3].map(
+  (mark) =>
+    `reset refs/heads/module\n\ncommit refs/heads/module\nmark :${mark}\ncommitter a <a@b.c> 170000000${mark} +0000\ndata 0\n\n`,
+);
+
 const committed = (files: Files): (string | Buffer)[] => [
+  ...(Object.values(files).some((file) => typeof file !== "string" && "module" in file) ? MODULES : []),
   "reset refs/heads/main\n\ncommit refs/heads/main\nmark :1\ncommitter a <a@b.c> 1700000000 +0000\ndata 0\n",
   ...Object.entries(files).flatMap(([path, file]) => {
+    if (typeof file !== "string" && "module" in file) {
+      return [`M 160000 :${file.module} ${path}\n`];
+    }
     const [mode, text] =
       typeof file === "string" ? ["100644", file] : "run" in file ? ["100755", file.run] : ["120000", file.link];
     return [`M ${mode} inline ${path}\n`, ...dataOf(text)];
@@ -415,6 +429,69 @@ const AS_GIT: Case[] = [
     { a: "a\n" },
     { a: "b\n", n: "n\n", ".gitattributes": "n text\n" },
     (root) => configure(root, "core.eol", "crlf"),
+  ],
+  [
+    "submodules wanted: nothing there, a folder, what holds files, a tracked file or folder",
+    { a: "a", file: "f", "folder/f": "f", "mine/f": "f" },
+    {
+      a: "b",
+      "d/new": { module: 2 },
+      empty: { module: 2 },
+      held: { module: 2 },
+      file: { module: 2 },
+      folder: { module: 2 },
+      mine: { module: 2 },
+    },
+    (root) => {
+      mkdirSync(join(root, "empty"));
+      put(root, { "held/u": "u", "mine/u": "u" });
+    },
+  ],
+  [
+    "submodules not wanted: empty, gone, one that holds a file or a repository",
+    {
+      a: "a",
+      "d/empty": { module: 2 },
+      "e/gone": { module: 2 },
+      held: { module: 2 },
+      own: { module: 2 },
+    },
+    { a: "b" },
+    (root) => {
+      drop(root, "e/gone");
+      cpSync(join(root, ".git"), join(root, "own/.git"), { recursive: true });
+      drop(root, "own/.git/index"); // of stats that are another copy's
+      put(root, { "held/u": "u" });
+    },
+  ],
+  [
+    "submodules at another commit, as they are or gone, and one whose folder gets files",
+    {
+      own: { module: 2 },
+      same: { module: 2 },
+      gone: { module: 2 },
+      other: { module: 2 },
+      s: { module: 2 },
+    },
+    {
+      own: { module: 3 },
+      same: { module: 2 },
+      gone: { module: 2 },
+      other: { module: 3 },
+      "s/f": "f",
+    },
+    (root) => {
+      drop(root, "gone");
+      cpSync(join(root, ".git"), join(root, "own/.git"), { recursive: true });
+      drop(root, "own/.git/index"); // of stats that are another copy's
+      put(root, { "same/u": "u" });
+    },
+  ],
+  [
+    "submodule.recurse, with no submodule",
+    { a: "a" },
+    { a: "b" },
+    (root) => configure(root, "submodule.recurse", "true"),
   ],
   [
     "core.autocrlf input, over a core.eol of crlf",
@@ -703,6 +780,58 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
       AN,
       (root) => put(root, { ".gitattributes": "n eol=crlf" }),
     ],
+    ["a submodule that becomes a file", "submodule s", { ...A, s: { module: 2 } }, { ...A, s: "s" }],
+    ["a folder holding one that becomes a file", "in the way d/s", { ...A, "d/s": { module: 2 } }, { ...AN, d: "d" }],
+    ...(
+      [
+        ["not wanted", "s", {}],
+        ["wanted as it is", "s", { s: { module: 2 } }],
+        ["wanted at another commit", "s", { s: { module: 3 } }],
+        ["with a file in it wanted", "s", { "s/f": "f" }],
+        ["with one in it wanted", "s", { "s/t": { module: 2 } }],
+        ["with its folder wanted as a file", "d/s", { d: "d" }],
+        ["with its folder wanted as one", "d/s", { d: { module: 2 } }],
+      ] as const
+    ).flatMap(([what, at, wanted]) =>
+      (["file", "link"] as const).map((kind): Refused => [
+        `a user's ${kind} where a submodule is listed, ${what}`,
+        `in the way ${at}`,
+        { ...A, [at]: { module: 2 } },
+        { ...AN, ...wanted },
+        (root, outside) => {
+          drop(root, at);
+          put(root, { [at]: kind === "file" ? "mine" : { link: outside } });
+        },
+      ]),
+    ),
+    [
+      "a submodule wanted where an untracked file is",
+      "in the way s",
+      A,
+      { ...A, s: { module: 2 } },
+      (root) => put(root, { s: "mine" }),
+    ],
+    [
+      "a file to write in a submodule's own repository",
+      "in the way s/.git",
+      { ...A, s: { module: 2 } },
+      { ...A, "s/f": "f" },
+      (root) => put(root, { "s/.git/HEAD": "x" }),
+    ],
+    [
+      "submodule.recurse, a submodule wanted",
+      "config submodule.recurse",
+      A,
+      { ...A, s: { module: 2 } },
+      config("submodule.recurse", "true"),
+    ],
+    [
+      "submodule.recurse, one not wanted",
+      "config submodule.recurse",
+      { ...A, s: { module: 2 } },
+      A,
+      config("submodule.recurse", "true"),
+    ],
     ["a core.autocrlf git refuses", "config of a value git refuses", A, AN, config("core.autocrlf", "maybe")],
     ["a boolean git refuses", "config of a value git refuses", A, AN, config("core.fileMode", "maybe")],
     [
@@ -856,20 +985,6 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
           input: `100644 ${id} 1\tc\n100644 ${id} 2\tc\n`,
         });
       },
-    ],
-    [
-      "a submodule not wanted",
-      "submodule sub",
-      A,
-      AN,
-      (root) =>
-        git(
-          root,
-          "update-index",
-          "--add",
-          "--cacheinfo",
-          `160000,${readFileSync(join(root, ".git/refs/heads/main"), "utf8").trim()},sub`,
-        ),
     ],
     [
       "a replaced object",
@@ -1041,11 +1156,6 @@ describe.skipIf(isWindows)("GitRepository.resetWorkTree", () => {
         expect(said(root)).toMatchObject({ disk: names.map((name) => `${name} 644 a`), stale: [] });
       }
     }
-  });
-
-  it("answers null, nothing changed: a submodule wanted", () => {
-    const repository = staged(A, A, ({ root, commit }) => mktree(root, `160000 commit ${commit}\tsub\0`));
-    expectRefused(repository, repository.given, "submodule sub");
   });
 
   it.each([
