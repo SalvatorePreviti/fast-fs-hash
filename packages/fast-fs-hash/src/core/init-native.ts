@@ -443,6 +443,7 @@ export interface BindingExportNative {
     newMode?: number,
     onlyIfChanged?: boolean,
     flush?: boolean,
+    makeFolders?: boolean,
   ): Promise<boolean>;
   writeFileAtomicSync(
     this: void,
@@ -452,6 +453,7 @@ export interface BindingExportNative {
     newMode?: number,
     onlyIfChanged?: boolean,
     flush?: boolean,
+    makeFolders?: boolean,
   ): boolean;
   /** POSIX only. `out` needs `pathCount + 2` slots: [0] kept, [1] rejected, [2…] rejected input indices. */
   normalizeEncodePaths(this: void, rootPath: Uint8Array, rawPaths: Uint8Array, out: Int32Array): Buffer;
