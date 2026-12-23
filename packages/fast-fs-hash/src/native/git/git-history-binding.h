@@ -18,6 +18,7 @@
 #include "git/git-repository-core.h"
 #include "git/git-revision-core.h"
 #include "git/git-tree-core.h"
+#include "git/git-write-index-core.h"
 #include "git/git-write-objects-core.h"
 
 #include <algorithm>
@@ -453,8 +454,27 @@ namespace fast_fs_hash {
     bool told = false;
   };
 
-  /** (handle, types[], bodies[]) → string, the ids one after the other | [code, message] | null; types: GIT_OBJECT_* */
-  struct GitWriteObjectsCall : GitCall {
+  /** A write: string, the ids of what was written one after the other | [code, message] | null. */
+  struct GitWriteCall : GitCall {
+    Napi::Value result(Napi::Env env) const {
+      if (!this->told) {
+        return env.Null();
+      }
+      if (this->answer.failure.empty()) [[likely]] {
+        return Napi::String::New(env, this->answer.ids);
+      }
+      auto failure = Napi::Array::New(env, 2);
+      failure.Set(0U, Napi::String::New(env, this->answer.code));
+      failure.Set(1U, Napi::String::New(env, this->answer.failure));
+      return failure;
+    }
+
+    GitWriteAnswer answer;
+    bool told = false;
+  };
+
+  /** (handle, types[], bodies[]); types: GIT_OBJECT_* */
+  struct GitWriteObjectsCall : GitWriteCall {
     explicit GitWriteObjectsCall(const Napi::CallbackInfo & info) {
       const auto types = info[1].As<Napi::Array>();
       const auto bodies = info[2].As<Napi::Array>();
@@ -478,22 +498,20 @@ namespace fast_fs_hash {
       this->told = git_write_objects_run(repository, this->objects, this->answer);
     }
 
-    Napi::Value result(Napi::Env env) const {
-      if (!this->told) {
-        return env.Null();
-      }
-      if (this->answer.failure.empty()) [[likely]] {
-        return Napi::String::New(env, this->answer.ids);
-      }
-      auto failure = Napi::Array::New(env, 2);
-      failure.Set(0U, Napi::String::New(env, this->answer.code));
-      failure.Set(1U, Napi::String::New(env, this->answer.failure));
-      return failure;
+    std::vector<GitNewObject> objects;
+  };
+
+  /** (handle, tree, listed), one of the two null. */
+  struct GitWriteIndexCall : GitWriteCall {
+    explicit GitWriteIndexCall(const Napi::CallbackInfo & info) :
+      isTree(info[1].IsString()), from(info[this->isTree ? 1 : 2].As<Napi::String>().Utf8Value()) {}
+
+    void run(GitRepository & repository, ThreadPool * /*pool*/) {
+      this->told = git_write_index_run(repository, this->isTree, this->from, this->answer);
     }
 
-    std::vector<GitNewObject> objects;
-    GitWriteAnswer answer;
-    bool told = false;
+    bool isTree;
+    std::string from;
   };
 
   static void git_history_exports(Napi::Object & exports) {
@@ -501,6 +519,7 @@ namespace fast_fs_hash {
     git_export_<GitHistoryCall<git_resolve_call_, GIT_REV_PARSE>>(exports, "gitResolve");
     git_export_<GitReadCall>(exports, "gitRead");
     git_export_<GitWriteObjectsCall>(exports, "gitWriteObjects");
+    git_export_<GitWriteIndexCall>(exports, "gitWriteIndex");
     git_export_<GitHistoryCall<git_tree_call_, GIT_REV_LIST, git_revisions_refusal_<0, 1>>>(exports, "gitTree");
     constexpr auto pair = git_revisions_refusal_<0, 2>;
     git_export_<GitHistoryCall<git_pair_call_<git_merge_bases_ask_>, GIT_REV_LIST, pair>>(exports, "gitMergeBases");

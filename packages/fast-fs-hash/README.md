@@ -676,6 +676,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
 | `writeObjects(objects)`    | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
+| `writeIndex(from)`         | `git read-tree`, `git update-index --refresh`        | `true`: [the index is written](#git-index-written)      |
 | `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
 | `tree(rev, { recursive })` | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
 | `mergeBases(left, right)`  | `git merge-base --all`                               | the ids of the best common ancestors                    |
@@ -1053,7 +1054,7 @@ for the changed lines alone. The answer is `null` where the patch is, but for a 
 #### Git objects written
 
 `writeObjects()` writes blobs, trees, commits and tags into the repository without a git process, and gives their ids in
-order. It is the one method that writes to the repository, and changes no ref, no index and no file of the work tree:
+order. It changes no ref, no index and no file of the work tree:
 
 ```ts
 const [file] = repository.writeObjectsSync([{ type: "blob", data: Buffer.from("hello\n") }])!;
@@ -1070,6 +1071,25 @@ const [tree] = repository.writeObjectsSync([{ type: "tree", data: entry }])!;
 - For now it is for a repository you have just made, such as a test's fixture. In one people work in, many small packs may
   pile up until git's upkeep joins them, `core.sharedRepository` is not followed, and a power cut may lose or damage what
   was written just before, as no write waits for the disk.
+
+#### Git index written
+
+`writeIndex()` writes the index of a repository that has none, without a git process: of a tree, by its id or a commit's,
+or of the entries given. git then finds each file on disk that is its entry's unchanged, with no refresh, also in the
+second it was written in:
+
+```ts
+repository.writeIndexSync(tree); // or, with the ids of blobs written before:
+repository.writeIndexSync([{ path: "hello.txt", mode: 0o100644, id: file }]);
+```
+
+- An index that is there is never replaced, nor one git is about to write: both throw an `Error` with the `code`
+  `"EEXIST"`. To write another, remove the index first.
+- Write the objects first: an entry whose blob is not in the repository throws a `TypeError` before anything is written,
+  as does a path git refuses. A submodule's commit need not be there.
+- For now it is for a repository you have just made, as `writeObjects()` is: `core.sharedRepository` and a sparse
+  checkout are not followed, and a file only a filter's program can tell looks changed until `git status` or
+  `git update-index --refresh` has asked it.
 
 #### Git pathspecs
 
