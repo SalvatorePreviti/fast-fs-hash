@@ -435,20 +435,8 @@ namespace fast_fs_hash {
      *
      *  Mutates the `iov` array on partial writes (advances/shrinks entries).
      *  Caller must pass a local/scratch copy. Retries on EINTR.
-     *  `iovcnt` must be > 0 and within IOV_MAX. */
+     *  `iovcnt` must be > 0 and within IOV_MAX, all of it at most IO_CHUNK. */
     bool write_all_vec(FfshIoVec * iov, int iovcnt) noexcept {
-      size_t total = 0;
-      for (int i = 0; i < iovcnt; ++i) {
-        total += iov[i].iov_len;
-      }
-      if (total > IO_CHUNK) [[unlikely]] {
-        for (int i = 0; i < iovcnt; ++i) {
-          if (!this->write_all(static_cast<const uint8_t *>(iov[i].iov_base), iov[i].iov_len)) [[unlikely]] {
-            return false;
-          }
-        }
-        return true;
-      }
       while (iovcnt > 0) {
         const ssize_t n = ::writev(this->fd, iov, iovcnt);
         if (n > 0) [[likely]] {

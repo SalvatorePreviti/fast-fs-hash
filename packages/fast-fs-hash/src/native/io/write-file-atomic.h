@@ -97,19 +97,17 @@ namespace fast_fs_hash {
     return link ? resolved : path;
   }
 
-  /** Gives a new file the mode of the one it replaces, but for a set-ID bit where its owner or its group is another: it
-   *  would act for that one. Where the system refuses, as a set-group-ID bit of a group not the user's, without them.
-   */
+  /** Gives a new file the mode of the one it replaces, but for its set-ID bits where the owner or the group is another:
+   *  they would let others act for someone. Where the system refuses, as a set-group-ID bit of a group not the user's,
+   *  without them. */
   inline void fsh_keep_mode_(int fd, const struct stat & replaced) noexcept {
     mode_t mode = replaced.st_mode & 07777;
     struct stat st;
-    if ((mode & (S_ISUID | S_ISGID)) != 0 && ::fstat(fd, &st) == 0) [[unlikely]] {
-      if (st.st_uid != replaced.st_uid) {
-        mode &= ~S_ISUID;
-      }
-      if (st.st_gid != replaced.st_gid) {
-        mode &= ~S_ISGID;
-      }
+    if (
+      (mode & (S_ISUID | S_ISGID)) != 0 &&
+      (::fstat(fd, &st) != 0 || st.st_uid != replaced.st_uid || st.st_gid != replaced.st_gid)
+    ) [[unlikely]] {
+      mode &= 01777;
     }
     if (::fchmod(fd, mode) != 0) [[unlikely]] {
       ::fchmod(fd, mode & 0777);
@@ -123,7 +121,12 @@ namespace fast_fs_hash {
     constexpr size_t MOST = 255 - sizeof(".12345678.tmp") + 1;
     const size_t len = strlen(target);
     size_t name = len;
-    while (name > 0 && target[name - 1] != '/' && target[name - 1] != '\\') {
+    while (name > 0 && target[name - 1] != '/') {
+#ifdef _WIN32
+      if (target[name - 1] == '\\') {
+        break;
+      }
+#endif
       --name;
     }
     size_t end = len;
@@ -151,7 +154,7 @@ namespace fast_fs_hash {
    * the new one, never a partial one: the bytes go to a temp file beside the target, are ordered on the disk before
    * what follows (not without `flush`: then a power cut may leave it cut), and the temp is renamed over it. On POSIX a
    * link to a regular file is written through (its target replaced, the link kept), and the file has the mode `mode`,
-   * with -1 the one it had, or where none was `newMode`.
+   * with -1 the one it had (fsh_keep_mode_), or where none was `newMode`.
    *
    * Beside it, because a rename is only atomic within a filesystem and a sibling always is — which is
    * also why the parent directory is created for the temp rather than for the target. The temp is created

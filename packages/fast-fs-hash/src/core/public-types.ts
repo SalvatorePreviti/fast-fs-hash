@@ -546,7 +546,8 @@ export interface IXxHash128Functions {
 export interface WriteFileAtomicOptions {
   /**
    * The file's permissions, from `0` to `0o7777`, set exactly (the umask is not applied), on a file already there too.
-   * Default: the ones the file has; for a new file, `newMode`. Ignored on Windows.
+   * Default: the ones the file has, less its set-ID bits where its owner or group is not the writer's; for a new file,
+   * `newMode`. Ignored on Windows.
    */
   mode?: number | undefined;
 

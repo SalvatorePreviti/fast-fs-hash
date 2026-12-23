@@ -10,11 +10,13 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statfsSync,
   statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { WriteFileAtomicOptions } from "fast-fs-hash";
@@ -37,6 +39,8 @@ const twins: [string, Write][] = [
 // Root gives a file to anyone, another user to a second group of its own alone
 const root = process.getuid?.() === 0;
 const otherGroup = root ? 1 : process.getgroups?.().find((id) => id !== process.getgid!());
+
+const onTmpfs = process.platform === "linux" && statfsSync(tmpdir()).type === 0x01021994;
 
 const modeOf = (file: string): number => statSync(file).mode & 0o7777;
 
@@ -91,7 +95,7 @@ describe.each(twins)("%s", (name, write) => {
     chownSync(file, root ? 1 : -1, otherGroup!);
     chmodSync(file, 0o6750);
     await write(file, "echo 2\n");
-    expect(modeOf(file)).toBe(root ? 0o750 : 0o4750);
+    expect(modeOf(file)).toBe(0o750);
   });
 
   test("flush: false writes, replaces and leaves no temp file as well", async () => {
@@ -111,6 +115,11 @@ describe.each(twins)("%s", (name, write) => {
 
   posixTest("a new file's mode is set on one not there yet alone, and `mode` wins over it", async () => {
     const file = path.join(dir, "new.txt");
+    const plain = path.join(dir, "plain.txt");
+    writeFileSync(plain, "a");
+    await write(file, "a");
+    expect(modeOf(file)).toBe(modeOf(plain));
+    rmSync(file);
     const modes: number[] = [];
     for (const data of ["a", "b", "b"]) {
       await write(file, data, { newMode: 0o666 });
@@ -162,7 +171,11 @@ describe.each(twins)("%s", (name, write) => {
   });
 
   test("writes a file whose name is of 255 bytes, in folders not there yet", async () => {
-    for (const name of ["n".repeat(255), `n${"é".repeat(127)}`]) {
+    const names = ["n".repeat(255), `n${"é".repeat(127)}`];
+    if (process.platform !== "win32") {
+      names.push(`${"n".repeat(250)}\\bcde`); // no separator there
+    }
+    for (const name of names) {
       const file = path.join(dir, "a/b", name);
       await write(file, "long");
       expect(readFileSync(file, "utf8")).toBe("long");
@@ -224,7 +237,8 @@ describe("writeFileAtomic", () => {
     expect(readdirSync(dir)).toEqual(["file.txt"]);
   });
 
-  test("a write that waits for the disk holds up no other call", async () => {
+  // On Linux's tmpfs a write has no disk to wait for
+  test.skipIf(onTmpfs)("a write that waits for the disk holds up no other call", async () => {
     const small = path.join(ROOT, "small.txt");
     writeFileSync(small, "a");
     let overtook = false;
