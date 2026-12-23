@@ -46,12 +46,20 @@ namespace fast_fs_hash {
 
   /** zlib's CRC-32. */
   inline uint32_t git_crc32_(const uint8_t * bytes, size_t size) noexcept {
+    static constexpr std::array<uint32_t, 256> TABLE = [] {
+      std::array<uint32_t, 256> table{};
+      for (uint32_t i = 0; i < 256; ++i) {
+        uint32_t crc = i;
+        for (int bit = 0; bit < 8; ++bit) {
+          crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320U : 0U);
+        }
+        table[i] = crc;
+      }
+      return table;
+    }();
     uint32_t crc = ~0U;
     for (size_t i = 0; i < size; ++i) {
-      crc ^= bytes[i];
-      for (int bit = 0; bit < 8; ++bit) {
-        crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320U : 0U);
-      }
+      crc = (crc >> 8) ^ TABLE[(crc ^ bytes[i]) & 0xFFU];
     }
     return ~crc;
   }

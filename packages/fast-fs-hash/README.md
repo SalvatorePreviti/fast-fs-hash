@@ -674,6 +674,7 @@ const [head] = (await repository.refs(["HEAD"])) ?? []; // { name: "HEAD", oid: 
 | `shortId(rev, options?)`   | `git rev-parse --short`                              | the first digits of the id `rev` names                  |
 | `resolve(revisions)`       | `git rev-parse --verify`                             | an id, `null` (none) or `undefined` (ask git), each     |
 | `read(revisions)`          | `git cat-file --batch`                               | `{ id, type, data }`, or as `resolve`, each             |
+| `writeObjects(objects)`    | `git hash-object -w`                                 | the ids of [the objects written](#git-objects-written)  |
 | `tree(revision, options?)` | `git ls-tree --full-tree -z`                         | a `Buffer` of `<mode> <type> <id>\t<path>` records      |
 | `tree(rev, { recursive })` | `git ls-tree --full-tree -r [-t] -z`                 | every file below; with `trees: true` (`-t`) folders too |
 | `mergeBases(left, right)`  | `git merge-base --all`                               | the ids of the best common ancestors                    |
@@ -1056,6 +1057,27 @@ times differ from those `--numstat` and any other `context` tell; `runs` leave t
 for the changed lines alone. The answer is `null` where the patch is, but for a heading only git finds: that hunk's
 `heading` is `null` then, and so is `text`, and all else is told.
 
+#### Git objects written
+
+`writeObjects()` writes blobs, trees, commits and tags into the repository without a git process, and gives their ids in
+order. It is the one method that writes to the repository, and changes no ref, no index and no file of the work tree:
+
+```ts
+const [file] = repository.writeObjectsSync([{ type: "blob", data: Buffer.from("hello\n") }])!;
+const entry = Buffer.concat([Buffer.from("100644 hello.txt\0"), Buffer.from(file, "hex")]);
+const [tree] = repository.writeObjectsSync([{ type: "tree", data: entry }])!;
+```
+
+- `data` is stored byte for byte. What `git hash-object` refuses (a tree out of order, a commit without its author, an
+  entry macOS or Windows may take for `.git`) and an object over 1 GiB throw a `TypeError` before anything is written. Whether the objects a tree, commit or tag names
+  are there is not checked: they may come in the same call, in any order.
+- One or two new objects are a file each; three or more are one pack, two files, a new pack begun past 64 MiB.
+- A file that cannot be written throws an `Error` with the system's `code`; the call may be made again. Where the process
+  is killed half way, git reads all it had.
+- For now it is for a repository you have just made, such as a test's fixture. In one people work in, many small packs may
+  pile up until git's upkeep joins them, `core.sharedRepository` is not followed, and a power cut may lose or damage what
+  was written just before, as no write waits for the disk.
+
 #### Git pathspecs
 
 `tracked()`, `untracked()`, `changes()`, `diff()` and `diffRecords()` take in `pathspecs` what git takes after `--`, read and matched as git does from the top of the
@@ -1276,7 +1298,7 @@ clock = next;
 With `waitForGit: true`, nothing is delivered while git holds the index of the work tree holding a root or listed file
 (its `index.lock` exists, as during `git checkout`): what changed meanwhile arrives as one batch once git releases it,
 at most 50 ms after (or `debounceMs`, if longer), so a listener rebuilding on changes never sees a half-switched
-branch. The work tree is the innermost folder holding `.git` at or above each root, where git finds it under `env`, `gitignore` on or off (no higher than
+branch. The work tree is the innermost folder holding `.git` at or above each root, where git finds it under `env`, `gitignore` on or off (none where a link on the way leads out of that folder, no higher than
 `GIT_CEILING_DIRECTORIES`, nor onto another volume without `GIT_DISCOVERY_ACROSS_FILESYSTEM`, and none another user owns
 unless `safe.directory` names it), found at `start()` and at each
 change of the roots (with `gitState` or `gitTracked`, every half second as well, and a change made before `start()` ends at its end); a repository nested inside a tree is not checked. `flush()` delivers through the hold. A lock
@@ -2717,7 +2739,7 @@ The native C++ backend uses:
 - [wildmatch](https://github.com/davvid/wildmatch) by David Aguilar (OpenBSD `fnmatch` lineage) —
   git/rsync-style glob matching for the file watcher's `ignore` rules
   ([BSD 3-Clause License](https://github.com/davvid/wildmatch/blob/main/LICENSE))
-- [libdeflate](https://github.com/ebiggers/libdeflate) by Eric Biggers — zlib decompression of git's objects
+- [libdeflate](https://github.com/ebiggers/libdeflate) by Eric Biggers — zlib compression and decompression of git's objects
   ([MIT License](https://github.com/ebiggers/libdeflate/blob/master/COPYING))
 
 See [NOTICES.md](NOTICES.md) for full license texts.

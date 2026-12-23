@@ -268,6 +268,10 @@ export type NativeGitHistoryArgs = [repository: NativeGitRepository];
 
 type NativeGitHistoryPair = [...NativeGitHistoryArgs, left: string, right: string];
 export type NativeGitRevisions = [...NativeGitHistoryArgs, revisions: readonly string[]];
+/** `types`: git's numbers of them, 1 a commit, 2 a tree, 3 a blob, 4 a tag; `bodies`: a body for each. */
+export type NativeGitWriteObjects = [...NativeGitHistoryArgs, types: number[], bodies: Uint8Array[]];
+/** `code`: of the system's error, empty for objects refused. */
+export type NativeGitWriteFailure = [code: string, message: string];
 export type NativeGitTree = [
   ...NativeGitHistoryArgs,
   revision: string,
@@ -731,6 +735,9 @@ export interface BindingExportNative {
    *  the lines go on in the next one; but an object whose size has a `+` after it is a whole one, the next by then. */
   gitRead(this: void, ...args: NativeGitRevisions): Promise<Buffer[] | null>;
   gitReadSync(this: void, ...args: NativeGitRevisions): Buffer[] | null;
+  /** The ids one after the other, or why they were not all written. */
+  gitWriteObjects(this: void, ...args: NativeGitWriteObjects): Promise<string | NativeGitWriteFailure | null>;
+  gitWriteObjectsSync(this: void, ...args: NativeGitWriteObjects): string | NativeGitWriteFailure | null;
   gitTree(this: void, ...args: NativeGitTree): Promise<Buffer | null>;
   gitTreeSync(this: void, ...args: NativeGitTree): Buffer | null;
   /** An id a line. */

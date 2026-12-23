@@ -686,7 +686,7 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
   it("gives a new file's folders the letters the index has them in, where case is ignored", async (context) => {
     let dir = cases.kept(() => {
       const dir = made(texts("src/a", "src/deep/b"), init);
-      cases.puts(dir, { "src/new": "n\n", "src/deep/New": "n\n", Znew: "z\n" });
+      cases.puts(dir, { "src/new": "n\n", "src/deep/New": "n\n", "src/Sub/x": "x\n", "Own/f": "f\n", Znew: "z\n" });
       return dir;
     });
     context.skip(cases.git(dir, "config", "--default=false", "core.ignoreCase") !== "true", "case tells names apart");
@@ -695,6 +695,9 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       [{ untracked: ["Src/new"] }, ["A src/new"]],
       [{ untracked: ["Src/new"], folders: ["src"] }, ["A src/new"]],
       [{ untracked: ["Src/new"], pathspecs: ["Src"] }, []],
+      [{ untracked: true, folders: ["Src/new"] }, []],
+      [{ untracked: true, folders: ["Src", "own/f"] }, []],
+      [{ untracked: true, folders: ["src/deep", "Own/f"] }, ["A Own/f", "A src/deep/New"]],
       [{ untracked: ["SRC/Deep/New"], renames }, ["A src/deep/New"]],
     ];
     const check = async () => {
@@ -707,16 +710,39 @@ describe.each(FORMATS)("GitRepository.diff against the work tree, %s", (_name, i
       renameSync(join(dir, "src"), join(dir, "s"));
       renameSync(join(dir, "s"), join(dir, "Src"));
     });
-    const all = ["A Znew", "A src/deep/New", "A src/new"];
+    const src = ["A src/Sub/x", "A src/deep/New", "A src/new"];
+    const all = ["A Own/f", "A Znew", ...src];
     rows.splice(
-      3,
+      6,
       1,
       [{ untracked: true, renames }, all],
       [{ untracked: ["."] }, all],
-      [{ untracked: ["Src"] }, all.slice(1)],
+      [{ untracked: ["Src"] }, src],
+      [{ untracked: true, folders: ["src"] }, src],
+      [{ untracked: true, folders: ["src/Sub", "Znew"] }, ["A Znew", "A src/Sub/x"]],
+      [{ untracked: true, pathspecs: ["src/*"] }, src],
+      [{ untracked: true, pathspecs: [":!src"] }, ["A Own/f", "A Znew"]],
     );
     await check();
     await cases.expectDiff(dir, { untracked: true, format: "patch" });
+
+    // A file in a submodule's place is one change with it, which a `/` after its name does not ask for
+    const taken = cases.kept(() => {
+      const dir = made(texts("src/a"), init);
+      const commit = cases.git(dir, "rev-parse", "HEAD");
+      for (const name of ["src/deep/was", "src/was", "was"]) {
+        cases.git(dir, "update-index", "--add", "--cacheinfo", `160000,${commit},${name}`);
+      }
+      cases.git(dir, "commit", "-qm", "submodules");
+      cases.git(dir, "rm", "-q", "--cached", "src/deep/was", "src/was", "was");
+      renameSync(join(dir, "src"), join(dir, "s"));
+      renameSync(join(dir, "s"), join(dir, "Src"));
+      cases.puts(dir, { "Src/deep/was": "w\n", "Src/was": "w\n", was: "w\n" });
+      return dir;
+    });
+    for (const folders of [["src/deep/was/"], ["src/was/", "was/"]]) {
+      expect(await statuses(taken, { untracked: true, folders }), folders.join()).toEqual([]);
+    }
   });
 
   it("compares any revision, a merge base, the index and two revisions", async () => {

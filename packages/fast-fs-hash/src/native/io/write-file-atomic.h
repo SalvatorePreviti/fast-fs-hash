@@ -172,12 +172,11 @@ namespace fast_fs_hash {
         ::fchmod(file.fd, static_cast<mode_t>(mode));  // best-effort: a mode this user cannot set keeps the default
       }
 #endif
-      if (!file.write_all(static_cast<const uint8_t *>(data), len)) [[unlikely]] {
-        file.close();
+      const bool written = file.write_all(static_cast<const uint8_t *>(data), len);
+      if (!file.close() || !written) [[unlikely]] {  // closed first: Windows cannot rename or delete an open file
         FfshFile::unlink_file(tmp);
         return "writeFileAtomic: write failed";
       }
-      file.close();  // Windows cannot rename a file that is still open
     }
 
     if (!FfshFile::rename_file(tmp, target)) [[unlikely]] {

@@ -59,6 +59,7 @@ it("ships the limits git-limits.h names", () => {
     16 * MiB,
     4 * MiB,
     128 * MiB,
+    64 * MiB,
   ]);
 });
 

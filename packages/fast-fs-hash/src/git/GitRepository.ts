@@ -21,6 +21,8 @@ import type {
   NativeGitTrackedArgs,
   NativeGitTree,
   NativeGitUntrackedArgs,
+  NativeGitWriteFailure,
+  NativeGitWriteObjects,
 } from "../core/init-native";
 import { binding } from "../core/init-native";
 import { posixPaths, refusePath, rootOf, toAbsPosix } from "../core/utils";
@@ -40,6 +42,7 @@ import type {
   GitLogOptions,
   GitLogRecord,
   GitLogRecordsOptions,
+  GitNewObject,
   GitObject,
   GitRef,
   GitRefListOptions,
@@ -109,6 +112,8 @@ const {
   gitUntrackedSync,
   gitWorktrees,
   gitWorktreesSync,
+  gitWriteObjects,
+  gitWriteObjectsSync,
 } = binding;
 
 /** GitFileStatus by the native status code. */
@@ -220,6 +225,23 @@ function objectsOf(parts: readonly Buffer[] | null): (GitObject | null | undefin
     at += Number(size) + 1;
   }
   return objects;
+}
+
+/** Git's numbers of the object types, by their place. */
+const OBJECT_TYPES = ["", "commit", "tree", "blob", "tag"];
+const NEW_OBJECT_MAX = 2 ** 30;
+
+/** The ids of `count` objects written; throws what kept them from being so. */
+function writtenOf(answer: string | NativeGitWriteFailure | null, count: number): string[] | null {
+  if (answer === null) {
+    return null;
+  }
+  if (typeof answer === "string") {
+    const digits = answer.length / count;
+    return Array.from({ length: count }, (_, i) => answer.slice(i * digits, (i + 1) * digits));
+  }
+  const [code, message] = answer;
+  throw code === "" ? new TypeError(message) : Object.assign(new Error(message), { code });
 }
 
 function aheadBehindOf(bytes: Buffer | null): GitAheadBehind | null {
@@ -1267,6 +1289,40 @@ export class GitRepository {
   }
 
   /**
+   * Writes `objects` into the repository, as `git hash-object -w` does each, and gives their ids in order: git, and the
+   * next call of any {@link GitRepository}, finds them. No ref, index or file of the work tree changes. A tree, commit
+   * or tag may name objects of the same call, in any order, or of none: whether they are there is not checked, only its
+   * form is, and its bytes are stored as given.
+   *
+   * For now it is for a repository the caller has just made, such as a test's fixture. In one people work in, each call
+   * of three new objects or more leaves a pack or more, and many small packs may pile up until git's upkeep joins them;
+   * `core.sharedRepository` is not followed; and no write waits for the disk, so that a power cut may lose or damage
+   * what was written just before. An object no ref leads to is deleted by git's upkeep after two weeks, as ever.
+   *
+   * Each file appears whole or not at all: where the process ends half way, git reads all it had, and passes over what
+   * is left behind. `null` where git finds no repository or only git can read it: then nothing is written.
+   * @throws TypeError, before anything is written, for an object `git hash-object` refuses (a tree out of order, a
+   *  commit without its author), one over 1 GiB, or data that is no `Uint8Array`.
+   * @throws Error with the system's `code` (`"ENOSPC"`, `"EACCES"`) where a file cannot be written: some of the
+   *  objects may be there, and the call may be made again.
+   *
+   * @example
+   * ```ts
+   * const [id] = (await repository.writeObjects([{ type: "blob", data: Buffer.from("hello\n") }])) ?? [];
+   * ```
+   */
+  public async writeObjects(objects: readonly GitNewObject[]): Promise<string[] | null> {
+    const args = this.#newObjectsArgs(objects);
+    return writtenOf(await gitWriteObjects(...args), args[1].length);
+  }
+
+  /** {@link writeObjects} on the JS thread. */
+  public writeObjectsSync(objects: readonly GitNewObject[]): string[] | null {
+    const args = this.#newObjectsArgs(objects);
+    return writtenOf(gitWriteObjectsSync(...args), args[1].length);
+  }
+
+  /**
    * The entries of the tree `revision` is or leads to, byte for byte as `git ls-tree --full-tree -z` prints them:
    * `<mode> <type> <id>\t<path>`, each ended by a NUL. `null` as {@link resolve}, and where the revision leads to no
    * tree, an object is missing, a tree lies deeper than `core.maxTreeDepth` (2048 by default) allows, or a
@@ -1498,6 +1554,29 @@ export class GitRepository {
     const length = options?.length;
     const digits = length === undefined ? 0 : Math.min(64, Math.max(4, Math.trunc(length) || 0));
     return [revision, digits];
+  }
+
+  #newObjectsArgs(objects: readonly GitNewObject[]): NativeGitWriteObjects {
+    const types: number[] = [];
+    const bodies: Uint8Array[] = [];
+    for (const { type, data } of objects) {
+      const at = `writeObjects: objects[${types.length}]`;
+      const number = OBJECT_TYPES.indexOf(type);
+      if (number < 1) {
+        throw new TypeError(`${at} has no such type: ${String(type)}`);
+      }
+      if (!(data instanceof Uint8Array) || data.length > NEW_OBJECT_MAX) {
+        throw new TypeError(`${at}: data must be a Uint8Array of at most 1 GiB`);
+      }
+      types.push(number);
+      bodies.push(data);
+    }
+    // It would read as empty
+    const gone = bodies.findIndex((body) => "detached" in body.buffer && body.buffer.detached === true);
+    if (gone !== -1) {
+      throw new TypeError(`writeObjects: objects[${gone}]: the buffer of data is detached`);
+    }
+    return [this.#native, types, bodies];
   }
 
   #revisionsArgs(revisions: readonly string[]): NativeGitRevisions {
