@@ -1,6 +1,6 @@
 /**
  * git-commit-graph-core.h — git's commit-graph (gitformat-commit-graph(5)), one file or a chain of them, read in place:
- * each commit's parents, time and generation by its position.
+ * each commit's tree, parents, time and generation by its position.
  */
 
 #ifndef _FAST_FS_HASH_GIT_COMMIT_GRAPH_CORE_H

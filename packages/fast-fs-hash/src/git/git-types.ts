@@ -619,7 +619,7 @@ export type GitLogField = "parents" | "tree" | "commitTime" | "files";
  *  how a rename is told. */
 export interface GitLogRecordsOptions<F extends GitLogField = "files"> extends GitLogOptions {
   /** What each record has beside `id` and `boundary`; `[]`: nothing. `"files"` costs a diff for each commit; the others
-   *  no object read where git has a commit-graph. Default `["files"]`. */
+   *  read no object of a commit that git's commit-graph gives. Default `["files"]`. */
   fields?: readonly F[] | undefined;
   /** With the field `"files"`, as in {@link GitDiffOptions}: a deleted and an added file at least half alike are one
    *  change, `R`. Default `false`. */
@@ -637,8 +637,8 @@ export interface GitLogFile {
   readonly oldPath: string | null;
 }
 
-/** A commit {@link GitRepository.logRecords} gives, with every field it may be asked for: {@link GitLogRecordOf} has
- *  those asked. */
+/** A commit {@link GitRepository.logRecords} gives, with every field it may be asked for. An answer has those asked
+ *  alone, so its type is {@link GitLogRecordOf}: `GitLogRecordOf<"files">[]` where `fields` is left out. */
 export interface GitLogRecord {
   /** Its whole id, 40 or 64 hex digits. */
   readonly id: string;
@@ -649,7 +649,9 @@ export interface GitLogRecord {
   readonly parents: readonly string[];
   /** The id of its tree; of a replaced commit, its replacement's. */
   readonly tree: string;
-  /** When it was committed, in milliseconds since 1970, by which git orders commits; 0 where its text names no time. */
+  /** When it was committed, in milliseconds since 1970, by which git orders commits; 0 where its text names no time.
+   *  One before 1970, or 2^34 seconds or more after it, which a commit-graph has no room for, may come out as
+   *  another. */
   readonly commitTime: number;
   /** What it changed; empty for a merge, but with `firstParent`, and for a commit of no change. */
   readonly files: readonly GitLogFile[];

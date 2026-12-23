@@ -880,7 +880,9 @@ describe("GitRepository.logRecords", () => {
     for (const refused of ["[log]\nshowRoot = maybe\n", "[diff]\nrenames = foo\n", "[core]\nabbrev = 2\n"]) {
       writeFileSync(config, refused);
       expect(git.ask(dir, ["log", "--name-status"], user), refused).toBeNull();
-      expect(new GitRepository({ root: dir, env: user }).logRecordsSync(), refused).toBeNull();
+      const repository = new GitRepository({ root: dir, env: user });
+      expect(repository.logRecordsSync(), refused).toBeNull();
+      expect(repository.logRecordsSync({ fields: SHOWN }), refused).toEqual(shown(dir)); // no file compared
     }
   });
 });
@@ -1003,6 +1005,7 @@ describe("a history cut or changed", () => {
         const ends = readFileSync(join(root, ".git/shallow"), "latin1").trim().split("\n");
         for (const from of [...heads, ...ends]) {
           expect(git.open(root).logSync({ from }), from).toEqual(git.lines(root, "log", "--format=%H", from));
+          expect(git.open(root).logRecordsSync({ from, fields: SHOWN }), from).toEqual(shown(root, from));
           expect(git.open(root).resolveSync([`${from}^`, `${from}~2`]), from).toEqual(
             ["^", "~2"].map((rest) => git.ask(root, ["rev-parse", "--verify", "-q", from + rest])?.trim() || null),
           );
@@ -1039,6 +1042,9 @@ describe("a history cut or changed", () => {
       writeFileSync(grafts, `${ids[2]} ${ids[0]}\n`);
       expect(await lists()).toEqual([ids[2], ids[0]]);
       expect(ask()).toEqual([ids[2], ids[0]]);
+      const grafted = await keepAnswers(async () => shown(dir, "b2"));
+      expect(grafted.map((commit) => commit.parents)).toEqual([[ids[0]], []]);
+      expect(git.open(dir).logRecordsSync({ from: "b2", fields: SHOWN })).toEqual(grafted);
       writeFileSync(grafts, "");
       expect(ask()).toEqual(full);
       git.run(dir, ["replace", ids[1]!, ids[0]!]);
@@ -1185,6 +1191,13 @@ describe("a history cut or changed", () => {
     // the commit-graph has it, by which the walk goes on: b1 is the first given of those to its time
     const byGraph = [...both, { from: "b3", before: 2000 }];
     expect(byGraph.map((options) => outcome(graphed, options))).toEqual([null, null, null, null]);
+    const unread = byGraph.map((options) => git.open(graphed).logRecordsSync({ ...options, fields: SHOWN }));
+    expect(unread.map((commits) => commits?.map((commit) => commit.id))).toEqual([
+      [ids[3], ids[2]],
+      [ids[3], ids[2], gone, ids[0]],
+      [gone],
+      [gone, ids[0]],
+    ]);
     // where a graft names it the parent there is no answer, nor a word of damage
     mkdirSync(join(dir, ".git/info"), { recursive: true });
     writeFileSync(join(dir, ".git/info/grafts"), `${ids[2]} ${gone}\n`);

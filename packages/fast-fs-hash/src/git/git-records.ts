@@ -125,16 +125,13 @@ export function logRecordsOf<F extends GitLogField>(
       : !Buffer.isBuffer(answer)
         ? logColumnsOf(answer, fields)
         : fields === 0
-          ? linesOf(answer)!.map(commitOf)
+          ? linesOf(answer)!.map((marked) => ({ id: idOf(marked), boundary: marked.startsWith("-") }))
           : logFilesOf(answer);
   return records as GitLogRecordOf<F>[] | null;
 }
 
-/** The commit of an id, a boundary's after a `-`. */
-function commitOf(marked: string): GitLogRecordOf<never> {
-  const boundary = marked.startsWith("-");
-  return { id: boundary ? marked.slice(1) : marked, boundary };
-}
+/** The id of `marked`, a boundary commit's after a `-`. */
+const idOf = (marked: string) => (marked.startsWith("-") ? marked.slice(1) : marked);
 
 function logColumnsOf([inside, numbers, ids, names]: NativeGitLogColumns, fields: number): object[] {
   const lines = linesOf(ids)!;
@@ -167,13 +164,13 @@ function logFilesOf(bytes: Buffer): GitLogRecordOf<"files">[] {
   const fields = recordsOf(bytes, "\0", "utf8");
   const records: GitLogRecordOf<"files">[] = [];
   for (let at = 0; at < fields.length;) {
-    const commit = commitOf(fields[at++]!);
+    const marked = fields[at++]!;
     const files: GitLogFile[] = [];
     for (let status = fields[at++]!; status !== ""; status = fields[at++]!) {
       const oldPath = status.length > 1 ? fields[at++]! : null; // a rename has its score
       files.push({ status: status.charAt(0) as GitLogFile["status"], path: fields[at++]!, oldPath });
     }
-    records.push({ id: commit.id, boundary: commit.boundary, files });
+    records.push({ id: idOf(marked), boundary: marked.startsWith("-"), files });
   }
   return records;
 }

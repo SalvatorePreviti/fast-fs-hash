@@ -804,9 +804,9 @@ system's or an included file (`push.default=foo`, `core.disambiguate=foo`), on w
 repository (all but `config`) die, or a line there that does not parse, on which they all die, gets an answer from
 them, and a `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call;
 `config({ local: true })` reads what those files include too, but not the user's or the system's, so it answers
-where git config fails on a line there that does not parse. `shortId`, `shortIds`, `logRecords` with `files`, `log` with
-`message`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of read it all, as every
-other method, and so do the methods on revisions where an object is replaced.
+where git config fails on a line there that does not parse. `shortId`, `shortIds`, `logRecords` with `files`, it or `log`
+with `message`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says the type of read it all, as
+every other method, and so do the methods on revisions where an object is replaced.
 
 Two answers differ from git's, each only with a `packed-refs` made or damaged by hand, as judging them would read
 `packed-refs` on every call: `refs` and the methods on revisions answer a name whose own file is found first (`HEAD`,

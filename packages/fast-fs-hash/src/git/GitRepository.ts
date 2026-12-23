@@ -576,13 +576,13 @@ function diffSide(method: DiffMethod, { from, to, mergeBase, untracked }: GitDif
  *   `core.fileMode=maybe`, `core.abbrev=2`, a `color.*` that is no color, a `diff.context` below 0 for `log`, a last
  *   `log.date` that is no date format or `format.pretty` that names no format (`pretty.*` followed) for `log`,
  *   `GIT_ATTR_NOSYSTEM=maybe`. `info`, the refs, `worktrees` and the methods on revisions, but for `shortId`,
- *   `logRecords`, `log` with `message`, `@{upstream}`, `@{push}` and a short id of several objects that nothing says
- *   the type of, judge the repository's own files and the environment's entries alone, not the user's, the system's
- *   nor an included file's: there a value
- *   git refuses (`push.default=foo`, `core.disambiguate=foo`), on which git's commands that open the repository (all
- *   but `config`) die, or a line that does not parse, on which they all die, is unseen and they answer, and a
- *   `core.maxTreeDepth` set there does not limit `tree`, as judging it would read those files on every call; {@link
- *   config} with `local` judges included ones, and not the user's, though git config fails where it does not parse.
+ *   `shortIds`, `logRecords` with `files`, it or `log` with `message`, `@{upstream}`, `@{push}` and a short id of
+ *   several objects that nothing says the type of, judge the repository's own files and the environment's entries
+ *   alone, not the user's, the system's nor an included file's: there a value git refuses (`push.default=foo`,
+ *   `core.disambiguate=foo`), on which git's commands that open the repository (all but `config`) die, or a line that
+ *   does not parse, on which they all die, is unseen and they answer, and a `core.maxTreeDepth` set there does not
+ *   limit `tree`, as judging it would read those files on every call; {@link config} with `local` judges included
+ *   ones, and not the user's, though git config fails where it does not parse.
  *   {@link isIgnored}, {@link attribute}, {@link tracked}, {@link untracked}, {@link status}, {@link blobIds}, {@link
  *   changes} and {@link diff} answer whatever value is refused, but where an object is replaced, unless it is the last
  *   of a key the answer rests on, or any of `diff.orderFile`: as each method needs them, the keys of ignored files, of
