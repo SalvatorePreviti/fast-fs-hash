@@ -61,7 +61,8 @@ function entriesOf(root: string): Entry[] {
     try {
       stat = lstatSync(path);
     } catch (e) {
-      if (!(e instanceof Error && "code" in e && e.code === "EACCES")) {
+      // ENOENT: a name that is no UTF-8, which no string asks for
+      if (!(e instanceof Error && "code" in e && (e.code === "EACCES" || e.code === "ENOENT"))) {
         throw e;
       }
       entries.push([name, "in a folder that tells its names alone"]);

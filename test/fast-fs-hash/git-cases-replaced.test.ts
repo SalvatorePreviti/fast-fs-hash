@@ -322,7 +322,7 @@ describe.each(BOTH_FORMATS)("GitRepository where git reads other objects than th
     });
     await told("clean", []);
     repo = cases.next(repo, (repo) => {
-      point(repo, "a", 1);
+      point(repo, "a", 2); // another time than the one staged: Linux may give the new link the inode of the old
       cases.git(repo.dir, "add", "l");
       replace(repo, cases.git(repo.dir, "rev-parse", ":l"), cases.blob(repo.dir, "d"));
     });
