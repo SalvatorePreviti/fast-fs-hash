@@ -89,8 +89,11 @@ it("builds a row's fixture again for another text of that row or of what no row 
       writeFileSync(path, "");
       return path;
     };
-    // The same row may be asked again: a run for each
-    return Promise.all(["one", "two"].map((row): string => rows.get(row)(new KeptFixtures(FILE, STORE), make)));
+    const paths: string[] = [];
+    for (const row of ["one", "two"]) {
+      paths.push(await rows.get(row)(new KeptFixtures(FILE, STORE), make));
+    }
+    return paths;
   };
   const [own, shared] = await rowsIn("1", "1", "1");
   expect(await rowsIn("1", "1", "1")).toEqual([own, shared]);

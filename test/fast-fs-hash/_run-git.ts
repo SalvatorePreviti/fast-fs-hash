@@ -52,8 +52,8 @@ export function gitProgram(): string {
   }
 }
 
-/** The variable by which _say-git.ts tells the processes of a run which program it asked and, a line below, what version
- *  that is. */
+/** The variable by which _say-git.ts tells the processes of a run which program it asked and, a line below, what
+ *  version that is. */
 export const GIT_SAID = "FFH_GIT_SAID";
 
 /** What to start for `git` in `env`, the git of another PATH being looked for there. */
